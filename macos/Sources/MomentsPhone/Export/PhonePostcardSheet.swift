@@ -18,40 +18,43 @@ struct PhonePostcardSheet: View {
     @State private var showPlace = true
     @State private var side = PostcardSide.front
     @State private var photo: CGImage?
+    @State private var previewPhoto: CGImage?
     @State private var preview: CGImage?
     @State private var dragStart: CGPoint?
-    @State private var isExporting = false
-    @State private var statusText: String?
-    @State private var isError = false
-    @State private var sharePayload: PhoneSharePayload?
-    @State private var exportTask: Task<Void, Never>?
+    @State private var messageFits = true
+    @State private var previewTask: Task<Void, Never>?
+    @State private var previewGeneration: UInt64 = 0
+    @State private var runner = PhoneTempExportRunner()
+
+    static func specLine(for orientation: PostcardOrientation, locale: Locale = .autoupdatingCurrent) -> String {
+        let trim = PostcardRenderer.spec.trimSize(orientation)
+        return String(localized: LocalizedStringResource("\(Int(trim.width)) × \(Int(trim.height)) mm · 3 mm bleed · 300 dpi · 2-page PDF", table: "Review", locale: locale))
+    }
 
     var body: some View {
         PhoneNavigationSheet {
             PhoneSheetPage { VStack(alignment: .leading, spacing: 12) { previewSection; optionsSection } }
                 .safeAreaInset(edge: .bottom) { footerSection }
                 .navigationTitle(Text("Make Postcard"))
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(role: .close) { dismiss() }.accessibilityIdentifier("phone.postcard.close")
-                    }
-                }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() }.accessibilityIdentifier("phone.postcard.close") } }
                 .accessibilityElement(children: .contain).accessibilityIdentifier("phone.postcard.sheet")
         }
-        .sheet(item: $sharePayload) { payload in PhoneShareActivityBridge(url: payload.url) { sharePayload = nil } }
+        .sheet(item: $runner.sharePayload, onDismiss: { runner.cleanupShare() }) { payload in PhoneShareActivityBridge(url: payload.url) { runner.cleanupShare() } }
         .task { await loadInitial() }
-        .onChange(of: content) { _, _ in renderPreview() }
-        .onChange(of: side) { _, _ in renderPreview() }
+        .onChange(of: content) { old, updated in
+            if old.message != updated.message { messageFits = PostcardRenderer.messageFit(updated.message).fitsCompletely }
+            schedulePreview(debounceMs: old.message != updated.message ? 60 : 16)
+        }
+        .onChange(of: side) { _, _ in schedulePreview(debounceMs: 0) }
         .onChange(of: showDate) { _, _ in applyCaptions() }
         .onChange(of: showPlace) { _, _ in applyCaptions() }
-        .onDisappear { exportTask?.cancel(); PhoneExportService.cleanupTemporaryFile(sharePayload?.url) }
+        .onDisappear { previewTask?.cancel(); runner.cancelAndCleanup() }
     }
 
     private var previewSection: some View {
         VStack(spacing: 10) {
             Picker(String(localized: "Side"), selection: $side) {
-                Text("Picture Side").tag(PostcardSide.front)
-                Text("Message Side").tag(PostcardSide.back)
+                Text("Picture Side").tag(PostcardSide.front); Text("Message Side").tag(PostcardSide.back)
             }
             .pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("phone.postcard.side")
             ZStack {
@@ -77,43 +80,33 @@ struct PhonePostcardSheet: View {
         VStack(spacing: 0) {
             PhoneExportRow(label: String(localized: "Style")) {
                 Picker(String(localized: "Style"), selection: $content.template) {
-                    Text("Full Bleed").tag(PostcardTemplate.fullBleed)
-                    Text("White Border").tag(PostcardTemplate.border)
-                    Text("Note Strip").tag(PostcardTemplate.note)
+                    Text("Full Bleed").tag(PostcardTemplate.fullBleed); Text("White Border").tag(PostcardTemplate.border); Text("Note Strip").tag(PostcardTemplate.note)
                 }
                 .pickerStyle(.menu).labelsHidden().accessibilityIdentifier("phone.postcard.style")
             }
             PhoneExportRowDivider()
-            PhoneExportRow(label: String(localized: "Date")) {
-                Toggle("", isOn: $showDate).labelsHidden().disabled(date == nil)
-                    .accessibilityLabel(Text("Date")).accessibilityIdentifier("phone.postcard.showDate")
-            }
+            PhoneExportRow(label: String(localized: "Date")) { Toggle("", isOn: $showDate).labelsHidden().disabled(date == nil).accessibilityLabel(Text("Date")).accessibilityIdentifier("phone.postcard.showDate") }
             PhoneExportRowDivider()
-            PhoneExportRow(label: String(localized: "Place")) {
-                Toggle("", isOn: $showPlace).labelsHidden().disabled(placeName == nil)
-                    .accessibilityLabel(Text("Place")).accessibilityIdentifier("phone.postcard.showPlace")
-            }
+            PhoneExportRow(label: String(localized: "Place")) { Toggle("", isOn: $showPlace).labelsHidden().disabled(placeName == nil).accessibilityLabel(Text("Place")).accessibilityIdentifier("phone.postcard.showPlace") }
             PhoneExportRowDivider()
             VStack(alignment: .leading, spacing: 6) {
                 Text("Message on the Back").font(.footnote).foregroundStyle(Paper.muted)
                 TextField(String(localized: "This photo has no memories yet. Write a few lines, or leave it empty to write by hand."), text: $content.message, axis: .vertical)
                     .lineLimit(2...4).font(PaperType.memory).accessibilityIdentifier("phone.postcard.message")
-                if !PostcardRenderer.messageFit(content.message).fitsCompletely {
-                    Text("Too long to fit: the end will be cut off.").font(.caption).foregroundStyle(Paper.accent)
-                }
+                if !messageFits { Text("Too long to fit: the end will be cut off.").font(.caption).foregroundStyle(Paper.accent) }
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
         }
-        .phoneGroup().disabled(isExporting)
+        .phoneGroup().disabled(runner.isExporting)
     }
 
     private var footerSection: some View {
         PhoneExportFooter(
-            isExporting: isExporting, progressValue: nil, progressLabel: String(localized: "Preparing postcard…", table: "Review"),
-            statusMessage: statusText, isError: isError,
-            privacyNote: String(localized: "148 × 105 mm · 3 mm bleed · 300 dpi · 2-page PDF", table: "Review") + "\n" + PhoneExportStatus.privacyNote,
-            actionTitle: String(localized: "Share Postcard…", table: "Review"), actionDisabled: photo == nil, actionID: "phone.postcard.share",
-            onAction: startExport, onStop: { exportTask?.cancel() }
+            isExporting: runner.isExporting, progressValue: nil, progressLabel: String(localized: "Preparing postcard…", table: "Review"),
+            statusMessage: runner.statusText, isError: runner.isError, actionDisabled: photo == nil,
+            privacyNote: Self.specLine(for: content.orientation, locale: locale) + "\n" + PhoneExportStatus.privacyNote,
+            actionTitle: String(localized: "Share Postcard…", table: "Review"), actionID: "phone.postcard.share",
+            onAction: startExport, onStop: { runner.stop() }
         )
     }
 
@@ -131,12 +124,14 @@ struct PhonePostcardSheet: View {
 
     private func loadInitial() async {
         content.stampLabel = String(localized: "STAMP", table: "Review")
-        content.message = initialMessage; showDate = date != nil; showPlace = placeName != nil; applyCaptions()
-        let loaded = await exportService.loadCGImage(for: photoID, longEdgePixels: 2_000)
+        content.message = initialMessage; messageFits = PostcardRenderer.messageFit(initialMessage).fitsCompletely
+        showDate = date != nil; showPlace = placeName != nil; applyCaptions()
+        guard let loaded = await exportService.loadCGImage(for: photoID, longEdgePixels: 2_000), !Task.isCancelled else { return }
+        let small = await Task.detached(priority: .userInitiated) { PhoneExportService.downscaledPreview(loaded) }.value
         guard !Task.isCancelled else { return }
-        photo = loaded
-        if let loaded, loaded.height > loaded.width { content.orientation = .portrait }
-        renderPreview()
+        photo = loaded; previewPhoto = small
+        if loaded.height > loaded.width { content.orientation = .portrait }
+        schedulePreview(debounceMs: 0)
     }
 
     private func applyCaptions() {
@@ -144,21 +139,25 @@ struct PhonePostcardSheet: View {
         content.placeText = showPlace ? placeName : nil
     }
 
-    private func renderPreview() { preview = PostcardRenderer.previewImage(side, content, image: photo, pixelWidth: 520) }
+    private func schedulePreview(debounceMs: UInt64) {
+        previewTask?.cancel(); previewGeneration &+= 1
+        let gen = previewGeneration, snapSide = side, snapContent = content, img = previewPhoto
+        previewTask = Task {
+            if debounceMs > 0 { try? await Task.sleep(for: .milliseconds(debounceMs)) }
+            guard !Task.isCancelled else { return }
+            let work = Task.detached(priority: .userInitiated) { () -> CGImage? in
+                guard !Task.isCancelled else { return nil }
+                return PostcardRenderer.previewImage(snapSide, snapContent, image: img, pixelWidth: 520)
+            }
+            let rendered = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled, previewGeneration == gen else { return }
+            preview = rendered
+        }
+    }
 
     private func startExport() {
-        guard let photo, !isExporting else { return }
-        isExporting = true; statusText = nil; isError = false
+        guard let photo else { return }
         let snapshot = content
-        exportTask = Task {
-            let outcome = await PhoneExportService.runTempFileExport(fileName: String(localized: "Postcard"), ext: "pdf") {
-                PostcardRenderer.pdfData(snapshot, image: photo)
-            }
-            isExporting = false
-            switch outcome {
-            case let .success(url): sharePayload = PhoneSharePayload(url: url)
-            case let .failure(err): let r = PhoneExportStatus.failureMessage(for: err); statusText = r.message; isError = r.isError
-            }
-        }
+        runner.start(fileName: String(localized: "Postcard"), ext: "pdf") { PostcardRenderer.pdfData(snapshot, image: photo) }
     }
 }

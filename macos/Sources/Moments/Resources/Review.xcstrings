@@ -789,24 +789,24 @@
         }
       }
     },
-    "148 × 105 mm · 3 mm bleed · 300 dpi · 2-page PDF" : {
+    "%lld × %lld mm · 3 mm bleed · 300 dpi · 2-page PDF" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "148 × 105 mm · 3 mm Beschnitt · 300 dpi · 2-seitiges PDF"
+            "value" : "%1$lld × %2$lld mm · 3 mm Beschnitt · 300 dpi · 2-seitiges PDF"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "148 × 105 mm · 3 mm bleed · 300 dpi · 2-page PDF"
+            "value" : "%lld × %lld mm · 3 mm bleed · 300 dpi · 2-page PDF"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "148 × 105 mm · 3 mm 出血 · 300 dpi · 双页 PDF"
+            "value" : "%1$lld × %2$lld mm · 3 mm 出血 · 300 dpi · 双页 PDF"
           }
         }
       }
@@ -1387,28 +1387,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "国家：%1$lld · 城市：%2$lld · 回忆：%3$lld · 留言：%4$lld"
-          }
-        }
-      }
-    },
-    "Cover" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Titelbild"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cover"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "封面"
           }
         }
       }

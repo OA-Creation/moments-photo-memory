@@ -17,7 +17,12 @@ struct PhoneExportTests {
         return ctx.makeImage()!
     }
 
-    @Test func postcardRendererGeneratesTwoPagePDFAndPreviewOnIOS() {
+    private static func currentExportTempEntries() -> Set<String> {
+        let items = (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? []
+        return Set(items.filter { $0.hasPrefix("MomentsExport-") })
+    }
+
+    @Test func postcardRendererGeneratesTwoPagePDFAndPreviewOnIOS() throws {
         let image = Self.makeSyntheticImage()
         var content = PostcardContent()
         content.template = .border
@@ -38,6 +43,33 @@ struct PhoneExportTests {
         } else {
             Issue.record("Expected valid 2-page PDF from PostcardRenderer.pdfData")
         }
+    }
+
+    @Test func postcardSpecLineMatchesActualTrimDimensionsForBothOrientations() {
+        let en = Locale(identifier: "en_US")
+        let zh = Locale(identifier: "zh_CN")
+        let de = Locale(identifier: "de_DE")
+
+        let enLandscape = PhonePostcardSheet.specLine(for: .landscape, locale: en)
+        let enPortrait = PhonePostcardSheet.specLine(for: .portrait, locale: en)
+        #expect(enLandscape.contains("148 × 100 mm"))
+        #expect(!enLandscape.contains("148 × 105 mm"))
+        #expect(enPortrait.contains("100 × 148 mm"))
+
+        #expect(PhonePostcardSheet.specLine(for: .landscape, locale: zh).contains("148 × 100 mm"))
+        #expect(PhonePostcardSheet.specLine(for: .landscape, locale: de).contains("148 × 100 mm"))
+    }
+
+    @Test func downscaledPreviewReducesLargeImageAndKeepsSmallImage() {
+        let large = Self.makeSyntheticImage(width: 2_000, height: 1_500)
+        let scaled = PhoneExportService.downscaledPreview(large, maxPixelSize: 640)
+        #expect(scaled.width == 640)
+        #expect(scaled.height == 480)
+
+        let small = Self.makeSyntheticImage(width: 400, height: 300)
+        let kept = PhoneExportService.downscaledPreview(small, maxPixelSize: 640)
+        #expect(kept.width == 400)
+        #expect(kept.height == 300)
     }
 
     @Test func storyCardRendererProducesExpectedDimensionsAndStripsEXIFAndGPS() {
@@ -121,5 +153,87 @@ struct PhoneExportTests {
         #expect(router.yearRecapPDFRequest?.initialYear == 2026)
         #expect(router.yearRecapPDFRequest?.availableYears == [2026, 2025])
         #expect(router.yearRecapPDFRequest?.coverIDs == ["c1"])
+    }
+
+    @Test func runTempFileExportPropagatesCancellationAndLeavesNoTempFiles() async {
+        let before = Self.currentExportTempEntries()
+        let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
+        final class Flag: @unchecked Sendable { var sawCancel = false }
+        let flag = Flag()
+
+        let task = Task {
+            await PhoneExportService.runTempFileExport(fileName: "Cancelled", ext: "pdf") {
+                enteredContinuation.yield()
+                enteredContinuation.finish()
+                for _ in 0..<200 {
+                    if Task.isCancelled {
+                        flag.sawCancel = true
+                        throw CancellationError()
+                    }
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+                return Data("late-data".utf8)
+            }
+        }
+
+        for await _ in enteredStream { break }
+        task.cancel()
+        let outcome = await task.value
+
+        #expect(flag.sawCancel == true)
+        if case let .failure(error) = outcome {
+            #expect(error is CancellationError)
+        } else {
+            Issue.record("Expected CancellationError when export task is cancelled")
+        }
+        #expect(Self.currentExportTempEntries().subtracting(before).isEmpty)
+    }
+
+    @Test func runTempFileExportErrorLeavesNoTempFiles() async {
+        let before = Self.currentExportTempEntries()
+        let outcome = await PhoneExportService.runTempFileExport(fileName: "Broken", ext: "jpg") {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        if case .success = outcome {
+            Issue.record("Expected failure when render throws")
+        }
+        #expect(Self.currentExportTempEntries().subtracting(before).isEmpty)
+    }
+
+    @MainActor
+    @Test func tempExportRunnerStopNeverPresentsShareSheetAndCleansUpTempFiles() async throws {
+        let before = Self.currentExportTempEntries()
+        let runner = PhoneTempExportRunner()
+        let (enteredStream, enteredContinuation) = AsyncStream<Void>.makeStream()
+
+        runner.start(fileName: "StoppedCard", ext: "jpg") {
+            enteredContinuation.yield()
+            enteredContinuation.finish()
+            Thread.sleep(forTimeInterval: 0.15)
+            return Data("rendered-bytes".utf8)
+        }
+        for await _ in enteredStream { break }
+        runner.stop()
+
+        #expect(runner.isExporting == false)
+        #expect(runner.sharePayload == nil)
+        #expect(runner.isError == false)
+        #expect(runner.statusText != nil)
+
+        try await Task.sleep(for: .milliseconds(260))
+        #expect(runner.sharePayload == nil)
+        #expect(Self.currentExportTempEntries().subtracting(before).isEmpty)
+
+        // Happy path + dismiss cleanup removes the temporary file and folder.
+        runner.start(fileName: "CompletedCard", ext: "jpg") { Data("ok".utf8) }
+        for _ in 0..<50 where runner.sharePayload == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let payload = try #require(runner.sharePayload)
+        #expect(FileManager.default.fileExists(atPath: payload.url.path))
+        runner.cleanupShare()
+        #expect(runner.sharePayload == nil)
+        #expect(!FileManager.default.fileExists(atPath: payload.url.path))
+        #expect(Self.currentExportTempEntries().subtracting(before).isEmpty)
     }
 }

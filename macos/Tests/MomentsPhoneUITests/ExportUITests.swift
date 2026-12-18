@@ -32,7 +32,10 @@ final class ExportUITests: PhoneUITestCase {
         _ = expect("phone.storyCard.sheet", "Story card sheet should appear")
         _ = expect("phone.storyCard.preview", "Story card preview should render")
         let partnerSwitch = expect("phone.storyCard.partner", "Partner writing switch should exist")
+        let before = partnerSwitch.value as? String
         partnerSwitch.tap()
+        let after = partnerSwitch.value as? String
+        XCTAssertNotEqual(before, after, "Tapping partner writing switch should toggle its state")
         _ = expect("phone.storyCard.share", "Story card share button should be visible")
 
         expect("phone.storyCard.close", "Story card close button should exist").tap()
@@ -63,45 +66,40 @@ final class ExportUITests: PhoneUITestCase {
         expect("phone.yearPDF.close", "Year recap close button should exist").tap()
     }
 
-    /// Captures light + dark zh-Hans screenshots of all four sheets when `P23_CAPTURE_DIR` is passed in the environment.
-    func testCaptureExportSheetsZhHansWhenRequested() throws {
-        guard let dir = ProcessInfo.processInfo.environment["P23_CAPTURE_DIR"], !dir.isEmpty else {
-            return
-        }
+    /// Captures light-mode zh-Hans screenshots of all four sheets when `P23_CAPTURE_DIR` is set in the environment.
+    func testCaptureLightZhHansScreenshotsWhenRequested() throws {
+        guard let dir = ProcessInfo.processInfo.environment["P23_CAPTURE_DIR"], !dir.isEmpty else { return }
         let base = URL(fileURLWithPath: dir, isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-
-        for (appearance, suffix) in [(XCUIDevice.Appearance.light, "light"), (XCUIDevice.Appearance.dark, "dark")] {
-            XCUIDevice.shared.appearance = appearance
-            func snap(_ name: String) throws {
-                Thread.sleep(forTimeInterval: 0.7)
-                try XCUIScreen.main.screenshot().pngRepresentation.write(to: base.appending(path: "\(name)-\(suffix).png"))
-            }
-
-            launch(open: "photo/D0003", language: "zh-Hans")
-            expect("writing.more", "More button").tap()
-            expect("writing.more.postcard", "Make Postcard").tap()
-            _ = expect("phone.postcard.preview", "Postcard preview")
-            try snap("01-postcard")
-            expect("phone.postcard.close", "Close").tap()
-
-            launch(open: "chapter/journeyB", language: "zh-Hans")
-            expect("chapter.more", "More button").tap()
-            expect("chapter.more.storyCard", "Make Story Card").tap()
-            _ = expect("phone.storyCard.preview", "Story card preview")
-            try snap("02-story-card")
-            expect("phone.storyCard.close", "Close").tap()
-
-            expect("chapter.more", "More button").tap()
-            expect("chapter.more.memoryBook", "Make Memory Book PDF").tap()
-            _ = expect("phone.chapterBook.preview", "Chapter book preview")
-            try snap("03-chapter-book-pdf")
-            expect("phone.chapterBook.close", "Close").tap()
-
-            launch(language: "zh-Hans", more: ["-MomentsPhoneYearRecapPDF"])
-            _ = expect("phone.yearPDF.preview", "Year recap preview")
-            try snap("04-year-recap-pdf")
-        }
         XCUIDevice.shared.appearance = .light
+
+        func snap(_ name: String) throws {
+            Thread.sleep(forTimeInterval: 0.7)
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: base.appending(path: "\(name)-light.png"))
+        }
+
+        launch(open: "photo/D0003", language: "zh-Hans")
+        expect("writing.more", "More").tap()
+        expect("writing.more.postcard", "Make Postcard").tap()
+        _ = expect("phone.postcard.preview", "Postcard preview")
+        try snap("01-postcard")
+        expect("phone.postcard.close", "Close").tap()
+
+        launch(open: "chapter/journeyB", language: "zh-Hans")
+        expect("chapter.more", "More").tap()
+        expect("chapter.more.storyCard", "Make Story Card").tap()
+        _ = expect("phone.storyCard.preview", "Story card preview")
+        try snap("02-story-card")
+        expect("phone.storyCard.close", "Close").tap()
+
+        expect("chapter.more", "More").tap()
+        expect("chapter.more.memoryBook", "Make Memory Book PDF").tap()
+        _ = expect("phone.chapterBook.preview", "Chapter book preview")
+        try snap("03-chapter-book-pdf")
+        expect("phone.chapterBook.close", "Close").tap()
+
+        launch(language: "zh-Hans", more: ["-MomentsPhoneYearRecapPDF"])
+        _ = expect("phone.yearPDF.preview", "Year recap preview")
+        try snap("04-year-recap-pdf")
     }
 }
