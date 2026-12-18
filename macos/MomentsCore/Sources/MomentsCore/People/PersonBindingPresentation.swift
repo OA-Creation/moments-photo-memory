@@ -56,9 +56,13 @@ public struct PersonBindingListModel: Equatable, Sendable {
         circles: [PersonBindingCircleSummary],
         bindings: PersonRecipientBindings
     ) -> PersonBindingListModel {
-        let peopleByID = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seenPersonIDs: Set<String> = []
+        let uniquePeople = people.filter { seenPersonIDs.insert($0.id).inserted }
+        let peopleByID = Dictionary(uniquePeople.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let circlesByID = Dictionary(circles.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let relations = PersonRelations(Dictionary(uniqueKeysWithValues: people.compactMap { p in p.relation.map { (p.id, $0) } }))
+        let relations = PersonRelations(
+            Dictionary(uniquePeople.compactMap { p in p.relation.map { (p.id, $0) } }, uniquingKeysWith: { first, _ in first })
+        )
 
         var partnerRows: [Row] = [], otherRows: [Row] = []
         for binding in bindings.sortedBindings(relations: relations) {
@@ -75,7 +79,7 @@ public struct PersonBindingListModel: Equatable, Sendable {
             if canAutoSend { partnerRows.append(row) } else { otherRows.append(row) }
         }
 
-        let orderedBindable = people
+        let orderedBindable = uniquePeople
             .filter { $0.isBindable && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .sorted { lhs, rhs in
                 if lhs.isPartner != rhs.isPartner { return lhs.isPartner }
@@ -98,7 +102,7 @@ public struct PersonBindingListModel: Equatable, Sendable {
     }
 
     public static func canBind(personID: String, in people: [PersonBindingPersonSummary]) -> Bool {
-        people.first(where: { $0.id == personID })?.isBindable ?? true
+        people.first(where: { $0.id == personID })?.isBindable ?? false
     }
 
     public static func canToggleAutoSend(for binding: PersonRecipientBinding?, relation: PersonRelation?) -> Bool {

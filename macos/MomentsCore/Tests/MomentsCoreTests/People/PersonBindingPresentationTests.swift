@@ -78,4 +78,30 @@ final class PersonBindingPresentationTests: XCTestCase {
         XCTAssertEqual(model.unboundBindablePeople.map(\.id), ["p-partner", "p-friend"])
         XCTAssertEqual(model.targetOptions.map(\.target), [.partner])
     }
+
+    func testCanBindFailsClosedForUnknownPersonID() {
+        let people = [
+            PersonBindingPersonSummary(id: "p-partner", name: "Alex", relation: .kind(.partner), photoCount: 10),
+        ]
+        XCTAssertFalse(PersonBindingListModel.canBind(personID: "p-unknown", in: people))
+        XCTAssertFalse(PersonBindingListModel.canBind(personID: "p-unknown", in: []))
+        XCTAssertTrue(PersonBindingListModel.canBind(personID: "p-partner", in: people))
+    }
+
+    func testDuplicatePersonIDsDoNotCrashAndKeepFirstEntry() throws {
+        let people = [
+            PersonBindingPersonSummary(id: "p-partner", name: "Alex", relation: .kind(.partner), photoCount: 20),
+            PersonBindingPersonSummary(id: "p-partner", name: "Alex Duplicate", relation: .kind(.friend), photoCount: 5),
+            PersonBindingPersonSummary(id: "p-friend", name: "Sam", relation: .kind(.friend), photoCount: 10),
+            PersonBindingPersonSummary(id: "p-friend", name: "Sam Duplicate", relation: .kind(.mother), photoCount: 2),
+        ]
+        let circles = [PersonBindingCircleSummary(id: "c-friends", name: "Friends")]
+        var bindings = try PersonRecipientBindings().setting(.partner, autoSend: true, for: "p-partner", relation: .kind(.partner), updatedAt: t0)
+        bindings = try bindings.setting(.circle("c-friends"), autoSend: false, for: "p-friend", relation: .kind(.friend), updatedAt: t0)
+
+        let model = PersonBindingListModel.build(people: people, circles: circles, bindings: bindings)
+        XCTAssertEqual(model.partnerRows.map(\.personName), ["Alex"])
+        XCTAssertEqual(model.otherRows.map(\.personName), ["Sam"])
+        XCTAssertEqual(model.bindablePeople.map(\.id), ["p-partner", "p-friend"])
+    }
 }

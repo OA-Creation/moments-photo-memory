@@ -447,7 +447,10 @@ struct RecentPage: View {
         _ = daily.bindingsRevision
         let entries = people?.people ?? []
         let summaries = entries.map { PersonBindingPersonSummary(id: $0.id, name: $0.name, relation: $0.relation, photoCount: $0.photoCount) }
-        let relationByID = Dictionary(uniqueKeysWithValues: entries.compactMap { e in e.relation.map { (e.id, $0) } })
+        let relationByID = Dictionary(
+            entries.compactMap { e in e.relation.map { (e.id, $0) } },
+            uniquingKeysWith: { first, _ in first }
+        )
         let targets = PersonBindingListModel.build(
             people: summaries, circles: daily.bindingCircles, bindings: daily.personBindings
         ).targetOptions
