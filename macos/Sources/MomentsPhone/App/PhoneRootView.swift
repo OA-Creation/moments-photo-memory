@@ -134,6 +134,11 @@ private struct PhoneSessionView: View {
                 .onChange(of: session.actions.commentsRevision) { (_: Int, _: Int) in
                     checkForNewPartnerActivity()
                 }
+                .onChange(of: session.actions.voiceRevision) { (_: Int, _: Int) in
+                    if session.actions.isVoiceMemoriesEnabled {
+                        checkForNewPartnerActivity()
+                    }
+                }
                 .onChange(of: session.shelf.revision) { (_: Int, _: Int) in
                     checkForNewPartnerActivity()
                     session.daily.refresh()

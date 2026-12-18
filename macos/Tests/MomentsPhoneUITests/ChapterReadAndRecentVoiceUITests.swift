@@ -43,6 +43,14 @@ final class ChapterReadAndRecentVoiceUITests: PhoneUITestCase {
                let ownPlay = find("voice.strip.demo-voice-D0029-me.play", timeout: 0.6), ownPlay.isHittable,
                let partnerPlay = find("voice.strip.demo-voice-D0029-partner.play", timeout: 0.6), partnerPlay.isHittable,
                partnerPlay.frame.maxY < app.windows.firstMatch.frame.height - 150 {
+                XCTAssertFalse(
+                    app.buttons["voice.strip.demo-voice-D0029-me.more"].exists,
+                    "Compact own voice strip in ChapterReadDayView must not expose ··· menu (mockup S2)"
+                )
+                XCTAssertFalse(
+                    app.buttons["voice.strip.demo-voice-D0029-partner.more"].exists,
+                    "Compact partner voice strip in ChapterReadDayView must not expose ··· menu"
+                )
                 ownPlay.tap()
                 settle(0.25)
                 captureShot("v14-7b-chapter-read-voice-zh")
