@@ -4,8 +4,7 @@ import Observation
 import SwiftUI
 
 /// Tracks changes to the partner's private chapter names `LocalDecision` key so
-/// Mac views re-resolve titles and grey lines immediately without rebuilding
-/// the whole timeline document.
+/// Mac views re-resolve titles and grey lines immediately without rebuilding the timeline.
 @MainActor
 @Observable
 final class PrivateChapterNameStore {
@@ -15,9 +14,7 @@ final class PrivateChapterNameStore {
 
     private init() {
         observer = NotificationCenter.default.addObserver(
-            forName: .libraryDecisionChanged,
-            object: nil,
-            queue: .main
+            forName: .libraryDecisionChanged, object: nil, queue: .main
         ) { [weak self] note in
             let key = note.object as? String
             guard key == nil || key == CrossDeviceSyncKeys.privateChapterNamesKey else { return }
@@ -30,10 +27,7 @@ final class PrivateChapterNameStore {
 /// strictly on PS-6a's `SharingController` and `ChapterDisplayTitleResolver` APIs.
 @MainActor
 enum PrivateChapterNamePolicy {
-    struct SheetRequest: Identifiable, Equatable {
-        let id: String
-        let realTitle: String
-    }
+    struct SheetRequest: Identifiable, Equatable { let id: String; let realTitle: String }
 
     static func canShowMenuItem(for tripID: String, sharing: SharingController?) -> Bool {
         sharing?.canSetPrivateChapterName(for: tripID) == true
@@ -62,12 +56,7 @@ enum PrivateChapterNamePolicy {
         return sharing.privateChapterNameLedger().alias(for: tripID) != nil
     }
 
-    static func greyLine(
-        tripID: String,
-        realTitle: String,
-        sharing: SharingController?,
-        ownerDisplayName: String?
-    ) -> String? {
+    static func greyLine(tripID: String, realTitle: String, sharing: SharingController?, ownerDisplayName: String?) -> String? {
         guard hasAlias(for: tripID, sharing: sharing) else { return nil }
         return ChapterDisplayTitleResolver.localizedOwnerGreyLine(real: realTitle, ownerDisplayName: ownerDisplayName)
     }
@@ -86,13 +75,8 @@ struct PrivateChapterNameSheet: View {
     @State private var draft = ""
     @FocusState private var fieldFocused: Bool
 
-    private var hasExistingAlias: Bool {
-        PrivateChapterNamePolicy.hasAlias(for: tripID, sharing: sharing)
-    }
-
-    private var realNameLine: String? {
-        ChapterDisplayTitleResolver.localizedOwnerGreyLine(real: realTitle, ownerDisplayName: partnerName)
-    }
+    private var hasExistingAlias: Bool { PrivateChapterNamePolicy.hasAlias(for: tripID, sharing: sharing) }
+    private var realNameLine: String? { ChapterDisplayTitleResolver.localizedOwnerGreyLine(real: realTitle, ownerDisplayName: partnerName) }
 
     var body: some View {
         PaperSheet(
@@ -105,7 +89,6 @@ struct PrivateChapterNameSheet: View {
                     .focused($fieldFocused)
                     .onSubmit { save() }
                     .accessibilityIdentifier("privateChapterName.field")
-
                 if let realNameLine {
                     Text(realNameLine)
                         .font(.caption)
@@ -116,10 +99,8 @@ struct PrivateChapterNameSheet: View {
             }
         } footer: {
             if hasExistingAlias {
-                Button(String(localized: "Restore original name", table: "MainWindow")) {
-                    restore()
-                }
-                .accessibilityIdentifier("privateChapterName.restore")
+                Button(String(localized: "Restore original name", table: "MainWindow")) { restore() }
+                    .accessibilityIdentifier("privateChapterName.restore")
             }
             Button(String(localized: "Cancel")) { close() }
                 .keyboardShortcut(.cancelAction)
@@ -139,18 +120,7 @@ struct PrivateChapterNameSheet: View {
         }
     }
 
-    private func save() {
-        _ = sharing?.setPrivateChapterName(draft, for: tripID, realName: realTitle)
-        close()
-    }
-
-    private func restore() {
-        _ = sharing?.setPrivateChapterName(nil, for: tripID, realName: realTitle)
-        close()
-    }
-
-    private func close() {
-        onDismiss?()
-        dismiss()
-    }
+    private func save() { _ = sharing?.setPrivateChapterName(draft, for: tripID, realName: realTitle); close() }
+    private func restore() { _ = sharing?.setPrivateChapterName(nil, for: tripID, realName: realTitle); close() }
+    private func close() { onDismiss?(); dismiss() }
 }

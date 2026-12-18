@@ -1636,6 +1636,48 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// Partner's private chapter name sheet and grey real-name line (PS-6-Mac).
+    func test17PartnerPrivateChapterName() {
+        begin("17", "对方只给自己改名", arguments: ["-MomentsUITestPartnerSharedChapter", "journeyA", "-MomentsUITestPartnerOwnerName", "Lin"])
+        guard let trips = find("sidebar.trips", timeout: 15) else {
+            missing("01", "对方只给自己改名弹窗", "没有找到篇章侧栏入口")
+            return finish()
+        }
+        trips.click()
+        guard let card = find("trips.card.journeyA", timeout: 25) else {
+            missing("01", "对方只给自己改名弹窗", "没有找到收到的共享篇章卡片")
+            return finish()
+        }
+        card.rightClick()
+        let renameItem = app.menuItems[localized("Rename for me…")].firstMatch
+        if renameItem.waitForExistence(timeout: 6) {
+            renameItem.click()
+            if find("privateChapterName.sheet", timeout: 6) != nil {
+                settle(0.5)
+                shot("01", "对方只给自己改名弹窗")
+                if let field = find("privateChapterName.field", timeout: 3),
+                   let save = find("privateChapterName.save", timeout: 3) {
+                    field.click()
+                    field.typeKey("a", modifierFlags: .command)
+                    field.typeText("Autumn Escape")
+                    save.click()
+                    waitForNoSheet()
+                    settle(0.6)
+                    shot("02", "篇章卡显示私人备注名与灰字真名")
+                } else {
+                    escape()
+                    waitForNoSheet()
+                    missing("02", "篇章卡显示私人备注名与灰字真名", "弹窗缺少输入框或保存按钮")
+                }
+            } else {
+                missing("01", "对方只给自己改名弹窗", "点菜单项没有打开改名弹窗")
+            }
+        } else {
+            missing("01", "对方只给自己改名弹窗", "右键菜单没有出现只给自己改名项")
+        }
+        finish()
+    }
+
     /// The system asks for Photos access over the sheet. Left open, the
     /// question stays on screen over the next language's first shots, so
     /// the tour says no (the workflow also closes it between languages).
@@ -1896,7 +1938,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         for _ in 0..<4 { products = products.deletingLastPathComponent() }
         let folder: URL = products.appendingPathComponent("Moments.app/Contents/Resources/\(language).lproj", isDirectory: true)
         var table: [String: String] = [:]
-        for name in ["Localizable.strings", "Review.strings"] {
+        for name in ["Localizable.strings", "Review.strings", "MainWindow.strings"] {
             let url: URL = folder.appendingPathComponent(name)
             if let entries = NSDictionary(contentsOf: url) as? [String: String] {
                 table.merge(entries) { (_: String, new: String) -> String in new }
