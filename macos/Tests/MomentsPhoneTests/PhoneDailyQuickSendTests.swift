@@ -415,6 +415,80 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         XCTAssertFalse(WritingQuickSendActions.shouldSendAfterCircleCreate(mode: .create(sendAfterCreating: false), didCreate: true))
         XCTAssertFalse(WritingQuickSendActions.shouldSendAfterCircleCreate(mode: .manage, didCreate: true))
     }
+
+    func testUndoDailySendRestoresLocalOnlyRecentPhotoAfterDismissAndTabSwitch() async throws {
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters, startsStore: true)
+        let provider = SyntheticRecentPhotosProvider(authorizationStatus: .authorized)
+        let controller = RecentPhotosController(provider: provider)
+        let dayStore = RecentDayMemoryStore(persistsIn: nil)
+        let localPhotoID = "local-only-undo-42"
+        let localPhoto = RecentLocalPhoto(
+            id: localPhotoID,
+            localAssetID: "synth-local-only-42",
+            libraryPhotoID: nil,
+            date: Date(timeIntervalSince1970: 1_764_750_000)
+        )
+        var persistedText = ""
+        let deck = PhoneRecentPhotoDeck(
+            photos: [localPhoto],
+            photosController: controller,
+            dayMemoryStore: dayStore,
+            onPersistDraft: { text, photo in
+                if photo.id == localPhotoID { persistedText = text }
+            }
+        )
+
+        let router = PhoneRouter()
+        router.openRecentLocalPhoto(localPhotoID, deck: deck)
+        XCTAssertNotNil(router.recentLocalDeck)
+
+        let coordinator = PhoneDailyQuickSend(
+            container: try makeInMemoryContainer(),
+            dailyCirclesEnabled: { true }
+        )
+        let jpeg = try makeJPEGData()
+        let draft = DailySendDraft(
+            id: "local-undo-draft-1",
+            recipients: [.couple],
+            remarkText: "Morning espresso by the window",
+            photosLocalIdentifier: localPhotoID
+        )
+        guard case .success(let item) = coordinator.enqueueSend(
+            draft: draft,
+            imageSource: .encodedData(jpeg),
+            recipientNames: ["Us"],
+            hasPartnerShare: true
+        ) else {
+            return XCTFail("Local-only quick send should enqueue")
+        }
+
+        // WritingPage retains the deck across the 5 s undo window, then dismisses (which clears recentLocalDeck).
+        router.retainRecentLocalDeckForUndo(deck, draftID: item.id)
+        router.recentPath.removeAll()
+        XCTAssertNil(router.recentLocalDeck, "Dismissing WritingPage still releases active recentLocalDeck")
+
+        // User switches away to Chapters during the 5-second undo window, then taps Undo Send.
+        router.tab = .chapters
+        let restored = try XCTUnwrap(coordinator.undoActiveSend())
+        let didRestore = PhoneDailyUndoRestorer.restore(
+            restored: restored,
+            shelf: session.shelf,
+            actions: session.actions,
+            router: router
+        )
+
+        XCTAssertTrue(didRestore, "Undo must restore local-only Recent photo after dismiss")
+        XCTAssertEqual(persistedText, "Morning espresso by the window", "Restored remark must be written back to the local deck")
+        XCTAssertEqual(router.tab, .recent, "Undo must return to the Recent tab")
+        XCTAssertNotNil(router.recentLocalDeck, "Undo must reinstate recentLocalDeck for reopened WritingPage")
+        XCTAssertEqual(router.recentPath, [.recentLocalPhoto(localPhotoID, opensForWriting: true)], "Undo must reopen WritingPage in typing mode")
+        XCTAssertNil(router.undoRecentLocalDeck, "Retained undo deck must be consumed once restored")
+
+        // Clearing on countdown expiry / account switch releases any retained undo deck cleanly.
+        router.retainRecentLocalDeckForUndo(deck, draftID: "other-draft")
+        router.clearUndoRecentLocalDeck()
+        XCTAssertNil(router.undoRecentLocalDeck)
+    }
 }
 
 private struct FailingOrRecordingDispatcher: DailySendDispatcher {

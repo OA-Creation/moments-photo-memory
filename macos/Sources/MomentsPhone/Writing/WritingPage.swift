@@ -2294,7 +2294,23 @@ struct WritingPage: View {
         localDraftBaseline = initial
         hasSavedDraftInSitting = false
         draftHasUnsavedEdits = false
-        mode = .reading
+        let explicitWriteEntry: Bool = activeOpensForWriting
+        if opensForWriting {
+            hasConsumedInitialWriteEntry = true
+        }
+        mode = explicitWriteEntry ? .typing : .reading
+        if explicitWriteEntry {
+            pendingFocusOnTypingAppear = true
+            isEditorFocused = true
+            isChromeHidden = false
+            Task { @MainActor in
+                await Task.yield()
+                if mode == .typing, pendingFocusOnTypingAppear {
+                    pendingFocusOnTypingAppear = false
+                    isEditorFocused = true
+                }
+            }
+        }
     }
 
     private func switchToPhoto(_ nextPhotoID: String, consumeInitialWriteEntry: Bool = true) {
@@ -2873,11 +2889,14 @@ struct WritingPage: View {
         let names = state.selectedSharedOptions.map(\.name)
         let initials = state.selectedSharedOptions.prefix(2).compactMap { $0.avatarInitials.first }
         let source = DailySendImageSource.deferred { snapshotImage?.jpegData(compressionQuality: 0.9) }
-        if case .success = quickSend.enqueueSend(
+        if case .success(let item) = quickSend.enqueueSend(
             draft: draft, imageSource: source,
             recipientNames: names, avatarInitials: initials,
             hasPartnerShare: hasPartnerShareForQuickSend
         ) {
+            if isLocalOnlyPhoto, let localDeck {
+                router.retainRecentLocalDeckForUndo(localDeck, draftID: item.id)
+            }
             sentPlaneTrigger += 1
             isDismissing = true
             dismiss()
