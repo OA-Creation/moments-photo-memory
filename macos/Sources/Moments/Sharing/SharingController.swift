@@ -1606,10 +1606,12 @@ final class SharingController {
         pendingPhoneUnshareTrips.removeAll()
         if previousRole == .owner, let container = modelContainer {
             let ctx = ModelContext(container)
-            if (try? CrossDeviceSyncKeys.clearOwnerSharingScope(in: ctx)) == true { _ = ctx.saveOrReport() }
-            if phonePushOnly, !removingReceived {
-                let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID)
-                pendingPhoneSaved.remove(key); pendingPhoneDeleted.insert(key)
+            if (try? CrossDeviceSyncKeys.clearOwnerSharingScope(in: ctx)) == true {
+                _ = ctx.saveOrReport()
+                if phonePushOnly, !removingReceived {
+                    let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID)
+                    pendingPhoneSaved.remove(key); pendingPhoneDeleted.insert(key)
+                }
             }
         }
         partnerJoinedAt = nil
