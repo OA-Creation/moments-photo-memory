@@ -124,7 +124,8 @@ enum MemoryBookCollector {
         container: ModelContainer,
         collapseBursts: Bool = true,
         stackAnalysis: [String: PhotoStackAnalysis] = [:],
-        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled,
+        voiceMemoriesEnabled: Bool = VoiceMemoriesFlag.isEnabled
     ) throws -> Book {
         let context = ModelContext(container)
         let ids = trip.orderedItems.map(\.id)
@@ -135,6 +136,9 @@ enum MemoryBookCollector {
         let maskedPartnerPhotoIDs: Set<String> = Set(items.values.compactMap { item in
             BlindBoxVisibility.hasMaskedPartnerMemory(on: item, surface: .detail, enabled: ritualsEnabled) ? item.id : nil
         })
+        let voiceByMediaID: [String: [VoiceMemory]] = voiceMemoriesEnabled
+            ? try voiceMemoriesByMediaID(Array(items.keys), context: context)
+            : [:]
         let comments = try commentsByMemory(Set(memories.map(\.id)), context: context)
         let collection = try context.fetch(FetchDescriptor<CollectionMemory>())
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -165,8 +169,10 @@ enum MemoryBookCollector {
         }
         let preservedIDs: Set<String> = Set(items.values.compactMap { item in
             let hasMemory = !BlindBoxVisibility.unmaskedWrittenMemories(of: item, surface: .detail, enabled: ritualsEnabled).isEmpty
+            let hasVoice = voiceMemoriesEnabled
+                && !unmaskedVoiceTranscripts(for: item, voices: voiceByMediaID[item.id] ?? [], ritualsEnabled: ritualsEnabled).isEmpty
             let isFavorited = item.favorites.contains { $0.isFavorite }
-            return (hasMemory || isFavorited) ? item.id : nil
+            return (hasMemory || hasVoice || isFavorited) ? item.id : nil
         })
         let keptIDs: Set<String> = Set(collapseBurstIDs(ids, stacks: stackIndex, preservedIDs: preservedIDs))
 
@@ -205,10 +211,13 @@ enum MemoryBookCollector {
                 }
                 for snapshot in place.items {
                     guard keptIDs.contains(snapshot.id), let item = items[snapshot.id] else { continue }
-                    let photoMemories = BlindBoxVisibility.unmaskedWrittenMemories(
+                    var photoMemories = BlindBoxVisibility.unmaskedWrittenMemories(
                         of: item, surface: .detail, enabled: ritualsEnabled
                     ).map { memory in
                         MemoryBookMemory(text: memory.text, isOwn: memory.isOwn, comments: comments[memory.id] ?? [])
+                    }
+                    if voiceMemoriesEnabled, let voices = voiceByMediaID[item.id] {
+                        photoMemories.append(contentsOf: unmaskedVoiceTranscripts(for: item, voices: voices, ritualsEnabled: ritualsEnabled))
                     }
                     bookDay.photos.append(MemoryBookPhoto(id: item.id, date: snapshot.date, placeName: place.name, memories: photoMemories))
                 }
@@ -241,7 +250,8 @@ enum MemoryBookCollector {
     /// goes with its trip, else the earliest chapter it was added to.
     static func archive(
         container: ModelContainer,
-        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled,
+        voiceMemoriesEnabled: Bool = VoiceMemoriesFlag.isEnabled
     ) throws -> MemoryArchive.Input {
         let context = ModelContext(container)
         let memories = try context.fetch(FetchDescriptor<Memory>())
@@ -336,6 +346,30 @@ enum MemoryBookCollector {
                 }
             }
         }
+        if voiceMemoriesEnabled {
+            let voices = try context.fetch(FetchDescriptor<VoiceMemory>())
+                .filter { $0.transcript?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
+                .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
+            if !voices.isEmpty {
+                let voiceItems = try mediaItems(Array(Set(voices.map(\.mediaID))), context: context)
+                for (mediaID, group) in Dictionary(grouping: voices, by: \.mediaID) {
+                    guard let item = voiceItems[mediaID], item.deletedAt == nil else { continue }
+                    let entries = unmaskedVoiceTranscripts(for: item, voices: group, ritualsEnabled: ritualsEnabled)
+                    guard !entries.isEmpty else { continue }
+                    if photos[item.id] != nil {
+                        photos[item.id]?.photo.memories.append(contentsOf: entries)
+                    } else {
+                        let chapterID = item.tripID.flatMap { chapters[$0] == nil ? nil : $0 } ?? groupOfMedia[item.id]
+                        let dayKey = PhotoNoteDay.key(for: item)
+                        if let chapterID, let dayKey { chapters[chapterID]?.dayKeys.insert(dayKey) }
+                        photos[item.id] = MemoryArchive.Photo(
+                            chapterID: chapterID, dayKey: dayKey,
+                            photo: MemoryBookPhoto(id: item.id, date: item.effectiveCaptureDate, placeName: item.namedPlace, memories: entries)
+                        )
+                    }
+                }
+            }
+        }
         let collection = try context.fetch(FetchDescriptor<CollectionMemory>())
             .filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
@@ -385,6 +419,32 @@ enum MemoryBookCollector {
             }
         }
         return result
+    }
+
+    private static func voiceMemoriesByMediaID(_ ids: [String], context: ModelContext) throws -> [String: [VoiceMemory]] {
+        guard !ids.isEmpty else { return [:] }
+        var grouped: [String: [VoiceMemory]] = [:]
+        for start in stride(from: 0, to: ids.count, by: 400) {
+            let chunk = Array(ids[start..<min(ids.count, start + 400)])
+            for voice in try context.fetch(FetchDescriptor<VoiceMemory>(predicate: #Predicate { chunk.contains($0.mediaID) })) {
+                if voice.transcript?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                    grouped[voice.mediaID, default: []].append(voice)
+                }
+            }
+        }
+        for key in grouped.keys { grouped[key]?.sort { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) } }
+        return grouped
+    }
+
+    private static func unmaskedVoiceTranscripts(for item: MediaItem, voices: [VoiceMemory], ritualsEnabled: Bool) -> [MemoryBookMemory] {
+        guard !voices.isEmpty else { return [] }
+        let maskPartner = BlindBoxVisibility.hasMaskedPartnerMemory(on: item, surface: .detail, enabled: ritualsEnabled)
+            || (!item.hasOwnWrittenMemory && item.writtenMemories.contains { !$0.isOwn && $0.isSealedUntilBothWritten })
+        return voices.compactMap { voice in
+            guard let trimmed = voice.transcript?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+            let isOwn = AuthorNames.isLocal(voice.authorAccountID)
+            return (!isOwn && maskPartner) ? nil : MemoryBookMemory(text: trimmed, isOwn: isOwn, isVoiceTranscript: true)
+        }
     }
 
     /// Each memory's comments in reading order: a comment, then the answers
@@ -445,7 +505,9 @@ enum MemoryBookCollector {
         year: Int, container: ModelContainer, couple: RecapCouplePeople = RecapCouplePeople(),
         myPhotoIDs: Set<String> = [], partnerPhotoIDs: Set<String> = [], coverIDs: Set<String> = [],
         myName: String = "", partnerName: String = "", calendar: Calendar = .autoupdatingCurrent,
-        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled, snapshot preloaded: YearRecapLibrarySnapshot? = nil
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled,
+        voiceMemoriesEnabled: Bool = VoiceMemoriesFlag.isEnabled,
+        snapshot preloaded: YearRecapLibrarySnapshot? = nil
     ) async -> YearRecapPDFData? {
         let snapshot: YearRecapLibrarySnapshot
         if let preloaded { snapshot = preloaded }
@@ -464,9 +526,13 @@ enum MemoryBookCollector {
             }
             let memoryIDs = Set(itemsByID.values.flatMap { BlindBoxVisibility.unmaskedWrittenMemories(of: $0, surface: .detail, enabled: ritualsEnabled) }.map(\.id))
             let commentsByMemory = (try? commentsByMemory(memoryIDs, context: context)) ?? [:]
+            let voiceByMediaID = voiceMemoriesEnabled ? ((try? voiceMemoriesByMediaID(Array(itemsByID.keys), context: context)) ?? [:]) : [:]
             var photosByID: [String: MemoryBookPhoto] = [:], sources: [String: MemoryBookImages.Source] = [:], tzOffsets: [String: Int] = [:], rawStops: [(Date, String, Double, Double)] = []
             for item in itemsByID.values {
-                let memories = BlindBoxVisibility.unmaskedWrittenMemories(of: item, surface: .detail, enabled: ritualsEnabled).map { MemoryBookMemory(text: $0.text, isOwn: $0.isOwn, comments: commentsByMemory[$0.id] ?? []) }
+                var memories = BlindBoxVisibility.unmaskedWrittenMemories(of: item, surface: .detail, enabled: ritualsEnabled).map { MemoryBookMemory(text: $0.text, isOwn: $0.isOwn, comments: commentsByMemory[$0.id] ?? []) }
+                if voiceMemoriesEnabled, let voices = voiceByMediaID[item.id] {
+                    memories.append(contentsOf: unmaskedVoiceTranscripts(for: item, voices: voices, ritualsEnabled: ritualsEnabled))
+                }
                 let placeName = item.place.flatMap(PlaceDisplayName.preferredCityName(of:)) ?? item.namedPlace
                 photosByID[item.id] = MemoryBookPhoto(id: item.id, date: item.effectiveCaptureDate, placeName: placeName, memories: memories)
                 sources[item.id] = source(for: item)

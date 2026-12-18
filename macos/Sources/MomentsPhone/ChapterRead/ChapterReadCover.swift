@@ -574,6 +574,7 @@ struct ChapterReadTopBar: View {
     let activeFilterCount: Int
     let onBack: () -> Void
     let onFilter: () -> Void
+    var onSlideshow: (() -> Void)? = nil
     var onRename: (() -> Void)? = nil
     var onWriteTripMemory: (() -> Void)? = nil
     var hasManualCover: Bool = false
@@ -618,6 +619,11 @@ struct ChapterReadTopBar: View {
 
             GlassEffectContainer(spacing: ChapterReadTopBarLayout.controlSpacing) {
                 HStack(spacing: ChapterReadTopBarLayout.controlSpacing) {
+                    if let onSlideshow {
+                        PhoneChapterSlideshowButton(isCollapsed: isCollapsed, action: onSlideshow)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
                     filterButton
                         .fixedSize(horizontal: true, vertical: false)
 

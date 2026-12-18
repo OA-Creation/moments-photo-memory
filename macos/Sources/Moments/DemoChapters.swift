@@ -163,8 +163,10 @@ extension DemoSeeder {
         ]
         #if DEBUG
         let seedBlindBox: Bool = ProcessInfo.processInfo.arguments.contains("-MomentsUITestBlindBoxSeed")
+        let seedStamps: Bool = ProcessInfo.processInfo.arguments.contains("-MomentsUITestCoupleStamps")
         #else
         let seedBlindBox = false
+        let seedStamps = false
         #endif
         for (index, line) in lines.enumerated() {
             guard let photo = photos[line.photo], let taken = photo.captureDate else { continue }
@@ -181,6 +183,9 @@ extension DemoSeeder {
                 sealedUntilBothWritten: isSealedPartner ? true : nil
             )
             context.insert(memory)
+            if seedStamps, line.own, let kind: MemoryStampKind = line.photo == "D0017" ? .love : (line.photo == "D0029" ? .hug : nil) {
+                context.insert(MemoryStamp(memoryID: memory.id, accountID: demoPartnerAccountID, stampKindRaw: kind.rawValue, changedAt: written.addingTimeInterval(120)))
+            }
             // Synthetic conflict revision on D0003 for C10 ("Earlier versions")
             // tests and the release tour.
             if line.photo == "D0003", line.own {
