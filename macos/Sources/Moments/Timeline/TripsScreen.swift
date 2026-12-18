@@ -4011,6 +4011,7 @@ private struct TripDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.translationCoordinator) private var translationCoordinator
     @State private var exportingBook = false
+    @State private var showingSlideshow = false
     @State private var filmPanel: FilmPanel?
     @State private var filmSetupPopover = ClampedPopoverState()
     @State private var around: [TripNearbyDay] = []
@@ -4612,6 +4613,11 @@ private struct TripDetailView: View {
         // The window's back button returns to the shelf, or to where the
         // chapter was opened from.
         .toolbar {
+            if !trip.orderedItems.isEmpty {
+                ToolbarItem {
+                    ChapterSlideshowToolbarButton { showingSlideshow = true }
+                }
+            }
             if canShowFilmButton {
                 ToolbarItem {
                     FilmToolbarButton(chapterID: trip.id, panel: $filmPanel, setupPopover: filmSetupPopover)
@@ -4632,6 +4638,16 @@ private struct TripDetailView: View {
                         help: String(localized: "Merge, make a book or delete"),
                         style: .toolbar
                     ) {
+                        if !trip.orderedItems.isEmpty {
+                            TrailingMenuItem.action(
+                                title: String(localized: "Play Slideshow", table: "Review"),
+                                systemImage: "play.fill",
+                                identifier: "trips.more.slideshow"
+                            ) {
+                                showingSlideshow = true
+                            }
+                            TrailingMenuItem.divider
+                        }
                         if !trip.isUnsorted, let organize = actions.organizeChapterWithAI {
                             TrailingMenuItem.action(
                                 title: String(localized: "Let AI organize this chapter", table: "Settings"),
@@ -4744,6 +4760,18 @@ private struct TripDetailView: View {
                 .modelContext(modelContext)
         }
         .modifier(FilmPanels(trip: trip, title: TripText.name(trip), itemByID: itemByID, panel: $filmPanel, setupPopover: filmSetupPopover))
+        .modifier(ChapterSlideshowHost(
+            isPresented: $showingSlideshow,
+            trip: trip,
+            title: TripText.name(trip),
+            dateSpan: TripText.dateSpan(trip, locale: locale),
+            coverID: cover?.id,
+            itemByID: itemByID,
+            collectionMemories: memories,
+            isTogether: isTogether,
+            myName: myName,
+            partnerName: partnerName
+        ))
         .task(id: trip.id) {
             epigraphRef = ChapterEpigraphStore.epigraphRef(for: trip.id)
             freshPromptDismissed = ChapterFreshPrompt.isDismissed(for: trip.id)

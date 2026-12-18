@@ -110,7 +110,7 @@ private struct PhoneSessionView: View {
                     session.syncSharedChapterIDs()
                     await session.shelf.refresh()
                     session.noteChaptersLoaded()
-                    router.retryPending(in: session.shelf)
+                    router.retryPending(in: session.shelf, dailyCirclesEnabled: session.daily.isDailyCirclesEnabled)
                     checkForNewPartnerActivity()
                 }
                 .task(id: session.people.buildKey) {
@@ -518,9 +518,11 @@ private struct PhoneSessionView: View {
                 WritingPage(photoID: photoID, memoryID: memoryID, opensForWriting: opensForWriting)
                     .phoneInteractivePopEnabled()
             case .dailyFeed(let momentID):
-                DailyFeedPage(initialMomentID: momentID)
-                    .phoneInteractivePopEnabled()
-                    .phoneSidewaysSwipeGuard()
+                if session.daily.isDailyCirclesEnabled {
+                    DailyFeedPage(initialMomentID: momentID)
+                        .phoneInteractivePopEnabled()
+                        .phoneSidewaysSwipeGuard()
+                }
             case .recentLocalPhoto(let localPhotoID, let opensForWriting):
                 WritingPage(
                     photoID: localPhotoID,
