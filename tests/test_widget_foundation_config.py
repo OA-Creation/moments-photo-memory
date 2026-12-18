@@ -540,6 +540,7 @@ class WidgetFoundationConfigTests(unittest.TestCase):
 
     def test_release_scripts_reject_bad_app_group_and_mismatched_extension_versions(self):
         import os
+        import re
         import shutil
         import subprocess
         import tempfile
@@ -588,7 +589,8 @@ class WidgetFoundationConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             head, tail = base_project.split("  MomentsMacWidgets:\n", 1)
-            mutated_project = head + "  MomentsMacWidgets:\n" + tail.replace('MARKETING_VERSION: "1.0.2"', 'MARKETING_VERSION: "9.9.9"', 1)
+            mutated_project = head + "  MomentsMacWidgets:\n" + re.sub(r'MARKETING_VERSION: "[^"]+"', 'MARKETING_VERSION: "9.9.9"', tail, count=1)
+            self.assertNotEqual(mutated_project, base_project)
             repo = make_temp_repo(tmp_path, base_signing, mutated_project)
             res = run_dry(repo, "release_mac.sh", tmp_path / "out.noindex" / "mac")
             self.assertNotEqual(res.returncode, 0)
@@ -599,7 +601,8 @@ class WidgetFoundationConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             head, tail = base_project.split("  MomentsPhoneWidgets:\n", 1)
-            mutated_project = head + "  MomentsPhoneWidgets:\n" + tail.replace('MARKETING_VERSION: "1.0.2"', 'MARKETING_VERSION: "9.9.9"', 1)
+            mutated_project = head + "  MomentsPhoneWidgets:\n" + re.sub(r'MARKETING_VERSION: "[^"]+"', 'MARKETING_VERSION: "9.9.9"', tail, count=1)
+            self.assertNotEqual(mutated_project, base_project)
             repo = make_temp_repo(tmp_path, base_signing, mutated_project)
             res = run_dry(repo, "release_ios.sh", tmp_path / "out.noindex" / "ios")
             self.assertNotEqual(res.returncode, 0)
@@ -610,7 +613,8 @@ class WidgetFoundationConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             head, tail = base_project.split("  MomentsShareExtension:\n", 1)
-            mutated_project = head + "  MomentsShareExtension:\n" + tail.replace('MARKETING_VERSION: "1.0.2"', 'MARKETING_VERSION: "9.9.9"', 1)
+            mutated_project = head + "  MomentsShareExtension:\n" + re.sub(r'MARKETING_VERSION: "[^"]+"', 'MARKETING_VERSION: "9.9.9"', tail, count=1)
+            self.assertNotEqual(mutated_project, base_project)
             repo = make_temp_repo(tmp_path, base_signing, mutated_project)
             res = run_dry(repo, "release_ios.sh", tmp_path / "out.noindex" / "ios-share")
             self.assertNotEqual(res.returncode, 0)
