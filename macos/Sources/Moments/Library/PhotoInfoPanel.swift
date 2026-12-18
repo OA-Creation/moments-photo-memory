@@ -57,6 +57,7 @@ struct PhotoInfoPanel: View {
     @State private var faceMenuOrder = FaceMenuOrder()
     @State private var dayWeather: DayWeatherSnapshot?
     @State private var weatherSettingsToken = 0
+    @State private var isVoiceInteractionActive = false
     @FocusState private var field: Field?
 
     private let weatherService: WeatherKitService?
@@ -177,7 +178,8 @@ struct PhotoInfoPanel: View {
                             isLarge: true,
                             autoFocusReply: autoFocusReply,
                             onConsumeAutoFocusReply: onConsumeAutoFocusReply,
-                            personNames: protectedPersonNames
+                            personNames: protectedPersonNames,
+                            onVoiceInteractionChanged: { isVoiceInteractionActive = $0 }
                         )
                     } else {
                         MergedPhotoMemories(
@@ -186,7 +188,8 @@ struct PhotoInfoPanel: View {
                             state: libraryState,
                             autoFocusReply: autoFocusReply,
                             onConsumeAutoFocusReply: onConsumeAutoFocusReply,
-                            personNames: protectedPersonNames
+                            personNames: protectedPersonNames,
+                            onVoiceInteractionChanged: { isVoiceInteractionActive = $0 }
                         )
                     }
                 }
@@ -249,12 +252,14 @@ struct PhotoInfoPanel: View {
             // The AI or another screen corrected the place while the field was idle.
             if field != .place { placeText = name ?? "" }
         }
-        .onChange(of: field) { _, value in isEditing = value != nil }
+        .onChange(of: field) { _, value in isEditing = value != nil || isVoiceInteractionActive }
+        .onChange(of: isVoiceInteractionActive) { _, value in isEditing = field != nil || value }
         // Paging away while typing: keep what was typed and give the keys back.
         .onDisappear {
             commitPlace()
             if isRenamingTrip || isCreatingTrip { commitTripName() }
             if let id = namingFaceID, let face = faces.first(where: { $0.id == id }) { commitFaceName(face) }
+            isVoiceInteractionActive = false
             isEditing = false
         }
     }
@@ -993,6 +998,7 @@ private struct MergedPhotoMemories: View {
     var autoFocusReply = false
     var onConsumeAutoFocusReply: (() -> Void)? = nil
     var personNames: [String] = []
+    var onVoiceInteractionChanged: ((Bool) -> Void)? = nil
 
     var body: some View {
         let merged = PhotoInfoPanel.mergedMemoryState(primary: primary, counterparts: counterparts)
@@ -1037,6 +1043,13 @@ private struct MergedPhotoMemories: View {
                         autoReplyMemoryID: autoReplyID
                     )
                 }
+            }
+            if VoiceMemoriesFlag.isEnabled {
+                MacPartnerVoiceSection(
+                    mediaIDs: [primary.id] + counterparts.map(\.id), showsPartnerHeader: !showsNames,
+                    partnerName: AuthorNames.label(isOwn: false, myName: myName, partnerName: partnerName),
+                    glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName, personNames: personNames)
+                )
             }
             if !includesEditableOwn {
                 ownEditorSection(
@@ -1169,6 +1182,7 @@ private struct MergedPhotoMemories: View {
                     : nil,
                 commitTrigger: blindBoxCommitTrigger
             )
+            .modifier(MacOwnMemoryVoiceModifier(targetMediaID: targetItem.id, mediaIDs: [primary.id] + counterparts.map(\.id), onInteractionChanged: onVoiceInteractionChanged))
             if ritualsEnabled {
                 MacRevealTogetherControls(
                     item: targetItem,
