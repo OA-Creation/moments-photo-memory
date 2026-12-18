@@ -216,6 +216,10 @@ final class SharingController {
     /// Wired by `PhoneSession` to record the new account's mark and transition
     /// `status.connection = .otherAccount` immediately on foreign account switch.
     @ObservationIgnored var onForeignAccountDetected: (@MainActor (String) -> Void)?
+    /// Called when partner-received data or account sync state is cleared
+    /// (leaving/ending a share, replacing a stale share, or switching iCloud
+    /// accounts). Defaults to `TranslationSyncBridge.invalidateSharedForShareOrAccountReset()`.
+    @ObservationIgnored var onTranslationReset: (@MainActor () -> Void)?
     /// Serializes sibling-engine teardown on `.accountChange(.signOut)` ahead
     /// of `requestAccountCheck(.fetchUserID)` so teardown never races with a
     /// freshly rebuilt engine on the same sync directory.
@@ -612,11 +616,20 @@ final class SharingController {
         await inFlightSync?.value
         runningSync = nil
         await dropAccount()
+        invalidateTranslationsForReset()
         pendingPhoneSaved.removeAll()
         pendingPhoneDeleted.removeAll()
         unsyncedChanges = SyncLocalChanges()
         if let foreignAccountID {
             onForeignAccountDetected?(foreignAccountID)
+        }
+    }
+
+    private func invalidateTranslationsForReset() {
+        if let onTranslationReset {
+            onTranslationReset()
+        } else {
+            TranslationSyncBridge.invalidateSharedForShareOrAccountReset()
         }
     }
 
@@ -1086,9 +1099,13 @@ final class SharingController {
     /// forgetting or resetting any files on disk: each account keeps its own
     /// sync folder so signing back in resumes where it left off.
     private func dropAccount() async {
+        let hadActiveAccount = accounts != nil || !activeEngines.isEmpty
         ownPreviewSyncTask?.cancel()
         ownPreviewSyncTask = nil
         await stopEnginesPreservingDiskState()
+        if hadActiveAccount {
+            invalidateTranslationsForReset()
+        }
         settingsStore = nil
         settings = SyncStateStore.Settings()
         accounts = nil
@@ -1430,6 +1447,7 @@ final class SharingController {
                 partnerTripsEpoch.withLock { $0 &+= 1 }
             }
         }
+        invalidateTranslationsForReset()
         settings = SyncStateStore.Settings()
         do {
             try settingsStore?.saveSettings(settings)
@@ -2209,6 +2227,7 @@ final class SharingController {
         } catch {
             MomentsLog.error(.sharing, "accept-clear-received-failed", error: error)
         }
+        invalidateTranslationsForReset()
         if effectiveSyncScaleEnabled {
             partnerTripsEpoch.withLock { $0 &+= 1 }
         }
