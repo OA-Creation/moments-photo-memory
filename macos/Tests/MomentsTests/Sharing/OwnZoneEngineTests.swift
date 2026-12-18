@@ -1128,6 +1128,972 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertFalse(afterForget, "stopAndForget() must reset zoneSavedByEngine")
     }
 
+    // MARK: - Q5 A: phonePushOnly on-demand moments-own creation & SyncDeviceRegistry unlock
+
+    @MainActor
+    func testPhonePushOnlyFreshLaunchCreatesOwnZoneOnceAndSendsPendingSave() async throws {
+        for dailyCircles in [false, true] {
+            let label = dailyCircles ? "batched" : "seq"
+            let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+            containers.append(modelContainer)
+            let ctx = modelContainer.mainContext
+
+            let key = Data(repeating: 0x71, count: 32)
+            let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+            let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner")
+            let ownFolder = folder.appending(path: "phone-q5a-\(label)-own", directoryHint: .isDirectory)
+            let previewsFolder = folder.appending(path: "phone-q5a-\(label)-previews", directoryHint: .isDirectory)
+
+            let fake = FakeCloudSyncBackend()
+            let engine = try CloudSyncEngine.makeForTesting(
+                container: modelContainer,
+                scope: .privateDatabase,
+                zones: [
+                    CloudSyncEngine.ZoneRegistration(
+                        space: .own,
+                        zoneID: ownZoneID,
+                        stateFolder: ownFolder,
+                        phonePushOnly: true,
+                        isPartner: false,
+                        isOwner: false,
+                        recordNameKey: key
+                    )
+                ],
+                accounts: accounts,
+                previews: SharedPreviewFiles(folder: previewsFolder),
+                deviceID: "dev-fresh-phone-\(label)",
+                dailyCirclesEnabled: { dailyCircles }
+            )
+            await engine.testAttachFakeSyncBackend(fake)
+            await engine.start()
+
+            // Fresh start with zero pending saves must NEVER create moments-own or probe CloudKit.
+            XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 0, "start() must never blindly create moments-own (\(label))")
+            _ = await engine.syncNow(readZone: false)
+            XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 0, "empty phone must never create moments-own (\(label))")
+            XCTAssertEqual(fake.directReadAttemptCount(for: ownZoneID), 0, "empty phone must not probe moments-own (\(label))")
+
+            // Queue explicit own-zone saves (private trip, photo, memory, and ownerSharingScope).
+            let trip = Trip(id: "lab-phone-private-\(label)", name: "Private Walk", updatedAt: t0, updatedBy: MomentsAccount.localID)
+            let photo = MediaItem(
+                id: "m-priv-\(label)", captureDate: t0, kind: .photo, source: .file,
+                tripID: trip.id, updatedAt: t0, updatedBy: MomentsAccount.localID
+            )
+            photo.ownerAccountID = MomentsAccount.localID
+            photo.trip = trip
+            let memory = Memory(
+                id: "mem-priv-\(label)", text: "Quiet alley", author: .me,
+                authorAccountID: MomentsAccount.localID, createdAt: t0, updatedAt: t0,
+                updatedBy: MomentsAccount.localID, mediaItem: photo
+            )
+            var ledger = OwnerSharingScopeLedger(shareEpoch: OwnerSharingScopeLedger.shareEpoch(from: t0))
+            ledger.record(tripID: "t-shared-1", shared: true, at: t0)
+            let scopeEncoded = try XCTUnwrap(CrossDeviceSyncKeys.encodeOwnerSharingScope(ledger))
+            let scopePayload = try XCTUnwrap(LibraryDecisions.encode(scopeEncoded))
+            let scopeDecision = LocalDecision(key: CrossDeviceSyncKeys.ownerSharingScopeKey, value: scopePayload, updatedAt: t0)
+            ctx.insert(trip); ctx.insert(photo); ctx.insert(memory); ctx.insert(scopeDecision)
+            try ctx.save()
+
+            let savedKeys: Set<SyncRecordKey> = [
+                SyncRecordKey(.trip, trip.id),
+                SyncRecordKey(.mediaItem, photo.id),
+                SyncRecordKey(.memory, memory.id),
+                SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID),
+            ]
+            await engine.phoneSyncPrepare(saved: savedKeys, deleted: [])
+
+            let maySendBefore = await engine.testFormatsMaySend(for: .own)
+            XCTAssertFalse(maySendBefore, "SyncDeviceRegistry must stay locked until moments-own is probed/created (\(label))")
+
+            // Sync pass: probes moments-own -> Zone Not Found -> creates moments-own ONCE -> unlocks SyncDeviceRegistry -> uploads records.
+            let ran = await engine.syncNow(readZone: false)
+            XCTAssertTrue(ran)
+            XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 1, "moments-own must be created exactly once (\(label))")
+            XCTAssertTrue(fake.hasZone(ownZoneID), "moments-own must exist in fake database (\(label))")
+            let maySendAfter = await engine.testFormatsMaySend(for: .own)
+            XCTAssertTrue(maySendAfter, "SyncDeviceRegistry must unlock once moments-own exists (\(label))")
+
+            let uploadedRecords = fake.records(in: ownZoneID)
+            let uploadedIDs = Set(uploadedRecords.compactMap { $0.encryptedValues[SyncSchema.idField] as? String })
+            XCTAssertTrue(uploadedIDs.contains(trip.id), "private trip must be uploaded to moments-own (\(label))")
+            XCTAssertTrue(uploadedIDs.contains(photo.id), "private photo must be uploaded to moments-own (\(label))")
+            XCTAssertTrue(uploadedIDs.contains(memory.id), "private memory must be uploaded to moments-own (\(label))")
+            XCTAssertTrue(uploadedIDs.contains(CrossDeviceSyncKeys.ownerSharingScopeRecordID), "ownerSharingScope must be uploaded to moments-own (\(label))")
+            XCTAssertTrue(uploadedRecords.contains { $0.recordType == SyncSchema.deviceRecordType }, "device registration must be uploaded (\(label))")
+            let pendingAfterFirst = await engine.testPendingKeys(for: ownZoneID)
+            XCTAssertTrue(pendingAfterFirst.saves.isEmpty, "all pending saves must drain after upload (\(label))")
+
+            // Follow-up own-zone save and sync passes must NEVER create moments-own a second time.
+            let secondMemory = Memory(
+                id: "mem-priv-2-\(label)", text: "Second note", author: .me,
+                authorAccountID: MomentsAccount.localID, createdAt: t0.addingTimeInterval(30),
+                updatedAt: t0.addingTimeInterval(30), updatedBy: MomentsAccount.localID, mediaItem: photo
+            )
+            ctx.insert(secondMemory)
+            try ctx.save()
+            await engine.phoneSyncPrepare(saved: [SyncRecordKey(.memory, secondMemory.id)], deleted: [])
+            _ = await engine.syncNow(readZone: false)
+            _ = await engine.syncNow(readZone: true)
+
+            XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 1, "moments-own must still have been created exactly once (\(label))")
+            let uploadedIDsAfterSecond = Set(fake.records(in: ownZoneID).compactMap { $0.encryptedValues[SyncSchema.idField] as? String })
+            XCTAssertTrue(uploadedIDsAfterSecond.contains(secondMemory.id), "subsequent own-zone save must upload directly (\(label))")
+
+            await engine.stop()
+        }
+    }
+
+    @MainActor
+    func testPhonePushOnlyOwnerAfterRebuildEnginesCreatesOwnZoneOnDirectReadZoneNotFound() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let key = Data(repeating: 0x72, count: 32)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner")
+        let sharedFolder = folder.appending(path: "ps3-owner-shared", directoryHint: .isDirectory)
+        let ownFolder = folder.appending(path: "ps3-owner-own", directoryHint: .isDirectory)
+
+        // Simulate post-rebuildEngines: moments-shared exists on CloudKit and already saved engine-private.state,
+        // so startedFromSavedState == true while moments-own does NOT exist yet on CloudKit.
+        let sharedStateStore = try SyncStateStore(folder: sharedFolder)
+        try sharedStateStore.saveEngineState(Data("opaque-saved-state".utf8), for: .privateDatabase)
+
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZoneID])
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .shared,
+                    zoneID: sharedZoneID,
+                    stateFolder: sharedFolder,
+                    phonePushOnly: true,
+                    isPartner: false,
+                    isOwner: true,
+                    ownerSharedTripIDsProvider: { ["lab-phone-shared"] }
+                ),
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: ownFolder,
+                    phonePushOnly: true,
+                    isPartner: false,
+                    isOwner: true,
+                    ownerSharedTripIDsProvider: { ["lab-phone-shared"] },
+                    recordNameKey: key
+                ),
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "ps3-owner-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-ps3-owner-phone"
+        )
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+
+        let privateTrip = Trip(id: "lab-phone-private", name: "Private Trip", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        var ledger = OwnerSharingScopeLedger(shareEpoch: OwnerSharingScopeLedger.shareEpoch(from: t0))
+        ledger.record(tripID: "lab-phone-shared", shared: true, at: t0)
+        let scopeEncoded = try XCTUnwrap(CrossDeviceSyncKeys.encodeOwnerSharingScope(ledger))
+        let scopeDecision = LocalDecision(
+            key: CrossDeviceSyncKeys.ownerSharingScopeKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(scopeEncoded)),
+            updatedAt: t0
+        )
+        ctx.insert(privateTrip); ctx.insert(scopeDecision)
+        try ctx.save()
+
+        await engine.phoneSyncPrepare(
+            saved: [
+                SyncRecordKey(.trip, privateTrip.id),
+                SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID),
+            ],
+            deleted: []
+        )
+        _ = await engine.syncNow(readZone: false)
+
+        XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 1, "direct-read Zone Not Found must create moments-own exactly once")
+        let ownIDs = Set(fake.records(in: ownZoneID).compactMap { $0.encryptedValues[SyncSchema.idField] as? String })
+        XCTAssertTrue(ownIDs.contains("lab-phone-private"), "lab-phone-private must reach moments-own")
+        XCTAssertTrue(ownIDs.contains(CrossDeviceSyncKeys.ownerSharingScopeRecordID), "ownerSharingScope must reach moments-own")
+        await engine.stop()
+    }
+
+    @MainActor
+    func testPhonePushOnlyPartnerNeverCreatesOrWritesOwnZone() async throws {
+        XCTAssertFalse(
+            CloudSyncEngine.shouldCreateOwnZoneOnZoneNotFound(
+                scope: .privateDatabase,
+                phonePushOnly: true,
+                hasSavedBases: false,
+                zonePendingDeletion: false,
+                hasPendingSaves: true,
+                isPartner: true
+            ),
+            "Q5 A must never allow a partner phone to create moments-own"
+        )
+
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let key = Data(repeating: 0x73, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-partner", partnerAccountID: "_synthetic-owner")
+        let partnerOwnFolder = folder.appending(path: "partner-q5a-own", directoryHint: .isDirectory)
+
+        let trip = Trip(id: "t-partner-private", name: "Partner Private", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let photo = MediaItem(
+            id: "m-partner-private", captureDate: t0, kind: .photo, source: .file,
+            tripID: trip.id, updatedAt: t0, updatedBy: MomentsAccount.localID
+        )
+        photo.ownerAccountID = MomentsAccount.localID
+        photo.trip = trip
+        let note = CollectionMemory(
+            id: "cm-partner-private", scope: .trip, scopeKey: trip.id,
+            text: "Private note", authorAccountID: MomentsAccount.localID, createdAt: t0
+        )
+        ctx.insert(trip); ctx.insert(photo); ctx.insert(note)
+        try ctx.save()
+
+        let fake = FakeCloudSyncBackend()
+        let partnerEngine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: partnerOwnFolder,
+                    phonePushOnly: true,
+                    isPartner: true,
+                    isOwner: false,
+                    othersTripsProvider: { [] },
+                    sharedZoneReadyProvider: { true },
+                    recordNameKey: key
+                )
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "partner-q5a-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-partner-phone"
+        )
+        await partnerEngine.testAttachFakeSyncBackend(fake)
+        await partnerEngine.start()
+
+        await partnerEngine.phoneSyncPrepare(
+            saved: [
+                SyncRecordKey(.trip, trip.id),
+                SyncRecordKey(.mediaItem, photo.id),
+                SyncRecordKey(.collectionMemory, note.id),
+            ],
+            deleted: [],
+            sharedZoneReady: true
+        )
+        let pending = await partnerEngine.testPendingKeys(for: ownZoneID)
+        XCTAssertFalse(pending.saves.isEmpty, "test precondition: partner own slot has pending saves")
+
+        // 1. Fresh partner launch (no saved state) must never probe, create, or write moments-own.
+        _ = await partnerEngine.syncNow(readZone: true)
+        XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 0, "partner phone must NEVER create moments-own on fresh launch")
+        XCTAssertFalse(fake.hasZone(ownZoneID))
+        XCTAssertTrue(fake.records(in: ownZoneID).isEmpty, "partner phone must NEVER write records to moments-own")
+        let partnerMaySendFresh = await partnerEngine.testFormatsMaySend(for: .own)
+        XCTAssertFalse(partnerMaySendFresh)
+
+        // 2. Even if startedFromSavedState is true and direct-read hits Zone Not Found, partner must NEVER create moments-own.
+        await partnerEngine.stop()
+        let partnerStateStore = try SyncStateStore(folder: partnerOwnFolder)
+        try partnerStateStore.saveEngineState(Data("partner-saved-state".utf8), for: .privateDatabase)
+        await partnerEngine.start()
+        _ = await partnerEngine.syncNow(readZone: true)
+        let directReadWantsSave = await partnerEngine.testHandleDirectReadTokenFailure(CKError(.zoneNotFound), in: .own)
+        XCTAssertFalse(directReadWantsSave, "direct-read Zone Not Found must NEVER queue saveZone for partner")
+        await partnerEngine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: ownZoneID)
+        _ = await partnerEngine.syncNow(readZone: false)
+
+        XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 0, "partner phone must NEVER create moments-own on Zone Not Found")
+        XCTAssertFalse(fake.hasZone(ownZoneID))
+        XCTAssertTrue(fake.records(in: ownZoneID).isEmpty)
+        let partnerMaySendAfter = await partnerEngine.testFormatsMaySend(for: .own)
+        XCTAssertFalse(partnerMaySendAfter)
+        await partnerEngine.stop()
+    }
+
+    @MainActor
+    func testPhonePushOnlyFreshLaunchRespectsExistingMacNewerFormatAndDeleteGuards() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let key = Data(repeating: 0x74, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil)
+
+        let trip = Trip(id: "t-format-guard", name: "Guarded Trip", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ctx.insert(trip)
+        try ctx.save()
+
+        // Part A: Mac already created moments-own with a newer SyncFormat device entry.
+        // Fresh phone probe must read it, set needsUpdate, NEVER call saveZone, and send ZERO records.
+        let futureDevice = SyncDeviceRegistration(
+            deviceID: "mac-future",
+            platform: "macOS",
+            appVersion: "9.9.0",
+            reads: SyncFormat.current + 1,
+            writes: SyncFormat.current + 1,
+            lastSeen: t0
+        )
+        let futureDeviceCK = CloudKitRecordCoding.ckRecord(
+            device: futureDevice,
+            zoneID: ownZoneID,
+            systemFields: nil,
+            currentAccountID: "_synthetic-owner"
+        )
+        let fakeWithFutureMac = FakeCloudSyncBackend(initialZones: [ownZoneID], initialRecords: [futureDeviceCK])
+        let formatEngine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "format-guard-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    recordNameKey: key
+                )
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "format-guard-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-old-phone"
+        )
+        await formatEngine.testAttachFakeSyncBackend(fakeWithFutureMac)
+        await formatEngine.start()
+        await formatEngine.phoneSyncPrepare(saved: [SyncRecordKey(.trip, trip.id)], deleted: [])
+        _ = await formatEngine.syncNow(readZone: false)
+
+        XCTAssertEqual(fakeWithFutureMac.zoneSaveCount(for: ownZoneID), 0, "existing Mac zone must not be re-saved")
+        let needsUpdate = await formatEngine.status(for: .own).needsUpdate
+        XCTAssertTrue(needsUpdate, "phone probe must detect Mac's newer SyncFormat and lock sending")
+        XCTAssertEqual(fakeWithFutureMac.records(in: ownZoneID).count, 1, "phone must write ZERO records into a newer-format zone")
+        await formatEngine.stop()
+
+        // Part B: zonePendingDeletion and userDeletedZone must still block phonePushOnly own-zone creation.
+        let fakeDeleteGuard = FakeCloudSyncBackend()
+        let guardEngine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "delete-guard-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    recordNameKey: key
+                )
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "delete-guard-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-delete-guard"
+        )
+        await guardEngine.testAttachFakeSyncBackend(fakeDeleteGuard)
+        await guardEngine.start()
+        await guardEngine.phoneSyncPrepare(saved: [SyncRecordKey(.trip, trip.id)], deleted: [])
+        try await guardEngine.setZonePendingDeletion(true, zoneID: ownZoneID)
+        _ = await guardEngine.syncNow(readZone: true)
+        XCTAssertEqual(fakeDeleteGuard.zoneSaveCount(for: ownZoneID), 0, "zonePendingDeletion must block on-demand creation")
+        XCTAssertFalse(fakeDeleteGuard.hasZone(ownZoneID))
+
+        try await guardEngine.setZonePendingDeletion(false, zoneID: ownZoneID)
+        let wantsSaveOnUserDeleted = await guardEngine.testHandleDirectReadTokenFailure(CKError(.userDeletedZone), in: .own)
+        XCTAssertFalse(wantsSaveOnUserDeleted, "userDeletedZone must NEVER create moments-own on phonePushOnly")
+        XCTAssertEqual(fakeDeleteGuard.zoneSaveCount(for: ownZoneID), 0)
+        await guardEngine.stop()
+    }
+
+    // MARK: - MF-B1 & MF-B2: Mac-vs-iPhone saveZone race & didFetchChanges stale-flag cleanup
+
+    @MainActor
+    func testPhonePushOnlySaveZoneRaceWithNewerMacFormatBlocksUpload() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let key = Data(repeating: 0x75, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil)
+
+        let phoneTrip = Trip(id: "t-phone-raced-fmt2", name: "Phone Trip", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ctx.insert(phoneTrip)
+        try ctx.save()
+
+        // Mac creates moments-own with a format-2 device registration and format-2 trip
+        // right between iPhone's initial .zoneNotFound probe and iPhone's queued .saveZone.
+        let futureFormat = SyncFormat.current + 1
+        let macDevice = SyncDeviceRegistration(
+            deviceID: "mac-raced-fmt2",
+            platform: "macOS",
+            appVersion: "9.9.0",
+            reads: futureFormat,
+            writes: futureFormat,
+            lastSeen: t0
+        )
+        let macDeviceCK = CloudKitRecordCoding.ckRecord(
+            device: macDevice,
+            zoneID: ownZoneID,
+            systemFields: nil,
+            currentAccountID: "_synthetic-owner"
+        )
+        var macTripRec = SyncRecord(type: .trip, id: "t-mac-raced-fmt2")
+        macTripRec["name"] = .string("Mac Format-2 Trip")
+        macTripRec["updatedAt"] = .date(t0)
+        macTripRec[SyncSchema.idField] = .string("t-mac-raced-fmt2")
+        macTripRec[SyncSchema.formatField] = .int(futureFormat)
+        let macTripCK = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: macTripRec,
+                space: .own,
+                recordName: OwnZoneRecordName.make(type: .trip, wireID: "t-mac-raced-fmt2", key: key),
+                zoneID: ownZoneID,
+                systemFields: nil,
+                currentAccountID: "_synthetic-owner",
+                assetFileByField: { _, _ in nil }
+            )
+        )
+
+        let fake = FakeCloudSyncBackend(onBeforeSaveZones: { zoneIDs, backend in
+            if zoneIDs.contains(ownZoneID) {
+                backend.seedZone(ownZoneID)
+                backend.seedRecord(macDeviceCK)
+                backend.seedRecord(macTripCK)
+            }
+        })
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "race-fmt2-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    recordNameKey: key
+                )
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "race-fmt2-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-phone-raced-fmt2"
+        )
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+        await engine.phoneSyncPrepare(saved: [SyncRecordKey(.trip, phoneTrip.id)], deleted: [])
+
+        _ = await engine.syncNow(readZone: false)
+
+        let needsUpdate = await engine.status(for: .own).needsUpdate
+        let maySend = await engine.testFormatsMaySend(for: .own)
+        XCTAssertTrue(needsUpdate, "post-saveZone direct read must detect Mac's format-2 zone and set needsUpdate")
+        XCTAssertFalse(maySend, "SyncDeviceRegistry must remain locked when Mac raced with a newer format")
+        XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 1)
+        let recordsInZone = fake.records(in: ownZoneID)
+        XCTAssertEqual(recordsInZone.count, 2, "iPhone must upload ZERO records (0 OwnTrip, 0 SyncDevice) into Mac's format-2 zone")
+        let uploadedIDs = Set(recordsInZone.compactMap { $0.encryptedValues[SyncSchema.idField] as? String })
+        XCTAssertFalse(uploadedIDs.contains(phoneTrip.id), "iPhone format-1 trip must NOT be uploaded into Mac's format-2 zone")
+        XCTAssertFalse(
+            recordsInZone.contains { $0.recordID.recordName == "device-dev-phone-raced-fmt2" },
+            "iPhone format-1 SyncDevice must NOT be uploaded into Mac's format-2 zone"
+        )
+        await engine.stop()
+    }
+
+    @MainActor
+    func testPhonePushOnlySaveZoneRaceWithOlderMacFormatKeepsLowerWriteFormat() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let key = Data(repeating: 0x76, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil)
+
+        let phoneTrip = Trip(id: "t-phone-v2-build", name: "Phone Trip", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ctx.insert(phoneTrip)
+        try ctx.save()
+
+        // Active older Mac (reads=1, writes=1) creates moments-own right before newer iPhone (reads=2, oldestWritable=1) runs saveZones.
+        let olderMacDevice = SyncDeviceRegistration(
+            deviceID: "mac-raced-v1",
+            platform: "macOS",
+            appVersion: "1.0.0",
+            reads: 1,
+            writes: 1,
+            lastSeen: Date.now
+        )
+        let olderMacDeviceCK = CloudKitRecordCoding.ckRecord(
+            device: olderMacDevice,
+            zoneID: ownZoneID,
+            systemFields: nil,
+            currentAccountID: "_synthetic-owner"
+        )
+        var macTripRec = SyncRecord(type: .trip, id: "t-mac-v1")
+        macTripRec["name"] = .string("Older Mac Trip")
+        macTripRec["updatedAt"] = .date(t0)
+        macTripRec[SyncSchema.idField] = .string("t-mac-v1")
+        macTripRec[SyncSchema.formatField] = .int(1)
+        let macTripCK = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: macTripRec,
+                space: .own,
+                recordName: OwnZoneRecordName.make(type: .trip, wireID: "t-mac-v1", key: key),
+                zoneID: ownZoneID,
+                systemFields: nil,
+                currentAccountID: "_synthetic-owner",
+                assetFileByField: { _, _ in nil }
+            )
+        )
+
+        let fake = FakeCloudSyncBackend(onBeforeSaveZones: { zoneIDs, backend in
+            if zoneIDs.contains(ownZoneID) {
+                backend.seedZone(ownZoneID)
+                backend.seedRecord(olderMacDeviceCK)
+                backend.seedRecord(macTripCK)
+            }
+        })
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "race-older-mac-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    recordNameKey: key
+                )
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "race-older-mac-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-phone-v2-build"
+        )
+        await engine.testConfigureFormatCapabilities(for: .own, reads: 2, oldestWritable: 1)
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+        await engine.phoneSyncPrepare(saved: [SyncRecordKey(.trip, phoneTrip.id)], deleted: [])
+
+        _ = await engine.syncNow(readZone: false)
+
+        let recordsInZone = fake.records(in: ownZoneID)
+        let uploadedPhoneTrip = try XCTUnwrap(
+            recordsInZone.first { ($0.encryptedValues[SyncSchema.idField] as? String) == phoneTrip.id },
+            "iPhone pending trip must upload after reading older Mac's zone"
+        )
+        XCTAssertEqual(
+            CloudKitRecordCoding.format(of: uploadedPhoneTrip),
+            1,
+            "iPhone must write format 1 so it never bumps zoneFormat and locks out the active older Mac"
+        )
+        let uploadedPhoneDevice = try XCTUnwrap(
+            recordsInZone.first { $0.recordID.recordName == "device-dev-phone-v2-build" }
+        )
+        XCTAssertEqual(
+            uploadedPhoneDevice["writes"] as? Int64,
+            1,
+            "iPhone SyncDevice must register writes=1 when an active reads=1 Mac is already in moments-own"
+        )
+        let localTripIDs = Set((try ModelContext(modelContainer).fetch(FetchDescriptor<Trip>())).map(\.id))
+        XCTAssertTrue(localTripIDs.contains("t-mac-v1"), "Mac's trip must be fetched during the same syncNow pass")
+        await engine.stop()
+    }
+
+    @MainActor
+    func testPhonePushOnlySaveZoneRaceWithSameFormatMacReadsFirstWithoutOverwriteOrShadow() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let phoneKey = Data(repeating: 0x77, count: 32)
+        let macKey = Data(repeating: 0x88, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil)
+
+        // Phone queues a private trip AND an overlapping trip (older timestamp, nil overrideName) before sync.
+        let phoneTrip = Trip(id: "t-phone-raced", name: "Phone Trip", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let phoneOverlap = Trip(id: "t-overlap", name: "Overlap Base", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ctx.insert(phoneTrip); ctx.insert(phoneOverlap)
+        try ctx.save()
+
+        // Mac wins the race before saveZones, writing Mac's SyncDevice, t-mac-raced, and t-overlap
+        // (with Mac's overrideName and a distinct HMAC key so a blind send would create a shadow duplicate).
+        let macDevice = SyncDeviceRegistration(
+            deviceID: "mac-raced-same",
+            platform: "macOS",
+            appVersion: "1.1.0",
+            reads: SyncFormat.current,
+            writes: SyncFormat.current,
+            lastSeen: t0
+        )
+        let macDeviceCK = CloudKitRecordCoding.ckRecord(
+            device: macDevice,
+            zoneID: ownZoneID,
+            systemFields: nil,
+            currentAccountID: "_synthetic-owner"
+        )
+        var macOnlyRec = SyncRecord(type: .trip, id: "t-mac-raced")
+        macOnlyRec["name"] = .string("Mac Raced Trip")
+        macOnlyRec["updatedAt"] = .date(t0.addingTimeInterval(10))
+        macOnlyRec[SyncSchema.idField] = .string("t-mac-raced")
+        macOnlyRec[SyncSchema.formatField] = .int(SyncFormat.current)
+        let macOnlyCK = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: macOnlyRec,
+                space: .own,
+                recordName: OwnZoneRecordName.make(type: .trip, wireID: "t-mac-raced", key: macKey),
+                zoneID: ownZoneID,
+                systemFields: nil,
+                currentAccountID: "_synthetic-owner",
+                assetFileByField: { _, _ in nil }
+            )
+        )
+        var macOverlapRec = SyncRecord(type: .trip, id: "t-overlap")
+        macOverlapRec["name"] = .string("Overlap Base")
+        macOverlapRec["overrideName"] = .string("Mac Custom Title")
+        macOverlapRec["updatedAt"] = .date(t0.addingTimeInterval(20))
+        macOverlapRec[SyncSchema.idField] = .string("t-overlap")
+        macOverlapRec[SyncSchema.formatField] = .int(SyncFormat.current)
+        let macOverlapRecordName = OwnZoneRecordName.make(type: .trip, wireID: "t-overlap", key: macKey)
+        let macOverlapCK = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: macOverlapRec,
+                space: .own,
+                recordName: macOverlapRecordName,
+                zoneID: ownZoneID,
+                systemFields: nil,
+                currentAccountID: "_synthetic-owner",
+                assetFileByField: { _, _ in nil }
+            )
+        )
+
+        let fake = FakeCloudSyncBackend(onBeforeSaveZones: { zoneIDs, backend in
+            if zoneIDs.contains(ownZoneID) {
+                backend.seedZone(ownZoneID)
+                backend.seedRecord(macDeviceCK)
+                backend.seedRecord(macOnlyCK)
+                backend.seedRecord(macOverlapCK)
+            }
+        })
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "race-same-fmt-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    recordNameKey: phoneKey
+                )
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "race-same-fmt-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-phone-raced-same"
+        )
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+        await engine.phoneSyncPrepare(
+            saved: [SyncRecordKey(.trip, phoneTrip.id), SyncRecordKey(.trip, phoneOverlap.id)],
+            deleted: []
+        )
+
+        // Single syncNow(readZone: false) must read Mac's records BEFORE uploading iPhone's pending trip.
+        _ = await engine.syncNow(readZone: false)
+
+        let readCtx = ModelContext(modelContainer)
+        let localTrips = try readCtx.fetch(FetchDescriptor<Trip>())
+        let localByID = Dictionary(uniqueKeysWithValues: localTrips.map { ($0.id, $0) })
+        XCTAssertNotNil(localByID["t-mac-raced"], "Mac's trip must be fetched immediately, never skipped for the session")
+        XCTAssertEqual(localByID["t-overlap"]?.overrideName, "Mac Custom Title", "Mac's overrideName must NOT be clobbered")
+
+        let recordsInZone = fake.records(in: ownZoneID)
+        let uploadedPhoneTrip = try XCTUnwrap(
+            recordsInZone.first { ($0.encryptedValues[SyncSchema.idField] as? String) == phoneTrip.id }
+        )
+        XCTAssertEqual(CloudKitRecordCoding.format(of: uploadedPhoneTrip), SyncFormat.current)
+        let overlapRecords = recordsInZone.filter { ($0.encryptedValues[SyncSchema.idField] as? String) == "t-overlap" }
+        XCTAssertEqual(overlapRecords.count, 1, "reading first must populate Mac's recordName and prevent shadow duplicates")
+        XCTAssertEqual(overlapRecords.first?.recordID.recordName, macOverlapRecordName)
+        XCTAssertEqual(overlapRecords.first?.encryptedValues["overrideName"] as? String, "Mac Custom Title")
+        XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 1)
+        let isComplete = await engine.testIsZoneComplete(for: .own)
+        let maySend = await engine.testFormatsMaySend(for: .own)
+        XCTAssertTrue(isComplete)
+        XCTAssertTrue(maySend)
+        await engine.stop()
+    }
+
+    @MainActor
+    func testDidFetchChangesClearsStaleOwnZoneMissingRemotelyAndQueuedSaveZone() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let key = Data(repeating: 0x78, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil)
+
+        let trip = Trip(id: "t-mfb2", name: "MFB2 Trip", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ctx.insert(trip)
+        try ctx.save()
+
+        let fake = FakeCloudSyncBackend()
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "mfb2-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    recordNameKey: key
+                )
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "mfb2-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-phone-mfb2"
+        )
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+        await engine.phoneSyncPrepare(saved: [SyncRecordKey(.trip, trip.id)], deleted: [])
+
+        // Direct-read probe observes Zone Not Found -> arms ownZoneMissingRemotely and queues .saveZone(ownZoneID).
+        _ = await engine.readZoneDirectly()
+        XCTAssertEqual(fake.pendingZoneSaves, [ownZoneID], "test precondition: stale .saveZone must be queued after Zone Not Found")
+
+        // Before sendChanges runs, Mac creates moments-own and CKSyncEngine.fetchChanges() fetches it (.didFetchChanges).
+        fake.seedZone(ownZoneID)
+        await engine.testSimulateEngineFetchedZone(forZoneID: ownZoneID)
+
+        // MF-B2: .didFetchChanges with zoneFetched == true must clear stale .saveZone and ownZoneMissingRemotely.
+        XCTAssertTrue(fake.pendingZoneSaves.isEmpty, ".didFetchChanges must remove stale queued .saveZone(moments-own)")
+        _ = await engine.syncNow(readZone: false)
+        XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 0, "no redundant .saveZone may be issued once .didFetchChanges read moments-own")
+        let uploadedIDs = Set(fake.records(in: ownZoneID).compactMap { $0.encryptedValues[SyncSchema.idField] as? String })
+        XCTAssertTrue(uploadedIDs.contains(trip.id), "pending own-zone save must still upload cleanly")
+        await engine.stop()
+    }
+
+    // MARK: - Round D: Owner-Mac detects Owner-iPhone stopped sharing (refreshOwnerShare + directReadFailed)
+
+    @MainActor
+    func testRefreshOwnerShareEndsShareOnZoneNotFoundAndStaysSharedOnNetworkError() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let ownTrip = Trip(id: "t-own-keep", name: "Own Keep", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let sharedTrip = Trip(id: "t-shared-keep", name: "Shared Keep", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ctx.insert(ownTrip); ctx.insert(sharedTrip)
+        try ctx.save()
+
+        let key = Data(repeating: 0x79, count: 32)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: sharedZoneID)
+
+        func makeOwnerController(_ label: String) async throws -> (SharingController, SyncStateStore, CloudSyncEngine, OSAllocatedUnfairLock<Int>) {
+            let settingsStore = try SyncStateStore(folder: folder.appending(path: "roundD-\(label)-settings", directoryHint: .isDirectory))
+            let settings = SyncStateStore.Settings(
+                scope: .selectedTrips(["t-shared-keep"]),
+                partnerAccountID: "_synthetic-partner",
+                role: .owner,
+                zoneOwnerName: "_synthetic-owner",
+                sharingSince: t0
+            )
+            try settingsStore.saveSettings(settings)
+            let engine = try CloudSyncEngine.makeForTesting(
+                container: modelContainer,
+                scope: .privateDatabase,
+                zones: [
+                    .init(space: .shared, zoneID: sharedZoneID, stateFolder: folder.appending(path: "roundD-\(label)-shared", directoryHint: .isDirectory)),
+                    .init(space: .own, zoneID: ownZoneID, stateFolder: folder.appending(path: "roundD-\(label)-own", directoryHint: .isDirectory), recordNameKey: key),
+                ],
+                accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+                previews: SharedPreviewFiles(folder: folder.appending(path: "roundD-\(label)-previews", directoryHint: .isDirectory))
+            )
+            _ = await engine.reconcile(sharingScope: .selectedTrips(["t-shared-keep"]))
+            _ = await engine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0)
+            _ = await engine.testSendAndConfirmNextBatch(forZoneID: ownZoneID, now: t0)
+
+            let rebuilds = OSAllocatedUnfairLock(initialState: 0)
+            let controller = SharingController(phonePushOnly: false)
+            controller.testOnRebuildEngines = { _ in rebuilds.withLock { $0 += 1 } }
+            controller.testConfigureAccountSwitchState(
+                container: modelContainer,
+                accountID: "_synthetic-owner",
+                settingsStore: settingsStore,
+                settings: settings,
+                ownZoneKey: key,
+                privateEngine: engine
+            )
+            return (controller, settingsStore, engine, rebuilds)
+        }
+
+        // 1. Transient networkFailure / rateLimit / partialFailure(networkUnavailable) must keep phase == .shared(isOwner: true).
+        let (offlineController, offlineStore, offlineEngine, offlineRebuilds) = try await makeOwnerController("offline")
+        for transientError in [
+            CKError(.networkFailure),
+            CKError(.requestRateLimited),
+            CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: [shareID: CKError(.networkUnavailable)]]),
+        ] {
+            offlineController.testFetchOwnerShareOverride = { _ in throw transientError }
+            try await offlineController.testRefreshOwnerShare()
+            XCTAssertEqual(offlineController.phase, .shared(isOwner: true), "transient error \(transientError.code) must keep Owner-Mac shared")
+            XCTAssertEqual(offlineStore.loadSettings().role, .owner)
+            XCTAssertEqual(offlineRebuilds.withLock { $0 }, 0)
+        }
+        let offlineSharedKeys = await offlineEngine.currentZoneKeys(zoneID: sharedZoneID)
+        XCTAssertFalse(offlineSharedKeys.isEmpty)
+
+        // 2. zoneNotFound, userDeletedZone, and partialFailure(zoneNotFound) must end the share cleanly while keeping own data intact.
+        let goneCases: [(String, CKError)] = [
+            ("znf", CKError(.zoneNotFound)),
+            ("udz", CKError(.userDeletedZone)),
+            ("partial-znf", CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: [shareID: CKError(.zoneNotFound)]])),
+        ]
+        for (label, goneError) in goneCases {
+            let (controller, store, engine, rebuilds) = try await makeOwnerController(label)
+            let ownKeysBefore = await engine.currentZoneKeys(zoneID: ownZoneID)
+            XCTAssertFalse(ownKeysBefore.isEmpty)
+
+            controller.testFetchOwnerShareOverride = { _ in throw goneError }
+            try await controller.testRefreshOwnerShare()
+
+            XCTAssertEqual(controller.phase, .notShared, "refreshOwnerShare must end share on \(label)")
+            XCTAssertNil(store.loadSettings().role, "owner role must clear on \(label)")
+            XCTAssertTrue(controller.sharedTripIDs.isEmpty)
+            XCTAssertEqual(rebuilds.withLock { $0 }, 1, "ending share must rebuild engines to keep moments-own running (\(label))")
+            let ownKeysAfter = await engine.currentZoneKeys(zoneID: ownZoneID)
+            XCTAssertEqual(ownKeysAfter, ownKeysBefore, "moments-own bases must stay 100% intact (\(label))")
+            let ownPending = await engine.testPendingKeys(for: ownZoneID)
+            XCTAssertTrue(ownPending.deletes.isEmpty, "ending share must queue ZERO own-zone deletes (\(label))")
+        }
+        let survivingTripIDs = Set((try ModelContext(modelContainer).fetch(FetchDescriptor<Trip>())).map(\.id))
+        XCTAssertEqual(survivingTripIDs, ["t-own-keep", "t-shared-keep"], "owner local library must stay 100% intact")
+    }
+
+    @MainActor
+    func testOwnerMacPrivateDatabaseDirectReadZoneGoneEndsShareOnceWithoutRecreatingAndKeepsOwnIntact() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let ownTrip = Trip(id: "t-mac-own", name: "Mac Own", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let sharedTrip = Trip(id: "t-mac-shared", name: "Mac Shared", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ctx.insert(ownTrip); ctx.insert(sharedTrip)
+        try ctx.save()
+
+        let key = Data(repeating: 0x7A, count: 32)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner")
+
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZoneID, ownZoneID])
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZoneID, stateFolder: folder.appending(path: "roundD-mac-shared", directoryHint: .isDirectory)),
+                .init(space: .own, zoneID: ownZoneID, stateFolder: folder.appending(path: "roundD-mac-own", directoryHint: .isDirectory), recordNameKey: key),
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "roundD-mac-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-owner-mac-roundD"
+        )
+        let clock = OSAllocatedUnfairLock<Date>(initialState: t0)
+        let shareEndedCount = OSAllocatedUnfairLock(initialState: 0)
+        await engine.setShareEndedHandler { shareEndedCount.withLock { $0 += 1 } }
+        await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+
+        // Reconcile and complete initial Mac sync (pass 1 saves zones, pass 2 reads & uploads records)
+        // so both partnerShared and own hold confirmed bases before simulating Owner-iPhone stopSharing.
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-mac-shared"]))
+        _ = await engine.syncNow(readZone: false)
+        for _ in 0..<50 {
+            if !(await engine.testIsDirectReading()) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        clock.withLock { $0 = t0.addingTimeInterval(30) }
+        _ = await engine.syncNow(readZone: true)
+        let sharedKeysBefore = await engine.currentZoneKeys(zoneID: sharedZoneID)
+        let ownKeysBefore = await engine.currentZoneKeys(zoneID: ownZoneID)
+        XCTAssertTrue(sharedKeysBefore.contains(SyncRecordKey(.trip, "t-mac-shared")))
+        XCTAssertTrue(ownKeysBefore.contains(SyncRecordKey(.trip, "t-mac-own")))
+        let sharedZoneSavesBefore = fake.zoneSaveCount(for: sharedZoneID)
+
+        // 1. Transient direct-read errors must NEVER end the share.
+        for transient in [CKError(.networkFailure), CKError(.requestRateLimited), CKError(.changeTokenExpired)] {
+            await engine.testSimulateDirectReadZoneGone(transient, in: .shared)
+        }
+        XCTAssertEqual(shareEndedCount.withLock { $0 }, 0, "transient direct-read errors must never end owner share")
+        let sharedKeysAfterTransient = await engine.currentZoneKeys(zoneID: sharedZoneID)
+        XCTAssertEqual(sharedKeysAfterTransient, sharedKeysBefore)
+
+        // 2. Owner-iPhone deletes moments-shared remotely; a pending edit hitting handleZoneNotFound must NOT re-queue saveZone.
+        fake.removeZone(sharedZoneID)
+        sharedTrip.name = "Mac Pending Edit"
+        sharedTrip.updatedAt = t0.addingTimeInterval(30)
+        try ctx.save()
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-mac-shared"]))
+        await engine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: sharedZoneID)
+        XCTAssertFalse(fake.pendingZoneSaves.contains(sharedZoneID), "handleZoneNotFound must NOT re-queue saveZone when partnerShared already held bases")
+        XCTAssertEqual(fake.zoneSaveCount(for: sharedZoneID), sharedZoneSavesBefore)
+        XCTAssertEqual(shareEndedCount.withLock { $0 }, 0, "send-path handleZoneNotFound keeps existing non-ending contract")
+
+        // 3. Direct-read zone-gone on Owner-Mac private-DB partnerShared (with bases / fetchedSinceStart) ends the share ONCE,
+        //    never queues saveZone, and keeps moments-own + local library intact.
+        await engine.testSimulateDirectReadZoneGone(CKError(.zoneNotFound), in: .shared)
+        await engine.testSimulateDirectReadZoneGone(CKError(.zoneNotFound), in: .shared)
+        await engine.testSimulateDirectReadZoneGone(CKError(.userDeletedZone), in: .shared)
+
+        XCTAssertEqual(shareEndedCount.withLock { $0 }, 1, "owner Mac direct-read zone-gone must end share exactly once")
+        XCTAssertFalse(fake.pendingZoneSaves.contains(sharedZoneID), "must never queue saveZone for deleted moments-shared")
+        XCTAssertFalse(fake.hasZone(sharedZoneID), "moments-shared must not be recreated")
+        XCTAssertEqual(fake.zoneSaveCount(for: sharedZoneID), sharedZoneSavesBefore)
+        let sharedKeysAfterEnd = await engine.currentZoneKeys(zoneID: sharedZoneID)
+        let ownKeysAfterEnd = await engine.currentZoneKeys(zoneID: ownZoneID)
+        XCTAssertTrue(sharedKeysAfterEnd.isEmpty, "partnerShared slot state must be forgotten when share ends")
+        XCTAssertEqual(ownKeysAfterEnd, ownKeysBefore, "moments-own bases must stay 100% intact")
+        let ownPending = await engine.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(ownPending.deletes.isEmpty, "ending share must queue ZERO deletes in moments-own")
+        let survivingTripIDs = Set((try ModelContext(modelContainer).fetch(FetchDescriptor<Trip>())).map(\.id))
+        XCTAssertEqual(survivingTripIDs, ["t-mac-own", "t-mac-shared"], "local trips must stay 100% intact")
+        await engine.stop()
+
+        // 4. Fresh Owner-Mac private-DB partnerShared with NO bases, NO token, and !fetchedSinceStart must NOT end on zoneNotFound.
+        let freshFake = FakeCloudSyncBackend()
+        let freshEngine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZoneID, stateFolder: folder.appending(path: "roundD-fresh-shared", directoryHint: .isDirectory)),
+                .init(space: .own, zoneID: ownZoneID, stateFolder: folder.appending(path: "roundD-fresh-own", directoryHint: .isDirectory), recordNameKey: key),
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "roundD-fresh-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-owner-mac-fresh"
+        )
+        let freshEndedCount = OSAllocatedUnfairLock(initialState: 0)
+        await freshEngine.setShareEndedHandler { freshEndedCount.withLock { $0 += 1 } }
+        await freshEngine.testAttachFakeSyncBackend(freshFake)
+        await freshEngine.start()
+        await freshEngine.testSimulateDirectReadZoneGone(CKError(.zoneNotFound), in: .shared)
+        XCTAssertEqual(freshEndedCount.withLock { $0 }, 0, "fresh Owner-Mac partnerShared with no bases/token/fetch must not end on zoneNotFound")
+        await freshEngine.stop()
+    }
+
     @MainActor
     func testIncompleteLibraryListingKeepsZoneIncompleteAndBlocksStrayPreviewCleanup() async throws {
         let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
@@ -1806,5 +2772,183 @@ private final class MockOwnPreviewBackend: OwnPreviewCloudBackend, @unchecked Se
             try? await Task.sleep(nanoseconds: delay)
         }
         return state.withLock { $0.recordsByID[id] }
+    }
+}
+
+private final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable {
+    private struct State {
+        var zones: Set<CKRecordZone.ID> = []
+        var zoneSaveCounts: [CKRecordZone.ID: Int] = [:]
+        var directReadAttempts: [CKRecordZone.ID: Int] = [:]
+        var recordsByID: [CKRecord.ID: CKRecord] = [:]
+        var pendingZoneSaves: [CKRecordZone.ID] = []
+        var pendingRecordSaves: [CKRecord.ID] = []
+        var pendingRecordDeletes: [CKRecord.ID] = []
+    }
+
+    private let state: OSAllocatedUnfairLock<State>
+    private let onBeforeSaveZones: (@Sendable ([CKRecordZone.ID], FakeCloudSyncBackend) -> Void)?
+
+    init(
+        initialZones: [CKRecordZone.ID] = [],
+        initialRecords: [CKRecord] = [],
+        onBeforeSaveZones: (@Sendable ([CKRecordZone.ID], FakeCloudSyncBackend) -> Void)? = nil
+    ) {
+        var initial = State()
+        initial.zones = Set(initialZones)
+        for record in initialRecords {
+            initial.recordsByID[record.recordID] = record
+        }
+        self.state = OSAllocatedUnfairLock(initialState: initial)
+        self.onBeforeSaveZones = onBeforeSaveZones
+    }
+
+    func seedZone(_ zoneID: CKRecordZone.ID) {
+        _ = state.withLock { $0.zones.insert(zoneID) }
+    }
+
+    func removeZone(_ zoneID: CKRecordZone.ID) {
+        state.withLock { s in
+            s.zones.remove(zoneID)
+            s.recordsByID = s.recordsByID.filter { $0.key.zoneID != zoneID }
+        }
+    }
+
+    func seedRecord(_ record: CKRecord) {
+        state.withLock { $0.recordsByID[record.recordID] = record }
+    }
+
+    var pendingZoneSaves: [CKRecordZone.ID] { state.withLock { $0.pendingZoneSaves } }
+    var pendingRecordSaves: [CKRecord.ID] { state.withLock { $0.pendingRecordSaves } }
+    var pendingRecordDeletes: [CKRecord.ID] { state.withLock { $0.pendingRecordDeletes } }
+
+    func hasZone(_ zoneID: CKRecordZone.ID) -> Bool {
+        state.withLock { $0.zones.contains(zoneID) }
+    }
+
+    func zoneSaveCount(for zoneID: CKRecordZone.ID) -> Int {
+        state.withLock { $0.zoneSaveCounts[zoneID] ?? 0 }
+    }
+
+    func directReadAttemptCount(for zoneID: CKRecordZone.ID) -> Int {
+        state.withLock { $0.directReadAttempts[zoneID] ?? 0 }
+    }
+
+    func records(in zoneID: CKRecordZone.ID) -> [CKRecord] {
+        state.withLock { s in
+            s.recordsByID.values.filter { $0.recordID.zoneID == zoneID }
+        }
+    }
+
+    func addPendingZoneSave(_ zoneID: CKRecordZone.ID) {
+        state.withLock { s in
+            if !s.pendingZoneSaves.contains(zoneID) {
+                s.pendingZoneSaves.append(zoneID)
+            }
+        }
+    }
+
+    func removePendingZoneSaves(for zoneID: CKRecordZone.ID) {
+        state.withLock { s in
+            s.pendingZoneSaves.removeAll { $0 == zoneID }
+        }
+    }
+
+    func addPendingRecordChanges(saves: [CKRecord.ID], deletes: [CKRecord.ID]) {
+        state.withLock { s in
+            for id in saves where !s.pendingRecordSaves.contains(id) {
+                s.pendingRecordSaves.append(id)
+            }
+            for id in deletes where !s.pendingRecordDeletes.contains(id) {
+                s.pendingRecordDeletes.append(id)
+            }
+        }
+    }
+
+    func removePendingRecordChanges(for zoneID: CKRecordZone.ID) {
+        state.withLock { s in
+            s.pendingRecordSaves.removeAll { $0.zoneID == zoneID }
+            s.pendingRecordDeletes.removeAll { $0.zoneID == zoneID }
+        }
+    }
+
+    func removePendingRecordChanges(_ ids: [CKRecord.ID]) {
+        let drop = Set(ids)
+        state.withLock { s in
+            s.pendingRecordSaves.removeAll { drop.contains($0) }
+            s.pendingRecordDeletes.removeAll { drop.contains($0) }
+        }
+    }
+
+    func directReadPage(
+        zoneID: CKRecordZone.ID,
+        desiredKeys: [CKRecord.FieldKey]?
+    ) async throws -> (modifications: [CKRecord], presentIDs: [CKRecord.ID]) {
+        try state.withLock { s in
+            s.directReadAttempts[zoneID, default: 0] += 1
+            guard s.zones.contains(zoneID) else {
+                throw CKError(.zoneNotFound)
+            }
+            let zoneRecords = s.recordsByID.values.filter { $0.recordID.zoneID == zoneID }
+            return (Array(zoneRecords), zoneRecords.map(\.recordID))
+        }
+    }
+
+    func fetchRecords(ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
+        state.withLock { s in
+            var results: [CKRecord.ID: Result<CKRecord, Error>] = [:]
+            for id in ids {
+                if let record = s.recordsByID[id] {
+                    results[id] = .success(record)
+                } else {
+                    results[id] = .failure(CKError(.unknownItem))
+                }
+            }
+            return results
+        }
+    }
+
+    func saveZones(_ zoneIDs: [CKRecordZone.ID]) async -> (saved: [CKRecordZone.ID], failed: [(CKRecordZone.ID, CKError)]) {
+        onBeforeSaveZones?(zoneIDs, self)
+        return state.withLock { s in
+            var saved: [CKRecordZone.ID] = []
+            for zoneID in zoneIDs {
+                s.zones.insert(zoneID)
+                s.zoneSaveCounts[zoneID, default: 0] += 1
+                saved.append(zoneID)
+            }
+            return (saved, [])
+        }
+    }
+
+    func modifyRecords(saving: [CKRecord], deleting: [CKRecord.ID]) async -> (
+        saved: [CKRecord],
+        failedSaves: [(CKRecord, CKError)],
+        deleted: [CKRecord.ID],
+        failedDeletes: [(CKRecord.ID, CKError)]
+    ) {
+        state.withLock { s in
+            var saved: [CKRecord] = []
+            var failedSaves: [(CKRecord, CKError)] = []
+            for record in saving {
+                guard s.zones.contains(record.recordID.zoneID) else {
+                    failedSaves.append((record, CKError(.zoneNotFound)))
+                    continue
+                }
+                s.recordsByID[record.recordID] = record
+                saved.append(record)
+            }
+            var deleted: [CKRecord.ID] = []
+            var failedDeletes: [(CKRecord.ID, CKError)] = []
+            for id in deleting {
+                guard s.zones.contains(id.zoneID) else {
+                    failedDeletes.append((id, CKError(.zoneNotFound)))
+                    continue
+                }
+                s.recordsByID.removeValue(forKey: id)
+                deleted.append(id)
+            }
+            return (saved, failedSaves, deleted, failedDeletes)
+        }
     }
 }

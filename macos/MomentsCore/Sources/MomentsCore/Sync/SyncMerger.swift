@@ -31,6 +31,26 @@ public enum SyncMerger {
     /// synced per person through encrypted `OwnPeopleGroup` behind ``CoupleRitualsFlag``.
     public static let capsuleOpenedIDsDecisionKey = "moments.capsule.openedIDs"
     public static let capsuleOpenedIDsRecordID = "moments.decision:moments.capsule.openedIDs"
+    public static let ownerSharingScopeDecisionKey = "moments.sharing.ownerScope"
+    public static let ownerSharingScopeRecordID = "moments.decision:moments.sharing.ownerScope"
+
+    public static func encodeOwnerSharingScope(_ ledger: OwnerSharingScopeLedger) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        guard let data = try? encoder.encode(ledger) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    public static func decodeOwnerSharingScope(_ text: String?) -> OwnerSharingScopeLedger? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              let data = trimmed.data(using: .utf8) else { return nil }
+        let msDecoder = JSONDecoder()
+        msDecoder.dateDecodingStrategy = .millisecondsSince1970
+        if let decoded = try? msDecoder.decode(OwnerSharingScopeLedger.self, from: data) { return decoded }
+        return try? JSONDecoder().decode(OwnerSharingScopeLedger.self, from: data)
+    }
 
     /// Canonical `MemoryRevision.reason` for a concurrent edit conflict on `type`.
     public static func conflictReason(for type: SyncRecordType) -> String {
@@ -121,6 +141,11 @@ public enum SyncMerger {
                             serverStamp: server.stamp
                         )
                     )
+                } else if local.type == .peopleGroup,
+                          local.id == Self.ownerSharingScopeRecordID,
+                          name == "memberPersonIDs",
+                          let merged = mergeOwnerSharingScope(localValue, serverValue) {
+                    value = merged
                 } else if local.type == .circleMeta, name == "memberNamesJSON" {
                     let baseJSON = base != nil ? (baseValue?.stringValue ?? "{}") : nil
                     value = .string(
@@ -253,5 +278,21 @@ public enum SyncMerger {
         guard !merged.isEmpty,
               let data = try? JSONEncoder().encode(merged) else { return nil }
         return .string(String(decoding: data, as: UTF8.self))
+    }
+
+    /// Merges concurrent owner sharing scope ledgers per trip (LWW by entry timestamp,
+    /// epoch-isolated) so offline Mac and iPhone edits never clobber each other.
+    private static func mergeOwnerSharingScope(_ a: SyncValue?, _ b: SyncValue?) -> SyncValue? {
+        let lhs = decodeOwnerSharingScope(a?.stringValue)
+        let rhs = decodeOwnerSharingScope(b?.stringValue)
+        let merged: OwnerSharingScopeLedger?
+        switch (lhs, rhs) {
+        case let (l?, r?): merged = OwnerSharingScopeLedger.merge(l, r)
+        case let (l?, nil): merged = l
+        case let (nil, r?): merged = r
+        case (nil, nil): merged = nil
+        }
+        guard let encoded = merged.flatMap(encodeOwnerSharingScope) else { return nil }
+        return .string(encoded)
     }
 }
