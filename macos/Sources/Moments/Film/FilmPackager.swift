@@ -57,8 +57,12 @@ enum FilmPackager {
     /// up the relay, so its person is "A" in every film (the partner's "B").
     static func prepare(_ trip: TimelineTrip, title: String, kind: String, isRelayOwner: Bool, character: FilmJSON?,
                         container: ModelContainer, relations: PersonRelations = PeopleRelationStore.relations(),
-                        knownPlaces: KnownPlaceBook = KnownPlaceStore.book()) throws -> Prepared {
-        let book = try MemoryBookCollector.book(trip, title: title, startDate: nil, endDate: nil, container: container)
+                        knownPlaces: KnownPlaceBook = KnownPlaceStore.book(),
+                        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled) throws -> Prepared {
+        let book = try MemoryBookCollector.book(
+            trip, title: title, startDate: nil, endDate: nil,
+            container: container, ritualsEnabled: ritualsEnabled
+        )
         let context = ModelContext(container)
         let ids = book.document.days.flatMap { $0.photos.map(\.id) }
         let favourites = try favouriteIDs(ids, context: context)
@@ -121,9 +125,12 @@ enum FilmPackager {
                 }
                 if let name = publicPlace, places.last != name { places.append(name) }
                 let written = photo.memories.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                let photoNotes = (notesByPhoto[photo.id] ?? []).filter { note in
+                    note.isOwn || !book.maskedPartnerPhotoIDs.contains(photo.id)
+                }
                 let extraNotes = supplementalPhotoNotes(
                     existingMemoryTexts: written.map(\.text),
-                    notes: notesByPhoto[photo.id] ?? []
+                    notes: photoNotes
                 )
                 photos.append(FilmPackage.Photo(
                     sourceID: photo.id, day: number, takenAt: photo.date, place: publicPlace,
