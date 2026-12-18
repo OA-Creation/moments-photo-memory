@@ -4416,6 +4416,25 @@ struct MemoryEditor: View {
         }
     }
 
+    /// Returns `false` when `CoupleRitualsFlag` is on and the author's saved
+    /// memory is sealed waiting for the partner (`BlindBoxState.waitingForPartner`),
+    /// preventing AI organize from emitting unsealed synced `PhotoNote`,
+    /// `CollectionMemory`, or `PlaceNote` rows that would spoil the blind box.
+    static func shouldOrganizeAddedWords(
+        storedMemory: Memory?,
+        hasPartnerWrittenMemory: Bool,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> Bool {
+        guard ritualsEnabled, let storedMemory, storedMemory.isSealedUntilBothWritten else { return true }
+        let state = BlindBoxRules.evaluate(BlindBoxInput(
+            ownText: storedMemory.text,
+            partnerText: hasPartnerWrittenMemory ? "partner" : nil,
+            ownSealed: true,
+            partnerSealed: false
+        ))
+        return state != .waitingForPartner
+    }
+
     /// Saves now and, when words were added, hands them to the AI.
     private func finishEditing() {
         saveTask?.cancel()
@@ -4429,7 +4448,12 @@ struct MemoryEditor: View {
         textAtFocus = nil
         guard before.trimmingCharacters(in: .whitespacesAndNewlines) != text.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
         savedCount += 1
-        service.organize(PhotoNoteService.addedWords(from: before, to: text), for: item, context: modelContext)
+        if Self.shouldOrganizeAddedWords(
+            storedMemory: storedMemory,
+            hasPartnerWrittenMemory: item.hasPartnerWrittenMemory
+        ) {
+            service.organize(PhotoNoteService.addedWords(from: before, to: text), for: item, context: modelContext)
+        }
     }
 
     private func scheduleSave(_ newText: String) {

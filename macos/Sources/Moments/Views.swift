@@ -972,7 +972,8 @@ final class PartnerActivityModel {
                 timestamp: entry.timestamp,
                 mediaID: entry.mediaID,
                 tripID: entry.tripID,
-                isUnread: false
+                isUnread: false,
+                isSealedBlindBox: entry.isSealedBlindBox
             )
         }
     }

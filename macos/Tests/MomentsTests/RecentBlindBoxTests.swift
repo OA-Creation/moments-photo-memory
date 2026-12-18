@@ -227,4 +227,58 @@ final class RecentBlindBoxTests: XCTestCase {
 
         withExtendedLifetime(container) {}
     }
+
+    func testPartnerActivityModelMarkReadAndMarkAllReadPreserveIsSealedBlindBox() throws {
+        let suiteName = "RecentBlindBoxTests-\(UUID().uuidString)"
+        let decisions = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { decisions.removePersistentDomain(forName: suiteName) }
+
+        let sealedOne = PartnerActivityItem(
+            id: "memory:sealed-1",
+            kind: .memory,
+            text: BlindBoxVisibility.sealedPartnerPlaceholder,
+            timestamp: pastDate,
+            mediaID: "p-1",
+            tripID: nil,
+            isUnread: true,
+            isSealedBlindBox: true
+        )
+        let sealedTwo = PartnerActivityItem(
+            id: "memory:sealed-2",
+            kind: .memory,
+            text: BlindBoxVisibility.sealedPartnerPlaceholder,
+            timestamp: pastDate.addingTimeInterval(60),
+            mediaID: "p-2",
+            tripID: nil,
+            isUnread: true,
+            isSealedBlindBox: true
+        )
+        let openItem = PartnerActivityItem(
+            id: "memory:open-1",
+            kind: .memory,
+            text: "Open partner memory",
+            timestamp: pastDate.addingTimeInterval(120),
+            mediaID: "p-3",
+            tripID: nil,
+            isUnread: true,
+            isSealedBlindBox: false
+        )
+
+        let model = PartnerActivityModel()
+        model.items = [sealedOne, sealedTwo, openItem]
+
+        model.markRead(sealedOne.id, decisions: decisions)
+        let afterSingle = try XCTUnwrap(model.items.first(where: { $0.id == sealedOne.id }))
+        XCTAssertFalse(afterSingle.isUnread)
+        XCTAssertTrue(afterSingle.isSealedBlindBox, "markRead must preserve isSealedBlindBox")
+
+        model.markAllRead(decisions: decisions)
+        let sealedTwoAfterAll = try XCTUnwrap(model.items.first(where: { $0.id == sealedTwo.id }))
+        let sealedOneAfterAll = try XCTUnwrap(model.items.first(where: { $0.id == sealedOne.id }))
+        let openAfterAll = try XCTUnwrap(model.items.first(where: { $0.id == openItem.id }))
+        XCTAssertFalse(sealedTwoAfterAll.isUnread)
+        XCTAssertTrue(sealedTwoAfterAll.isSealedBlindBox, "markAllRead must preserve isSealedBlindBox")
+        XCTAssertTrue(sealedOneAfterAll.isSealedBlindBox, "markAllRead must preserve isSealedBlindBox on already-read items")
+        XCTAssertFalse(openAfterAll.isSealedBlindBox)
+    }
 }
