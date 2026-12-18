@@ -963,8 +963,8 @@ final class PhoneSession {
                 transitionGate: nil
             )
         }
-        if isDailyEnabled() && arguments.contains("-MomentsPhoneUITestPersonBindings") {
-            try Self.seedPersonBindingSamples(context: container.mainContext)
+        if arguments.contains("-MomentsPhoneUITestPersonBindings") {
+            try Self.seedPersonBindingSamples(context: container.mainContext, includeDailyBindings: isDailyEnabled())
         }
         let session = PhoneSession(
             container: container,
@@ -983,7 +983,7 @@ final class PhoneSession {
             demo: demo
         )
         if startsStore {
-            if isDailyEnabled() && arguments.contains("-MomentsPhoneUITestPersonBindings") {
+            if arguments.contains("-MomentsPhoneUITestPersonBindings") {
                 session.people.refresh()
             }
             session.daily.refresh()
@@ -991,7 +991,7 @@ final class PhoneSession {
         return session
     }
 
-    private static func seedPersonBindingSamples(context: ModelContext) throws {
+    private static func seedPersonBindingSamples(context: ModelContext, includeDailyBindings: Bool) throws {
         if try context.fetch(FetchDescriptor<Person>()).isEmpty {
             let items = try context.fetch(FetchDescriptor<MediaItem>(sortBy: [SortDescriptor(\.id)]))
             for (index, spec) in [("demo-person-me", "Taylor"), ("demo-person-alex", "Alex"), ("demo-person-sam", "Sam"), ("demo-person-robin", "Robin")].enumerated() {
@@ -1013,15 +1013,18 @@ final class PhoneSession {
             if let existing = try context.fetch(d).first { existing.value = encoded; existing.updatedAt = .now }
             else { context.insert(LocalDecision(key: relKey, value: encoded, updatedAt: .now)) }
         }
-        let existingCircles = Set(try context.fetch(FetchDescriptor<DailyCircle>()).map(\.id))
-        for (id, name) in [("demo-circle-friends", "Friends"), ("demo-circle-family", "Family")] where !existingCircles.contains(id) {
-            context.insert(DailyCircle(id: id, zoneName: "moments-circle-\(id)", name: name, kind: .group))
+        if includeDailyBindings {
+            let existingCircles = Set(try context.fetch(FetchDescriptor<DailyCircle>()).map(\.id))
+            for (id, name) in [("demo-circle-friends", "Friends"), ("demo-circle-family", "Family")] where !existingCircles.contains(id) {
+                context.insert(DailyCircle(id: id, zoneName: "moments-circle-\(id)", name: name, kind: .group))
+            }
+            let relations = PersonRelations(stored: relationMap), now = Date(timeIntervalSince1970: 1_750_000_000)
+            var initial = try PersonRecipientBindings().setting(.partner, autoSend: true, for: "demo-person-alex", relation: relations.relation(of: "demo-person-alex"), updatedAt: now)
+            initial = try initial.setting(.circle("demo-circle-friends"), autoSend: false, for: "demo-person-sam", relation: relations.relation(of: "demo-person-sam"), updatedAt: now)
+            PersonBindingStore.write(initial, in: context, now: now)
         }
-        let relations = PersonRelations(stored: relationMap), now = Date(timeIntervalSince1970: 1_750_000_000)
-        var initial = try PersonRecipientBindings().setting(.partner, autoSend: true, for: "demo-person-alex", relation: relations.relation(of: "demo-person-alex"), updatedAt: now)
-        initial = try initial.setting(.circle("demo-circle-friends"), autoSend: false, for: "demo-person-sam", relation: relations.relation(of: "demo-person-sam"), updatedAt: now)
-        PersonBindingStore.write(initial, in: context, now: now)
         try context.save()
+        LibraryDecisions.shared.applyPersistedValue(relationMap, forKey: PeopleDecisionKeys.relations, container: context.container)
     }
 
     private static func seedTranslationSamples(context: ModelContext) throws {

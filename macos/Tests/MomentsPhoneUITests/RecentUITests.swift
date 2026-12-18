@@ -579,15 +579,14 @@ final class RecentUITests: PhoneUITestCase {
     }
 
     func testRecentPeopleAvatarHidesBindMenuWhenDailyCirclesFlagIsOff() {
-        launch(scenario: "threeChapters", more: ["-MomentsPhonePhotosAccess", "authorized"])
+        launch(scenario: "threeChapters", more: ["-MomentsPhoneUITestPersonBindings"])
         _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
         _ = expect("recent.people.strip", "people strip did not appear")
 
-        let firstAvatar = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "identifier BEGINSWITH 'recent.people.avatar.'"))
-            .firstMatch
-        XCTAssertTrue(firstAvatar.waitForExistence(timeout: timeout), "expected at least one avatar in Recent people strip")
-        firstAvatar.press(forDuration: 1.2)
+        // Robin is a real seeded bindable Person (`relation: .mother`) in `PhonePeople.people`,
+        // so reverting RecentPage's DailyCirclesFlag gate exposes the bind context menu and fails this test.
+        let robinAvatar: XCUIElement = expect("recent.people.avatar.demo-person-robin", "seeded bindable Robin avatar missing")
+        robinAvatar.press(forDuration: 1.2)
         XCTAssertFalse(
             app.buttons["Us two"].firstMatch.waitForExistence(timeout: 1.0),
             "bind context menu must stay hidden while DailyCirclesFlag is off"

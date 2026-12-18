@@ -127,12 +127,35 @@ enum PersonBindingStore {
         return (after, true)
     }
 
-    /// Refreshes `LibraryDecisions.shared` from its backing store (never dirtying keys)
-    /// and broadcasts `.libraryDecisionChanged` so any store observing `recipientBindings` reloads.
+    /// Updates only `recipientBindings` in `LibraryDecisions.shared` (no full-table scan,
+    /// clears any stale dirty entry for that key) and optionally posts `.libraryDecisionChanged`.
     @MainActor
-    static func notifyBindingsChangedInStore() {
-        LibraryDecisions.shared.reloadFromStore()
-        NotificationCenter.default.post(name: .libraryDecisionChanged, object: key)
+    static func syncInMemoryCache(
+        _ bindings: PersonRecipientBindings,
+        container: ModelContainer? = nil,
+        postNotification: Bool
+    ) {
+        let value: Any? = bindings.isEmpty ? nil : encodePayload(bindings)
+        LibraryDecisions.shared.applyPersistedValue(
+            value,
+            forKey: key,
+            container: container,
+            postNotification: postNotification
+        )
+    }
+
+    /// Refreshes only `recipientBindings` in `LibraryDecisions.shared` without scanning
+    /// unrelated `LocalDecision` rows and broadcasts `.libraryDecisionChanged`.
+    @MainActor
+    static func notifyBindingsChangedInStore(
+        _ bindings: PersonRecipientBindings? = nil,
+        container: ModelContainer? = nil
+    ) {
+        if let bindings {
+            syncInMemoryCache(bindings, container: container, postNotification: true)
+        } else {
+            LibraryDecisions.shared.reloadKeyFromStore(key, postNotification: true)
+        }
     }
 
     @discardableResult

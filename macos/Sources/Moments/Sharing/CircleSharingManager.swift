@@ -395,10 +395,10 @@ final class CircleSharingManager {
         }
         let deletedCircles = try context.fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == validID }))
         for circle in deletedCircles { context.delete(circle) }
-        let (_, bindingsChanged) = PersonBindingStore.removeCircleBindings(circleID: validID, in: context)
+        let (updatedBindings, bindingsChanged) = PersonBindingStore.removeCircleBindings(circleID: validID, in: context)
         try context.save()
         if bindingsChanged {
-            PersonBindingStore.notifyBindingsChangedInStore()
+            PersonBindingStore.notifyBindingsChangedInStore(updatedBindings, container: container)
         } else if !deletedCircles.isEmpty {
             NotificationCenter.default.post(name: .libraryDecisionChanged, object: PeopleDecisionKeys.recipientBindings)
         }

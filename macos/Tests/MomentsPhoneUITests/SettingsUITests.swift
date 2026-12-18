@@ -202,14 +202,16 @@ final class SettingsUITests: PhoneUITestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [turnedOff], timeout: 5), .completed, "partner auto-send switch did not turn OFF")
 
-        // Other people group: pre-selected row supports swipe to reveal Unbind without full-swipe deletion.
+        // Other people group: full-width left drag must reveal Unbind without triggering full-swipe deletion.
         let friendRow: XCUIElement = expect("settings.personBindings.row.demo-person-sam", "other-person binding row is missing")
-        friendRow.swipeLeft()
+        let dragStart = friendRow.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+        let dragEnd = friendRow.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5))
+        dragStart.press(forDuration: 0.05, thenDragTo: dragEnd)
         let unbindButton: XCUIElement = expect(
             "settings.personBindings.unbind.demo-person-sam",
-            "swiping left must reveal the explicit Unbind confirmation button without deleting on full swipe"
+            "full-width left drag must reveal the explicit Unbind confirmation button without deleting on full swipe"
         )
-        XCTAssertTrue(friendRow.exists, "full swipe must not delete Sam's binding before tapping Unbind")
+        XCTAssertTrue(friendRow.exists, "full-width left drag must not delete Sam's binding before tapping Unbind")
         unbindButton.tap()
         XCTAssertTrue(
             friendRow.waitForNonExistence(timeout: timeout),

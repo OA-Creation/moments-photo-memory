@@ -1441,7 +1441,7 @@ final class SharingController {
             let cleared = Self.clearPartnerBindings(in: modelContainer)
             if cleared.changed {
                 clearedPartnerBindings = cleared.updated
-                PersonBindingStore.notifyBindingsChangedInStore()
+                PersonBindingStore.notifyBindingsChangedInStore(cleared.updated, container: modelContainer)
             }
         }
         settings = SyncStateStore.Settings()
@@ -2259,7 +2259,7 @@ final class SharingController {
             let cleared = Self.clearPartnerBindings(in: modelContainer)
             if cleared.changed {
                 clearedPartnerBindings = cleared.updated
-                PersonBindingStore.notifyBindingsChangedInStore()
+                PersonBindingStore.notifyBindingsChangedInStore(cleared.updated, container: modelContainer)
             }
         }
         if let updatedBindings = clearedPartnerBindings {
@@ -2484,12 +2484,12 @@ final class SharingController {
         if !removedMediaIDs.isEmpty {
             try? PartnerAssetBindingStore.removeBindings(forMediaIDs: removedMediaIDs, in: context)
         }
-        let (_, partnerBindingsChanged) = PersonBindingStore.removePartnerBindings(in: context)
+        let (updatedBindings, partnerBindingsChanged) = PersonBindingStore.removePartnerBindings(in: context)
 
         try context.save()
 
         if partnerBindingsChanged {
-            PersonBindingStore.notifyBindingsChangedInStore()
+            PersonBindingStore.notifyBindingsChangedInStore(updatedBindings, container: modelContainer)
         }
 
         if !removedMediaIDs.isEmpty {

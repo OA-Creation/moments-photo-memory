@@ -392,6 +392,43 @@ final class PhonePersonBindingsSettingsTests: XCTestCase {
         XCTAssertEqual(stored.binding(for: "p-partner")?.target, .partner)
     }
 
+    func testPersistPersonBindingsClearsPendingDirtyKeyAndDoesNotDoubleBumpRevision() async throws {
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            startsStore: false,
+            dailyCirclesEnabled: { true }
+        )
+        let context = session.container.mainContext
+        context.insert(DailyCircle(id: "c-stale", zoneName: "moments-circle-c-stale", name: "Stale", kind: .group))
+        try context.save()
+        session.daily.refresh()
+
+        // Queue a stale unflushed dirty write on LibraryDecisions.shared right before PhoneDailyStore writes synchronously.
+        let stale = try PersonRecipientBindings().setting(.circle("c-stale"), autoSend: false, for: "p-stale", relation: .kind(.friend))
+        PersonBindingStore.save(stale, defaults: LibraryDecisions.shared)
+
+        let revisionBeforeWrite = session.daily.bindingsRevision
+        try session.daily.setPersonBinding(
+            for: "p-partner",
+            target: .partner,
+            autoSend: true,
+            relation: .kind(.partner)
+        )
+        XCTAssertEqual(
+            session.daily.bindingsRevision,
+            revisionBeforeWrite + 1,
+            "synchronous binding write must not re-entrantly fire reloadPersonBindings and double-bump bindingsRevision"
+        )
+
+        // Flush the earlier queued DispatchQueue.main.async writeDirty(): it must NOT overwrite our synchronous write.
+        await LibraryDecisions.shared.flush()
+        let persistedInStore = PersonBindingStore.bindings(in: ModelContext(session.container))
+        let cachedInShared = PersonBindingStore.bindings(LibraryDecisions.shared)
+        XCTAssertEqual(persistedInStore.binding(for: "p-partner")?.target, .partner)
+        XCTAssertNil(persistedInStore.binding(for: "p-stale"), "pending dirty key in LibraryDecisions.shared must not clobber synchronous binding write")
+        XCTAssertEqual(cachedInShared, persistedInStore)
+    }
+
     func testPhoneRouterConsumesPendingPersonBindingsSettingsRequestOnce() {
         let router = PhoneRouter()
         XCTAssertFalse(router.isShowingSettings)

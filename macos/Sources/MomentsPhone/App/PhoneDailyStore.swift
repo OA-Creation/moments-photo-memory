@@ -629,7 +629,7 @@ final class PhoneDailyStore {
             writeContext.rollback()
             return false
         }
-        LibraryDecisions.shared.reloadFromStore()
+        PersonBindingStore.syncInMemoryCache(updated, container: container, postNotification: false)
         return true
     }
 
