@@ -111,6 +111,7 @@ final class VoiceRecorder {
     }
 
     private(set) var state: VoiceRecorderState = .idle
+    private(set) var livePeaks: [Float] = []
     var onAutoFinalized: ((FinishedVoiceRecording) -> Void)?
     var onAutoDiscarded: ((VoiceAutoFinalizeReason) -> Void)?
     private let backend: any VoiceRecordingBackend
@@ -163,7 +164,7 @@ final class VoiceRecorder {
         do { try backend.prepareAndStart(outputURL: outputURL, settings: Self.encodingSettings) }
         catch let error as VoiceRecorderError { throw error }
         catch { MomentsLog.error(.app, "voiceRecorderStartFailed", error: error); throw VoiceRecorderError.backendFailed }
-        activeOutputURL = outputURL; meterSamples = []; maxObservedElapsed = 0
+        activeOutputURL = outputURL; meterSamples = []; livePeaks = []; maxObservedElapsed = 0
         state = .recording(elapsedSeconds: 0, inWarningWindow: false)
         startMeterLoop()
     }
@@ -172,7 +173,7 @@ final class VoiceRecorder {
     func cancelRecording() {
         meterTask?.cancel(); meterTask = nil; backend.cancelRecording()
         if let url = activeOutputURL { try? FileManager.default.removeItem(at: url) }
-        activeOutputURL = nil; meterSamples = []; maxObservedElapsed = 0; state = .idle
+        activeOutputURL = nil; meterSamples = []; livePeaks = []; maxObservedElapsed = 0; state = .idle
     }
     @discardableResult func handleAudioInterruption() -> FinishedVoiceRecording? { autoFinalizeIfRecording(reason: .audioInterruption) }
     @discardableResult func handleSceneEnteredBackground() -> FinishedVoiceRecording? { autoFinalizeIfRecording(reason: .enteredBackground) }
@@ -180,7 +181,10 @@ final class VoiceRecorder {
         guard case .recording = state else { return }
         let raw = backend.currentTime()
         if raw.isFinite, raw > maxObservedElapsed { maxObservedElapsed = raw }
-        meterSamples.append(backend.sampleNormalizedPeak())
+        let peak = backend.sampleNormalizedPeak()
+        meterSamples.append(peak)
+        livePeaks.append(peak)
+        if livePeaks.count > WaveformBins.binCount { livePeaks.removeFirst(livePeaks.count - WaveformBins.binCount) }
         if maxObservedElapsed >= VoiceMemoryRules.maximumDurationSeconds { _ = autoFinalizeIfRecording(reason: .reachedMaxDuration) }
         else { state = .recording(elapsedSeconds: maxObservedElapsed, inWarningWindow: VoiceMemoryRules.isInWarningWindow(elapsed: maxObservedElapsed)) }
     }
@@ -205,7 +209,7 @@ final class VoiceRecorder {
         meterTask?.cancel(); meterTask = nil
         let rawElapsed = backend.finishRecording()
         let effectiveElapsed = max(rawElapsed.isFinite ? rawElapsed : 0, maxObservedElapsed), samples = meterSamples
-        activeOutputURL = nil; meterSamples = []; maxObservedElapsed = 0; state = .idle
+        activeOutputURL = nil; meterSamples = []; livePeaks = []; maxObservedElapsed = 0; state = .idle
         switch VoiceMemoryRules.evaluateRecording(durationSeconds: effectiveElapsed) {
         case .tooShort:
             try? FileManager.default.removeItem(at: outputURL); throw VoiceRecorderError.tooShort

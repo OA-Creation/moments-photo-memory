@@ -86,7 +86,8 @@ enum FilmPackager {
         let sharingTitle = realTitleForSharing(chapterID: trip.id, container: container)
         let book = try MemoryBookCollector.book(
             trip, title: sharingTitle, startDate: nil, endDate: nil,
-            container: container, ritualsEnabled: ritualsEnabled
+            container: container, ritualsEnabled: ritualsEnabled,
+            voiceMemoriesEnabled: false
         )
         let context = ModelContext(container)
         let ids = book.document.days.flatMap { $0.photos.map(\.id) }

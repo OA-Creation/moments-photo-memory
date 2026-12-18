@@ -40,11 +40,15 @@ public struct MemoryBookMemory: Equatable, Sendable {
     public var text: String
     public var isOwn: Bool
     public var comments: [MemoryBookComment]
+    /// True when this entry came from a `VoiceMemory.transcript`, so PDF and
+    /// Markdown render it with a light voice-quote style.
+    public var isVoiceTranscript: Bool
 
-    public init(text: String, isOwn: Bool, comments: [MemoryBookComment] = []) {
+    public init(text: String, isOwn: Bool, comments: [MemoryBookComment] = [], isVoiceTranscript: Bool = false) {
         self.text = text
         self.isOwn = isOwn
         self.comments = comments
+        self.isVoiceTranscript = isVoiceTranscript
     }
 }
 

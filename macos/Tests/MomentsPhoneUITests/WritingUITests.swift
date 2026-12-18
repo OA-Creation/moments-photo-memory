@@ -7,7 +7,7 @@ import XCTest
 /// unsent cloud indicator.
 final class WritingUITests: PhoneUITestCase {
     func testTypingAutosavesDraftSwitchesAwayWithoutLossAndFinishes() {
-        launch(open: "photo/D0028")
+        launch(open: "photo/D0028", more: ["-MomentsDailyCircles", "NO"])
 
         _ = expect("writing.panel.reading", "opening an unwritten photo from a browse route should land in clean reading mode")
         XCTAssertFalse(
@@ -1173,7 +1173,7 @@ final class WritingUITests: PhoneUITestCase {
         let suffix: String = XCUIDevice.shared.appearance == .dark ? "dark" : "light"
 
         // 1. Explicit write entry from Recent's "Not written yet" strip -> opens typing with keyboard up.
-        launch()
+        launch(more: ["-MomentsDailyCircles", "NO"])
         let unwrittenCard: XCUIElement = expect("recent.unwritten.card", "Recent should show Not written yet card")
         unwrittenCard.tap()
         _ = expect("writing.panel.typing", "tapping Not written yet card should open directly in typing mode")
@@ -1349,6 +1349,139 @@ final class WritingUITests: PhoneUITestCase {
             .firstMatch
         guard panel.exists else { return "" }
         return panel.staticTexts.allElementsBoundByIndex.prefix(2).map(\.label).joined(separator: " ")
+    }
+
+    /// Batch 5 P-Scrubber SC2:
+    /// 1. Multi-photo reading mode shows the 40 pt filmstrip 10 pt above the unchanged memory card.
+    /// 2. Tapping a thumbnail jumps directly to that photo and updates selection; dragging across the
+    ///    strip scrubs live to another photo.
+    /// 3. Clean unwritten browse mode shows the strip; entering typing mode, immersive fullscreen,
+    ///    zoomed state, or expanding "About this place" auto-hides the strip and restores it cleanly.
+    func testFilmstripScrubToJumpAndAutoHideStates() {
+        let window: XCUIElement = app.windows.firstMatch
+        let filmstrip: XCUIElement = app.descendants(matching: .any).matching(identifier: "writing.filmstrip").firstMatch
+
+        // 1. Reading mode on a multi-photo chapter (D0029): filmstrip sits 10 pt above reading card.
+        launch(open: "photo/D0029")
+        let readingPanel: XCUIElement = expect("writing.panel.reading", "multi-photo reading view should show memory card")
+        let pager: XCUIElement = expect("writing.pager", "UIKit pager should be present")
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { filmstrip.exists && filmstrip.isHittable },
+            "multi-photo reading mode should show the bottom filmstrip"
+        )
+        settle(0.4)
+        XCTAssertEqual(filmstrip.frame.height, 40, accuracy: 4, "filmstrip bar height should match 40 pt metrics")
+        // `writing.panel.reading` uses `.accessibilityElement(children: .contain)`, so its
+        // reported `minY` is the inner ScrollView content inset 16 pt below the glass card top edge.
+        let cardTopEdgeY: CGFloat = readingPanel.frame.minY - 16
+        let gapToCard: CGFloat = cardTopEdgeY - filmstrip.frame.maxY
+        XCTAssertEqual(gapToCard, 10, accuracy: 4, "filmstrip should sit 10 pt above the memory card, got \(gapToCard)")
+        let initialTile: XCUIElement = expect("writing.filmstrip.item.D0029", "active tile D0029 should be exposed in filmstrip")
+        XCTAssertTrue(initialTile.isSelected, "current photo tile D0029 should be selected")
+        captureVerificationScreenshot(named: "sc2-01-reading-filmstrip")
+
+        // 2. Tap another thumbnail (D0031) to jump directly and verify pager + selection update.
+        let initialPagerIndex: Int = parsePagerValue(pager.value as? String).index
+        let targetTile: XCUIElement = expect("writing.filmstrip.item.D0031", "neighbor tile D0031 should be visible")
+        targetTile.tap()
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) {
+                self.parsePagerValue(pager.value as? String).index != initialPagerIndex && targetTile.isSelected
+            },
+            "tapping filmstrip tile D0031 should jump pager and select D0031"
+        )
+        let afterTapIndex: Int = parsePagerValue(pager.value as? String).index
+        captureVerificationScreenshot(named: "sc2-02-tap-jumped")
+
+        // 3. Drag-scrub horizontally across the strip from D0031 back toward D0028 to jump live.
+        let scrubOrigin = targetTile.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let firstTile: XCUIElement = expect("writing.filmstrip.item.D0028", "tile D0028 should be visible in 6-photo strip")
+        let scrubDest = firstTile.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        scrubOrigin.press(forDuration: 0.05, thenDragTo: scrubDest, withVelocity: .slow, thenHoldForDuration: 0)
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) {
+                self.parsePagerValue(pager.value as? String).index != afterTapIndex
+            },
+            "dragging horizontally across the filmstrip should scrub to another photo"
+        )
+
+        // 4. Clean unwritten browse, typing auto-hide, immersive fullscreen auto-hide, and zoom auto-hide.
+        launch(open: "photo/D0028")
+        let prompt: XCUIElement = expect("writing.prompt", "unwritten photo should show clean reading card")
+        let back: XCUIElement = expect("writing.back", "Back button should show")
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { filmstrip.exists && filmstrip.isHittable },
+            "clean unwritten browse mode should show the bottom filmstrip"
+        )
+        settle(0.4)
+        captureVerificationScreenshot(named: "sc2-03-clean-browse")
+
+        // Typing mode auto-hides the filmstrip.
+        prompt.tap()
+        _ = expect("writing.editor", "tapping Write a memory… should enter typing mode")
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { !filmstrip.exists || !filmstrip.isHittable },
+            "filmstrip must auto-hide while typing"
+        )
+        settle(0.3)
+        captureVerificationScreenshot(named: "sc2-04-typing-hidden")
+
+        // Leaving typing mode restores the filmstrip.
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
+        _ = expect("writing.panel.reading", "tapping blank area should return to reading mode")
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { filmstrip.exists && filmstrip.isHittable },
+            "leaving typing mode should restore the filmstrip"
+        )
+
+        // Single-tap immersive black mode auto-hides the filmstrip; tapping again restores it.
+        let centerTap = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.42))
+        centerTap.tap()
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { !back.isHittable && (!filmstrip.exists || !filmstrip.isHittable) },
+            "immersive fullscreen must hide chrome and filmstrip"
+        )
+        settle(0.3)
+        captureVerificationScreenshot(named: "sc2-05-immersive-hidden")
+
+        centerTap.tap()
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { back.isHittable && filmstrip.exists && filmstrip.isHittable },
+            "exiting immersive fullscreen should restore chrome and filmstrip"
+        )
+
+        // Double-tap zoom hides the filmstrip; double-tapping back + showing chrome restores it.
+        centerTap.doubleTap()
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { !filmstrip.exists || !filmstrip.isHittable },
+            "zooming in must hide the filmstrip"
+        )
+        centerTap.doubleTap()
+        settle(0.3)
+        if !back.isHittable { centerTap.tap() }
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { filmstrip.exists && filmstrip.isHittable },
+            "zooming back to fit and restoring chrome should restore the filmstrip"
+        )
+
+        // 5. Expanding "About this place" on D0024 hides the filmstrip and collapsing restores it.
+        launch(open: "photo/D0024")
+        let aboutToggle: XCUIElement = expect("writing.place.aboutToggle", "D0024 should expose About this place toggle")
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { filmstrip.exists && filmstrip.isHittable },
+            "D0024 reading mode should show the filmstrip before expanding place description"
+        )
+        aboutToggle.tap()
+        _ = expect("writing.place.aboutCard", "About this place card should expand")
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { !filmstrip.exists || !filmstrip.isHittable },
+            "expanding About this place should auto-hide the filmstrip"
+        )
+        aboutToggle.tap()
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { filmstrip.exists && filmstrip.isHittable },
+            "collapsing About this place should restore the filmstrip"
+        )
     }
 
     private func captureVerificationScreenshot(named name: String) {

@@ -21,6 +21,7 @@ enum L10nTable: String, CaseIterable, Sendable {
     case review = "Review"
     case settings = "Settings"
     case translation = "Translation"
+    case voice = "Voice"
 
     /// Dynamic lookup helper for keys that are not compile-time string literals.
     func localized(_ key: String, bundle: Bundle = .main) -> String {
