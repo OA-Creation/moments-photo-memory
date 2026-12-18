@@ -620,6 +620,43 @@ final class RecentUITests: PhoneUITestCase {
             "sent reply text did not appear on the daily card"
         )
     }
+
+    /// Verifies S4-2b / S5b one-tap "+ Keep in Chapter" on an own daily moment:
+    /// opens `DailyPromoteSheet` with date-suggested chapter, submits, transitions
+    /// the card pill to sage-green "Kept in …", and jumps to the chapter on tap.
+    func testRecentDailyPromoteOwnMomentIntoChapter() {
+        launch(more: ["-MomentsDailyCircles", "YES", "-MomentsDailyFeedDemo", "YES"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        let allButton: XCUIElement = expect("recent.daily.all", "All button missing on Recent daily preview card")
+        allButton.tap()
+
+        _ = expect("daily.feed.list", "DailyFeedPage list did not open")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "daily.card.promote.demo-daily-partner-1").firstMatch.exists,
+            "partner daily moment must not show + Keep in Chapter"
+        )
+        let coupleChip: XCUIElement = expect("daily.filter.couple", "Us filter chip missing")
+        coupleChip.tap()
+
+        scrollToElement("daily.card.promote.demo-daily-own-1")
+        let promoteButton: XCUIElement = expect("daily.card.promote.demo-daily-own-1", "+ Keep in Chapter button missing on own daily moment")
+        promoteButton.tap()
+
+        _ = expect("daily.promote.sheet", "DailyPromoteSheet did not open")
+        _ = expect("daily.promote.chapter.journeyB", "date-suggested chapter journeyB missing in promote sheet")
+        let submitButton: XCUIElement = expect("daily.promote.submit", "Keep in Chapter submit CTA missing")
+        submitButton.tap()
+
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "daily.promote.sheet").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "DailyPromoteSheet did not dismiss after promoting"
+        )
+        let promotedPill: XCUIElement = expect("daily.card.promoted.demo-daily-own-1", "promoted chapter pill did not replace + Keep in Chapter")
+        promotedPill.tap()
+        _ = expect("chapter.back", "tapping promoted chapter pill did not open the chapter")
+    }
+
     private func scrollToElement(_ identifier: String, maxSwipes: Int = 6) {
         let target: XCUIElement = app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         for _ in 0..<maxSwipes {

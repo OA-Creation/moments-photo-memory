@@ -67,8 +67,23 @@ final class RecentTourUITests: PhoneTourCase {
         if openTab("tab.recent"), let openAll = find("recent.daily.all") {
             openAll.tap()
             shot("08", "日常（圈子筛选与译文）", when: "daily.feed.list", else: "点「全部 ›」没推入日常流页面")
+            if let coupleChip = find("daily.filter.couple", timeout: 3) {
+                coupleChip.tap()
+            }
+            for _ in 0..<5 {
+                if let btn = find("daily.card.promote.demo-daily-own-1", timeout: 1), btn.isHittable {
+                    btn.tap()
+                    break
+                }
+                app.swipeUp()
+            }
+            shot("09", "日常（收进篇章）", when: "daily.promote.sheet", else: "点「＋ 收进篇章」没打开收进篇章面板")
+            if let close = find("daily.promote.close", timeout: 3) {
+                close.tap()
+            }
         } else {
             missing("08", "日常（圈子筛选与译文）", "「最近」顶部缺少日常分享预览卡的「全部 ›」入口")
+            missing("09", "日常（收进篇章）", "「最近」顶部缺少日常分享预览卡的「全部 ›」入口")
         }
 
         // S6-iOS: long-press bind menu on Recent people avatars.
@@ -77,13 +92,13 @@ final class RecentTourUITests: PhoneTourCase {
            let avatar = find("recent.people.avatar.demo-person-alex", timeout: 8) {
             avatar.press(forDuration: 1.2)
             if app.buttons["Friends"].firstMatch.waitForExistence(timeout: timeout) {
-                shot("09", "最近（长按人物绑定菜单）")
+                shot("10", "最近（长按人物绑定菜单）")
                 app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)).tap()
             } else {
-                missing("09", "最近（长按人物绑定菜单）", "长按人物头像没弹出绑定菜单")
+                missing("10", "最近（长按人物绑定菜单）", "长按人物头像没弹出绑定菜单")
             }
         } else {
-            missing("09", "最近（长按人物绑定菜单）", "「最近」顶部缺少人物头像条")
+            missing("10", "最近（长按人物绑定菜单）", "「最近」顶部缺少人物头像条")
         }
         finish()
     }
