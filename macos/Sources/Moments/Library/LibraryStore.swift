@@ -223,6 +223,10 @@ final class LibraryStore {
     /// renames, hides, relations or avatar updates from Mac), or could not
     /// say what it touched, without firing on memory/comment typing autosaves.
     private(set) var personRevision = 0
+    /// Optional sink for pushing visible `Person` names into
+    /// `TranslationSyncBridge` (injected in tests; defaults to
+    /// `TranslationSyncBridge.shared` outside test hosts).
+    @ObservationIgnored var onProtectedGlossaryChanged: ((TranslationGlossary) -> Void)?
     /// Moves when a save touched memories, trips, groups or memberships
     /// (`chapterSourceEntityNames`), or could not say what it touched. The
     /// Chapters page keys its build on it and `photoPlaceRevision` instead of
@@ -871,6 +875,36 @@ final class LibraryStore {
         photoReplica.start(container: context.container)
     }
 
+    /// Builds the protected person-name glossary from visible named people,
+    /// matching `PhotoInfoPanel` and `PhoneTranslationGlossary.make` so
+    /// `TranslationSyncBridge` shares the exact L0 cache key with views.
+    static func protectedGlossary(for people: [Person]) -> TranslationGlossary {
+        let names: [String] = people.compactMap { person -> String? in
+            guard !person.hidden else { return nil }
+            let trimmed = (person.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return TranslationGlossary(personNames: names)
+    }
+
+    /// Pushes current visible `Person` names to `TranslationSyncBridge.shared`
+    /// (or the injected test sink) so sync pre-warm and notification
+    /// translation protect names and share L0 cache keys with reading views.
+    func syncProtectedTranslationGlossary() {
+        guard let context else { return }
+        let sink: ((TranslationGlossary) -> Void)?
+        if let onProtectedGlossaryChanged {
+            sink = onProtectedGlossaryChanged
+        } else if !TranslationSearchFeeder.skipsSharedCacheInTests {
+            sink = { TranslationSyncBridge.shared.updateProtectedGlossary($0) }
+        } else {
+            sink = nil
+        }
+        guard let sink else { return }
+        let fetched: [Person] = (try? context.fetch(FetchDescriptor<Person>())) ?? []
+        sink(Self.protectedGlossary(for: fetched))
+    }
+
     /// Prepared startup state built off the main thread from `PhotoReplica`'s
     /// tables (launch snapshot + parallel lightweight face read, or initial
     /// full read), so installing a 50,000-photo library on the main actor only
@@ -1306,6 +1340,7 @@ final class LibraryStore {
             mergePending(followUp)
             applyPending()
         }
+        syncProtectedTranslationGlossary()
     }
 
     /// Every context in the process posts `didSave`, including contexts of
@@ -1339,6 +1374,7 @@ final class LibraryStore {
         if !changes.isKnown || changes.touchedEntities.contains(String(describing: Person.self)) {
             if ours {
                 personRevision &+= 1
+                syncProtectedTranslationGlossary()
             }
         }
         if !changes.isKnown || !changes.touchedEntities.isDisjoint(with: chapterSourceEntityNames) {
@@ -1529,6 +1565,7 @@ final class LibraryStore {
         // favorites are told to look again, whatever `revision` did.
         favoriteRevision &+= 1
         bumpRevisionIfNeeded()
+        syncProtectedTranslationGlossary()
     }
 
     // MARK: - Reading a save

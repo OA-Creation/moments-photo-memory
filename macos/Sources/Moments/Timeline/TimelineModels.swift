@@ -180,6 +180,26 @@ struct TimelineItemSnapshot: Identifiable, Equatable, Sendable {
             memory.isOwn || !memory.isSealedUntilBothWritten || hasOwn
         }
     }
+
+    /// Whether `snippet` is a sealed partner blind-box memory that must stay
+    /// masked on `surface` until this person saves a non-empty own memory.
+    func isMasked(
+        _ snippet: TimelineMemorySnippet,
+        surface: MemoryDisplaySurface = .chapterRead,
+        enabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> Bool {
+        BlindBoxVisibility.shouldMask(snippet, among: memories, surface: surface, enabled: enabled)
+    }
+
+    /// Memories whose text may be read on `surface` without spoiling a partner's
+    /// sealed blind-box memory. Returns `memories` unchanged when `enabled` is false.
+    func unmaskedMemories(
+        surface: MemoryDisplaySurface = .chapterRead,
+        enabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> [TimelineMemorySnippet] {
+        guard enabled else { return memories }
+        return memories.filter { !isMasked($0, surface: surface, enabled: true) }
+    }
 }
 
 struct TimelineMemorySnippet: Identifiable, Equatable, Sendable {

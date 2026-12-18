@@ -17,7 +17,7 @@ struct MacDailyFeedView: View {
 
     @State private var selectedFilter: MacDailyCircleFilter = .all
     @State private var showsGroupsSheet = false
-    @State private var promoteErrorMessage: String?
+    @State private var promotingCard: MacDailyCardItem?
 
     private var activeFilter: MacDailyCircleFilter {
         snapshot.filterPills.contains(where: { $0.filter == selectedFilter }) ? selectedFilter : .all
@@ -28,9 +28,6 @@ struct MacDailyFeedView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             headerRow
-            if let promoteErrorMessage {
-                PaperStatus(.problem, promoteErrorMessage).font(.callout).accessibilityIdentifier("recent.daily.error")
-            }
             if visibleCards.isEmpty {
                 Text(
                     activeFilter == .all
@@ -48,7 +45,7 @@ struct MacDailyFeedView: View {
                             item: card, glossary: glossary, locale: locale,
                             onToggleLike: { _ = MacDailyFeedActions.toggleLike(momentID: card.id, in: modelContext) },
                             onSubmitReply: { _ = MacDailyFeedActions.addReply(momentID: card.id, text: $0, myName: myName, in: modelContext) },
-                            onPromote: { promoteOwnMoment(card) },
+                            onPromote: { promotingCard = card },
                             onOpenChapter: onOpenChapter
                         )
                     }
@@ -58,6 +55,9 @@ struct MacDailyFeedView: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("recent.daily")
         .sheet(isPresented: $showsGroupsSheet) { MacDailyCirclesSheet(circles: snapshot.circles) }
+        .sheet(item: $promotingCard) { card in
+            MacDailyPromoteSheet(card: card, sharingScope: sharingScope) { _ in }
+        }
     }
 
     private var headerRow: some View {
@@ -102,15 +102,6 @@ struct MacDailyFeedView: View {
                 .help(String(localized: "Manage small groups", table: "Recent"))
                 .accessibilityIdentifier("recent.daily.manageGroups")
             }
-        }
-    }
-
-    private func promoteOwnMoment(_ card: MacDailyCardItem) {
-        promoteErrorMessage = nil
-        do {
-            _ = try MacDailyFeedActions.quickPromoteOwn(momentID: card.id, sharingScope: sharingScope, in: modelContext)
-        } catch {
-            promoteErrorMessage = String(localized: "Couldn’t keep this photo in the chapter right now.", table: "Recent")
         }
     }
 }

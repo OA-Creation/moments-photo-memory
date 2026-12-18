@@ -136,6 +136,7 @@ struct ChapterSearchDocument: Sendable {
     let dayKeys: [String]
     let startDate: Date?
     let endDate: Date?
+    var translatedTermsBySourceHash: [String: [String]] = [:]
 
     func matches(query: String, calendar: Calendar = .autoupdatingCurrent, now: Date = .now) -> Bool {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -185,6 +186,14 @@ struct ChapterSearchDocument: Sendable {
         for memory in memoryTexts {
             let clean = memory.trimmingCharacters(in: .whitespacesAndNewlines)
             if !clean.isEmpty { foldedStrings.append(SearchFolding.fold(clean)) }
+        }
+        if !translatedTermsBySourceHash.isEmpty {
+            var sourceTexts: [String] = memoryTexts
+            if !title.isEmpty { sourceTexts.append(title) }
+            for translated in TranslationSearchFeeder.translatedTerms(for: sourceTexts, in: translatedTermsBySourceHash) {
+                let clean = translated.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { foldedStrings.append(SearchFolding.fold(clean)) }
+            }
         }
         for key in dayKeys {
             foldedStrings.append(key)
@@ -1244,12 +1253,17 @@ final class ChapterShelf {
                 var memoryEntries: [CrossPartnerMemoryEntry] = []
                 var rawAuthorByMemoryID: [String: String] = [:]
                 var sealedByMemoryID: [String: Bool] = [:]
+                var sealedByAuthorText: [String: Bool] = [:]
                 for memberID in group.allIDs {
                     if let records = memoriesByPhotoID[memberID], !records.isEmpty {
                         for memory in records {
                             rawAuthorByMemoryID[memory.id] = memory.authorRaw
                             sealedByMemoryID[memory.id] = memory.isSealedUntilBothWritten
                             let authorKey = memory.isOwn ? MomentsAccount.localID : "partner:\(memory.authorRaw)"
+                            let trimmed = memory.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if memory.isSealedUntilBothWritten, !trimmed.isEmpty {
+                                sealedByAuthorText["\(authorKey)\u{0}\(trimmed)"] = true
+                            }
                             memoryEntries.append(CrossPartnerMemoryEntry(
                                 id: memory.id,
                                 mediaItemID: memberID,
@@ -1266,6 +1280,10 @@ final class ChapterShelf {
                             rawAuthorByMemoryID[id] = snippet.authorRaw
                             sealedByMemoryID[id] = snippet.isSealedUntilBothWritten
                             let authorKey = snippet.isOwn ? MomentsAccount.localID : "partner:\(snippet.authorRaw)"
+                            let trimmed = snippet.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if snippet.isSealedUntilBothWritten, !trimmed.isEmpty {
+                                sealedByAuthorText["\(authorKey)\u{0}\(trimmed)"] = true
+                            }
                             memoryEntries.append(CrossPartnerMemoryEntry(
                                 id: id,
                                 mediaItemID: memberID,
@@ -1287,13 +1305,16 @@ final class ChapterShelf {
                 }
 
                 let mergedSnippets: [TimelineMemorySnippet] = mergedEntries.enumerated().map { index, entry in
-                    TimelineMemorySnippet(
+                    let trimmed = entry.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let isSealed = (sealedByMemoryID[entry.id] ?? false)
+                        || (sealedByAuthorText["\(entry.authorAccountID)\u{0}\(trimmed)"] ?? false)
+                    return TimelineMemorySnippet(
                         id: "\(primary.id)-memory-\(index)",
                         text: entry.text,
                         authorRaw: rawAuthorByMemoryID[entry.id] ?? (entry.isOwn ? MemoryAuthor.me.rawValue : MemoryAuthor.partner.rawValue),
                         isOwn: entry.isOwn,
                         memoryID: entry.id,
-                        isSealedUntilBothWritten: sealedByMemoryID[entry.id] ?? false
+                        isSealedUntilBothWritten: isSealed
                     )
                 }
 

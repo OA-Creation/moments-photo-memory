@@ -13,6 +13,7 @@ struct ChaptersPage: View {
     @Environment(PhoneActions.self) private var actions
     @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(PhoneRouter.self) private var router: PhoneRouter?
+    @Environment(\.translationCoordinator) private var translationCoordinator
     @Environment(\.calendar) private var calendar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -21,6 +22,7 @@ struct ChaptersPage: View {
     @State private var isShowingFootprintsMap = false
     @State private var footprintsWorld: PhoneFootprintsWorld = .empty
     @State private var searchText = ""
+    @State private var searchController = ChaptersSearchController()
     @State private var renamingTarget: ChapterRenameTarget?
 
     private var trimmedSearchText: String {
@@ -32,7 +34,10 @@ struct ChaptersPage: View {
         let filterResult: ChapterFilterResult? = filter.isActive
             ? filter.evaluate(entries: makeFilterEntries(includeFavorites: filter.favoritesOnly), calendar: calendar)
             : nil
-        let displayedCards: [ChapterCard] = visibleCards(using: filterResult, query: trimmedSearchText)
+        let displayedCards: [ChapterCard] = visibleCards(
+            using: filterResult,
+            matchingSearchIDs: searchController.matchingChapterIDs
+        )
 
         Group {
             if state == .noSharedChapters {
@@ -99,6 +104,38 @@ struct ChaptersPage: View {
             guard !Task.isCancelled else { return }
             footprintsWorld = built
         }
+        .onChange(of: searchText) { (_: String, updated: String) in
+            searchController.updateQuery(updated)
+        }
+        .onAppear {
+            TranslationSearchFeeder.shared.start()
+            searchController.resyncOnAppear(searchText)
+        }
+        .onDisappear {
+            searchController.cancelAll()
+        }
+        .task(id: searchTaskKey) {
+            let query = searchController.debouncedQuery
+            guard !query.isEmpty else { return }
+            let translatedTerms = await PhoneChapterSearchTranslationCache.shared.loadOnceIfNeeded(
+                coordinator: translationCoordinator
+            )
+            guard !Task.isCancelled else { return }
+            let commentsByMemory: [String: [String]] = actions.commentTextsByMemoryID()
+            let peopleByID: [String: PhonePeople.Entry] = Dictionary(
+                (people?.people ?? []).map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
+            let docs: [ChapterSearchDocument] = shelf.cards.map { card in
+                makeSearchDocument(
+                    for: card,
+                    commentsByMemory: commentsByMemory,
+                    peopleByID: peopleByID,
+                    translatedTermsBySourceHash: translatedTerms
+                )
+            }
+            await searchController.evaluate(documents: docs, query: query, calendar: calendar)
+        }
         .fullScreenCover(isPresented: $isShowingFootprintsMap) {
             PhoneFootprintsMapView(
                 world: footprintsWorld,
@@ -163,7 +200,10 @@ struct ChaptersPage: View {
                     } else {
                         LazyVStack(spacing: 16) {
                             ForEach(displayedCards) { (card: ChapterCard) in
-                                NavigationLink(value: PhoneRoute.chapter(card.id)) {
+                                NavigationLink(value: PhoneRoute.chapter(
+                                    card.id,
+                                    searchQuery: trimmedSearchText.isEmpty ? nil : trimmedSearchText
+                                )) {
                                     ChapterCardRow(
                                         card: card,
                                         matchingPhotoCount: filterResult?.matchingPhotoCountByChapterID[card.id]
@@ -252,7 +292,31 @@ struct ChaptersPage: View {
         return String(localized: "Filter")
     }
 
-    private func visibleCards(using result: ChapterFilterResult?, query: String) -> [ChapterCard] {
+    private var searchTaskKey: String {
+        Self.makeSearchTaskKey(
+            searchController: searchController,
+            shelfRevision: shelf.revision,
+            commentsRevision: actions.commentsRevision,
+            peopleRevision: people?.revision ?? 0,
+            translationCache: PhoneChapterSearchTranslationCache.shared,
+            translationFeeder: TranslationSearchFeeder.shared
+        )
+    }
+
+    static func makeSearchTaskKey(
+        searchController: ChaptersSearchController,
+        shelfRevision: @autoclosure () -> Int,
+        commentsRevision: @autoclosure () -> Int,
+        peopleRevision: @autoclosure () -> Int,
+        translationCache: PhoneChapterSearchTranslationCache,
+        translationFeeder: TranslationSearchFeeder
+    ) -> String {
+        let query = searchController.debouncedQuery
+        guard !query.isEmpty else { return "" }
+        return "\(query)|\(searchController.resyncRevision)|\(shelfRevision())|\(commentsRevision())|\(peopleRevision())|\(translationCache.revision)|\(translationFeeder.revision)"
+    }
+
+    private func visibleCards(using result: ChapterFilterResult?, matchingSearchIDs: Set<String>?) -> [ChapterCard] {
         let afterFilter: [ChapterCard]
         if let result {
             let allowed: Set<String> = Set(result.matchingChapterIDs)
@@ -260,26 +324,15 @@ struct ChaptersPage: View {
         } else {
             afterFilter = shelf.cards
         }
-        guard !query.isEmpty else { return afterFilter }
-        let commentsByMemory: [String: [String]] = actions.commentTextsByMemoryID()
-        let peopleByID: [String: PhonePeople.Entry] = Dictionary(
-            (people?.people ?? []).map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        return afterFilter.filter { (card: ChapterCard) -> Bool in
-            let doc: ChapterSearchDocument = makeSearchDocument(
-                for: card,
-                commentsByMemory: commentsByMemory,
-                peopleByID: peopleByID
-            )
-            return doc.matches(query: query, calendar: calendar)
-        }
+        guard let matchingSearchIDs else { return afterFilter }
+        return afterFilter.filter { matchingSearchIDs.contains($0.id) }
     }
 
     private func makeSearchDocument(
         for card: ChapterCard,
         commentsByMemory: [String: [String]],
-        peopleByID: [String: PhonePeople.Entry]
+        peopleByID: [String: PhonePeople.Entry],
+        translatedTermsBySourceHash: [String: [String]] = [:]
     ) -> ChapterSearchDocument {
         let chapter: TimelineTrip? = shelf.chapter(id: card.id)
         let dayKeys: Set<String> = Set(chapter?.days.compactMap(\.memoryKey) ?? [])
@@ -293,7 +346,8 @@ struct ChaptersPage: View {
             commentsByMemory: commentsByMemory,
             collectionMemories: collectionMems,
             personIDsForPhoto: { photoID in people?.personIDs(forPhoto: photoID) },
-            peopleByID: peopleByID
+            peopleByID: peopleByID,
+            translatedTermsBySourceHash: translatedTermsBySourceHash
         )
     }
 
@@ -304,7 +358,8 @@ struct ChaptersPage: View {
         commentsByMemory: [String: [String]] = [:],
         collectionMemories: [ChapterReadCollectionMemory] = [],
         personIDsForPhoto: (String) -> Set<String>? = { _ in nil },
-        peopleByID: [String: PhonePeople.Entry] = [:]
+        peopleByID: [String: PhonePeople.Entry] = [:],
+        translatedTermsBySourceHash: [String: [String]] = [:]
     ) -> ChapterSearchDocument {
         var places: [String] = card.cityNames + offlinePlaces
         var peopleNames: [String] = []
@@ -358,7 +413,8 @@ struct ChaptersPage: View {
             memoryTexts: memories,
             dayKeys: dayKeys,
             startDate: card.startDate,
-            endDate: card.endDate
+            endDate: card.endDate,
+            translatedTermsBySourceHash: translatedTermsBySourceHash
         )
     }
 

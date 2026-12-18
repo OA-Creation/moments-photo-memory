@@ -103,7 +103,7 @@ final class MomentsDailyFeedUITests: XCTestCase {
         let replyLabel = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "On my way home!", "On my way home!")).firstMatch
         XCTAssertTrue(replyLabel.waitForExistence(timeout: timeout), "Submitted daily reply should appear on the card")
 
-        // 5. One-tap "+ Keep in Chapter" on own daily moment flips to sage "Kept in" badge.
+        // 5. "+ Keep in Chapter" on own daily moment opens the promote sheet and flips to sage "Kept in" badge.
         let promoteButton = find(app, "recent.daily.promote.demo-daily-own-1")
         XCTAssertTrue(promoteButton.exists, "Own daily moment should show + Keep in Chapter button")
         XCTAssertFalse(
@@ -111,6 +111,8 @@ final class MomentsDailyFeedUITests: XCTestCase {
             "Partner daily moment must not show + Keep in Chapter in S4-1a"
         )
         promoteButton.click()
+        XCTAssertTrue(find(app, "daily.promote.sheet").exists, "Clicking + Keep in Chapter should open the warm-paper promote sheet")
+        find(app, "daily.promote.confirm").click()
         XCTAssertTrue(find(app, "recent.daily.promoted.demo-daily-own-1").exists, "Own moment should switch to sage Kept in badge after promotion")
     }
 

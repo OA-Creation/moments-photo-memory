@@ -4790,7 +4790,9 @@ private struct TripDetailView: View {
             }
         }
         .task(id: chapterCommentsKey) {
-            let memoryIDs = Set(trip.orderedItems.flatMap { $0.memories.map(\.memoryID).filter { !$0.isEmpty } })
+            let memoryIDs = Set(trip.orderedItems.flatMap {
+                $0.unmaskedMemories(surface: .chapterRead).map(\.memoryID).filter { !$0.isEmpty }
+            })
             guard !memoryIDs.isEmpty else {
                 commentsByMemoryID = [:]
                 return
@@ -5422,10 +5424,13 @@ struct TripPlaceBlock: View {
             ForEach(entry.memories) { memory in
                 let refID = memory.memoryID.isEmpty ? memory.id : memory.memoryID
                 let ref = ChapterEpigraphStore.photoRef(refID)
-                let isEpigraph = epigraphRef == ref
+                let display = entry.display(for: memory)
+                let isEpigraph = display.allowsEpigraph && epigraphRef == ref
                 let authorLabel = AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName)
                 let accent = memory.isOwn ? Paper.accent : Paper.partner
-                let threads = commentsByMemoryID[memory.memoryID].map(ChapterCommentThread.threads) ?? []
+                let threads = display.showsComments
+                    ? (commentsByMemoryID[memory.memoryID].map(ChapterCommentThread.threads) ?? [])
+                    : []
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .center, spacing: 6) {
@@ -5443,15 +5448,33 @@ struct TripPlaceBlock: View {
                             .foregroundStyle(accent)
                         Spacer(minLength: 4)
                     }
-                    if memory.isOwn {
-                        Text(memory.text)
+                    if display.isMasked {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "envelope")
+                                .font(.caption)
+                                .foregroundStyle(Paper.partner)
+                                .inlineIcon()
+                                .accessibilityHidden(true)
+                            Text(display.text)
+                                .font(.caption)
+                                .foregroundStyle(Paper.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("trips.featuredMemory.masked.\(refID)")
+                    } else if memory.isOwn {
+                        Text(display.text)
                             .font(PaperType.memory)
                             .foregroundStyle(Paper.ink)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
                         TranslatedTextBlock(
                             itemID: refID,
-                            text: memory.text,
+                            text: display.text,
                             author: .partner,
                             glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
                             presentation: .expanded,
@@ -5486,7 +5509,7 @@ struct TripPlaceBlock: View {
                     Button { onOpen(entry.item.id) } label: {
                         Label(String(localized: "Open photo"), systemImage: "photo")
                     }
-                    if let onToggleEpigraph {
+                    if display.allowsEpigraph, let onToggleEpigraph {
                         Divider()
                         Button {
                             onToggleEpigraph(ref)
@@ -6121,300 +6144,5 @@ private struct ChapterFreshPromptBar: View {
         .shadow(color: Paper.shadow.opacity(0.05), radius: 6, y: 2)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("trips.freshPrompt")
-    }
-}
-
-// MARK: - Manual Starred Chapter Epigraph Pull-Quote (C-10)
-
-struct ChapterEpigraph: Equatable {
-    let ref: String
-    let text: String
-    let isOwn: Bool
-    let photoID: String?
-}
-
-/// Persists the single manually starred epigraph per chapter via `LocalDecision`
-/// (`moments.trip.epigraph.<tripID>`). Never auto-extracts quotes.
-enum ChapterEpigraphStore {
-    static let keyPrefix = "moments.trip.epigraph."
-
-    static func key(for tripID: String) -> String {
-        keyPrefix + tripID
-    }
-
-    static func collectionRef(_ memoryID: String) -> String {
-        "collection:\(memoryID)"
-    }
-
-    static func photoRef(_ memoryID: String) -> String {
-        "photo:\(memoryID)"
-    }
-
-    static func epigraphRef(for tripID: String, defaults: any DecisionStore = LibraryDecisions.shared) -> String? {
-        guard let raw = defaults.string(forKey: key(for: tripID))?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else { return nil }
-        return raw
-    }
-
-    static func setEpigraph(_ ref: String?, for tripID: String, defaults: any DecisionStore = LibraryDecisions.shared) {
-        let storageKey = key(for: tripID)
-        if let ref = ref?.trimmingCharacters(in: .whitespacesAndNewlines), !ref.isEmpty {
-            defaults.set(ref, forKey: storageKey)
-        } else {
-            defaults.removeObject(forKey: storageKey)
-        }
-    }
-
-    @discardableResult
-    static func toggleEpigraph(_ ref: String, for tripID: String, defaults: any DecisionStore = LibraryDecisions.shared) -> Bool {
-        if epigraphRef(for: tripID, defaults: defaults) == ref {
-            setEpigraph(nil, for: tripID, defaults: defaults)
-            return false
-        }
-        setEpigraph(ref, for: tripID, defaults: defaults)
-        return true
-    }
-
-    /// Resolves ONLY an explicitly pinned memory reference; returns `nil` when
-    /// nothing is pinned or the referenced memory no longer exists.
-    static func resolve(
-        ref: String?,
-        trip: TimelineTrip,
-        collectionMemories: [CollectionMemory]
-    ) -> ChapterEpigraph? {
-        guard let ref, !ref.isEmpty else { return nil }
-        if ref.hasPrefix("collection:") {
-            let targetID = String(ref.dropFirst("collection:".count))
-            let dayKeys = Set(trip.days.compactMap(\.memoryKey))
-            guard let memory = collectionMemories.first(where: { candidate in
-                candidate.id == targetID
-                    && (candidate.scope == .trip ? candidate.scopeKey == trip.id : dayKeys.contains(candidate.scopeKey))
-            }) else { return nil }
-            let trimmed = memory.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            return ChapterEpigraph(
-                ref: ref,
-                text: trimmed,
-                isOwn: AuthorNames.isLocal(memory.authorAccountID),
-                photoID: nil
-            )
-        }
-        if ref.hasPrefix("photo:") {
-            let targetID = String(ref.dropFirst("photo:".count))
-            for item in trip.orderedItems {
-                for snippet in item.memories where (snippet.memoryID.isEmpty ? snippet.id : snippet.memoryID) == targetID {
-                    let trimmed = snippet.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return nil }
-                    return ChapterEpigraph(
-                        ref: ref,
-                        text: trimmed,
-                        isOwn: snippet.isOwn,
-                        photoID: item.id
-                    )
-                }
-            }
-        }
-        return nil
-    }
-}
-
-private struct ChapterEpigraphView: View {
-    let epigraph: ChapterEpigraph
-    let myName: String
-    let partnerName: String
-    let partnerFace: FaceObservation?
-    let onOpenPhoto: (() -> Void)?
-    let onRemove: () -> Void
-
-    var body: some View {
-        let accent = epigraph.isOwn ? Paper.accent : Paper.partner
-        let author = AuthorNames.label(isOwn: epigraph.isOwn, myName: myName, partnerName: partnerName)
-        HStack(alignment: .top, spacing: 14) {
-            Rectangle()
-                .fill(accent.opacity(0.65))
-                .frame(width: 2)
-                .padding(.vertical, 2)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 6) {
-                    Text(verbatim: "“")
-                        .font(PaperType.title)
-                        .foregroundStyle(accent.opacity(0.5))
-                        .accessibilityHidden(true)
-                    Text(epigraph.text)
-                        .font(PaperType.title.italic())
-                        .foregroundStyle(Paper.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                HStack(spacing: 6) {
-                    if !epigraph.isOwn {
-                        PartnerAvatarView(face: partnerFace, name: author, size: 16)
-                    }
-                    Text(verbatim: "— \(author)")
-                        .font(.caption)
-                        .foregroundStyle(accent)
-                }
-                .padding(.leading, 16)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .background(Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
-        .shadow(color: Paper.shadow.opacity(0.05), radius: 8, y: 2)
-        .contentShape(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
-        .onTapGesture { onOpenPhoto?() }
-        .contextMenu {
-            if let onOpenPhoto {
-                Button(action: onOpenPhoto) {
-                    Label(String(localized: "Open photo"), systemImage: "photo")
-                }
-                Divider()
-            }
-            Button(action: onRemove) {
-                Label(String(localized: "Remove Chapter Epigraph"), systemImage: "star.slash")
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("trips.epigraph")
-    }
-}
-
-// MARK: - Editorial Featured Blocks & Threaded Replies (A-01 Option 1A)
-
-struct ChapterCommentSnapshot: Identifiable, Equatable, Sendable {
-    let id: String
-    let memoryID: String
-    let parentCommentID: String?
-    let text: String
-    let isOwn: Bool
-    let createdAt: Date
-
-    nonisolated static func fetchGrouped(
-        for memoryIDs: Set<String>,
-        container: ModelContainer
-    ) async -> [String: [ChapterCommentSnapshot]] {
-        guard !memoryIDs.isEmpty else { return [:] }
-        return await Task.detached(priority: .utility) {
-            let context = ModelContext(container)
-            let rows = (try? context.fetch(FetchDescriptor<Comment>())) ?? []
-            var grouped: [String: [ChapterCommentSnapshot]] = [:]
-            for row in rows where memoryIDs.contains(row.memoryID) {
-                let trimmed = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-                grouped[row.memoryID, default: []].append(ChapterCommentSnapshot(
-                    id: row.id,
-                    memoryID: row.memoryID,
-                    parentCommentID: row.parentCommentID,
-                    text: trimmed,
-                    isOwn: AuthorNames.isLocal(row.authorAccountID),
-                    createdAt: row.createdAt
-                ))
-            }
-            return grouped
-        }.value
-    }
-}
-
-struct ChapterCommentThread: Identifiable, Equatable {
-    let root: ChapterCommentSnapshot
-    let replies: [ChapterCommentSnapshot]
-    var id: String { root.id }
-
-    static func threads(_ comments: [ChapterCommentSnapshot]) -> [ChapterCommentThread] {
-        let byID = Dictionary(comments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        func rootID(of comment: ChapterCommentSnapshot) -> String {
-            var current = comment
-            var seen: Set<String> = [comment.id]
-            while let parentID = current.parentCommentID, let parent = byID[parentID], seen.insert(parentID).inserted {
-                current = parent
-            }
-            return current.id
-        }
-        let ordered = comments.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
-        var replies: [String: [ChapterCommentSnapshot]] = [:]
-        var roots: [ChapterCommentSnapshot] = []
-        for comment in ordered {
-            let root = rootID(of: comment)
-            if root == comment.id {
-                roots.append(comment)
-            } else {
-                replies[root, default: []].append(comment)
-            }
-        }
-        return roots.map { ChapterCommentThread(root: $0, replies: replies[$0.id] ?? []) }
-    }
-}
-
-/// Splits a place's photos into editorial runs: photos with authored memories
-/// promote to Featured blocks, while unwritten photos stay in compact gallery rows.
-enum ChapterEditorialLayout {
-    struct FeaturedEntry: Identifiable, Equatable {
-        let item: TimelineItemSnapshot
-        let stackCount: Int
-        let memories: [TimelineMemorySnippet]
-        var id: String { item.id }
-    }
-
-    struct GalleryItem: Identifiable, Equatable {
-        let item: TimelineItemSnapshot
-        let count: Int
-        var id: String { item.id }
-    }
-
-    enum Block: Identifiable, Equatable {
-        case featured(FeaturedEntry)
-        case gallery([GalleryItem])
-
-        var id: String {
-            switch self {
-            case let .featured(entry): return "featured.\(entry.id)"
-            case let .gallery(items): return "gallery.\(items.first?.id ?? "")"
-            }
-        }
-    }
-
-    static func blocks(
-        shownItems: [(item: TimelineItemSnapshot, count: Int)],
-        allPlaceItems: [TimelineItemSnapshot],
-        stackMembers: (String) -> [String] = { [$0] }
-    ) -> [Block] {
-        let placeByID = Dictionary(allPlaceItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var result: [Block] = []
-        var pendingGallery: [GalleryItem] = []
-
-        func flushGallery() {
-            guard !pendingGallery.isEmpty else { return }
-            result.append(.gallery(pendingGallery))
-            pendingGallery = []
-        }
-
-        for shown in shownItems {
-            let memberIDs = shown.count > 1 ? stackMembers(shown.item.id) : [shown.item.id]
-            var seenMemoryKeys = Set<String>()
-            var authoredMemories: [TimelineMemorySnippet] = []
-            for memberID in memberIDs {
-                let candidate = placeByID[memberID] ?? (memberID == shown.item.id ? shown.item : nil)
-                guard let candidate else { continue }
-                for snippet in candidate.memories {
-                    let trimmed = snippet.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { continue }
-                    let dedupKey = snippet.memoryID.isEmpty ? snippet.id : snippet.memoryID
-                    if seenMemoryKeys.insert(dedupKey).inserted {
-                        authoredMemories.append(snippet)
-                    }
-                }
-            }
-            if !authoredMemories.isEmpty {
-                flushGallery()
-                result.append(.featured(FeaturedEntry(
-                    item: shown.item,
-                    stackCount: shown.count,
-                    memories: authoredMemories
-                )))
-            } else {
-                pendingGallery.append(GalleryItem(item: shown.item, count: shown.count))
-            }
-        }
-        flushGallery()
-        return result
     }
 }
