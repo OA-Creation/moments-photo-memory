@@ -6,7 +6,7 @@ import UIKit
 
 /// Centralized iPhone slideshow constants so pacing and display defaults stay in one place.
 enum PhoneChapterSlideshowPolicy {
-    static let controlsIdleSeconds: TimeInterval = 3.0
+    static let controlsIdleSeconds: TimeInterval = 4.0
     static let kenBurnsMaxScale: CGFloat = 1.04
     static let renderWidth = 1400
     static let renderHeight = 1050
@@ -45,7 +45,8 @@ struct PhoneSlideshowEntry: Identifiable, Equatable, Sendable {
 /// Testable playback state and audio controller for the iPhone portrait chapter slideshow.
 @MainActor
 @Observable
-final class PhoneChapterSlideshowModel {
+final class PhoneChapterSlideshowModel: Identifiable {
+    let id = UUID()
     let chapterID: String
     let chapterTitle: String
     let isPartnerNamedTitle: Bool
@@ -384,17 +385,19 @@ struct PhoneChapterSlideshowView: View {
         .padding(.horizontal, PhoneMetrics.screenInset).padding(.vertical, 8)
     }
 
-    @ViewBuilder
     private var headerTitle: some View {
-        if model.isPartnerNamedTitle {
-            TranslatedTextBlock(
-                itemID: ChapterReadTranslationSupport.chapterTitleItemID(for: model.chapterID, fallbackTitle: model.chapterTitle),
-                text: model.chapterTitle, author: .partner, glossary: model.glossary,
-                presentation: .compact(lineLimit: 1), font: PaperType.heading, foregroundStyle: Paper.ink, lineSpacing: 0
-            )
-        } else {
-            Text(verbatim: model.chapterTitle).font(PaperType.heading).foregroundStyle(Paper.ink).lineLimit(1)
-        }
+        let resolvedTitle = ChapterReadTranslationSupport.resolvedChapterTitle(
+            rawTitle: model.chapterTitle,
+            chapterID: model.chapterID,
+            isPartnerNamedTitle: model.isPartnerNamedTitle,
+            glossary: model.glossary,
+            coordinator: translationCoordinator
+        )
+        return Text(verbatim: resolvedTitle)
+            .font(PaperType.heading)
+            .foregroundStyle(Paper.ink)
+            .lineLimit(1)
+            .multilineTextAlignment(.center)
     }
 
     private var playbackStage: some View {
