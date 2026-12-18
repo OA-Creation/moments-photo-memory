@@ -19,6 +19,7 @@ import XCTest
 @MainActor
 final class PhoneShareEngineTests: XCTestCase {
     private var folders: [URL] = []
+    private var containers: [ModelContainer] = []
     private let t0 = Date(timeIntervalSince1970: 1_720_000_000)
     private let ownKey = Data(repeating: 0x3A, count: 32)
     private let ownerAccount = "_synthetic-owner"
@@ -28,8 +29,27 @@ final class PhoneShareEngineTests: XCTestCase {
     private let ownPreviewsZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
 
     override func tearDown() async throws {
+        containers.removeAll()
         for folder in folders { try? FileManager.default.removeItem(at: folder) }
         folders.removeAll()
+    }
+
+    private func makeInMemoryContainer() throws -> ModelContainer {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        return container
+    }
+
+    private func copyRecord(_ record: CKRecord, toZoneID zoneID: CKRecordZone.ID) -> CKRecord {
+        let copied = CKRecord(recordType: record.recordType, recordID: CKRecord.ID(recordName: record.recordID.recordName, zoneID: zoneID))
+        for key in record.allKeys() {
+            if let asset = record[key] as? CKAsset, let url = asset.fileURL {
+                copied[key] = CKAsset(fileURL: url)
+            } else {
+                copied[key] = record[key]
+            }
+        }
+        return copied
     }
 
     private func tempDir(_ label: String) -> URL {
@@ -113,9 +133,9 @@ final class PhoneShareEngineTests: XCTestCase {
         let ownerAccounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
         let partnerAccounts = SyncAccountMap(currentAccountID: partnerAccount, partnerAccountID: ownerAccount)
 
-        let phoneContainer = try MomentsPersistence.makeContainer(inMemory: true)
-        let macContainer = try MomentsPersistence.makeContainer(inMemory: true)
-        let partnerContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        let phoneContainer = try makeInMemoryContainer()
+        let macContainer = try makeInMemoryContainer()
+        let partnerContainer = try makeInMemoryContainer()
 
         let phonePreviews = SharedPreviewFiles(folder: tempDir("t1-phone-previews"))
         let partnerPreviews = SharedPreviewFiles(folder: tempDir("t1-partner-previews"))
@@ -188,11 +208,7 @@ final class PhoneShareEngineTests: XCTestCase {
         let sharedOut = await phoneEngine.testBuildOutgoingRecords(for: .shared, now: t0)
         // Confirm into owner's base (as server ack does) and deliver to Partner (in partner's shared zoneID).
         await phoneEngine.testApplyFetched(modifications: sharedOut.saves)
-        let partnerRecords = sharedOut.saves.map { record -> CKRecord in
-            let copied = CKRecord(recordType: record.recordType, recordID: CKRecord.ID(recordName: record.recordID.recordName, zoneID: partnerZoneID))
-            for key in record.allKeys() { copied[key] = record[key] }
-            return copied
-        }
+        let partnerRecords = sharedOut.saves.map { copyRecord($0, toZoneID: partnerZoneID) }
         await partnerEngine.testApplyFetched(modifications: partnerRecords)
 
         let partnerCtx = partnerContainer.mainContext
@@ -228,9 +244,8 @@ final class PhoneShareEngineTests: XCTestCase {
 
     func testOwnerMacAdoptsPhoneScopeChangeAndNeverRevertsSharedOrUnsharedTrip() async throws {
         let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
-        let phoneContainer = try MomentsPersistence.makeContainer(inMemory: true)
-        let macContainer = try MomentsPersistence.makeContainer(inMemory: true)
-
+        let phoneContainer = try makeInMemoryContainer()
+        let macContainer = try makeInMemoryContainer()
         // Seed identical trips t1, t2, t3 on both Owner iPhone and Owner Mac.
         for container in [phoneContainer, macContainer] {
             let ctx = container.mainContext
@@ -336,8 +351,10 @@ final class PhoneShareEngineTests: XCTestCase {
         t3Record[SyncSchema.formatField] = Int64(SyncFormat.current)
         await macEngine.testApplyFetched(modifications: [t3Record])
         // Let the MainActor callback from onOwnerSharedTripsFetched settle.
-        await Task.yield()
-        await Task.yield()
+        for _ in 0..<50 {
+            if macController.sharedTripIDs.contains("t3") { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertTrue(macController.sharedTripIDs.contains("t3"), "Out-of-order shared trip t3 must be adopted on owner Mac")
 
         await macEngine.reconcile(sharingScope: macController.testSettingsSnapshot.scope)
@@ -351,7 +368,7 @@ final class PhoneShareEngineTests: XCTestCase {
     func testPhoneDailyPromoteAndShareExtensionPushOwnMediaAndPreviewWithoutLeakingToShared() async throws {
         let jpeg = try makeJPEG()
         let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
-        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let container = try makeInMemoryContainer()
         let previews = SharedPreviewFiles(folder: tempDir("t3-previews"))
         let backend = RecordingOwnPreviewBackend()
         let transport = OwnPreviewTransport(backend: backend, zoneID: ownPreviewsZoneID, nameKey: ownKey, previews: previews)
@@ -464,7 +481,7 @@ final class PhoneShareEngineTests: XCTestCase {
     func testPhoneShareMacOriginatedChapterBackfillsMissingPreviewWithoutEmittingPreviewDeletion() async throws {
         let jpeg = try makeJPEG()
         let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
-        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let container = try makeInMemoryContainer()
         let phonePreviews = SharedPreviewFiles(folder: tempDir("t4-phone-previews"))
         let macPreviews = SharedPreviewFiles(folder: tempDir("t4-mac-previews"))
 
@@ -552,7 +569,7 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertEqual(stats.deletedCount, 0)
 
         // R7: Participant cannot call phoneShareTrips or phoneUnshareTrips.
-        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let container = try makeInMemoryContainer()
         let partnerEngine = try CloudSyncEngine.makeForTesting(
             container: container,
             scope: .sharedDatabase,
@@ -570,7 +587,7 @@ final class PhoneShareEngineTests: XCTestCase {
 
     func testStopSharingClearsScopeLedgerAndAllowsCleanRestart() async throws {
         let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
-        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let container = try makeInMemoryContainer()
         let settingsStore = try SyncStateStore(folder: tempDir("t6-settings"))
         let engine = try CloudSyncEngine.makeForTesting(
             container: container,

@@ -3405,9 +3405,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     touchedPartnerTrips = true
                 }
                 if slot.kind == .partnerShared, scope == .privateDatabase, !slot.phonePushOnly, record.type == .trip {
-                    fetchedOwnerSharedTrips.append((id: record.id, updatedAt: record.date("updatedAt") ?? .now))
+                    let tripID = record.fields[SyncSchema.idField]?.stringValue
+                        ?? SyncRecordName.id(fromPlain: record.id, type: .trip)
+                        ?? record.id
+                    fetchedOwnerSharedTrips.append((id: tripID, updatedAt: record.date("updatedAt") ?? .now))
                 }
-                if slot.kind == .own, record.type == .peopleGroup, record.id == CrossDeviceSyncKeys.ownerSharingScopeRecordID {
+                if slot.kind == .own, record.type == .peopleGroup,
+                   (record.fields[SyncSchema.idField]?.stringValue ?? record.id) == CrossDeviceSyncKeys.ownerSharingScopeRecordID {
                     touchedOwnerSharingScope = true
                 }
                 if record.type == .mediaItem {
