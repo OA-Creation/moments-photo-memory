@@ -1,5 +1,7 @@
 import Foundation
 import MomentsCore
+import SwiftUI
+import UIKit
 import XCTest
 @testable import MomentsPhone
 
@@ -163,5 +165,34 @@ final class PhoneWishlistCB2Tests: XCTestCase {
         XCTAssertEqual(PhoneWishlistFormatting.proposerInitial(for: "  "), "?")
         XCTAssertNotNil(PhoneWishlistFormatting.localizedCountryName(for: "jp", locale: Locale(identifier: "en_US")))
         XCTAssertNil(PhoneWishlistFormatting.localizedCountryName(for: " "))
+    }
+
+    func testArrivalBannerContrastAndTapTargetHeight() {
+        func luminance(_ color: Color, style: UIUserInterfaceStyle) -> Double {
+            let resolved = UIColor(color).resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            XCTAssertTrue(resolved.getRed(&r, green: &g, blue: &b, alpha: &a))
+            func linear(_ c: CGFloat) -> Double {
+                let v = Double(c)
+                return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        func contrast(_ fg: Color, on bg: Color, style: UIUserInterfaceStyle) -> Double {
+            let l1 = luminance(fg, style: style), l2 = luminance(bg, style: style)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        XCTAssertGreaterThanOrEqual(PhoneWishlistArrivalBanner.actionButtonMinHeight, 44)
+        XCTAssertGreaterThanOrEqual(
+            contrast(PhoneWishlistArrivalBanner.acceptForeground(for: .light), on: Paper.positive, style: .light),
+            4.5,
+            "Light-mode Add to footprints CTA must meet WCAG AA 4.5:1 contrast"
+        )
+        XCTAssertGreaterThanOrEqual(
+            contrast(PhoneWishlistArrivalBanner.acceptForeground(for: .dark), on: Paper.positive, style: .dark),
+            4.5,
+            "Dark-mode Add to footprints CTA must meet WCAG AA 4.5:1 contrast"
+        )
     }
 }

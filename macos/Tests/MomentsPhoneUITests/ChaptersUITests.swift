@@ -318,6 +318,10 @@ final class ChaptersUITests: PhoneUITestCase {
         expect("footprints.wishlist.pin.wish-santorini", "Dashed Santorini wishlist pin missing")
         let arrivalBanner = expect("footprints.wishlist.arrival", "Arrival prompt banner missing for Lisbon")
         XCTAssertTrue(arrivalBanner.exists)
+        let acceptBtn = expect("footprints.wishlist.arrival.accept", "Accept arrival CTA missing")
+        let dismissBtn = expect("footprints.wishlist.arrival.dismiss", "Dismiss arrival CTA missing")
+        XCTAssertGreaterThanOrEqual(acceptBtn.frame.height, 44.0, "Accept arrival button must be at least 44 pt tall: \(acceptBtn.frame)")
+        XCTAssertGreaterThanOrEqual(dismissBtn.frame.height, 44.0, "Dismiss arrival button must be at least 44 pt tall: \(dismissBtn.frame)")
         attachShot("cb2-map-arrival-\(suffix)")
 
         // Open half-height wishlist sheet and inspect active rows + arrival strip + visited toggle.

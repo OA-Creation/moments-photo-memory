@@ -177,7 +177,10 @@ struct PhoneWishlistPinView: View {
 }
 /// Quiet arrival prompt (or transient sage confirmation) floating beneath the Footprints top bar.
 struct PhoneWishlistArrivalBanner: View {
+    static let actionButtonMinHeight: CGFloat = PhoneMetrics.control
+    static func acceptForeground(for scheme: ColorScheme) -> Color { scheme == .dark ? Paper.canvas : .white }
     let litUpName: String?; let prompt: WishlistArrivalMatch?; let onAccept: (WishlistArrivalMatch) -> Void; let onDismiss: (WishlistArrivalMatch) -> Void
+    @Environment(\.colorScheme) private var colorScheme
     var body: some View {
         if let litUpName {
             HStack(spacing: 8) {
@@ -194,8 +197,8 @@ struct PhoneWishlistArrivalBanner: View {
                     }; Spacer(minLength: 0)
                 }
                 HStack(spacing: 8) {
-                    Button { onAccept(prompt) } label: { Text("Add to footprints", tableName: "Recent").font(.subheadline.weight(.semibold)).foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8).background(Paper.positive, in: Capsule()) }.buttonStyle(.plain).accessibilityIdentifier("footprints.wishlist.arrival.accept")
-                    Button { onDismiss(prompt) } label: { Text("Keep for now", tableName: "Recent").font(.subheadline.weight(.medium)).foregroundStyle(Paper.ink).padding(.horizontal, 14).padding(.vertical, 8).background(Paper.well, in: Capsule()) }.buttonStyle(.plain).accessibilityIdentifier("footprints.wishlist.arrival.dismiss")
+                    Button { onAccept(prompt) } label: { Text("Add to footprints", tableName: "Recent").font(.subheadline.weight(.semibold)).foregroundStyle(Self.acceptForeground(for: colorScheme)).padding(.horizontal, 14).frame(minHeight: Self.actionButtonMinHeight).background(Paper.positive, in: Capsule()) }.buttonStyle(.plain).accessibilityIdentifier("footprints.wishlist.arrival.accept")
+                    Button { onDismiss(prompt) } label: { Text("Keep for now", tableName: "Recent").font(.subheadline.weight(.medium)).foregroundStyle(Paper.ink).padding(.horizontal, 14).frame(minHeight: Self.actionButtonMinHeight).background(Paper.well, in: Capsule()) }.buttonStyle(.plain).accessibilityIdentifier("footprints.wishlist.arrival.dismiss")
                 }
             }.padding(14).glassEffect(.regular.tint(Paper.raised.opacity(0.86)), in: RoundedRectangle(cornerRadius: PhoneRadius.card, style: .continuous)).accessibilityElement(children: .contain).accessibilityIdentifier("footprints.wishlist.arrival").transition(.opacity)
         }
