@@ -19,6 +19,7 @@ struct RecentPage: View {
     @Environment(PhoneRouter.self) private var router
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(PhonePeople.self) private var people: PhonePeople?
+    @Environment(PhoneDailyStore.self) private var daily
     @Environment(\.recentPeople) private var injectedPeople
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.calendar) private var calendar
@@ -244,12 +245,15 @@ struct RecentPage: View {
                     if shelfState == .joining {
                         JoiningBanner()
                     }
-                    PaperEmptyState(
-                        symbol: "clock",
-                        title: String(localized: "No chapters yet")
-                    )
-                    .padding(.horizontal, PhoneMetrics.screenInset)
-                    .accessibilityIdentifier("recent.empty")
+                    dailyPreviewSection(partnerName: partnerName)
+                    if !daily.isDailyCirclesEnabled || daily.moments.isEmpty {
+                        PaperEmptyState(
+                            symbol: "clock",
+                            title: String(localized: "No chapters yet")
+                        )
+                        .padding(.horizontal, PhoneMetrics.screenInset)
+                        .accessibilityIdentifier("recent.empty")
+                    }
                 }
                 .padding(.top, 8)
                 .padding(.bottom, 32)
@@ -265,6 +269,7 @@ struct RecentPage: View {
                             JoiningBanner()
                         }
                         peopleStrip(model: peopleModel)
+                        dailyPreviewSection(partnerName: partnerName)
                         todayCardSlot(todaySlot)
                         if !feed.updates.isEmpty {
                             whatsNewSection(updates: feed.updates, partnerName: partnerName)
@@ -308,6 +313,7 @@ struct RecentPage: View {
                     }
 
                     peopleStrip(model: peopleModel)
+                    dailyPreviewSection(partnerName: partnerName)
                     todayCardSlot(todaySlot)
 
                     if photosController.authorization.showsLimitedNotice {
@@ -476,6 +482,28 @@ struct RecentPage: View {
             myName: storedMyName,
             partnerName: storedPartnerName
         ) ?? PhoneTranslationGlossary.make(people: [], myName: storedMyName, partnerName: storedPartnerName)
+    }
+
+    @ViewBuilder
+    private func dailyPreviewSection(partnerName: String) -> some View {
+        let previewMoments = daily.previewMoments()
+        if daily.isDailyCirclesEnabled && !previewMoments.isEmpty {
+            let myName = AuthorNames.label(isOwn: true, myName: storedMyName, partnerName: storedPartnerName)
+            RecentDailyPreviewSectionView(
+                preview: daily.preview,
+                moments: previewMoments,
+                myName: myName,
+                partnerName: partnerName,
+                glossary: recentTranslationGlossary,
+                onOpenAll: {
+                    router.recentPath.append(.dailyFeed(momentID: nil))
+                },
+                onOpenMoment: { moment in
+                    daily.markMomentRead(moment.id)
+                    router.recentPath.append(.dailyFeed(momentID: moment.id))
+                }
+            )
+        }
     }
 
     private func whatsNewSection(updates: [RecentUpdateRow], partnerName: String) -> some View {
