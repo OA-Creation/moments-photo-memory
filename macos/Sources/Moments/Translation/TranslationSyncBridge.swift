@@ -136,6 +136,7 @@ final class TranslationSyncBridge: @unchecked Sendable {
     /// Production convenience entry point for sharing/account reset paths.
     /// Skips touching shared singletons under automated test hosts so tests
     /// remain isolated unless they inject a dedicated bridge/cache.
+    @MainActor
     static func invalidateSharedForShareOrAccountReset() {
         guard !TranslationSearchFeeder.skipsSharedCacheInTests else { return }
         shared.invalidateForShareOrAccountReset()
