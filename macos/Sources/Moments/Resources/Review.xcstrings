@@ -1819,6 +1819,28 @@
         }
       }
     },
+    "Hide controls" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Steuerung ausblenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide controls"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏控制栏"
+          }
+        }
+      }
+    },
     "Hide for this year" : {
       "localizations" : {
         "de" : {
@@ -3217,6 +3239,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "互相的留言"
+          }
+        }
+      }
+    },
+    "Show controls" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Steuerung einblenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show controls"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示控制栏"
           }
         }
       }

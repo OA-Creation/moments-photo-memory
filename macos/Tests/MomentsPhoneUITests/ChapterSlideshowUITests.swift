@@ -60,9 +60,9 @@ final class ChapterSlideshowUITests: PhoneUITestCase {
         settle(0.4)
         saveShot(name: "sl3-immersive-zh-light.png", dir: shotDir)
 
-        // Tap again to restore controls, pause, then swipe left through slides to reach the end page.
-        stage.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).tap()
-        _ = expect("slideshow.controls", "tapping stage in immersive mode did not bring controls back")
+        // Tap the accessible immersive hint button itself to restore controls, pause, then swipe left to end page.
+        hint.tap()
+        _ = expect("slideshow.controls", "tapping immersive hint did not bring controls back")
         expect("slideshow.playPause", "play/pause missing after restoring controls").tap()
         settle(0.2)
 

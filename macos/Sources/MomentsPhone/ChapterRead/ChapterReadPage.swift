@@ -145,6 +145,7 @@ struct ChapterReadPage: View {
     @State private var playingFilm: ChapterFilmPlaybackItem?
     @State private var filmLoadFailed = false
     @State private var slideshowModel: PhoneChapterSlideshowModel?
+    @State private var slideshowSettingsHandoff = PhoneSlideshowSettingsHandoff()
     @State private var isShowingStoryCard = false
 
     private let scrollSpaceName = "chapter.read.scroll"
@@ -579,10 +580,17 @@ struct ChapterReadPage: View {
             ChapterFilmPlayerView(url: item.url)
                 .ignoresSafeArea()
         }
-        .fullScreenCover(item: $slideshowModel) { (activeModel: PhoneChapterSlideshowModel) in
-            PhoneChapterSlideshowView(model: activeModel, onOpenAISettings: openAISettings) {
-                slideshowModel = nil
+        .fullScreenCover(item: $slideshowModel, onDismiss: {
+            slideshowSettingsHandoff.consumeOnDismiss { openAISettings?() }
+        }) { (activeModel: PhoneChapterSlideshowModel) in
+            let slideshowOpenAISettings: (@MainActor () -> Void)? = openAISettings.map { _ in
+                { slideshowSettingsHandoff.requestOpen { slideshowModel = nil } }
             }
+            PhoneChapterSlideshowView(
+                model: activeModel,
+                onOpenAISettings: slideshowOpenAISettings,
+                onClose: { slideshowModel = nil }
+            )
         }
         .alert("The film could not be loaded.", isPresented: $filmLoadFailed) {
             Button("Retry") {

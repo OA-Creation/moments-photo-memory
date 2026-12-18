@@ -6,13 +6,23 @@ import UIKit
 
 /// Centralized iPhone slideshow constants so pacing and display defaults stay in one place.
 enum PhoneChapterSlideshowPolicy {
-    static let controlsIdleSeconds: TimeInterval = 4.0
+    static let controlsIdleSeconds: TimeInterval = 3.0
     static let kenBurnsMaxScale: CGFloat = 1.04
     static let renderWidth = 1400
     static let renderHeight = 1050
     static let endPreviewWidth = 520
     static let endPreviewHeight = 390
     static let swipeThreshold: CGFloat = 44
+}
+
+/// Ensures tapping "Open AI Settings" inside the slideshow full-screen cover
+/// finishes dismissing the cover before presenting Settings on `PhoneRootView`.
+struct PhoneSlideshowSettingsHandoff {
+    private(set) var pending = false
+    mutating func requestOpen(dismiss: () -> Void) { pending = true; dismiss() }
+    mutating func consumeOnDismiss(openSettings: () -> Void) {
+        guard pending else { return }; pending = false; openSettings()
+    }
 }
 
 /// Top-right cover glass button that launches the instant local chapter slideshow.
@@ -40,6 +50,7 @@ struct PhoneSlideshowEntry: Identifiable, Equatable, Sendable {
     let partnerCaption: String?
     let partnerMemoryID: String?
     let focus: CoverFocus?
+    var hasMaskedPartnerMemory: Bool = false
 }
 
 /// Testable playback state and audio controller for the iPhone portrait chapter slideshow.
@@ -71,9 +82,11 @@ final class PhoneChapterSlideshowModel: Identifiable {
     private(set) var isAtEnd = false
     private(set) var controlsVisible = true
     private(set) var idleTick = 0
+    private(set) var isAirPlayPickerPresented = false
 
     @ObservationIgnored private var slideStartTime: Date
     @ObservationIgnored private var pausedElapsed: TimeInterval = 0
+    @ObservationIgnored private let isVoiceOverRunning: @MainActor () -> Bool
 
     var plan: ChapterSlideshowPlan { scope == .highlights ? highlightsPlan : allPlan }
     var highlightsCount: Int { highlightsPlan.slides.count }
@@ -83,7 +96,7 @@ final class PhoneChapterSlideshowModel: Identifiable {
     var currentSlide: SlideshowSlide? { !isAtEnd && slides.indices.contains(currentIndex) ? slides[currentIndex] : nil }
     var currentEntry: PhoneSlideshowEntry? { currentSlide.flatMap { entriesByID[$0.id] } }
     var nextEntry: PhoneSlideshowEntry? { slides.indices.contains(currentIndex + 1) ? entriesByID[slides[currentIndex + 1].id] : nil }
-    var canHideControls: Bool { isPlaying && !isAtEnd && !slides.isEmpty }
+    var canHideControls: Bool { isPlaying && !isAtEnd && !slides.isEmpty && !isAirPlayPickerPresented && !isVoiceOverRunning() }
 
     init(
         chapterID: String, chapterTitle: String, isPartnerNamedTitle: Bool = false,
@@ -91,7 +104,9 @@ final class PhoneChapterSlideshowModel: Identifiable {
         glossary: TranslationGlossary? = nil, candidates: [SlideshowCandidate],
         entriesByID: [String: PhoneSlideshowEntry], memoryCount: Int, endQuote: String?,
         endPreviewIDs: [String], reduceMotion: Bool, policy: ChapterSlideshowPolicy = .default,
-        audioPlayer: SlideshowAudioPlayer? = nil, now: Date = .now
+        audioPlayer: SlideshowAudioPlayer? = nil,
+        isVoiceOverRunning: @escaping @MainActor () -> Bool = { UIAccessibility.isVoiceOverRunning },
+        now: Date = .now
     ) {
         self.chapterID = chapterID; self.chapterTitle = chapterTitle; self.isPartnerNamedTitle = isPartnerNamedTitle
         self.dateSpan = dateSpan; self.dayCount = dayCount; self.isTogether = isTogether
@@ -100,6 +115,7 @@ final class PhoneChapterSlideshowModel: Identifiable {
         self.policy = policy; self.entriesByID = entriesByID; self.memoryCount = memoryCount
         self.endQuote = endQuote; self.endPreviewIDs = endPreviewIDs
         self.audioPlayer = audioPlayer ?? SlideshowAudioPlayer(isMacPlatform: false)
+        self.isVoiceOverRunning = isVoiceOverRunning
         self.highlightsPlan = ChapterSlideshowPlan.build(from: candidates, scope: .highlights, reduceMotion: reduceMotion, policy: policy)
         self.allPlan = ChapterSlideshowPlan.build(from: candidates, scope: .all, reduceMotion: reduceMotion, policy: policy)
         self.scope = policy.defaultScope; self.slideStartTime = now
@@ -111,7 +127,8 @@ final class PhoneChapterSlideshowModel: Identifiable {
         collectionMemories: [ChapterReadCollectionMemory] = [],
         isFavorite: (String) -> Bool = { _ in false }, isPartnerFavorite: (String) -> Bool = { _ in false },
         personIDsForPhoto: (String) -> Set<String> = { _ in [] }, ourPersonIDs: Set<String> = [],
-        stackIDForPhoto: (String) -> String? = { _ in nil }, focusForPhoto: (String) -> CoverFocus? = { _ in nil }
+        stackIDForPhoto: (String) -> String? = { _ in nil }, focusForPhoto: (String) -> CoverFocus? = { _ in nil },
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> (candidates: [SlideshowCandidate], entriesByID: [String: PhoneSlideshowEntry], memoryCount: Int, endQuote: String?, endPreviewIDs: [String]) {
         var placeNames: [String: String] = [:]
         for day in chapter.days {
@@ -123,11 +140,15 @@ final class PhoneChapterSlideshowModel: Identifiable {
         var candidates: [SlideshowCandidate] = []; var entriesByID: [String: PhoneSlideshowEntry] = [:]
         var photoMemoryCount = 0; var firstPhotoQuote: String?
         for snapshot in chapter.orderedItems {
-            let visibleMemories = snapshot.searchableMemories
+            let visibleMemories = snapshot.unmaskedMemories(surface: .chapterRead, enabled: ritualsEnabled)
             let ownText = joinedMemoryText(from: visibleMemories.filter(\.isOwn))
             let partnerSnippets = visibleMemories.filter { !$0.isOwn }
             let partnerText = joinedMemoryText(from: partnerSnippets)
-            if ownText != nil { photoMemoryCount += 1 }; if partnerText != nil { photoMemoryCount += 1 }
+            let hasMaskedPartner = ritualsEnabled && snapshot.memories.contains {
+                snapshot.isMasked($0, surface: .chapterRead, enabled: true)
+            }
+            if ownText != nil { photoMemoryCount += 1 }
+            if partnerText != nil || hasMaskedPartner { photoMemoryCount += 1 }
             if firstPhotoQuote == nil { firstPhotoQuote = ownText ?? partnerText }
             let ourPeople = ourPersonIDs.isEmpty ? 0 : personIDsForPhoto(snapshot.id).intersection(ourPersonIDs).count
             let partnerMemID = partnerSnippets.first(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
@@ -141,7 +162,8 @@ final class PhoneChapterSlideshowModel: Identifiable {
             ))
             entriesByID[snapshot.id] = PhoneSlideshowEntry(
                 id: snapshot.id, date: snapshot.date, placeLabel: placeNames[snapshot.id] ?? snapshot.placeHint,
-                ownCaption: ownText, partnerCaption: partnerText, partnerMemoryID: partnerMemID, focus: focusForPhoto(snapshot.id)
+                ownCaption: ownText, partnerCaption: partnerText, partnerMemoryID: partnerMemID,
+                focus: focusForPhoto(snapshot.id), hasMaskedPartnerMemory: hasMaskedPartner
             )
         }
         let trimmedCollection = collectionMemories.map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
@@ -202,6 +224,7 @@ final class PhoneChapterSlideshowModel: Identifiable {
     func stopAudio() { audioPlayer.stop() }
     func noteActivity() { controlsVisible = true; idleTick &+= 1 }
     func hideControlsIfIdle() { if canHideControls { controlsVisible = false } }
+    func setAirPlayPickerPresented(_ presented: Bool) { isAirPlayPickerPresented = presented; noteActivity() }
     func selectTrack(_ track: SlideshowTrack) { audioPlayer.selectTrack(track); noteActivity() }
     func toggleMute() { audioPlayer.toggleMute(); noteActivity() }
     func elapsedOnCurrentSlide(at now: Date) -> TimeInterval { isPlaying ? max(0, now.timeIntervalSince(slideStartTime)) : pausedElapsed }
@@ -227,12 +250,15 @@ final class PhoneChapterSlideshowModel: Identifiable {
         noteActivity()
     }
 
-    func nextSlide(now: Date = .now) {
+    func nextSlide(now: Date = .now, userInitiated: Bool = true) {
         guard !slides.isEmpty else { return }
         pausedElapsed = 0; slideStartTime = now
-        if currentIndex + 1 < slides.count { isAtEnd = false; currentIndex += 1 }
-        else { isAtEnd = true; isPlaying = false; audioPlayer.pause() }
-        noteActivity()
+        if currentIndex + 1 < slides.count {
+            isAtEnd = false; currentIndex += 1
+            if userInitiated { noteActivity() }
+        } else {
+            isAtEnd = true; isPlaying = false; audioPlayer.pause(); noteActivity()
+        }
     }
 
     func previousSlide(now: Date = .now) {
@@ -271,7 +297,7 @@ final class PhoneChapterSlideshowModel: Identifiable {
 
     func advanceIfElapsed(at now: Date) {
         guard isPlaying, !isAtEnd, let slide = currentSlide else { return }
-        if elapsedOnCurrentSlide(at: now) + 0.001 > slide.dwellDuration { nextSlide(now: now) }
+        if elapsedOnCurrentSlide(at: now) + 0.001 > slide.dwellDuration { nextSlide(now: now, userInitiated: false) }
     }
 
     func formattedEndSummary(locale: Locale) -> String {
@@ -317,7 +343,8 @@ struct PhoneChapterSlideshowView: View {
         }
         .overlay(alignment: .top) {
             if !model.slides.isEmpty {
-                topBar.opacity(model.controlsVisible || model.isAtEnd ? 1 : 0).allowsHitTesting(model.controlsVisible || model.isAtEnd)
+                let topVisible = model.controlsVisible || model.isAtEnd
+                topBar.opacity(topVisible ? 1 : 0).allowsHitTesting(topVisible).accessibilityHidden(!topVisible)
                     .animation(Motion.animation(model.controlsVisible ? Motion.fadeIn : Motion.fadeOut, reduceMotion: reduceMotion), value: model.controlsVisible)
             }
         }
@@ -328,11 +355,15 @@ struct PhoneChapterSlideshowView: View {
         .tint(Paper.accent)
         .statusBarHidden(!model.controlsVisible && !model.isAtEnd && !model.slides.isEmpty)
         .accessibilityElement(children: .contain).accessibilityIdentifier("slideshow.root")
+        .accessibilityAction(.escape) { onClose() }
         .onAppear { model.startAudio(); model.noteActivity(); syncIdleTimer() }
         .onDisappear { model.stopAudio(); UIApplication.shared.isIdleTimerDisabled = false }
         .onChange(of: model.isPlaying) { _, _ in syncIdleTimer() }
         .onChange(of: model.isAtEnd) { _, _ in syncIdleTimer() }
         .onChange(of: scenePhase) { _, phase in if phase == .background { model.pauseForBackground() } }
+        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.voiceOverStatusDidChangeNotification)) { _ in
+            if UIAccessibility.isVoiceOverRunning { model.noteActivity() }
+        }
         .task(id: "\(model.isPlaying)-\(model.currentIndex)-\(model.isAtEnd)-\(model.scope.rawValue)") {
             guard model.isPlaying, !model.isAtEnd, let slide = model.currentSlide else { return }
             try? await Task.sleep(for: .seconds(max(0.05, slide.dwellDuration - model.elapsedOnCurrentSlide(at: .now))))
@@ -377,7 +408,7 @@ struct PhoneChapterSlideshowView: View {
             }
             Spacer(minLength: 8)
             if !model.isAtEnd {
-                PhoneAirPlayRoutePicker().frame(width: PhoneMetrics.control, height: PhoneMetrics.control)
+                PhoneAirPlayRoutePicker { model.setAirPlayPickerPresented($0) }.frame(width: PhoneMetrics.control, height: PhoneMetrics.control)
                     .glassEffect(.regular.interactive(), in: Circle())
                     .accessibilityLabel(String(localized: "AirPlay", table: "Review")).accessibilityIdentifier("slideshow.airplay")
             } else { Color.clear.frame(width: PhoneMetrics.control, height: 1) }
@@ -385,25 +416,22 @@ struct PhoneChapterSlideshowView: View {
         .padding(.horizontal, PhoneMetrics.screenInset).padding(.vertical, 8)
     }
 
-    private var headerTitle: some View {
-        let resolvedTitle = ChapterReadTranslationSupport.resolvedChapterTitle(
-            rawTitle: model.chapterTitle,
-            chapterID: model.chapterID,
-            isPartnerNamedTitle: model.isPartnerNamedTitle,
-            glossary: model.glossary,
+    private var resolvedChapterTitle: String {
+        ChapterReadTranslationSupport.resolvedChapterTitle(
+            rawTitle: model.chapterTitle, chapterID: model.chapterID,
+            isPartnerNamedTitle: model.isPartnerNamedTitle, glossary: model.glossary,
             coordinator: translationCoordinator
         )
-        return Text(verbatim: resolvedTitle)
-            .font(PaperType.heading)
-            .foregroundStyle(Paper.ink)
-            .lineLimit(1)
-            .multilineTextAlignment(.center)
+    }
+
+    private var headerTitle: some View {
+        Text(verbatim: resolvedChapterTitle).font(PaperType.heading).foregroundStyle(Paper.ink).lineLimit(1).multilineTextAlignment(.center)
     }
 
     private var playbackStage: some View {
         GeometryReader { geo in
             let entry = model.currentEntry
-            let hasCaption = entry?.ownCaption != nil || entry?.partnerCaption != nil
+            let hasCaption = entry?.ownCaption != nil || entry?.partnerCaption != nil || entry?.hasMaskedPartnerMemory == true
             let topReserve: CGFloat = model.controlsVisible ? 68 : 12
             let bottomReserve: CGFloat = model.controlsVisible ? 76 : 44
             let availableH = max(240, geo.size.height - topReserve - bottomReserve)
@@ -411,16 +439,20 @@ struct PhoneChapterSlideshowView: View {
             let maxPhotoH = max(160, availableH * (hasCaption ? 0.46 : 0.68))
             let photoH = min(innerPhotoW * 3.0 / 4.0, maxPhotoH)
             let photoW = min(innerPhotoW, photoH * 4.0 / 3.0)
+            let slideAnimation = Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)
 
             VStack(spacing: 16) {
                 Color.clear.frame(height: topReserve)
                 if let entry {
-                    printFrame(entry: entry, width: photoW, height: photoH).id(entry.id).transition(.opacity)
-                        .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: entry.id)
-                    if hasCaption {
-                        ScrollView(.vertical, showsIndicators: false) { captionSection(entry: entry) }
-                            .scrollBounceBehavior(.basedOnSize).id("caption-\(entry.id)").transition(.opacity)
+                    ZStack { printFrame(entry: entry, width: photoW, height: photoH).id(entry.id).transition(.opacity) }
+                        .animation(slideAnimation, value: entry.id)
+                    ZStack {
+                        if hasCaption {
+                            ScrollView(.vertical, showsIndicators: false) { captionSection(entry: entry) }
+                                .scrollBounceBehavior(.basedOnSize).id("caption-\(entry.id)").transition(.opacity)
+                        }
                     }
+                    .animation(slideAnimation, value: entry.id)
                 }
                 Spacer(minLength: 0)
                 Color.clear.frame(height: bottomReserve)
@@ -437,6 +469,8 @@ struct PhoneChapterSlideshowView: View {
             .accessibilityElement(children: .contain).accessibilityIdentifier("slideshow.stage")
             .accessibilityAction(named: String(localized: "Next photo", table: "Review")) { model.nextSlide() }
             .accessibilityAction(named: String(localized: "Previous photo", table: "Review")) { model.previousSlide() }
+            .accessibilityAction(named: model.controlsVisible ? String(localized: "Hide controls", table: "Review") : String(localized: "Show controls", table: "Review")) { model.toggleControls() }
+            .accessibilityAction(.escape) { onClose() }
         }
     }
 
@@ -493,6 +527,15 @@ struct PhoneChapterSlideshowView: View {
                         onOpenAISettings: onOpenAISettings, accessibilityIDPrefix: "slideshow.caption.partner"
                     )
                 }
+            } else if entry.hasMaskedPartnerMemory {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "envelope").font(.caption).foregroundStyle(Paper.partner).padding(.top, 4).accessibilityHidden(true)
+                    Text(verbatim: AuthorNames.label(isOwn: false, myName: model.myName, partnerName: model.partnerName))
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(Paper.partner)
+                    Text(verbatim: BlindBoxVisibility.sealedPartnerPlaceholder)
+                        .font(.subheadline).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine).accessibilityIdentifier("slideshow.caption.partner.masked")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .contain).accessibilityIdentifier("slideshow.captions")
@@ -504,10 +547,12 @@ struct PhoneChapterSlideshowView: View {
             if model.controlsVisible {
                 bottomControls.transition(.opacity)
             } else {
-                Text("Tap the screen for pause, mute, and AirPlay", tableName: "Review")
-                    .font(.caption).foregroundStyle(Paper.muted).multilineTextAlignment(.center)
-                    .padding(.horizontal, PhoneMetrics.textInset).padding(.vertical, 12)
-                    .accessibilityIdentifier("slideshow.immersiveHint").transition(.opacity)
+                Button { model.noteActivity() } label: {
+                    Text("Tap the screen for pause, mute, and AirPlay", tableName: "Review")
+                        .font(.caption).foregroundStyle(Paper.muted).multilineTextAlignment(.center)
+                        .padding(.horizontal, PhoneMetrics.textInset).padding(.vertical, 12)
+                }
+                .buttonStyle(.plain).accessibilityIdentifier("slideshow.immersiveHint").transition(.opacity)
             }
         }
         .animation(Motion.animation(model.controlsVisible ? Motion.fadeIn : Motion.fadeOut, reduceMotion: reduceMotion), value: model.controlsVisible)
@@ -532,7 +577,7 @@ struct PhoneChapterSlideshowView: View {
                 }
                 .frame(height: 5)
             }
-            .frame(minWidth: 28, maxWidth: .infinity).accessibilityIdentifier("slideshow.progress")
+            .frame(minWidth: 28, maxWidth: .infinity).accessibilityHidden(true).accessibilityIdentifier("slideshow.progress")
 
             Menu {
                 Section(String(localized: "Background Music", table: "Review")) {
@@ -552,7 +597,7 @@ struct PhoneChapterSlideshowView: View {
                 }
                 .foregroundStyle(Paper.ink).padding(.horizontal, 10).frame(minHeight: PhoneMetrics.chip).background(Paper.well, in: Capsule())
             }
-            .accessibilityLabel(String(localized: "Background Music", table: "Review")).accessibilityIdentifier("slideshow.music")
+            .accessibilityLabel(String(localized: "Background Music", table: "Review")).accessibilityValue(currentMusicTitle).accessibilityIdentifier("slideshow.music")
 
             scopeControl
         }
@@ -588,7 +633,7 @@ struct PhoneChapterSlideshowView: View {
             VStack(spacing: 20) {
                 endFannedStack
                 VStack(spacing: 8) {
-                    Text(verbatim: model.chapterTitle).font(PaperType.hero).foregroundStyle(Paper.ink).multilineTextAlignment(.center)
+                    Text(verbatim: resolvedChapterTitle).font(PaperType.hero).foregroundStyle(Paper.ink).multilineTextAlignment(.center)
                     if !summary.isEmpty { Text(verbatim: summary).font(.subheadline).foregroundStyle(Paper.muted).multilineTextAlignment(.center) }
                 }
                 if let quote = model.endQuote {
@@ -619,7 +664,7 @@ struct PhoneChapterSlideshowView: View {
             }
             if let front = ids.first.flatMap({ model.entriesByID[$0] }) { endPrintCard(entry: front) }
         }
-        .frame(height: 164)
+        .frame(height: 164).accessibilityHidden(true)
     }
 
     private func endPrintCard(entry: PhoneSlideshowEntry) -> some View {
@@ -679,28 +724,43 @@ private struct PhoneSlideshowPhotoView: View {
             if let cached { PhoneFocusedFill(image: cached, focus: entry.focus) }
         }
         .clipped()
-        .task(id: "\(entry.id)-\(targetWidth)x\(targetHeight)") {
+        .task(id: "\(entry.id)-\(targetWidth)x\(targetHeight)-\(thumbnails?.edition(of: entry.id) ?? 0)") {
             guard let thumbnails else { return }
             if let full = await thumbnails.image(for: entry.id, width: targetWidth, height: targetHeight), !Task.isCancelled {
                 loaded = (entry.id, full)
             }
             if let nextID = prefetchEntry?.id, !Task.isCancelled {
-                _ = await thumbnails.image(for: nextID, width: targetWidth, height: targetHeight)
+                await thumbnails.prefetch(photoIDs: [nextID], pixelSize: (targetWidth, targetHeight), maxConcurrency: 1)
             }
         }
     }
 }
 
 private struct PhoneAirPlayRoutePicker: UIViewRepresentable {
+    let onPickerPresentedChanged: @MainActor (Bool) -> Void
+
+    @MainActor
+    final class Coordinator: NSObject, AVRoutePickerViewDelegate {
+        var onPickerPresentedChanged: @MainActor (Bool) -> Void
+        init(onPickerPresentedChanged: @MainActor @escaping (Bool) -> Void) { self.onPickerPresentedChanged = onPickerPresentedChanged }
+        nonisolated func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            Task { @MainActor [weak self] in self?.onPickerPresentedChanged(true) }
+        }
+        nonisolated func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            Task { @MainActor [weak self] in self?.onPickerPresentedChanged(false) }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPickerPresentedChanged: onPickerPresentedChanged) }
+
     func makeUIView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
-        picker.tintColor = UIColor(Paper.accent)
-        picker.activeTintColor = UIColor(Paper.accent)
-        picker.prioritizesVideoDevices = false
+        picker.delegate = context.coordinator; picker.tintColor = UIColor(Paper.accent)
+        picker.activeTintColor = UIColor(Paper.accent); picker.prioritizesVideoDevices = false
         return picker
     }
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
-        uiView.tintColor = UIColor(Paper.accent)
-        uiView.activeTintColor = UIColor(Paper.accent)
+        context.coordinator.onPickerPresentedChanged = onPickerPresentedChanged
+        uiView.tintColor = UIColor(Paper.accent); uiView.activeTintColor = UIColor(Paper.accent)
     }
 }
