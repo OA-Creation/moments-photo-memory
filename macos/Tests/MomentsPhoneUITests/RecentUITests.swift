@@ -8,7 +8,7 @@ import XCTest
 ///   the `.limited` / `.denied` Photos permission states.
 final class RecentUITests: PhoneUITestCase {
     func testRecentShowsWhatsNewAndUnwrittenAndOpensPhoto() {
-        launch()
+        launch(more: ["-MomentsDailyCircles", "NO"])
         expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
         XCTAssertFalse(
             app.descendants(matching: .any).matching(identifier: "recent.daily.card").firstMatch.exists,
@@ -579,7 +579,7 @@ final class RecentUITests: PhoneUITestCase {
     }
 
     func testRecentPeopleAvatarHidesBindMenuWhenDailyCirclesFlagIsOff() {
-        launch(scenario: "threeChapters", more: ["-MomentsPhoneUITestPersonBindings"])
+        launch(scenario: "threeChapters", more: ["-MomentsDailyCircles", "NO", "-MomentsPhoneUITestPersonBindings"])
         _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
         _ = expect("recent.people.strip", "people strip did not appear")
 

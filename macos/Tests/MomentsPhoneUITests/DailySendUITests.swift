@@ -111,7 +111,7 @@ final class DailySendUITests: PhoneUITestCase {
     }
 
     func testFlagOffKeepsExistingWritingTopBarUnchanged() {
-        launch(open: "photo/D0028")
+        launch(open: "photo/D0028", more: ["-MomentsDailyCircles", "NO"])
         if let prompt = find("writing.prompt", timeout: 8) {
             prompt.tap()
         }
