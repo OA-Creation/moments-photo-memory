@@ -430,12 +430,12 @@ final class TranslationSyncBridgeTests: XCTestCase {
 
         // 1. Leave share (forgetSyncing) clears cache (memory + disk), coordinator states, feeder, and cancels prewarms.
         let sharing = SharingController()
-        let syncStore = SyncStateStore(folder: tempRoot.appendingPathComponent("SyncState", isDirectory: true))
+        let syncStore = try SyncStateStore(folder: tempRoot.appendingPathComponent("SyncState", isDirectory: true))
         sharing.testConfigureLifecycleState(
             container: container,
             settingsStore: syncStore,
             settings: SyncStateStore.Settings(role: .participant),
-            phase: .shared
+            phase: .shared(isOwner: false)
         )
         sharing.onTranslationReset = {
             bridge.invalidateForShareOrAccountReset()

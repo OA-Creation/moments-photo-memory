@@ -1178,12 +1178,12 @@ final class TranslationEnginePhoneTests: XCTestCase {
             transitionGate: nil
         )
         let sharing = try XCTUnwrap(session.sharing)
-        let syncStore = SyncStateStore(folder: tempRoot.appendingPathComponent("PhoneSyncState", isDirectory: true))
+        let syncStore = try SyncStateStore(folder: tempRoot.appendingPathComponent("PhoneSyncState", isDirectory: true))
         sharing.testConfigureLifecycleState(
             container: session.container,
             settingsStore: syncStore,
             settings: SyncStateStore.Settings(role: .participant),
-            phase: .shared
+            phase: .shared(isOwner: false)
         )
         sharing.onTranslationReset = {
             bridge.invalidateForShareOrAccountReset()
