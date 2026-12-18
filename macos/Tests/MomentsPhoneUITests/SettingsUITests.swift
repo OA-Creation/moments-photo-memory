@@ -202,15 +202,18 @@ final class SettingsUITests: PhoneUITestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [turnedOff], timeout: 5), .completed, "partner auto-send switch did not turn OFF")
 
-        // Other people group: pre-selected row supports swipe to unbind.
+        // Other people group: pre-selected row supports swipe to reveal Unbind without full-swipe deletion.
         let friendRow: XCUIElement = expect("settings.personBindings.row.demo-person-sam", "other-person binding row is missing")
         friendRow.swipeLeft()
-        if let unbindButton = find("settings.personBindings.unbind.demo-person-sam", timeout: 2), unbindButton.isHittable {
-            unbindButton.tap()
-        }
+        let unbindButton: XCUIElement = expect(
+            "settings.personBindings.unbind.demo-person-sam",
+            "swiping left must reveal the explicit Unbind confirmation button without deleting on full swipe"
+        )
+        XCTAssertTrue(friendRow.exists, "full swipe must not delete Sam's binding before tapping Unbind")
+        unbindButton.tap()
         XCTAssertTrue(
             friendRow.waitForNonExistence(timeout: timeout),
-            "swiping to unbind did not remove Sam's binding row"
+            "tapping Unbind did not remove Sam's binding row"
         )
 
         // Local-only privacy note is present.

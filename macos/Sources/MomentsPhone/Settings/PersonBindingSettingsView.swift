@@ -34,7 +34,7 @@ struct PersonBindingSettingsView: View {
                     ForEach(current.partnerRows) { row in
                         partnerRow(row)
                             .listRowBackground(Paper.well).listRowSeparatorTint(Paper.line)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) { unbindButton(for: row.personID) }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) { unbindButton(for: row.personID) }
                     }
                 } header: {
                     bindingSectionHeader(String(localized: "Sweetheart (can auto-send)", table: "Settings"))
@@ -48,7 +48,7 @@ struct PersonBindingSettingsView: View {
                     NavigationLink { PersonBindingEditorView(mode: .edit(row), model: current) } label: { otherPersonRow(row) }
                         .accessibilityIdentifier("settings.personBindings.row.\(row.personID)")
                         .listRowBackground(Paper.well).listRowSeparatorTint(Paper.line)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) { unbindButton(for: row.personID) }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) { unbindButton(for: row.personID) }
                 }
                 addOrEmptyRow(model: current)
                     .listRowBackground(Paper.well).listRowSeparatorTint(Paper.line)
