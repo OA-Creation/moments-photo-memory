@@ -227,4 +227,120 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         XCTAssertTrue(multiple.contains("4"))
         XCTAssertFalse(ChapterReadSearchLocateCopy.showAllTitle.isEmpty)
     }
+
+    func testBlindBoxSealedPartnerMemoryIsExcludedByOriginalAndTranslatedTextUntilOwnMemoryWritten() async throws {
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("BlindBoxTranslationCache", isDirectory: true),
+            maxAge: 90 * 86_400,
+            maxBytes: 20 * 1_024 * 1_024
+        )
+        let coordinator = TranslationCoordinator(
+            engine: PhoneSearchStubTranslationEngine(),
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { PhoneSearchUnavailableCloudEngine() },
+            transitionGate: nil
+        )
+        let germanSecret = "Geheime Nudelsuppe am Abend."
+        _ = await coordinator.translate(TranslationItemInput(id: "mem-sealed", text: germanSecret, author: .partner))
+
+        let cacheHolder = PhoneChapterSearchTranslationCache()
+        let terms = await cacheHolder.loadOnceIfNeeded(coordinator: coordinator)
+        XCTAssertTrue(
+            PhoneChapterSearchTranslation.translations(for: germanSecret, in: terms).contains("晚上在先斗町吃了热腾腾的拉面。"),
+            "Precondition: translated text must be cached before testing blind-box exclusion"
+        )
+
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let photoDate = Date(timeIntervalSince1970: 1_762_257_600)
+        let sealedPartnerMemory = TimelineMemorySnippet(
+            id: "mem-sealed",
+            text: germanSecret,
+            authorRaw: "partner",
+            isOwn: false,
+            memoryID: "mem-sealed",
+            isSealedUntilBothWritten: true
+        )
+        let sealedPhoto = TimelineItemSnapshot(
+            id: "P-SEALED-1",
+            date: photoDate,
+            placeHint: "Arashiyama",
+            memories: [sealedPartnerMemory],
+            dayKey: "2025-11-04"
+        )
+        let sealedChapter = TimelineTrip(
+            id: "journey-sealed",
+            name: "岚山漫步",
+            days: [TimelineDay(id: "d-s", date: photoDate, events: [.place(TimelinePlace(id: "pl-s", date: photoDate, name: "Arashiyama", cityName: "Kyoto", items: [sealedPhoto]))], memoryKey: "2025-11-04")],
+            startDate: photoDate
+        )
+        let sealedCard = ChapterCard(chapter: sealedChapter, isShared: true)
+        let sealedDoc = ChaptersPage.makeSearchDocument(
+            for: sealedCard,
+            chapter: sealedChapter,
+            commentsByMemory: ["mem-sealed": ["Geheimer Kommentar."]],
+            translatedTerms: terms
+        )
+        XCTAssertFalse(sealedDoc.matches(query: "Geheime"), "Sealed blind-box memory must not match by original text on ChaptersPage")
+        XCTAssertFalse(sealedDoc.matches(query: "拉面"), "Sealed blind-box memory must not match by translated text on ChaptersPage")
+        XCTAssertFalse(sealedDoc.matches(query: "Kommentar"), "Comments on a sealed blind-box memory must not match on ChaptersPage")
+
+        let sealedOriginalHits = await PhoneChapterSearchBuilder.matchAsync(
+            chapter: sealedChapter, query: "Geheime", actions: session.actions, people: session.people,
+            placeNameByPhotoID: ["P-SEALED-1": "Arashiyama"], translationCoordinator: coordinator,
+            glossary: .empty, calendar: Calendar(identifier: .gregorian), translationCache: cacheHolder
+        )
+        let sealedTranslatedHits = await PhoneChapterSearchBuilder.matchAsync(
+            chapter: sealedChapter, query: "拉面", actions: session.actions, people: session.people,
+            placeNameByPhotoID: ["P-SEALED-1": "Arashiyama"], translationCoordinator: coordinator,
+            glossary: .empty, calendar: Calendar(identifier: .gregorian), translationCache: cacheHolder
+        )
+        XCTAssertTrue(sealedOriginalHits.isEmpty, "Sealed blind-box memory must not leak original hits in ChapterRead locate mode")
+        XCTAssertTrue(sealedTranslatedHits.isEmpty, "Sealed blind-box memory must not leak translated hits in ChapterRead locate mode")
+
+        // Once the local user writes an own memory on the same photo, both original and translated partner text unlock.
+        let ownMemory = TimelineMemorySnippet(
+            id: "mem-own-unlock",
+            text: "My own note.",
+            authorRaw: "me",
+            isOwn: true,
+            memoryID: "mem-own-unlock",
+            isSealedUntilBothWritten: false
+        )
+        let unlockedPhoto = TimelineItemSnapshot(
+            id: "P-SEALED-1",
+            date: photoDate,
+            placeHint: "Arashiyama",
+            memories: [ownMemory, sealedPartnerMemory],
+            dayKey: "2025-11-04"
+        )
+        let unlockedChapter = TimelineTrip(
+            id: "journey-sealed",
+            name: "岚山漫步",
+            days: [TimelineDay(id: "d-s", date: photoDate, events: [.place(TimelinePlace(id: "pl-s", date: photoDate, name: "Arashiyama", cityName: "Kyoto", items: [unlockedPhoto]))], memoryKey: "2025-11-04")],
+            startDate: photoDate
+        )
+        let unlockedDoc = ChaptersPage.makeSearchDocument(
+            for: ChapterCard(chapter: unlockedChapter, isShared: true),
+            chapter: unlockedChapter,
+            translatedTerms: terms
+        )
+        XCTAssertTrue(unlockedDoc.matches(query: "Geheime"), "Unlocked blind-box memory should match by original text")
+        XCTAssertTrue(unlockedDoc.matches(query: "拉面"), "Unlocked blind-box memory should match by translated text")
+
+        let unlockedOriginalHits = await PhoneChapterSearchBuilder.matchAsync(
+            chapter: unlockedChapter, query: "Geheime", actions: session.actions, people: session.people,
+            placeNameByPhotoID: ["P-SEALED-1": "Arashiyama"], translationCoordinator: coordinator,
+            glossary: .empty, calendar: Calendar(identifier: .gregorian), translationCache: cacheHolder
+        )
+        let unlockedTranslatedHits = await PhoneChapterSearchBuilder.matchAsync(
+            chapter: unlockedChapter, query: "拉面", actions: session.actions, people: session.people,
+            placeNameByPhotoID: ["P-SEALED-1": "Arashiyama"], translationCoordinator: coordinator,
+            glossary: .empty, calendar: Calendar(identifier: .gregorian), translationCache: cacheHolder
+        )
+        XCTAssertEqual(unlockedOriginalHits.hits.map(\.photoID), ["P-SEALED-1"])
+        XCTAssertEqual(unlockedTranslatedHits.hits.map(\.photoID), ["P-SEALED-1"])
+        XCTAssertEqual(unlockedTranslatedHits.hits.first?.snippet?.isTranslated, true)
+    }
 }
