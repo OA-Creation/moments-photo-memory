@@ -107,8 +107,8 @@ struct PhoneShareSelectableChapterRow: View {
 }
 
 /// Multi-select sheet for choosing which of the owner's own chapters to share
-/// (P-PhoneShare PS-5, mockup 3B / tour stop 08-09). Additions commit right away;
-/// unchecking any already-shared chapter asks for confirmation before unsharing.
+/// (P-PhoneShare PS-5, mockup 3B / tour stop 08-09). Additions are saved when Done
+/// is tapped; unchecking any already-shared chapter asks for confirmation first.
 struct PhoneShareChaptersPickerView: View {
     let ownChapters: [ChapterCard]
     let initialSharedIDs: Set<String>
