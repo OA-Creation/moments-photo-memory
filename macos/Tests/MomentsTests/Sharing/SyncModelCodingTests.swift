@@ -1451,4 +1451,76 @@ final class SyncModelCodingTests: XCTestCase {
         XCTAssertTrue(ownerCoord.pending.isEmpty, "owner reconcile must not ping-pong couple:together-start")
         XCTAssertTrue(partnerCoord.pending.isEmpty, "partner reconcile must not ping-pong couple:together-start")
     }
+
+    func testWishlistDismissalDecisionStaysLocalOnlyEvenWhenCoupleRitualsEnabled() throws {
+        // Q5: wishlist arrived/ignored state (`moments.wishlist.dismissedArrivals`) is strictly local-only.
+        XCTAssertFalse(CrossDeviceSyncKeys.isSyncedDecisionKey(
+            WishlistDismissalState.decisionKey,
+            dailyCirclesEnabled: false,
+            coupleRitualsEnabled: false
+        ))
+        XCTAssertFalse(CrossDeviceSyncKeys.isSyncedDecisionKey(
+            WishlistDismissalState.decisionKey,
+            dailyCirclesEnabled: true,
+            coupleRitualsEnabled: true
+        ))
+
+        let context = try makeContext()
+        var dismissal = WishlistDismissalState.empty
+        dismissal.dismiss(wishID: "wish-q5", cityKey: "jp:synthetic-harbor", at: t0)
+        let encodedDismissal = dismissal.encoded()
+        context.insert(LocalDecision(
+            key: WishlistDismissalState.decisionKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(encodedDismissal)),
+            updatedAt: t0
+        ))
+        // Positive controls: WishlistPlace and capsuleOpenedIDs DO sync when CoupleRitualsFlag is ON.
+        context.insert(WishlistPlace(
+            id: "wish-q5",
+            displayName: "Synthetic Harbor",
+            proposedByAccountID: SyncAccountMap.localAlias,
+            reason: "Quiet bay",
+            createdAt: t0,
+            updatedAt: t0,
+            updatedBy: SyncAccountMap.localAlias
+        ))
+        let encodedOpened = try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-q5"]))
+        context.insert(LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(encodedOpened)),
+            updatedAt: t0
+        ))
+        try context.save()
+
+        let storeOn = SwiftDataSyncStore(
+            context: context,
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            orphans: SyncOrphanLinks(file: nil),
+            dailyCirclesEnabled: { true },
+            coupleRitualsEnabled: { true }
+        )
+        let dismissalRecordID = CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: WishlistDismissalState.decisionKey)
+        let dismissalKey = SyncRecordKey(.peopleGroup, dismissalRecordID)
+
+        let all = try storeOn.allRecords()
+        XCTAssertTrue(all.contains { $0.key == SyncRecordKey(.wishlistPlace, "wish-q5") })
+        XCTAssertTrue(all.contains { $0.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID) })
+        XCTAssertFalse(all.contains { $0.key == dismissalKey }, "wishlist dismissal decision must never be emitted for sync")
+        XCTAssertNil(storeOn.record(for: dismissalKey))
+
+        // Forged inbound apply/delete of a wishlist-dismissal decision envelope must leave local row untouched.
+        let forged = SyncModelCoding.syncedDecisionRecord(
+            key: WishlistDismissalState.decisionKey,
+            payload: "{}",
+            updatedAt: t0.addingTimeInterval(60)
+        )
+        XCTAssertFalse(storeOn.applyCheckingPresence(forged))
+        XCTAssertTrue(storeOn.applyDeletion(dismissalKey).isEmpty)
+        try storeOn.save()
+
+        let key = WishlistDismissalState.decisionKey
+        let storedRow = try XCTUnwrap(try context.fetch(FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key == key })).first)
+        let storedState = WishlistDismissalState.decode(LibraryDecisions.decode(storedRow.value) as? String)
+        XCTAssertTrue(storedState.contains(wishID: "wish-q5"), "local wishlist dismissal state must survive forged sync apply/delete")
+    }
 }
