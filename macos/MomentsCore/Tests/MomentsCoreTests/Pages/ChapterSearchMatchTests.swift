@@ -247,4 +247,34 @@ final class ChapterSearchMatchTests: XCTestCase {
         XCTAssertEqual(narrowed.count, 1)
         XCTAssertEqual(narrowed.hitPhotoIDs, ["p2"])
     }
+
+    func testStopwordsAreNotHighlightedAndBlankDisplayedTranslationFallsBackToOriginal() {
+        let photos = [
+            ChapterSearchPhotoInput(
+                id: "p1",
+                placeName: "Kyoto",
+                memories: [
+                    ChapterSearchMemoryInput(
+                        id: "m1",
+                        text: "In the evening we ate ramen.",
+                        displayedTranslation: "   \n  ",
+                        isOwn: false
+                    ),
+                ]
+            ),
+        ]
+
+        let ramenHit = ChapterSearchMatch.match(photos: photos, query: "in ramen")
+        XCTAssertEqual(ramenHit.count, 1)
+        XCTAssertEqual(
+            ramenHit.hits[0].snippet?.segments.filter(\.isHighlighted).map(\.text),
+            ["ramen"],
+            "Connector stopwords stripped by NaturalSearchQueryParser must not be highlighted"
+        )
+
+        let placeHit = ChapterSearchMatch.match(photos: photos, query: "Kyoto")
+        XCTAssertEqual(placeHit.count, 1)
+        XCTAssertEqual(placeHit.hits[0].snippet?.text, "In the evening we ate ramen.")
+        XCTAssertEqual(placeHit.hits[0].snippet?.isTranslated, false)
+    }
 }

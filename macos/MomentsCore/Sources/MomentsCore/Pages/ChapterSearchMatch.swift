@@ -74,7 +74,7 @@ public enum ChapterSearchMatch {
     public static func match(photos: [ChapterSearchPhotoInput], query: String, calendar: Calendar = .autoupdatingCurrent, now: Date = .now) -> ChapterSearchMatchResult {
         guard let trimmed = Policy.normalizedQuery(query) else { return ChapterSearchMatchResult(query: "", hits: []) }
         let parsed = NaturalSearchQueryParser.parse(trimmed, referenceDay: .today(calendar: calendar, now: now))
-        let terms = deduplicatedTerms(parsed.terms.flatMap { $0.alternatives.flatMap { $0 } } + SearchFolding.words(of: trimmed))
+        let terms = highlightTerms(query: trimmed, parsed: parsed)
         let hits: [ChapterSearchPhotoHit] = photos.compactMap { photo in
             guard matches(photo: photo, trimmedQuery: trimmed, parsed: parsed, calendar: calendar) else { return nil }
             let placeSegs = photo.placeName.flatMap { name -> [ChapterSearchHighlightSegment]? in
@@ -89,7 +89,7 @@ public enum ChapterSearchMatch {
     public static func highlightSegments(in text: String, query: String) -> [ChapterSearchHighlightSegment] {
         guard let trimmed = Policy.normalizedQuery(query) else { return text.isEmpty ? [] : [.init(text: text, isHighlighted: false)] }
         let parsed = NaturalSearchQueryParser.parse(trimmed)
-        return highlightSegments(in: text, foldedTerms: deduplicatedTerms(parsed.terms.flatMap { $0.alternatives.flatMap { $0 } } + SearchFolding.words(of: trimmed)))
+        return highlightSegments(in: text, foldedTerms: highlightTerms(query: trimmed, parsed: parsed))
     }
 
     public static func highlightSegments(in text: String, foldedTerms: [String]) -> [ChapterSearchHighlightSegment] {
@@ -177,8 +177,15 @@ public enum ChapterSearchMatch {
         for m in photo.memories { if let s = candidate(m.text, m, translated: false) { return s } }
         for m in photo.memories { for t in m.translatedTexts { if let s = candidate(t, m, translated: true) { return s } } }
         guard let first = photo.memories.first(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else { return nil }
-        let text = first.displayedTranslation?.trimmingCharacters(in: .whitespacesAndNewlines) ?? first.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ChapterSearchMatchSnippet(text: text, segments: [.init(text: text, isHighlighted: false)], isOwn: first.isOwn, isTranslated: first.displayedTranslation != nil, memoryID: first.memoryID)
+        let trimmedTranslation = first.displayedTranslation?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTranslation = (trimmedTranslation?.isEmpty == false) ? trimmedTranslation : nil
+        let text = effectiveTranslation ?? first.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ChapterSearchMatchSnippet(text: text, segments: [.init(text: text, isHighlighted: false)], isOwn: first.isOwn, isTranslated: effectiveTranslation != nil, memoryID: first.memoryID)
+    }
+
+    private static func highlightTerms(query: String, parsed: ParsedSearchQuery) -> [String] {
+        let parsedTerms = parsed.terms.flatMap { $0.alternatives.flatMap { $0 } }
+        return deduplicatedTerms(parsedTerms.isEmpty ? SearchFolding.words(of: query) : parsedTerms)
     }
 
     private static func deduplicatedTerms(_ raw: [String]) -> [String] {

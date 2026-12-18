@@ -119,6 +119,8 @@ struct ChapterReadPage: View {
 
     @State private var filter = ChapterReadFilter()
     @State private var activeSearchQuery: String?
+    @State private var rawSearchMatch: ChapterSearchMatchResult?
+    @State private var isResolvingSearchMatch: Bool
     @State private var isShowingFilter = false
 
     init(
@@ -129,7 +131,9 @@ struct ChapterReadPage: View {
         self.chapterID = chapterID
         self.collectionMemories = collectionMemories
         self.initialSearchQuery = initialSearchQuery
-        _activeSearchQuery = State(initialValue: ChapterSearchMatch.Policy.normalizedQuery(initialSearchQuery))
+        let normalized = ChapterSearchMatch.Policy.normalizedQuery(initialSearchQuery)
+        _activeSearchQuery = State(initialValue: normalized)
+        _isResolvingSearchMatch = State(initialValue: normalized != nil)
     }
     @State private var scrollTracker = ChapterScrollTracker()
     @State private var windowMetrics: ChapterReadWindowMetrics = ChapterReadWindowMetrics.current()
@@ -250,11 +254,11 @@ struct ChapterReadPage: View {
         let safeTop: Double = windowMetrics.safeTop
         let coverHeight: CGFloat = CGFloat(ChapterReadCoverMetrics.height(forScreenHeight: containerHeight))
         let availablePeople: [PhonePeople.Entry] = chapterPeople(for: photoInputs)
-        let searchMatchResult = PhoneChapterSearchBuilder.resolve(
-            chapter: chapter, query: activeSearchQuery, matchingIDs: matchingIDs,
-            actions: actions, people: people, placeNameByPhotoID: placeNameByPhotoID,
-            translationCoordinator: translationCoordinator, glossary: translationGlossary, calendar: calendar
-        )
+        let searchMatchResult: ChapterSearchMatchResult? = rawSearchMatch.flatMap { raw in
+            guard ChapterSearchMatch.Policy.shouldShowLocateMode(query: activeSearchQuery, hitCount: raw.count) else { return nil }
+            return matchingIDs.map { raw.filtering(by: $0) } ?? raw
+        }
+        let searchMatchTaskKey: String = "\(chapter.id)|\(activeSearchQuery ?? "")|\(shelf.revision)|\(actions.commentsRevision)|\(people?.revision ?? 0)|\(PhoneChapterSearchTranslationCache.shared.revision)"
         let makeTopBar: (Bool) -> ChapterReadScrollAwareTopBar = { forceCollapsed in
             ChapterReadScrollAwareTopBar(
                 tracker: scrollTracker, forceCollapsed: forceCollapsed, chapterID: chapter.id,
@@ -270,7 +274,12 @@ struct ChapterReadPage: View {
         }
 
         return Group {
-            if let searchMatchResult {
+            if isResolvingSearchMatch && searchMatchResult == nil {
+                VStack(spacing: 0) {
+                    makeTopBar(true)
+                    Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else if let searchMatchResult {
                 VStack(spacing: 0) {
                     makeTopBar(true)
                     ScrollView {
@@ -280,6 +289,8 @@ struct ChapterReadPage: View {
                             onShowAll: {
                                 withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
                                     activeSearchQuery = nil
+                                    rawSearchMatch = nil
+                                    isResolvingSearchMatch = false
                                     scrollTracker.updateHeaderCollapsed(false)
                                 }
                             }
@@ -288,7 +299,6 @@ struct ChapterReadPage: View {
                     }
                     .scrollDismissesKeyboard(.interactively)
                 }
-                .background(ChapterReadSearchNavBarHider())
             } else {
             ZStack(alignment: .top) {
             ScrollViewReader { scrollProxy in
@@ -495,6 +505,34 @@ struct ChapterReadPage: View {
             }
         }
         .background(Paper.canvas.ignoresSafeArea())
+        .background {
+            if initialSearchQuery != nil {
+                ChapterReadSearchNavBarHider()
+            }
+        }
+        .task(id: searchMatchTaskKey) {
+            guard let query = activeSearchQuery else {
+                rawSearchMatch = nil
+                isResolvingSearchMatch = false
+                return
+            }
+            let matched = await PhoneChapterSearchBuilder.matchAsync(
+                chapter: chapter,
+                query: query,
+                actions: actions,
+                people: people,
+                placeNameByPhotoID: placeNameByPhotoID,
+                translationCoordinator: translationCoordinator,
+                glossary: translationGlossary,
+                calendar: calendar
+            )
+            guard !Task.isCancelled else { return }
+            rawSearchMatch = matched
+            isResolvingSearchMatch = false
+            if !ChapterSearchMatch.Policy.shouldShowLocateMode(query: query, hitCount: matched.count) {
+                activeSearchQuery = nil
+            }
+        }
         .onAppear {
             refreshWindowMetrics()
             guard !bodyShown else { return }

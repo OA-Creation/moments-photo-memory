@@ -53,6 +53,7 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        PhoneChapterSearchTranslationCache.shared.resetForTests()
         TranslationSearchFeeder.shared.resetForTests()
         defaults.removePersistentDomain(forName: suiteName)
         if let tempRoot {
@@ -89,9 +90,16 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         let input = TranslationItemInput(id: "mem-partner-1", text: germanText, author: .partner)
         _ = await coordinator.translate(input)
 
-        let terms = PhoneChapterSearchTranslation.termsBySourceHash(coordinator: coordinator)
-        let cachedTranslations = PhoneChapterSearchTranslation.translations(for: germanText, in: terms)
+        let cacheHolder = PhoneChapterSearchTranslationCache()
+        let terms = await cacheHolder.loadOnceIfNeeded(coordinator: coordinator)
+        XCTAssertEqual(cacheHolder.snapshotLoadCount, 1, "First load should scan TranslationCache once off-main")
+        let cachedTranslations = chapterSearchTranslatedTerms(for: [germanText], in: terms)
         XCTAssertTrue(cachedTranslations.contains("晚上在先斗町吃了热腾腾的拉面。"))
+
+        // Second lookup on the same session cache must not trigger another SQLite snapshot scan.
+        let secondTerms = await cacheHolder.loadOnceIfNeeded(coordinator: coordinator)
+        XCTAssertEqual(cacheHolder.snapshotLoadCount, 1, "Cached session terms must not rescan SQLite on repeat calls")
+        XCTAssertEqual(secondTerms, terms)
 
         let session = try PhoneSession.openInMemory(scenario: .threeChapters)
         let photoDate = Date(timeIntervalSince1970: 1_762_257_600)
@@ -122,11 +130,11 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         let doc = ChaptersPage.makeSearchDocument(
             for: card,
             chapter: customChapter,
-            translatedTerms: terms
+            translatedTermsBySourceHash: terms
         )
         XCTAssertTrue(doc.matches(query: "拉面"), "Chapters search document should match cached translated memory text")
 
-        let result = PhoneChapterSearchBuilder.match(
+        let result = await PhoneChapterSearchBuilder.matchAsync(
             chapter: customChapter,
             query: "拉面",
             actions: session.actions,
@@ -134,9 +142,11 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
             placeNameByPhotoID: ["P-DE-1": "Pontocho"],
             translationCoordinator: coordinator,
             glossary: .empty,
-            calendar: Calendar(identifier: .gregorian)
+            calendar: Calendar(identifier: .gregorian),
+            translationCache: cacheHolder
         )
 
+        XCTAssertEqual(cacheHolder.snapshotLoadCount, 1, "ChapterRead matchAsync must reuse the session translation cache")
         XCTAssertEqual(result.count, 1)
         XCTAssertEqual(result.hits.first?.photoID, "P-DE-1")
         XCTAssertEqual(result.hits.first?.snippet?.isTranslated, true)
@@ -147,6 +157,67 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         )
     }
 
+    func testChaptersSearchControllerDebouncesRapidKeystrokesAndClearsImmediately() async throws {
+        let controller = ChaptersSearchController()
+        let delay: Duration = .milliseconds(80)
+
+        controller.updateQuery("r", delay: delay)
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(controller.debouncedQuery, "", "Debounce must not fire before delay elapses")
+
+        controller.updateQuery("ra", delay: delay)
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(controller.debouncedQuery, "", "Rapid keystrokes must cancel the previous debounce")
+
+        controller.updateQuery("ramen", delay: delay)
+        try await Task.sleep(for: .milliseconds(130))
+        XCTAssertEqual(controller.debouncedQuery, "ramen", "Final settled query should publish after debounce")
+
+        // Clearing to empty bypasses debounce immediately.
+        controller.updateQuery("   ", delay: delay)
+        XCTAssertEqual(controller.debouncedQuery, "")
+        XCTAssertNil(controller.matchingChapterIDs)
+    }
+
+    func testChaptersSearchControllerMatchesOffMainAndCancelsStaleSearch() async throws {
+        let controller = ChaptersSearchController()
+        let docA = ChapterSearchDocument(
+            chapterID: "cA", title: "Kyoto", placeNames: [], peopleNames: [],
+            relationExactWords: [], memoryTexts: ["ramen"], dayKeys: [], startDate: nil, endDate: nil
+        )
+        let docB = ChapterSearchDocument(
+            chapterID: "cB", title: "Osaka", placeNames: [], peopleNames: [],
+            relationExactWords: [], memoryTexts: ["coffee"], dayKeys: [], startDate: nil, endDate: nil
+        )
+
+        final class FlagBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _ranOffMain = false
+            var ranOffMain: Bool { lock.withLock { _ranOffMain } }
+            func recordOffMain(_ value: Bool) { lock.withLock { _ranOffMain = value } }
+        }
+        let flag = FlagBox()
+
+        await controller.evaluate(documents: [docA, docB], query: "ramen", calendar: .autoupdatingCurrent) { docs, q, cal in
+            flag.recordOffMain(!Thread.isMainThread)
+            return ChaptersSearchController.defaultMatch(documents: docs, query: q, calendar: cal)
+        }
+        XCTAssertTrue(flag.ranOffMain, "Chapter search matching must execute off the main thread")
+        XCTAssertEqual(controller.matchingChapterIDs, ["cA"])
+
+        // Start a slow stale search, then immediately supersede it with a fast newer query.
+        let slowTask = Task { @MainActor in
+            await controller.evaluate(documents: [docA, docB], query: "ramen", calendar: .autoupdatingCurrent) { docs, q, cal in
+                Thread.sleep(forTimeInterval: 0.12)
+                return ChaptersSearchController.defaultMatch(documents: docs, query: q, calendar: cal)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        await controller.evaluate(documents: [docA, docB], query: "coffee", calendar: .autoupdatingCurrent)
+        await slowTask.value
+        XCTAssertEqual(controller.matchingChapterIDs, ["cB"], "Cancelled stale search must not overwrite newer results")
+    }
+
     func testSearchLocateCopyFormatsSingularAndPlural() {
         let single = ChapterReadSearchLocateCopy.locateHeadline(query: "拉面", count: 1)
         let multiple = ChapterReadSearchLocateCopy.locateHeadline(query: "拉面", count: 4)
@@ -155,5 +226,147 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         XCTAssertTrue(multiple.contains("拉面"))
         XCTAssertTrue(multiple.contains("4"))
         XCTAssertFalse(ChapterReadSearchLocateCopy.showAllTitle.isEmpty)
+    }
+
+    func testBlindBoxSealedPartnerMemoryIsExcludedByOriginalAndTranslatedTextUntilOwnMemoryWritten() async throws {
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("BlindBoxTranslationCache", isDirectory: true),
+            maxAge: 90 * 86_400,
+            maxBytes: 20 * 1_024 * 1_024
+        )
+        let coordinator = TranslationCoordinator(
+            engine: PhoneSearchStubTranslationEngine(),
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { PhoneSearchUnavailableCloudEngine() },
+            transitionGate: nil
+        )
+        let germanSecret = "Geheime Nudelsuppe am Abend."
+        _ = await coordinator.translate(TranslationItemInput(id: "mem-sealed", text: germanSecret, author: .partner))
+
+        let cacheHolder = PhoneChapterSearchTranslationCache()
+        let terms = await cacheHolder.loadOnceIfNeeded(coordinator: coordinator)
+        XCTAssertTrue(
+            chapterSearchTranslatedTerms(for: [germanSecret], in: terms).contains("晚上在先斗町吃了热腾腾的拉面。"),
+            "Precondition: translated text must be cached before testing blind-box exclusion"
+        )
+
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let photoDate = Date(timeIntervalSince1970: 1_762_257_600)
+        let sealedPartnerMemory = TimelineMemorySnippet(
+            id: "mem-sealed",
+            text: germanSecret,
+            authorRaw: "partner",
+            isOwn: false,
+            memoryID: "mem-sealed",
+            isSealedUntilBothWritten: true
+        )
+        let sealedPhoto = TimelineItemSnapshot(
+            id: "P-SEALED-1",
+            date: photoDate,
+            placeHint: "Arashiyama",
+            memories: [sealedPartnerMemory],
+            dayKey: "2025-11-04"
+        )
+        let sealedChapter = TimelineTrip(
+            id: "journey-sealed",
+            name: "岚山漫步",
+            days: [TimelineDay(id: "d-s", date: photoDate, events: [.place(TimelinePlace(id: "pl-s", date: photoDate, name: "Arashiyama", cityName: "Kyoto", items: [sealedPhoto]))], memoryKey: "2025-11-04")],
+            startDate: photoDate
+        )
+        let sealedCard = ChapterCard(chapter: sealedChapter, isShared: true)
+        let sealedDoc = ChaptersPage.makeSearchDocument(
+            for: sealedCard,
+            chapter: sealedChapter,
+            commentsByMemory: ["mem-sealed": ["Geheimer Kommentar."]],
+            translatedTermsBySourceHash: terms
+        )
+        XCTAssertFalse(sealedDoc.matches(query: "Geheime"), "Sealed blind-box memory must not match by original text on ChaptersPage")
+        XCTAssertFalse(sealedDoc.matches(query: "拉面"), "Sealed blind-box memory must not match by translated text on ChaptersPage")
+        XCTAssertFalse(sealedDoc.matches(query: "Kommentar"), "Comments on a sealed blind-box memory must not match on ChaptersPage")
+
+        let sealedOriginalHits = await PhoneChapterSearchBuilder.matchAsync(
+            chapter: sealedChapter, query: "Geheime", actions: session.actions, people: session.people,
+            placeNameByPhotoID: ["P-SEALED-1": "Arashiyama"], translationCoordinator: coordinator,
+            glossary: .empty, calendar: Calendar(identifier: .gregorian), translationCache: cacheHolder
+        )
+        let sealedTranslatedHits = await PhoneChapterSearchBuilder.matchAsync(
+            chapter: sealedChapter, query: "拉面", actions: session.actions, people: session.people,
+            placeNameByPhotoID: ["P-SEALED-1": "Arashiyama"], translationCoordinator: coordinator,
+            glossary: .empty, calendar: Calendar(identifier: .gregorian), translationCache: cacheHolder
+        )
+        XCTAssertTrue(sealedOriginalHits.isEmpty, "Sealed blind-box memory must not leak original hits in ChapterRead locate mode")
+        XCTAssertTrue(sealedTranslatedHits.isEmpty, "Sealed blind-box memory must not leak translated hits in ChapterRead locate mode")
+
+        // Once the local user writes an own memory on the same photo, both original and translated partner text unlock.
+        let ownMemory = TimelineMemorySnippet(
+            id: "mem-own-unlock",
+            text: "My own note.",
+            authorRaw: "me",
+            isOwn: true,
+            memoryID: "mem-own-unlock",
+            isSealedUntilBothWritten: false
+        )
+        let unlockedPhoto = TimelineItemSnapshot(
+            id: "P-SEALED-1",
+            date: photoDate,
+            placeHint: "Arashiyama",
+            memories: [ownMemory, sealedPartnerMemory],
+            dayKey: "2025-11-04"
+        )
+        let unlockedChapter = TimelineTrip(
+            id: "journey-sealed",
+            name: "岚山漫步",
+            days: [TimelineDay(id: "d-s", date: photoDate, events: [.place(TimelinePlace(id: "pl-s", date: photoDate, name: "Arashiyama", cityName: "Kyoto", items: [unlockedPhoto]))], memoryKey: "2025-11-04")],
+            startDate: photoDate
+        )
+        let unlockedDoc = ChaptersPage.makeSearchDocument(
+            for: ChapterCard(chapter: unlockedChapter, isShared: true),
+            chapter: unlockedChapter,
+            translatedTermsBySourceHash: terms
+        )
+        XCTAssertTrue(unlockedDoc.matches(query: "Geheime"), "Unlocked blind-box memory should match by original text")
+        XCTAssertTrue(unlockedDoc.matches(query: "拉面"), "Unlocked blind-box memory should match by translated text")
+
+        let unlockedOriginalHits = await PhoneChapterSearchBuilder.matchAsync(
+            chapter: unlockedChapter, query: "Geheime", actions: session.actions, people: session.people,
+            placeNameByPhotoID: ["P-SEALED-1": "Arashiyama"], translationCoordinator: coordinator,
+            glossary: .empty, calendar: Calendar(identifier: .gregorian), translationCache: cacheHolder
+        )
+        let unlockedTranslatedHits = await PhoneChapterSearchBuilder.matchAsync(
+            chapter: unlockedChapter, query: "拉面", actions: session.actions, people: session.people,
+            placeNameByPhotoID: ["P-SEALED-1": "Arashiyama"], translationCoordinator: coordinator,
+            glossary: .empty, calendar: Calendar(identifier: .gregorian), translationCache: cacheHolder
+        )
+        XCTAssertEqual(unlockedOriginalHits.hits.map(\.photoID), ["P-SEALED-1"])
+        XCTAssertEqual(unlockedTranslatedHits.hits.map(\.photoID), ["P-SEALED-1"])
+        XCTAssertEqual(unlockedTranslatedHits.hits.first?.snippet?.isTranslated, true)
+    }
+
+    func testNavBarHiderPolicyGuardsTransitionAndRootStack() {
+        XCTAssertTrue(ChapterReadSearchNavBarHider.shouldHideNavigationBar(
+            viewControllerCount: 2, isNavigationBarHidden: false, isTransitioning: false
+        ))
+        XCTAssertFalse(ChapterReadSearchNavBarHider.shouldHideNavigationBar(
+            viewControllerCount: 1, isNavigationBarHidden: false, isTransitioning: false
+        ), "Root view controller must never hide the navigation bar")
+        XCTAssertFalse(ChapterReadSearchNavBarHider.shouldHideNavigationBar(
+            viewControllerCount: 2, isNavigationBarHidden: false, isTransitioning: true
+        ), "Must not fight UIKit mid-transition (e.g. interactive back-swipe)")
+        XCTAssertFalse(ChapterReadSearchNavBarHider.shouldHideNavigationBar(
+            viewControllerCount: 2, isNavigationBarHidden: true, isTransitioning: false
+        ), "Already-hidden navigation bar needs no redundant toggle")
+    }
+
+    func testChapterSearchTranslatedTermsMatchesRawAndTrimmedKeysDeduplicated() {
+        let raw = "  Herbst in Kyoto  "
+        let trimmed = "Herbst in Kyoto"
+        let map: [String: [String]] = [
+            TranslationCacheKey.hashText(raw): ["京都秋日", "京之秋"],
+            TranslationCacheKey.hashText(trimmed): ["京都秋日", "秋游京都"],
+        ]
+        let resolved = chapterSearchTranslatedTerms(for: [raw, trimmed], in: map)
+        XCTAssertEqual(resolved, ["京都秋日", "京之秋", "秋游京都"])
     }
 }

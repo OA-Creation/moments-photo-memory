@@ -1,64 +1,248 @@
 import Foundation
 import MomentsCore
+import Observation
 import SwiftUI
 import UIKit
 
-/// Bridges cached translations (`TranslationCoordinator.cache` + `TranslationSearchFeeder.shared`)
-/// into iPhone chapter search (Product #18) so original and translated text both match.
+/// Per-session off-main cache of `SHA256(sourceText) -> [translatedTexts]`
+/// bridging `TranslationSearchFeeder.shared` and `TranslationCoordinator.cache`
+/// without ever scanning SQLite on `@MainActor` (Product #18).
 @MainActor
-enum PhoneChapterSearchTranslation {
-    static func termsBySourceHash(coordinator: TranslationCoordinator?) -> [String: [String]] {
-        var map = TranslationSearchFeeder.shared.termsBySourceHash
-        guard let snapshot = coordinator?.cache.allTranslationsBySourceHash() else { return map }
-        for (hash, texts) in snapshot {
-            var merged = map[hash] ?? []
-            for text in texts where !merged.contains(text) { merged.append(text) }
-            map[hash] = merged
+@Observable
+final class PhoneChapterSearchTranslationCache {
+    static let shared = PhoneChapterSearchTranslationCache()
+
+    private(set) var termsBySourceHash: [String: [String]] = [:]
+    private(set) var revision: Int = 0
+
+    @ObservationIgnored private weak var attachedCache: TranslationCache?
+    @ObservationIgnored private var observerToken: UUID?
+    @ObservationIgnored private var loadTask: Task<[String: [String]], Never>?
+    @ObservationIgnored private(set) var snapshotLoadCount: Int = 0
+
+    deinit {
+        loadTask?.cancel()
+        if let cache = attachedCache, let token = observerToken {
+            cache.removeChangeObserver(token)
         }
-        return map
     }
 
-    static func translations(for rawText: String, in map: [String: [String]]) -> [String] {
-        guard !map.isEmpty else { return [] }
-        var result = map[TranslationCacheKey.hashText(rawText)] ?? []
-        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty, trimmed != rawText, let hits = map[TranslationCacheKey.hashText(trimmed)] {
-            for hit in hits where !result.contains(hit) { result.append(hit) }
+    /// Loads the attached `TranslationCache` snapshot at most once off-main,
+    /// keeps it current via `addChangeObserver`, and merges `TranslationSearchFeeder.shared`.
+    func loadOnceIfNeeded(coordinator: TranslationCoordinator?) async -> [String: [String]] {
+        if let cache = coordinator?.cache {
+            if attachedCache !== cache {
+                detach()
+                attachedCache = cache
+                observerToken = cache.addChangeObserver { [weak self, weak cache] event in
+                    Task { @MainActor [weak self, weak cache] in
+                        guard let self, let cache, self.attachedCache === cache else { return }
+                        self.apply(event)
+                    }
+                }
+                snapshotLoadCount += 1
+                let task = Task.detached(priority: .utility) {
+                    cache.translationSnapshotBySourceHash().translationsBySourceHash
+                }
+                loadTask = task
+                let snapshot = await task.value
+                guard attachedCache === cache else { return mergedTerms() }
+                loadTask = nil
+                mergeInMemory(snapshot)
+            } else if let inFlight = loadTask {
+                _ = await inFlight.value
+            }
         }
-        return result
+        return mergedTerms()
+    }
+
+    func mergedTerms() -> [String: [String]] {
+        var combined = TranslationSearchFeeder.shared.termsBySourceHash
+        for (hash, texts) in termsBySourceHash {
+            var list = combined[hash] ?? []
+            for text in texts where !list.contains(text) { list.append(text) }
+            combined[hash] = list
+        }
+        return combined
+    }
+
+    func resetForTests() {
+        detach()
+        snapshotLoadCount = 0
+        revision = 0
+    }
+
+    private func detach() {
+        loadTask?.cancel(); loadTask = nil
+        if let cache = attachedCache, let token = observerToken { cache.removeChangeObserver(token) }
+        observerToken = nil; attachedCache = nil; termsBySourceHash.removeAll()
+    }
+
+    private func apply(_ event: TranslationCache.ChangeEvent) {
+        switch event {
+        case .updated(let updates, _): mergeInMemory(updates)
+        case .cleared:
+            if !termsBySourceHash.isEmpty { termsBySourceHash.removeAll(); revision &+= 1 }
+        }
+    }
+
+    private func mergeInMemory(_ updates: [String: [String]]) {
+        var changed = false
+        for (hash, texts) in updates {
+            let normalized: [String]? = texts.isEmpty ? nil : texts
+            if termsBySourceHash[hash] != normalized { termsBySourceHash[hash] = normalized; changed = true }
+        }
+        if changed { revision &+= 1 }
     }
 }
 
-/// Projects one `TimelineTrip` (respecting blind-box `searchableMemories`) and
-/// resolves whether keyword locate mode is active for `ChapterReadPage`.
+/// Single IT3-local lookup function matching PR #730's
+/// `TranslationSearchFeeder.translatedTerms(for:in:)` signature so whichever
+/// PR merges second resolves in one line with zero duplicated feeder helpers.
+nonisolated func chapterSearchTranslatedTerms(
+    for sourceTexts: [String],
+    in termsBySourceHash: [String: [String]]
+) -> [String] {
+    guard !termsBySourceHash.isEmpty, !sourceTexts.isEmpty else { return [] }
+    var seen = Set<String>()
+    var results: [String] = []
+    for text in sourceTexts where !text.isEmpty {
+        for candidate in termsBySourceHash[TranslationCacheKey.hashText(text)] ?? []
+            where seen.insert(candidate).inserted {
+            results.append(candidate)
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, trimmed != text {
+            for candidate in termsBySourceHash[TranslationCacheKey.hashText(trimmed)] ?? []
+                where seen.insert(candidate).inserted {
+                results.append(candidate)
+            }
+        }
+    }
+    return results
+}
+
+/// Debounced, off-main chapter search controller for `ChaptersPage` so typing
+/// never runs heavy folding or document matching on `@MainActor`.
 @MainActor
-enum PhoneChapterSearchBuilder {
-    static func resolve(
-        chapter: TimelineTrip, query: String?, matchingIDs: Set<String>?,
-        actions: PhoneActions, people: PhonePeople?, placeNameByPhotoID: [String: String],
-        translationCoordinator: TranslationCoordinator?, glossary: TranslationGlossary, calendar: Calendar
-    ) -> ChapterSearchMatchResult? {
-        guard let query = ChapterSearchMatch.Policy.normalizedQuery(query) else { return nil }
-        let raw = match(
-            chapter: chapter, query: query, actions: actions, people: people,
-            placeNameByPhotoID: placeNameByPhotoID, translationCoordinator: translationCoordinator,
-            glossary: glossary, calendar: calendar
-        )
-        guard ChapterSearchMatch.Policy.shouldShowLocateMode(query: query, hitCount: raw.count) else { return nil }
-        return matchingIDs.map { raw.filtering(by: $0) } ?? raw
+@Observable
+final class ChaptersSearchController {
+    static let debounceDelay: Duration = .milliseconds(250)
+
+    private(set) var debouncedQuery: String = ""
+    private(set) var matchingChapterIDs: Set<String>? = nil
+
+    @ObservationIgnored private var debounceTask: Task<Void, Never>?
+    @ObservationIgnored private var matchTask: Task<Void, Never>?
+    @ObservationIgnored private var generation: UInt64 = 0
+
+    func updateQuery(_ raw: String, delay: Duration = ChaptersSearchController.debounceDelay) {
+        debounceTask?.cancel(); debounceTask = nil
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            matchTask?.cancel(); matchTask = nil; generation &+= 1
+            debouncedQuery = ""; matchingChapterIDs = nil
+            return
+        }
+        guard debouncedQuery != trimmed else { return }
+        debounceTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.debounceTask = nil
+            self.debouncedQuery = trimmed
+        }
     }
 
+    func evaluate(
+        documents: [ChapterSearchDocument],
+        query: String,
+        calendar: Calendar,
+        matcher: @escaping @Sendable ([ChapterSearchDocument], String, Calendar) -> Set<String> = ChaptersSearchController.defaultMatch
+    ) async {
+        matchTask?.cancel(); generation &+= 1
+        let gen = generation
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { matchingChapterIDs = nil; return }
+        let worker = Task.detached(priority: .userInitiated) { matcher(documents, trimmed, calendar) }
+        let task = Task { @MainActor [weak self] in
+            let ids = await worker.value
+            guard let self, !Task.isCancelled, self.generation == gen else { return }
+            self.matchingChapterIDs = ids
+        }
+        matchTask = task
+        await task.value
+    }
+
+    nonisolated static func defaultMatch(
+        documents: [ChapterSearchDocument],
+        query: String,
+        calendar: Calendar
+    ) -> Set<String> {
+        Set(documents.filter { $0.matches(query: query, calendar: calendar) }.map(\.chapterID))
+    }
+
+    func cancelAll() {
+        debounceTask?.cancel(); debounceTask = nil
+        matchTask?.cancel(); matchTask = nil
+        generation &+= 1
+    }
+}
+
+/// Projects one `TimelineTrip` (respecting blind-box `searchableMemories`) into
+/// `Sendable` inputs and runs `ChapterSearchMatch.match` off `@MainActor`.
+@MainActor
+enum PhoneChapterSearchBuilder {
+    static func matchAsync(
+        chapter: TimelineTrip, query: String, actions: PhoneActions, people: PhonePeople?,
+        placeNameByPhotoID: [String: String], translationCoordinator: TranslationCoordinator?,
+        glossary: TranslationGlossary, calendar: Calendar,
+        translationCache: PhoneChapterSearchTranslationCache = .shared
+    ) async -> ChapterSearchMatchResult {
+        guard let normalized = ChapterSearchMatch.Policy.normalizedQuery(query) else {
+            return ChapterSearchMatchResult(query: "", hits: [])
+        }
+        let translatedTerms = await translationCache.loadOnceIfNeeded(coordinator: translationCoordinator)
+        guard !Task.isCancelled else { return ChapterSearchMatchResult(query: normalized, hits: []) }
+        let inputs = collectPhotoInputs(
+            chapter: chapter, actions: actions, people: people,
+            placeNameByPhotoID: placeNameByPhotoID,
+            translationCoordinator: translationCoordinator, glossary: glossary,
+            translatedTerms: translatedTerms
+        )
+        return await Task.detached(priority: .userInitiated) {
+            ChapterSearchMatch.match(photos: inputs, query: normalized, calendar: calendar)
+        }.value
+    }
+
+    /// Synchronous helper retained for direct unit tests with preloaded `translatedTerms`.
     static func match(
         chapter: TimelineTrip, query: String, actions: PhoneActions, people: PhonePeople?,
         placeNameByPhotoID: [String: String], translationCoordinator: TranslationCoordinator?,
-        glossary: TranslationGlossary, calendar: Calendar
+        glossary: TranslationGlossary, calendar: Calendar,
+        translatedTerms: [String: [String]] = [:]
     ) -> ChapterSearchMatchResult {
-        let translatedTerms = PhoneChapterSearchTranslation.termsBySourceHash(coordinator: translationCoordinator)
+        let inputs = collectPhotoInputs(
+            chapter: chapter, actions: actions, people: people,
+            placeNameByPhotoID: placeNameByPhotoID,
+            translationCoordinator: translationCoordinator, glossary: glossary,
+            translatedTerms: translatedTerms
+        )
+        return ChapterSearchMatch.match(photos: inputs, query: query, calendar: calendar)
+    }
+
+    private static func collectPhotoInputs(
+        chapter: TimelineTrip, actions: PhoneActions, people: PhonePeople?,
+        placeNameByPhotoID: [String: String], translationCoordinator: TranslationCoordinator?,
+        glossary: TranslationGlossary, translatedTerms: [String: [String]]
+    ) -> [ChapterSearchPhotoInput] {
         let peopleByID = Dictionary((people?.people ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        func displayed(_ id: String, _ text: String, isOwn: Bool) -> String? {
+        func inMemoryDisplayed(_ id: String, _ text: String, isOwn: Bool) -> String? {
             guard !isOwn, let coordinator = translationCoordinator, coordinator.isAutoTranslateEnabled else { return nil }
-            let cached = coordinator.cachedTranslation(for: .init(id: id, text: text, author: .partner, glossary: glossary))
-            return cached.flatMap { $0.translatedText.isEmpty ? nil : $0.translatedText }
+            let input = TranslationItemInput(id: id, text: text, author: .partner, glossary: glossary)
+            if case .translated(let res) = coordinator.state(for: input), !res.translatedText.isEmpty {
+                return res.translatedText
+            }
+            return nil
         }
         var inputs: [ChapterSearchPhotoInput] = []
         for day in chapter.days {
@@ -78,16 +262,16 @@ enum PhoneChapterSearchBuilder {
                     var memInputs: [ChapterSearchMemoryInput] = []
                     for m in item.searchableMemories {
                         let memID = m.memoryID.isEmpty ? nil : m.memoryID
-                        memInputs.append(.init(id: m.id, memoryID: memID, text: m.text, displayedTranslation: displayed(memID ?? m.id, m.text, isOwn: m.isOwn), translatedTexts: PhoneChapterSearchTranslation.translations(for: m.text, in: translatedTerms), isOwn: m.isOwn))
+                        memInputs.append(.init(id: m.id, memoryID: memID, text: m.text, displayedTranslation: inMemoryDisplayed(memID ?? m.id, m.text, isOwn: m.isOwn), translatedTexts: chapterSearchTranslatedTerms(for: [m.text], in: translatedTerms), isOwn: m.isOwn))
                         for c in memID.map(actions.comments(for:)) ?? [] where !c.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            memInputs.append(.init(id: c.id, memoryID: memID, text: c.text, displayedTranslation: displayed(c.id, c.text, isOwn: c.isOwn), translatedTexts: PhoneChapterSearchTranslation.translations(for: c.text, in: translatedTerms), isOwn: c.isOwn, isComment: true))
+                            memInputs.append(.init(id: c.id, memoryID: memID, text: c.text, displayedTranslation: inMemoryDisplayed(c.id, c.text, isOwn: c.isOwn), translatedTexts: chapterSearchTranslatedTerms(for: [c.text], in: translatedTerms), isOwn: c.isOwn, isComment: true))
                         }
                     }
                     inputs.append(.init(id: item.id, date: item.date ?? day.date, placeName: placeNameByPhotoID[item.id] ?? item.placeHint ?? place.cityName, additionalPlaces: places, peopleNames: peopleNames, relationExactWords: relationWords, dayKey: item.dayKey ?? day.memoryKey, memories: memInputs))
                 }
             }
         }
-        return ChapterSearchMatch.match(photos: inputs, query: query, calendar: calendar)
+        return inputs
     }
 }
 
@@ -201,15 +385,39 @@ private struct ChapterSearchHitRow: View {
 }
 
 /// Ensures UIKit hides the system navigation bar when `ChapterReadPage` is
-/// pushed directly from an active `.searchable` session on iOS 26.
+/// pushed directly from an active `.searchable` session on iOS 26 (including
+/// title-only matches), without fighting interactive pop transitions.
 struct ChapterReadSearchNavBarHider: UIViewControllerRepresentable {
+    static func shouldHideNavigationBar(
+        viewControllerCount: Int,
+        isNavigationBarHidden: Bool,
+        isTransitioning: Bool
+    ) -> Bool {
+        viewControllerCount > 1 && !isNavigationBarHidden && !isTransitioning
+    }
+
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ uiViewController: Controller, context: Context) { uiViewController.hideIfPushed() }
+
     final class Controller: UIViewController {
+        override func loadView() {
+            let container = UIView(frame: .zero)
+            container.isUserInteractionEnabled = false
+            container.isHidden = true
+            view = container
+        }
+
+        override func didMove(toParent parent: UIViewController?) { super.didMove(toParent: parent); hideIfPushed() }
         override func viewWillAppear(_ animated: Bool) { super.viewWillAppear(animated); hideIfPushed() }
         override func viewDidAppear(_ animated: Bool) { super.viewDidAppear(animated); hideIfPushed() }
+
         func hideIfPushed() {
-            guard let nav = navigationController, nav.viewControllers.count > 1, !nav.isNavigationBarHidden else { return }
+            guard let nav = navigationController,
+                  ChapterReadSearchNavBarHider.shouldHideNavigationBar(
+                      viewControllerCount: nav.viewControllers.count,
+                      isNavigationBarHidden: nav.isNavigationBarHidden,
+                      isTransitioning: nav.transitionCoordinator != nil
+                  ) else { return }
             nav.setNavigationBarHidden(true, animated: false)
         }
     }
