@@ -108,6 +108,7 @@ struct ChaptersPage: View {
             searchController.updateQuery(updated)
         }
         .onAppear {
+            TranslationSearchFeeder.shared.start()
             searchController.resyncOnAppear(searchText)
         }
         .onDisappear {
@@ -292,7 +293,8 @@ struct ChaptersPage: View {
     }
 
     private var searchTaskKey: String {
-        "\(searchController.debouncedQuery)|\(searchController.resyncRevision)|\(shelf.revision)|\(actions.commentsRevision)|\(people?.revision ?? 0)|\(PhoneChapterSearchTranslationCache.shared.revision)|\(TranslationSearchFeeder.shared.termsBySourceHash.count)"
+        guard !searchController.debouncedQuery.isEmpty else { return "" }
+        return "\(searchController.debouncedQuery)|\(searchController.resyncRevision)|\(shelf.revision)|\(actions.commentsRevision)|\(people?.revision ?? 0)|\(PhoneChapterSearchTranslationCache.shared.revision)|\(TranslationSearchFeeder.shared.revision)"
     }
 
     private func visibleCards(using result: ChapterFilterResult?, matchingSearchIDs: Set<String>?) -> [ChapterCard] {
@@ -382,7 +384,6 @@ struct ChaptersPage: View {
                 memories.append(mem.text)
             }
         }
-        memories.append(contentsOf: chapterSearchTranslatedTerms(for: [card.name] + memories, in: translatedTermsBySourceHash))
 
         return ChapterSearchDocument(
             chapterID: card.id,
@@ -393,7 +394,8 @@ struct ChaptersPage: View {
             memoryTexts: memories,
             dayKeys: dayKeys,
             startDate: card.startDate,
-            endDate: card.endDate
+            endDate: card.endDate,
+            translatedTermsBySourceHash: translatedTermsBySourceHash
         )
     }
 
