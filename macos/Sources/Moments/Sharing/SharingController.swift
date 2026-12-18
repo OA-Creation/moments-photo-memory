@@ -1565,14 +1565,28 @@ final class SharingController {
             try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: previousRole)).reset()
         }
         sync = CloudSyncEngine.Status()
+        var clearedPartnerBindings: PersonRecipientBindings?
         if removingReceived {
+            let hadPartnerBindings = modelContainer.map {
+                PersonBindingStore.bindings(in: ModelContext($0)).values.values.contains { $0.target == .partner }
+            } ?? false
             do {
                 try removeReceivedRecords()
+                if hadPartnerBindings, let modelContainer {
+                    clearedPartnerBindings = PersonBindingStore.bindings(in: ModelContext(modelContainer))
+                }
             } catch {
                 noteFailure(error)
             }
             if effectiveSyncScaleEnabled {
                 partnerTripsEpoch.withLock { $0 &+= 1 }
+            }
+        }
+        if clearedPartnerBindings == nil, let modelContainer {
+            let cleared = Self.clearPartnerBindings(in: modelContainer)
+            if cleared.changed {
+                clearedPartnerBindings = cleared.updated
+                PersonBindingStore.notifyBindingsChangedInStore(cleared.updated, container: modelContainer)
             }
         }
         invalidateTranslationsForReset()
@@ -1606,6 +1620,30 @@ final class SharingController {
             await OnDemandCloudMediaStore.shared.configure()
             await VoiceAudioStore.shared.configure()
         }
+        if let updatedBindings = clearedPartnerBindings {
+            let syncKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
+            if phonePushOnly {
+                notePhoneSave(
+                    saved: updatedBindings.isEmpty ? [] : [syncKey],
+                    deleted: updatedBindings.isEmpty ? [syncKey] : []
+                )
+            } else {
+                scheduleSync(after: 2)
+            }
+        }
+    }
+
+    @discardableResult
+    static func clearPartnerBindings(in modelContainer: ModelContainer) -> (updated: PersonRecipientBindings, changed: Bool) {
+        let context = ModelContext(modelContainer)
+        context.autosaveEnabled = false
+        let result = PersonBindingStore.removePartnerBindings(in: context)
+        guard result.changed else { return result }
+        guard context.saveOrReport() else {
+            context.rollback()
+            return (PersonBindingStore.bindings(in: context), false)
+        }
+        return result
     }
 
     /// Before sync state is forgotten: a reconcile under way finishes, as it
@@ -2111,7 +2149,8 @@ final class SharingController {
                 let target = isSharedDatabase ? self.sharedEngine : self.privateEngine
                 await target?.setCircleArrivalsSuppressed(suppressed, zoneID: zoneID)
             },
-            scheduleSync: { [weak self] readZone in _ = self?.scheduleSync(after: 0, readZone: readZone) }
+            scheduleSync: { [weak self] readZone in _ = self?.scheduleSync(after: 0, readZone: readZone) },
+            notePhoneSave: { [weak self] saved, deleted in self?.notePhoneSave(saved: saved, deleted: deleted) }
         )
     }
 
@@ -2386,10 +2425,35 @@ final class SharingController {
         sync = CloudSyncEngine.Status()
         syncedSharedTripIDs = []
         partnerJoinedAt = nil
+        var clearedPartnerBindings: PersonRecipientBindings?
+        let hadPartnerBindings = modelContainer.map {
+            PersonBindingStore.bindings(in: ModelContext($0)).values.values.contains { $0.target == .partner }
+        } ?? false
         do {
             try removeReceivedRecords()
+            if hadPartnerBindings, let modelContainer {
+                clearedPartnerBindings = PersonBindingStore.bindings(in: ModelContext(modelContainer))
+            }
         } catch {
             MomentsLog.error(.sharing, "accept-clear-received-failed", error: error)
+        }
+        if clearedPartnerBindings == nil, let modelContainer {
+            let cleared = Self.clearPartnerBindings(in: modelContainer)
+            if cleared.changed {
+                clearedPartnerBindings = cleared.updated
+                PersonBindingStore.notifyBindingsChangedInStore(cleared.updated, container: modelContainer)
+            }
+        }
+        if let updatedBindings = clearedPartnerBindings {
+            let syncKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
+            if phonePushOnly {
+                notePhoneSave(
+                    saved: updatedBindings.isEmpty ? [] : [syncKey],
+                    deleted: updatedBindings.isEmpty ? [syncKey] : []
+                )
+            } else {
+                scheduleSync(after: 2)
+            }
         }
         invalidateTranslationsForReset()
         if effectiveSyncScaleEnabled {
@@ -2615,8 +2679,13 @@ final class SharingController {
         if !removedMediaIDs.isEmpty {
             try? PartnerAssetBindingStore.removeBindings(forMediaIDs: removedMediaIDs, in: context)
         }
+        let (updatedBindings, partnerBindingsChanged) = PersonBindingStore.removePartnerBindings(in: context)
 
         try context.save()
+
+        if partnerBindingsChanged {
+            PersonBindingStore.notifyBindingsChangedInStore(updatedBindings, container: modelContainer)
+        }
 
         if !removedMediaIDs.isEmpty {
             PartnerAssetBindingStore.shared.evictInMemory(mediaIDs: removedMediaIDs)
@@ -3852,6 +3921,8 @@ extension SharingController {
     var testHasOwnZoneKey: Bool { ownZoneKey != nil }
     var testPendingPhoneSavedCount: Int { pendingPhoneSaved.count }
     var testPendingPhoneDeletedCount: Int { pendingPhoneDeleted.count }
+    var testPendingPhoneSavedKeys: Set<SyncRecordKey> { pendingPhoneSaved }
+    var testPendingPhoneDeletedKeys: Set<SyncRecordKey> { pendingPhoneDeleted }
     var testHasActiveEngines: Bool { !activeEngines.isEmpty }
     var testPrivateEngine: CloudSyncEngine? { privateEngine }
     var testSharedEngine: CloudSyncEngine? { sharedEngine }
