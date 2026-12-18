@@ -2997,6 +2997,28 @@
         }
       }
     },
+    "Off by default · Stays on this iPhone only" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standardmäßig aus · Nur lokal auf diesem iPhone"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Off by default · Stays on this iPhone only"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "默认关闭 · 仅在这台 iPhone 本机提醒"
+          }
+        }
+      }
+    },
     "Off by default · Stays on this Mac only" : {
       "localizations" : {
         "de" : {
@@ -3939,6 +3961,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "封存"
+          }
+        }
+      }
+    },
+    "Seal a letter to open together on a future date." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Versiegle einen Brief für einen gemeinsamen Tag in der Zukunft."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seal a letter to open together on a future date."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写一封信，约定未来的某一天一起拆开。"
           }
         }
       }

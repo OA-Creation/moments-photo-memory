@@ -508,9 +508,9 @@ final class ChaptersUITests: PhoneUITestCase {
         let wishlistBtn = expect("footprints.map.wishlist", "Wishlist button missing after dismiss")
         XCTAssertTrue(wishlistBtn.label.contains("想去 3"), "Dismissed wish must stay active: \(wishlistBtn.label)")
 
-        // Default flag off hides all wishlist UI cleanly.
+        // Explicit flag off hides all wishlist UI cleanly (overrides any persisted shared-simulator default).
         app.terminate()
-        launch(language: "zh-Hans", more: ["-MomentsPhoneUITestFootprintsSamples"])
+        launch(language: "zh-Hans", more: ["-MomentsCoupleRituals", "NO", "-MomentsPhoneUITestFootprintsSamples"])
         XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
         expect("chapters.footprints.bar", "Footprints bar missing with flag off").tap()
         expect("footprints.map.screen", "World map did not open with flag off")
@@ -518,5 +518,105 @@ final class ChaptersUITests: PhoneUITestCase {
         XCTAssertNil(find("footprints.wishlist.arrival", timeout: 0.5), "Arrival banner must stay hidden when CoupleRitualsFlag is off")
         expect("footprints.map.fitAll", "Standard All button should appear when flag is off")
         expect("footprints.map.close", "Close button missing").tap()
+    }
+
+    /// Batch 5 R4: Chapters top `书架 | 回顾` switch, Dec–Jan collapsible hint strip,
+    /// permanent Year Recap reading page, and three automatic collections (light & dark zh-Hans).
+    func testChaptersShelfRecapSwitchDecJanHintAndSmartCollections() {
+        let captureAppearance = ProcessInfo.processInfo.environment["R4_APPEARANCE"]
+        let shouldCapture = ProcessInfo.processInfo.environment["R4_CAPTURE_SHOTS"] == "1"
+        if let captureAppearance {
+            XCUIDevice.shared.appearance = captureAppearance == "dark" ? .dark : .light
+        }
+        defer {
+            if captureAppearance != nil { XCUIDevice.shared.appearance = .light }
+        }
+        func attachShot(_ name: String) {
+            guard shouldCapture else { return }
+            settle(0.8)
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        let suffix = captureAppearance == "dark" ? "dark" : "light"
+
+        launch(
+            language: "zh-Hans",
+            more: [
+                "-MomentsUITestRecapHintDate", "2000-12-15",
+                "-MomentsPhoneUITestRecapSamples",
+            ]
+        )
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        expect("chapters.card", "Chapters did not show any chapter card")
+
+        let modePicker = expect("chapters.modePicker", "Missing Shelf | Recap segmented control")
+        XCTAssertTrue(modePicker.exists)
+
+        let hint = expect("chapters.recapHint", "Expected Dec–Jan light hint strip at shelf top in December")
+        XCTAssertTrue(hint.exists)
+        attachShot("r4-shelf-hint-\(suffix)")
+
+        // Open Recap via the Dec–Jan hint CTA.
+        expect("chapters.recapHint.open", "Missing Open Recap button on hint bar").tap()
+        expect("recap.page", "Year Recap page did not appear")
+        let heading = expect("recap.heading", "Missing Year Recap heading")
+        XCTAssertTrue(heading.label.contains("2000"), "Expected year 2000 in recap heading: \(heading.label)")
+        expect("recap.stats", "Missing Year Recap stats strip")
+        expect("recap.months", "Missing monthly representative prints strip")
+        expect("recap.smartCollections", "Missing three automatic collections section")
+        expect("recap.smart.bothOfUsInFrame", "Missing The Two of Us collection card")
+        let bothFavCard = expect("recap.smart.bothFavorited", "Missing Both Favorited collection card")
+        expect("recap.smart.fullOfStories", "Missing Full of Stories collection card")
+        attachShot("r4-recap-\(suffix)")
+
+        // Drill into "两人都收藏" smart collection and verify 2-column grid + photo opening.
+        bothFavCard.tap()
+        expect("recap.smart.page", "Smart collection detail page did not appear")
+        expect("recap.smart.heading", "Smart collection heading missing")
+        let firstPhoto = app.buttons
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "recap.smart.photo."))
+            .firstMatch
+        XCTAssertTrue(firstPhoto.waitForExistence(timeout: timeout), "Expected photo cards in Both Favorited collection")
+        attachShot("r4-smart-\(suffix)")
+
+        firstPhoto.tap()
+        expect("writing.back", "Tapping a smart collection photo did not open WritingPage").tap()
+        expect("recap.smart.page", "Returning from WritingPage did not restore smart collection view")
+
+        expect("recap.smart.back", "Missing Back to Recap button").tap()
+        expect("recap.page", "Did not return to Recap overview")
+
+        // Switch back to Shelf via the segmented control and collapse the Dec–Jan hint.
+        let backPicker = expect("chapters.modePicker", "Missing Shelf | Recap switcher in Recap mode")
+        XCTAssertGreaterThanOrEqual(backPicker.buttons.count, 2, "Expected 2 segments in Shelf | Recap switcher")
+        backPicker.buttons.element(boundBy: 0).tap()
+
+        expect("chapters.recapHint", "Hint should still show on Shelf before dismissal")
+        expect("chapters.recapHint.dismiss", "Missing dismiss button on Dec–Jan hint bar").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chapters.recapHint"].waitForNonExistence(timeout: timeout),
+            "Hint bar should stay hidden after dismissal"
+        )
+    }
+
+    func testChaptersShelfHidesRecapHintOutsideDecJanWhileRecapRemainsAccessible() {
+        launch(
+            language: "zh-Hans",
+            more: [
+                "-MomentsUITestRecapHintDate", "2000-06-15",
+                "-MomentsPhoneUITestRecapSamples",
+            ]
+        )
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        expect("chapters.card", "Chapters did not show any chapter card")
+        XCTAssertNil(find("chapters.recapHint", timeout: 1.0), "Shelf hint must stay hidden outside Dec–Jan")
+
+        let recapPicker = expect("chapters.modePicker", "Missing Shelf | Recap switcher outside Dec–Jan")
+        XCTAssertGreaterThanOrEqual(recapPicker.buttons.count, 2, "Expected 2 segments in Shelf | Recap switcher")
+        recapPicker.buttons.element(boundBy: 1).tap()
+        expect("recap.page", "Recap must remain permanently accessible outside Dec–Jan")
+        expect("recap.heading", "Missing Year Recap heading")
     }
 }

@@ -1981,6 +1981,28 @@
         }
       }
     },
+    "iPhone PDFs include up to %lld photos (%lld more kept in your library). Export on Mac for the full book." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone-PDFs enthalten bis zu %1$lld Fotos (%2$lld weitere bleiben in deiner Mediathek). Exportiere das ganze Buch auf dem Mac."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone PDFs include up to %lld photos (%lld more kept in your library). Export on Mac for the full book."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone 版 PDF 最多收录 %1$lld 张照片（其余 %2$lld 张仍保留在资料库中），如需完整版可在 Mac 上导出。"
+          }
+        }
+      }
+    },
     "Laying out page %lld of %lld…" : {
       "localizations" : {
         "de" : {

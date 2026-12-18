@@ -24,6 +24,42 @@ final class PhoneExportService {
         return thumbnails.bestCachedImage(for: photoID)?.cgImage
     }
 
+    func makePDFImageLoader(sources: [String: MemoryBookImages.Source]) -> @Sendable (String) async -> (image: CGImage?, quality: MemoryBookImages.Quality) {
+        let thumbnails = self.thumbnails
+        return { @Sendable id in
+            if let url = sources[id]?.sharedPreview, let img = MemoryBookImages.decoded(url: url, maxPixelSize: 2_000) { return (img, .sharedPreview) }
+            if let ui = await thumbnails.image(for: id, longEdgePixels: 2_000)?.cgImage { return (ui, .sharedPreview) }
+            if let cached = await MainActor.run(body: { thumbnails.bestCachedImage(for: id)?.cgImage }) { return (cached, .thumbnail) }
+            return (nil, .missing)
+        }
+    }
+
+    func loadChapterBook(chapter: TimelineTrip, visits: [ChapterDays] = []) async -> (book: MemoryBookCollector.Book?, photoTimeZoneOffsets: [String: Int]) {
+        let container = self.container, itemIDs = chapter.orderedItems.map(\.id), stackAnalysis = PhotoStackAnalysisStore.shared.entries
+        return await Task.detached(priority: .userInitiated) {
+            let collected = try? MemoryBookCollector.book(chapter, title: chapter.name, startDate: chapter.startDate, endDate: chapter.endDate, visits: visits, container: container, collapseBursts: true, stackAnalysis: stackAnalysis)
+            let context = ModelContext(container); var offsets: [String: Int] = [:]
+            for start in stride(from: 0, to: itemIDs.count, by: 400) {
+                let chunk = Array(itemIDs[start..<min(itemIDs.count, start + 400)])
+                for item in (try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) }))) ?? [] where item.deletedAt == nil {
+                    if let offset = item.localTimeZoneOffsetMinutes { offsets[item.id] = offset }
+                }
+            }
+            return (collected, offsets)
+        }.value
+    }
+
+    func availableRecapYears(calendar: Calendar = .autoupdatingCurrent) -> [Int] {
+        let inputs = shelf.cards.compactMap { shelf.chapter(id: $0.id) }.flatMap { $0.orderedItems.map { RecapMomentInput(id: $0.id, captureDate: $0.date, localDayKey: $0.dayKey) } }
+        return YearRecapBuilder.availableYears(from: inputs, calendar: calendar)
+    }
+
+    func loadYearRecapData(year: Int, coverIDs: Set<String>, myName: String, partnerName: String, calendar: Calendar = .autoupdatingCurrent) async -> YearRecapPDFData? {
+        let snapshot = await YearRecapLoader.loadSnapshot(store: store, container: container, coverIDs: coverIDs, calendar: calendar)
+        guard !Task.isCancelled else { return nil }
+        return await MemoryBookCollector.collectYearRecapData(year: year, container: container, couple: snapshot.couple, coverIDs: coverIDs, myName: myName, partnerName: partnerName, calendar: calendar, snapshot: snapshot)
+    }
+
     nonisolated static func downscaledPreview(_ image: CGImage, maxPixelSize: Int = 640) -> CGImage {
         let longEdge = max(image.width, image.height)
         guard longEdge > maxPixelSize, let space = CGColorSpace(name: CGColorSpace.sRGB) else { return image }
@@ -62,6 +98,23 @@ final class PhoneExportService {
             let url = try writeTemporaryFile(data, fileName: fileName, ext: ext)
             if Task.isCancelled { cleanupTemporaryFile(url); throw CancellationError() }
             return url
+        }
+        let outcome = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
+        if case let .success(url) = outcome, Task.isCancelled { cleanupTemporaryFile(url); return .failure(CancellationError()) }
+        return outcome
+    }
+
+    /// Runs an async PDF `export` into a fresh temporary directory with structured cancellation
+    /// propagation and guaranteed temp-directory cleanup on error, cancellation, or post-finish race.
+    nonisolated static func runTempPDFExport(fileName: String, export: @escaping @Sendable (URL) async throws -> URL) async -> Result<URL, Error> {
+        let work = Task.detached(priority: .userInitiated) { () throws -> URL in
+            try Task.checkCancellation()
+            let destination = try makeTemporaryExportURL(fileName: fileName, ext: "pdf")
+            do {
+                let url = try await export(destination)
+                if Task.isCancelled { cleanupTemporaryFile(url); if url != destination { cleanupTemporaryFile(destination) }; throw CancellationError() }
+                return url
+            } catch { cleanupTemporaryFile(destination); throw error }
         }
         let outcome = await withTaskCancellationHandler { await work.result } onCancel: { work.cancel() }
         if case let .success(url) = outcome, Task.isCancelled { cleanupTemporaryFile(url); return .failure(CancellationError()) }

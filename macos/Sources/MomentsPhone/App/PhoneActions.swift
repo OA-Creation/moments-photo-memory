@@ -212,9 +212,17 @@ final class PhoneActions {
     /// Bumped on local favorite toggles; paired with `store.favoriteRevision`
     /// so views update on synced favorites too.
     private(set) var favoritesRevision = 0
+    /// Combined local + synced favorite revision for views that must refresh on partner favorites.
+    var syncedFavoritesRevision: Int {
+        var h = Hasher(); h.combine(favoritesRevision); h.combine(store.favoriteRevision); return h.finalize()
+    }
     /// Bumped on local comment writes; paired with `store.writtenTextRevision`
     /// so views update on synced comments too.
     private(set) var commentsRevision = 0
+    /// Combined local + synced comment/text revision for views that must refresh on partner replies.
+    var syncedCommentsRevision: Int {
+        var h = Hasher(); h.combine(commentsRevision); h.combine(store.writtenTextRevision); return h.finalize()
+    }
     /// Bumped when AI writes are undone so place descriptions and overrides
     /// re-read immediately.
     private(set) var aiRevision = 0
@@ -294,6 +302,8 @@ final class PhoneActions {
     @ObservationIgnored private var cachedMemoryDates: [String: Date] = [:]
     @ObservationIgnored private var cachedFavoritesKey: FavoritesCacheKey?
     @ObservationIgnored private var cachedFavoritePhotoIDs: Set<String> = []
+    @ObservationIgnored private var cachedPartnerFavoritesKey: FavoritesCacheKey?
+    @ObservationIgnored private var cachedPartnerFavoritePhotoIDs: Set<String> = []
     @ObservationIgnored private var cachedRecentMediaIndexKey: RecentMediaIndexVersion?
     @ObservationIgnored private var cachedRecentMediaIndexValue: PhoneRecentMediaIndex?
     @ObservationIgnored private var cachedRecentDayMemoriesKey: CollectionMemoriesCacheKey?
@@ -1424,6 +1434,29 @@ final class PhoneActions {
         }
         cachedFavoritesKey = key
         cachedFavoritePhotoIDs = ids
+        return ids
+    }
+
+    /// All photo IDs currently marked as favorite by the partner in one
+    /// revision-cached batch fetch (used by Recap's "Both Favorited" collection).
+    func partnerFavoritePhotoIDs(localAccountID: String = MomentsAccount.localID) -> Set<String> {
+        let key = FavoritesCacheKey(
+            favoritesRevision: favoritesRevision,
+            storeFavoriteRevision: store.favoriteRevision,
+            saveGeneration: contextSaveGeneration,
+            accountID: localAccountID
+        )
+        if cachedPartnerFavoritesKey == key {
+            return cachedPartnerFavoritePhotoIDs
+        }
+        let descriptor = FetchDescriptor<Favorite>(predicate: #Predicate<Favorite> { $0.isFavorite })
+        let rows: [Favorite] = (try? context.fetch(descriptor)) ?? []
+        var ids = Set<String>()
+        for row in rows where row.accountID != localAccountID && !(localAccountID == MomentsAccount.localID && AuthorNames.isLocal(row.accountID)) {
+            if let mediaID = row.mediaID ?? row.mediaItem?.id { ids.insert(mediaID) }
+        }
+        cachedPartnerFavoritesKey = key
+        cachedPartnerFavoritePhotoIDs = ids
         return ids
     }
 
