@@ -167,10 +167,11 @@ final class PhoneDailyStore {
             return
         }
         let readContext = ModelContext(container)
-        refreshBindingCircles(in: readContext)
-        reloadPersonBindings()
         let rawMoments: [DailyMoment] = (try? readContext.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.deletedAt == nil }))) ?? []
         let rawCircles: [DailyCircle] = (try? readContext.fetch(FetchDescriptor<DailyCircle>())) ?? []
+        refreshBindingCircles(from: rawCircles)
+        let loadedBindings = readStoredPersonBindings(in: readContext)
+        if personBindings != loadedBindings { personBindings = loadedBindings; bindingsRevision &+= 1 }
         let rawReplies: [DailyReply] = (try? readContext.fetch(FetchDescriptor<DailyReply>())) ?? []
         let rawReactions: [DailyReaction] = (try? readContext.fetch(FetchDescriptor<DailyReaction>())) ?? []
 
@@ -535,11 +536,18 @@ final class PhoneDailyStore {
     }
 
     func reloadPersonBindings() {
-        let loaded = isBindingsAvailable ? readStoredPersonBindings() : PersonRecipientBindings()
-        if personBindings != loaded { personBindings = loaded; bindingsRevision &+= 1 }
-        if !isBindingsAvailable, !bindingCircles.isEmpty {
-            bindingCircles = []; bindingsRevision &+= 1
+        guard isBindingsAvailable else {
+            if !personBindings.isEmpty || !bindingCircles.isEmpty {
+                personBindings = PersonRecipientBindings()
+                bindingCircles = []
+                bindingsRevision &+= 1
+            }
+            return
         }
+        let readContext = ModelContext(container)
+        refreshBindingCircles(in: readContext)
+        let loaded = readStoredPersonBindings(in: readContext)
+        if personBindings != loaded { personBindings = loaded; bindingsRevision &+= 1 }
     }
 
     func binding(for personID: String) -> PersonRecipientBinding? {
@@ -550,8 +558,8 @@ final class PhoneDailyStore {
 
     func circleName(for circleID: String) -> String? {
         guard isBindingsAvailable else { return nil }
+        _ = bindingsRevision
         return bindingCircles.first(where: { $0.id == circleID })?.name
-            ?? circles.first(where: { $0.id == circleID })?.name
     }
 
     @discardableResult
@@ -559,7 +567,17 @@ final class PhoneDailyStore {
         for personID: String, target: PersonRecipientTarget, autoSend: Bool = false, relation: PersonRelation?, now: Date = .now
     ) throws -> PersonRecipientBindings {
         guard isBindingsAvailable else { return PersonRecipientBindings() }
-        let updated = try readStoredPersonBindings().setting(
+        let readContext = ModelContext(container)
+        if case .circle(let rawCircleID) = target {
+            let trimmedCircleID = rawCircleID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedCircleID.isEmpty else { throw PersonBindingValidationError.emptyCircleID }
+            refreshBindingCircles(in: readContext)
+            guard trimmedCircleID != SyncModelCoding.coupleCircleID,
+                  bindingCircles.contains(where: { $0.id == trimmedCircleID }) else {
+                return personBindings
+            }
+        }
+        let updated = try readStoredPersonBindings(in: readContext).setting(
             target, autoSend: autoSend, for: personID, relation: relation, updatedAt: now
         )
         guard persistPersonBindings(updated, now: now) else { return personBindings }
@@ -579,7 +597,7 @@ final class PhoneDailyStore {
     @discardableResult
     func removePersonBinding(for personID: String) -> PersonRecipientBindings {
         guard isBindingsAvailable else { return PersonRecipientBindings() }
-        let before = readStoredPersonBindings()
+        let before = readStoredPersonBindings(in: ModelContext(container))
         let updated = before.removing(personID: personID)
         guard updated != before else {
             if personBindings != updated { personBindings = updated; bindingsRevision &+= 1 }
@@ -592,11 +610,11 @@ final class PhoneDailyStore {
         return updated
     }
 
-    private func readStoredPersonBindings() -> PersonRecipientBindings {
+    private func readStoredPersonBindings(in context: ModelContext) -> PersonRecipientBindings {
         if let decisionStore {
             return PersonBindingStore.activeBindings(decisionStore, dailyCirclesEnabled: isBindingsAvailable)
         }
-        return PersonBindingStore.bindings(in: ModelContext(container))
+        return PersonBindingStore.bindings(in: context)
     }
 
     private func persistPersonBindings(_ updated: PersonRecipientBindings, now: Date) -> Bool {
@@ -617,6 +635,10 @@ final class PhoneDailyStore {
 
     private func refreshBindingCircles(in readContext: ModelContext) {
         let rawCircles = (try? readContext.fetch(FetchDescriptor<DailyCircle>())) ?? []
+        refreshBindingCircles(from: rawCircles)
+    }
+
+    private func refreshBindingCircles(from rawCircles: [DailyCircle]) {
         let deduped = Self.deduplicated(rawCircles, id: \.id) { lhs, rhs in
             lhs.updatedAt > rhs.updatedAt
         }

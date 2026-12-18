@@ -1989,7 +1989,8 @@ final class SharingController {
                 let target = isSharedDatabase ? self.sharedEngine : self.privateEngine
                 await target?.setCircleArrivalsSuppressed(suppressed, zoneID: zoneID)
             },
-            scheduleSync: { [weak self] readZone in _ = self?.scheduleSync(after: 0, readZone: readZone) }
+            scheduleSync: { [weak self] readZone in _ = self?.scheduleSync(after: 0, readZone: readZone) },
+            notePhoneSave: { [weak self] saved, deleted in self?.notePhoneSave(saved: saved, deleted: deleted) }
         )
     }
 
@@ -2242,10 +2243,35 @@ final class SharingController {
         sync = CloudSyncEngine.Status()
         syncedSharedTripIDs = []
         partnerJoinedAt = nil
+        var clearedPartnerBindings: PersonRecipientBindings?
+        let hadPartnerBindings = modelContainer.map {
+            PersonBindingStore.bindings(in: ModelContext($0)).values.values.contains { $0.target == .partner }
+        } ?? false
         do {
             try removeReceivedRecords()
+            if hadPartnerBindings, let modelContainer {
+                clearedPartnerBindings = PersonBindingStore.bindings(in: ModelContext(modelContainer))
+            }
         } catch {
             MomentsLog.error(.sharing, "accept-clear-received-failed", error: error)
+        }
+        if clearedPartnerBindings == nil, let modelContainer {
+            let cleared = Self.clearPartnerBindings(in: modelContainer)
+            if cleared.changed {
+                clearedPartnerBindings = cleared.updated
+                PersonBindingStore.notifyBindingsChangedInStore()
+            }
+        }
+        if let updatedBindings = clearedPartnerBindings {
+            let syncKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
+            if phonePushOnly {
+                notePhoneSave(
+                    saved: updatedBindings.isEmpty ? [] : [syncKey],
+                    deleted: updatedBindings.isEmpty ? [syncKey] : []
+                )
+            } else {
+                scheduleSync(after: 2)
+            }
         }
         if effectiveSyncScaleEnabled {
             partnerTripsEpoch.withLock { $0 &+= 1 }
@@ -3490,6 +3516,8 @@ extension SharingController {
     var testHasOwnZoneKey: Bool { ownZoneKey != nil }
     var testPendingPhoneSavedCount: Int { pendingPhoneSaved.count }
     var testPendingPhoneDeletedCount: Int { pendingPhoneDeleted.count }
+    var testPendingPhoneSavedKeys: Set<SyncRecordKey> { pendingPhoneSaved }
+    var testPendingPhoneDeletedKeys: Set<SyncRecordKey> { pendingPhoneDeleted }
     var testHasActiveEngines: Bool { !activeEngines.isEmpty }
     var testPrivateEngine: CloudSyncEngine? { privateEngine }
     var testSharedEngine: CloudSyncEngine? { sharedEngine }

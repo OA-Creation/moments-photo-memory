@@ -3132,6 +3132,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var arrivals: [(zoneID: CKRecordZone.ID, arrival: SyncArrival)] = []
         var touchedZoneIDs = Set<CKRecordZone.ID>()
         var touchedPartnerTrips = false
+        var touchedCircleMeta = false
+        var touchedCircleMetaDeletion = false
         store.performRemoteBatch {
             for ckRecord in modifications {
                 guard let slot = slotsByZoneID[ckRecord.recordID.zoneID] else { continue }
@@ -3201,6 +3203,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         arrivals.append((zoneID: slot.zoneID, arrival: arrival))
                     }
                 }
+                if record.type == .circleMeta {
+                    touchedCircleMeta = true
+                }
                 store.withApplyCircleID(dailyCircleID(for: slot)) {
                     slot.coordinator.fetched(
                         record,
@@ -3255,6 +3260,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             store.withApplyCircleID(dailyCircleID(for: slot)) {
                 slot.coordinator.fetchedDeletion(type: type, recordName: deletion.id.recordName)
             }
+            if type == .circleMeta {
+                touchedCircleMeta = true
+                touchedCircleMetaDeletion = true
+            }
             if type == .mediaItem || type == .trip {
                 touchedPartnerTrips = true
             }
@@ -3283,6 +3292,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if !PartnerPhotosAutoSaver.isAutomatedTestHost {
                 Task {
                     await PartnerPhotosAutoSaver.shared.noteSyncedBindingsUpdated()
+                }
+            }
+        } else if saved, touchedCircleMeta {
+            let syncDecisionCache = touchedCircleMetaDeletion
+            Task { @MainActor in
+                if syncDecisionCache {
+                    PersonBindingStore.notifyBindingsChangedInStore()
+                } else {
+                    NotificationCenter.default.post(name: .libraryDecisionChanged, object: PeopleDecisionKeys.recipientBindings)
                 }
             }
         }

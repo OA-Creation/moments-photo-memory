@@ -315,6 +315,83 @@ final class PhonePersonBindingsSettingsTests: XCTestCase {
         XCTAssertGreaterThan(session.daily.bindingsRevision, revisionBeforeNoise)
     }
 
+    func testCirclePurgeRefreshesBindingCirclesEvenWhenUnboundAndRejectsDeletedCircleWrites() throws {
+        var saveCount = 0
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            startsStore: false,
+            onLocalSave: { saved, deleted in
+                if !saved.isEmpty || !deleted.isEmpty { saveCount += 1 }
+            },
+            dailyCirclesEnabled: { true }
+        )
+        let context = session.container.mainContext
+        context.insert(DailyCircle(id: "c-friends", zoneName: "moments-circle-c-friends", name: "Friends", kind: .group))
+        context.insert(DailyCircle(id: "c-unbound", zoneName: "moments-circle-c-unbound", name: "Unbound Circle", kind: .group))
+        context.insert(DailyCircle(id: SyncModelCoding.coupleCircleID, zoneName: "moments-shared", name: "Couple", kind: .direct))
+        try context.save()
+        session.daily.refresh()
+
+        try session.daily.setPersonBinding(for: "p-friend", target: .circle("c-friends"), autoSend: false, relation: .kind(.friend))
+        XCTAssertEqual(session.daily.bindingCircles.map(\.id), ["c-friends", "c-unbound"])
+        XCTAssertEqual(session.daily.circleName(for: "c-unbound"), "Unbound Circle")
+
+        // Purging an UNBOUND circle still notifies PhoneDailyStore to drop it from bindingCircles & circleName(for:).
+        _ = try CircleSharingManager.purgeLocalCircleData(circleID: "c-unbound", in: session.container)
+        XCTAssertEqual(session.daily.bindingCircles.map(\.id), ["c-friends"])
+        XCTAssertNil(session.daily.circleName(for: "c-unbound"))
+
+        // Purging a BOUND circle drops both its binding and its circle entry immediately without calling refresh().
+        _ = try CircleSharingManager.purgeLocalCircleData(circleID: "c-friends", in: session.container)
+        XCTAssertTrue(session.daily.bindingCircles.isEmpty)
+        XCTAssertNil(session.daily.circleName(for: "c-friends"))
+        XCTAssertNil(session.daily.binding(for: "p-friend"))
+
+        // Writing new bindings targeting a deleted, missing, or internal couple circle must be refused cleanly.
+        let savesBeforeInvalid = saveCount
+        for badID in ["c-friends", "c-never-existed", SyncModelCoding.coupleCircleID] {
+            let res = try session.daily.setPersonBinding(
+                for: "p-new",
+                target: .circle(badID),
+                autoSend: false,
+                relation: .kind(.friend)
+            )
+            XCTAssertTrue(res.isEmpty)
+        }
+        XCTAssertEqual(saveCount, savesBeforeInvalid)
+        XCTAssertNil(session.daily.binding(for: "p-new"))
+        XCTAssertTrue(PersonBindingStore.bindings(in: ModelContext(session.container)).isEmpty)
+    }
+
+    func testRemoteCircleMetaDeletionCleansOrphanedCircleBindings() throws {
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            startsStore: false,
+            dailyCirclesEnabled: { true }
+        )
+        let context = session.container.mainContext
+        context.insert(DailyCircle(id: "c-remote", zoneName: "moments-circle-c-remote", name: "Remote", kind: .group))
+        try context.save()
+        session.daily.refresh()
+
+        try session.daily.setPersonBinding(for: "p-partner", target: .partner, autoSend: true, relation: .kind(.partner))
+        try session.daily.setPersonBinding(for: "p-friend", target: .circle("c-remote"), autoSend: false, relation: .kind(.friend))
+
+        let applyContext = ModelContext(session.container)
+        let applier = SyncModelApplying(
+            context: applyContext,
+            accounts: SyncAccountMap(currentAccountID: "_me", partnerAccountID: "_partner"),
+            defaultDailyCircleID: "c-remote"
+        )
+        let deletedKeys = try applier.delete(SyncRecordKey(.circleMeta, "c-remote"))
+        try applyContext.save()
+
+        XCTAssertEqual(deletedKeys, [SyncRecordKey(.circleMeta, "c-remote")])
+        let stored = PersonBindingStore.bindings(in: ModelContext(session.container))
+        XCTAssertNil(stored.binding(for: "p-friend"), "remote .circleMeta deletion must purge orphaned circle binding")
+        XCTAssertEqual(stored.binding(for: "p-partner")?.target, .partner)
+    }
+
     func testPhoneRouterConsumesPendingPersonBindingsSettingsRequestOnce() {
         let router = PhoneRouter()
         XCTAssertFalse(router.isShowingSettings)

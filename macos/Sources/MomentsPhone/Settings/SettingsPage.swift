@@ -344,6 +344,11 @@ struct SettingsPage: View {
                 translationSettings.reload()
             }
         }
+        .onChange(of: daily?.isBindingsAvailable ?? false) { (_: Bool, available: Bool) in
+            if !available {
+                path.removeAll { $0 == .personBindings }
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .aiKeySaved)) { (_: Notification) in
             translationSettings.reload()
         }

@@ -252,6 +252,21 @@ private struct PersonBindingEditorView: View {
         PersonRecipientBindings.canEnableAutoSend(relation: selectedPerson?.relation, target: selectedTarget)
     }
 
+    private var liveTargetOptions: [PersonBindingTargetOption] {
+        _ = daily?.bindingsRevision
+        let circles = daily?.bindingCircles ?? []
+        let sortedCircles = circles.sorted {
+            let cmp = $0.name.localizedCaseInsensitiveCompare($1.name)
+            return cmp != .orderedSame ? cmp == .orderedAscending : $0.id < $1.id
+        }
+        return [PersonBindingTargetOption(target: .partner)]
+            + sortedCircles.map { PersonBindingTargetOption(target: .circle($0.id), circleName: $0.name) }
+    }
+
+    private var isSelectedTargetValid: Bool {
+        liveTargetOptions.contains { $0.target == selectedTarget }
+    }
+
     var body: some View {
         List {
             if case .add = mode {
@@ -267,7 +282,7 @@ private struct PersonBindingEditorView: View {
             }
 
             Section {
-                ForEach(model.targetOptions) { option in
+                ForEach(liveTargetOptions) { option in
                     selectionRow(
                         title: PersonBindingSettingsView.targetDisplayName(option.target, circleName: option.circleName),
                         selected: selectedTarget == option.target
@@ -291,7 +306,7 @@ private struct PersonBindingEditorView: View {
 
             Section {
                 Button {
-                    guard let person = selectedPerson else { return }
+                    guard let person = selectedPerson, isSelectedTargetValid else { return }
                     _ = try? daily?.setPersonBinding(
                         for: person.id, target: selectedTarget, autoSend: canEnableAutoSend && autoSend, relation: person.relation
                     )
@@ -300,7 +315,7 @@ private struct PersonBindingEditorView: View {
                     Text("Save binding", tableName: "Settings")
                         .font(.body.weight(.semibold)).foregroundStyle(Paper.accent).frame(maxWidth: .infinity)
                 }
-                .disabled(selectedPerson == nil).accessibilityIdentifier("settings.personBindings.editor.save")
+                .disabled(selectedPerson == nil || !isSelectedTargetValid).accessibilityIdentifier("settings.personBindings.editor.save")
                 .listRowBackground(Paper.well).listRowSeparatorTint(Paper.line)
 
                 if case .edit(let row) = mode {
@@ -325,6 +340,7 @@ private struct PersonBindingEditorView: View {
         )
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("settings.personBindings.editor")
+        .onAppear { daily?.reloadPersonBindings() }
     }
 
     private func selectionRow(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
