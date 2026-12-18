@@ -255,4 +255,182 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
             .onThisDay
         )
     }
+
+    // MARK: - PR #717 Review Round A Regression Tests
+
+    private final class SpyDecisionStore: DecisionStore {
+        private(set) var readKeys: [String] = []
+        private var values: [String: Any] = [:]
+
+        func object(forKey defaultName: String) -> Any? {
+            readKeys.append(defaultName)
+            return values[defaultName]
+        }
+
+        func set(_ value: Any?, forKey defaultName: String) {
+            values[defaultName] = value
+        }
+
+        func removeObject(forKey defaultName: String) {
+            values.removeValue(forKey: defaultName)
+        }
+    }
+
+    func testFlagOffMacRecentViewHasNoRitualQueriesOrDecisionReads() {
+        let activity = PartnerActivityModel()
+        let flagOffView = MacRecentView(partnerActivity: activity, onOpenChapter: { _ in }, ritualsEnabled: false)
+
+        // MacRecentView itself must not own MilestoneDate/TimeCapsule @Query properties or ritual state.
+        let childTypes = Mirror(reflecting: flagOffView).children.map { String(describing: type(of: $0.value)) }
+        XCTAssertFalse(childTypes.contains { $0.contains("MilestoneDate") }, "Flag-off MacRecentView must not hold MilestoneDate @Query: \(childTypes)")
+        XCTAssertFalse(childTypes.contains { $0.contains("TimeCapsule") }, "Flag-off MacRecentView must not hold TimeCapsule @Query: \(childTypes)")
+        XCTAssertFalse(childTypes.contains { $0.contains("Query") }, "Flag-off MacRecentView shell must not hold any @Query: \(childTypes)")
+
+        // Only MacRecentRitualsHost (mounted solely when flag is ON) reads ritual keys from DecisionStore.
+        let spy = SpyDecisionStore()
+        _ = MacRecentRitualsHost(partnerActivity: activity, onOpenChapter: { _ in }, decisionStore: spy)
+        XCTAssertTrue(spy.readKeys.contains(MacCoupleRitualsStore.openedCapsulesKey))
+        XCTAssertTrue(spy.readKeys.contains(TodayCardPolicy.storageKey(for: .dueCapsule)))
+        XCTAssertTrue(spy.readKeys.contains(TodayCardPolicy.storageKey(for: .anniversaryToday)))
+
+        // Evaluating flag-off MacRecentView.body must not instantiate MacRecentRitualsHost.
+        let bodyType = String(describing: type(of: flagOffView.body))
+        XCTAssertTrue(bodyType.contains("MacRecentContentView"))
+        let bodyMirrorDesc = String(reflecting: flagOffView.body)
+        XCTAssertFalse(bodyMirrorDesc.contains("MacRecentRitualsHost("), "Flag-off body must not instantiate MacRecentRitualsHost")
+    }
+
+    func testPostMutationFetchMilestonesReflectsUpsertAddAndDelete() throws {
+        let context = try makeInMemoryContext()
+        let now = try isoDate("2026-12-17T12:00:00Z")
+
+        XCTAssertTrue(MacCoupleRitualsStore.fetchMilestones(in: context).isEmpty)
+
+        MacCoupleRitualsStore.upsertTogetherStart(CalendarDay(year: 2024, month: 6, day: 1), existing: nil, in: context, now: now)
+        let afterUpsert = MacCoupleRitualsStore.fetchMilestones(in: context)
+        XCTAssertEqual(afterUpsert.map(\.id), [MilestoneDate.togetherStartID])
+
+        let added = try XCTUnwrap(
+            MacCoupleRitualsStore.addMilestone(
+                title: "First Snow", kind: .custom, day: CalendarDay(year: 2025, month: 1, day: 20),
+                repeatsYearly: true, note: nil, in: context, now: now
+            )
+        )
+        let afterAdd = MacCoupleRitualsStore.fetchMilestones(in: context)
+        XCTAssertTrue(afterAdd.contains(where: { $0.id == added.id }), "Post-mutation fetch must include newly added milestone")
+
+        MacCoupleRitualsStore.deleteMilestone(added, in: context)
+        let afterDelete = MacCoupleRitualsStore.fetchMilestones(in: context)
+        XCTAssertFalse(afterDelete.contains(where: { $0.id == added.id }), "Post-mutation fetch must exclude deleted milestone")
+        XCTAssertEqual(afterDelete.map(\.id), [MilestoneDate.togetherStartID])
+    }
+
+    func testUnlockedLettersToOpenExcludesSealedGroupSiblingsAndDirectSealedCapsules() throws {
+        let defaults = makeSuite()
+        let now = try isoDate("2026-12-17T12:00:00Z")
+        let todayKey = "2026-12-17"
+        let futureKey = "2027-12-17"
+
+        let dueLetter = TimeCapsule(
+            id: "cap-due", groupID: "shared-grp", authorAccountID: "partner-1",
+            title: "Due", text: "Unlocked text", unlockDayKey: todayKey,
+            sealedAt: now.addingTimeInterval(-365 * 86_400)
+        )
+        let sealedSibling = TimeCapsule(
+            id: "cap-sealed", groupID: "shared-grp", authorAccountID: MomentsAccount.localID,
+            title: "Future", text: "Must stay sealed", unlockDayKey: futureKey,
+            sealedAt: now.addingTimeInterval(-3_600)
+        )
+        let malformed = TimeCapsule(
+            id: "cap-bad", groupID: "shared-grp", authorAccountID: MomentsAccount.localID,
+            title: "Bad", text: "Invalid date", unlockDayKey: "invalid-date",
+            sealedAt: now
+        )
+        let all = [dueLetter, sealedSibling, malformed]
+
+        // Opening the due letter must only return dueLetter, never the sealed sibling or malformed row.
+        let unlocked = MacCoupleRitualsStore.unlockedLettersToOpen(
+            for: dueLetter, in: all, openedIDs: [], now: now, calendar: utcCalendar
+        )
+        XCTAssertEqual(unlocked.map(\.id), ["cap-due"])
+
+        let opened = MacCoupleRitualsStore.markCapsulesOpened(unlocked.map(\.id), store: defaults)
+        XCTAssertFalse(opened.contains("cap-sealed"), "Sealed sibling must never be marked opened")
+        XCTAssertFalse(
+            MacCoupleRitualsStore.capsuleState(for: sealedSibling, openedIDs: opened, now: now, calendar: utcCalendar).isBodyVisible,
+            "Sealed sibling body must stay hidden"
+        )
+
+        // Attempting to open a sealed capsule or malformed capsule directly must return empty.
+        XCTAssertTrue(
+            MacCoupleRitualsStore.unlockedLettersToOpen(
+                for: sealedSibling, in: all, openedIDs: opened, now: now, calendar: utcCalendar
+            ).isEmpty
+        )
+        XCTAssertTrue(
+            MacCoupleRitualsStore.unlockedLettersToOpen(
+                for: malformed, in: all, openedIDs: opened, now: now, calendar: utcCalendar
+            ).isEmpty
+        )
+    }
+
+    func testSealCapsuleEditingAndDeleteEnforce24HourWindowAndAuthorGuard() throws {
+        let context = try makeInMemoryContext()
+        let sealTime = try isoDate("2026-12-17T10:00:00Z")
+        let unlockDay = CalendarDay(year: 2027, month: 12, day: 17)
+
+        let own = try XCTUnwrap(
+            MacCoupleRitualsStore.sealCapsule(
+                editing: nil, title: "Original", text: "Original body", unlockDay: unlockDay,
+                in: context, now: sealTime, calendar: utcCalendar
+            )
+        )
+        let partner = TimeCapsule(
+            id: "partner-cap", authorAccountID: "partner-1", title: "Partner",
+            text: "Partner body", unlockDayKey: "2027-12-17", sealedAt: sealTime,
+            createdAt: sealTime, updatedAt: sealTime
+        )
+        context.insert(partner)
+        context.saveOrReport()
+
+        // After 24 hours: editing and deleting must be rejected without mutating the capsule.
+        let afterWindow = sealTime.addingTimeInterval(24 * 3_600 + 60)
+        XCTAssertNil(
+            MacCoupleRitualsStore.sealCapsule(
+                editing: own, title: "Bypassed", text: "Bypassed body", unlockDay: unlockDay,
+                in: context, now: afterWindow, calendar: utcCalendar
+            )
+        )
+        XCTAssertEqual(own.title, "Original")
+        XCTAssertEqual(own.text, "Original body")
+        XCTAssertEqual(own.sealedAt, sealTime)
+        XCTAssertFalse(
+            MacCoupleRitualsStore.deleteRetractableCapsule(own, in: context, now: afterWindow, calendar: utcCalendar)
+        )
+
+        // Partner capsule even 1 hour after sealing: editing and deleting must be rejected.
+        let withinWindow = sealTime.addingTimeInterval(3_600)
+        XCTAssertNil(
+            MacCoupleRitualsStore.sealCapsule(
+                editing: partner, title: "Hijacked", text: "Hijacked body", unlockDay: unlockDay,
+                in: context, now: withinWindow, calendar: utcCalendar
+            )
+        )
+        XCTAssertEqual(partner.text, "Partner body")
+        XCTAssertFalse(
+            MacCoupleRitualsStore.deleteRetractableCapsule(partner, in: context, now: withinWindow, calendar: utcCalendar)
+        )
+
+        // Own capsule within 24 hours: editing and deleting succeed.
+        XCTAssertNotNil(
+            MacCoupleRitualsStore.sealCapsule(
+                editing: own, title: "Edited", text: "Edited body", unlockDay: unlockDay,
+                in: context, now: withinWindow, calendar: utcCalendar
+            )
+        )
+        XCTAssertEqual(own.title, "Edited")
+        XCTAssertTrue(
+            MacCoupleRitualsStore.deleteRetractableCapsule(own, in: context, now: withinWindow, calendar: utcCalendar)
+        )
+    }
 }

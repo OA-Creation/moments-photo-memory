@@ -124,6 +124,36 @@ enum MacCoupleRitualsStore {
         return matched.isEmpty ? [target] : matched
     }
 
+    static func isUnlockedOrOpened(_ state: TimeCapsuleState) -> Bool {
+        switch state {
+        case .readyToOpen, .opened: true
+        case .sealed, .notSealed: false
+        }
+    }
+
+    static func unlockedLettersToOpen(
+        for target: TimeCapsule, in all: [TimeCapsule], openedIDs: Set<String>,
+        now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default
+    ) -> [TimeCapsule] {
+        guard isUnlockedOrOpened(capsuleState(for: target, openedIDs: openedIDs, now: now, calendar: calendar, policy: policy)) else {
+            return []
+        }
+        return groupedLetters(for: target, in: all).filter {
+            isUnlockedOrOpened(capsuleState(for: $0, openedIDs: openedIDs, now: now, calendar: calendar, policy: policy))
+        }
+    }
+
+    @MainActor
+    static func fetchMilestones(in context: ModelContext) -> [MilestoneDate] {
+        (try? context.fetch(FetchDescriptor<MilestoneDate>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
+    }
+
+    @MainActor
+    static func deleteMilestone(_ milestone: MilestoneDate, in context: ModelContext) {
+        context.delete(milestone)
+        context.saveOrReport()
+    }
+
     @MainActor
     static func upsertTogetherStart(_ day: CalendarDay, existing: MilestoneDate?, in context: ModelContext, now: Date = .now) {
         let key = formatDayKey(day)
@@ -146,19 +176,39 @@ enum MacCoupleRitualsStore {
     }
 
     @MainActor @discardableResult
-    static func sealCapsule(editing existing: TimeCapsule?, title: String?, text: String, unlockDay: CalendarDay, in context: ModelContext, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) -> TimeCapsule? {
+    static func sealCapsule(
+        editing existing: TimeCapsule?, title: String?, text: String, unlockDay: CalendarDay,
+        in context: ModelContext, now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default
+    ) -> TimeCapsule? {
         let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanText.isEmpty, case .valid = TimeCapsuleRules.validateUnlockDay(unlockDay, sealedAt: now, calendar: calendar) else { return nil }
         let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedTitle = cleanTitle?.isEmpty == false ? cleanTitle : nil
         let key = formatDayKey(unlockDay)
         if let existing {
+            guard capsuleState(for: existing, openedIDs: [], now: now, calendar: calendar, policy: policy).canUndoSeal else { return nil }
             existing.title = resolvedTitle; existing.text = cleanText; existing.unlockDayKey = key; existing.sealedAt = now; existing.updatedAt = now
             context.saveOrReport(); return existing
         }
         let capsule = TimeCapsule(title: resolvedTitle, text: cleanText, unlockDayKey: key, sealedAt: now, createdAt: now, updatedAt: now)
         context.insert(capsule); context.saveOrReport()
         return capsule
+    }
+
+    @MainActor @discardableResult
+    static func deleteRetractableCapsule(
+        _ existing: TimeCapsule, in context: ModelContext,
+        now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default
+    ) -> Bool {
+        guard capsuleState(for: existing, openedIDs: [], now: now, calendar: calendar, policy: policy).canUndoSeal else { return false }
+        context.delete(existing)
+        context.saveOrReport()
+        return true
+    }
+
+    @MainActor
+    static func syncLocalReminders(in context: ModelContext, enabled: Bool, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) {
+        syncLocalReminders(milestones: fetchMilestones(in: context), enabled: enabled, now: now, calendar: calendar)
     }
 
     static func syncLocalReminders(milestones: [MilestoneDate], enabled: Bool, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) {
@@ -280,7 +330,7 @@ struct MacTimeCapsulesSection: View {
 
     private var ordered: [TimeCapsule] {
         capsules.sorted { lhs, rhs in
-            func rank(_ s: TimeCapsuleState) -> Int { switch s { case .readyToOpen: 0; case .sealed: 1; case .opened, .notSealed: 2 } }
+            func rank(_ s: TimeCapsuleState) -> Int { switch s { case .readyToOpen: 0; case .sealed: 1; case .opened: 2; case .notSealed: 3 } }
             let l = rank(MacCoupleRitualsStore.capsuleState(for: lhs, openedIDs: openedIDs))
             let r = rank(MacCoupleRitualsStore.capsuleState(for: rhs, openedIDs: openedIDs))
             return l != r ? l < r : lhs.unlockDayKey < rhs.unlockDayKey
@@ -305,8 +355,9 @@ struct MacTimeCapsulesSection: View {
         let raw = capsule.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = raw?.isEmpty == false ? raw! : String(localized: "Letter to the future", table: "Recent")
         let unlockText = MacCoupleRitualsStore.parseDayKey(capsule.unlockDayKey).map { MacCoupleRitualsStore.displayDate($0, locale: locale) } ?? capsule.unlockDayKey
+        let isOpened: Bool = if case .opened = state { true } else { false }
         HStack(spacing: 12) {
-            Image(systemName: state.isBodyVisible ? "envelope.open" : "envelope").foregroundStyle(state.isBodyVisible ? Paper.positive : Paper.accent).inlineIcon()
+            Image(systemName: isOpened ? "envelope.open" : "envelope").foregroundStyle(isOpened ? Paper.positive : Paper.accent).inlineIcon()
             VStack(alignment: .leading, spacing: 2) {
                 Text(label).font(.body.weight(.medium)).foregroundStyle(Paper.ink).lineLimit(1)
                 switch state {
@@ -315,8 +366,10 @@ struct MacTimeCapsulesSection: View {
                     Text(canUndo ? String(localized: "\(base) · Editable within 24 hours", table: "Recent") : base).font(.caption.monospacedDigit()).foregroundStyle(Paper.muted)
                 case .readyToOpen:
                     Text(String(localized: "Ready to open today", table: "Recent")).font(.caption).foregroundStyle(Paper.accent)
-                case .opened, .notSealed:
+                case .opened:
                     Text(String(localized: "Opened · \(unlockText)", table: "Recent")).font(.caption).foregroundStyle(Paper.positive)
+                case .notSealed:
+                    EmptyView()
                 }
             }
             Spacer(minLength: 8)
@@ -325,8 +378,10 @@ struct MacTimeCapsulesSection: View {
                 if canUndo { Button(String(localized: "Retract & edit", table: "Recent")) { onRetract(capsule) }.accessibilityIdentifier("recent.capsule.retract.\(capsule.id)") }
             case .readyToOpen:
                 Button(String(localized: "Open")) { onOpen(capsule) }.buttonStyle(.borderedProminent).accessibilityIdentifier("recent.capsule.open.\(capsule.id)")
-            case .opened, .notSealed:
+            case .opened:
                 Button(String(localized: "Read", table: "Recent")) { onOpen(capsule) }.accessibilityIdentifier("recent.capsule.read.\(capsule.id)")
+            case .notSealed:
+                EmptyView()
             }
         }.padding(.horizontal, 8).padding(.vertical, 6).background(Paper.well.opacity(0.55), in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
     }
@@ -393,7 +448,7 @@ struct MacImportantDaysSheet: View {
                     if togetherStart != nil { Button(String(localized: "Cancel")) { editingStart = false } }
                     Button(String(localized: "Save")) {
                         MacCoupleRitualsStore.upsertTogetherStart(CalendarDay(date: startDateDraft, in: .autoupdatingCurrent), existing: togetherStart, in: context)
-                        editingStart = false; MacCoupleRitualsStore.syncLocalReminders(milestones: milestones, enabled: remindersEnabled)
+                        editingStart = false; MacCoupleRitualsStore.syncLocalReminders(in: context, enabled: remindersEnabled)
                     }.buttonStyle(.borderedProminent).accessibilityIdentifier("milestones.startDate.save")
                 }
             }
@@ -417,7 +472,7 @@ struct MacImportantDaysSheet: View {
                             Text(String(localized: "Birthday", table: "Recent")).tag(MilestoneDate.Kind.birthday)
                             Text(String(localized: "Other", table: "Recent")).tag(MilestoneDate.Kind.custom)
                         }.labelsHidden()
-                        DatePicker("", selection: $newDate, displayedComponents: .date).labelsHidden()
+                        DatePicker("", selection: $newDate, displayedComponents: .date).labelsHidden().accessibilityLabel(String(localized: "Start date", table: "Recent"))
                     }
                     Toggle(String(localized: "Repeats every year", table: "Recent"), isOn: $newRepeatsYearly).font(.callout)
                     TextField(String(localized: "Short note (optional)", table: "Recent"), text: $newNote).textFieldStyle(.paper)
@@ -426,7 +481,7 @@ struct MacImportantDaysSheet: View {
                         Button(String(localized: "Add")) {
                             if MacCoupleRitualsStore.addMilestone(title: newTitle, kind: newKind, day: CalendarDay(date: newDate, in: .autoupdatingCurrent), repeatsYearly: newRepeatsYearly, note: newNote, in: context) != nil {
                                 newTitle = ""; newNote = ""; showingAddForm = false
-                                MacCoupleRitualsStore.syncLocalReminders(milestones: milestones, enabled: remindersEnabled)
+                                MacCoupleRitualsStore.syncLocalReminders(in: context, enabled: remindersEnabled)
                             }
                         }.buttonStyle(.borderedProminent).disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("milestones.add.save")
                     }
@@ -448,7 +503,7 @@ struct MacImportantDaysSheet: View {
                                 Text(days == 0 ? String(localized: "Today", table: "Recent") : String(localized: "In \(days) days", table: "Recent"))
                                     .font(.caption.weight(entry.countdown.isApproaching ? .semibold : .regular).monospacedDigit()).foregroundStyle(entry.countdown.isApproaching ? Paper.accent : Paper.muted)
                             }
-                            Button { context.delete(entry.model); context.saveOrReport(); MacCoupleRitualsStore.syncLocalReminders(milestones: milestones, enabled: remindersEnabled) } label: {
+                            Button { MacCoupleRitualsStore.deleteMilestone(entry.model, in: context); MacCoupleRitualsStore.syncLocalReminders(in: context, enabled: remindersEnabled) } label: {
                                 Image(systemName: "trash").font(.caption).foregroundStyle(Paper.muted)
                             }.buttonStyle(.borderless).help(String(localized: "Delete")).accessibilityLabel(String(localized: "Delete"))
                         }.padding(.horizontal, 8).padding(.vertical, 6)
@@ -470,7 +525,7 @@ struct MacImportantDaysSheet: View {
                 Toggle("", isOn: $remindersEnabled).labelsHidden().toggleStyle(.switch)
                     .accessibilityLabel(String(localized: "Gentle reminder the day before", table: "Recent")).accessibilityIdentifier("milestones.reminder.toggle")
                     .onChange(of: remindersEnabled) { _, next in
-                        MacCoupleRitualsStore.setRemindersEnabled(next); MacCoupleRitualsStore.syncLocalReminders(milestones: milestones, enabled: next)
+                        MacCoupleRitualsStore.setRemindersEnabled(next); MacCoupleRitualsStore.syncLocalReminders(in: context, enabled: next)
                     }
             }.paperWell(padding: 12)
         }
@@ -516,7 +571,8 @@ struct MacTimeCapsuleSealSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 TextField(String(localized: "Short title (optional)", table: "Recent"), text: $title).textFieldStyle(.paper).accessibilityIdentifier("capsule.seal.title")
                 ZStack(alignment: .topLeading) {
-                    TextEditor(text: $text).font(PaperType.memory).foregroundStyle(Paper.ink).scrollContentBackground(.hidden).focused($bodyFocused).padding(8).accessibilityIdentifier("capsule.seal.text")
+                    TextEditor(text: $text).font(PaperType.memory).foregroundStyle(Paper.ink).scrollContentBackground(.hidden).focused($bodyFocused).padding(8)
+                        .accessibilityLabel(String(localized: "Write a letter to open together later…", table: "Recent")).accessibilityIdentifier("capsule.seal.text")
                     if text.isEmpty { Text(String(localized: "Write a letter to open together later…", table: "Recent")).font(PaperType.memory).foregroundStyle(Paper.muted).padding(.horizontal, 12).padding(.vertical, 8).allowsHitTesting(false) }
                 }.frame(minHeight: 110, maxHeight: 140).background(bodyFocused ? Paper.raised : Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)).paperFocusRing(bodyFocused)
                 Text(String(localized: "When should it open?", table: "Recent")).font(.headline).foregroundStyle(Paper.ink)
@@ -528,7 +584,7 @@ struct MacTimeCapsuleSealSheet: View {
                             HStack { Text(String(localized: "Choose a date…", table: "Recent")).foregroundStyle(choice == .custom ? Paper.accent : Paper.ink); Spacer() }.contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("capsule.seal.preset.custom")
                         if choice == .custom {
-                            DatePicker("", selection: $customDate, in: CalendarDay(date: .now, in: .autoupdatingCurrent).addingDays(1).startOfDay(in: .autoupdatingCurrent)..., displayedComponents: .date).labelsHidden()
+                            DatePicker("", selection: $customDate, in: CalendarDay(date: .now, in: .autoupdatingCurrent).addingDays(1).startOfDay(in: .autoupdatingCurrent)..., displayedComponents: .date).labelsHidden().accessibilityLabel(String(localized: "Choose a date…", table: "Recent"))
                         }
                     }.padding(.horizontal, 10).padding(.vertical, 8).background(choice == .custom ? Paper.accent.opacity(0.09) : Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
                 }.paperWell(padding: 8)
@@ -537,7 +593,9 @@ struct MacTimeCapsuleSealSheet: View {
             }.accessibilityElement(children: .contain).accessibilityIdentifier("capsule.seal.sheet")
         } footer: {
             if let existing = editingCapsule {
-                Button(String(localized: "Delete"), role: .destructive) { context.delete(existing); context.saveOrReport(); dismiss() }.accessibilityIdentifier("capsule.seal.delete")
+                Button(String(localized: "Delete"), role: .destructive) {
+                    if MacCoupleRitualsStore.deleteRetractableCapsule(existing, in: context) { dismiss() }
+                }.accessibilityIdentifier("capsule.seal.delete")
                 Spacer(minLength: 8)
             }
             Button(String(localized: "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
