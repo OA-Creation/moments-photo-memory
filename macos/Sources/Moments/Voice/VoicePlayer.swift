@@ -21,9 +21,7 @@ enum VoicePlaybackState: Equatable, Sendable {
     }
 }
 
-enum VoicePlayerError: Error, Equatable, Sendable {
-    case featureDisabled, missingFile, playbackFailed
-}
+enum VoicePlayerError: Error, Equatable, Sendable { case featureDisabled, missingFile, playbackFailed }
 
 @MainActor
 protocol VoicePlaybackBackend: AnyObject {
@@ -39,8 +37,18 @@ protocol VoicePlaybackBackend: AnyObject {
 /// Live `AVAudioPlayer` backend using `.playback` on iOS so voice memories play even with silent switch on.
 @MainActor
 final class AVFoundationVoicePlaybackBackend: NSObject, VoicePlaybackBackend, AVAudioPlayerDelegate {
-    private var player: AVAudioPlayer?
+    private nonisolated(unsafe) var player: AVAudioPlayer?
+    private nonisolated(unsafe) var hasActiveSession = false
     private var onDidFinish: (@MainActor () -> Void)?
+
+    deinit {
+        player?.delegate = nil; player?.stop(); player = nil
+        if hasActiveSession {
+            #if os(iOS)
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            #endif
+        }
+    }
 
     func loadAndPlay(fileURL: URL, rate: Float, onDidFinish: @escaping @MainActor () -> Void) throws -> TimeInterval {
         stop()
@@ -48,12 +56,15 @@ final class AVFoundationVoicePlaybackBackend: NSObject, VoicePlaybackBackend, AV
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .spokenAudio, options: [])
         try session.setActive(true)
+        hasActiveSession = true
         #endif
-        let audioPlayer = try AVAudioPlayer(contentsOf: fileURL)
-        audioPlayer.enableRate = true; audioPlayer.rate = rate; audioPlayer.delegate = self
-        guard audioPlayer.prepareToPlay(), audioPlayer.play() else { deactivateSession(); throw VoicePlayerError.playbackFailed }
-        self.player = audioPlayer; self.onDidFinish = onDidFinish
-        return audioPlayer.duration
+        do {
+            let audioPlayer = try AVAudioPlayer(contentsOf: fileURL)
+            audioPlayer.enableRate = true; audioPlayer.rate = rate; audioPlayer.delegate = self
+            guard audioPlayer.prepareToPlay(), audioPlayer.play() else { deactivateSession(); throw VoicePlayerError.playbackFailed }
+            self.player = audioPlayer; self.onDidFinish = onDidFinish
+            return audioPlayer.duration
+        } catch { deactivateSession(); throw error }
     }
 
     func pause() { player?.pause() }
@@ -61,21 +72,29 @@ final class AVFoundationVoicePlaybackBackend: NSObject, VoicePlaybackBackend, AV
     func seek(to time: TimeInterval) { player?.currentTime = max(0, time) }
     func setRate(_ rate: Float) { player?.rate = rate }
     func currentTime() -> TimeInterval { player?.currentTime ?? 0 }
-
-    func stop() {
-        let hadPlayer = player != nil
-        player?.delegate = nil; player?.stop(); player = nil; onDidFinish = nil
-        if hadPlayer { deactivateSession() }
-    }
+    func stop() { player?.delegate = nil; player?.stop(); player = nil; onDidFinish = nil; deactivateSession() }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let finishedID = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in self?.handlePlayerEnded(id: finishedID) }
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
+        let failedID = ObjectIdentifier(player)
         Task { @MainActor [weak self] in
-            guard let self else { return }
-            let callback = self.onDidFinish; self.stop(); callback?()
+            if let error { MomentsLog.error(.app, "voicePlayerDecodeError", error: error) }
+            self?.handlePlayerEnded(id: failedID)
         }
     }
 
+    func handlePlayerEnded(id: ObjectIdentifier) {
+        guard let active = player, ObjectIdentifier(active) == id else { return }
+        let callback = onDidFinish; stop(); callback?()
+    }
+
     private func deactivateSession() {
+        guard hasActiveSession else { return }
+        hasActiveSession = false
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
@@ -88,13 +107,12 @@ final class VoicePlaybackCoordinator {
     static let shared = VoicePlaybackCoordinator()
     private weak var activePlayer: VoicePlayer?
     private var externalStopHandler: (() -> Void)?
+    var hasActivePlayer: Bool { activePlayer != nil }
 
     func claimPlayback(for player: VoicePlayer) {
         if let previous = activePlayer, previous !== player { previous.stopFromCoordinator() }
-        externalStopHandler?()
-        activePlayer = player
+        externalStopHandler?(); activePlayer = player
     }
-
     func releasePlayback(for player: VoicePlayer) { if activePlayer === player { activePlayer = nil } }
     func stopActivePlayer() { activePlayer?.stopFromCoordinator(); activePlayer = nil }
     func registerExternalAudioStop(_ stopHandler: (() -> Void)?) { externalStopHandler = stopHandler }
@@ -106,21 +124,16 @@ final class VoicePlaybackCoordinator {
 final class VoicePlayer {
     private(set) var state: VoicePlaybackState = .idle
     var onActiveVoiceChanged: ((String?) -> Void)?
-
     private let backend: any VoicePlaybackBackend
     private let coordinator: VoicePlaybackCoordinator
     private let isEnabled: @Sendable () -> Bool
     private var rate: VoicePlaybackRate = .normal
     private var activeVoiceID: String?
     private var activeDuration: TimeInterval = 0
+    private var playbackToken: UInt64 = 0
 
-    init(
-        backend: (any VoicePlaybackBackend)? = nil,
-        coordinator: VoicePlaybackCoordinator = .shared,
-        isEnabled: @escaping @Sendable () -> Bool = { VoiceMemoriesFlag.isEnabled }
-    ) {
-        self.backend = backend ?? AVFoundationVoicePlaybackBackend()
-        self.coordinator = coordinator; self.isEnabled = isEnabled
+    init(backend: (any VoicePlaybackBackend)? = nil, coordinator: VoicePlaybackCoordinator = .shared, isEnabled: @escaping @Sendable () -> Bool = { VoiceMemoriesFlag.isEnabled }) {
+        self.backend = backend ?? AVFoundationVoicePlaybackBackend(); self.coordinator = coordinator; self.isEnabled = isEnabled
     }
 
     func play(voiceID: String, fileURL: URL) throws {
@@ -128,9 +141,11 @@ final class VoicePlayer {
         guard FileManager.default.fileExists(atPath: fileURL.path) else { throw VoicePlayerError.missingFile }
         if activeVoiceID != nil { stop() }
         coordinator.claimPlayback(for: self)
+        playbackToken &+= 1; let token = playbackToken
         do {
             let duration = try backend.loadAndPlay(fileURL: fileURL, rate: rate.rawValue) { [weak self] in
-                self?.resetToIdle(stopBackend: false, releaseCoordinator: true)
+                guard let self, self.playbackToken == token else { return }
+                self.resetToIdle(stopBackend: false, releaseCoordinator: true)
             }
             activeVoiceID = voiceID; activeDuration = max(0, duration)
             state = .playing(voiceID: voiceID, currentTime: 0, duration: activeDuration, rate: rate)
@@ -146,41 +161,31 @@ final class VoicePlayer {
 
     func pause() {
         guard case .playing(let id, _, let duration, let currentRate) = state else { return }
-        backend.pause()
-        state = .paused(voiceID: id, currentTime: backend.currentTime(), duration: duration, rate: currentRate)
+        backend.pause(); state = .paused(voiceID: id, currentTime: backend.currentTime(), duration: duration, rate: currentRate)
     }
-
-    @discardableResult
-    func resume() -> Bool {
+    @discardableResult func resume() -> Bool {
+        guard isEnabled() else { stop(); return false }
         guard case .paused(let id, _, let duration, let currentRate) = state else { return false }
         coordinator.claimPlayback(for: self)
-        guard backend.resume() else { return false }
+        guard backend.resume() else { coordinator.releasePlayback(for: self); return false }
         state = .playing(voiceID: id, currentTime: backend.currentTime(), duration: duration, rate: currentRate)
         return true
     }
-
     func seek(to time: TimeInterval) {
         guard let id = activeVoiceID else { return }
-        let clamped = min(activeDuration, max(0, time))
-        backend.seek(to: clamped)
+        let clamped = min(activeDuration, max(0, time)); backend.seek(to: clamped)
         if case .playing = state { state = .playing(voiceID: id, currentTime: clamped, duration: activeDuration, rate: rate) }
         else if case .paused = state { state = .paused(voiceID: id, currentTime: clamped, duration: activeDuration, rate: rate) }
     }
-
     func setRate(_ newRate: VoicePlaybackRate) {
         rate = newRate; backend.setRate(newRate.rawValue)
-        if case .playing(let id, _, let duration, _) = state {
-            state = .playing(voiceID: id, currentTime: backend.currentTime(), duration: duration, rate: newRate)
-        } else if case .paused(let id, let time, let duration, _) = state {
-            state = .paused(voiceID: id, currentTime: time, duration: duration, rate: newRate)
-        }
+        if case .playing(let id, _, let duration, _) = state { state = .playing(voiceID: id, currentTime: backend.currentTime(), duration: duration, rate: newRate) }
+        else if case .paused(let id, let time, let duration, _) = state { state = .paused(voiceID: id, currentTime: time, duration: duration, rate: newRate) }
     }
-
     func stop() { resetToIdle(stopBackend: true, releaseCoordinator: true) }
     fileprivate func stopFromCoordinator() { resetToIdle(stopBackend: true, releaseCoordinator: false) }
-
     private func resetToIdle(stopBackend: Bool, releaseCoordinator: Bool) {
-        let hadActive = activeVoiceID != nil
+        playbackToken &+= 1; let hadActive = activeVoiceID != nil
         if stopBackend { backend.stop() }
         activeVoiceID = nil; activeDuration = 0; state = .idle
         if releaseCoordinator { coordinator.releasePlayback(for: self) }

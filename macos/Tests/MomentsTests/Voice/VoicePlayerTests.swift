@@ -1,5 +1,6 @@
 import Foundation
 import MomentsCore
+import os
 import XCTest
 @testable import Moments
 
@@ -8,6 +9,7 @@ private final class MockVoicePlaybackBackend: VoicePlaybackBackend {
     var playCount = 0
     var stopCount = 0
     var isPaused = false
+    var shouldResumeSucceed = true
     var currentPosition: TimeInterval = 0
     var appliedRate: Float = 1.0
     var simulatedDuration: TimeInterval = 18.0
@@ -20,7 +22,10 @@ private final class MockVoicePlaybackBackend: VoicePlaybackBackend {
     }
 
     func pause() { isPaused = true }
-    func resume() -> Bool { isPaused = false; return true }
+    func resume() -> Bool {
+        guard shouldResumeSucceed else { return false }
+        isPaused = false; return true
+    }
     func seek(to time: TimeInterval) { currentPosition = time }
     func setRate(_ rate: Float) { appliedRate = rate }
     func currentTime() -> TimeInterval { currentPosition }
@@ -100,5 +105,46 @@ final class VoicePlayerTests: XCTestCase {
         // Natural completion resets playerB to idle.
         backendB.finishCallback?()
         XCTAssertEqual(playerB.state, .idle)
+    }
+
+    func testStaleCompletionDoesNotStopNewTrackAndResumeHandlesFailuresAndFlagOff() throws {
+        let fileA = tempDir.appendingPathComponent("stale-a.m4a")
+        let fileB = tempDir.appendingPathComponent("stale-b.m4a")
+        try SyntheticAudioFixture.writeM4A(to: fileA)
+        try SyntheticAudioFixture.writeM4A(to: fileB)
+
+        let flagEnabled = OSAllocatedUnfairLock(initialState: true)
+        let coordinator = VoicePlaybackCoordinator()
+        let backend = MockVoicePlaybackBackend()
+        let player = VoicePlayer(backend: backend, coordinator: coordinator, isEnabled: { flagEnabled.withLock { $0 } })
+
+        // Start Track A, capture its completion callback, then immediately switch to Track B.
+        try player.play(voiceID: "track-A", fileURL: fileA)
+        let staleTrackACallback = try XCTUnwrap(backend.finishCallback)
+        try player.play(voiceID: "track-B", fileURL: fileB)
+
+        // Firing Track A's stale completion callback must NOT stop Track B.
+        staleTrackACallback()
+        XCTAssertEqual(player.state.activeVoiceID, "track-B")
+        XCTAssertTrue(coordinator.hasActivePlayer)
+
+        // Live backend stale ObjectIdentifier guard ignores an unknown/stale player ID cleanly.
+        let liveBackend = AVFoundationVoicePlaybackBackend()
+        liveBackend.handlePlayerEnded(id: ObjectIdentifier(NSObject()))
+
+        // Failed resume releases coordinator ownership instead of leaking it.
+        player.pause()
+        coordinator.releasePlayback(for: player)
+        XCTAssertFalse(coordinator.hasActivePlayer)
+        backend.shouldResumeSucceed = false
+        XCTAssertFalse(player.resume())
+        XCTAssertFalse(coordinator.hasActivePlayer, "Failed resume must release coordinator ownership")
+
+        // Turning flag off while paused makes resume() stop cleanly and return false.
+        backend.shouldResumeSucceed = true
+        flagEnabled.withLock { $0 = false }
+        XCTAssertFalse(player.resume())
+        XCTAssertEqual(player.state, .idle)
+        XCTAssertFalse(coordinator.hasActivePlayer)
     }
 }

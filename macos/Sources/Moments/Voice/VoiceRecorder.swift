@@ -4,28 +4,15 @@ import Foundation
 import MomentsCore
 import Observation
 
-enum VoiceRecorderState: Equatable, Sendable {
-    case idle
-    case recording(elapsedSeconds: Double, inWarningWindow: Bool)
-}
-
-enum VoiceAutoFinalizeReason: String, Equatable, Sendable {
-    case reachedMaxDuration, audioInterruption, enteredBackground
-}
-
+enum VoiceRecorderState: Equatable, Sendable { case idle, recording(elapsedSeconds: Double, inWarningWindow: Bool) }
+enum VoiceAutoFinalizeReason: String, Equatable, Sendable { case reachedMaxDuration, audioInterruption, enteredBackground }
 enum VoiceRecorderError: Error, Equatable, Sendable {
     case featureDisabled, alreadyRecording, notRecording, tooShort, backendFailed
     case exceedsByteLimit(actual: Int, limit: Int)
 }
-
 struct FinishedVoiceRecording: Equatable, Sendable {
-    let fileURL: URL
-    let durationSeconds: Double
-    let byteCount: Int
-    let sha256: String
-    let waveformBins: Data
-    let hitMaximumCap: Bool
-    let autoFinalizedReason: VoiceAutoFinalizeReason?
+    let fileURL: URL, durationSeconds: Double, byteCount: Int, sha256: String, waveformBins: Data
+    let hitMaximumCap: Bool, autoFinalizedReason: VoiceAutoFinalizeReason?
 }
 
 @MainActor
@@ -40,43 +27,70 @@ protocol VoiceRecordingBackend: AnyObject {
 /// Live `AVAudioRecorder` backend targeting AAC-LC mono 24 kHz 32 kbps `.m4a`.
 @MainActor
 final class AVFoundationVoiceRecordingBackend: VoiceRecordingBackend {
-    private var recorder: AVAudioRecorder?
+    private nonisolated(unsafe) var recorder: AVAudioRecorder?
+    private nonisolated(unsafe) var hasActiveSession = false
+    private var outputURL: URL?
+    private var maxObservedElapsed: TimeInterval = 0
+
+    deinit {
+        recorder?.stop(); recorder = nil
+        if hasActiveSession {
+            #if os(iOS)
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            #endif
+        }
+    }
 
     func prepareAndStart(outputURL: URL, settings: [String: Any]) throws {
+        maxObservedElapsed = 0
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
         try session.setActive(true)
+        hasActiveSession = true
         #endif
-        let audioRecorder = try AVAudioRecorder(url: outputURL, settings: settings)
-        audioRecorder.isMeteringEnabled = true
-        guard audioRecorder.prepareToRecord(), audioRecorder.record() else {
-            deactivateSession(); throw VoiceRecorderError.backendFailed
-        }
-        recorder = audioRecorder
+        do {
+            let audioRecorder = try AVAudioRecorder(url: outputURL, settings: settings)
+            audioRecorder.isMeteringEnabled = true
+            guard audioRecorder.prepareToRecord(), audioRecorder.record(forDuration: VoiceMemoryRules.maximumDurationSeconds) else {
+                audioRecorder.deleteRecording(); deactivateSession(); throw VoiceRecorderError.backendFailed
+            }
+            recorder = audioRecorder; self.outputURL = outputURL
+        } catch { deactivateSession(); throw error }
     }
 
-    func currentTime() -> TimeInterval { recorder?.currentTime ?? 0 }
+    func currentTime() -> TimeInterval {
+        let live = recorder?.currentTime ?? 0
+        if live.isFinite, live > maxObservedElapsed { maxObservedElapsed = live }
+        return maxObservedElapsed
+    }
 
     func sampleNormalizedPeak() -> Float {
         guard let recorder else { return 0 }
         recorder.updateMeters()
         let db = recorder.peakPower(forChannel: 0)
-        guard db.isFinite else { return 0 }
-        return min(1, max(0, (db + 60.0) / 60.0))
+        return db.isFinite ? min(1, max(0, (db + 60.0) / 60.0)) : 0
     }
 
     func finishRecording() -> TimeInterval {
-        let elapsed = recorder?.currentTime ?? 0
-        recorder?.stop(); recorder = nil; deactivateSession()
+        let live = recorder?.currentTime ?? 0, url = outputURL
+        recorder?.stop(); recorder = nil; outputURL = nil
+        let measured = url.flatMap { try? AVAudioFile(forReading: $0) }.map {
+            $0.processingFormat.sampleRate > 0 ? Double($0.length) / $0.processingFormat.sampleRate : 0
+        } ?? 0
+        let elapsed = max(live.isFinite ? live : 0, maxObservedElapsed, measured)
+        maxObservedElapsed = 0; deactivateSession()
         return elapsed
     }
 
     func cancelRecording() {
-        recorder?.stop(); recorder?.deleteRecording(); recorder = nil; deactivateSession()
+        recorder?.stop(); recorder?.deleteRecording(); recorder = nil; outputURL = nil; maxObservedElapsed = 0
+        deactivateSession()
     }
 
     private func deactivateSession() {
+        guard hasActiveSession else { return }
+        hasActiveSession = false
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
@@ -90,10 +104,8 @@ final class AVFoundationVoiceRecordingBackend: VoiceRecordingBackend {
 final class VoiceRecorder {
     static var encodingSettings: [String: Any] {
         [
-            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-            AVSampleRateKey: VoiceMemoryRules.sampleRateHz,
-            AVNumberOfChannelsKey: VoiceMemoryRules.channelCount,
-            AVEncoderBitRateKey: VoiceMemoryRules.targetBitRateBps,
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC), AVSampleRateKey: VoiceMemoryRules.sampleRateHz,
+            AVNumberOfChannelsKey: VoiceMemoryRules.channelCount, AVEncoderBitRateKey: VoiceMemoryRules.targetBitRateBps,
             AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
         ]
     }
@@ -101,7 +113,6 @@ final class VoiceRecorder {
     private(set) var state: VoiceRecorderState = .idle
     var onAutoFinalized: ((FinishedVoiceRecording) -> Void)?
     var onAutoDiscarded: ((VoiceAutoFinalizeReason) -> Void)?
-
     private let backend: any VoiceRecordingBackend
     private let stagingDirectory: URL
     private let isEnabled: @Sendable () -> Bool
@@ -109,6 +120,7 @@ final class VoiceRecorder {
     private let meterIntervalNanoseconds: UInt64
     private var activeOutputURL: URL?
     private var meterSamples: [Float] = []
+    private var maxObservedElapsed: TimeInterval = 0
     private nonisolated(unsafe) var meterTask: Task<Void, Never>?
     private nonisolated(unsafe) var interruptionObserver: NSObjectProtocol?
 
@@ -151,36 +163,29 @@ final class VoiceRecorder {
         do { try backend.prepareAndStart(outputURL: outputURL, settings: Self.encodingSettings) }
         catch let error as VoiceRecorderError { throw error }
         catch { MomentsLog.error(.app, "voiceRecorderStartFailed", error: error); throw VoiceRecorderError.backendFailed }
-        activeOutputURL = outputURL; meterSamples = []
+        activeOutputURL = outputURL; meterSamples = []; maxObservedElapsed = 0
         state = .recording(elapsedSeconds: 0, inWarningWindow: false)
         startMeterLoop()
     }
 
     func stopRecording() throws -> FinishedVoiceRecording { try finalizeActiveRecording(reason: nil) }
-
     func cancelRecording() {
         meterTask?.cancel(); meterTask = nil; backend.cancelRecording()
         if let url = activeOutputURL { try? FileManager.default.removeItem(at: url) }
-        activeOutputURL = nil; meterSamples = []; state = .idle
+        activeOutputURL = nil; meterSamples = []; maxObservedElapsed = 0; state = .idle
     }
-
     @discardableResult func handleAudioInterruption() -> FinishedVoiceRecording? { autoFinalizeIfRecording(reason: .audioInterruption) }
     @discardableResult func handleSceneEnteredBackground() -> FinishedVoiceRecording? { autoFinalizeIfRecording(reason: .enteredBackground) }
-
     func pollMeterTick() {
         guard case .recording = state else { return }
-        let elapsed = backend.currentTime()
+        let raw = backend.currentTime()
+        if raw.isFinite, raw > maxObservedElapsed { maxObservedElapsed = raw }
         meterSamples.append(backend.sampleNormalizedPeak())
-        if elapsed >= VoiceMemoryRules.maximumDurationSeconds {
-            _ = autoFinalizeIfRecording(reason: .reachedMaxDuration)
-        } else {
-            state = .recording(elapsedSeconds: max(0, elapsed), inWarningWindow: VoiceMemoryRules.isInWarningWindow(elapsed: elapsed))
-        }
+        if maxObservedElapsed >= VoiceMemoryRules.maximumDurationSeconds { _ = autoFinalizeIfRecording(reason: .reachedMaxDuration) }
+        else { state = .recording(elapsedSeconds: maxObservedElapsed, inWarningWindow: VoiceMemoryRules.isInWarningWindow(elapsed: maxObservedElapsed)) }
     }
-
     private func startMeterLoop() {
-        meterTask?.cancel()
-        let interval = meterIntervalNanoseconds
+        meterTask?.cancel(); let interval = meterIntervalNanoseconds
         meterTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: interval)
@@ -189,7 +194,6 @@ final class VoiceRecorder {
             }
         }
     }
-
     private func autoFinalizeIfRecording(reason: VoiceAutoFinalizeReason) -> FinishedVoiceRecording? {
         guard case .recording = state else { return nil }
         do { let finished = try finalizeActiveRecording(reason: reason); onAutoFinalized?(finished); return finished }
@@ -200,9 +204,9 @@ final class VoiceRecorder {
         guard case .recording = state, let outputURL = activeOutputURL else { throw VoiceRecorderError.notRecording }
         meterTask?.cancel(); meterTask = nil
         let rawElapsed = backend.finishRecording()
-        let samples = meterSamples
-        activeOutputURL = nil; meterSamples = []; state = .idle
-        switch VoiceMemoryRules.evaluateRecording(durationSeconds: rawElapsed) {
+        let effectiveElapsed = max(rawElapsed.isFinite ? rawElapsed : 0, maxObservedElapsed), samples = meterSamples
+        activeOutputURL = nil; meterSamples = []; maxObservedElapsed = 0; state = .idle
+        switch VoiceMemoryRules.evaluateRecording(durationSeconds: effectiveElapsed) {
         case .tooShort:
             try? FileManager.default.removeItem(at: outputURL); throw VoiceRecorderError.tooShort
         case .valid(let clampedDuration, let hitCap):

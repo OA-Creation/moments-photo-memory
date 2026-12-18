@@ -43,6 +43,7 @@ private actor MockVoiceTranscriptionBackend: VoiceTranscriptionBackend {
     var shouldThrowOnTranscribe = false
     var downloadCallCount = 0
     var transcribeCallCount = 0
+    var modelStatusCallCount = 0
 
     init(isPlatformSupported: Bool = true, status: VoiceTranscriptionModelStatus = .installed, transcriptResult: String? = "Ocean breeze") {
         self.isPlatformSupported = isPlatformSupported
@@ -54,7 +55,10 @@ private actor MockVoiceTranscriptionBackend: VoiceTranscriptionBackend {
     func setTranscriptResult(_ text: String?) { transcriptResult = text }
     func setShouldThrow(_ flag: Bool) { shouldThrowOnTranscribe = flag }
 
-    func modelStatus(for locale: Locale) async -> VoiceTranscriptionModelStatus { status }
+    func modelStatus(for locale: Locale) async -> VoiceTranscriptionModelStatus {
+        modelStatusCallCount += 1
+        return status
+    }
 
     func downloadModel(for locale: Locale, onProgress: (@Sendable (Double) -> Void)?) async throws -> Bool {
         downloadCallCount += 1
@@ -172,5 +176,68 @@ final class VoiceTranscriberTests: XCTestCase {
             XCTAssertEqual(error, .unreadableAudio)
         }
         XCTAssertGreaterThanOrEqual(failingSession.cancelCount, 1)
+    }
+
+    func testHonoursBeginTranscriptionProtectsReadyAndSettlesPendingOnForcedFailures() async throws {
+        let audioURL = tempDir.appendingPathComponent("voice-begin.m4a")
+        try SyntheticAudioFixture.writeM4A(to: audioURL)
+        let backend = MockVoiceTranscriptionBackend(status: .supported, transcriptResult: "Different text")
+        let transcriber = VoiceTranscriber(backend: backend, isEnabled: { true })
+
+        // Non-forced call on .ready with existing text short-circuits with 0 backend calls
+        // (no spurious .modelDownloadRequired, no overwrite).
+        let readySupported = await transcriber.transcribe(
+            fileURL: audioURL, locale: Locale(identifier: "zh-Hans"),
+            currentState: .ready, currentTranscript: "Existing", currentLocale: "zh-Hans", forceOverwrite: false
+        )
+        XCTAssertEqual(readySupported, .completed(.init(transcript: "Existing", locale: "zh-Hans", state: .ready)))
+
+        await backend.setStatus(.installed)
+        let readyInstalled = await transcriber.transcribe(
+            fileURL: audioURL, locale: Locale(identifier: "zh-Hans"),
+            currentState: .ready, currentTranscript: "Existing", currentLocale: "zh-Hans", forceOverwrite: false
+        )
+        XCTAssertEqual(readyInstalled, .completed(.init(transcript: "Existing", locale: "zh-Hans", state: .ready)))
+        let statusCalls = await backend.modelStatusCallCount
+        let transcribeCalls = await backend.transcribeCallCount
+        XCTAssertEqual(statusCalls, 0)
+        XCTAssertEqual(transcribeCalls, 0)
+
+        // Forced re-transcription from .pending with existing transcript settles to .ready on .supported or error.
+        await backend.setStatus(.supported)
+        let forcedPendingSupported = await transcriber.transcribe(
+            fileURL: audioURL, locale: Locale(identifier: "zh-Hans"),
+            currentState: .pending, currentTranscript: "Existing", currentLocale: "zh-Hans", forceOverwrite: true
+        )
+        XCTAssertEqual(
+            forcedPendingSupported,
+            .modelDownloadRequired(localeIdentifier: "zh-Hans", update: .init(transcript: "Existing", locale: "zh-Hans", state: .ready))
+        )
+
+        await backend.setStatus(.installed)
+        await backend.setShouldThrow(true)
+        let forcedPendingError = await transcriber.transcribe(
+            fileURL: audioURL, locale: Locale(identifier: "zh-Hans"),
+            currentState: .pending, currentTranscript: "Existing", currentLocale: "zh-Hans", forceOverwrite: true
+        )
+        XCTAssertEqual(forcedPendingError, .failed(.init(transcript: "Existing", locale: "zh-Hans", state: .ready)))
+
+        // Forced re-transcription from .edited preserves .edited on .supported or error.
+        await backend.setStatus(.supported)
+        let forcedEditedSupported = await transcriber.transcribe(
+            fileURL: audioURL, locale: Locale(identifier: "zh-Hans"),
+            currentState: .edited, currentTranscript: "My edit", currentLocale: "zh-Hans", forceOverwrite: true
+        )
+        XCTAssertEqual(
+            forcedEditedSupported,
+            .modelDownloadRequired(localeIdentifier: "zh-Hans", update: .init(transcript: "My edit", locale: "zh-Hans", state: .edited))
+        )
+
+        await backend.setStatus(.installed)
+        let forcedEditedError = await transcriber.transcribe(
+            fileURL: audioURL, locale: Locale(identifier: "zh-Hans"),
+            currentState: .edited, currentTranscript: "My edit", currentLocale: "zh-Hans", forceOverwrite: true
+        )
+        XCTAssertEqual(forcedEditedError, .failed(.init(transcript: "My edit", locale: "zh-Hans", state: .edited)))
     }
 }

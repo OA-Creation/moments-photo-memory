@@ -159,4 +159,47 @@ final class VoiceRecorderTests: XCTestCase {
         XCTAssertNil(recorder.handleSceneEnteredBackground())
         XCTAssertEqual(autoDiscarded, [.enteredBackground])
     }
+
+    func testInterruptionAndBackgroundKeepRecordingWhenBackendCurrentTimeResetsToZero() throws {
+        let backend = MockVoiceRecordingBackend()
+        let recorder = VoiceRecorder(
+            backend: backend, stagingDirectory: tempDir, isEnabled: { true },
+            onWillStartRecording: nil, meterIntervalSeconds: 10.0, observeSystemInterruptions: false
+        )
+        var autoSaved: [FinishedVoiceRecording] = []
+        var autoDiscarded: [VoiceAutoFinalizeReason] = []
+        recorder.onAutoFinalized = { autoSaved.append($0) }
+        recorder.onAutoDiscarded = { autoDiscarded.append($0) }
+
+        // Simulate iOS pausing AVAudioRecorder before delivering interruptionNotification:
+        // currentTime() and finishRecording() return 0.0 after 8.0 s were already observed.
+        backend.simulatedElapsed = 8.0
+        try recorder.startRecording()
+        recorder.pollMeterTick()
+        XCTAssertEqual(recorder.state, .recording(elapsedSeconds: 8.0, inWarningWindow: false))
+
+        backend.simulatedElapsed = 0.0
+        recorder.pollMeterTick()
+        XCTAssertEqual(recorder.state, .recording(elapsedSeconds: 8.0, inWarningWindow: false), "Monotonic elapsed must not regress to 0")
+
+        let savedOnInterrupt = recorder.handleAudioInterruption()
+        XCTAssertEqual(savedOnInterrupt?.autoFinalizedReason, .audioInterruption)
+        XCTAssertEqual(savedOnInterrupt?.durationSeconds, 8.0)
+        XCTAssertNotNil(savedOnInterrupt)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: savedOnInterrupt!.fileURL.path))
+        XCTAssertEqual(autoSaved.count, 1)
+        XCTAssertEqual(autoDiscarded, [])
+
+        // Same resilience on background transition when AVAudioRecorder resets currentTime to 0.
+        backend.simulatedElapsed = 6.5
+        try recorder.startRecording()
+        recorder.pollMeterTick()
+        backend.simulatedElapsed = 0.0
+        let savedOnBackground = recorder.handleSceneEnteredBackground()
+        XCTAssertEqual(savedOnBackground?.autoFinalizedReason, .enteredBackground)
+        XCTAssertEqual(savedOnBackground?.durationSeconds, 6.5)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: savedOnBackground!.fileURL.path))
+        XCTAssertEqual(autoSaved.count, 2)
+        XCTAssertEqual(autoDiscarded, [])
+    }
 }
