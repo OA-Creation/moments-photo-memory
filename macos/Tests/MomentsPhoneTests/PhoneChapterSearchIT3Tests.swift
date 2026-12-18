@@ -357,6 +357,12 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         XCTAssertFalse(ChapterReadSearchNavBarHider.shouldHideNavigationBar(
             viewControllerCount: 2, isNavigationBarHidden: true, isTransitioning: false
         ), "Already-hidden navigation bar needs no redundant toggle")
+
+        let controller = ChapterReadSearchNavBarHider.Controller()
+        controller.loadViewIfNeeded()
+        XCTAssertEqual(controller.view.frame, .zero)
+        XCTAssertTrue(controller.view.isHidden)
+        XCTAssertFalse(controller.view.isUserInteractionEnabled)
     }
 
     func testChapterSearchTranslatedTermsMatchesRawAndTrimmedKeysDeduplicated() {
@@ -513,5 +519,30 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         XCTAssertNil(cacheHolder.termsBySourceHash[hashA])
         cacheHolder.applySnapshot(.init(version: 55, translationsBySourceHash: [hashA: ["被清空的旧译文"]]), from: cache)
         XCTAssertNil(cacheHolder.termsBySourceHash[hashA], "Stale snapshot older than lastClearVersion must not resurrect cleared terms")
+    }
+
+    func testChaptersSearchControllerResyncOnAppearRecoversAfterMidDebounceAndMidMatchCancel() async throws {
+        let controller = ChaptersSearchController()
+
+        // Race A: user types a query and leaves ChaptersPage within the 250 ms debounce window.
+        controller.updateQuery("ramen", delay: .milliseconds(250))
+        controller.cancelAll()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(controller.debouncedQuery, "", "Cancelled debounce must stay uncommitted while disappeared")
+
+        // Returning to ChaptersPage with searchText still holding "ramen" reconciles immediately.
+        controller.resyncOnAppear("ramen")
+        XCTAssertEqual(controller.debouncedQuery, "ramen", "onAppear resync must commit cancelled query immediately")
+
+        // Race B: debouncedQuery already matches searchText, but an in-flight match task was cancelled before publishing.
+        XCTAssertNil(controller.matchingChapterIDs)
+        let revBefore = controller.resyncRevision
+        controller.resyncOnAppear("ramen")
+        XCTAssertGreaterThan(controller.resyncRevision, revBefore, "onAppear resync must retrigger matching when results were cancelled")
+
+        // Clearing searchText while away resets cleanly on return.
+        controller.resyncOnAppear("   ")
+        XCTAssertEqual(controller.debouncedQuery, "")
+        XCTAssertNil(controller.matchingChapterIDs)
     }
 }

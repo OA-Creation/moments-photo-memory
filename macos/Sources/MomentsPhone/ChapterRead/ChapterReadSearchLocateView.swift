@@ -183,6 +183,7 @@ final class ChaptersSearchController {
 
     private(set) var debouncedQuery: String = ""
     private(set) var matchingChapterIDs: Set<String>? = nil
+    private(set) var resyncRevision: Int = 0
 
     @ObservationIgnored private var debounceTask: Task<Void, Never>?
     @ObservationIgnored private var matchTask: Task<Void, Never>?
@@ -202,6 +203,23 @@ final class ChaptersSearchController {
             guard let self, !Task.isCancelled else { return }
             self.debounceTask = nil
             self.debouncedQuery = trimmed
+        }
+    }
+
+    /// Reconciles `searchText` after `.onDisappear { cancelAll() }` cancelled
+    /// a pending debounce or in-flight match so returning to `ChaptersPage`
+    /// never shows stale or unfiltered results.
+    func resyncOnAppear(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            updateQuery("")
+            return
+        }
+        if debouncedQuery != trimmed {
+            debounceTask?.cancel(); debounceTask = nil
+            debouncedQuery = trimmed
+        } else if matchingChapterIDs == nil {
+            resyncRevision &+= 1
         }
     }
 
