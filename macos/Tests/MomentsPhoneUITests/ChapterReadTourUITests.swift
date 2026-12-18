@@ -8,6 +8,17 @@ final class ChapterReadTourUITests: PhoneTourCase {
         begin("04", "读篇章", open: "chapter/journeyB")
         shot("01", "打开一个篇章", when: "chapter.cover", else: "打开篇章后没有封面")
 
+        if let expandRoute = find("chapter.route.expand", timeout: 5) {
+            expandRoute.tap()
+            shot("05", "篇章小路线大图", when: "chapter.route.map", else: "点展开地图后没有打开篇章路线大图")
+            if let closeMap = find("chapter.route.map.close", timeout: 5) {
+                closeMap.tap()
+                settle(0.4)
+            }
+        } else {
+            missing("05", "篇章小路线大图", "篇章页封面下没有小路线卡展开按钮")
+        }
+
         let scrollView: XCUIElement = app.scrollViews.firstMatch
         if scrollView.waitForExistence(timeout: 5) {
             for _ in 0..<4 {

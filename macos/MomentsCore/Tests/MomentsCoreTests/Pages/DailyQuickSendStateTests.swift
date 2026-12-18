@@ -196,11 +196,24 @@ struct DailyQuickSendStateTests {
         let active = UndoSendBannerState(
             draftID: "d1",
             recipientNames: ["Us"],
+            avatarInitials: ["M", "S"],
+            isCoupleOnly: true,
             remainingSeconds: 3.1,
             progress: 0.62
         )
         #expect(active.displayCountdownSeconds == 4)
         #expect(active.canUndo)
+        #expect(active.isCoupleOnly)
+        #expect(active.avatarInitials == ["M", "S"])
+
+        let friendOnly = UndoSendBannerState(
+            draftID: "d2",
+            recipientNames: ["Coffee"],
+            avatarInitials: ["C"],
+            remainingSeconds: 4.0,
+            progress: 0.8
+        )
+        #expect(!friendOnly.isCoupleOnly)
 
         let expired = UndoSendBannerState(
             draftID: "d1",
