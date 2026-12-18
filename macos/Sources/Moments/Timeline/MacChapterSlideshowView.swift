@@ -13,6 +13,31 @@ enum ChapterSlideshowMacPolicy {
     static let endPreviewWidth = 520
     static let endPreviewHeight = 390
     static let minimumWindowSize = NSSize(width: 900, height: 600)
+
+    struct StageLayout: Equatable {
+        let topReserve: CGFloat
+        let bottomReserve: CGFloat
+        let photoWidth: CGFloat
+        let photoHeight: CGFloat
+        let captionMaxWidth: CGFloat
+    }
+
+    static func stageLayout(in size: CGSize, controlsVisible: Bool, hasCaption: Bool) -> StageLayout {
+        let topReserve: CGFloat = controlsVisible ? 68 : 20
+        let bottomReserve: CGFloat = controlsVisible ? 84 : 20
+        let captionReserve: CGFloat = hasCaption ? 104 : 0
+        let maxPhotoH = max(180, min(500, size.height - topReserve - bottomReserve - captionReserve - 56))
+        let maxPhotoW = max(240, min(720, size.width - 96))
+        let photoW = min(maxPhotoW, maxPhotoH * 4.0 / 3.0)
+        let photoH = photoW * 3.0 / 4.0
+        return StageLayout(
+            topReserve: topReserve,
+            bottomReserve: bottomReserve,
+            photoWidth: photoW,
+            photoHeight: photoH,
+            captionMaxWidth: max(photoW + 28, 520)
+        )
+    }
 }
 
 /// Toolbar button in Mac chapter detail that opens the instant local slideshow.
@@ -369,27 +394,35 @@ struct MacChapterSlideshowView: View {
         GeometryReader { geo in
             let entry = model.currentEntry
             let hasCaption = entry?.ownCaption != nil || entry?.partnerCaption != nil
-            let topReserve: CGFloat = model.controlsVisible ? 68 : 20
-            let bottomReserve: CGFloat = model.controlsVisible ? 84 : 20
-            let captionReserve: CGFloat = hasCaption ? 104 : 0
-            let maxPhotoH = max(180, min(500, geo.size.height - topReserve - bottomReserve - captionReserve - 56))
-            let maxPhotoW = max(240, min(720, geo.size.width - 96))
-            let photoW = min(maxPhotoW, maxPhotoH * 4.0 / 3.0)
-            let photoH = photoW * 3.0 / 4.0
+            let layout = ChapterSlideshowMacPolicy.stageLayout(in: geo.size, controlsVisible: model.controlsVisible, hasCaption: hasCaption)
+            let slideAnimation = Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)
+            let chromeAnimation = Motion.animation(model.controlsVisible ? Motion.fadeIn : Motion.fadeOut, reduceMotion: reduceMotion)
 
-            VStack(spacing: 16) {
-                Color.clear.frame(height: topReserve)
+            VStack(spacing: 0) {
+                Color.clear.frame(height: layout.topReserve)
                 Spacer(minLength: 0)
                 if let entry {
-                    printFrame(entry: entry, width: photoW, height: photoH).id(entry.id).transition(.opacity)
-                        .animation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion), value: entry.id)
-                    if hasCaption {
-                        captionCard(entry: entry, maxWidth: max(photoW + 28, 520)).id("caption-\(entry.id)").transition(.opacity)
+                    ZStack {
+                        printFrame(entry: entry, width: layout.photoWidth, height: layout.photoHeight)
+                            .id(entry.id)
+                            .transition(.opacity)
                     }
+                    .animation(slideAnimation, value: entry.id)
+
+                    ZStack {
+                        if hasCaption {
+                            captionCard(entry: entry, maxWidth: layout.captionMaxWidth)
+                                .padding(.top, 16)
+                                .id("caption-\(entry.id)")
+                                .transition(.opacity)
+                        }
+                    }
+                    .animation(slideAnimation, value: entry.id)
                 }
                 Spacer(minLength: 0)
-                Color.clear.frame(height: bottomReserve)
+                Color.clear.frame(height: layout.bottomReserve)
             }
+            .animation(chromeAnimation, value: model.controlsVisible)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .onTapGesture { model.noteActivity() }

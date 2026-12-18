@@ -287,6 +287,19 @@ final class MacChapterSlideshowTests: XCTestCase {
         XCTAssertFalse(model.shouldHideCursor, "Paused slideshow must keep cursor visible")
     }
 
+    func testStageLayoutExpandsInImmersionAndKeepsFourByThreeAspect() {
+        let size = CGSize(width: 900, height: 600)
+        let withChrome = ChapterSlideshowMacPolicy.stageLayout(in: size, controlsVisible: true, hasCaption: true)
+        let immersed = ChapterSlideshowMacPolicy.stageLayout(in: size, controlsVisible: false, hasCaption: true)
+
+        XCTAssertEqual(withChrome.photoWidth / withChrome.photoHeight, 4.0 / 3.0, accuracy: 0.001)
+        XCTAssertEqual(immersed.photoWidth / immersed.photoHeight, 4.0 / 3.0, accuracy: 0.001)
+        XCTAssertGreaterThan(immersed.photoHeight, withChrome.photoHeight)
+        XCTAssertLessThan(immersed.topReserve, withChrome.topReserve)
+        XCTAssertLessThan(immersed.bottomReserve, withChrome.bottomReserve)
+        XCTAssertLessThanOrEqual(withChrome.captionMaxWidth, size.width)
+    }
+
     func testBuildInputsPrioritizesCoverTripQuoteAndOurPeople() {
         let baseDate = Date(timeIntervalSince1970: 1_760_400_000)
         let itemA = MediaItem(id: "a", captureDate: baseDate, isScreenshot: false, title: "A")
