@@ -67,7 +67,7 @@ public final class SyncCoordinator {
     public let space: SyncSpace
     public let scaleEnabled: Bool
     public private(set) var pending: SyncPendingQueue
-    private let local: SyncLocalStore
+    let local: SyncLocalStore
     private let now: () -> Date
     private var pendingDirty = false
     private var pendingMustFlushImmediately = false
@@ -92,6 +92,9 @@ public final class SyncCoordinator {
     /// from being re-uploaded to this zone across relaunches.
     public private(set) var heldBackKeys: Set<SyncRecordKey>
     private var heldBackDirty = false
+    /// Persisted keys explicitly authorized for removal from the owner's `.shared` zone.
+    public private(set) var authorizedZoneRemovals: Set<SyncRecordKey>
+    private var authorizedZoneRemovalsDirty = false
     /// What belongs in the shared zone. Nil sends everything.
     public private(set) var sharedKeys: Set<SyncRecordKey>?
     /// Changes to records outside the shared set, checked again on the next
@@ -134,6 +137,9 @@ public final class SyncCoordinator {
     /// ``updateSharedKeys(_:)``. Nil, as on the Mac: whatever the person may
     /// edit is sent.
     public var pushOnly: ((SyncRecord) -> Bool)?
+    /// Delete-specific guard for push-only devices (`PhoneSyncWriter`), keeping
+    /// local deletes of library records blocked even when Stage-3 saves are allowed.
+    public var pushOnlyDelete: ((SyncRecord) -> Bool)?
     /// Optional zone-membership predicate for standalone daily records
     /// (`.dailyMoment` in `.shared` or `.circle`, `.circleMeta` in `.circle`)
     /// when ``sharedKeys`` is active. Defaults to `nil` (fail-closed) so
@@ -207,12 +213,14 @@ public final class SyncCoordinator {
         self.now = now
         self.pending = state.loadPending()
         self.heldBackKeys = state.loadHeldBackKeys()
+        self.authorizedZoneRemovals = state.loadAuthorizedZoneRemovals()
         // After a restore the owner's Mac, too, knows the zone only once it
         // has fetched it again.
         self.fetchedWholeZone = database == .privateDatabase && !state.isCatchingUpAfterRestore
     }
 
     private func enqueuePendingSave(_ key: SyncRecordKey) {
+        if authorizedZoneRemovals.remove(key) != nil { authorizedZoneRemovalsDirty = true }
         pending.enqueueSave(key)
         pendingDirty = true
         pendingMustFlushImmediately = true
@@ -225,6 +233,7 @@ public final class SyncCoordinator {
     }
 
     private func discardPending(_ key: SyncRecordKey) {
+        if authorizedZoneRemovals.remove(key) != nil { authorizedZoneRemovalsDirty = true }
         guard pending.pending(key) != nil else { return }
         pending.discard(key)
         pendingDirty = true
@@ -233,6 +242,9 @@ public final class SyncCoordinator {
 
     private func markPendingSent(_ change: SyncPendingChange, allowThrottle: Bool) {
         guard pending.markSent(change) else { return }
+        if change.operation == .delete, pending.pending(change.key) == nil, authorizedZoneRemovals.remove(change.key) != nil {
+            authorizedZoneRemovalsDirty = true
+        }
         pendingDirty = true
         if allowThrottle && change.operation == .save {
             pendingDrainedSinceFlush += 1
@@ -242,6 +254,10 @@ public final class SyncCoordinator {
     }
 
     func removeAllPending() {
+        if !authorizedZoneRemovals.isEmpty {
+            authorizedZoneRemovals.removeAll()
+            authorizedZoneRemovalsDirty = true
+        }
         guard !pending.isEmpty else { return }
         pending.removeAll()
         pendingDirty = true
@@ -700,7 +716,7 @@ public final class SyncCoordinator {
             discardPending(key)
             return
         }
-        if let pushOnly, let base = state.base(for: key), !pushOnly(base) { return }
+        if let deleteGuard = pushOnlyDelete ?? pushOnly, let record = state.base(for: key) ?? savesInFlight[key]?.record, !deleteGuard(record) { return }
         if keepsTripInZone(key) { return }
         if !isPhoneMode, let base = state.base(for: key), isOthersPhoto(key) || wentWithOthersPhoto(base, isHere: { local.record(for: $0) != nil }) {
             if !leftTheShareHere(base) { letGo(key) }
@@ -733,6 +749,21 @@ public final class SyncCoordinator {
         if !state.hasBase(for: key) {
             discardPending(key)
         }
+    }
+
+    /// Queues server-side removal from the owner's `moments-shared` zone only,
+    /// leaving `local` and `moments-own` untouched.
+    @discardableResult
+    public func removeFromSharedZoneOnly(_ keys: Set<SyncRecordKey>) -> Set<SyncRecordKey> {
+        guard space == .shared, database == .privateDatabase else { return [] }
+        var queued = Set<SyncRecordKey>()
+        for key in keys.sorted() where key.type.spaces.contains(.shared) && !isIgnored(key) && state.hasBase(for: key) {
+            deferred.remove(key)
+            if authorizedZoneRemovals.insert(key).inserted { authorizedZoneRemovalsDirty = true }
+            enqueuePendingDelete(key)
+            queued.insert(key)
+        }
+        return queued
     }
 
     /// Discards any queued saves or deletes (and in-flight phone saves) for
@@ -1720,9 +1751,18 @@ public final class SyncCoordinator {
                     discardPending(change.key)
                     continue
                 }
-                if isPhoneMode, let base = state.base(for: change.key), let pushOnly, !pushOnly(base) {
-                    discardPending(change.key)
-                    continue
+                if isPhoneMode {
+                    let allowedByZoneRemoval = space == .shared && database == .privateDatabase && authorizedZoneRemovals.contains(change.key)
+                    if let record = state.base(for: change.key) ?? savesInFlight[change.key]?.record {
+                        let allowedByRule = (pushOnlyDelete ?? pushOnly)?(record) ?? true
+                        if !allowedByRule && !allowedByZoneRemoval {
+                            discardPending(change.key)
+                            continue
+                        }
+                    } else if pushOnlyDelete != nil, case .shared = change.key.type.spec.ownership, !change.key.type.isCoupleRitualType, !allowedByZoneRemoval {
+                        discardPending(change.key)
+                        continue
+                    }
                 }
                 let wireID = accounts.wireID(change.key.id, type: change.key.type)
                 let recordName = state.baseRecordName(for: change.key)
@@ -2168,6 +2208,10 @@ public final class SyncCoordinator {
             deletedHereDirty = false
         }
         try state.flushBases()
+        if authorizedZoneRemovalsDirty {
+            try state.saveAuthorizedZoneRemovals(authorizedZoneRemovals)
+            authorizedZoneRemovalsDirty = false
+        }
         if shouldWritePending(force: force) {
             try state.savePending(pending)
             pendingDirty = false
