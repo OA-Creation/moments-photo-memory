@@ -53,10 +53,13 @@ public enum SharingScopeResolver {
         scope: SharingScope,
         records: [SyncRecord],
         sharedDailyMomentIDs: Set<String> = [],
-        coupleRitualsEnabled: Bool = false
+        coupleRitualsEnabled: Bool = false,
+        voiceMemoriesEnabled: Bool = false
     ) -> Set<SyncRecordKey> {
         let records = records.filter {
-            $0.type.spaces.contains(.shared) && (!$0.type.isCoupleRitualType || coupleRitualsEnabled)
+            $0.type.spaces.contains(.shared)
+                && (!$0.type.isCoupleRitualType || coupleRitualsEnabled)
+                && (!$0.type.isVoiceMemoryType || voiceMemoriesEnabled)
         }
         func dailyKeys(in source: [SyncRecord]) -> Set<SyncRecordKey> {
             guard !sharedDailyMomentIDs.isEmpty else { return [] }
@@ -117,7 +120,7 @@ public enum SharingScopeResolver {
         }
         for id in places { included.insert(SyncRecordKey(.place, id)) }
 
-        let mediaAnchored: [SyncRecordType] = [.previewAsset, .memory, .mediaTag, .favorite, .userGroupItem, .photoNote]
+        let mediaAnchored: [SyncRecordType] = [.previewAsset, .memory, .mediaTag, .favorite, .userGroupItem, .photoNote, .voiceMemory]
         for type in mediaAnchored {
             for record in all(type) where isIn(ref(record, "mediaID"), media) {
                 included.insert(record.key)

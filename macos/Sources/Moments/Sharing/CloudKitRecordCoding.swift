@@ -98,15 +98,33 @@ enum CloudKitRecordCoding {
         guard canEncode(record.type, in: space, zoneID: zoneID),
               let wireType = SyncWireNames.recordTypeName(record.type, in: space) else { return nil }
         let ckRecord: CKRecord
+        let reusedSystemFields: Bool
         if let decoded = systemFields.flatMap(decodeSystemFields),
            decoded.recordType == wireType,
            matchesZone(decoded.recordID.zoneID, zoneID, currentAccountID: currentAccountID) {
             ckRecord = decoded
+            reusedSystemFields = true
         } else {
             ckRecord = CKRecord(recordType: wireType, recordID: CKRecord.ID(recordName: recordName, zoneID: zoneID))
+            reusedSystemFields = false
         }
         let encrypted = SyncWireNames.encryptedFields(record.type, in: space)
         for field in record.type.spec.fields {
+            if field.kind == .asset && field.merge == .immutable {
+                if reusedSystemFields {
+                    // Existing server record: never write `.immutable` assets on update
+                    // so local cache eviction + metadata edits (e.g. transcript) cannot
+                    // clear the server CKAsset or re-upload audio bytes.
+                    continue
+                }
+                guard case .asset(let ref)? = record.fields[field.name],
+                      let url = assetFileByField(field.name, ref),
+                      isUploadableImmutableAssetFile(url, for: record.type) else {
+                    return nil
+                }
+                write(CKAsset(fileURL: url), forKey: field.name, encrypted: encrypted.contains(field.name), to: ckRecord)
+                continue
+            }
             let encoded = value(record.fields[field.name], assetFile: { assetFileByField(field.name, $0) })
             write(encoded, forKey: field.name, encrypted: encrypted.contains(field.name), to: ckRecord)
         }
@@ -156,7 +174,7 @@ enum CloudKitRecordCoding {
             systemFields: systemFields,
             assetFile: assetFile
         ) else {
-            preconditionFailure("Record type \(record.type.rawValue) is not permitted in SyncSpace.shared")
+            preconditionFailure("Could not encode \(record.type.rawValue) for SyncSpace.shared (space gate or missing immutable asset)")
         }
         return built
     }
@@ -194,6 +212,24 @@ enum CloudKitRecordCoding {
             storeAsset: { (_: String, _: URL) -> SyncAssetRef? in nil }
         )
         return (ckRecord.recordID.recordName, fields, encodeSystemFields(ckRecord), ckRecord.modificationDate)
+    }
+
+    private static func isUploadableImmutableAssetFile(_ url: URL, for type: SyncRecordType) -> Bool {
+        guard url.isFileURL else { return false }
+        let resolved = url.resolvingSymlinksInPath()
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue,
+              let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              let size = values.fileSize,
+              size > 0 else {
+            return false
+        }
+        if type == .voiceMemory {
+            return VoiceMemoryRules.isValidByteCount(size)
+        }
+        return true
     }
 
     private static func write(_ value: CKRecordValue?, forKey key: String, encrypted: Bool, to ckRecord: CKRecord) {

@@ -242,4 +242,24 @@ enum SyncFormatSamples {
   ]
 }
 """#
+
+    /// Format 1 additive V14 voice-memory type (added in V14-4 while keeping
+    /// `SyncFormat.current == 1` and leaving frozen `format1` untouched).
+    /// Synced only in `[.shared, .own]`; never enters `.circle`.
+    static let voiceMemoryFormat1 = #"""
+{
+  "format": 1,
+  "owner": "_owner0000000000000000000000000001",
+  "partner": "_partner00000000000000000000000002",
+  "fields": {
+    "VoiceMemory": {"audio":"asset","audioSHA256":"string","authorAccountID":"string","byteCount":"int","codecRaw":"string","createdAt":"date","durationSeconds":"double","mediaID":"reference","transcript":"string","transcriptLocale":"string","updatedAt":"date","waveformBins":"data"}
+  },
+  "records": [
+    {"type": "VoiceMemory", "recordName": "VoiceMemory-voice-1",
+     "wire": {"audio":"asset aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 48000 0 0","audioSHA256":"string aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorAccountID":"string _owner0000000000000000000000000001","byteCount":"int 48000","codecRaw":"string aac_m4a","createdAt":"date 1700000099000","durationSeconds":"double 12.5","mediaID":"reference media-his","mid":"string voice-1","transcript":"string Waves against the stone pier","transcriptLocale":"string en-US","updatedAt":"date 1700000100000","waveformBins":"data QEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBA"},
+     "owner": {"fields":{"audio":"asset aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 48000 0 0","audioSHA256":"string aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorAccountID":"string local-me","byteCount":"int 48000","codecRaw":"string aac_m4a","createdAt":"date 1700000099000","durationSeconds":"double 12.5","mediaID":"reference media-his","transcript":"string Waves against the stone pier","transcriptLocale":"string en-US","updatedAt":"date 1700000100000","waveformBins":"data QEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBA"},"id":"voice-1"},
+     "partner": {"fields":{"audio":"asset aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 48000 0 0","audioSHA256":"string aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authorAccountID":"string _owner0000000000000000000000000001","byteCount":"int 48000","codecRaw":"string aac_m4a","createdAt":"date 1700000099000","durationSeconds":"double 12.5","mediaID":"reference media-his","transcript":"string Waves against the stone pier","transcriptLocale":"string en-US","updatedAt":"date 1700000100000","waveformBins":"data QEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBA"},"id":"voice-1"}}
+  ]
+}
+"""#
 }

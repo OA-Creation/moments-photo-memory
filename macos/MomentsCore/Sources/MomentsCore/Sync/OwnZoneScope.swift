@@ -49,7 +49,7 @@ extension SyncRecordType {
             return [.shared, .ownPreviews]
         case .place, .tag, .trip, .mediaItem, .memory, .memoryRevision, .mediaTag, .favorite, .placeOverride,
              .userGroup, .userGroupItem, .photoNote, .placeNote, .collectionMemory, .comment,
-             .memoryStamp, .timeCapsule, .milestoneDate, .wishlistPlace:
+             .memoryStamp, .timeCapsule, .milestoneDate, .wishlistPlace, .voiceMemory:
             return [.shared, .own]
         case .person, .peopleGroup, .knownPlaceBook, .faceObservation:
             return [.own]
@@ -105,15 +105,20 @@ public struct OwnZoneScope: Sendable {
     /// Gates V13 couple ritual record types (`MemoryStamp`, `TimeCapsule`).
     /// Defaults to `false` so zero V13 records enter `.own` while the flag is off.
     public let coupleRitualsEnabled: Bool
+    /// Gates V14 voice memory record types (`VoiceMemory`).
+    /// Defaults to `false` so zero V14 records enter `.own` while the flag is off.
+    public let voiceMemoriesEnabled: Bool
 
     public init(
         accounts: SyncAccountMap,
         othersTrips: Set<String> = [],
-        coupleRitualsEnabled: Bool = false
+        coupleRitualsEnabled: Bool = false,
+        voiceMemoriesEnabled: Bool = false
     ) {
         self.accounts = accounts
         self.othersTrips = othersTrips
         self.coupleRitualsEnabled = coupleRitualsEnabled
+        self.voiceMemoriesEnabled = voiceMemoriesEnabled
     }
 
     // MARK: The whole library (a Mac)
@@ -209,6 +214,7 @@ public struct OwnZoneScope: Sendable {
     private func start(_ record: SyncRecord) -> Start {
         if !record.type.spaces.contains(.own) { return .decided(.excluded) }
         if SyncCoordinator.isCoupleRitualKey(record.key) && !coupleRitualsEnabled { return .decided(.excluded) }
+        if record.type.isVoiceMemoryType && !voiceMemoriesEnabled { return .decided(.excluded) }
         if Self.pulledIn.contains(record.type) { return .decided(.undecided) }
         if !isThisPersons(record) { return .decided(.excluded) }
         guard let anchors = restsOn(record) else { return .decided(.excluded) }
@@ -307,7 +313,7 @@ public struct OwnZoneScope: Sendable {
             return true
         case .memory, .memoryRevision, .favorite, .placeOverride, .photoNote, .placeNote, .collectionMemory, .comment,
              .person, .peopleGroup, .knownPlaceBook, .faceObservation,
-             .memoryStamp, .timeCapsule:
+             .memoryStamp, .timeCapsule, .voiceMemory:
             return accounts.canEdit(record)
         case .place, .tag, .previewAsset, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
             return false
@@ -323,7 +329,7 @@ public struct OwnZoneScope: Sendable {
             ref(field).map { (id: String) -> [[SyncRecordKey]] in [[SyncRecordKey(type, id)]] }
         }
         switch record.type {
-        case .memory, .favorite, .photoNote, .mediaTag, .faceObservation:
+        case .memory, .favorite, .photoNote, .mediaTag, .faceObservation, .voiceMemory:
             return one(.mediaItem, "mediaID")
         case .userGroupItem:
             guard let media = ref("mediaID"), let group = ref("groupID") else { return nil }

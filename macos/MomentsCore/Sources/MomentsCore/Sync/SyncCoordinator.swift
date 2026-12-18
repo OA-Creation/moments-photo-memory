@@ -150,9 +150,14 @@ public final class SyncCoordinator {
     /// coordinator. Defaults to `false` (fail-closed) so callers that do not
     /// opt in never send, fetch, or delete couple-ritual keys.
     public var coupleRitualsEnabled: () -> Bool = { false }
+    /// Whether V14 voice-memory records (`.voiceMemory`) are active on this
+    /// coordinator. Defaults to `false` (fail-closed) so callers that do not
+    /// opt in never send, fetch, or delete voice-memory keys.
+    public var voiceMemoriesEnabled: () -> Bool = { false }
 
     private func isIgnored(_ key: SyncRecordKey) -> Bool {
         if Self.isCoupleRitualKey(key), !coupleRitualsEnabled() { return true }
+        if key.type.isVoiceMemoryType, !voiceMemoriesEnabled() { return true }
         return ignoresKey?(key) == true
     }
     /// Set by ``PhoneSyncWriter``: refuses ``reconcile(localRecords:)`` and
@@ -510,7 +515,7 @@ public final class SyncCoordinator {
         case .mediaItem:
             return record.key
         case .previewAsset, .memory, .mediaTag, .favorite, .userGroupItem, .photoNote, .placeOverride, .faceObservation,
-             .timeCapsule:
+             .timeCapsule, .voiceMemory:
             return ref(record, "mediaID").map { SyncRecordKey(.mediaItem, $0) }
         case .comment, .memoryStamp:
             return up([.memory], "memoryID")
@@ -1511,7 +1516,7 @@ public final class SyncCoordinator {
     private func restsOn(_ record: SyncRecord) -> [SyncRecordKey] {
         var keys: [SyncRecordKey] = []
         switch record.type {
-        case .previewAsset, .memory, .mediaTag, .favorite, .photoNote, .placeOverride, .faceObservation:
+        case .previewAsset, .memory, .mediaTag, .favorite, .photoNote, .placeOverride, .faceObservation, .voiceMemory:
             if let id = ref(record, "mediaID") { keys.append(SyncRecordKey(.mediaItem, id)) }
         case .userGroupItem:
             if let id = ref(record, "mediaID") { keys.append(SyncRecordKey(.mediaItem, id)) }
