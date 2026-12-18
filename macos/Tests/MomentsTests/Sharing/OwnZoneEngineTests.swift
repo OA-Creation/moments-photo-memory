@@ -859,6 +859,7 @@ final class OwnZoneEngineTests: XCTestCase {
             dailyCirclesEnabled: { false }
         )
         await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+        await engine.testConfigureTokenTake(active: true, handler: { _ in nil })
 
         // Active Retry-After backoff on directReadGate must block startTakingDirectReadToken.
         await engine.testHandleDirectReadTokenFailure(
@@ -901,6 +902,7 @@ final class OwnZoneEngineTests: XCTestCase {
             dailyCirclesEnabled: { false }
         )
         await updateEngine.testConfigureDirectRead(now: { [t0] in t0 }, handler: nil)
+        await updateEngine.testConfigureTokenTake(active: true, handler: { _ in nil })
         var futureRecord = SyncRecord(type: .trip, id: "t-future-start")
         futureRecord["name"] = .string("Future Start")
         futureRecord["updatedAt"] = .date(t0)
@@ -923,6 +925,126 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertFalse(startedWhenNeedsUpdate, "startTakingDirectReadToken must not run when needsUpdate is true")
         let gateStillReady = await updateEngine.testIsDirectReadGateReady(forZoneID: ownZoneID, now: t0)
         XCTAssertTrue(gateStillReady, "needsUpdate guard should return before consuming directReadGate")
+    }
+
+    @MainActor
+    func testDetachedTokenTakeAbortsAfterStopGenerationBumpOrSlotReplacement() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let trip = Trip(id: "t-stop-race", name: "Stop Race", updatedAt: t0)
+        modelContainer.mainContext.insert(trip)
+        try modelContainer.mainContext.save()
+
+        let key = Data(repeating: 0x66, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "stop-race-own", directoryHint: .isDirectory),
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "stop-race-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-stop-race",
+            dailyCirclesEnabled: { true }
+        )
+        await engine.reconcile(sharingScope: nil)
+        await engine.testMarkZoneComplete(for: .own)
+        _ = await engine.testSendAndConfirmNextBatch(for: .own, now: t0)
+        let basesBefore = await engine.currentZoneKeys(space: .own)
+        XCTAssertFalse(basesBefore.isEmpty)
+
+        let recreated = OSAllocatedUnfairLock(initialState: false)
+        let rpcCalls = OSAllocatedUnfairLock(initialState: 0)
+        await engine.setOwnZoneRecreatedHandler { recreated.withLock { $0 = true } }
+        await engine.testConfigureDirectRead(now: { [t0] in t0 }, handler: nil)
+        await engine.testConfigureTokenTake(active: true, handler: { _ in
+            rpcCalls.withLock { $0 += 1 }
+            return CKError(.userDeletedZone)
+        })
+
+        // 1. Detached task queued before stop() must abort on entry after stop():
+        // zero RPCs, zero handleOwnZoneRemotelyDeleted calls, bases preserved.
+        let preStopContext = await engine.testTokenTakeContext(forZoneID: ownZoneID)
+        let ctx1 = try XCTUnwrap(preStopContext)
+        await engine.stop()
+        await engine.testRunDetachedTokenTakeEntry(
+            forZoneID: ownZoneID,
+            expectedGeneration: ctx1.generation,
+            expectedSlotID: ctx1.slotID
+        )
+        XCTAssertEqual(rpcCalls.withLock { $0 }, 0, "detached token-take must not execute RPC after stop()")
+        XCTAssertFalse(recreated.withLock { $0 }, "stopped engine must never trigger handleOwnZoneRemotelyDeleted")
+        let deletionsAfterStop = await engine.ownZoneDeletionCount
+        XCTAssertEqual(deletionsAfterStop, 0)
+        let basesAfterStop = await engine.currentZoneKeys(space: .own)
+        XCTAssertEqual(basesAfterStop, basesBefore)
+        let readingAfterStop = await engine.testIsDirectReading()
+        XCTAssertFalse(readingAfterStop)
+
+        // startTakingDirectReadToken must also refuse to start when stopped.
+        let startedWhileStopped = await engine.testStartTakingDirectReadToken(for: .own)
+        XCTAssertFalse(startedWhileStopped, "startTakingDirectReadToken must not spawn while engine is stopped")
+
+        // 2. stop() racing while token-take RPC is in flight must drop the returned error
+        // and never invoke handleOwnZoneRemotelyDeleted.
+        await engine.testConfigureTokenTake(active: true, handler: { [weak engine] _ in
+            rpcCalls.withLock { $0 += 1 }
+            await engine?.stop()
+            return CKError(.userDeletedZone)
+        })
+        let startedInFlight = await engine.testStartTakingDirectReadToken(for: .own)
+        XCTAssertTrue(startedInFlight)
+        for _ in 0..<50 {
+            if !(await engine.testIsDirectReading()) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(rpcCalls.withLock { $0 }, 1)
+        XCTAssertFalse(recreated.withLock { $0 }, "in-flight token-take error after stop() must not run handleOwnZoneRemotelyDeleted")
+        let deletionsAfterInFlight = await engine.ownZoneDeletionCount
+        XCTAssertEqual(deletionsAfterInFlight, 0)
+        let basesAfterInFlight = await engine.currentZoneKeys(space: .own)
+        XCTAssertEqual(basesAfterInFlight, basesBefore)
+
+        // 3. Generation bump (stop + start) before detached task entry aborts cleanly.
+        rpcCalls.withLock { $0 = 0 }
+        await engine.testConfigureTokenTake(active: true, handler: { _ in
+            rpcCalls.withLock { $0 += 1 }
+            return CKError(.zoneNotFound)
+        })
+        let preRestartContext = await engine.testTokenTakeContext(forZoneID: ownZoneID)
+        let ctx2 = try XCTUnwrap(preRestartContext)
+        await engine.testSimulateEngineRestart()
+        await engine.testRunDetachedTokenTakeEntry(
+            forZoneID: ownZoneID,
+            expectedGeneration: ctx2.generation,
+            expectedSlotID: ctx2.slotID
+        )
+        XCTAssertEqual(rpcCalls.withLock { $0 }, 0, "stale engineGeneration must abort detached token-take")
+        let readingAfterRestart = await engine.testIsDirectReading()
+        XCTAssertFalse(readingAfterRestart)
+
+        // 4. Stale slot identity (unregistered and re-registered circle slot) aborts cleanly.
+        let circleZone = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: "c-stale"), ownerName: CKCurrentUserDefaultName)
+        let circleFolder = folder.appending(path: "stop-race-circle", directoryHint: .isDirectory)
+        _ = try await engine.registerCircleSlot(.init(kind: .circle(id: "c-stale"), zoneID: circleZone, stateFolder: circleFolder))
+        let preReplaceContext = await engine.testTokenTakeContext(forZoneID: circleZone)
+        let ctx3 = try XCTUnwrap(preReplaceContext)
+        _ = try await engine.unregisterCircleSlot(zoneID: circleZone, forgetState: false)
+        _ = try await engine.registerCircleSlot(.init(kind: .circle(id: "c-stale"), zoneID: circleZone, stateFolder: circleFolder))
+        await engine.testRunDetachedTokenTakeEntry(
+            forZoneID: circleZone,
+            expectedGeneration: ctx3.generation,
+            expectedSlotID: ctx3.slotID
+        )
+        XCTAssertEqual(rpcCalls.withLock { $0 }, 0, "stale slot instanceID must abort detached token-take")
+        let readingAfterReplace = await engine.testIsDirectReading()
+        XCTAssertFalse(readingAfterReplace)
     }
 }
 

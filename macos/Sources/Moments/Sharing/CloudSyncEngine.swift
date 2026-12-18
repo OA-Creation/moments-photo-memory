@@ -456,6 +456,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var testDirectReadHandler: ((CKRecordZone.ID, Int) async -> Error?)?
     private var testDirectReadSleep: ((TimeInterval) async -> Void)?
     private var testDirectReadNow: (() -> Date)?
+    private var testTokenTakeHandler: ((CKRecordZone.ID) async -> Error?)?
+    private var testSimulatedTokenTakeEngineActive = false
     private var partnerOthersTripsFetchCount = 0
     #endif
     private var startedFromSavedState = false
@@ -2285,6 +2287,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         engine = nil
         engineGeneration &+= 1
+        #if DEBUG
+        testSimulatedTokenTakeEngineActive = false
+        #endif
         directReadSharedGate.reset()
         if isScaleEnabled && libraryOwesASave { _ = saveLocal() }
         for slot in slots {
@@ -2440,6 +2445,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         engine = nil
         engineGeneration &+= 1
+        #if DEBUG
+        testSimulatedTokenTakeEngineActive = false
+        #endif
         for slot in slots {
             slot.inFlight.removeAll()
             slot.registrationInFlight = nil
@@ -3601,21 +3609,45 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
+    private var hasActiveEngineForTokenTake: Bool {
+        #if DEBUG
+        if testTokenTakeHandler != nil { return testSimulatedTokenTakeEngineActive && !forgotten }
+        #endif
+        return engine != nil && !forgotten
+    }
+
     @discardableResult
     private func startTakingDirectReadToken(for slot: ZoneSlot) -> Bool {
-        guard !directReading,
+        guard hasActiveEngineForTokenTake,
+              !directReading,
               slot.formats?.needsUpdate != true,
               slot.directReadGate.take(now: directReadNow()) else { return false }
+        let expectedEngine = engine
+        let expectedGeneration = engineGeneration
+        let expectedSlotID = slot.instanceID
         directReading = true
         let zoneID = slot.zoneID
         Task.detached { [weak self] in
-            await self?.takeDirectReadToken(forZoneID: zoneID)
+            await self?.takeDirectReadToken(
+                forZoneID: zoneID,
+                expectedEngine: expectedEngine,
+                expectedGeneration: expectedGeneration,
+                expectedSlotID: expectedSlotID
+            )
         }
         return true
     }
 
-    private func takeDirectReadToken(forZoneID zoneID: CKRecordZone.ID) async {
-        guard let slot = slotsByZoneID[zoneID] else {
+    private func takeDirectReadToken(
+        forZoneID zoneID: CKRecordZone.ID,
+        expectedEngine: CKSyncEngine?,
+        expectedGeneration: UInt64,
+        expectedSlotID: UUID
+    ) async {
+        guard hasActiveEngineForTokenTake,
+              isSameDirectReadEngine(engineAtStart: expectedEngine, generationAtStart: expectedGeneration),
+              let slot = slotsByZoneID[zoneID],
+              slot.instanceID == expectedSlotID else {
             directReading = false
             return
         }
@@ -3624,13 +3656,30 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func takeDirectReadToken(for slot: ZoneSlot) async {
         defer { directReading = false }
-        if let error = await takeDirectReadTokenCore(for: slot) {
-            await handleDirectReadTokenFailure(error, in: slot)
+        guard hasActiveEngineForTokenTake else { return }
+        let engineAtStart = engine
+        let generationAtStart = engineGeneration
+        let expectedSlotID = slot.instanceID
+        let error: Error?
+        #if DEBUG
+        if let testTokenTakeHandler {
+            error = await testTokenTakeHandler(slot.zoneID)
+        } else {
+            error = await takeDirectReadTokenCore(for: slot)
         }
+        #else
+        error = await takeDirectReadTokenCore(for: slot)
+        #endif
+        guard let error,
+              hasActiveEngineForTokenTake,
+              isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+              slotsByZoneID[slot.zoneID]?.instanceID == expectedSlotID else { return }
+        await handleDirectReadTokenFailure(error, in: slot)
     }
 
     @discardableResult
     private func handleDirectReadTokenFailure(_ error: Error, in slot: ZoneSlot) async -> Bool {
+        guard !forgotten else { return false }
         var wantsZoneSave = false
         switch ZoneDirectRead.failure(of: error) {
         case .wait(let seconds):
@@ -3661,7 +3710,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func takeDirectReadTokenCore(for slot: ZoneSlot) async -> Error? {
-        guard let database else { return nil }
+        guard let database, engine != nil, !forgotten else { return nil }
         slot.troubles.began(.fetch)
         var fetchEnded = false
         defer {
@@ -3733,7 +3782,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             fetchEnded = true
             publishIfTroubleChanged()
         } catch {
-            guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+            guard engine != nil,
+                  !forgotten,
+                  isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
                   slotsByZoneID[slot.zoneID] === slot else {
                 return nil
             }
@@ -4424,6 +4475,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func testHandleDirectReadTokenFailure(_ error: Error, in space: SyncSpace) async -> Bool { guard let s = slot(space: space) else { return false }; return await handleDirectReadTokenFailure(error, in: s) }
     func testStartTakingDirectReadToken(for space: SyncSpace) -> Bool { guard let s = slot(space: space) else { return false }; return startTakingDirectReadToken(for: s) }
     func testIsDirectReading() -> Bool { directReading }
+    func testConfigureTokenTake(active: Bool, handler: ((CKRecordZone.ID) async -> Error?)?) { testSimulatedTokenTakeEngineActive = active; testTokenTakeHandler = handler }
+    func testTokenTakeContext(forZoneID zoneID: CKRecordZone.ID) -> (generation: UInt64, slotID: UUID)? { guard let s = slotsByZoneID[zoneID] else { return nil }; return (engineGeneration, s.instanceID) }
+    func testRunDetachedTokenTakeEntry(forZoneID zoneID: CKRecordZone.ID, expectedGeneration: UInt64, expectedSlotID: UUID) async { directReading = true; await takeDirectReadToken(forZoneID: zoneID, expectedEngine: engine, expectedGeneration: expectedGeneration, expectedSlotID: expectedSlotID) }
     #endif
 
     private func shouldEndCircleForZoneGone(slot: ZoneSlot, isUserDeletedZone: Bool) -> Bool {
