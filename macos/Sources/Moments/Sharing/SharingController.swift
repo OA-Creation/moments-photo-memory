@@ -128,6 +128,12 @@ final class SharingController {
         get { debugDailyCirclesOverride.withLock { $0 } }
         set { debugDailyCirclesOverride.withLock { $0 = newValue } }
     }
+    /// Thread-safe override for ``CoupleRitualsFlag/isEnabled`` without touching `UserDefaults.standard`.
+    @ObservationIgnored private let debugCoupleRitualsOverride = OSAllocatedUnfairLock<Bool?>(initialState: nil)
+    var testCoupleRitualsEnabled: Bool? {
+        get { debugCoupleRitualsOverride.withLock { $0 } }
+        set { debugCoupleRitualsOverride.withLock { $0 = newValue } }
+    }
     /// Thread-safe override for ``SyncScaleFlag/isEnabled`` without touching `UserDefaults.standard`.
     @ObservationIgnored private let debugSyncScaleOverride = OSAllocatedUnfairLock<Bool?>(initialState: nil)
     var testSyncScaleEnabled: Bool? {
@@ -233,6 +239,15 @@ final class SharingController {
         return { overrideLock.withLock { $0 } ?? DailyCirclesFlag.isEnabled }
         #else
         return { DailyCirclesFlag.isEnabled }
+        #endif
+    }
+
+    private func makeCoupleRitualsEnabledProvider() -> @Sendable () -> Bool {
+        #if DEBUG
+        let overrideLock = debugCoupleRitualsOverride
+        return { overrideLock.withLock { $0 } ?? CoupleRitualsFlag.isEnabled }
+        #else
+        return { CoupleRitualsFlag.isEnabled }
         #endif
     }
 
@@ -1969,6 +1984,11 @@ final class SharingController {
                     try SyncStateStore(folder: SyncStateStore.circleEngineFolder(accountFolder: store.folder, circleID: circleID)).setZonePendingDeletion(pending)
                 }
             },
+            setCircleArrivalsSuppressed: { [weak self] suppressed, zoneID, isSharedDatabase in
+                guard let self else { return }
+                let target = isSharedDatabase ? self.sharedEngine : self.privateEngine
+                await target?.setCircleArrivalsSuppressed(suppressed, zoneID: zoneID)
+            },
             scheduleSync: { [weak self] readZone in _ = self?.scheduleSync(after: 0, readZone: readZone) }
         )
     }
@@ -1984,6 +2004,7 @@ final class SharingController {
         let scope: SyncDatabaseScope = isSharedDatabase ? .sharedDatabase : .privateDatabase
         let excluded: Set<CKRecordZone.ID> = isSharedDatabase ? [] : [ownPreviewsZoneID]
         let flagProvider = makeDailyCirclesEnabledProvider()
+        let ritualsProvider = makeCoupleRitualsEnabledProvider()
         let scaleProvider = makeSyncScaleEnabledProvider()
         let epochProvider = makePartnerTripsEpochProvider()
         let tripsChangedHandler: (@Sendable () -> Void)? = isSharedDatabase ? makePartnerTripsChangedHandler() : nil
@@ -1993,7 +2014,7 @@ final class SharingController {
                 container: modelContainer, database: isSharedDatabase ? cloud.sharedCloudDatabase : cloud.privateCloudDatabase,
                 scope: scope, zones: [registration], excludedZoneIDs: excluded, accounts: accounts, previews: previews,
                 deviceID: deviceID, extraAssetFile: extraAssetFile, storeExtraAsset: storeExtraAsset,
-                dailyCirclesEnabled: flagProvider, scaleEnabled: scaleProvider,
+                dailyCirclesEnabled: flagProvider, coupleRitualsEnabled: ritualsProvider, scaleEnabled: scaleProvider,
                 partnerTripsEpochProvider: epochProvider, onPartnerTripsChanged: tripsChangedHandler
             )
         } else {
@@ -2001,7 +2022,7 @@ final class SharingController {
             engine = try CloudSyncEngine.makeForTesting(
                 container: modelContainer, scope: scope, zones: [registration], excludedZoneIDs: excluded,
                 accounts: accounts, previews: previews, deviceID: deviceID, extraAssetFile: extraAssetFile,
-                storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider, scaleEnabled: scaleProvider,
+                storeExtraAsset: storeExtraAsset, dailyCirclesEnabled: flagProvider, coupleRitualsEnabled: ritualsProvider, scaleEnabled: scaleProvider,
                 partnerTripsEpochProvider: epochProvider, onPartnerTripsChanged: tripsChangedHandler
             )
             #else
@@ -2383,6 +2404,46 @@ final class SharingController {
             }
         }
 
+        // V13 couple rituals (4 tables: MemoryStamp, TimeCapsule, MilestoneDate, WishlistPlace):
+        // remove partner-authored/proposed rows and orphans on removed photos/memories,
+        // keep 100% of this person's own surviving rows, and clear dangling trip links.
+        for stamp in try context.fetch(FetchDescriptor<MemoryStamp>()) {
+            if removedMemoryIDs.contains(stamp.memoryID) || !AuthorNames.isLocal(stamp.accountID) {
+                context.delete(stamp)
+            }
+        }
+
+        let clearedAt = Date.now
+        for capsule in try context.fetch(FetchDescriptor<TimeCapsule>()) {
+            if !AuthorNames.isLocal(capsule.authorAccountID)
+                || capsule.mediaID.map(removedMediaIDs.contains) == true {
+                context.delete(capsule)
+            } else if let tripID = capsule.tripID, removedTripIDs.contains(tripID) {
+                capsule.tripID = nil
+                capsule.updatedAt = clearedAt
+            }
+        }
+
+        for milestone in try context.fetch(FetchDescriptor<MilestoneDate>()) {
+            if !AuthorNames.isLocal(milestone.createdByAccountID) {
+                context.delete(milestone)
+            } else if let tripID = milestone.linkedTripID, removedTripIDs.contains(tripID) {
+                milestone.linkedTripID = nil
+                milestone.updatedAt = clearedAt
+                milestone.updatedBy = MomentsAccount.localID
+            }
+        }
+
+        for place in try context.fetch(FetchDescriptor<WishlistPlace>()) {
+            if !AuthorNames.isLocal(place.proposedByAccountID) {
+                context.delete(place)
+            } else if let tripID = place.visitedTripID, removedTripIDs.contains(tripID) {
+                place.visitedTripID = nil
+                place.updatedAt = clearedAt
+                place.updatedBy = MomentsAccount.localID
+            }
+        }
+
         if !removedMediaIDs.isEmpty {
             for face in try context.fetch(FetchDescriptor<FaceObservation>())
             where removedMediaIDs.contains(face.mediaID) {
@@ -2641,6 +2702,7 @@ final class SharingController {
         }
 
         let dailyCirclesProvider = makeDailyCirclesEnabledProvider()
+        let coupleRitualsProvider = makeCoupleRitualsEnabledProvider()
         let scaleProvider = makeSyncScaleEnabledProvider()
         let epochProvider = makePartnerTripsEpochProvider()
         let tripsChangedHandler = makePartnerTripsChangedHandler()
@@ -2657,6 +2719,7 @@ final class SharingController {
             extraAssetFile: ownExtraAssetFile,
             storeExtraAsset: ownStoreExtraAsset,
             dailyCirclesEnabled: dailyCirclesProvider,
+            coupleRitualsEnabled: coupleRitualsProvider,
             scaleEnabled: scaleProvider,
             partnerTripsEpochProvider: epochProvider
         )
@@ -2672,6 +2735,7 @@ final class SharingController {
             extraAssetFile: extraAssetFile,
             storeExtraAsset: storeExtraAsset,
             dailyCirclesEnabled: dailyCirclesProvider,
+            coupleRitualsEnabled: coupleRitualsProvider,
             scaleEnabled: scaleProvider,
             partnerTripsEpochProvider: epochProvider,
             onPartnerTripsChanged: tripsChangedHandler
@@ -3145,17 +3209,27 @@ extension SharingController {
     func labInvite(account: String, tripIDs: Set<String>) async throws -> URL {
         guard let cloud else { throw SharingError.notReady }
         var share = try await makeShare(tripIDs: tripIDs)
-        let isEmail = account.contains("@")
+        let userRecordPrefix = "userRecordID:"
+        let userRecordID = account.hasPrefix(userRecordPrefix)
+            ? String(account.dropFirst(userRecordPrefix.count))
+            : nil
+        let isEmail = userRecordID == nil && account.contains("@")
         let wanted = isEmail ? account.lowercased() : Self.labDigits(account)
         let alreadyIn = share.participants.contains { participant in
-            guard participant.role != .owner, let lookup = participant.userIdentity.lookupInfo else { return false }
+            guard participant.role != .owner else { return false }
+            if let userRecordID {
+                return participant.userIdentity.userRecordID?.recordName == userRecordID
+            }
+            guard let lookup = participant.userIdentity.lookupInfo else { return false }
             return isEmail
                 ? lookup.emailAddress?.lowercased() == wanted
                 : lookup.phoneNumber.map(Self.labDigits) == wanted
         }
         if !alreadyIn {
             let participant: CKShare.Participant
-            if isEmail {
+            if let userRecordID {
+                participant = try await cloud.shareParticipant(forUserRecordID: CKRecord.ID(recordName: userRecordID))
+            } else if isEmail {
                 participant = try await cloud.shareParticipant(forEmailAddress: account)
             } else {
                 participant = try await cloud.shareParticipant(forPhoneNumber: account)

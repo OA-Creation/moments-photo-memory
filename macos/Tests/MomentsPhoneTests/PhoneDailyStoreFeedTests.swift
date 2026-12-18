@@ -542,4 +542,36 @@ final class PhoneDailyStoreFeedTests: XCTestCase {
         XCTAssertEqual(DailyFeedDisplay.headerSubtitle(timestamp: "12m ago", placeName: "Harbor overlook", aiPlaceName: "Harbor overlook"), "12m ago")
         XCTAssertEqual(DailyFeedDisplay.headerSubtitle(timestamp: "12m ago", placeName: "Harbor walk", aiPlaceName: "Harbor overlook"), "12m ago · Harbor walk")
     }
+
+    func testDailyNotificationDeepLinkRoutesDirectlyToRecentDailyFeed() throws {
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters,
+            dailyDefaults: makeIsolatedDefaults(),
+            dailyCirclesEnabled: { true }
+        )
+        let router = PhoneRouter()
+        router.tab = .chapters
+        router.isShowingSettings = true
+        router.showMomentsPeopleFilter()
+        router.tab = .chapters
+        router.isShowingSettings = true
+
+        let link = try XCTUnwrap(PageLink(notification: [PageLink.notificationDailyMomentKey: "dm-deep-1"]))
+
+        // Flag off: rejects .daily link without switching tabs or pushing DailyFeedPage, and clears pending.
+        router.hold(link)
+        XCTAssertFalse(router.open(link, in: session.shelf, dailyCirclesEnabled: false))
+        XCTAssertEqual(router.tab, .chapters)
+        XCTAssertTrue(router.recentPath.isEmpty)
+        XCTAssertTrue(router.isShowingSettings)
+        XCTAssertNil(router.pending)
+
+        // Flag on: clears settings, filter request, and pending, then opens DailyFeedPage on Recent.
+        XCTAssertTrue(router.open(link, in: session.shelf, dailyCirclesEnabled: true))
+        XCTAssertEqual(router.tab, .recent)
+        XCTAssertEqual(router.recentPath, [.dailyFeed(momentID: "dm-deep-1")])
+        XCTAssertFalse(router.isShowingSettings)
+        XCTAssertNil(router.pendingMomentsFilterRequest)
+        XCTAssertNil(router.pending)
+    }
 }

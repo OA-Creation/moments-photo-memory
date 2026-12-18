@@ -20,6 +20,8 @@ struct PhoneShowcase: View {
         case cards
         case plane
         case quickSend = "quick-send"
+        case recipientSheet = "recipient-sheet"
+        case circleSheet = "circle-sheet"
         case sheet
 
         var id: String { rawValue }
@@ -41,6 +43,14 @@ struct PhoneShowcase: View {
 
     private let sections: [Section] = PhoneShowcase.requestedSection.map { (section: Section) in [section] } ?? Section.allCases
     @State private var showsSheet = false
+    @State private var showcaseRecipientState = DailyQuickSendState(
+        hasPartnerShare: true,
+        circles: [
+            DailyRecipientOption(recipient: .circle(id: "friends"), name: "Close Friends", kind: .group, memberCount: 3, avatarInitials: ["J", "M"], lastSentAt: .now),
+            DailyRecipientOption(recipient: .circle(id: "family"), name: "Family", kind: .group, memberCount: 3, avatarInitials: ["M", "D"])
+        ],
+        coupleOption: DailyRecipientOption(recipient: .couple, name: String(localized: "Us", table: "Recent"), kind: .couple, memberCount: 2, avatarInitials: ["M", "L"])
+    )
 
     var body: some View {
         TabView {
@@ -56,11 +66,27 @@ struct PhoneShowcase: View {
         }
         .phoneTabBar()
         .sheet(isPresented: $showsSheet) {
-            ShowcaseSheet(close: { showsSheet = false })
+            if sections == [.recipientSheet] {
+                RecipientPickerSheet(
+                    state: $showcaseRecipientState,
+                    avatarsByRecipient: [.couple: [SyntheticFace.image(0), SyntheticFace.image(1)], .circle(id: "friends"): [SyntheticFace.image(2), SyntheticFace.image(1)]],
+                    onCreateCircle: {}, onShareExternalCard: {}, onConfirm: { showsSheet = false }, onClose: { showsSheet = false }
+                )
                 .presentationDetents([.medium, .large])
+            } else if sections == [.circleSheet] {
+                CircleManageSheet(
+                    mode: .create(sendAfterCreating: true), circles: [],
+                    onCreate: { PhoneDailyCircleInfo(id: "new", name: $0, kind: .group, iconGlyph: "", isOwnedByMe: true, members: [], lastSentAt: nil) },
+                    onInvite: { _ in }, onRemoveMember: { _, _ in }, onLeave: { _ in }, onDissolve: { _ in }, onClose: { showsSheet = false }
+                )
+                .presentationDetents([.medium, .large])
+            } else {
+                ShowcaseSheet(close: { showsSheet = false })
+                    .presentationDetents([.medium, .large])
+            }
         }
         .task {
-            if sections == [.sheet] { showsSheet = true }
+            if sections == [.sheet] || sections == [.recipientSheet] || sections == [.circleSheet] { showsSheet = true }
         }
     }
 
@@ -90,6 +116,7 @@ struct PhoneShowcase: View {
         case .cards: ShowcaseCards()
         case .plane: ShowcasePlane()
         case .quickSend: ShowcaseQuickSend()
+        case .recipientSheet, .circleSheet: ShowcaseQuickSend()
         case .sheet: ShowcaseHeading(title: "Sheet", note: "PhoneNavigationSheet, PhoneSheetPage, phoneGroup") {
             PhoneActionButton("Settings", kind: .plain, size: .small) { showsSheet = true }
         }

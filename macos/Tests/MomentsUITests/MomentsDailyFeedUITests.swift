@@ -1,0 +1,136 @@
+import XCTest
+
+/// Mac UI tests for S6-Mac light daily feed inside the Recent page:
+/// - Daily feed shows translated German partner post + Show original toggle.
+/// - Circle filter pills switch between Just us, Berlin Crew, and All.
+/// - Like toggle and inline reply persist in place.
+/// - Small groups sheet lists Just us and joined circles with members.
+/// - One-tap "+ Keep in Chapter" promotes own daily moment into its chapter.
+final class MomentsDailyFeedUITests: XCTestCase {
+    private let timeout: TimeInterval = 12
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    private func launchDailyFeedApp(language: String = "zh-Hans") -> XCUIApplication {
+        let locale = language == "zh-Hans" ? "zh_CN" : language
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-MomentsUITesting",
+            "-MomentsDailyCircles", "YES",
+            "-MomentsUITestTranslation",
+            "-MomentsUITestMacDailyFeed",
+            "-AppleLanguages", "(\(language))",
+            "-AppleLocale", locale,
+        ]
+        app.launch()
+        app.activate()
+        app.assertForeground()
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout), "Moments window did not open")
+        XCTAssertTrue(find(app, "recent.page").exists, "App should open on Recent page")
+        XCTAssertTrue(find(app, "recent.daily").exists, "Daily feed should appear on Recent page")
+        return app
+    }
+
+    private func find(_ app: XCUIApplication, _ id: String, timeout: TimeInterval? = nil) -> XCUIElement {
+        let element = app.descendants(matching: .any).matching(identifier: id).firstMatch
+        _ = element.waitForExistence(timeout: timeout ?? self.timeout)
+        return element
+    }
+
+    private func capture(_ app: XCUIApplication, named name: String) {
+        let shot = app.windows.firstMatch.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testDailyFeedFilterTranslateLikeReplyAndQuickPromote() {
+        let app = launchDailyFeedApp()
+
+        // 1. Partner German daily post translates into Chinese and toggles back to German original.
+        let partnerText = find(app, "recent.daily.moment.demo-daily-partner-1.remark.text")
+        XCTAssertTrue(partnerText.exists, "Seeded partner daily moment should appear")
+        let translatedPredicate = NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "肉桂卷", "肉桂卷")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: translatedPredicate, object: partnerText)], timeout: timeout),
+            .completed,
+            "Partner German daily post should auto-translate to Chinese"
+        )
+        capture(app, named: "s6-mac-01-daily-feed-translated")
+
+        let toggle = find(app, "recent.daily.moment.demo-daily-partner-1.remark.toggle")
+        XCTAssertTrue(toggle.exists, "Translated daily moment should show Show original toggle")
+        toggle.click()
+        let originalPredicate = NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Zimtschnecken", "Zimtschnecken")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: originalPredicate, object: partnerText)], timeout: timeout),
+            .completed,
+            "Clicking toggle should reveal original German text"
+        )
+        toggle.click()
+
+        // 2. Circle filter switches to Berlin Crew and hides couple moments, then back to All.
+        let berlinPill = find(app, "recent.daily.filter.circle.demo-daily-circle-berlin")
+        XCTAssertTrue(berlinPill.exists, "Friend circle filter pill should appear")
+        berlinPill.click()
+        XCTAssertTrue(find(app, "recent.daily.card.demo-daily-friend-1").exists, "Berlin Crew moment should show")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.daily.card.demo-daily-partner-1").firstMatch.waitForNonExistence(timeout: 4),
+            "Couple moment should hide when filtering by Berlin Crew"
+        )
+        find(app, "recent.daily.filter.all").click()
+        XCTAssertTrue(find(app, "recent.daily.card.demo-daily-partner-1").exists, "All filter should restore couple moment")
+
+        // 3. Like toggle flips state.
+        let likeButton = find(app, "recent.daily.like.demo-daily-partner-1")
+        XCTAssertTrue(likeButton.exists)
+        likeButton.click()
+        let likedPredicate = NSPredicate(format: "value == %@", "liked")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: likedPredicate, object: likeButton)], timeout: 5),
+            .completed,
+            "Clicking Like should mark the moment as liked"
+        )
+
+        // 4. Inline reply submits and appears in the replies box.
+        let replyField = find(app, "recent.daily.replyField.demo-daily-partner-1")
+        XCTAssertTrue(replyField.exists)
+        replyField.click()
+        replyField.typeText("On my way home!\r")
+        let replyLabel = app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "On my way home!", "On my way home!")).firstMatch
+        XCTAssertTrue(replyLabel.waitForExistence(timeout: timeout), "Submitted daily reply should appear on the card")
+
+        // 5. One-tap "+ Keep in Chapter" on own daily moment flips to sage "Kept in" badge.
+        let promoteButton = find(app, "recent.daily.promote.demo-daily-own-1")
+        XCTAssertTrue(promoteButton.exists, "Own daily moment should show + Keep in Chapter button")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.daily.promote.demo-daily-partner-1").firstMatch.exists,
+            "Partner daily moment must not show + Keep in Chapter in S4-1a"
+        )
+        promoteButton.click()
+        XCTAssertTrue(find(app, "recent.daily.promoted.demo-daily-own-1").exists, "Own moment should switch to sage Kept in badge after promotion")
+    }
+
+    func testDailyGroupsSheetShowsCirclesAndMembers() {
+        let app = launchDailyFeedApp()
+
+        let manageButton = find(app, "recent.daily.manageGroups")
+        XCTAssertTrue(manageButton.exists, "Manage small groups button should appear in daily header")
+        manageButton.click()
+
+        XCTAssertTrue(find(app, "daily.groups.sheet").exists, "Small groups PaperSheet should open")
+        XCTAssertTrue(find(app, "daily.groups.justUs").exists, "Just us row should appear")
+        XCTAssertTrue(find(app, "daily.groups.item.demo-daily-circle-berlin").exists, "Seeded Berlin Crew circle should appear")
+        XCTAssertTrue(find(app, "daily.groups.leave.demo-daily-circle-berlin").exists, "Joined circle should offer Leave group action")
+        capture(app, named: "s6-mac-02-small-groups-sheet")
+
+        find(app, "daily.groups.done").click()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "daily.groups.sheet").firstMatch.waitForNonExistence(timeout: 5),
+            "Done should close the small groups sheet"
+        )
+    }
+}

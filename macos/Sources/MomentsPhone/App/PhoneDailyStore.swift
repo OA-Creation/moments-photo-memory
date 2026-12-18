@@ -48,6 +48,8 @@ final class PhoneDailyStore {
     private(set) var revision = 0
     private(set) var bindingsRevision = 0
     private(set) var isLockedForForeignAccount = false
+    /// S5a-3 quick-send / circle / face-binding coordinator (additive; does not alter existing members).
+    var quickSend: PhoneDailyQuickSend?
 
     var isDailyCirclesEnabled: Bool { dailyCirclesEnabledProvider() }
     var isBindingsAvailable: Bool { isDailyCirclesEnabled && !isLockedForForeignAccount && !isAccountLockedProvider() }
@@ -161,6 +163,7 @@ final class PhoneDailyStore {
             if !bindingCircles.isEmpty || !personBindings.isEmpty {
                 bindingCircles = []; personBindings = PersonRecipientBindings(); bindingsRevision &+= 1
             }
+            quickSend?.refreshCircles()
             return
         }
         let readContext = ModelContext(container)
@@ -244,6 +247,7 @@ final class PhoneDailyStore {
         }
         moments = DailyFeedModel.orderedNewestFirst(projected) { $0.feedSummary }
         revision &+= 1
+        quickSend?.refreshCircles()
     }
 
     func moment(id: String) -> PhoneDailyMoment? {

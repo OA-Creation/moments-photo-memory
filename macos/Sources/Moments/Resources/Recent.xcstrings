@@ -1,6 +1,94 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ (%@) replied in Daily" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ (%2$@) hat im Alltag geantwortet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ (%2$@) replied in Daily"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@（%2$@）在日常里留了言"
+          }
+        }
+      }
+    },
+    "%@ (%@) shared a photo" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ (%2$@) hat ein Foto geteilt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ (%2$@) shared a photo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@（%2$@）分享了一张照片"
+          }
+        }
+      }
+    },
+    "%@ replied in Daily" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ hat im Alltag geantwortet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ replied in Daily"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@在日常里留了言"
+          }
+        }
+      }
+    },
+    "%@ shared a photo" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ hat ein Foto geteilt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ shared a photo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@分享了一张照片"
+          }
+        }
+      }
+    },
     "%@ · Editable within 24 hours" : {
       "localizations" : {
         "de" : {
@@ -164,6 +252,58 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld 人"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld new daily shares" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld neues Alltagsfoto"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld neue Alltagsfotos"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld new daily share"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld new daily shares"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld 条新日常分享"
                 }
               }
             }
@@ -789,6 +929,28 @@
         }
       }
     },
+    "Choose a place, walk, or song to start your memory. Only what you pick is shared with Moments." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähl einen Ort, Spaziergang oder Song als Anfang für deine Erinnerung. Nur deine Auswahl wird an Moments weitergegeben."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a place, walk, or song to start your memory. Only what you pick is shared with Moments."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选一段外出、散步或听过的歌作为开头，只有你选中的内容会传给 Moments。"
+          }
+        }
+      }
+    },
     "Choose recipients" : {
       "localizations" : {
         "de" : {
@@ -965,6 +1127,72 @@
         }
       }
     },
+    "Could not update circle. Check iCloud and try again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gruppe konnte nicht aktualisiert werden. Prüfe iCloud und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not update circle. Check iCloud and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能更新小群，请检查 iCloud 后重试。"
+          }
+        }
+      }
+    },
+    "Couldn’t keep this photo in the chapter right now." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Foto konnte gerade nicht ins Kapitel gelegt werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t keep this photo in the chapter right now."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂时没能把这张照片收进篇章，请稍后再试。"
+          }
+        }
+      }
+    },
+    "Couldn’t update this small group right now." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese kleine Gruppe konnte gerade nicht aktualisiert werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t update this small group right now."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂时没能更新这个小群，请稍后再试。"
+          }
+        }
+      }
+    },
     "Create Circle" : {
       "localizations" : {
         "de" : {
@@ -1049,6 +1277,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新建一个小群，和好朋友或家人随时分享日常照片。"
+          }
+        }
+      }
+    },
+    "Created by you" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Von dir erstellt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Created by you"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由你创建"
           }
         }
       }
@@ -1295,6 +1545,50 @@
         }
       }
     },
+    "Dissolve Group" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gruppe auflösen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dissolve Group"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解散小群"
+          }
+        }
+      }
+    },
+    "Dissolve group…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gruppe auflösen …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dissolve group…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解散小群…"
+          }
+        }
+      }
+    },
     "Dissolve “%@”?" : {
       "localizations" : {
         "de" : {
@@ -1339,6 +1633,28 @@
         }
       }
     },
+    "From your suggestion" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aus deinem Vorschlag"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "From your suggestion"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来自你选的灵感"
+          }
+        }
+      }
+    },
     "Gentle reminder the day before" : {
       "localizations" : {
         "de" : {
@@ -1357,6 +1673,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "纪念日前一天轻提醒"
+          }
+        }
+      }
+    },
+    "Ideas from your iPhone…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ideen von deinem iPhone …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ideas from your iPhone…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从 iPhone 找点灵感…"
           }
         }
       }
@@ -1493,6 +1831,50 @@
         }
       }
     },
+    "Its daily photos will be removed from this Mac. Anything you already kept in a chapter stays." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Alltagsfotos dieser Gruppe werden von diesem Mac entfernt. Was du bereits in ein Kapitel gelegt hast, bleibt erhalten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Its daily photos will be removed from this Mac. Anything you already kept in a chapter stays."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个小群里的日常照片会从这台 Mac 移除，已经收进篇章的照片不受影响。"
+          }
+        }
+      }
+    },
+    "Joined" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beigetreten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Joined"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已加入"
+          }
+        }
+      }
+    },
     "Jot down" : {
       "localizations" : {
         "de" : {
@@ -1555,6 +1937,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "随手记下以后想去看看的地方。"
+          }
+        }
+      }
+    },
+    "Just us" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur wir zwei"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Just us"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我们俩"
           }
         }
       }
@@ -1823,6 +2227,50 @@
         }
       }
     },
+    "Leave Group" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gruppe verlassen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leave Group"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出小群"
+          }
+        }
+      }
+    },
+    "Leave group…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gruppe verlassen …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Leave group…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出小群…"
+          }
+        }
+      }
+    },
     "Leave “%@”?" : {
       "localizations" : {
         "de" : {
@@ -1933,6 +2381,28 @@
         }
       }
     },
+    "Manage small groups" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kleine Gruppen verwalten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manage small groups"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理小群"
+          }
+        }
+      }
+    },
     "Mark all read" : {
       "localizations" : {
         "de" : {
@@ -1973,6 +2443,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "本机识别到%@ · 已自动预选（点 × 可移出）"
+          }
+        }
+      }
+    },
+    "Member" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mitglied"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Member"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "成员"
           }
         }
       }
@@ -2153,6 +2645,94 @@
         }
       }
     },
+    "New photo in %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neues Foto in %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New photo in %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@有新照片"
+          }
+        }
+      }
+    },
+    "New photo in Daily" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neues Foto im Alltag"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New photo in Daily"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日常有新照片"
+          }
+        }
+      }
+    },
+    "New reply in %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neue Antwort in %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New reply in %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@有新留言"
+          }
+        }
+      }
+    },
+    "New reply in Daily" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neue Antwort im Alltag"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New reply in Daily"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "日常有新留言"
+          }
+        }
+      }
+    },
     "Next anniversary" : {
       "localizations" : {
         "de" : {
@@ -2219,6 +2799,28 @@
         }
       }
     },
+    "No daily moments from iPhone yet." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch keine Alltagsfotos vom iPhone."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No daily moments from iPhone yet."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手机上还没有发来日常近照。"
+          }
+        }
+      }
+    },
     "No daily shares yet" : {
       "localizations" : {
         "de" : {
@@ -2237,6 +2839,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还没有日常分享"
+          }
+        }
+      }
+    },
+    "No moments in this group yet." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "In dieser Gruppe gibt es noch keine Alltagsfotos."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No moments in this group yet."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这个小群里还没有日常近照。"
           }
         }
       }
@@ -2545,6 +3169,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "先打开一次 Moments，这里就会列出你的篇章。"
+          }
+        }
+      }
+    },
+    "Open Moments to see it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne Moments, um es zu sehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Moments to see it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 Moments 查看。"
           }
         }
       }
@@ -2923,6 +3569,28 @@
         }
       }
     },
+    "Recent moments shared from iPhone" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gerade vom iPhone geteilt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recent moments shared from iPhone"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "手机刚发来的近照"
+          }
+        }
+      }
+    },
     "Remove %@" : {
       "localizations" : {
         "de" : {
@@ -2963,6 +3631,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "移出成员"
+          }
+        }
+      }
+    },
+    "Remove “%@”?" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ entfernen?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Remove “%@”?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要移出「%@」吗？"
           }
         }
       }
@@ -3583,6 +4273,50 @@
         }
       }
     },
+    "Shared with your partner" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit deinem Partner geteilt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shared with your partner"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "与对方共享"
+          }
+        }
+      }
+    },
+    "Shared with “%@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geteilt mit „%@“"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shared with “%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发给「%@」"
+          }
+        }
+      }
+    },
     "Short note (optional)" : {
       "localizations" : {
         "de" : {
@@ -3627,6 +4361,28 @@
         }
       }
     },
+    "Show %lld more replies" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld weitere Antworten anzeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show %lld more replies"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "展开其余 %lld 条留言"
+          }
+        }
+      }
+    },
     "Show another year" : {
       "localizations" : {
         "de" : {
@@ -3645,6 +4401,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "换看另一年"
+          }
+        }
+      }
+    },
+    "Show fewer replies" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weniger Antworten anzeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show fewer replies"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "收起留言"
           }
         }
       }
@@ -3715,6 +4493,50 @@
         }
       }
     },
+    "Small groups" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kleine Gruppen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Small groups"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "小群"
+          }
+        }
+      }
+    },
+    "Small groups you create or join on iPhone appear here." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kleine Gruppen, die du auf dem iPhone erstellst oder denen du beitrittst, erscheinen hier."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Small groups you create or join on iPhone appear here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你在手机上创建或加入的小群会显示在这里。"
+          }
+        }
+      }
+    },
     "Start date" : {
       "localizations" : {
         "de" : {
@@ -3737,6 +4559,28 @@
         }
       }
     },
+    "Stays in Daily until you add it to a chapter." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bleibt im Alltag, bis du es einem Kapitel hinzufügst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stays in Daily until you add it to a chapter."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只留在日常里，不会自动混进篇章。"
+          }
+        }
+      }
+    },
     "Suggested by date" : {
       "localizations" : {
         "de" : {
@@ -3755,6 +4599,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "按日期推荐"
+          }
+        }
+      }
+    },
+    "They will no longer see new photos in this small group. Anything already kept in a chapter stays." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Person sieht keine neuen Fotos in dieser kleinen Gruppe mehr. Was bereits in einem Kapitel liegt, bleibt erhalten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "They will no longer see new photos in this small group. Anything already kept in a chapter stays."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移出后对方将不再看到这个小群的新照片，已经收进篇章的照片不受影响。"
           }
         }
       }
@@ -3799,6 +4665,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所有成员的日常流都会移除这个小群及其日常照片，已收进篇章的副本不受影响。"
+          }
+        }
+      }
+    },
+    "This removes the small group for everyone. Anything already kept in a chapter stays." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dadurch wird die kleine Gruppe für alle aufgelöst. Was bereits in einem Kapitel liegt, bleibt erhalten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This removes the small group for everyone. Anything already kept in a chapter stays."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这会为所有成员解散这个小群，已经收进篇章的照片不受影响。"
           }
         }
       }

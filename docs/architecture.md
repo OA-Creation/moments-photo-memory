@@ -199,7 +199,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/People` | Finding and recognizing faces (bundled SFace model), the People screen, relations, groups, the stored People answers |
 | `macos/Sources/Moments/Places` | Known and frequent places, Set Location, place names as shown, place search, the Places view model, loading the built-in offline map |
 | `macos/Sources/Moments/Postcards` | The print-ready postcard sheet and its renderer |
-| `macos/Sources/Moments/Recent` | Mac Recent page (`MacRecentView.swift`, centralised landing/single-person rules in `MacRecentPolicy`) and shared `OnThisDayCard.swift` / `OnThisDayEngine` driven by `TodayCardPolicy` |
+| `macos/Sources/Moments/Recent` | Mac Recent page (`MacRecentView.swift`, centralised landing/single-person rules in `MacRecentPolicy`), light daily feed (`MacDailyFeedModel.swift`, `MacDailyFeedView.swift`, `MacDailyCirclesSheet.swift`), and shared `OnThisDayCard.swift` / `OnThisDayEngine` driven by `TodayCardPolicy` |
 | `macos/Sources/Moments/Settings` | The Settings window (one page), app language, About, Send Diagnostics |
 | `macos/Sources/Moments/Sharing` | Two-person sharing over CloudKit: the sync engine per database and its direct read of the zone (Sync now, coming to the front), record coding, applying what arrives, previews sent to the partner, the Sharing settings page, notifications, the sharing lab's remote |
 | `macos/Sources/Moments/Stacks` | Bursts of near-identical photos shown as one stack |
@@ -260,6 +260,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Stacks` | Which photos form a burst |
 | `macos/MomentsCore/Sources/MomentsCore/Sync` | The sync model: record schema, records, merge rules, the coordinator, the pending queue, engine state, what is shared, joining the partner's photos, what each person's own zone holds and how it is spelled in CloudKit, the order of leaving or ending a share, an in-memory server for tests |
 | `macos/MomentsCore/Sources/MomentsCore/Translation` | Translation pure logic: target-language resolution, language-detection guards, mixed-language splitting, glossary and emoji protection, cache keys, translation engine protocol, strict cloud AI prompt (`AITranslationPrompt`), and output integrity guard (`AITranslationGuard`) |
+| `macos/MomentsCore/Sources/MomentsCore/Voice` | Voice memories pure logic: duration and byte caps (`VoiceMemoryRules`), 48-bin waveform normalization (`WaveformBins`), own-vs-cache backup and pinned LRU eviction policy (`VoiceCachePolicy`), and local-only transcript working state (`VoiceTranscriptState`) |
 | `macos/MomentsCore/Sources/MomentsCore/Weather` | Historical weather pure logic: 0.1-degree (~10 km) coarse coordinate truncation (`CoarseGeoCoordinate`), calendar-day cache keys and minimal outbound request (`WeatherQueryKey`, `WeatherRequest`), and normalized weather condition/day snapshot (`WeatherConditionKind`, `DayWeatherSnapshot`) |
 | `macos/MomentsCore/Sources/MomentsCore/Widgets` | App Group channel layout, versioned widget snapshot model, strict lock-screen privacy redaction (`LockScreenRedactedWidgetSnapshot`), deep links, and read-only snapshot loader shared by both apps and widget extensions |
 <!-- end directories -->
