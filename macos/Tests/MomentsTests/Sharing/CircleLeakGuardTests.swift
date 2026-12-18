@@ -31,7 +31,7 @@ final class CircleLeakGuardTests: XCTestCase {
 
     private static let dailyTypes: Set<SyncRecordType> = [.circleMeta, .dailyMoment, .dailyReply, .dailyReaction]
     private static let sharedDailyTypes: [SyncRecordType] = [.dailyMoment, .dailyReply, .dailyReaction]
-    private static let coupleRitualTypes: [SyncRecordType] = [.memoryStamp, .timeCapsule]
+    private static let coupleRitualTypes: [SyncRecordType] = [.memoryStamp, .timeCapsule, .milestoneDate, .wishlistPlace]
     private static let legacySharedTypes: [SyncRecordType] = [
         .place, .tag, .trip, .mediaItem, .previewAsset, .memory, .memoryRevision,
         .mediaTag, .favorite, .placeOverride, .userGroup, .userGroupItem,
@@ -116,7 +116,7 @@ final class CircleLeakGuardTests: XCTestCase {
 
     func testEveryNonDailyTypeIsBlockedOutboundInCircleSpace() throws {
         let nonDaily = SyncRecordType.allCases.filter { !Self.dailyTypes.contains($0) }
-        XCTAssertEqual(nonDaily.count, 22)
+        XCTAssertEqual(nonDaily.count, 24)
         XCTAssertEqual(CloudKitRecordCoding.circleAllowedTypes, Self.dailyTypes)
         XCTAssertEqual(SyncWireNames.circleAllowedTypes, Self.dailyTypes)
 
@@ -146,7 +146,7 @@ final class CircleLeakGuardTests: XCTestCase {
 
     func testEveryNonDailyTypeIsBlockedInboundInCircleSpace() {
         let nonDaily = SyncRecordType.allCases.filter { !Self.dailyTypes.contains($0) }
-        XCTAssertEqual(nonDaily.count, 22)
+        XCTAssertEqual(nonDaily.count, 24)
 
         for type in nonDaily {
             let id = "blocked-in-\(type.rawValue.lowercased())"

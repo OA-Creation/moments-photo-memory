@@ -456,8 +456,11 @@ public final class SyncCoordinator {
                 return false
             }
         }()
-        let joinsAsStandaloneCoupleRitual = space == .shared && coupleRitualsEnabled()
-            && record.type == .timeCapsule && ref(record, "mediaID") == nil
+        let joinsAsStandaloneCoupleRitual = space == .shared && coupleRitualsEnabled() && (
+            (record.type == .timeCapsule && ref(record, "mediaID") == nil)
+            || record.type == .milestoneDate
+            || record.type == .wishlistPlace
+        )
         guard joinsByDailyMembership || joinsAsStandaloneCoupleRitual || anchors.contains(where: { keys.contains($0) }) else { return false }
         keys.insert(record.key)
         let pulledIn: [SyncRecordType] = [.place, .tag, .userGroup]
@@ -515,7 +518,8 @@ public final class SyncCoordinator {
             if accounts.canEdit(record) { return nil }
             return up([.photoNote], "sourceNoteID")
         case .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook,
-             .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
+             .circleMeta, .dailyMoment, .dailyReply, .dailyReaction,
+             .milestoneDate, .wishlistPlace:
             return nil
         }
     }
@@ -1529,7 +1533,8 @@ public final class SyncCoordinator {
         case .placeNote, .collectionMemory:
             if !accounts.canEdit(record), let id = ref(record, "sourceNoteID") { keys.append(SyncRecordKey(.photoNote, id)) }
         case .mediaItem, .place, .tag, .trip, .userGroup, .person, .peopleGroup, .knownPlaceBook,
-             .circleMeta, .dailyMoment:
+             .circleMeta, .dailyMoment,
+             .milestoneDate, .wishlistPlace:
             break
         }
         return keys
