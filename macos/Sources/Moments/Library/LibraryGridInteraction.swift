@@ -411,10 +411,31 @@ struct LibraryZoomControl: View {
         )
     }
 
+    static let compactToolbarWidthThreshold: CGFloat = 1140
+    static let principalGridToolbarWidthThreshold: CGFloat = 1360
+
+    static func isCompactToolbar(forWindowWidth windowWidth: CGFloat) -> Bool {
+        windowWidth > 0 && windowWidth < compactToolbarWidthThreshold
+    }
+
+    static func sliderWidth(forWindowWidth windowWidth: CGFloat) -> CGFloat {
+        isCompactToolbar(forWindowWidth: windowWidth) ? 44 : 90
+    }
+
+    static func usesCompactBrowseModeSegments(forWindowWidth windowWidth: CGFloat, showsZoomControl: Bool) -> Bool {
+        showsZoomControl && isCompactToolbar(forWindowWidth: windowWidth)
+    }
+
+    static func usesPrincipalBrowseMode(forWindowWidth windowWidth: CGFloat, showsZoomControl: Bool) -> Bool {
+        let minWidth = showsZoomControl ? principalGridToolbarWidthThreshold : compactToolbarWidthThreshold
+        return windowWidth == 0 || windowWidth >= minWidth
+    }
+
     var body: some View {
         let canOut = position > 0
         let canIn = position < steps.count - 1
-        HStack(spacing: 6) {
+        let compact = Self.isCompactToolbar(forWindowWidth: state.windowWidth)
+        HStack(spacing: compact ? 2 : 6) {
             Button { zoom(-1) } label: { Image(systemName: "minus.magnifyingglass") }
                 .disabled(!canOut)
                 .help(String(localized: "Smaller thumbnails (⌘−)"))
@@ -424,7 +445,8 @@ struct LibraryZoomControl: View {
                 value: Self.sliderBinding(steps: steps, position: position, chosen: chosenBinding),
                 in: 0...Double(max(steps.count - 1, 1))
             )
-            .frame(width: 90)
+            .controlSize(compact ? .small : .regular)
+            .frame(width: Self.sliderWidth(forWindowWidth: state.windowWidth))
             .accessibilityLabel(String(localized: "Thumbnail size"))
             .accessibilityIdentifier("library.zoom")
             Button { zoom(1) } label: { Image(systemName: "plus.magnifyingglass") }

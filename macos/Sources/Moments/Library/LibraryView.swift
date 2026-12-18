@@ -1039,19 +1039,11 @@ struct LibraryView: View {
         .task { if VoiceMemoriesFlag.isEnabled { MacVoiceSession.shared.refreshVoicePresence(in: modelContext) } }
         .reportsLibraryGridColumns(to: state)
         .toolbar {
-            if selection.libraryScope == nil {
-                ToolbarItem(placement: .principal) {
-                    Picker(String(localized: "View mode", table: "MainWindow"), selection: browseModeBinding) {
-                        Text(String(localized: "Grid", table: "MainWindow")).tag(MomentsBrowseMode.grid)
-                        Text(String(localized: "Calendar", table: "MainWindow")).tag(MomentsBrowseMode.calendar)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .accessibilityIdentifier("library.browseMode")
-                }
-            }
             if effectiveBrowseMode.showsZoomControl {
                 ToolbarItem(placement: .primaryAction) { LibraryZoomControl(state: state) }
+            }
+            if selection.libraryScope == nil {
+                LibraryBrowseModeToolbarContent(selection: browseModeBinding, state: state, effectiveBrowseMode: effectiveBrowseMode)
             }
         }
         .modifier(LibrarySearchField(query: queryBinding))
@@ -4661,5 +4653,46 @@ final class LibraryRowsMemo {
             }
         }
         return (memories: memories, overrides: overrides)
+    }
+}
+
+/// Isolates Grid | Calendar placement from `LibraryView.body`: keeps approved `.principal` on wide windows and falls back to `.automatic` only when narrow widths need room for Search.
+private struct LibraryBrowseModeToolbarContent: ToolbarContent {
+    @Binding var selection: MomentsBrowseMode
+    let state: LibraryViewState
+    let effectiveBrowseMode: MomentsBrowseMode
+
+    var body: some ToolbarContent {
+        let showsZoom = effectiveBrowseMode.showsZoomControl
+        if LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: state.windowWidth, showsZoomControl: showsZoom) {
+            ToolbarItem(placement: .principal) {
+                LibraryBrowseModePicker(selection: $selection, compact: false)
+            }
+        } else {
+            ToolbarItem(placement: .automatic) {
+                LibraryBrowseModePicker(selection: $selection, compact: LibraryZoomControl.usesCompactBrowseModeSegments(forWindowWidth: state.windowWidth, showsZoomControl: showsZoom))
+            }
+        }
+    }
+}
+
+private struct LibraryBrowseModePicker: View {
+    @Binding var selection: MomentsBrowseMode
+    let compact: Bool
+
+    var body: some View {
+        Picker(String(localized: "View mode", table: "MainWindow"), selection: $selection) {
+            if compact {
+                Label(String(localized: "Grid", table: "MainWindow"), systemImage: "square.grid.2x2").labelStyle(.iconOnly).tag(MomentsBrowseMode.grid)
+                Label(String(localized: "Calendar", table: "MainWindow"), systemImage: "calendar").labelStyle(.iconOnly).tag(MomentsBrowseMode.calendar)
+            } else {
+                Text(String(localized: "Grid", table: "MainWindow")).tag(MomentsBrowseMode.grid)
+                Text(String(localized: "Calendar", table: "MainWindow")).tag(MomentsBrowseMode.calendar)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityIdentifier("library.browseMode")
+        .id(compact)
     }
 }

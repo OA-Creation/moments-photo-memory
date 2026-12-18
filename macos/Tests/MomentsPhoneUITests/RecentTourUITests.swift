@@ -143,6 +143,17 @@ final class RecentTourUITests: PhoneTourCase {
             missing("13", "最近（拆封时光胶囊）", "底栏没有「最近」")
             missing("14", "最近（封进时光胶囊）", "底栏没有「最近」")
         }
+
+        // V14-7b: Recent partner voice memory row with waveform chip + duration + transcript preview.
+        relaunchWithArgs(
+            scenario: "threeChapters",
+            more: ["-MomentsVoiceMemories", "YES", "-MomentsUITestVoiceSeed"]
+        )
+        if openTab("tab.recent") {
+            shot("15", "最近（对方语音动态行）", when: "recent.update.voiceChip", else: "「最近」新动态卡没看到对方语音波形徽标")
+        } else {
+            missing("15", "最近（对方语音动态行）", "底栏没有「最近」")
+        }
         finish()
     }
 

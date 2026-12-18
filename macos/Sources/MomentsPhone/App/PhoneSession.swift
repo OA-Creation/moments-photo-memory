@@ -1,3 +1,6 @@
+#if DEBUG
+import AVFoundation
+#endif
 import CloudKit
 import CoreGraphics
 import Foundation
@@ -90,6 +93,11 @@ final class PhoneSession {
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         translationSessionHost: TranslationSessionHostController,
         translationCoordinator: TranslationCoordinator,
+        voiceAudioStore: VoiceAudioStore? = nil,
+        voiceRecorder: VoiceRecorder? = nil,
+        voicePlayer: VoicePlayer? = nil,
+        voiceTranscriber: VoiceTranscriber? = nil,
+        voiceMicPermission: PhoneMicrophonePermissionClient = .live,
         demo: DemoSeeder.SharedChapters?
     ) {
         self.container = container
@@ -128,6 +136,11 @@ final class PhoneSession {
             notes: notes,
             autosaveDelay: autosaveDelay,
             commentDraftsDefaults: commentDraftsDefaults,
+            voiceAudioStore: voiceAudioStore,
+            voiceRecorder: voiceRecorder,
+            voicePlayer: voicePlayer,
+            voiceTranscriber: voiceTranscriber,
+            voiceMicPermission: voiceMicPermission,
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
@@ -156,7 +169,8 @@ final class PhoneSession {
         dailyDefaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         translationSessionHost: TranslationSessionHostController,
-        translationCoordinator: TranslationCoordinator
+        translationCoordinator: TranslationCoordinator,
+        voiceAudioStore: VoiceAudioStore? = nil
     ) {
         self.container = container
         self.store = store
@@ -193,6 +207,7 @@ final class PhoneSession {
             notes: notes,
             autosaveDelay: autosaveDelay,
             commentDraftsDefaults: commentDraftsDefaults,
+            voiceAudioStore: voiceAudioStore,
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
@@ -378,6 +393,8 @@ final class PhoneSession {
         let dailySendPendingURL = DailySendQueue.pendingStoreURL(
             accountFolder: library.folder.appending(path: "Sync", directoryHint: .isDirectory)
         )
+        let resolvedVoiceAudioStore: VoiceAudioStore = library.folder.standardizedFileURL == MomentsPersistence.defaultStoreFolder().standardizedFileURL
+            ? .shared : VoiceAudioStore(storeFolder: library.folder, platform: .iOS)
         #if DEBUG
         let session = PhoneSession(
             container: container,
@@ -395,6 +412,7 @@ final class PhoneSession {
             dailyCirclesEnabled: resolvedDailyCirclesEnabled,
             translationSessionHost: translationSessionHost,
             translationCoordinator: translationCoordinator,
+            voiceAudioStore: resolvedVoiceAudioStore,
             demo: nil
         )
         #else
@@ -413,7 +431,8 @@ final class PhoneSession {
             dailyDefaults: defaults,
             dailyCirclesEnabled: resolvedDailyCirclesEnabled,
             translationSessionHost: translationSessionHost,
-            translationCoordinator: translationCoordinator
+            translationCoordinator: translationCoordinator,
+            voiceAudioStore: resolvedVoiceAudioStore
         )
         #endif
         session.library = library
@@ -1075,6 +1094,18 @@ final class PhoneSession {
         if arguments.contains("-MomentsPhoneUITestPersonBindings") {
             try Self.seedPersonBindingSamples(context: container.mainContext, includeDailyBindings: isDailyEnabled())
         }
+        let voiceTempDir = FileManager.default.temporaryDirectory.appending(path: "MomentsPhone-UITest-Voice", directoryHint: .isDirectory)
+        let uiVoiceStore = VoiceAudioStore(storeFolder: voiceTempDir, platform: .iOS)
+        let uiVoiceRecorder = VoiceRecorder(
+            backend: PhoneUITestVoiceRecordingBackend(),
+            stagingDirectory: voiceTempDir.appending(path: "Staging", directoryHint: .isDirectory),
+            meterIntervalSeconds: 0.1, observeSystemInterruptions: false
+        )
+        let uiVoicePlayer = VoicePlayer(backend: PhoneUITestVoicePlaybackBackend())
+        let uiVoiceTranscriber = VoiceTranscriber(backend: PhoneUITestVoiceTranscriptionBackend())
+        if VoiceMemoriesFlag.isEnabled && arguments.contains("-MomentsUITestVoiceSeed") {
+            try Self.seedVoiceMemorySamples(context: container.mainContext, voiceRoot: uiVoiceStore.rootFolder)
+        }
         let session = PhoneSession(
             container: container,
             store: store,
@@ -1089,6 +1120,11 @@ final class PhoneSession {
             dailyCirclesEnabled: isDailyEnabled,
             translationSessionHost: translationSessionHost,
             translationCoordinator: translationCoordinator,
+            voiceAudioStore: uiVoiceStore,
+            voiceRecorder: uiVoiceRecorder,
+            voicePlayer: uiVoicePlayer,
+            voiceTranscriber: uiVoiceTranscriber,
+            voiceMicPermission: .alwaysGranted,
             demo: demo
         )
         if let sharingDemoMode {
@@ -1185,6 +1221,34 @@ final class PhoneSession {
         }
         try context.save()
         LibraryDecisions.shared.applyPersistedValue(relationMap, forKey: PeopleDecisionKeys.relations, container: context.container)
+    }
+
+    private static func seedVoiceMemorySamples(context: ModelContext, voiceRoot: URL) throws {
+        TestDataIsolationGuard.assertSafeFileURL(voiceRoot, purpose: "PhoneSession.seedVoice")
+        let tempM4A = FileManager.default.temporaryDirectory.appending(path: "MomentsPhone-UITest-Voice-Seed.m4a")
+        let data = try PhoneUITestVoiceRecordingBackend.writeSyntheticM4A(to: tempM4A)
+        defer { try? FileManager.default.removeItem(at: tempM4A) }
+        let sha = VoiceMemoryRules.sha256Hex(of: data)
+        let bins = WaveformBins.normalize(samples: (0..<48).map { Float(0.25 + 0.65 * abs(sin(Double($0) * 0.45))) })
+        let now = Date()
+        let samples: [(String, String, Bool, Double, String?, String?, TimeInterval)] = [
+            ("demo-voice-D0017-partner", "D0017", false, 27, "Evening breeze by the river and warm lights along the bridge.", "en-US", -720),
+            ("demo-voice-D0017-me", "D0017", true, 38, "Sweet roasted chestnuts in the evening air.", "en-US", -360),
+            ("demo-voice-D0029-me", "D0029", true, 38, "Golden light across the old bridge.", "en-US", -540),
+            ("demo-voice-D0029-partner", "D0029", false, 27, "We stayed until the lanterns came on.", "en-US", -300),
+            ("demo-voice-D0032-partner", "D0032", false, 21, "Secret partner voice note under blind box.", "en-US", -180),
+        ]
+        for (id, mediaID, isOwn, dur, text, loc, offset) in samples {
+            _ = try VoiceAudioStore.storeSyncedAudio(from: tempM4A, voiceID: id, bucket: isOwn ? .own : .cache, durationSeconds: dur, expectedSHA256: sha, in: voiceRoot, platform: .iOS)
+            let created = now.addingTimeInterval(offset)
+            context.insert(VoiceMemory(
+                id: id, mediaID: mediaID, authorAccountID: isOwn ? MomentsAccount.localID : DemoSeeder.demoPartnerAccountID,
+                durationSeconds: dur, byteCount: data.count, audioSHA256: sha, waveformBins: bins,
+                transcript: text, transcriptLocale: loc, transcriptStatusRaw: VoiceTranscriptState.ready.rawValue,
+                createdAt: created, updatedAt: created
+            ))
+        }
+        try context.save()
     }
 
     private static func seedTranslationSamples(context: ModelContext) throws {
@@ -1506,6 +1570,48 @@ private final class SyntheticUITestOrganizer: NoteOrganizing, @unchecked Sendabl
         memory: "",
         memoryScope: "photo"
     )
+}
+
+/// Synthetic zero-microphone voice backends for DEBUG in-memory sessions & UI tests.
+@MainActor
+private final class PhoneUITestVoiceRecordingBackend: VoiceRecordingBackend {
+    private var outputURL: URL?; private var startedAt: Date?; private var tick = 0
+    func prepareAndStart(outputURL: URL, settings: [String: Any]) throws { self.outputURL = outputURL; startedAt = Date(); tick = 0 }
+    func currentTime() -> TimeInterval { startedAt.map { max(0.05, Date().timeIntervalSince($0)) } ?? 0 }
+    func sampleNormalizedPeak() -> Float { tick += 1; return Float(0.25 + 0.65 * abs(sin(Double(tick) * 0.5))) }
+    func finishRecording() -> TimeInterval {
+        let elapsed = max(1.2, currentTime())
+        if let url = outputURL { _ = try? Self.writeSyntheticM4A(to: url) }
+        outputURL = nil; startedAt = nil; return elapsed
+    }
+    func cancelRecording() { if let url = outputURL { try? FileManager.default.removeItem(at: url) }; outputURL = nil; startedAt = nil }
+    static func writeSyntheticM4A(to url: URL) throws -> Data {
+        TestDataIsolationGuard.assertSafeFileURL(url, purpose: "PhoneUITestVoice.m4a")
+        let sr = VoiceMemoryRules.sampleRateHz, frames = AVAudioFrameCount(sr * 0.6)
+        let format = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 1)!
+        let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!; buf.frameLength = frames
+        if let ch = buf.floatChannelData?[0] { for i in 0..<Int(frames) { ch[i] = Float(sin(2 * .pi * 440 * Double(i) / sr) * 0.15) } }
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: VoiceRecorder.encodingSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            try file.write(from: buf)
+        }
+        return try Data(contentsOf: url)
+    }
+}
+
+@MainActor
+private final class PhoneUITestVoicePlaybackBackend: VoicePlaybackBackend {
+    private var pos: TimeInterval = 0
+    func loadAndPlay(fileURL: URL, rate: Float, onDidFinish: @escaping @MainActor () -> Void) throws -> TimeInterval { pos = 0; return 38 }
+    func pause() {}; func resume() -> Bool { true }; func seek(to time: TimeInterval) { pos = time }
+    func setRate(_ rate: Float) {}; func currentTime() -> TimeInterval { pos }; func stop() { pos = 0 }
+}
+
+private struct PhoneUITestVoiceTranscriptionBackend: VoiceTranscriptionBackend {
+    let isPlatformSupported = true
+    func modelStatus(for locale: Locale) async -> VoiceTranscriptionModelStatus { .installed }
+    func downloadModel(for locale: Locale, onProgress: (@Sendable (Double) -> Void)?) async throws -> Bool { true }
+    func transcribeAudioFile(at fileURL: URL, locale: Locale) async throws -> String? { "Synthetic recorded voice memory." }
 }
 #endif
 

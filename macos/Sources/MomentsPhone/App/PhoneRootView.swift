@@ -134,6 +134,11 @@ private struct PhoneSessionView: View {
                 .onChange(of: session.actions.commentsRevision) { (_: Int, _: Int) in
                     checkForNewPartnerActivity()
                 }
+                .onChange(of: session.actions.voiceRevision) { (_: Int, _: Int) in
+                    if session.actions.isVoiceMemoriesEnabled {
+                        checkForNewPartnerActivity()
+                    }
+                }
                 .onChange(of: session.shelf.revision) { (_: Int, _: Int) in
                     checkForNewPartnerActivity()
                     session.daily.refresh()
@@ -784,6 +789,8 @@ enum PhonePartnerActivityTracker {
         var activities: [RecentActivityInput] = []
         let memoryDates: [String: Date] = actions.memoryUpdatedDates()
         let commentsByMemory: [String: [PhoneComment]] = actions.commentsByMemoryID()
+        let voicesByPhoto = actions.voiceRecordsByPhotoID()
+        let voiceEnabled = actions.isVoiceMemoriesEnabled
 
         for card in shelf.cards {
             guard let chapter = shelf.chapter(id: card.id) else { continue }
@@ -795,7 +802,9 @@ enum PhonePartnerActivityTracker {
                     chapterStartDate: chapter.startDate,
                     memoryDates: memoryDates,
                     commentsByMemory: commentsByMemory,
-                    ritualsEnabled: ritualsEnabled
+                    voicesByPhotoID: voicesByPhoto,
+                    ritualsEnabled: ritualsEnabled,
+                    voiceMemoriesEnabled: voiceEnabled
                 ))
             }
         }
@@ -805,7 +814,7 @@ enum PhonePartnerActivityTracker {
     static func partnerActivityIDs(in activities: [RecentActivityInput]) -> Set<String> {
         var ids: Set<String> = []
         for item in activities where !item.isOwn {
-            if !RecentFeed.previewLine(item.text).isEmpty {
+            if item.kind == .voiceMemory || !RecentFeed.previewLine(item.text).isEmpty {
                 ids.insert(item.id)
             }
         }
@@ -823,7 +832,7 @@ enum PhonePartnerActivityTracker {
         let fresh: [RecentActivityInput] = activities.filter { (item: RecentActivityInput) -> Bool in
             guard !item.isOwn,
                   !previousIDs.contains(item.id),
-                  !RecentFeed.previewLine(item.text).isEmpty else {
+                  (item.kind == .voiceMemory || !RecentFeed.previewLine(item.text).isEmpty) else {
                 return false
             }
             return seen.insert(item.id).inserted

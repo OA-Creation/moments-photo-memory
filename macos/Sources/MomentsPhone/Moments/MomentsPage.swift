@@ -117,6 +117,7 @@ struct MomentsPage: View {
             mediaIndexVersion: actions.mediaIndexVersion,
             peopleRevision: people?.revision ?? 0,
             translationRevision: projection.effectiveTranslationRevision,
+            voiceRevision: actions.isVoiceMemoriesEnabled ? actions.voiceRevision : 0,
             noSharedChapters: shelfState == .noSharedChapters,
             calendarKey: calendarKey
         )
@@ -953,6 +954,7 @@ struct MomentsInputsCacheKey: Equatable, Hashable, Sendable {
     let mediaIndexVersion: RecentMediaIndexVersion
     let peopleRevision: Int
     var translationRevision: Int = 0
+    var voiceRevision: Int = 0
     let noSharedChapters: Bool
     let calendarKey: MomentsGridCalendarKey
 }
