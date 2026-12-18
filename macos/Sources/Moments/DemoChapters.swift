@@ -161,9 +161,15 @@ extension DemoSeeder {
             ("D0031", true, "Synthetic memory: the way back."),
             ("D0032", false, "Synthetic memory: one more photo.")
         ]
+        #if DEBUG
+        let seedBlindBox: Bool = ProcessInfo.processInfo.arguments.contains("-MomentsUITestBlindBoxSeed")
+        #else
+        let seedBlindBox = false
+        #endif
         for (index, line) in lines.enumerated() {
             guard let photo = photos[line.photo], let taken = photo.captureDate else { continue }
             let written: Date = taken.addingTimeInterval(86_400 + Double(index) * 60)
+            let isSealedPartner: Bool = seedBlindBox && !line.own && (line.photo == "D0011" || line.photo == "D0029" || line.photo == "D0032")
             let memory = Memory(
                 id: "demo-memory-\(line.photo)-\(line.own ? "me" : "partner")",
                 text: line.text,
@@ -171,7 +177,8 @@ extension DemoSeeder {
                 authorAccountID: line.own ? MomentsAccount.localID : demoPartnerAccountID,
                 createdAt: written,
                 updatedAt: written,
-                mediaItem: photo
+                mediaItem: photo,
+                sealedUntilBothWritten: isSealedPartner ? true : nil
             )
             context.insert(memory)
             // Synthetic conflict revision on D0003 for C10 ("Earlier versions")
@@ -239,11 +246,16 @@ extension DemoSeeder {
             aiNote.undoRecord = undoRecord
             context.insert(aiNote)
         }
-        let comments: [(id: String, memory: String, parent: String?, own: Bool, text: String)] = [
+        var comments: [(id: String, memory: String, parent: String?, own: Bool, text: String)] = [
             ("demo-comment-1", "demo-memory-D0017-me", nil, false, "Synthetic comment: and then the sun came out."),
             ("demo-comment-2", "demo-memory-D0017-me", "demo-comment-1", true, "Synthetic reply: just in time."),
             ("demo-comment-3", "demo-memory-D0031-me", nil, false, "Synthetic comment: I would go back.")
         ]
+        if seedBlindBox {
+            comments.append(
+                ("demo-comment-blindbox-D0032", "demo-memory-D0032-partner", nil, false, "Synthetic blind-box comment: hidden until both write.")
+            )
+        }
         for (index, comment) in comments.enumerated() {
             let written: Date = demoStart.addingTimeInterval(5 * 86_400 + Double(index) * 600)
             context.insert(Comment(

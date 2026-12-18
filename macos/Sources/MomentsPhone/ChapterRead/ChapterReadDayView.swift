@@ -32,6 +32,7 @@ struct ChapterReadDaySection: View {
     var onEditDayMemory: ((ChapterReadCollectionMemory) -> Void)? = nil
     var onSetAsCover: ((String) -> Void)? = nil
     var onUseAutomaticCover: (() -> Void)? = nil
+    var ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     let onPositionChange: (Double) -> Void
 
     @Environment(ChapterShelf.self) private var shelf: ChapterShelf?
@@ -201,6 +202,7 @@ struct ChapterReadDaySection: View {
     }
 
     private func memoryEntry(_ memory: TimelineMemorySnippet, on photo: TimelineItemSnapshot) -> some View {
+        let display = ChapterReadMemoryDisplay.resolve(memory, on: photo, ritualsEnabled: ritualsEnabled)
         let author: String = AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName)
         let isUnsent: Bool = !memory.memoryID.isEmpty && status.unsentMemoryIDs.contains(memory.memoryID)
         let placeName: String? = placeNameByPhotoID[photo.id] ?? photo.placeHint ?? chapterPlaceName
@@ -217,8 +219,26 @@ struct ChapterReadDaySection: View {
                 }
             }
 
-            if memory.isOwn {
-                Text(verbatim: memory.text)
+            if display.isMasked {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "envelope")
+                        .font(.caption)
+                        .foregroundStyle(Paper.partner)
+                        .inlineIcon()
+                        .accessibilityHidden(true)
+                    Text(verbatim: display.text)
+                        .font(.caption)
+                        .foregroundStyle(Paper.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("chapter.memory.masked")
+            } else if memory.isOwn {
+                Text(verbatim: display.text)
                     .font(PaperType.memory)
                     .foregroundStyle(Paper.ink)
                     .fixedSize(horizontal: false, vertical: true)
@@ -227,7 +247,7 @@ struct ChapterReadDaySection: View {
                 let memoryItemID: String = memory.memoryID.isEmpty ? memory.id : memory.memoryID
                 ChapterReadTranslatedTextLeaf(
                     itemID: memoryItemID,
-                    text: memory.text,
+                    text: display.text,
                     glossary: translationGlossary,
                     chapterPartnerItems: chapterPartnerItems,
                     translationContext: {
@@ -243,7 +263,7 @@ struct ChapterReadDaySection: View {
                 )
             }
 
-            if !memory.memoryID.isEmpty {
+            if display.showsComments, !memory.memoryID.isEmpty {
                 ChapterReadCommentsLeaf(
                     memoryID: memory.memoryID,
                     openPhotoRoute: PhoneRoute.photo(photo.id, memoryID: memory.memoryID),
@@ -404,6 +424,39 @@ struct ChapterReadDaySection: View {
             date: photo.date,
             isVideo: photo.kindRaw == MediaKind.video.rawValue,
             locale: locale
+        )
+    }
+}
+
+/// Resolved display state for one photo memory in `ChapterReadDaySection`,
+/// backed by `BlindBoxVisibility` (`BlindBoxRules`) on `.chapterRead`.
+struct ChapterReadMemoryDisplay: Equatable, Sendable {
+    let isMasked: Bool
+    let text: String
+    let showsComments: Bool
+    let allowsTranslation: Bool
+    let allowsCopy: Bool
+
+    static func resolve(
+        _ memory: TimelineMemorySnippet,
+        on photo: TimelineItemSnapshot,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> ChapterReadMemoryDisplay {
+        if photo.isMasked(memory, surface: .chapterRead, enabled: ritualsEnabled) {
+            return ChapterReadMemoryDisplay(
+                isMasked: true,
+                text: BlindBoxVisibility.sealedPartnerPlaceholder,
+                showsComments: false,
+                allowsTranslation: false,
+                allowsCopy: false
+            )
+        }
+        return ChapterReadMemoryDisplay(
+            isMasked: false,
+            text: memory.text,
+            showsComments: true,
+            allowsTranslation: !memory.isOwn,
+            allowsCopy: true
         )
     }
 }
