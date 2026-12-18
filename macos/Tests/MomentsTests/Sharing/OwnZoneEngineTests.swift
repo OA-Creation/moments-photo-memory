@@ -1883,6 +1883,217 @@ final class OwnZoneEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    // MARK: - Round D: Owner-Mac detects Owner-iPhone stopped sharing (refreshOwnerShare + directReadFailed)
+
+    @MainActor
+    func testRefreshOwnerShareEndsShareOnZoneNotFoundAndStaysSharedOnNetworkError() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let ownTrip = Trip(id: "t-own-keep", name: "Own Keep", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let sharedTrip = Trip(id: "t-shared-keep", name: "Shared Keep", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ctx.insert(ownTrip); ctx.insert(sharedTrip)
+        try ctx.save()
+
+        let key = Data(repeating: 0x79, count: 32)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: sharedZoneID)
+
+        func makeOwnerController(_ label: String) async throws -> (SharingController, SyncStateStore, CloudSyncEngine, OSAllocatedUnfairLock<Int>) {
+            let settingsStore = try SyncStateStore(folder: folder.appending(path: "roundD-\(label)-settings", directoryHint: .isDirectory))
+            let settings = SyncStateStore.Settings(
+                scope: .selectedTrips(["t-shared-keep"]),
+                partnerAccountID: "_synthetic-partner",
+                role: .owner,
+                zoneOwnerName: "_synthetic-owner",
+                sharingSince: t0
+            )
+            try settingsStore.saveSettings(settings)
+            let engine = try CloudSyncEngine.makeForTesting(
+                container: modelContainer,
+                scope: .privateDatabase,
+                zones: [
+                    .init(space: .shared, zoneID: sharedZoneID, stateFolder: folder.appending(path: "roundD-\(label)-shared", directoryHint: .isDirectory)),
+                    .init(space: .own, zoneID: ownZoneID, stateFolder: folder.appending(path: "roundD-\(label)-own", directoryHint: .isDirectory), recordNameKey: key),
+                ],
+                accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+                previews: SharedPreviewFiles(folder: folder.appending(path: "roundD-\(label)-previews", directoryHint: .isDirectory))
+            )
+            _ = await engine.reconcile(sharingScope: .selectedTrips(["t-shared-keep"]))
+            _ = await engine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0)
+            _ = await engine.testSendAndConfirmNextBatch(forZoneID: ownZoneID, now: t0)
+
+            let rebuilds = OSAllocatedUnfairLock(initialState: 0)
+            let controller = SharingController(phonePushOnly: false)
+            controller.testOnRebuildEngines = { _ in rebuilds.withLock { $0 += 1 } }
+            controller.testConfigureAccountSwitchState(
+                container: modelContainer,
+                accountID: "_synthetic-owner",
+                settingsStore: settingsStore,
+                settings: settings,
+                ownZoneKey: key,
+                privateEngine: engine
+            )
+            return (controller, settingsStore, engine, rebuilds)
+        }
+
+        // 1. Transient networkFailure / rateLimit / partialFailure(networkUnavailable) must keep phase == .shared(isOwner: true).
+        let (offlineController, offlineStore, offlineEngine, offlineRebuilds) = try await makeOwnerController("offline")
+        for transientError in [
+            CKError(.networkFailure),
+            CKError(.requestRateLimited),
+            CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: [shareID: CKError(.networkUnavailable)]]),
+        ] {
+            offlineController.testFetchOwnerShareOverride = { _ in throw transientError }
+            try await offlineController.testRefreshOwnerShare()
+            XCTAssertEqual(offlineController.phase, .shared(isOwner: true), "transient error \(transientError.code) must keep Owner-Mac shared")
+            XCTAssertEqual(offlineStore.loadSettings().role, .owner)
+            XCTAssertEqual(offlineRebuilds.withLock { $0 }, 0)
+        }
+        let offlineSharedKeys = await offlineEngine.currentZoneKeys(zoneID: sharedZoneID)
+        XCTAssertFalse(offlineSharedKeys.isEmpty)
+
+        // 2. zoneNotFound, userDeletedZone, and partialFailure(zoneNotFound) must end the share cleanly while keeping own data intact.
+        let goneCases: [(String, CKError)] = [
+            ("znf", CKError(.zoneNotFound)),
+            ("udz", CKError(.userDeletedZone)),
+            ("partial-znf", CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: [shareID: CKError(.zoneNotFound)]])),
+        ]
+        for (label, goneError) in goneCases {
+            let (controller, store, engine, rebuilds) = try await makeOwnerController(label)
+            let ownKeysBefore = await engine.currentZoneKeys(zoneID: ownZoneID)
+            XCTAssertFalse(ownKeysBefore.isEmpty)
+
+            controller.testFetchOwnerShareOverride = { _ in throw goneError }
+            try await controller.testRefreshOwnerShare()
+
+            XCTAssertEqual(controller.phase, .notShared, "refreshOwnerShare must end share on \(label)")
+            XCTAssertNil(store.loadSettings().role, "owner role must clear on \(label)")
+            XCTAssertTrue(controller.sharedTripIDs.isEmpty)
+            XCTAssertEqual(rebuilds.withLock { $0 }, 1, "ending share must rebuild engines to keep moments-own running (\(label))")
+            let ownKeysAfter = await engine.currentZoneKeys(zoneID: ownZoneID)
+            XCTAssertEqual(ownKeysAfter, ownKeysBefore, "moments-own bases must stay 100% intact (\(label))")
+            let ownPending = await engine.testPendingKeys(for: ownZoneID)
+            XCTAssertTrue(ownPending.deletes.isEmpty, "ending share must queue ZERO own-zone deletes (\(label))")
+        }
+        let survivingTripIDs = Set((try ModelContext(modelContainer).fetch(FetchDescriptor<Trip>())).map(\.id))
+        XCTAssertEqual(survivingTripIDs, ["t-own-keep", "t-shared-keep"], "owner local library must stay 100% intact")
+    }
+
+    @MainActor
+    func testOwnerMacPrivateDatabaseDirectReadZoneGoneEndsShareOnceWithoutRecreatingAndKeepsOwnIntact() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let ctx = modelContainer.mainContext
+
+        let ownTrip = Trip(id: "t-mac-own", name: "Mac Own", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        let sharedTrip = Trip(id: "t-mac-shared", name: "Mac Shared", updatedAt: t0, updatedBy: MomentsAccount.localID)
+        ctx.insert(ownTrip); ctx.insert(sharedTrip)
+        try ctx.save()
+
+        let key = Data(repeating: 0x7A, count: 32)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner")
+
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZoneID, ownZoneID])
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZoneID, stateFolder: folder.appending(path: "roundD-mac-shared", directoryHint: .isDirectory)),
+                .init(space: .own, zoneID: ownZoneID, stateFolder: folder.appending(path: "roundD-mac-own", directoryHint: .isDirectory), recordNameKey: key),
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "roundD-mac-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-owner-mac-roundD"
+        )
+        let clock = OSAllocatedUnfairLock<Date>(initialState: t0)
+        let shareEndedCount = OSAllocatedUnfairLock(initialState: 0)
+        await engine.setShareEndedHandler { shareEndedCount.withLock { $0 += 1 } }
+        await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+
+        // Reconcile and complete initial Mac sync (pass 1 saves zones, pass 2 reads & uploads records)
+        // so both partnerShared and own hold confirmed bases before simulating Owner-iPhone stopSharing.
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-mac-shared"]))
+        _ = await engine.syncNow(readZone: false)
+        for _ in 0..<50 {
+            if !(await engine.testIsDirectReading()) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        clock.withLock { $0 = t0.addingTimeInterval(30) }
+        _ = await engine.syncNow(readZone: true)
+        let sharedKeysBefore = await engine.currentZoneKeys(zoneID: sharedZoneID)
+        let ownKeysBefore = await engine.currentZoneKeys(zoneID: ownZoneID)
+        XCTAssertTrue(sharedKeysBefore.contains(SyncRecordKey(.trip, "t-mac-shared")))
+        XCTAssertTrue(ownKeysBefore.contains(SyncRecordKey(.trip, "t-mac-own")))
+        let sharedZoneSavesBefore = fake.zoneSaveCount(for: sharedZoneID)
+
+        // 1. Transient direct-read errors must NEVER end the share.
+        for transient in [CKError(.networkFailure), CKError(.requestRateLimited), CKError(.changeTokenExpired)] {
+            await engine.testSimulateDirectReadZoneGone(transient, in: .shared)
+        }
+        XCTAssertEqual(shareEndedCount.withLock { $0 }, 0, "transient direct-read errors must never end owner share")
+        let sharedKeysAfterTransient = await engine.currentZoneKeys(zoneID: sharedZoneID)
+        XCTAssertEqual(sharedKeysAfterTransient, sharedKeysBefore)
+
+        // 2. Owner-iPhone deletes moments-shared remotely; a pending edit hitting handleZoneNotFound must NOT re-queue saveZone.
+        fake.removeZone(sharedZoneID)
+        sharedTrip.name = "Mac Pending Edit"
+        sharedTrip.updatedAt = t0.addingTimeInterval(30)
+        try ctx.save()
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-mac-shared"]))
+        await engine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: sharedZoneID)
+        XCTAssertFalse(fake.pendingZoneSaves.contains(sharedZoneID), "handleZoneNotFound must NOT re-queue saveZone when partnerShared already held bases")
+        XCTAssertEqual(fake.zoneSaveCount(for: sharedZoneID), sharedZoneSavesBefore)
+        XCTAssertEqual(shareEndedCount.withLock { $0 }, 0, "send-path handleZoneNotFound keeps existing non-ending contract")
+
+        // 3. Direct-read zone-gone on Owner-Mac private-DB partnerShared (with bases / fetchedSinceStart) ends the share ONCE,
+        //    never queues saveZone, and keeps moments-own + local library intact.
+        await engine.testSimulateDirectReadZoneGone(CKError(.zoneNotFound), in: .shared)
+        await engine.testSimulateDirectReadZoneGone(CKError(.zoneNotFound), in: .shared)
+        await engine.testSimulateDirectReadZoneGone(CKError(.userDeletedZone), in: .shared)
+
+        XCTAssertEqual(shareEndedCount.withLock { $0 }, 1, "owner Mac direct-read zone-gone must end share exactly once")
+        XCTAssertFalse(fake.pendingZoneSaves.contains(sharedZoneID), "must never queue saveZone for deleted moments-shared")
+        XCTAssertFalse(fake.hasZone(sharedZoneID), "moments-shared must not be recreated")
+        XCTAssertEqual(fake.zoneSaveCount(for: sharedZoneID), sharedZoneSavesBefore)
+        let sharedKeysAfterEnd = await engine.currentZoneKeys(zoneID: sharedZoneID)
+        let ownKeysAfterEnd = await engine.currentZoneKeys(zoneID: ownZoneID)
+        XCTAssertTrue(sharedKeysAfterEnd.isEmpty, "partnerShared slot state must be forgotten when share ends")
+        XCTAssertEqual(ownKeysAfterEnd, ownKeysBefore, "moments-own bases must stay 100% intact")
+        let ownPending = await engine.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(ownPending.deletes.isEmpty, "ending share must queue ZERO deletes in moments-own")
+        let survivingTripIDs = Set((try ModelContext(modelContainer).fetch(FetchDescriptor<Trip>())).map(\.id))
+        XCTAssertEqual(survivingTripIDs, ["t-mac-own", "t-mac-shared"], "local trips must stay 100% intact")
+        await engine.stop()
+
+        // 4. Fresh Owner-Mac private-DB partnerShared with NO bases, NO token, and !fetchedSinceStart must NOT end on zoneNotFound.
+        let freshFake = FakeCloudSyncBackend()
+        let freshEngine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZoneID, stateFolder: folder.appending(path: "roundD-fresh-shared", directoryHint: .isDirectory)),
+                .init(space: .own, zoneID: ownZoneID, stateFolder: folder.appending(path: "roundD-fresh-own", directoryHint: .isDirectory), recordNameKey: key),
+            ],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: folder.appending(path: "roundD-fresh-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-owner-mac-fresh"
+        )
+        let freshEndedCount = OSAllocatedUnfairLock(initialState: 0)
+        await freshEngine.setShareEndedHandler { freshEndedCount.withLock { $0 += 1 } }
+        await freshEngine.testAttachFakeSyncBackend(freshFake)
+        await freshEngine.start()
+        await freshEngine.testSimulateDirectReadZoneGone(CKError(.zoneNotFound), in: .shared)
+        XCTAssertEqual(freshEndedCount.withLock { $0 }, 0, "fresh Owner-Mac partnerShared with no bases/token/fetch must not end on zoneNotFound")
+        await freshEngine.stop()
+    }
+
     @MainActor
     func testIncompleteLibraryListingKeepsZoneIncompleteAndBlocksStrayPreviewCleanup() async throws {
         let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
@@ -2594,6 +2805,13 @@ private final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked S
 
     func seedZone(_ zoneID: CKRecordZone.ID) {
         _ = state.withLock { $0.zones.insert(zoneID) }
+    }
+
+    func removeZone(_ zoneID: CKRecordZone.ID) {
+        state.withLock { s in
+            s.zones.remove(zoneID)
+            s.recordsByID = s.recordsByID.filter { $0.key.zoneID != zoneID }
+        }
     }
 
     func seedRecord(_ record: CKRecord) {

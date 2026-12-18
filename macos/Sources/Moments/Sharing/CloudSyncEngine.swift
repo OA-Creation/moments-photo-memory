@@ -304,6 +304,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         /// on demand (Q5 A), so `.sentDatabaseChanges` can unlock `SyncDeviceRegistry`
         /// once the newly created empty zone exists.
         var ownZoneMissingRemotely = false
+        /// Set once `shareEnded()` has already fired for this `.partnerShared` slot
+        /// so repeated zone-gone errors never emit duplicate `onShareEnded` callbacks.
+        var didEndShare = false
         let directReadToken: ZoneChangeTokenFile
         var directReadGate = ZoneDirectReadGate()
         var troubles = SyncTroubleState()
@@ -3469,7 +3472,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             return
         }
         if !slot.phonePushOnly, scope == .privateDatabase, !slot.state.isZonePendingDeletion {
-            engine?.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: slot.zoneID))])
+            // Never recreate `moments-shared` from a pending edit once the zone already
+            // held synced bases (e.g., owner stopped sharing on another device); let the
+            // read paths (`refreshOwnerShare` / `directReadFailed`) end the share instead.
+            if slot.kind != .partnerShared || slot.state.allBaseKeys().isEmpty {
+                queueZoneSaveIfNeeded(for: slot, on: engine)
+            }
         } else if slot.kind == .partnerShared {
             shareEnded()
         } else {
@@ -4300,7 +4308,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         case .zoneGone:
             slot.zoneSavedByEngine = false
             MomentsLog.notice(.sharing, "direct-read-zone-gone")
-            if slot.kind == .partnerShared, (scope == .sharedDatabase || slot.phonePushOnly), hasActiveEngineForDirectRead {
+            if slot.kind == .partnerShared,
+               (scope == .sharedDatabase
+                   || slot.phonePushOnly
+                   || shouldEndOwnerPartnerSharedForDirectReadZoneGone(slot: slot, isUserDeletedZone: Self.isUserDeletedZone(error))),
+               hasActiveEngineForDirectRead {
                 shareEnded()
             } else if case .circle = slot.kind,
                       shouldEndCircleForZoneGone(slot: slot, isUserDeletedZone: Self.isUserDeletedZone(error)),
@@ -4426,6 +4438,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     wantsZoneSave = true
                     queueZoneSaveIfNeeded(for: slot)
                 }
+            } else if slot.kind == .partnerShared,
+                      (scope == .sharedDatabase
+                          || slot.phonePushOnly
+                          || shouldEndOwnerPartnerSharedForDirectReadZoneGone(slot: slot, isUserDeletedZone: Self.isUserDeletedZone(error))),
+                      hasActiveEngineForTokenTake {
+                shareEnded()
             }
         default: break
         }
@@ -5683,6 +5701,21 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
     #endif
 
+    private func shouldEndOwnerPartnerSharedForDirectReadZoneGone(
+        slot: ZoneSlot,
+        isUserDeletedZone: Bool
+    ) -> Bool {
+        guard slot.kind == .partnerShared, scope == .privateDatabase, !slot.phonePushOnly else {
+            return false
+        }
+        return isUserDeletedZone
+            || !slot.state.allBaseKeys().isEmpty
+            || slot.directReadToken.load() != nil
+            || slot.directReadToken.expired
+            || slot.fetchedSinceStart
+            || slot.state.isZonePendingDeletion
+    }
+
     private func shouldEndCircleForZoneGone(slot: ZoneSlot, isUserDeletedZone: Bool) -> Bool {
         if isUserDeletedZone || !slot.state.allBaseKeys().isEmpty { return true }
         switch scope {
@@ -5704,6 +5737,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.fetchedSinceStart = false
             slot.zoneSavedByEngine = false
             slot.ownZoneMissingRemotely = false
+            slot.didEndShare = false
         }
     }
 
@@ -5737,7 +5771,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func shareEnded() {
-        guard let sharedSlot else { return }
+        guard let sharedSlot, !sharedSlot.didEndShare else { return }
+        sharedSlot.didEndShare = true
         if slots.count == 1 {
             guard !forgotten else { return }
             letGoOfEngine()
