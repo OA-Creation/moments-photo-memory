@@ -3664,6 +3664,8 @@ class PhoneShareScenarioTests(unittest.TestCase):
             self.pending_memories = []
             self.mac_syncs = 0
             self.checking_pings_left = 0
+            self.stop_sharing_offline_left = 0
+            self.stop_sharing_calls = 0
 
         def send(self, op, **args):
             if op == 'ping':
@@ -3788,6 +3790,10 @@ class PhoneShareScenarioTests(unittest.TestCase):
                 self.trips = {tid: t for tid, t in self.trips.items() if t.get('fromPartner', 0) == 0}
                 return {'phase': self.phase, 'exitProblem': None}
             if op == 'stopSharing':
+                self.stop_sharing_calls += 1
+                if self.stop_sharing_offline_left > 0:
+                    self.stop_sharing_offline_left -= 1
+                    return {'phase': self.phase, 'exitProblem': 'offline'}
                 self.phase = 'notShared'
                 self.shared_trips.clear()
                 for t in self.trips.values():
@@ -3948,6 +3954,36 @@ class PhoneShareScenarioTests(unittest.TestCase):
         self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
         self.assertEqual(profiles['mac'].checking_pings_left, 0)
         self.assertEqual(profiles['phone'].checking_pings_left, 0)
+
+    def test_phone_share_retries_transient_stop_sharing_offline_and_fails_persistent(self):
+        """Regression for real lab run 20261218-153435: CloudKit dropped the TCP
+        connection (NSURLErrorDomain:-1005 -> exitProblem=offline) mid-stopSharing.
+        Transient offline/refused exits must retry, while persistent offline still fails."""
+        cloud = {}
+        op = self._FakePeer('owner-phone', cloud, phone_push_only=True)
+        op.stop_sharing_offline_left = 2
+        om = self._FakePeer('owner-mac', cloud, phone_push_only=False)
+        pp = self._FakePeer('partner-phone', cloud, phone_push_only=True)
+        report = lab.PhoneShareScenario(
+            op, pp, 'partner@example.invalid', owner_mac=om, run_id='test-stop-retry',
+            wait_timeout=2, poll=0.0, direct_read_gap=0.0, sleep=lambda _: None,
+        ).run()
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+        self.assertEqual(op.stop_sharing_calls, 3)
+
+        cloud2 = {}
+        op2 = self._FakePeer('owner-phone', cloud2, phone_push_only=True)
+        op2.stop_sharing_offline_left = 10
+        om2 = self._FakePeer('owner-mac', cloud2, phone_push_only=False)
+        pp2 = self._FakePeer('partner-phone', cloud2, phone_push_only=True)
+        report2 = lab.PhoneShareScenario(
+            op2, pp2, 'partner@example.invalid', owner_mac=om2, run_id='test-stop-fail',
+            wait_timeout=2, poll=0.0, direct_read_gap=0.0, sleep=lambda _: None,
+        ).run()
+        step = next(s for s in report2.steps if s.name == 'rejoin_and_stop')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn('exitProblem=offline', step.detail)
+        self.assertEqual(op2.stop_sharing_calls, 4)
 
     def test_phone_share_waits_past_direct_read_gate_before_negative_checks(self):
         sleeps = []

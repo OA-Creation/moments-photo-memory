@@ -2277,6 +2277,16 @@ class PhoneShareScenario:
                 self.sleep(5)
         raise AssertionError("unreachable")
 
+    def _stop_sharing_retrying(self, device: Device) -> dict:
+        for attempt in range(4):
+            stopped = self._send_retrying(device, "stopSharing")
+            if stopped.get("phase") == "notShared" and not stopped.get("exitProblem"):
+                return stopped
+            if attempt == 3 or stopped.get("exitProblem") not in {"offline", "refused"}:
+                return stopped
+            self.sleep(5)
+        raise AssertionError("unreachable")
+
     def _wait_for(self, device: Device, want: str, predicate: Callable[[dict], bool],
                   sync_peer: Device | None = None, timeout: float | None = None) -> dict:
         deadline = self.clock() + (self.wait_timeout if timeout is None else timeout)
@@ -2453,7 +2463,7 @@ class PhoneShareScenario:
         self._send_retrying(self.partner_phone, "accept", url=url)
         self._wait_for(owner, "sharedOwner after rejoin", lambda s: s.get("phase") == "sharedOwner", sync_peer=self.partner_phone)
         self._wait_for(self.partner_phone, "receiving lab-phone-shared after rejoin", lambda s: trip(s, "lab-phone-shared") is not None, sync_peer=owner)
-        stopped = owner.send("stopSharing")
+        stopped = self._stop_sharing_retrying(owner)
         self._req(stopped.get("phase") == "notShared" and not stopped.get("exitProblem"),
                   f"owner-phone: stopSharing failed (phase={stopped.get('phase')}, exitProblem={stopped.get('exitProblem')})")
         self._wait_for(self.partner_phone, "clearing received data after owner stopSharing", lambda s: s.get("phase") == "notShared" and trip(s, "lab-phone-shared") is None)
