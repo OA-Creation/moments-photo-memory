@@ -96,6 +96,8 @@ struct YearRecapLibrarySnapshot: Sendable {
     let moments: [RecapMomentInput]
     let couple: RecapCouplePeople
     let availableYears: [Int]
+    var smartCollections: [SmartCollectionResult] = []
+    var momentByID: [String: RecapMomentInput] = [:]
 }
 
 /// Prebuilt year recap together with deterministically ordered viewer navigation lists,
@@ -110,6 +112,8 @@ struct YearRecapBuiltPage: Sendable, Equatable {
 struct YearRecapLoadResult: Sendable, Equatable {
     let availableYears: [Int]
     let page: YearRecapBuiltPage?
+    let smartCollections: [SmartCollectionResult]
+    let momentByID: [String: RecapMomentInput]
 }
 
 /// Loads `RecapMomentInput` and builds `YearRecapBuiltPage` off the main thread,
@@ -145,6 +149,28 @@ enum YearRecapLoader {
     }
 
     @MainActor
+    static func refreshKey(for store: LibraryStore) -> Int {
+        var hasher = Hasher()
+        hasher.combine(store.serial)
+        hasher.combine(store.photoPlaceRevision)
+        hasher.combine(store.writtenTextRevision)
+        hasher.combine(store.favoriteRevision)
+        hasher.combine(store.relationRevision)
+        hasher.combine(store.photoFaceRevision)
+        return hasher.finalize()
+    }
+
+    @MainActor
+    static func cachedSmartCollections(refreshKey: Int) -> [SmartCollectionResult]? {
+        cachedSnapshot?.refreshKey == refreshKey ? cachedSnapshot?.snapshot.smartCollections : nil
+    }
+
+    @MainActor
+    static func cachedMomentByID(refreshKey: Int) -> [String: RecapMomentInput]? {
+        cachedSnapshot?.refreshKey == refreshKey ? cachedSnapshot?.snapshot.momentByID : nil
+    }
+
+    @MainActor
     static func resetCache() {
         cachedSnapshot = nil
         cachedPages = nil
@@ -162,23 +188,23 @@ enum YearRecapLoader {
         if let cachedSnapshot, cachedSnapshot.refreshKey == refreshKey {
             let snapshot = cachedSnapshot.snapshot
             guard let targetYear = resolveYear(requestedYear, in: snapshot.availableYears) else {
-                return YearRecapLoadResult(availableYears: [], page: nil)
+                return YearRecapLoadResult(availableYears: [], page: nil, smartCollections: snapshot.smartCollections, momentByID: snapshot.momentByID)
             }
             if let cachedPages, cachedPages.refreshKey == refreshKey, let page = cachedPages.pages[targetYear] {
-                return YearRecapLoadResult(availableYears: snapshot.availableYears, page: page)
+                return YearRecapLoadResult(availableYears: snapshot.availableYears, page: page, smartCollections: snapshot.smartCollections, momentByID: snapshot.momentByID)
             }
             let built = await Task.detached(priority: .userInitiated) {
                 buildPage(year: targetYear, from: snapshot, calendar: calendar)
             }.value
             guard !Task.isCancelled else {
-                return YearRecapLoadResult(availableYears: snapshot.availableYears, page: built)
+                return YearRecapLoadResult(availableYears: snapshot.availableYears, page: built, smartCollections: snapshot.smartCollections, momentByID: snapshot.momentByID)
             }
             if let built {
                 var pages = (cachedPages?.refreshKey == refreshKey ? cachedPages?.pages : nil) ?? [:]
                 pages[targetYear] = built
                 cachedPages = (refreshKey, pages)
             }
-            return YearRecapLoadResult(availableYears: snapshot.availableYears, page: built)
+            return YearRecapLoadResult(availableYears: snapshot.availableYears, page: built, smartCollections: snapshot.smartCollections, momentByID: snapshot.momentByID)
         }
 
         let relations = store.relations
@@ -204,7 +230,7 @@ enum YearRecapLoader {
             cachedSnapshot = (refreshKey, snapshot)
             cachedPages = (refreshKey, page.map { [$0.year: $0] } ?? [:])
         }
-        return YearRecapLoadResult(availableYears: snapshot.availableYears, page: page)
+        return YearRecapLoadResult(availableYears: snapshot.availableYears, page: page, smartCollections: snapshot.smartCollections, momentByID: snapshot.momentByID)
     }
 
     nonisolated static func loadFromContainer(
@@ -248,7 +274,7 @@ enum YearRecapLoader {
             requestedYear: requestedYear,
             calendar: calendar
         )
-        return YearRecapLoadResult(availableYears: snapshot.availableYears, page: page)
+        return YearRecapLoadResult(availableYears: snapshot.availableYears, page: page, smartCollections: snapshot.smartCollections, momentByID: snapshot.momentByID)
     }
 
     nonisolated static func buildPage(
@@ -441,10 +467,11 @@ enum YearRecapLoader {
             }
 
             let availableYears = YearRecapBuilder.availableYears(from: moments, calendar: calendar)
+            let smartCollections = SmartCollectionsBuilder.buildAll(from: moments, couple: couple, year: nil, calendar: calendar)
+            let momentByID = Dictionary(moments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let snapshot = YearRecapLibrarySnapshot(
-                moments: moments,
-                couple: couple,
-                availableYears: availableYears
+                moments: moments, couple: couple, availableYears: availableYears,
+                smartCollections: smartCollections, momentByID: momentByID
             )
             let targetYear = resolveYear(requestedYear, in: availableYears)
             let page = targetYear.flatMap { buildPage(year: $0, from: snapshot, calendar: calendar) }

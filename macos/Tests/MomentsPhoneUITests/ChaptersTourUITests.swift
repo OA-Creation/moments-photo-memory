@@ -54,6 +54,27 @@ final class ChaptersTourUITests: PhoneTourCase {
         } else {
             missing("02", "篇章（空的）", "底栏没有「篇章」")
         }
+        if app.state != .notRunning { app.terminate() }
+        launch(language: language, more: ["-MomentsCoupleRituals", "YES", "-MomentsPhoneUITestFootprintsSamples", "-MomentsPhoneUITestWishlistSamples"])
+        if openTab("tab.chapters"), let footprintsBar = find("chapters.footprints.bar", timeout: 5) {
+            footprintsBar.tap()
+            if let wishlistButton = find("footprints.map.wishlist", timeout: 5) {
+                wishlistButton.tap()
+                shot("07", "想去的地方半屏清单", when: "footprints.wishlist.sheet", else: "点想去按钮后没有弹半屏心愿单")
+                if let addButton = find("footprints.wishlist.add", timeout: 5) {
+                    addButton.tap()
+                    shot("08", "添加一个想去的地方", when: "footprints.wishlist.add.page", else: "点加号后没有打开添加心愿页")
+                } else {
+                    missing("08", "添加一个想去的地方", "心愿单里没有添加按钮")
+                }
+            } else {
+                missing("07", "想去的地方半屏清单", "足迹地图顶部没有想去按钮")
+                missing("08", "添加一个想去的地方", "足迹地图顶部没有想去按钮")
+            }
+        } else {
+            missing("07", "想去的地方半屏清单", "未能打开足迹地图")
+            missing("08", "添加一个想去的地方", "未能打开足迹地图")
+        }
         finish()
     }
 }

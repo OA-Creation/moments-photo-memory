@@ -644,8 +644,24 @@ final class MomentsVisualTourUITests: XCTestCase {
             if find("recap.heading", timeout: 8) != nil {
                 settle(0.8)
                 shot("11", "年度回顾")
+                find("recap.page", timeout: 2)?.scroll(byDeltaX: 0, deltaY: -800)
+                settle(0.4)
+                if let smartCard = find("recap.smart.bothOfUsInFrame", timeout: 4) {
+                    smartCard.click()
+                    if find("smartCollections.picker", timeout: 8) != nil {
+                        settle(0.8)
+                        shot("12", "自动专题")
+                    } else {
+                        missing("12", "自动专题", "点专题卡片没有打开自动专题")
+                    }
+                    find("smartCollections.back", timeout: 4)?.click()
+                    settle(0.4)
+                } else {
+                    missing("12", "自动专题", "年度回顾下方没有三组自动专题卡片")
+                }
             } else {
                 missing("11", "年度回顾", "切到「回顾」没有显示年度回顾")
+                missing("12", "自动专题", "切到「回顾」没有显示年度回顾")
             }
             if let shelfSegment = modeSegment(in: mode, id: "trips.mode.shelf", titleKey: "Shelf", index: 0) {
                 shelfSegment.click()
