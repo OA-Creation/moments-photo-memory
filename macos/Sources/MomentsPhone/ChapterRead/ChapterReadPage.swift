@@ -614,9 +614,6 @@ struct ChapterReadPage: View {
             )
             .presentationDetents([.fraction(0.75), .large])
         }
-        .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
-            _ = shelf.renameChapter(id: target.id, to: updatedName)
-        }
         .sheet(item: $aliasTarget) { (target: PhoneChapterAliasTarget) in
             PhoneChapterAliasSheet(
                 target: target,
@@ -624,6 +621,9 @@ struct ChapterReadPage: View {
             ) { (updatedAlias: String?) in
                 _ = shelf.setPrivateChapterName(updatedAlias, forChapter: target.id)
             }
+        }
+        .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
+            _ = shelf.renameChapter(id: target.id, to: updatedName)
         }
         .fullScreenCover(item: $playingFilm) { (item: ChapterFilmPlaybackItem) in
             ChapterFilmPlayerView(url: item.url)

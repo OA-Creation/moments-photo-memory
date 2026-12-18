@@ -55,10 +55,12 @@ final class WidgetSnapshotCoordinator {
     }
 
     private static func defaultPrivateChapterNameContext() -> PrivateChapterNameContext {
-        guard let sharing = SharingController.current, sharing.settings.role == .participant else { return .owner }
+        guard let sharing = SharingController.current else { return .owner }
+        let sharedIDs = Set(sharing.syncedSharedTripIDs.filter { sharing.canSetPrivateChapterName(for: $0) })
+        guard !sharedIDs.isEmpty else { return .owner }
         return PrivateChapterNameContext(
             viewer: .partner(sharing.privateChapterNameLedger()),
-            partnerSharedTripIDs: sharing.syncedSharedTripIDs
+            partnerSharedTripIDs: sharedIDs
         )
     }
 

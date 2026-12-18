@@ -506,4 +506,51 @@ final class ChapterReadUITests: PhoneUITestCase {
         )
         attachShot("m4-route-jump-\(suffix)")
     }
+
+    /// PS-6: Partner reading a received shared chapter sees her private alias on the cover,
+    /// "Rename for me…" in the ⋯ menu (no real Rename / Use automatic cover), and no "Set as cover" on photo long-press.
+    func testPartnerChapterReadMenuShowsRenameForMeAndHidesRealRenameAndCover() {
+        launch(
+            open: "chapter/journeyB",
+            more: [
+                "-MomentsPhoneUITestPartnerAlias",
+                "-MomentsPhoneUITestPartnerAliasOwnerName", "Lin",
+                "-MomentsPhoneUITestPartnerAliasSeed", "journeyB", "Autumn Walk",
+            ]
+        )
+        let coverTitle = expect("chapter.cover.title", "Cover title missing for partner chapter")
+        XCTAssertEqual(coverTitle.label, "Autumn Walk")
+
+        let moreButton = expect("chapter.more", "More button missing on ChapterReadPage")
+        moreButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let renameForMe = expect("chapter.more.renameForMe", "Partner ⋯ menu must show Rename for me…")
+        XCTAssertFalse(app.buttons["Rename"].firstMatch.exists, "Partner ⋯ menu must hide Rename")
+        XCTAssertFalse(app.buttons["Use automatic cover"].firstMatch.exists, "Partner ⋯ menu must hide Use automatic cover")
+        // Tap lower band of Row 0 so the iOS 27 Liquid Glass menu top-cap does not swallow XCTest's hit point.
+        renameForMe.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.88)).tap()
+        expect("chapter.alias.sheet", "Rename for me sheet did not open from ChapterReadPage ⋯ menu")
+        let greyLine = expect("chapter.alias.greyLine", "Grey line missing in alias sheet")
+        XCTAssertTrue(greyLine.label.contains("Named by Lin:"), "Unexpected grey line: \(greyLine.label)")
+        expect("chapter.alias.restore", "Restore original name button missing for seeded alias").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chapter.alias.sheet"].waitForNonExistence(timeout: timeout),
+            "Alias sheet did not dismiss after Restore"
+        )
+        settle(0.4)
+        let restoredCoverTitle = app.staticTexts["chapter.cover.title.text"].firstMatch.exists
+            ? app.staticTexts["chapter.cover.title.text"].firstMatch
+            : expect("chapter.cover.title", "Cover title missing after restore")
+        XCTAssertEqual(restoredCoverTitle.label, "journeyB")
+
+        let scrollView = app.scrollViews.firstMatch
+        var photo = expect("chapter.photo", "Photo missing in partner chapter")
+        if !photo.isHittable, scrollView.exists {
+            scrollView.swipeUp()
+            settle(0.4)
+            photo = expect("chapter.photo", "Photo missing after scroll")
+        }
+        photo.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Favorite"].firstMatch.waitForExistence(timeout: timeout), "Photo long-press menu did not open")
+        XCTAssertFalse(app.buttons["Set as cover"].firstMatch.exists, "Partner must not see Set as cover on a received shared chapter")
+    }
 }
