@@ -271,13 +271,21 @@ final class MacMemoryStampsTests: XCTestCase {
         ) ?? []
         XCTAssertFalse(remaskedHits.contains(sealedPhoto.id))
 
-        // 4. Flag OFF restores main search behavior identically.
+        // 4. Search anti-spoiler (V13-2) stays fail-closed even with flag OFF until unsealed.
         CoupleRitualsFlag.setEnabled(false)
-        XCTAssertTrue(LibraryFilterEngine.matchesSearch(sealedPhoto, "Starlight"))
-        let flagOffHits = LibrarySearchIndex.matchingIDs(
+        XCTAssertFalse(LibraryFilterEngine.matchesSearch(sealedPhoto, "Starlight"))
+        let flagOffVeiledHits = LibrarySearchIndex.matchingIDs(
             query: "Starlight", store: libraryStore, people: [], personIndex: [:], context: context, calendar: utc
         ) ?? []
-        XCTAssertTrue(flagOffHits.contains(sealedPhoto.id))
+        XCTAssertFalse(flagOffVeiledHits.contains(sealedPhoto.id))
+
+        sealedPartner.sealedUntilBothWritten = nil
+        try context.save()
+        XCTAssertTrue(LibraryFilterEngine.matchesSearch(sealedPhoto, "Starlight"))
+        let unsealedHits = LibrarySearchIndex.matchingIDs(
+            query: "Starlight", store: libraryStore, people: [], personIndex: [:], context: context, calendar: utc
+        ) ?? []
+        XCTAssertTrue(unsealedHits.contains(sealedPhoto.id))
     }
 
     func testPinchCanvasFooterMasksSealedPartnerMemoryUntilOwnMemorySaved() throws {

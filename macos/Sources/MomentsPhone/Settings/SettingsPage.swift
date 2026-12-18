@@ -112,9 +112,11 @@ struct SettingsPage: View {
     @State private var measuredFootprintBytes: Int64? = nil
     @State private var translationSettings: TranslationSettingsModel
     @State private var weatherEnabled: Bool
+    @State private var alwaysHideWidgetLockScreenText: Bool
 
     private let weatherDefaults: UserDefaults
     private let weatherArguments: [String]
+    private let widgetWriter: WidgetSnapshotWriter
 
     private var partnerAutoSave: PartnerPhotosAutoSaveController {
         PartnerPhotosAutoSaveController.shared
@@ -158,7 +160,8 @@ struct SettingsPage: View {
         cloudAIConfiguredProvider: @escaping () -> Bool = { TranslationSettings.isCloudAIConfigured() },
         translationSettings: TranslationSettingsModel? = nil,
         weatherDefaults: UserDefaults = WeatherSettings.store,
-        weatherArguments: [String] = ProcessInfo.processInfo.arguments
+        weatherArguments: [String] = ProcessInfo.processInfo.arguments,
+        widgetWriter: WidgetSnapshotWriter = .shared
     ) {
         self.partnerFace = partnerFace
         self.lastSync = lastSync
@@ -172,8 +175,12 @@ struct SettingsPage: View {
         self.syncFootprintBytes = syncFootprintBytes
         self.weatherDefaults = weatherDefaults
         self.weatherArguments = weatherArguments
+        self.widgetWriter = widgetWriter
         self._weatherEnabled = State(
             initialValue: WeatherSettings.isEnabled(in: weatherDefaults, arguments: weatherArguments)
+        )
+        self._alwaysHideWidgetLockScreenText = State(
+            initialValue: widgetWriter.alwaysHideTextOnLockScreen
         )
         self._translationSettings = State(
             initialValue: translationSettings ?? TranslationSettingsModel(
@@ -195,6 +202,8 @@ struct SettingsPage: View {
     static let iCloudBackupNoteAccessibilityIdentifier = "settings.icloud-backup-note"
     static let weatherEnabledAccessibilityIdentifier = "settings.weather.enabled"
     static let weatherNoteAccessibilityIdentifier = "settings.weather.note"
+    static let widgetLockScreenHideAccessibilityIdentifier = "settings.widgets.alwaysHideLockScreen"
+    static let widgetLockScreenNoteAccessibilityIdentifier = "settings.widgets.lockScreenNote"
     static let partnerAutoSaveAccessibilityIdentifier = PartnerPhotosAutoSaveController.toggleAccessibilityIdentifier
     static let languageRowMinHeight: CGFloat = PhoneMetrics.control
     static var appSettingsURL: URL? { URL(string: UIApplication.openSettingsURLString) }
@@ -266,6 +275,7 @@ struct SettingsPage: View {
                 aiSection
                 languageSection
                 weatherSection
+                widgetsSection
                 aboutSection(model)
             }
             .listStyle(.insetGrouped)
@@ -302,6 +312,7 @@ struct SettingsPage: View {
             partnerAutoSave.refreshFromStore()
             translationSettings.reload()
             weatherEnabled = WeatherSettings.isEnabled(in: weatherDefaults, arguments: weatherArguments)
+            alwaysHideWidgetLockScreenText = widgetWriter.alwaysHideTextOnLockScreen
         }
         .onReceive(NotificationCenter.default.publisher(for: .weatherSettingsDidChange)) { (_: Notification) in
             let current = WeatherSettings.isEnabled(in: weatherDefaults, arguments: weatherArguments)
@@ -1151,6 +1162,54 @@ struct SettingsPage: View {
             .fixedSize(horizontal: false, vertical: true)
             .textCase(nil)
             .accessibilityIdentifier(Self.weatherNoteAccessibilityIdentifier)
+        }
+    }
+
+    static func isWidgetLockScreenToggleEnabled(for writer: WidgetSnapshotWriter) -> Bool {
+        writer.isAvailable
+    }
+
+    private var widgetsSection: some View {
+        let widgetsAvailable = Self.isWidgetLockScreenToggleEnabled(for: widgetWriter)
+        return Section {
+            Toggle(
+                isOn: Binding(
+                    get: { widgetsAvailable ? alwaysHideWidgetLockScreenText : false },
+                    set: { next in
+                        guard widgetsAvailable else { return }
+                        widgetWriter.setAlwaysHideTextOnLockScreen(next)
+                        alwaysHideWidgetLockScreenText = widgetWriter.alwaysHideTextOnLockScreen
+                    }
+                )
+            ) {
+                Text("Always hide memory text on Lock Screen", tableName: "Settings")
+                    .font(.body)
+                    .foregroundStyle(widgetsAvailable ? Paper.ink : Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .disabled(!widgetsAvailable)
+            .frame(minHeight: Self.languageRowMinHeight)
+            .accessibilityIdentifier(Self.widgetLockScreenHideAccessibilityIdentifier)
+            .listRowBackground(Paper.well)
+            .listRowSeparatorTint(Paper.line)
+        } header: {
+            Text("Widgets", tableName: "Settings")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Paper.muted)
+                .textCase(nil)
+                .accessibilityAddTraits(.isHeader)
+        } footer: {
+            Text(
+                widgetsAvailable
+                    ? "By default, Lock Screen widgets hide private text while locked and reveal it after unlocking. Turn this on to keep memory text hidden on the Lock Screen even after unlocking."
+                    : "Widgets aren't available in this copy",
+                tableName: "Settings"
+            )
+            .font(.footnote)
+            .foregroundStyle(Paper.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .textCase(nil)
+            .accessibilityIdentifier(Self.widgetLockScreenNoteAccessibilityIdentifier)
         }
     }
 

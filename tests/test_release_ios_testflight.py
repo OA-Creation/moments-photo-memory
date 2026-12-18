@@ -115,6 +115,7 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
             "DEVELOPMENT_TEAM=$APPLE_TEAM_ID",
             "CURRENT_PROJECT_VERSION=$BUILD_NUMBER",
             "MOMENTS_PHONE_BUNDLE_ID=com.momentsphotomemory.Moments",
+            "MOMENTS_PHONE_APP_GROUP=group.com.momentsphotomemory.Moments",
             "MOMENTS_PHONE_ENTITLEMENTS=Config/MomentsPhone.entitlements",
             "MOMENTS_PHONE_ICLOUD_CONTAINER=iCloud.com.momentsphotomemory.Moments",
             "MOMENTS_PHONE_ICLOUD_ENVIRONMENT=Production",
@@ -185,6 +186,7 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
             info = plistlib.load(handle)
         self.assertIs(info["ITSAppUsesNonExemptEncryption"], False)
         self.assertEqual(info["MomentsCloudKitContainerIdentifier"], "$(MOMENTS_PHONE_ICLOUD_CONTAINER)")
+        self.assertEqual(info["MomentsAppGroupIdentifier"], "$(MOMENTS_PHONE_APP_GROUP)")
         self.assertIs(info["CKSharingSupported"], True)
 
         with open(MACOS / "Config" / "MomentsPhone.entitlements", "rb") as handle:
@@ -200,6 +202,29 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(entitlements["aps-environment"], "$(MOMENTS_APS_ENVIRONMENT)")
         self.assertIn("$(AppIdentifierPrefix)com.momentsphotomemory.Moments", entitlements["keychain-access-groups"])
+        self.assertEqual(entitlements["com.apple.security.application-groups"], ["$(MOMENTS_APP_GROUP)"])
+
+        with open(MACOS / "Config" / "MomentsShareExtension-Info.plist", "rb") as handle:
+            ext_info = plistlib.load(handle)
+        self.assertIs(ext_info["ITSAppUsesNonExemptEncryption"], False)
+        self.assertEqual(ext_info["MomentsAppGroupIdentifier"], "$(MOMENTS_PHONE_APP_GROUP)")
+        rule = ext_info["NSExtension"]["NSExtensionAttributes"]["NSExtensionActivationRule"]
+        self.assertIsInstance(rule, dict, "Share Extension activation rule must be an explicit dictionary, never TRUEPREDICATE")
+        self.assertEqual(rule.get("NSExtensionActivationSupportsImageWithMaxCount"), 9)
+
+        with open(MACOS / "Config" / "MomentsShareExtension.entitlements", "rb") as handle:
+            ext_ent = plistlib.load(handle)
+        self.assertEqual(ext_ent, {"com.apple.security.application-groups": ["$(MOMENTS_PHONE_APP_GROUP)"]})
+
+        with open(MACOS / "Sources" / "MomentsShareExtension" / "PrivacyInfo.xcprivacy", "rb") as handle:
+            ext_privacy = plistlib.load(handle)
+        self.assertIs(ext_privacy["NSPrivacyTracking"], False)
+        ud_reasons = [
+            entry["NSPrivacyAccessedAPITypeReasons"]
+            for entry in ext_privacy["NSPrivacyAccessedAPITypes"]
+            if entry["NSPrivacyAccessedAPIType"] == "NSPrivacyAccessedAPICategoryUserDefaults"
+        ]
+        self.assertEqual(ud_reasons, [["1C8F.1"]])
 
     def test_asc_testflight_mjs_syntax_jwt_and_internal_group_guard(self):
         node = shutil.which("node")

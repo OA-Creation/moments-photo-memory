@@ -152,9 +152,15 @@ private struct PhoneSessionView: View {
         .sheet(isPresented: rootSettingsSheetBinding) {
             SettingsPage(partnerFace: session.people.partnerAvatarImage())
         }
+        .onChange(of: storedPartnerName) { (_: String, _: String) in
+            session.publishShareInboxContext()
+        }
         // Back from Settings, a sign-in made there shows without a relaunch.
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
-            if phase == .active { session.askAgain() }
+            if phase == .active {
+                session.askAgain()
+                Task { await session.drainShareInbox() }
+            }
         }
         // Freeze secondary decodes & fetches across route pushes for the exact
         // `MotionStep.open` duration on phone (240ms) and explicitly release
@@ -486,6 +492,17 @@ private struct PhoneSessionView: View {
             case .photo(let photoID, let memoryID, let opensForWriting):
                 WritingPage(photoID: photoID, memoryID: memoryID, opensForWriting: opensForWriting)
                     .phoneInteractivePopEnabled()
+            case .dailyFeed(let momentID):
+                DailyFeedPage(initialMomentID: momentID)
+                    .phoneInteractivePopEnabled()
+                    .phoneSidewaysSwipeGuard()
+            case .recentLocalPhoto(let localPhotoID):
+                WritingPage(
+                    photoID: localPhotoID,
+                    memoryID: nil,
+                    localDeck: router.recentLocalDeck
+                )
+                .phoneInteractivePopEnabled()
             }
         }
         .overlay(alignment: .top) {
@@ -750,10 +767,14 @@ enum PhonePartnerActivityTracker {
 
     @MainActor
     static func isViewingPhoto(_ photoID: String, on router: PhoneRouter) -> Bool {
-        if case .photo(let currentID, _, _) = router.rootPath.last {
+        switch router.rootPath.last {
+        case .photo(let currentID, _, _):
             return currentID == photoID
+        case .recentLocalPhoto(let localID):
+            return localID == photoID || router.recentLocalDeck?.photo(for: localID)?.libraryPhotoID == photoID
+        case .chapter, .dailyFeed, nil:
+            return false
         }
-        return false
     }
 
     @MainActor

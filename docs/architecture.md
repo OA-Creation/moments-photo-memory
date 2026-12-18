@@ -14,6 +14,7 @@ list exactly the directories that hold Swift sources.
 | Logic with no UI or Apple frameworks: trip finding, places, people maths, sync rules, search, layouts, motion tempos | `macos/MomentsCore` (Swift package) | Linux in every PR (`linux.yml`), and the Mac |
 | The Mac app: SwiftUI screens, the SwiftData store, Vision, MapKit, PhotoKit, CloudKit | `macos/Sources/Moments` | the Mac only (`macos.yml`, `ui-tests.yml`) |
 | The iPhone app's own screens | `macos/Sources/MomentsPhone`, its unit tests in `macos/Tests/MomentsPhoneTests` | the Mac, on an iPhone simulator (`ios.yml`) |
+| The iPhone Share Extension | `macos/Sources/MomentsShareExtension` (embedded into `MomentsPhone`; stages 1–9 images into the shared App Group inbox for `ShareExtensionInbox`) | the Mac, on an iPhone simulator (`ios.yml`) |
 | App files the iPhone app shares with the Mac app | listed in `macos/ios-shared-sources.txt`; `scripts/ios_shared_sources.py` writes them into `macos/MomentsPhone-shared.yml` for the project | built into both apps (`macos.yml`, `ios.yml`); `ios.yml`'s Debug and Release builds catch a Mac-only API in them |
 | Unit tests of the package | `macos/MomentsCore/Tests/MomentsCoreTests`, one folder per package folder | Linux and the Mac |
 | Unit tests of the app | `macos/Tests/MomentsTests`, mostly in a folder named after the app folder they test | the Mac |
@@ -260,6 +261,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Sync` | The sync model: record schema, records, merge rules, the coordinator, the pending queue, engine state, what is shared, joining the partner's photos, what each person's own zone holds and how it is spelled in CloudKit, the order of leaving or ending a share, an in-memory server for tests |
 | `macos/MomentsCore/Sources/MomentsCore/Translation` | Translation pure logic: target-language resolution, language-detection guards, mixed-language splitting, glossary and emoji protection, cache keys, translation engine protocol, strict cloud AI prompt (`AITranslationPrompt`), and output integrity guard (`AITranslationGuard`) |
 | `macos/MomentsCore/Sources/MomentsCore/Weather` | Historical weather pure logic: 0.1-degree (~10 km) coarse coordinate truncation (`CoarseGeoCoordinate`), calendar-day cache keys and minimal outbound request (`WeatherQueryKey`, `WeatherRequest`), and normalized weather condition/day snapshot (`WeatherConditionKind`, `DayWeatherSnapshot`) |
+| `macos/MomentsCore/Sources/MomentsCore/Widgets` | App Group channel layout, versioned widget snapshot model, strict lock-screen privacy redaction (`LockScreenRedactedWidgetSnapshot`), deep links, and read-only snapshot loader shared by both apps and widget extensions |
 <!-- end directories -->
 
 ## Top-level folders

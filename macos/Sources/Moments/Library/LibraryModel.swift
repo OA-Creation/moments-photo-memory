@@ -398,30 +398,13 @@ enum LibraryFilterEngine {
     }
 
     /// The photo's own words search looks in: its place, its trip, either
-    /// person's memory and its tags. `LibrarySearchIndex` indexes the same.
+    /// person's unmasked memory and its tags. `LibrarySearchIndex` indexes the same.
     static func searchableOwnTexts(of item: MediaItem) -> [String] {
-        let memoryTexts: [String]
-        if CoupleRitualsFlag.isEnabled {
-            let allMemories = item.memories
-            let ownText = allMemories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }?.text
-            memoryTexts = allMemories.compactMap { memory in
-                guard !memory.isOwn else { return memory.text }
-                let state = BlindBoxRules.evaluate(BlindBoxInput(
-                    ownText: ownText,
-                    partnerText: memory.text,
-                    ownSealed: false,
-                    partnerSealed: memory.isSealedUntilBothWritten
-                ))
-                return BlindBoxRules.shouldMaskPartnerText(state: state, surface: .detail) ? nil : memory.text
-            }
-        } else {
-            memoryTexts = item.memories.map(\.text)
-        }
-        return [
+        [
             item.effectivePlaceName,
             item.displayPlaceName,
             item.trip?.effectiveName,
-        ].compactMap { $0 } + memoryTexts + item.tags.map(\.displayName)
+        ].compactMap { $0 } + item.searchableMemories.map(\.text) + item.tags.map(\.displayName)
     }
 
     /// Every word must appear somewhere: place, trip, either person's memory or a tag.

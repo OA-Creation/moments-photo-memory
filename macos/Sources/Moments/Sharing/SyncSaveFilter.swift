@@ -27,7 +27,11 @@ enum SyncSaveFilter {
         String(describing: UserGroupItem.self),
         String(describing: PhotoNote.self),
         String(describing: PlaceNote.self),
-        String(describing: CollectionMemory.self)
+        String(describing: CollectionMemory.self),
+        String(describing: MemoryStamp.self),
+        String(describing: TimeCapsule.self),
+        String(describing: MilestoneDate.self),
+        String(describing: WishlistPlace.self)
     ]
 
     /// Daily-stream models synced in `.shared` (couple) and `.circle`

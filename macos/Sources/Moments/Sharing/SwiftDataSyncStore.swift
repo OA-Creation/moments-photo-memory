@@ -66,6 +66,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
     /// Gates `DailyCirclesFlag`-guarded synced decisions so flag-off devices
     /// perform zero reads, writes, or deletions for them.
     let dailyCirclesEnabled: @Sendable () -> Bool
+    /// Gates `CoupleRitualsFlag`-guarded synced decisions (`moments.capsule.openedIDs`).
+    let coupleRitualsEnabled: @Sendable () -> Bool
     /// Gates `SyncScaleFlag`-guarded scale hotpath optimizations.
     let scaleEnabled: @Sendable () -> Bool
     private(set) var accounts: SyncAccountMap
@@ -89,6 +91,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
         previews: SharedPreviewFiles? = nil,
         avatars: PersonAvatarFiles? = nil,
         dailyCirclesEnabled: @escaping @Sendable () -> Bool = { DailyCirclesFlag.isEnabled },
+        coupleRitualsEnabled: @escaping @Sendable () -> Bool = { CoupleRitualsFlag.isEnabled },
         scaleEnabled: @escaping @Sendable () -> Bool = { SyncScaleFlag.isEnabled }
     ) {
         self.context = context
@@ -97,9 +100,11 @@ final class SwiftDataSyncStore: SyncLocalStore {
         self.previews = previews
         self.avatars = avatars
         self.dailyCirclesEnabled = dailyCirclesEnabled
+        self.coupleRitualsEnabled = coupleRitualsEnabled
         self.scaleEnabled = scaleEnabled
         self.snapshot = SyncLibrarySnapshot(
             dailyCirclesEnabled: dailyCirclesEnabled,
+            coupleRitualsEnabled: coupleRitualsEnabled,
             scaleEnabled: scaleEnabled
         )
     }
@@ -116,7 +121,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
         guard let record = try? SyncModelCoding.record(
             for: key,
             in: context,
-            dailyCirclesEnabled: dailyCirclesEnabled()
+            dailyCirclesEnabled: dailyCirclesEnabled(),
+            coupleRitualsEnabled: coupleRitualsEnabled()
         ) else { return nil }
         return attachLocalExtras(record)
     }
@@ -181,7 +187,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
             return record(for: incoming.key) != nil
         }
         switch incoming.type {
-        case .previewAsset, .peopleGroup, .knownPlaceBook, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction:
+        case .previewAsset, .peopleGroup, .knownPlaceBook, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction, .timeCapsule, .milestoneDate, .wishlistPlace:
             apply(incoming)
             return record(for: incoming.key) != nil
         default:
@@ -384,7 +390,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
             avatars: avatars,
             mediaChildLinkBatch: activeMediaLinkBatch,
             defaultDailyCircleID: activeDailyCircleID,
-            dailyCirclesEnabled: dailyCirclesEnabled()
+            dailyCirclesEnabled: dailyCirclesEnabled(),
+            coupleRitualsEnabled: coupleRitualsEnabled()
         )
     }
 

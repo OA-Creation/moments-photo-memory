@@ -60,6 +60,8 @@ struct SyncModelApplier {
     /// `moments.people.recipientBindings`) so flag-off devices perform zero
     /// writes or deletions on them.
     let dailyCirclesEnabled: Bool
+    /// Gates `CoupleRitualsFlag`-guarded synced decisions (`moments.capsule.openedIDs`).
+    let coupleRitualsEnabled: Bool
 
     init(
         context: ModelContext,
@@ -68,7 +70,8 @@ struct SyncModelApplier {
         avatars: PersonAvatarFiles? = nil,
         mediaChildLinkBatch: MediaChildLinkBatch? = nil,
         defaultDailyCircleID: String? = nil,
-        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled
+        dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
+        coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) {
         self.context = context
         self.accounts = accounts
@@ -77,6 +80,7 @@ struct SyncModelApplier {
         self.mediaChildLinkBatch = mediaChildLinkBatch
         self.defaultDailyCircleID = defaultDailyCircleID
         self.dailyCirclesEnabled = dailyCirclesEnabled
+        self.coupleRitualsEnabled = coupleRitualsEnabled
     }
 
     func apply(_ record: SyncRecord) throws {
@@ -104,6 +108,10 @@ struct SyncModelApplier {
         case .dailyMoment: try applyDailyMoment(record)
         case .dailyReply: try applyDailyReply(record)
         case .dailyReaction: try applyDailyReaction(record)
+        case .memoryStamp: try applyMemoryStamp(record)
+        case .timeCapsule: try applyTimeCapsule(record)
+        case .milestoneDate: try applyMilestoneDate(record)
+        case .wishlistPlace: try applyWishlistPlace(record)
         case .previewAsset: break
         }
     }
@@ -198,6 +206,10 @@ struct SyncModelApplier {
             }
             context.delete(reaction)
             return [key]
+        case .memoryStamp: return try deleteModel(MemoryStamp.self, #Predicate { $0.id == id }, key)
+        case .timeCapsule: return try deleteModel(TimeCapsule.self, #Predicate { $0.id == id }, key)
+        case .milestoneDate: return try deleteModel(MilestoneDate.self, #Predicate { $0.id == id }, key)
+        case .wishlistPlace: return try deleteModel(WishlistPlace.self, #Predicate { $0.id == id }, key)
         case .previewAsset: return []
         }
     }
@@ -313,11 +325,14 @@ struct SyncModelApplier {
     private func applyMedia(_ r: SyncRecord) throws {
         let id = r.id
         let item: MediaItem
+        let wasNewlyInserted: Bool
         if let existing = try find(MediaItem.self, #Predicate { $0.id == id }) {
             item = existing
+            wasNewlyInserted = false
         } else {
             item = insert(MediaItem(id: id, source: .file))
             item.sourceRaw = SyncModelCoding.sharedSourceRaw
+            wasNewlyInserted = true
         }
         item.captureDate = r.date("captureDate")
         item.latitude = r.double("latitude")
@@ -337,6 +352,29 @@ struct SyncModelApplier {
         item.deletedAt = r.date("deletedAt")
         item.deletedBy = r.string("deletedBy")
         item.ownerAccountID = local(r.string("ownerAccountID"))
+        let rawIncomingSource = r.string("dailySourceJSON")
+        let validatedIncomingSource: String? = rawIncomingSource.flatMap {
+            PromotedDailySource.decode(from: $0)?.encodedJSON()
+        }
+        if SyncModelCoding.isOwnPhoto(item) {
+            // Own photo: write-once immutable, and never inject onto a local-original photo.
+            if let validatedIncomingSource,
+               (item.dailySourceJSON?.isEmpty ?? true),
+               (wasNewlyInserted || SyncModelCoding.isFromZone(item)) {
+                item.dailySourceJSON = validatedIncomingSource
+            }
+        } else {
+            // Partner's photo in the zone: follow the owner's authoritative value
+            // (also lets SyncCoordinator.keepingOwnersChoices / putBackMoves revert
+            // local tampering of dailySourceJSON back to base's value or nil).
+            if let validatedIncomingSource {
+                if item.dailySourceJSON != validatedIncomingSource {
+                    item.dailySourceJSON = validatedIncomingSource
+                }
+            } else if rawIncomingSource == nil {
+                item.dailySourceJSON = nil
+            }
+        }
         item.updatedAt = r.date("updatedAt") ?? .now
         item.updatedBy = r.string("updatedBy")
 
@@ -441,6 +479,7 @@ struct SyncModelApplier {
         memory.author = accounts.role(of: memory.authorAccountID) == .me ? .me : .partner
         memory.createdAt = r.date("createdAt") ?? memory.createdAt
         memory.revision = r.int("revision") ?? memory.revision
+        memory.sealedUntilBothWritten = (r.bool("sealedUntilBothWritten") == true) ? true : nil
         memory.updatedAt = r.date("updatedAt") ?? .now
         memory.updatedBy = r.string("updatedBy")
         let mediaID = r.string("mediaID")
@@ -682,7 +721,11 @@ struct SyncModelApplier {
     }
 
     private func applySyncedDecisionEnvelope(_ r: SyncRecord, decisionKey: String) throws {
-        guard CrossDeviceSyncKeys.isSyncedDecisionKey(decisionKey, dailyCirclesEnabled: dailyCirclesEnabled) else { return }
+        guard CrossDeviceSyncKeys.isSyncedDecisionKey(
+            decisionKey,
+            dailyCirclesEnabled: dailyCirclesEnabled,
+            coupleRitualsEnabled: coupleRitualsEnabled
+        ) else { return }
         let stamp = SyncRecord.normalizedDate(r.date("updatedAt") ?? .now)
         let payload = r.string("memberPersonIDs") ?? ""
 
@@ -712,6 +755,21 @@ struct SyncModelApplier {
             try writeDecision(
                 key: decisionKey,
                 value: merged.isEmpty ? nil : SyncedReadStateStore.encode(merged),
+                updatedAt: stamp
+            )
+            return
+        }
+
+        if decisionKey == CrossDeviceSyncKeys.capsuleOpenedIDsKey {
+            let incoming = CrossDeviceSyncKeys.decodeStringSet(payload)
+            let existingRow = try find(LocalDecision.self, #Predicate { $0.key == decisionKey })
+            let existing = existingRow
+                .flatMap { LibraryDecisions.decode($0.value) }
+                .map(CrossDeviceSyncKeys.decodeStringSet) ?? []
+            let merged = existing.union(incoming).sorted()
+            try writeDecision(
+                key: decisionKey,
+                value: merged.isEmpty ? nil : CrossDeviceSyncKeys.encodeStringSet(merged),
                 updatedAt: stamp
             )
             return
@@ -944,6 +1002,123 @@ struct SyncModelApplier {
         reaction.changedAt = r.date("changedAt") ?? .now
     }
 
+    private func applyMemoryStamp(_ r: SyncRecord) throws {
+        let id = r.id
+        let stamp = try find(MemoryStamp.self, #Predicate { $0.id == id })
+            ?? insert(MemoryStamp(id: id, memoryID: r.string("memoryID") ?? "", accountID: SyncAccountMap.localAlias))
+        stamp.memoryID = r.string("memoryID") ?? stamp.memoryID
+        stamp.accountID = local(r.string("accountID")) ?? SyncAccountMap.localAlias
+        stamp.stampKindRaw = r.string("stampKindRaw")
+        stamp.changedAt = r.date("changedAt") ?? .now
+    }
+
+    private func applyTimeCapsule(_ r: SyncRecord) throws {
+        let id = r.id
+        let validUnlockDayKey: String? = r.string("unlockDayKey")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { CalendarDay(isoString: $0)?.isoString }
+        if let capsule = try find(TimeCapsule.self, #Predicate { $0.id == id }) {
+            if let validUnlockDayKey { capsule.unlockDayKey = validUnlockDayKey }
+            capsule.tripID = r.string("tripID")
+            capsule.title = r.string("title")
+            capsule.text = r.string("text") ?? ""
+            capsule.sealedAt = r.date("sealedAt") ?? capsule.sealedAt
+            capsule.updatedAt = r.date("updatedAt") ?? .now
+        } else {
+            guard let unlockDayKey = validUnlockDayKey else { return }
+            _ = insert(TimeCapsule(
+                id: id,
+                groupID: r.string("groupID"),
+                mediaID: r.string("mediaID"),
+                tripID: r.string("tripID"),
+                authorAccountID: local(r.string("authorAccountID")) ?? SyncAccountMap.localAlias,
+                title: r.string("title"),
+                text: r.string("text") ?? "",
+                unlockDayKey: unlockDayKey,
+                sealedAt: r.date("sealedAt") ?? .now,
+                createdAt: r.date("createdAt") ?? .now,
+                updatedAt: r.date("updatedAt") ?? .now
+            ))
+        }
+    }
+
+    private func applyMilestoneDate(_ r: SyncRecord) throws {
+        let id = r.id
+        let validDayKey: String? = r.string("dayKey")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { CalendarDay(isoString: $0)?.isoString }
+        let kindRaw = r.string("kindRaw").flatMap { MilestoneDate.Kind(rawValue: $0)?.rawValue }
+        if let milestone = try find(MilestoneDate.self, #Predicate { $0.id == id }) {
+            milestone.title = r.string("title") ?? milestone.title
+            if let kindRaw { milestone.kindRaw = kindRaw }
+            if let validDayKey { milestone.dayKey = validDayKey }
+            milestone.repeatsYearly = r.bool("repeatsYearly") ?? milestone.repeatsYearly
+            milestone.note = r.string("note")
+            milestone.linkedTripID = r.string("linkedTripID")
+            if id == MilestoneDate.togetherStartID {
+                if let creator = local(r.string("createdByAccountID"))?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !creator.isEmpty {
+                    milestone.createdByAccountID = creator
+                }
+                if let createdAt = r.date("createdAt") {
+                    milestone.createdAt = createdAt
+                }
+            }
+            milestone.updatedAt = r.date("updatedAt") ?? .now
+            milestone.updatedBy = local(r.string("updatedBy"))
+        } else {
+            guard let dayKey = validDayKey else { return }
+            let kind = kindRaw.flatMap(MilestoneDate.Kind.init(rawValue:)) ?? .custom
+            _ = insert(MilestoneDate(
+                id: id,
+                title: r.string("title") ?? "",
+                kind: kind,
+                dayKey: dayKey,
+                repeatsYearly: r.bool("repeatsYearly") ?? true,
+                note: r.string("note"),
+                linkedTripID: r.string("linkedTripID"),
+                createdByAccountID: local(r.string("createdByAccountID")) ?? SyncAccountMap.localAlias,
+                createdAt: r.date("createdAt") ?? .now,
+                updatedAt: r.date("updatedAt") ?? .now,
+                updatedBy: local(r.string("updatedBy"))
+            ))
+        }
+    }
+
+    private func applyWishlistPlace(_ r: SyncRecord) throws {
+        let id = r.id
+        let trimmedName = r.string("displayName")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let place = try find(WishlistPlace.self, #Predicate { $0.id == id }) {
+            if let trimmedName, !trimmedName.isEmpty { place.displayName = trimmedName }
+            place.cityName = r.string("cityName")
+            place.countryCode = r.string("countryCode")
+            place.latitude = r.double("latitude")
+            place.longitude = r.double("longitude")
+            place.reason = r.string("reason")
+            place.visitedAt = r.date("visitedAt")
+            place.visitedTripID = r.string("visitedTripID")
+            place.updatedAt = r.date("updatedAt") ?? .now
+            place.updatedBy = local(r.string("updatedBy"))
+        } else {
+            guard let displayName = trimmedName, !displayName.isEmpty else { return }
+            _ = insert(WishlistPlace(
+                id: id,
+                displayName: displayName,
+                cityName: r.string("cityName"),
+                countryCode: r.string("countryCode"),
+                latitude: r.double("latitude"),
+                longitude: r.double("longitude"),
+                proposedByAccountID: local(r.string("proposedByAccountID")) ?? SyncAccountMap.localAlias,
+                reason: r.string("reason"),
+                visitedAt: r.date("visitedAt"),
+                visitedTripID: r.string("visitedTripID"),
+                createdAt: r.date("createdAt") ?? .now,
+                updatedAt: r.date("updatedAt") ?? .now,
+                updatedBy: local(r.string("updatedBy"))
+            ))
+        }
+    }
+
     private func deletePerson(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
         let existing = try find(Person.self, #Predicate { $0.id == id })
         if let existing { context.delete(existing) }
@@ -971,7 +1146,11 @@ struct SyncModelApplier {
 
     private func deletePeopleGroup(_ id: String, _ key: SyncRecordKey) throws -> Set<SyncRecordKey> {
         if let decisionKey = CrossDeviceSyncKeys.decisionKey(fromSyncedRecordID: id) {
-            guard CrossDeviceSyncKeys.isSyncedDecisionKey(decisionKey, dailyCirclesEnabled: dailyCirclesEnabled),
+            guard CrossDeviceSyncKeys.isSyncedDecisionKey(
+                decisionKey,
+                dailyCirclesEnabled: dailyCirclesEnabled,
+                coupleRitualsEnabled: coupleRitualsEnabled
+            ),
                   let row = try find(LocalDecision.self, #Predicate { $0.key == decisionKey }) else {
                 return []
             }
