@@ -1323,6 +1323,10 @@ final class TranslationEnginePhoneTests: XCTestCase {
     }
 
     func testMomentsProjectionCoalescesBurstPrewarmRevisionsAndSkipsRebuildsWhileNotSearching() async throws {
+        let wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasReplicaEnabled }
+
         let session = try PhoneSession.openInMemory(scenario: .threeChapters)
         let calendar = Calendar(identifier: .gregorian)
         let deadline = Date().addingTimeInterval(10)
@@ -1386,6 +1390,10 @@ final class TranslationEnginePhoneTests: XCTestCase {
     }
 
     func testMomentsProjectionRebuildCancelsStaleDetachedBuildTaskPromptly() async throws {
+        let wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasReplicaEnabled }
+
         let session = try PhoneSession.openInMemory(scenario: .threeChapters)
         let calendar = Calendar(identifier: .gregorian)
         let deadline = Date().addingTimeInterval(10)
