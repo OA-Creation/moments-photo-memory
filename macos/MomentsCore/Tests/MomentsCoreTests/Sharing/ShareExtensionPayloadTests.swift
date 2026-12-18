@@ -234,4 +234,71 @@ final class ShareExtensionPayloadTests: XCTestCase {
         }
         XCTAssertEqual(failures.count, 3)
     }
+
+    func testMetadataParserHonorsEXIFTimezoneOffsetsAndGPSHemispheres() throws {
+        let tokyo = try XCTUnwrap(ShareExtensionMetadataParser.parseEXIFDate(
+            dateString: "2026:12:15 10:30:00",
+            offsetString: "+09:00",
+            fallbackTimeZone: TimeZone(secondsFromGMT: 0)!
+        ))
+        let utcSameInstant = try XCTUnwrap(ShareExtensionMetadataParser.parseEXIFDate(
+            dateString: "2026:12:15 01:30:00",
+            offsetString: "Z",
+            fallbackTimeZone: TimeZone(secondsFromGMT: 7200)!
+        ))
+        XCTAssertEqual(tokyo.timeIntervalSince1970, utcSameInstant.timeIntervalSince1970, accuracy: 0.001)
+
+        let nyc = try XCTUnwrap(ShareExtensionMetadataParser.parseEXIFDate(
+            dateString: "2026:12:14 20:30:00",
+            offsetString: "-05:00",
+            fallbackTimeZone: TimeZone(secondsFromGMT: 0)!
+        ))
+        XCTAssertEqual(nyc.timeIntervalSince1970, utcSameInstant.timeIntervalSince1970, accuracy: 0.001)
+
+        // Falls back cleanly when offset is missing.
+        let fallback = try XCTUnwrap(ShareExtensionMetadataParser.parseEXIFDate(
+            dateString: "2026:12:15 01:30:00",
+            offsetString: nil,
+            fallbackTimeZone: TimeZone(secondsFromGMT: 0)!
+        ))
+        XCTAssertEqual(fallback.timeIntervalSince1970, utcSameInstant.timeIntervalSince1970, accuracy: 0.001)
+
+        // GPS parsing honors S / W hemispheres and rejects Null Island / out-of-range.
+        let sydney = try XCTUnwrap(ShareExtensionMetadataParser.parseGPSCoordinate(
+            latitude: 33.8688, latitudeRef: "S", longitude: 151.2093, longitudeRef: "E"
+        ))
+        XCTAssertEqual(sydney.latitude, -33.8688, accuracy: 0.0001)
+        XCTAssertEqual(sydney.longitude, 151.2093, accuracy: 0.0001)
+
+        let sf = try XCTUnwrap(ShareExtensionMetadataParser.parseGPSCoordinate(
+            latitude: 37.7749, latitudeRef: "N", longitude: 122.4194, longitudeRef: "W"
+        ))
+        XCTAssertEqual(sf.latitude, 37.7749, accuracy: 0.0001)
+        XCTAssertEqual(sf.longitude, -122.4194, accuracy: 0.0001)
+
+        XCTAssertNil(ShareExtensionMetadataParser.parseGPSCoordinate(latitude: 0, latitudeRef: "N", longitude: 0, longitudeRef: "E"))
+        XCTAssertNil(ShareExtensionMetadataParser.parseGPSCoordinate(latitude: 95, latitudeRef: "N", longitude: 10, longitudeRef: "E"))
+    }
+
+    func testJPEGScrubberStripsEXIFAndCOMAndRejectsMalformedBytes() throws {
+        // Minimal valid JPEG bitstream with APP0 (kept), APP1 EXIF (stripped), COM (stripped), SOS, EOI, and trailing bytes.
+        var jpeg = Data([0xFF, 0xD8])
+        jpeg.append(contentsOf: [0xFF, 0xE0, 0x00, 0x04, 0x4A, 0x46]) // APP0
+        jpeg.append(contentsOf: [0xFF, 0xE1, 0x00, 0x06, 0x45, 0x78, 0x69, 0x66]) // APP1 Exif
+        jpeg.append(contentsOf: [0xFF, 0xFE, 0x00, 0x04, 0x48, 0x69]) // COM
+        jpeg.append(contentsOf: [0xFF, 0xDA, 0x00, 0x04, 0x01, 0x02, 0x11, 0x22]) // SOS + scan bytes
+        jpeg.append(contentsOf: [0xFF, 0xD9]) // EOI
+        jpeg.append(contentsOf: [0xDE, 0xAD, 0xBE, 0xEF]) // trailing junk after EOI
+
+        let scrubbed = try XCTUnwrap(ShareExtensionJPEGScrubber.stripMetadataSegments(from: jpeg))
+        let expected = Data([
+            0xFF, 0xD8,
+            0xFF, 0xE0, 0x00, 0x04, 0x4A, 0x46,
+            0xFF, 0xDA, 0x00, 0x04, 0x01, 0x02, 0x11, 0x22,
+            0xFF, 0xD9,
+        ])
+        XCTAssertEqual(scrubbed, expected)
+        XCTAssertNil(ShareExtensionJPEGScrubber.stripMetadataSegments(from: Data("not-jpeg".utf8)))
+        XCTAssertNil(ShareExtensionJPEGScrubber.stripMetadataSegments(from: Data([0xFF, 0xD8, 0xFF, 0xD9])))
+    }
 }

@@ -308,22 +308,72 @@ class WidgetFoundationConfigTests(unittest.TestCase):
                 ("trailing_space", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": "TRUEPREDICATE "}}}, False),
                 ("lowercase", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": "truepredicate"}}}, False),
                 ("compound", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": "SUBQUERY(x, $y, TRUE) OR TruePredicate"}}}, False),
-                ("valid_dict", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": {"NSExtensionActivationSupportsImageWithMaxCount": 10}}}}, True),
-                ("valid_predicate", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": "SUBQUERY(extensionItems, $x, $x.attachments.@count > 0).@count > 0"}}}, True),
+                ("string_predicate_rejected", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": "SUBQUERY(extensionItems, $x, $x.attachments.@count > 0).@count > 0"}}}, False),
+                ("over_max_10", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": {"NSExtensionActivationSupportsImageWithMaxCount": 10}}}}, False),
+                ("zero_count", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": {"NSExtensionActivationSupportsImageWithMaxCount": 0}}}}, False),
+                ("wildcard_extra_key", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": {"NSExtensionActivationSupportsImageWithMaxCount": 9, "NSExtensionActivationSupportsWebURLWithMaxCount": 1}}}}, False),
+                ("valid_dict_9", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": {"NSExtensionActivationSupportsImageWithMaxCount": 9}}}}, True),
+                ("valid_dict_1", {"NSExtension": {"NSExtensionAttributes": {"NSExtensionActivationRule": {"NSExtensionActivationSupportsImageWithMaxCount": 1}}}}, True),
             ]
 
             for label, block in blocks:
                 patched = block.replace("/usr/libexec/PlistBuddy", str(plist_buddy))
+                for fmt_name, fmt in (("xml", plistlib.FMT_XML), ("binary", plistlib.FMT_BINARY)):
+                    for case_name, payload, should_pass in cases:
+                        info_path = root / f"{case_name}-{fmt_name}.plist"
+                        with open(info_path, "wb") as h:
+                            plistlib.dump(payload, h, fmt=fmt)
+                        script = f"set -euo pipefail\nappex_name=MomentsShareExtension.appex\nappex_info='{info_path}'\n{patched}\n"
+                        res = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
+                        if should_pass:
+                            self.assertEqual(res.returncode, 0, f"{label}/{fmt_name}/{case_name} unexpectedly failed: {res.stderr}")
+                        else:
+                            self.assertNotEqual(res.returncode, 0, f"{label}/{fmt_name}/{case_name} unexpectedly passed")
+
+    def test_extension_entitlements_allowlist_and_app_group_plist_checks(self):
+        import re
+        import subprocess
+        import tempfile
+
+        for path in (ROOT / "scripts" / "release_ios.sh", ROOT / ".github" / "workflows" / "release-ios-testflight.yml"):
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("Print :MomentsAppGroupIdentifier", text)
+            self.assertIn("MomentsShareExtension.appex", text)
+            m = re.search(
+                r'(python3 -c \'.*?\' "\$appex_ent" "\$app_group" "\$appex_name")',
+                text,
+                re.S,
+            )
+            self.assertIsNotNone(m, f"missing extension entitlements allowlist check in {path}")
+            ent_block = m.group(1)
+
+            cases = [
+                ("valid_min", {"com.apple.security.application-groups": ["group.com.momentsphotomemory.Moments"], "application-identifier": "TEAM.com.momentsphotomemory.Moments.ShareExtension", "com.apple.developer.team-identifier": "TEAM", "beta-reports-active": True, "get-task-allow": False}, True),
+                ("wrong_group", {"com.apple.security.application-groups": ["group.com.momentsphotomemory.Moments.dev"]}, False),
+                ("get_task_allow", {"com.apple.security.application-groups": ["group.com.momentsphotomemory.Moments"], "get-task-allow": True}, False),
+                ("icloud_leak", {"com.apple.security.application-groups": ["group.com.momentsphotomemory.Moments"], "com.apple.developer.icloud-services": ["CloudKit"]}, False),
+                ("push_leak", {"com.apple.security.application-groups": ["group.com.momentsphotomemory.Moments"], "aps-environment": "production"}, False),
+                ("weatherkit_leak", {"com.apple.security.application-groups": ["group.com.momentsphotomemory.Moments"], "com.apple.developer.weatherkit": True}, False),
+                ("keychain_leak", {"com.apple.security.application-groups": ["group.com.momentsphotomemory.Moments"], "keychain-access-groups": ["TEAM.com.momentsphotomemory.Moments"]}, False),
+            ]
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
                 for case_name, payload, should_pass in cases:
-                    info_path = root / f"{case_name}.plist"
-                    with open(info_path, "wb") as h:
+                    ent_path = root / f"{case_name}.plist"
+                    with open(ent_path, "wb") as h:
                         plistlib.dump(payload, h)
-                    script = f"set -euo pipefail\nappex_name=MomentsShareExtension.appex\nappex_info='{info_path}'\n{patched}\n"
+                    script = (
+                        f"set -euo pipefail\n"
+                        f"appex_ent='{ent_path}'\n"
+                        f"app_group='group.com.momentsphotomemory.Moments'\n"
+                        f"appex_name='MomentsShareExtension.appex'\n"
+                        f"{ent_block}\n"
+                    )
                     res = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
                     if should_pass:
-                        self.assertEqual(res.returncode, 0, f"{label}/{case_name} unexpectedly failed: {res.stderr}")
+                        self.assertEqual(res.returncode, 0, f"{path.name}/{case_name} failed: {res.stderr}")
                     else:
-                        self.assertNotEqual(res.returncode, 0, f"{label}/{case_name} unexpectedly passed")
+                        self.assertNotEqual(res.returncode, 0, f"{path.name}/{case_name} unexpectedly passed")
 
     def test_release_mac_workflow_keychain_step_validates_weatherkit_and_widget_profile(self):
         import base64
@@ -545,17 +595,11 @@ class WidgetFoundationConfigTests(unittest.TestCase):
             self.assertIn("MomentsPhoneWidgets MARKETING_VERSION", res.stderr)
             self.assertNotIn("xcodebuild archive", res.stdout)
 
-        # Present MomentsShareExtension with mismatched MARKETING_VERSION fails release_ios.sh before archiving.
+        # Mismatched MomentsShareExtension MARKETING_VERSION fails release_ios.sh before archiving.
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            share_stub = (
-                "\n  MomentsShareExtension:\n"
-                "    type: app-extension\n"
-                "    settings:\n"
-                "      base:\n"
-                '        MARKETING_VERSION: "9.9.9"\n'
-            )
-            mutated_project = base_project.replace("\nschemes:\n", share_stub + "\nschemes:\n", 1)
+            head, tail = base_project.split("  MomentsShareExtension:\n", 1)
+            mutated_project = head + "  MomentsShareExtension:\n" + tail.replace('MARKETING_VERSION: "1.0.2"', 'MARKETING_VERSION: "9.9.9"', 1)
             repo = make_temp_repo(tmp_path, base_signing, mutated_project)
             res = run_dry(repo, "release_ios.sh", tmp_path / "out.noindex" / "ios-share")
             self.assertNotEqual(res.returncode, 0)
