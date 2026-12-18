@@ -84,6 +84,36 @@ final class DailyQuickSendControlTests: XCTestCase {
         XCTAssertEqual(sendCount, 2)
     }
 
+    func testUndoBannerSubtitleNeverShowsZeroSecondCountdown() {
+        let expiredNotRejected = UndoSendBannerState(
+            draftID: "draft-expired",
+            recipientNames: ["Us"],
+            remainingSeconds: 0,
+            progress: 0,
+            undoRejected: false
+        )
+        XCTAssertFalse(expiredNotRejected.canUndo)
+        XCTAssertEqual(UndoSendBanner.subtitleKind(for: expiredNotRejected), .none)
+
+        let active = UndoSendBannerState(
+            draftID: "draft-active",
+            recipientNames: ["Us"],
+            remainingSeconds: 2.3,
+            progress: 0.46,
+            undoRejected: false
+        )
+        XCTAssertEqual(UndoSendBanner.subtitleKind(for: active), .countdown(3))
+
+        let rejected = UndoSendBannerState(
+            draftID: "draft-rejected",
+            recipientNames: ["Us"],
+            remainingSeconds: 0,
+            progress: 0,
+            undoRejected: true
+        )
+        XCTAssertEqual(UndoSendBanner.subtitleKind(for: rejected), .rejected)
+    }
+
     func testQuickSendStringsResolveFromRecentCatalog() {
         let keys = [
             "Us", "Only me", "Choose…", "Send to", "Undo Send",
