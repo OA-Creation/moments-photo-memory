@@ -207,4 +207,39 @@ enum SyncFormatSamples {
   ]
 }
 """#
+
+    /// Format 1 additive V13 couple-ritual types (added in V13-3/V13-4 while keeping
+    /// `SyncFormat.current == 1` and leaving frozen `format1` untouched).
+    /// Synced only in `[.shared, .own]`; never enters `.circle`.
+    static let coupleRitualsFormat1 = #"""
+{
+  "format": 1,
+  "owner": "_owner0000000000000000000000000001",
+  "partner": "_partner00000000000000000000000002",
+  "fields": {
+    "MemoryStamp": {"accountID":"string","changedAt":"date","memoryID":"reference","stampKindRaw":"string"},
+    "MilestoneDate": {"createdAt":"date","createdByAccountID":"string","dayKey":"string","kindRaw":"string","linkedTripID":"reference","note":"string","repeatsYearly":"bool","title":"string","updatedAt":"date","updatedBy":"string"},
+    "TimeCapsule": {"authorAccountID":"string","createdAt":"date","groupID":"string","mediaID":"reference","sealedAt":"date","text":"string","title":"string","tripID":"reference","unlockDayKey":"string","updatedAt":"date"},
+    "WishlistPlace": {"cityName":"string","countryCode":"string","createdAt":"date","displayName":"string","latitude":"double","longitude":"double","proposedByAccountID":"string","reason":"string","updatedAt":"date","updatedBy":"string","visitedAt":"date","visitedTripID":"reference"}
+  },
+  "records": [
+    {"type": "MemoryStamp", "recordName": "MemoryStamp-memory-his:_partner00000000000000000000000002",
+     "wire": {"accountID":"string _partner00000000000000000000000002","changedAt":"date 1700000091000","memoryID":"reference memory-his","mid":"string memory-his:_partner00000000000000000000000002","stampKindRaw":"string love"},
+     "owner": {"fields":{"accountID":"string _partner00000000000000000000000002","changedAt":"date 1700000091000","memoryID":"reference memory-his","stampKindRaw":"string love"},"id":"memory-his:_partner00000000000000000000000002"},
+     "partner": {"fields":{"accountID":"string local-me","changedAt":"date 1700000091000","memoryID":"reference memory-his","stampKindRaw":"string love"},"id":"memory-his:local-me"}},
+    {"type": "TimeCapsule", "recordName": "TimeCapsule-capsule-1",
+     "wire": {"authorAccountID":"string _owner0000000000000000000000000001","createdAt":"date 1700000092000","groupID":"string capsule-group-1","mediaID":"reference media-his","mid":"string capsule-1","sealedAt":"date 1700000092000","text":"string Synthetic sealed letter","title":"string For next autumn","tripID":"reference trip-1","unlockDayKey":"string 2027-11-14","updatedAt":"date 1700000093000"},
+     "owner": {"fields":{"authorAccountID":"string local-me","createdAt":"date 1700000092000","groupID":"string capsule-group-1","mediaID":"reference media-his","sealedAt":"date 1700000092000","text":"string Synthetic sealed letter","title":"string For next autumn","tripID":"reference trip-1","unlockDayKey":"string 2027-11-14","updatedAt":"date 1700000093000"},"id":"capsule-1"},
+     "partner": {"fields":{"authorAccountID":"string _owner0000000000000000000000000001","createdAt":"date 1700000092000","groupID":"string capsule-group-1","mediaID":"reference media-his","sealedAt":"date 1700000092000","text":"string Synthetic sealed letter","title":"string For next autumn","tripID":"reference trip-1","unlockDayKey":"string 2027-11-14","updatedAt":"date 1700000093000"},"id":"capsule-1"}},
+    {"type": "MilestoneDate", "recordName": "MilestoneDate-couple:together-start",
+     "wire": {"createdAt":"date 1700000094000","createdByAccountID":"string _owner0000000000000000000000000001","dayKey":"string 2022-06-15","kindRaw":"string togetherStart","linkedTripID":"reference trip-1","mid":"string couple:together-start","note":"string First evening walk","repeatsYearly":"bool true","title":"string Together","updatedAt":"date 1700000095000","updatedBy":"string _partner00000000000000000000000002"},
+     "owner": {"fields":{"createdAt":"date 1700000094000","createdByAccountID":"string local-me","dayKey":"string 2022-06-15","kindRaw":"string togetherStart","linkedTripID":"reference trip-1","note":"string First evening walk","repeatsYearly":"bool true","title":"string Together","updatedAt":"date 1700000095000","updatedBy":"string _partner00000000000000000000000002"},"id":"couple:together-start"},
+     "partner": {"fields":{"createdAt":"date 1700000094000","createdByAccountID":"string _owner0000000000000000000000000001","dayKey":"string 2022-06-15","kindRaw":"string togetherStart","linkedTripID":"reference trip-1","note":"string First evening walk","repeatsYearly":"bool true","title":"string Together","updatedAt":"date 1700000095000","updatedBy":"string local-me"},"id":"couple:together-start"}},
+    {"type": "WishlistPlace", "recordName": "WishlistPlace-wish-1",
+     "wire": {"cityName":"string Synthetic Harbor","countryCode":"string JP","createdAt":"date 1700000096000","displayName":"string Synthetic Harbor","latitude":"double 0.015","longitude":"double 0.025","mid":"string wish-1","proposedByAccountID":"string _partner00000000000000000000000002","reason":"string Autumn light","updatedAt":"date 1700000097000","updatedBy":"string _owner0000000000000000000000000001","visitedAt":"date 1700000098000","visitedTripID":"reference trip-1"},
+     "owner": {"fields":{"cityName":"string Synthetic Harbor","countryCode":"string JP","createdAt":"date 1700000096000","displayName":"string Synthetic Harbor","latitude":"double 0.015","longitude":"double 0.025","proposedByAccountID":"string _partner00000000000000000000000002","reason":"string Autumn light","updatedAt":"date 1700000097000","updatedBy":"string local-me","visitedAt":"date 1700000098000","visitedTripID":"reference trip-1"},"id":"wish-1"},
+     "partner": {"fields":{"cityName":"string Synthetic Harbor","countryCode":"string JP","createdAt":"date 1700000096000","displayName":"string Synthetic Harbor","latitude":"double 0.015","longitude":"double 0.025","proposedByAccountID":"string local-me","reason":"string Autumn light","updatedAt":"date 1700000097000","updatedBy":"string _owner0000000000000000000000000001","visitedAt":"date 1700000098000","visitedTripID":"reference trip-1"},"id":"wish-1"}}
+  ]
+}
+"""#
 }

@@ -41,7 +41,8 @@ final class SyncLibrarySnapshot {
         .place, .tag, .userGroup, .trip, .mediaItem, .memory, .memoryRevision, .comment,
         .mediaTag, .favorite, .placeOverride, .userGroupItem, .photoNote, .placeNote, .collectionMemory,
         .person, .peopleGroup, .knownPlaceBook, .faceObservation,
-        .circleMeta, .dailyMoment, .dailyReply, .dailyReaction
+        .circleMeta, .dailyMoment, .dailyReply, .dailyReaction,
+        .memoryStamp, .timeCapsule, .milestoneDate, .wishlistPlace
     ]
 
     /// Deleting one of these can change rows a save does not name (a photo's
@@ -54,13 +55,16 @@ final class SyncLibrarySnapshot {
     ]
 
     private let dailyCirclesEnabled: @Sendable () -> Bool
+    private let coupleRitualsEnabled: @Sendable () -> Bool
     private let scaleEnabled: @Sendable () -> Bool
 
     init(
         dailyCirclesEnabled: @escaping @Sendable () -> Bool = { DailyCirclesFlag.isEnabled },
+        coupleRitualsEnabled: @escaping @Sendable () -> Bool = { CoupleRitualsFlag.isEnabled },
         scaleEnabled: @escaping @Sendable () -> Bool = { SyncScaleFlag.isEnabled }
     ) {
         self.dailyCirclesEnabled = dailyCirclesEnabled
+        self.coupleRitualsEnabled = coupleRitualsEnabled
         self.scaleEnabled = scaleEnabled
     }
 
@@ -175,7 +179,11 @@ final class SyncLibrarySnapshot {
             for model in models { byRow[model.persistentModelID] = encode(model) }
             fresh[type] = byRow
         }
-        let decisions = try SyncModelCoding.decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled())
+        let decisions = try SyncModelCoding.decisionSnapshot(
+            in: context,
+            dailyCirclesEnabled: dailyCirclesEnabled(),
+            coupleRitualsEnabled: coupleRitualsEnabled()
+        )
         add(.place, try context.fetch(FetchDescriptor<Place>())) { SyncModelCoding.record($0) }
         add(.tag, try context.fetch(FetchDescriptor<Tag>())) { SyncModelCoding.record($0) }
         add(.userGroup, try context.fetch(FetchDescriptor<UserGroup>())) { SyncModelCoding.record($0) }
@@ -201,6 +209,10 @@ final class SyncLibrarySnapshot {
         add(.dailyMoment, try context.fetch(FetchDescriptor<DailyMoment>())) { SyncModelCoding.record($0) }
         add(.dailyReply, try context.fetch(FetchDescriptor<DailyReply>())) { SyncModelCoding.record($0) }
         add(.dailyReaction, try context.fetch(FetchDescriptor<DailyReaction>())) { SyncModelCoding.record($0) }
+        add(.memoryStamp, try context.fetch(FetchDescriptor<MemoryStamp>())) { SyncModelCoding.record($0) }
+        add(.timeCapsule, try context.fetch(FetchDescriptor<TimeCapsule>())) { SyncModelCoding.record($0) }
+        add(.milestoneDate, try context.fetch(FetchDescriptor<MilestoneDate>())) { SyncModelCoding.record($0) }
+        add(.wishlistPlace, try context.fetch(FetchDescriptor<WishlistPlace>())) { SyncModelCoding.record($0) }
         var freshDecisions: [SyncRecordType: [String: SyncRecord]] = [:]
         if !decisions.peopleGroups.isEmpty {
             freshDecisions[.peopleGroup] = Dictionary(uniqueKeysWithValues: decisions.peopleGroups.map { ($0.id, $0) })
@@ -264,7 +276,11 @@ final class SyncLibrarySnapshot {
         var personDecisionsChanged = false
         var tripDecisionsChanged = false
         if decisionSaved {
-            let decisions = try SyncModelCoding.decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled())
+            let decisions = try SyncModelCoding.decisionSnapshot(
+                in: context,
+                dailyCirclesEnabled: dailyCirclesEnabled(),
+                coupleRitualsEnabled: coupleRitualsEnabled()
+            )
             personDecisionsChanged = decisions.relations != relationsByPerson || decisions.keyFaces != keyFacesByPerson
             tripDecisionsChanged = decisions.coverChoices != coverChoicesByTrip || decisions.coverFocuses != coverFocusesByTrip
             relationsByPerson = decisions.relations
@@ -330,6 +346,10 @@ final class SyncLibrarySnapshot {
             case String(describing: DailyMoment.self): found = try reread(DailyMoment.self, .dailyMoment, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: DailyReply.self): found = try reread(DailyReply.self, .dailyReply, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: DailyReaction.self): found = try reread(DailyReaction.self, .dailyReaction, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
+            case String(describing: MemoryStamp.self): found = try reread(MemoryStamp.self, .memoryStamp, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
+            case String(describing: TimeCapsule.self): found = try reread(TimeCapsule.self, .timeCapsule, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
+            case String(describing: MilestoneDate.self): found = try reread(MilestoneDate.self, .milestoneDate, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
+            case String(describing: WishlistPlace.self): found = try reread(WishlistPlace.self, .wishlistPlace, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: LocalDecision.self): found = true
             default: found = true
             }
@@ -474,7 +494,11 @@ final class SyncLibrarySnapshot {
                 || byEntity[String(describing: Trip.self)] != nil
                 || byEntity[localDecisionEntity] != nil
             let decisions: SyncModelCoding.DecisionSnapshot? =
-                needsDecisions ? try SyncModelCoding.decisionSnapshot(in: context, dailyCirclesEnabled: dailyCirclesEnabled()) : nil
+                needsDecisions ? try SyncModelCoding.decisionSnapshot(
+                    in: context,
+                    dailyCirclesEnabled: dailyCirclesEnabled(),
+                    coupleRitualsEnabled: coupleRitualsEnabled()
+                ) : nil
             if let decisions, byEntity[localDecisionEntity] != nil {
                 for group in decisions.peopleGroups { savedKeys.insert(group.key) }
                 if let book = decisions.knownPlaceBook { savedKeys.insert(book.key) }
@@ -550,6 +574,10 @@ final class SyncLibrarySnapshot {
                 case String(describing: DailyMoment.self): fetched = try fetchRows(DailyMoment.self, ids, in: context) { SyncModelCoding.record($0) }
                 case String(describing: DailyReply.self): fetched = try fetchRows(DailyReply.self, ids, in: context) { SyncModelCoding.record($0) }
                 case String(describing: DailyReaction.self): fetched = try fetchRows(DailyReaction.self, ids, in: context) { SyncModelCoding.record($0) }
+                case String(describing: MemoryStamp.self): fetched = try fetchRows(MemoryStamp.self, ids, in: context) { SyncModelCoding.record($0) }
+                case String(describing: TimeCapsule.self): fetched = try fetchRows(TimeCapsule.self, ids, in: context) { SyncModelCoding.record($0) }
+                case String(describing: MilestoneDate.self): fetched = try fetchRows(MilestoneDate.self, ids, in: context) { SyncModelCoding.record($0) }
+                case String(describing: WishlistPlace.self): fetched = try fetchRows(WishlistPlace.self, ids, in: context) { SyncModelCoding.record($0) }
                 case String(describing: LocalDecision.self): fetched = []
                 default: fetched = []
                 }
