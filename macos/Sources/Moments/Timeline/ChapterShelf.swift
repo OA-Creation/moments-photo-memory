@@ -136,6 +136,7 @@ struct ChapterSearchDocument: Sendable {
     let dayKeys: [String]
     let startDate: Date?
     let endDate: Date?
+    var translatedTermsBySourceHash: [String: [String]] = [:]
 
     func matches(query: String, calendar: Calendar = .autoupdatingCurrent, now: Date = .now) -> Bool {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -185,6 +186,14 @@ struct ChapterSearchDocument: Sendable {
         for memory in memoryTexts {
             let clean = memory.trimmingCharacters(in: .whitespacesAndNewlines)
             if !clean.isEmpty { foldedStrings.append(SearchFolding.fold(clean)) }
+        }
+        if !translatedTermsBySourceHash.isEmpty {
+            var sourceTexts: [String] = memoryTexts
+            if !title.isEmpty { sourceTexts.append(title) }
+            for translated in TranslationSearchFeeder.translatedTerms(for: sourceTexts, in: translatedTermsBySourceHash) {
+                let clean = translated.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { foldedStrings.append(SearchFolding.fold(clean)) }
+            }
         }
         for key in dayKeys {
             foldedStrings.append(key)

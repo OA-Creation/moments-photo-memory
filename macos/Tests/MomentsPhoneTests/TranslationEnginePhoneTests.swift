@@ -1,5 +1,6 @@
 import Foundation
 import MomentsCore
+import SwiftData
 import XCTest
 @testable import MomentsPhone
 
@@ -711,5 +712,861 @@ final class TranslationEnginePhoneTests: XCTestCase {
         )
         XCTAssertEqual(items.count, 1)
         XCTAssertEqual(items[0].glossary, glossary)
+    }
+
+    func testPhoneSessionOpenOwnReusesSharedTranslationCacheForLiveStoreFolder() async throws {
+        let libraryFolder = tempRoot.appendingPathComponent("LivePhoneLibrary", isDirectory: true)
+        let sharedCache = TranslationCache(
+            directoryURL: TranslationCache.directoryURL(storeFolder: libraryFolder)
+        )
+        let library = PhoneLibrary(folder: libraryFolder)
+        let session = try await PhoneSession.openOwn(
+            library: library,
+            defaults: defaults,
+            lookUp: { .signedOut },
+            translationCacheDirectoryMatch: TranslationCache.directoryURL(storeFolder: libraryFolder),
+            sharedTranslationCache: { sharedCache }
+        )
+
+        XCTAssertTrue(
+            session.translationCoordinator.cache === sharedCache,
+            "PhoneSession.openOwn must share the exact TranslationCache instance used by TranslationSyncBridge and TranslationSearchFeeder"
+        )
+
+        // Prewarming through a bridge backed by the same cache must hit L0 memory in session.translationCoordinator.cache
+        // and notify an attached TranslationSearchFeeder immediately.
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: sharedCache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        let bridge = TranslationSyncBridge(
+            engine: PhoneStubTranslationEngine(),
+            cache: sharedCache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            transitionGate: nil
+        )
+        let source = "Wir haben heute am See Kaffee getrunken."
+        let arrival = SyncArrival(kind: .memory, recordID: "m-phone-shared", memoryID: "m-phone-shared", text: source)
+        let outcome = await bridge.prewarm(arrivals: [arrival], defaults: defaults, waitForTransition: false)
+        XCTAssertEqual(outcome.translatedCount, 1)
+
+        let readsBefore = session.translationCoordinator.cache.sqliteReadCount
+        let hit = session.translationCoordinator.cache.bestEntry(
+            sourceText: source,
+            targetLanguage: .chineseSimplified,
+            glossary: bridge.effectiveGlossary(defaults: defaults)
+        )
+        XCTAssertNotNil(hit)
+        XCTAssertEqual(session.translationCoordinator.cache.sqliteReadCount, readsBefore)
+        XCTAssertFalse(feeder.termsBySourceHash[TranslationCacheKey.hashText(source)]?.isEmpty ?? true)
+
+        // Production path check: defaultStoreFolder resolves to the shared cache, while an unrelated temp folder stays isolated.
+        let liveStoreFolder = MomentsPersistence.defaultStoreFolder()
+        let resolvedLive = PhoneSession.resolveTranslationCache(
+            forStoreFolder: liveStoreFolder,
+            liveDirectoryURL: TranslationCache.directoryURL(storeFolder: liveStoreFolder),
+            sharedCache: { sharedCache }
+        )
+        XCTAssertTrue(resolvedLive === sharedCache)
+
+        let isolatedFolder = tempRoot.appendingPathComponent("IsolatedPhoneLibrary", isDirectory: true)
+        let resolvedIsolated = PhoneSession.resolveTranslationCache(
+            forStoreFolder: isolatedFolder,
+            liveDirectoryURL: TranslationCache.directoryURL(storeFolder: liveStoreFolder),
+            sharedCache: { sharedCache }
+        )
+        XCTAssertFalse(resolvedIsolated === sharedCache)
+    }
+
+    func testPhonePeopleRefreshSyncsProtectedGlossaryToBridgeAndMatchesViewCacheKey() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let lina = Person(name: "Lina")
+        let hidden = Person(name: "HiddenPerson", hidden: true)
+        context.insert(lina)
+        context.insert(hidden)
+        try context.save()
+
+        defaults.set("Alex", forKey: AuthorNames.myNameKey)
+        defaults.set("Linchen", forKey: AuthorNames.partnerNameKey)
+
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("PhonePeopleGlossaryCache", isDirectory: true)
+        )
+        let bridge = TranslationSyncBridge(
+            engine: PhoneStubTranslationEngine(),
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            transitionGate: nil
+        )
+
+        let store = LibraryStore()
+        store.start(context: context)
+        let phonePeople = PhonePeople(
+            store: store,
+            context: context,
+            avatars: nil,
+            authorNamesDefaults: defaults
+        )
+        phonePeople.onProtectedGlossaryChanged = { glossary in
+            bridge.updateProtectedGlossary(glossary)
+        }
+        phonePeople.refresh()
+
+        let viewGlossary = phonePeople.translationGlossary(myName: "Alex", partnerName: "Linchen")
+        let bridgeGlossary = bridge.effectiveGlossary(defaults: defaults)
+        XCTAssertEqual(bridgeGlossary.personNames, ["Lina"])
+        XCTAssertFalse(bridgeGlossary.personNames.contains("HiddenPerson"))
+        XCTAssertEqual(bridgeGlossary.fingerprint, viewGlossary.fingerprint)
+
+        // Prewarm through bridge and verify PhonePeople's view glossary hits L0 cache directly.
+        let source = "Lina hat uns heute am Bahnhof abgeholt."
+        let arrival = SyncArrival(kind: .memory, recordID: "m-iphone-glossary", memoryID: "m-iphone-glossary", text: source)
+        let outcome = await bridge.prewarm(arrivals: [arrival], defaults: defaults, waitForTransition: false)
+        XCTAssertEqual(outcome.translatedCount, 1)
+
+        let readsBefore = cache.sqliteReadCount
+        let hit = cache.bestEntry(sourceText: source, targetLanguage: .chineseSimplified, glossary: viewGlossary)
+        XCTAssertNotNil(hit)
+        XCTAssertEqual(cache.sqliteReadCount, readsBefore)
+
+        // Renaming the person and refreshing updates the bridge glossary and keeps L0 key parity.
+        lina.name = "Lina M."
+        try context.save()
+        phonePeople.refresh()
+
+        let updatedViewGlossary = phonePeople.translationGlossary(myName: "Alex", partnerName: "Linchen")
+        let updatedBridgeGlossary = bridge.effectiveGlossary(defaults: defaults)
+        XCTAssertEqual(updatedBridgeGlossary.personNames, ["Lina M."])
+        XCTAssertEqual(updatedBridgeGlossary.fingerprint, updatedViewGlossary.fingerprint)
+    }
+
+    func testChapterSearchDocumentMatchesCachedCrossLanguageTranslationsFromFeeder() {
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("ChapterSearchFeederCache", isDirectory: true)
+        )
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: cache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        let initialRevision = feeder.revision
+        let germanMemory = "Heißer Kakao am Kamogawa in Kyoto."
+        let chineseTitle = "京都樱花"
+
+        let docWithoutTranslations = ChapterSearchDocument(
+            chapterID: "trip-1",
+            title: chineseTitle,
+            placeNames: ["Kyoto"],
+            peopleNames: [],
+            relationExactWords: [],
+            memoryTexts: [germanMemory],
+            dayKeys: ["2026-04-02"],
+            startDate: nil,
+            endDate: nil
+        )
+        XCTAssertFalse(docWithoutTranslations.matches(query: "热可可"))
+        XCTAssertFalse(docWithoutTranslations.matches(query: "Kirschblüte"))
+
+        cache.store(
+            result: TranslationResult(
+                id: "m-1",
+                translatedText: "京都鸭川的热可可。",
+                sourceLanguage: .german,
+                targetLanguage: .chineseSimplified,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: germanMemory
+        )
+        cache.store(
+            result: TranslationResult(
+                id: "t-1",
+                translatedText: "Kirschblüte in Kyoto",
+                sourceLanguage: .chineseSimplified,
+                targetLanguage: .german,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: chineseTitle
+        )
+
+        XCTAssertGreaterThan(feeder.revision, initialRevision)
+
+        let docWithTranslations = ChapterSearchDocument(
+            chapterID: "trip-1",
+            title: chineseTitle,
+            placeNames: ["Kyoto"],
+            peopleNames: [],
+            relationExactWords: [],
+            memoryTexts: [germanMemory],
+            dayKeys: ["2026-04-02"],
+            startDate: nil,
+            endDate: nil,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        XCTAssertTrue(docWithTranslations.matches(query: "热可可"), "Chinese query must match German memory via TranslationSearchFeeder")
+        XCTAssertTrue(docWithTranslations.matches(query: "Kirschblüte"), "German query must match Chinese chapter title via TranslationSearchFeeder")
+
+        let revisionBeforeClear = feeder.revision
+        cache.clearAll()
+        XCTAssertGreaterThan(feeder.revision, revisionBeforeClear)
+
+        let docAfterClear = ChapterSearchDocument(
+            chapterID: "trip-1",
+            title: chineseTitle,
+            placeNames: ["Kyoto"],
+            peopleNames: [],
+            relationExactWords: [],
+            memoryTexts: [germanMemory],
+            dayKeys: ["2026-04-02"],
+            startDate: nil,
+            endDate: nil,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        XCTAssertFalse(docAfterClear.matches(query: "热可可"), "Cleared translation cache must no longer match stale translation terms")
+    }
+
+    func testMomentsGridProjectionAndAsyncControllerMatchCachedTranslationsAcrossLanguages() async throws {
+        let wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasReplicaEnabled }
+
+        let session = try PhoneSession.openInMemory(scenario: nil, startsStore: true)
+        let context = session.container.mainContext
+        let calendar = Calendar(identifier: .gregorian)
+        let captureDate = Date(timeIntervalSince1970: 1_775_000_000)
+
+        let chapterTitle = "Herbst am Kamogawa"
+        let germanMemory = "Wir haben heißen Kakao am Fluss getrunken."
+        let chineseReply = "下次秋天再一起来吃乌冬面"
+
+        let trip = Trip(id: "trip-t5", name: chapterTitle, startDate: captureDate, endDate: captureDate)
+        let item = MediaItem(id: "photo-t5", captureDate: captureDate, tripID: trip.id, trip: trip)
+        item.sourceRaw = SyncModelCoding.sharedSourceRaw
+        item.ownerAccountID = "partner-synthetic"
+        let memory = Memory(
+            id: "mem-t5",
+            text: germanMemory,
+            author: .partner,
+            authorAccountID: "partner-synthetic",
+            updatedBy: "partner-synthetic",
+            mediaItem: item
+        )
+        let comment = Comment(
+            id: "com-t5",
+            memoryID: memory.id,
+            text: chineseReply,
+            authorAccountID: MomentsAccount.localID
+        )
+        context.insert(trip)
+        context.insert(item)
+        context.insert(memory)
+        context.insert(comment)
+        try context.save()
+        session.store.refreshNow()
+
+        let deadline = Date().addingTimeInterval(10)
+        while (!session.shelf.isBuilt || session.shelf.cards.isEmpty) && Date() < deadline {
+            _ = await session.shelf.refresh()
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(session.shelf.cards.isEmpty)
+
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("MomentsSearchFeederCache", isDirectory: true)
+        )
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: cache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        let controller = MomentsAsyncProjectionController()
+        let keyWithoutTranslations = MomentsInputsCacheKey(
+            shelfRevision: session.shelf.revision,
+            collectionMemoriesRevision: session.shelf.collectionMemoriesRevision,
+            cardCount: session.shelf.cards.count,
+            commentsRevision: session.actions.commentsRevision,
+            favoritesRevision: session.actions.favoritesRevision,
+            recentDayDraftVersion: session.actions.recentDayDraftVersion,
+            mediaIndexVersion: session.actions.mediaIndexVersion,
+            peopleRevision: session.people.revision,
+            translationRevision: feeder.revision,
+            noSharedChapters: false,
+            calendarKey: MomentsGridCalendarKey(calendar)
+        )
+        await controller.rebuildInputsIfNeeded(
+            key: keyWithoutTranslations,
+            shelf: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            translatedTermsBySourceHash: feeder.termsBySourceHash,
+            filter: .none,
+            searchQuery: "热可可",
+            calendar: calendar
+        )
+        XCTAssertEqual(controller.snapshot.displayedCount, 0, "Without cached translations, Chinese query must not match German memory")
+
+        // Store zh <-> de translations for memory, reply, and chapter title.
+        cache.store(
+            result: TranslationResult(
+                id: "m-t5",
+                translatedText: "我们在河边喝了热可可。",
+                sourceLanguage: .german,
+                targetLanguage: .chineseSimplified,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: germanMemory
+        )
+        cache.store(
+            result: TranslationResult(
+                id: "c-t5",
+                translatedText: "Nächsten Herbst essen wir wieder Udon zusammen.",
+                sourceLanguage: .chineseSimplified,
+                targetLanguage: .german,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: chineseReply
+        )
+        cache.store(
+            result: TranslationResult(
+                id: "t-t5",
+                translatedText: "鸭川秋日",
+                sourceLanguage: .german,
+                targetLanguage: .chineseSimplified,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: chapterTitle
+        )
+
+        let versionBefore = controller.inputsVersion
+        let keyWithTranslations = MomentsInputsCacheKey(
+            shelfRevision: keyWithoutTranslations.shelfRevision,
+            collectionMemoriesRevision: keyWithoutTranslations.collectionMemoriesRevision,
+            cardCount: keyWithoutTranslations.cardCount,
+            commentsRevision: keyWithoutTranslations.commentsRevision,
+            favoritesRevision: keyWithoutTranslations.favoritesRevision,
+            recentDayDraftVersion: keyWithoutTranslations.recentDayDraftVersion,
+            mediaIndexVersion: keyWithoutTranslations.mediaIndexVersion,
+            peopleRevision: keyWithoutTranslations.peopleRevision,
+            translationRevision: feeder.revision,
+            noSharedChapters: false,
+            calendarKey: keyWithoutTranslations.calendarKey
+        )
+        await controller.rebuildInputsIfNeeded(
+            key: keyWithTranslations,
+            shelf: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            translatedTermsBySourceHash: feeder.termsBySourceHash,
+            filter: .none,
+            searchQuery: "热可可",
+            calendar: calendar
+        )
+        XCTAssertGreaterThan(controller.inputsVersion, versionBefore, "translationRevision bump must rebuild Moments search index")
+        XCTAssertEqual(controller.snapshot.allVisibleIDs, ["photo-t5"], "Chinese query must match German memory")
+
+        // Verify German query matches Chinese reply and Chinese query matches German chapter title via MomentsGridProjection.
+        let inputs = MomentsGridProjection.inputs(
+            from: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        let index = MomentsGridProjection.buildSearchIndex(from: inputs, calendar: calendar)
+        let udonMatches = MomentsGridProjection.sections(from: inputs, searchQuery: "Udon", searchIndex: index, calendar: calendar)
+        XCTAssertEqual(udonMatches.flatMap(\.photos).map(\.id), ["photo-t5"], "German query must match Chinese reply")
+        let titleMatches = MomentsGridProjection.sections(from: inputs, searchQuery: "鸭川", searchIndex: index, calendar: calendar)
+        XCTAssertEqual(titleMatches.flatMap(\.photos).map(\.id), ["photo-t5"], "Chinese query must match German chapter title")
+
+        // Clearing TranslationCache invalidates the feeder and removes cross-language hits.
+        cache.clearAll()
+        let clearedInputs = MomentsGridProjection.inputs(
+            from: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        let clearedIndex = MomentsGridProjection.buildSearchIndex(from: clearedInputs, calendar: calendar)
+        let afterClear = MomentsGridProjection.sections(from: clearedInputs, searchQuery: "热可可", searchIndex: clearedIndex, calendar: calendar)
+        XCTAssertTrue(afterClear.isEmpty)
+    }
+
+    func testPhoneSessionLeaveShareAndAccountSwitchInvalidateSharedTranslationCacheCoordinatorAndFeeder() async throws {
+        let libraryFolder = tempRoot.appendingPathComponent("AccountSwitchPhoneLibrary", isDirectory: true)
+        let library = PhoneLibrary(folder: libraryFolder)
+        try library.prepare()
+        try library.mark(owner: PhoneAccount.mark(of: "account-a"))
+        // Create an existing store for account-a so moveAside + reconcileLibraryIdentity triggers cleanly.
+        _ = try library.open(notices: defaults)
+
+        let cacheDir = TranslationCache.directoryURL(storeFolder: libraryFolder)
+        let sharedCache = TranslationCache(directoryURL: cacheDir)
+        _ = sharedCache.reconcileLibraryIdentity(storeFolder: libraryFolder, defaults: defaults)
+
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: sharedCache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        let oldCoordinator = TranslationCoordinator(
+            engine: PhoneStubTranslationEngine(),
+            cache: sharedCache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { PhoneUnavailableCloudEngine() },
+            transitionGate: nil
+        )
+
+        let oldPartnerText = "Alte Erinnerung aus dem Konto A im Café."
+        _ = await oldCoordinator.translate(TranslationItemInput(id: "old-a-1", text: oldPartnerText, author: .partner))
+        XCTAssertEqual(sharedCache.count, 1)
+        XCTAssertFalse(oldCoordinator.statesByLookupKey.isEmpty)
+        XCTAssertFalse(feeder.termsBySourceHash.isEmpty)
+
+        // 1. Cold-start account switch (`account-a` -> `account-b`): moveAside + reconcileLibraryIdentity clears sharedCache, feeder, and coordinator state.
+        let session = try await PhoneSession.openOwn(
+            library: library,
+            defaults: defaults,
+            lookUp: { .signedIn(PhoneAccount.mark(of: "account-b")) },
+            translationCacheDirectoryMatch: cacheDir,
+            sharedTranslationCache: { sharedCache }
+        )
+        XCTAssertTrue(session.translationCoordinator.cache === sharedCache)
+        XCTAssertEqual(sharedCache.count, 0, "Cold-start account switch must clear shared TranslationCache")
+        XCTAssertTrue(oldCoordinator.statesByLookupKey.isEmpty, "Cache .cleared must clear observing TranslationCoordinator state")
+        XCTAssertTrue(feeder.termsBySourceHash.isEmpty, "Cache .cleared must clear TranslationSearchFeeder")
+        XCTAssertEqual(TranslationCache(directoryURL: cacheDir).count, 0, "On-disk SQLite cache must be empty after account switch")
+
+        // 2. Mid-session foreign account detection on open PhoneSession clears coordinator, sharedCache, and feeder immediately.
+        let sessionText = "Neue Erinnerung in Konto B am Strand."
+        let sessionResult = TranslationResult(
+            id: "b-1",
+            translatedText: "账号 B 的海边回忆。",
+            sourceLanguage: .german,
+            targetLanguage: .chineseSimplified,
+            engineTier: .appleHighFidelity,
+            providerDisplayName: "Apple"
+        )
+        session.translationCoordinator.storeOverride(sessionResult, forSourceText: sessionText)
+        XCTAssertEqual(sharedCache.count, 1)
+        XCTAssertFalse(session.translationCoordinator.statesByLookupKey.isEmpty)
+        XCTAssertFalse(feeder.termsBySourceHash.isEmpty)
+
+        session.handleForeignAccountDetected(mark: PhoneAccount.mark(of: "account-c"))
+        XCTAssertEqual(sharedCache.count, 0, "Mid-session foreign account detection must clear shared TranslationCache")
+        XCTAssertTrue(session.translationCoordinator.statesByLookupKey.isEmpty)
+        XCTAssertTrue(feeder.termsBySourceHash.isEmpty)
+
+        // 3. Leaving a share on iPhone clears sharedCache (memory + disk), coordinator states, feeder, and cancels in-flight bridge prewarms.
+        session.translationCoordinator.storeOverride(sessionResult, forSourceText: sessionText)
+        XCTAssertEqual(sharedCache.count, 1)
+        XCTAssertFalse(session.translationCoordinator.statesByLookupKey.isEmpty)
+        XCTAssertFalse(feeder.termsBySourceHash.isEmpty)
+
+        let bridge = TranslationSyncBridge(
+            engine: PhoneStubTranslationEngine(),
+            cache: sharedCache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            transitionGate: nil
+        )
+        let sharing = try XCTUnwrap(session.sharing)
+        let syncStore = try SyncStateStore(folder: tempRoot.appendingPathComponent("PhoneSyncState", isDirectory: true))
+        sharing.testConfigureLifecycleState(
+            container: session.container,
+            settingsStore: syncStore,
+            settings: SyncStateStore.Settings(role: .participant),
+            phase: .shared(isOwner: false)
+        )
+        sharing.onTranslationReset = {
+            bridge.invalidateForShareOrAccountReset()
+        }
+        await sharing.testForgetSyncing(removingReceived: true)
+
+        XCTAssertEqual(sharedCache.count, 0, "Leaving share on iPhone must clear shared TranslationCache")
+        XCTAssertTrue(session.translationCoordinator.statesByLookupKey.isEmpty)
+        XCTAssertTrue(feeder.termsBySourceHash.isEmpty)
+        XCTAssertEqual(TranslationCache(directoryURL: cacheDir).count, 0)
+    }
+
+    func testSealedBlindBoxCachedTranslationsStayHiddenInChaptersAndMomentsSearchUntilOpened() {
+        let calendar = Calendar(identifier: .gregorian)
+        let date = Date(timeIntervalSince1970: 1_776_000_000)
+        let sealedGermanMemory = "Geheimer Blindbox Brief mit Erdbeerkuchen."
+        let sealedGermanComment = "Geheimer Kommentar über Blaubeeren."
+
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("BlindBoxSearchCache", isDirectory: true)
+        )
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: cache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        // Even if translations for sealed text already sit in TranslationCache, they must never leak into search.
+        cache.store(
+            result: TranslationResult(
+                id: "bb-m",
+                translatedText: "藏起来的草莓蛋糕盲盒信件。",
+                sourceLanguage: .german,
+                targetLanguage: .chineseSimplified,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: sealedGermanMemory
+        )
+        cache.store(
+            result: TranslationResult(
+                id: "bb-c",
+                translatedText: "关于蓝莓的秘密回复。",
+                sourceLanguage: .german,
+                targetLanguage: .chineseSimplified,
+                engineTier: .appleHighFidelity,
+                providerDisplayName: "Apple"
+            ),
+            sourceText: sealedGermanComment
+        )
+
+        let sealedPartnerSnippet = TimelineMemorySnippet(
+            id: "s-partner",
+            text: sealedGermanMemory,
+            authorRaw: MemoryAuthor.partner.rawValue,
+            isOwn: false,
+            memoryID: "mem-bb-1",
+            isSealedUntilBothWritten: true
+        )
+        let ownSnippet = TimelineMemorySnippet(
+            id: "s-own",
+            text: "我也写完了！",
+            authorRaw: MemoryAuthor.me.rawValue,
+            isOwn: true,
+            memoryID: "mem-bb-own",
+            isSealedUntilBothWritten: false
+        )
+
+        func makeChapter(memories: [TimelineMemorySnippet]) -> (ChapterCard, TimelineTrip) {
+            let item = TimelineItemSnapshot(
+                id: "photo-bb-1",
+                title: "IMG_1001.JPG",
+                date: date,
+                kindRaw: MediaKind.photo.rawValue,
+                tripID: "trip-bb",
+                memories: memories,
+                dayKey: "2026-04-12"
+            )
+            let place = TimelinePlace(id: "pl-bb", date: date, name: "Park", cityName: "Berlin", items: [item])
+            let day = TimelineDay(id: "day-bb", date: date, events: [.place(place)], memoryKey: "2026-04-12")
+            let trip = TimelineTrip(id: "trip-bb", name: "Berlin", days: [day], startDate: date)
+            let card = ChapterCard(chapter: trip, isShared: true)
+            return (card, trip)
+        }
+
+        // 1. Sealed state (no own memory yet): cached translations must NOT match in Chapters or Moments search.
+        let (sealedCard, sealedTrip) = makeChapter(memories: [sealedPartnerSnippet])
+        let sealedChapterDoc = ChaptersPage.makeSearchDocument(
+            for: sealedCard,
+            chapter: sealedTrip,
+            commentsByMemory: ["mem-bb-1": [sealedGermanComment]],
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        XCTAssertFalse(sealedChapterDoc.matches(query: "草莓蛋糕", calendar: calendar))
+        XCTAssertFalse(sealedChapterDoc.matches(query: "蓝莓", calendar: calendar))
+
+        let sealedSnapshot = MomentsProjectionSourceSnapshot(
+            bundles: [.init(card: sealedCard, chapter: sealedTrip, offlinePlaceNames: [], chapterMemories: [], dayMemoriesByDayKey: [:])],
+            dailyLifeTitle: "Daily life",
+            commentsByMemory: ["mem-bb-1": [sealedGermanComment]],
+            favoritePhotoIDs: [],
+            livePhotoIDs: [],
+            personIDsByPhoto: [:],
+            personTermsByID: [:],
+            includeComments: true,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        let sealedInputs = MomentsGridProjection.buildInputs(from: sealedSnapshot)
+        let sealedIndex = MomentsGridProjection.buildSearchIndex(from: sealedInputs, calendar: calendar)
+        XCTAssertTrue(MomentsGridProjection.sections(from: sealedInputs, searchQuery: "草莓蛋糕", searchIndex: sealedIndex, calendar: calendar).isEmpty)
+        XCTAssertTrue(MomentsGridProjection.sections(from: sealedInputs, searchQuery: "蓝莓", searchIndex: sealedIndex, calendar: calendar).isEmpty)
+
+        // 2. Opened state (own memory written): cached translations now match in both Chapters and Moments search.
+        let (openedCard, openedTrip) = makeChapter(memories: [sealedPartnerSnippet, ownSnippet])
+        let openedChapterDoc = ChaptersPage.makeSearchDocument(
+            for: openedCard,
+            chapter: openedTrip,
+            commentsByMemory: ["mem-bb-1": [sealedGermanComment]],
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        XCTAssertTrue(openedChapterDoc.matches(query: "草莓蛋糕", calendar: calendar))
+        XCTAssertTrue(openedChapterDoc.matches(query: "蓝莓", calendar: calendar))
+
+        let openedSnapshot = MomentsProjectionSourceSnapshot(
+            bundles: [.init(card: openedCard, chapter: openedTrip, offlinePlaceNames: [], chapterMemories: [], dayMemoriesByDayKey: [:])],
+            dailyLifeTitle: "Daily life",
+            commentsByMemory: ["mem-bb-1": [sealedGermanComment]],
+            favoritePhotoIDs: [],
+            livePhotoIDs: [],
+            personIDsByPhoto: [:],
+            personTermsByID: [:],
+            includeComments: true,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+        let openedInputs = MomentsGridProjection.buildInputs(from: openedSnapshot)
+        let openedIndex = MomentsGridProjection.buildSearchIndex(from: openedInputs, calendar: calendar)
+        XCTAssertEqual(MomentsGridProjection.sections(from: openedInputs, searchQuery: "草莓蛋糕", searchIndex: openedIndex, calendar: calendar).flatMap(\.photos).map(\.id), ["photo-bb-1"])
+        XCTAssertEqual(MomentsGridProjection.sections(from: openedInputs, searchQuery: "蓝莓", searchIndex: openedIndex, calendar: calendar).flatMap(\.photos).map(\.id), ["photo-bb-1"])
+    }
+
+    func testMomentsProjectionCoalescesBurstPrewarmRevisionsAndSkipsRebuildsWhileNotSearching() async throws {
+        let wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasReplicaEnabled }
+
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let calendar = Calendar(identifier: .gregorian)
+        let deadline = Date().addingTimeInterval(10)
+        while !session.shelf.isBuilt && Date() < deadline {
+            _ = await session.shelf.refresh()
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(session.shelf.isBuilt)
+
+        let controller = MomentsAsyncProjectionController()
+
+        // 1. N = 25 background prewarm revisions while NOT searching must cause 0 commits and 0 rebuilds.
+        for rev in 1...25 {
+            controller.noteTranslationRevisionChanged(rev, isSearchActive: false, delay: .milliseconds(40))
+        }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(controller.effectiveTranslationRevision, 0, "Background prewarms must not bump inputsKey while not searching")
+        XCTAssertEqual(controller.translationRevisionCommitCount, 0)
+        XCTAssertEqual(controller.inputsBuildStartCount, 0)
+
+        // 2. Entering search commits the accumulated revision once.
+        controller.syncTranslationRevisionForSearchIfNeeded(latestRevision: 25)
+        XCTAssertEqual(controller.effectiveTranslationRevision, 25)
+        XCTAssertEqual(controller.translationRevisionCommitCount, 1)
+
+        // 3. N = 25 rapid prewarm revisions while searching coalesce into at most ONE commit and ONE rebuild.
+        for rev in 26...50 {
+            controller.noteTranslationRevisionChanged(rev, isSearchActive: true, delay: .milliseconds(80))
+        }
+        XCTAssertEqual(controller.effectiveTranslationRevision, 25, "Burst revisions must wait for coalescing window")
+        XCTAssertEqual(controller.translationRevisionCommitCount, 1)
+
+        try? await Task.sleep(for: .milliseconds(160))
+        XCTAssertEqual(controller.effectiveTranslationRevision, 50)
+        XCTAssertEqual(controller.translationRevisionCommitCount, 2, "25 burst prewarm revisions must coalesce into at most one commit")
+
+        let key = MomentsInputsCacheKey(
+            shelfRevision: session.shelf.revision,
+            collectionMemoriesRevision: session.shelf.collectionMemoriesRevision,
+            cardCount: session.shelf.cards.count,
+            commentsRevision: session.actions.commentsRevision,
+            favoritesRevision: session.actions.favoritesRevision,
+            recentDayDraftVersion: session.actions.recentDayDraftVersion,
+            mediaIndexVersion: session.actions.mediaIndexVersion,
+            peopleRevision: session.people.revision,
+            translationRevision: controller.effectiveTranslationRevision,
+            noSharedChapters: false,
+            calendarKey: MomentsGridCalendarKey(calendar)
+        )
+        await controller.rebuildInputsIfNeeded(
+            key: key,
+            shelf: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            filter: .none,
+            searchQuery: "",
+            calendar: calendar
+        )
+        XCTAssertEqual(controller.inputsBuildStartCount, 1)
+    }
+
+    func testMomentsProjectionRebuildCancelsStaleDetachedBuildTaskPromptly() async throws {
+        let wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasReplicaEnabled }
+
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let calendar = Calendar(identifier: .gregorian)
+        let deadline = Date().addingTimeInterval(10)
+        while !session.shelf.isBuilt && Date() < deadline {
+            _ = await session.shelf.refresh()
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(session.shelf.isBuilt)
+
+        actor CheckpointProbe {
+            var started = false
+            var observedCancelled = false
+            var startedContinuation: CheckedContinuation<Void, Never>?
+
+            func markStarted() {
+                started = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+            }
+
+            func waitUntilStarted() async {
+                if started { return }
+                await withCheckedContinuation { startedContinuation = $0 }
+            }
+
+            func recordCancelled(_ value: Bool) {
+                observedCancelled = value
+            }
+        }
+
+        let probe = CheckpointProbe()
+        let controller = MomentsAsyncProjectionController()
+        controller.onBackgroundInputsBuildCheckpoint = {
+            await probe.markStarted()
+            do {
+                try await Task.sleep(for: .seconds(5))
+            } catch {
+                // Cancelled promptly by parent/superseding rebuild.
+            }
+            await probe.recordCancelled(Task.isCancelled)
+        }
+
+        let staleKey = MomentsInputsCacheKey(
+            shelfRevision: session.shelf.revision,
+            collectionMemoriesRevision: session.shelf.collectionMemoriesRevision,
+            cardCount: session.shelf.cards.count,
+            commentsRevision: session.actions.commentsRevision,
+            favoritesRevision: session.actions.favoritesRevision,
+            recentDayDraftVersion: session.actions.recentDayDraftVersion,
+            mediaIndexVersion: session.actions.mediaIndexVersion,
+            peopleRevision: session.people.revision,
+            translationRevision: 1,
+            noSharedChapters: false,
+            calendarKey: MomentsGridCalendarKey(calendar)
+        )
+        let staleTask = Task { @MainActor in
+            await controller.rebuildInputsIfNeeded(
+                key: staleKey,
+                shelf: session.shelf,
+                actions: session.actions,
+                people: session.people.people,
+                personIDsByPhoto: session.people.personIDsByPhoto,
+                filter: .none,
+                searchQuery: "",
+                calendar: calendar
+            )
+        }
+
+        await probe.waitUntilStarted()
+        let cancelStart = ContinuousClock.now
+        staleTask.cancel()
+        await staleTask.value
+        let elapsed = cancelStart.duration(to: .now)
+
+        let wasCancelled = await probe.observedCancelled
+        XCTAssertTrue(wasCancelled, "Detached Moments rebuild task must observe cancellation when parent task is cancelled")
+        XCTAssertLessThan(elapsed, .seconds(2), "Cancelled rebuild must exit immediately rather than sleeping to completion")
+        XCTAssertEqual(controller.inputsVersion, 0, "Cancelled stale rebuild must not install results")
+
+        // A superseding rebuild with a newer key succeeds cleanly after clearing the test hook.
+        controller.onBackgroundInputsBuildCheckpoint = nil
+        var freshKey = staleKey
+        freshKey.translationRevision = 2
+        await controller.rebuildInputsIfNeeded(
+            key: freshKey,
+            shelf: session.shelf,
+            actions: session.actions,
+            people: session.people.people,
+            personIDsByPhoto: session.people.personIDsByPhoto,
+            filter: .none,
+            searchQuery: "",
+            calendar: calendar
+        )
+        XCTAssertEqual(controller.inputsVersion, 1)
+        XCTAssertGreaterThan(controller.totalLibraryPhotos, 0)
+    }
+
+    func testHoistedChapterAndDayTranslationsApplyAcrossAllPhotosAndKeepPhotoSpecificTranslationsIsolated() {
+        let calendar = Calendar(identifier: .gregorian)
+        let date = Date(timeIntervalSince1970: 1_776_200_000)
+        let chapterTitle = "Kyoto Herbst"
+        let chapterMemory = "Ein langer Herbstspaziergang durch den Bambuswald."
+        let dayMemory = "Abendessen direkt am Kanal."
+        let photoMemory = "Heißer Matcha im kleinen Teehaus."
+
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("HoistedSearchCache", isDirectory: true)
+        )
+        let feeder = TranslationSearchFeeder()
+        feeder.attach(cache: cache, loadSynchronously: true)
+        defer { feeder.detach(clearIndex: false) }
+
+        for (id, src, dst) in [
+            ("h-title", chapterTitle, "京都秋色"),
+            ("h-chap", chapterMemory, "竹林里的秋日漫步。"),
+            ("h-day", dayMemory, "运河边的晚餐。"),
+            ("h-photo", photoMemory, "小茶馆里的热抹茶。"),
+        ] {
+            cache.store(
+                result: TranslationResult(
+                    id: id,
+                    translatedText: dst,
+                    sourceLanguage: .german,
+                    targetLanguage: .chineseSimplified,
+                    engineTier: .appleHighFidelity,
+                    providerDisplayName: "Apple"
+                ),
+                sourceText: src
+            )
+        }
+
+        let items: [TimelineItemSnapshot] = (0..<12).map { index in
+            let memories: [TimelineMemorySnippet] = index == 0
+                ? [TimelineMemorySnippet(id: "m-0", text: photoMemory, authorRaw: MemoryAuthor.partner.rawValue, isOwn: false, memoryID: "mem-0")]
+                : []
+            return TimelineItemSnapshot(
+                id: "p-\(index)",
+                title: "IMG_\(1000 + index).JPG",
+                date: date.addingTimeInterval(Double(index) * 60),
+                kindRaw: MediaKind.photo.rawValue,
+                tripID: "trip-h",
+                memories: memories,
+                dayKey: "2026-10-15"
+            )
+        }
+        let place = TimelinePlace(id: "pl-h", date: date, name: "Arashiyama", cityName: "Kyoto", items: items)
+        let day = TimelineDay(id: "day-h", date: date, events: [.place(place)], memoryKey: "2026-10-15")
+        let trip = TimelineTrip(id: "trip-h", name: chapterTitle, days: [day], startDate: date)
+        let card = ChapterCard(chapter: trip, isShared: true)
+        let snapshot = MomentsProjectionSourceSnapshot(
+            bundles: [.init(
+                card: card,
+                chapter: trip,
+                offlinePlaceNames: [],
+                chapterMemories: [chapterMemory],
+                dayMemoriesByDayKey: ["2026-10-15": [dayMemory]]
+            )],
+            dailyLifeTitle: "Daily life",
+            commentsByMemory: [:],
+            favoritePhotoIDs: [],
+            livePhotoIDs: [],
+            personIDsByPhoto: [:],
+            personTermsByID: [:],
+            includeComments: true,
+            translatedTermsBySourceHash: feeder.termsBySourceHash
+        )
+
+        let inputs = MomentsGridProjection.buildInputs(from: snapshot)
+        let index = MomentsGridProjection.buildSearchIndex(from: inputs, calendar: calendar)
+
+        XCTAssertEqual(MomentsGridProjection.sections(from: inputs, searchQuery: "京都秋色", searchIndex: index, calendar: calendar).flatMap(\.photos).count, 12)
+        XCTAssertEqual(MomentsGridProjection.sections(from: inputs, searchQuery: "秋日漫步", searchIndex: index, calendar: calendar).flatMap(\.photos).count, 12)
+        XCTAssertEqual(MomentsGridProjection.sections(from: inputs, searchQuery: "运河边", searchIndex: index, calendar: calendar).flatMap(\.photos).count, 12)
+        XCTAssertEqual(MomentsGridProjection.sections(from: inputs, searchQuery: "热抹茶", searchIndex: index, calendar: calendar).flatMap(\.photos).map(\.id), ["p-0"])
     }
 }
