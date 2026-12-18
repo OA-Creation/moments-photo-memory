@@ -1657,6 +1657,379 @@ class CoupleRitualsScenario:
         return "cleaned"
 
 
+class DailyCircleScenario:
+    """Two-account CloudKit Development scenario (`daily-circle`) for S7:
+    verifies 5-second undo sends 0 records, circle creation/invite never
+    overwrites partner share, friend circle member gets 0 Trip/MediaItem/
+    Memory/Comment/Person/FaceObservation records, leaving a circle cleans its
+    records, promoting a circle photo stays local without sharing back, and
+    PersonRecipientBinding syncs only via the encrypted own zone."""
+
+    name = "daily-circle"
+    _FORBIDDEN_SNAPSHOT_KEYS = {
+        "dailyCircles": {"name", "memberNamesJSON", "ownerAccountID"},
+        "dailyMoments": {"remarkText", "aiPlaceNote", "text", "photosLocalIdentifier", "originalContentHash",
+                         "authorAccountID", "authorDisplayName", "placeName", "aiPlaceName"},
+        "dailyReplies": {"text", "authorAccountID", "authorDisplayName"},
+        "dailyReactions": {"accountID"},
+        "timeCapsules": {"text", "title"},
+        "personBindings": {"name", "embedding", "face"},
+        "people": {"embedding", "cropData", "prototype", "vector"},
+    }
+
+    def __init__(self, owner: Device, partner: Device, partner_account: str, *,
+                 run_id: str | None = None, wait_timeout: float = 300.0, poll: float = 3.0,
+                 undo_settle_wait: float = 5.5, direct_read_gap: float = 16.0,
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
+        self.owner, self.partner, self.partner_account = owner, partner, partner_account
+        self.run_id = run_id or _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        self.wait_timeout, self.poll = wait_timeout, poll
+        self.undo_settle_wait, self.direct_read_gap = undo_settle_wait, direct_read_gap
+        self.clock, self.sleep = clock, sleep
+        self.report = Report(run_id=self.run_id, started=_dt.datetime.now().isoformat(timespec="seconds"))
+        self.promoted_trip_id, self.promoted_media_id = "", ""
+
+    def _ids(self, snap: dict, key: str) -> set[str]:
+        return {row["id"] for row in snap.get(key, []) if isinstance(row, dict) and "id" in row}
+
+    def _assert_snapshot_redacted(self, snap: dict, who: str) -> None:
+        for section, forbidden in self._FORBIDDEN_SNAPSHOT_KEYS.items():
+            for row in snap.get(section, []):
+                if not isinstance(row, dict):
+                    continue
+                leaked = sorted(forbidden.intersection(row.keys()))
+                if leaked:
+                    raise LabError(f"{who}: snapshot {section} exposed private/sealed field(s): {leaked}")
+
+    def _accept_retrying(self, device: Device, url: str) -> dict:
+        for attempt in range(4):
+            try:
+                return device.send("accept", url=url)
+            except LabError as error:
+                if attempt == 3 or ("33/8013" not in str(error) and not PASSING_CKERROR.search(str(error))):
+                    raise
+                self.sleep(5)
+        raise AssertionError("unreachable")
+
+    def _wait_for(self, device: Device, want: str, predicate: Callable[[dict], bool],
+                  sync_peer: Device | None = None) -> dict:
+        deadline = self.clock() + self.wait_timeout
+        while True:
+            if sync_peer is not None:
+                sync_peer.send("sync")
+            device.send("sync")
+            last = device.send("snapshot")
+            if predicate(last):
+                return last
+            if self.clock() >= deadline:
+                raise LabError(f"{device.name}: timed out waiting for {want}")
+            self.sleep(self.poll)
+
+    def run(self) -> Report:
+        steps = [
+            ("ready", "Both accounts ready, DailyCirclesFlag off by default / 两端就绪、开关默认关闭", self.step_ready),
+            ("clean", "Clean cloud state / 清理上次残留", self.step_clean),
+            ("enable_and_seed", "Enable DailyCirclesFlag on lab accounts and seed owner library / 开启开关并写入虚拟库",
+             self.step_enable_and_seed),
+            ("create_and_invite_circle", "Create friend circle and invite partner without creating partner share / 建小群并邀请好友",
+             self.step_create_and_invite_circle),
+            ("undo_5s_zero_records", "5-second undo sends 0 records to the other account / 5 秒撤回对端 0 到达",
+             self.step_undo_5s_zero_records),
+            ("circle_sync_and_isolation", "Circle daily/reply/reaction sync with 0 library/people leak / 圈子同步且好友端 0 泄漏",
+             self.step_circle_sync_and_isolation),
+            ("promote_no_reshare", "Promoting a circle photo stays in promoter library and never shares back / 收进篇章不反向共享",
+             self.step_promote_no_reshare),
+            ("leave_circle_cleanup", "Leaving a circle cleans its records while keeping promoted chapter / 退群清理记录且保留已收篇章",
+             self.step_leave_circle_cleanup),
+            ("circle_keeps_partner_share", "Creating/inviting/accepting a circle never overwrites partner share / 建群邀请不覆盖恋人共享",
+             self.step_circle_keeps_partner_share),
+            ("person_binding_own_zone", "PersonRecipientBinding syncs only via encrypted moments-own / 人物绑定仅经加密自有区同步",
+             self.step_person_binding_own_zone),
+            ("cleanup", "Dissolve circles, disable flag, and wipe cloud / 解散小群、关开关并清云端", self.step_cleanup),
+        ]
+        failed = False
+        for name, title, fn in steps:
+            step = Step(name=name, title=title)
+            self.report.steps.append(step)
+            if failed and name != "cleanup":
+                step.status = "skipped"
+                continue
+            started = self.clock()
+            try:
+                step.detail = fn() or ""
+                step.status = "passed"
+            except (LabError, OSError) as error:
+                step.status = "failed"
+                step.detail = str(error)
+                failed = True
+            step.seconds = self.clock() - started
+        return self.report
+
+    def step_ready(self) -> str:
+        out = []
+        for dev in (self.owner, self.partner):
+            deadline = self.clock() + 120
+            snap = dev.send("ping")
+            while snap.get("phase") in {"checking", None} and self.clock() < deadline:
+                self.sleep(self.poll)
+                snap = dev.send("ping")
+            if snap.get("environment") != "development":
+                raise LabError(f"{dev.name}: expected development, got {snap.get('environment')!r}")
+            if snap.get("phase") in {"checking", "unavailable", "signedOut", None}:
+                raise LabError(f"{dev.name}: not ready (phase {snap.get('phase')}, error {snap.get('lastError')})")
+            if snap.get("dailyCirclesEnabled"):
+                raise LabError(f"{dev.name}: DailyCirclesFlag must be off by default before lab enables it")
+            out.append(f"{dev.name} {snap.get('phase')}")
+        return ", ".join(out)
+
+    def step_clean(self) -> str:
+        for dev in (self.owner, self.partner):
+            dev.send("setDailyCircles", enabled="false")
+            dev.send("wipeCloud")
+        for dev in (self.owner, self.partner):
+            deadline = self.clock() + 60
+            while dev.send("ping").get("phase") != "notShared" and self.clock() < deadline:
+                self.sleep(self.poll)
+        return "clean"
+
+    def step_enable_and_seed(self) -> str:
+        for dev in (self.owner, self.partner):
+            res = dev.send("setDailyCircles", enabled="true")
+            if not res.get("dailyCirclesEnabled"):
+                raise LabError(f"{dev.name}: failed to enable DailyCirclesFlag")
+        self.owner.send("seed", trips=json.dumps(OWNER_TRIPS))
+        mem_snap = self.owner.send("writeMemory", photo="lab-trip-1-p0", text="Owner memory before circle")
+        mem_ids = [m["id"] for m in mem_snap.get("memories", []) if m.get("photo") == "lab-trip-1-p0"]
+        if not mem_ids:
+            raise LabError("owner: failed to seed memory on lab-trip-1-p0")
+        self.owner.send("writeComment", memory=mem_ids[0], id="lab-comment-1", text="Owner private comment")
+        self.owner.send(
+            "seedOwnZone", photo="lab-private-p0", person="lab-person-1", personName="Lab Person 1",
+            group="lab-group-1", groupName="Lab Family", knownPlace="lab-home", knownPlaceName="Lab Home",
+        )
+        owner_snap = self.owner.send("setPersonBinding", person="lab-person-1", target="partner", autoSend="false")
+        self._assert_snapshot_redacted(owner_snap, "owner")
+        if not any(b.get("personID") == "lab-person-1" for b in owner_snap.get("personBindings", [])):
+            raise LabError("owner: person binding not persisted in snapshot")
+        return "flag on for lab accounts; seeded trips, memory, comment, person/face, binding"
+
+    def step_create_and_invite_circle(self) -> str:
+        created = self.owner.send("createCircle", id="lab-circle-1", name="Lab Circle", kind="group")
+        if "lab-circle-1" not in self._ids(created, "dailyCircles"):
+            raise LabError("owner: lab-circle-1 missing after createCircle")
+        invited = self.owner.send("inviteCircle", circle="lab-circle-1", account=self.partner_account)
+        url = invited.get("url")
+        if not url:
+            raise LabError("owner: inviteCircle returned no url")
+        self._accept_retrying(self.partner, url)
+        p_snap = self.partner.send("snapshot")
+        if p_snap.get("phase") != "notShared":
+            raise LabError(f"partner: accepting circle invite altered partner share phase to {p_snap.get('phase')!r}")
+        if "lab-circle-1" not in self._ids(p_snap, "dailyCircles"):
+            raise LabError("partner: lab-circle-1 missing after accepting circle invite")
+        return "lab-circle-1 created and accepted while partner phase stayed notShared"
+
+    def step_undo_5s_zero_records(self) -> str:
+        res = self.owner.send(
+            "sendDailyMoment", id="lab-undo-1", target="circle:lab-circle-1",
+            remark="Undo within 5 seconds", undoAfterMs="500",
+        )
+        if not res.get("undone") or res.get("sent"):
+            raise LabError(f"owner: expected 5s undo to cancel draft (undone={res.get('undone')}, sent={res.get('sent')})")
+        # Wait past the 5.0 s undo deadline before syncing, and clear the 15 s
+        # ZoneDirectReadGate before partner direct-reads CloudKit.
+        self.sleep(self.undo_settle_wait)
+        self.owner.send("sync")
+        self.sleep(self.direct_read_gap)
+        self.partner.send("sync")
+        o_snap = self.owner.send("snapshot")
+        p_snap = self.partner.send("snapshot")
+        if "lab-undo-1" in self._ids(o_snap, "dailyMoments"):
+            raise LabError("owner: undone daily moment lab-undo-1 persisted locally")
+        if "lab-undo-1" in self._ids(p_snap, "dailyMoments"):
+            raise LabError("partner: received undone daily moment lab-undo-1 (expected 0 records)")
+        return "0 records persisted or received after 5-second undo window expired"
+
+    def step_circle_sync_and_isolation(self) -> str:
+        sent = self.owner.send(
+            "sendDailyMoment", id="lab-daily-1", target="circle:lab-circle-1",
+            remark="Circle synthetic daily", place="Synthetic Harbor", commitNow="true",
+        )
+        if not sent.get("sent"):
+            raise LabError("owner: sendDailyMoment did not commit lab-daily-1")
+        self.owner.send("seedDailyReply", moment="lab-daily-1", id="lab-reply-owner-1", text="Owner circle reply")
+        self.owner.send("seedDailyReaction", moment="lab-daily-1", liked="true")
+        self._wait_for(
+            self.partner, "receiving lab-daily-1 with preview, reply, and reaction",
+            lambda s: (
+                any(m.get("id") == "lab-daily-1" and m.get("circleID") == "lab-circle-1" and m.get("hasPreview")
+                    for m in s.get("dailyMoments", []))
+                and "lab-reply-owner-1" in self._ids(s, "dailyReplies")
+                and any(r.get("dailyMomentID") == "lab-daily-1" and r.get("isLiked") and not r.get("mine")
+                        for r in s.get("dailyReactions", []))
+            ),
+            sync_peer=self.owner,
+        )
+        self.partner.send("seedDailyReply", moment="lab-daily-1", id="lab-reply-partner-1", text="Friend circle reply")
+        self.partner.send("seedDailyReaction", moment="lab-daily-1", liked="true")
+        o_snap = self._wait_for(
+            self.owner, "receiving friend reply and reaction on lab-daily-1",
+            lambda s: (
+                "lab-reply-partner-1" in self._ids(s, "dailyReplies")
+                and any(r.get("dailyMomentID") == "lab-daily-1" and r.get("isLiked") and not r.get("mine")
+                        for r in s.get("dailyReactions", []))
+            ),
+            sync_peer=self.partner,
+        )
+        p_snap = self.partner.send("snapshot")
+        if "lab-undo-1" in self._ids(p_snap, "dailyMoments"):
+            raise LabError("partner: undone daily moment lab-undo-1 arrived late once circle sync ran")
+        self._assert_snapshot_redacted(o_snap, "owner")
+        self._assert_snapshot_redacted(p_snap, "partner")
+        leak_checks = (
+            ("Trip", len(p_snap.get("trips") or [])), ("MediaItem", p_snap.get("mediaItemCount", 0)),
+            ("Memory", len(p_snap.get("memories") or [])), ("Comment", p_snap.get("commentCount", 0)),
+            ("Person", len(people(p_snap))), ("FaceObservation", p_snap.get("faceObservationCount", 0)),
+            ("PeopleGroup", len(people_groups(p_snap))), ("KnownPlace", len(known_places(p_snap))),
+            ("PersonBinding", len(p_snap.get("personBindings") or [])),
+        )
+        leaks = [f"{label}({count})" for label, count in leak_checks if count > 0]
+        if leaks:
+            raise LabError(f"friend circle member privacy leak: {', '.join(leaks)}")
+        return "daily/reply/reaction synced both ways; 0 Trip/MediaItem/Memory/Comment/Person/FaceObservation leaked"
+
+    def step_promote_no_reshare(self) -> str:
+        before_owner = self.owner.send("snapshot")
+        base_media = before_owner.get("mediaItemCount", 0)
+        base_memories = len(before_owner.get("memories") or [])
+        res = self.partner.send(
+            "promoteDailyMoment", moment="lab-daily-1", chapterName="Lab Promoted Chapter", allowOthers="true",
+        )
+        self._assert_snapshot_redacted(res, "partner")
+        self.promoted_trip_id = res.get("promotedTripID") or ""
+        self.promoted_media_id = res.get("promotedMediaID") or ""
+        if not self.promoted_trip_id or not self.promoted_media_id:
+            raise LabError("partner: promoteDailyMoment returned empty trip or media ID")
+        promoted_trip = trip(res, self.promoted_trip_id)
+        if not promoted_trip or promoted_trip.get("shared") or self.promoted_media_id not in (promoted_trip.get("photos") or []):
+            raise LabError("partner: promoted chapter missing or unexpectedly marked shared")
+        self.partner.send("sync")
+        # Clear owner's 15 s ZoneDirectReadGate so owner performs a real direct CloudKit read.
+        self.sleep(self.direct_read_gap)
+        self.owner.send("sync")
+        o_snap = self.owner.send("snapshot")
+        if trip(o_snap, self.promoted_trip_id) is not None or any(
+            t.get("name") == "Lab Promoted Chapter" or self.promoted_media_id in (t.get("photos") or [])
+            for t in o_snap.get("trips", [])
+        ):
+            raise LabError("privacy leak: promoted chapter or media shared back to circle owner")
+        if o_snap.get("mediaItemCount", 0) > base_media:
+            raise LabError(f"privacy leak: owner mediaItemCount grew from {base_media} to {o_snap.get('mediaItemCount')} after promote")
+        if len(o_snap.get("memories") or []) > base_memories:
+            raise LabError("privacy leak: promoted memory shared back to circle owner")
+        return f"promoted into private chapter {self.promoted_trip_id}; 0 records shared back"
+
+    def _assert_circle_cleaned(self, snap: dict, phase_note: str) -> None:
+        if "lab-circle-1" in self._ids(snap, "dailyCircles"): raise LabError(f"partner: lab-circle-1 still present {phase_note}")
+        if any(m.get("circleID") == "lab-circle-1" for m in snap.get("dailyMoments", [])): raise LabError(f"partner: DailyMoments for lab-circle-1 still present {phase_note}")
+        if any(r.get("dailyMomentID") == "lab-daily-1" for r in snap.get("dailyReplies", [])): raise LabError(f"partner: DailyReplies for lab-circle-1 still present {phase_note}")
+        if any(r.get("dailyMomentID") == "lab-daily-1" for r in snap.get("dailyReactions", [])): raise LabError(f"partner: DailyReactions for lab-circle-1 still present {phase_note}")
+        if trip(snap, self.promoted_trip_id) is None: raise LabError(f"partner: leaving circle deleted promoter's own promoted chapter ({phase_note})")
+
+    def step_leave_circle_cleanup(self) -> str:
+        p_snap = self.partner.send("leaveCircle", circle="lab-circle-1")
+        self._assert_circle_cleaned(p_snap, "after leaveCircle")
+        self.sleep(self.direct_read_gap)
+        self.partner.send("sync")
+        self._assert_circle_cleaned(self.partner.send("snapshot"), "after post-leave sync")
+        return "left lab-circle-1; circle records cleaned and stayed gone after sync, promoted chapter kept"
+
+    def step_circle_keeps_partner_share(self) -> str:
+        invited = self.owner.send("invite", account=self.partner_account, trips="lab-trip-1")
+        partner_url = invited.get("url")
+        if not partner_url:
+            raise LabError("owner: partner invite returned no url")
+        self._accept_retrying(self.partner, partner_url)
+        self._wait_for(self.owner, "owner reaching sharedOwner",
+                       lambda s: s.get("phase") == "sharedOwner", sync_peer=self.partner)
+        self._wait_for(self.partner, "partner receiving lab-trip-1",
+                       lambda s: s.get("phase") == "sharedPartner" and trip(s, "lab-trip-1") is not None,
+                       sync_peer=self.owner)
+        self.owner.send("createCircle", id="lab-circle-2", name="Lab Circle Two", kind="group")
+        circle_invite = self.owner.send("inviteCircle", circle="lab-circle-2", account=self.partner_account)
+        circle_url = circle_invite.get("url")
+        if not circle_url:
+            raise LabError("owner: inviteCircle for lab-circle-2 returned no url")
+        self._accept_retrying(self.partner, circle_url)
+        o_snap = self.owner.send("snapshot")
+        p_snap = self.partner.send("snapshot")
+        self._assert_snapshot_redacted(o_snap, "owner")
+        self._assert_snapshot_redacted(p_snap, "partner")
+        if o_snap.get("phase") != "sharedOwner" or "lab-trip-1" not in (o_snap.get("sharedTrips") or []):
+            raise LabError(f"owner: circle creation/invite overwrote partner share (phase {o_snap.get('phase')})")
+        if p_snap.get("phase") != "sharedPartner" or trip(p_snap, "lab-trip-1") is None:
+            raise LabError(f"partner: accepting circle invite overwrote partner share (phase {p_snap.get('phase')})")
+        if "lab-circle-2" not in self._ids(p_snap, "dailyCircles"):
+            raise LabError("partner: lab-circle-2 missing after accept")
+        note = f"Partner share intact {self.run_id}"
+        self.owner.send("writeMemory", photo="lab-trip-1-p1", text=note)
+        self.owner.send("sendDailyMoment", id="lab-daily-2", target="circle:lab-circle-2",
+                        remark="Second circle daily", commitNow="true")
+        self._wait_for(
+            self.partner, "both partner memory and lab-circle-2 daily arriving concurrently",
+            lambda s: (wrote(s, "lab-trip-1-p1", note, mine=False)
+                       and any(m.get("id") == "lab-daily-2" and m.get("circleID") == "lab-circle-2"
+                               for m in s.get("dailyMoments", []))),
+            sync_peer=self.owner,
+        )
+        after_leave = self.partner.send("leaveCircle", circle="lab-circle-2")
+        if after_leave.get("phase") != "sharedPartner" or trip(after_leave, "lab-trip-1") is None:
+            raise LabError("partner: leaving lab-circle-2 disturbed partner share")
+        return "partner share stayed intact through circle create, invite, accept, concurrent sync, and leave"
+
+    def step_person_binding_own_zone(self) -> str:
+        owner_status = self.owner.send("ping")
+        if not own_zone_active(owner_status):
+            raise LabError("owner: ownZoneActive is false; cannot verify encrypted moments-own binding sync")
+        self.owner.send("setPersonBinding", person="lab-person-1", target="partner", autoSend="false")
+        deadline = self.clock() + self.wait_timeout
+        wire: dict = {}
+        while True:
+            self.owner.send("sync")
+            res = self.owner.send("inspectOwnZoneBinding")
+            wire = res.get("ownZoneBinding") or {}
+            if wire.get("presentInOwnZone"):
+                break
+            if self.clock() >= deadline:
+                raise LabError(f"owner: PersonRecipientBinding never appeared in moments-own ({wire})")
+            self.sleep(self.poll)
+        problems = []
+        if not wire.get("isKeyedRecordName"): problems.append("non-HMAC record name")
+        if wire.get("recordType") != "OwnPeopleGroup": problems.append(f"unexpected recordType {wire.get('recordType')!r}")
+        if wire.get("plaintextFields"): problems.append(f"plaintext fields {wire.get('plaintextFields')}")
+        if (wire.get("encryptedFieldCount") or 0) <= 0: problems.append("0 encrypted fields")
+        if wire.get("presentInSharedOrCircle"): problems.append("binding record present in moments-shared or moments-circle-*")
+        # Clear partner's 15 s ZoneDirectReadGate so partner performs a real direct read of moments-shared.
+        self.sleep(self.direct_read_gap)
+        self.partner.send("sync")
+        p_snap = self.partner.send("snapshot")
+        if p_snap.get("personBindings"): problems.append(f"partner received personBindings ({len(p_snap['personBindings'])})")
+        if people(p_snap) or p_snap.get("faceObservationCount", 0) > 0: problems.append("partner received Person or FaceObservation")
+        if problems: raise LabError(f"PersonRecipientBinding own-zone invariant failed: {'; '.join(problems)}")
+        return "encrypted OwnPeopleGroup (ok-* keyed, 0 plaintext) in moments-own only; 0 leaked to partner"
+
+    def step_cleanup(self) -> str:
+        for cid in ("lab-circle-1", "lab-circle-2"):
+            try:
+                self.owner.send("dissolveCircle", circle=cid)
+            except LabError:
+                pass
+        for dev in (self.owner, self.partner):
+            dev.send("setDailyCircles", enabled="false")
+            dev.send("wipeCloud")
+        return "cleaned"
+
+
 # MARK: The test users
 
 
@@ -2394,6 +2767,14 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
             wait_timeout=args.wait,
             poll=step_poll,
         )
+    elif getattr(args, "scenario", "two-person") == DailyCircleScenario.name:
+        scenario = DailyCircleScenario(
+            devices["owner"],
+            devices["partner"],
+            account,
+            wait_timeout=args.wait,
+            poll=step_poll,
+        )
     else:
         scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
                             push_wait=args.push_wait, reopen=reopen)
@@ -2454,7 +2835,10 @@ def main(argv: list[str] | None = None) -> int:
                             "fetch at launch (12-06)")
         p.add_argument("--no-build", action="store_true")
         p.add_argument("--keep-running", action="store_true", help="leave both apps running afterwards")
-        p.add_argument("--scenario", choices=("two-person", OwnZoneMacIPhoneScenario.name, CoupleRitualsScenario.name), default="two-person",
+        p.add_argument("--scenario",
+                       choices=("two-person", OwnZoneMacIPhoneScenario.name, CoupleRitualsScenario.name,
+                                DailyCircleScenario.name),
+                       default="two-person",
                        help="which lab scenario to run (default: two-person)")
         p.add_argument("--iphone-mailbox", default=None,
                        help="mailbox folder for the same-account iPhone device in own-zone-mac-iphone")

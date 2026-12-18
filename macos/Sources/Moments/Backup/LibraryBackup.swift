@@ -1,4 +1,7 @@
 // high-risk: backups: which files a library is, and how they are copied and restored
+#if canImport(Darwin)
+import Darwin
+#endif
 import Foundation
 import MomentsCore
 import os
@@ -10,6 +13,7 @@ import SQLite3
 ///
 ///     Moments.store          a self-contained SQLite copy (no -wal/-shm)
 ///     .Moments_SUPPORT/      SwiftData's external storage, when there is one
+///     VoiceMemories/Own/     own voice memory recordings (APFS-cloned; never Cache/)
 ///     trip-corrections.jsonl the hand-correction log, when there is one
 ///     Moments Films/         tiny film JSON scripts & records only (never *.mp4/*.mov)
 ///     decisions.plist        choices still kept in user defaults
@@ -40,6 +44,14 @@ struct LibraryLocation: Sendable {
     /// (`SyncStateStore`). Never backed up; a restore keeps the settings and
     /// this device's ID and forgets how far syncing had got.
     var syncStateFolder: URL { folder.appending(path: "Sync", directoryHint: .isDirectory) }
+    /// Parent directory holding `Own/` and `Cache/` voice audio buckets.
+    var voiceMemoriesFolder: URL {
+        folder.appending(path: VoiceCachePolicy.rootFolderName, directoryHint: .isDirectory)
+    }
+    /// Own voice memory recordings (`VoiceMemories/Own/`). Backed up via APFS
+    /// cloning on Mac and restored atomically with the library; `VoiceMemories/Cache/`
+    /// (partner audio and evictable cache) is strictly excluded.
+    var ownVoiceMemoriesFolder: URL { LibraryBackup.ownVoiceMemoriesFolder(in: folder) }
     var storeName: String { storeURL.lastPathComponent }
     var supportName: String { "." + storeURL.deletingPathExtension().lastPathComponent + "_SUPPORT" }
 
@@ -170,11 +182,19 @@ enum LibraryBackup {
     /// Folder inside a backup archive storing only lightweight `.json` scripts
     /// and chapter/character records from `Moments Films/` (never `.mp4`/`.mov`).
     static let filmMetadataFolderName = "Moments Films"
+    /// Entry name inside `.restore-staging-*` and `.restore-old-*` holding
+    /// `VoiceMemories/Own/` during an atomic restore swap (never touching `Cache/`).
+    static let restoreOwnVoiceEntryName = "VoiceMemories-Own"
+    /// Resolves `<root>/VoiceMemories/Own/` using `VoiceCachePolicy`'s shared layout.
+    static func ownVoiceMemoriesFolder(in root: URL) -> URL {
+        root.appending(path: VoiceCachePolicy.rootFolderName, directoryHint: .isDirectory)
+            .appending(path: VoiceCachePolicy.ownFolderName, directoryHint: .isDirectory)
+    }
     /// The schema from which covers, hand-placed photos and People answers
     /// are kept in the store rather than in user defaults.
     static let decisionsInStoreSchema = "9.0.0"
 
-    /// The schema the running app opens stores with, "11.0.0".
+    /// The schema the running app opens stores with, e.g. "14.0.0".
     static var currentSchemaVersion: String {
         let version = MomentsMigrationPlan.schemas.last?.versionIdentifier ?? SchemaV8.versionIdentifier
         return "\(version.major).\(version.minor).\(version.patch)"
@@ -221,10 +241,40 @@ enum LibraryBackup {
             if fileManager.fileExists(atPath: support.path) {
                 try fileManager.copyItem(at: support, to: copiedSupport)
             }
+            let backupOwnVoice = ownVoiceMemoriesFolder(in: incoming)
+            if VoiceCachePolicy.shouldIncludeInLibraryBackup(bucket: .own) {
+                try validateContainedPath(location.ownVoiceMemoriesFolder, within: location.folder)
+                if pathStat(at: location.ownVoiceMemoriesFolder) != nil {
+                    guard isDirectoryNotSymlink(at: location.ownVoiceMemoriesFolder) else {
+                        throw LibraryBackupError.copyFailed("own voice path is not a directory")
+                    }
+                    try cloneOwnVoiceMemories(
+                        from: location.ownVoiceMemoriesFolder,
+                        sourceRoot: location.folder,
+                        to: backupOwnVoice,
+                        destinationRoot: incoming,
+                        overwriteExisting: true,
+                        ignoreVanishedSource: true
+                    )
+                }
+            }
             let copiedStore = incoming.appending(path: location.storeName)
             try copyDatabase(from: location.storeURL, to: copiedStore)
             if fileManager.fileExists(atPath: support.path) {
                 try copyMissingItems(from: support, to: copiedSupport)
+            }
+            if VoiceCachePolicy.shouldIncludeInLibraryBackup(bucket: .own) {
+                try validateContainedPath(location.ownVoiceMemoriesFolder, within: location.folder)
+                if isDirectoryNotSymlink(at: location.ownVoiceMemoriesFolder) {
+                    try cloneOwnVoiceMemories(
+                        from: location.ownVoiceMemoriesFolder,
+                        sourceRoot: location.folder,
+                        to: backupOwnVoice,
+                        destinationRoot: incoming,
+                        overwriteExisting: false,
+                        ignoreVanishedSource: true
+                    )
+                }
             }
             if fileManager.fileExists(atPath: location.correctionLogURL.path) {
                 try fileManager.copyItem(at: location.correctionLogURL, to: incoming.appending(path: correctionLogFileName))
@@ -460,8 +510,10 @@ enum LibraryBackup {
     }
 
     /// Copies the backup's files next to the store first, then moves the
-    /// current store set aside and the copies into place. If a move fails,
-    /// everything moved so far goes back.
+    /// current store (and `VoiceMemories/Own/` when the backup carries one)
+    /// aside and moves the staged copies into place, with `Moments.store` last.
+    /// If any staging or move step fails, everything moved so far goes back
+    /// and `VoiceMemories/Cache/` is never touched.
     private static func swapIn(backupFolder: URL, location: LibraryLocation) throws {
         let fileManager = FileManager.default
         let token = UUID().uuidString
@@ -475,29 +527,96 @@ enum LibraryBackup {
             try fileManager.copyItem(at: backupSupport, to: staging.appending(path: location.supportName, directoryHint: .isDirectory))
         }
 
+        // Stage own voice recordings (`VoiceMemories/Own/`) into the same
+        // volume's staging folder before touching the live library, validating
+        // containment and refusing any symlink on either source or destination.
+        var hasStagedOwnVoice = false
+        let stagedOwnVoice = staging.appending(path: restoreOwnVoiceEntryName, directoryHint: .isDirectory)
+        if VoiceCachePolicy.shouldIncludeInLibraryBackup(bucket: .own) {
+            let backupOwnVoice = ownVoiceMemoriesFolder(in: backupFolder)
+            try validateContainedPath(backupOwnVoice, within: backupFolder)
+            if pathStat(at: backupOwnVoice) != nil {
+                guard isDirectoryNotSymlink(at: backupOwnVoice) else {
+                    throw LibraryBackupError.copyFailed("backup own voice path is not a directory")
+                }
+                try validateContainedPath(location.ownVoiceMemoriesFolder, within: location.folder)
+                if pathStat(at: location.voiceMemoriesFolder) != nil, !isDirectoryNotSymlink(at: location.voiceMemoriesFolder) {
+                    throw LibraryBackupError.copyFailed("library VoiceMemories path is not a directory")
+                }
+                if pathStat(at: location.ownVoiceMemoriesFolder) != nil, !isDirectoryNotSymlink(at: location.ownVoiceMemoriesFolder) {
+                    throw LibraryBackupError.copyFailed("library own voice path is not a directory")
+                }
+                try fileManager.createDirectory(at: stagedOwnVoice, withIntermediateDirectories: true)
+                if isDirectoryNotSymlink(at: location.ownVoiceMemoriesFolder) {
+                    try copyOwnVoiceTree(
+                        from: location.ownVoiceMemoriesFolder,
+                        sourceRoot: location.folder,
+                        to: stagedOwnVoice,
+                        destinationRoot: staging,
+                        overwriteExisting: true,
+                        ignoreVanishedSource: false,
+                        rejectSourceSymlinks: true
+                    )
+                }
+                try copyOwnVoiceTree(
+                    from: backupOwnVoice,
+                    sourceRoot: backupFolder,
+                    to: stagedOwnVoice,
+                    destinationRoot: staging,
+                    overwriteExisting: true,
+                    ignoreVanishedSource: false,
+                    rejectSourceSymlinks: true
+                )
+                hasStagedOwnVoice = true
+            }
+        }
+
         try fileManager.createDirectory(at: aside, withIntermediateDirectories: true)
         let current = try fileManager.contentsOfDirectory(atPath: location.folder.path).filter { name in
             name == location.storeName || name.hasPrefix(location.storeName + "-") || name == location.supportName
         }
-        var movedAside: [String] = []
-        var movedIn: [String] = []
+        var movedAside: [(live: URL, aside: URL)] = []
+        var movedIn: [URL] = []
         do {
             for name in current {
-                try fileManager.moveItem(at: location.folder.appending(path: name), to: aside.appending(path: name))
-                movedAside.append(name)
+                let live = location.folder.appending(path: name)
+                let backupAside = aside.appending(path: name)
+                try fileManager.moveItem(at: live, to: backupAside)
+                movedAside.append((live: live, aside: backupAside))
+            }
+            if hasStagedOwnVoice, isDirectoryNotSymlink(at: location.ownVoiceMemoriesFolder) {
+                let asideOwnVoice = aside.appending(path: restoreOwnVoiceEntryName, directoryHint: .isDirectory)
+                try fileManager.moveItem(at: location.ownVoiceMemoriesFolder, to: asideOwnVoice)
+                movedAside.append((live: location.ownVoiceMemoriesFolder, aside: asideOwnVoice))
+            }
+            if hasStagedOwnVoice {
+                try validateContainedPath(location.ownVoiceMemoriesFolder, within: location.folder)
+                if pathStat(at: location.voiceMemoriesFolder) == nil {
+                    try fileManager.createDirectory(at: location.voiceMemoriesFolder, withIntermediateDirectories: false)
+                }
+                try fileManager.moveItem(at: stagedOwnVoice, to: location.ownVoiceMemoriesFolder)
+                movedIn.append(location.ownVoiceMemoriesFolder)
             }
             // The store goes in last: once it is in place the swap is done,
             // which is what `cleanUpLeftovers` relies on after a crash.
-            let staged = try fileManager.contentsOfDirectory(atPath: staging.path).sorted { lhs, rhs in
-                (lhs == location.storeName ? 1 : 0, lhs) < (rhs == location.storeName ? 1 : 0, rhs)
-            }
+            let staged = try fileManager.contentsOfDirectory(atPath: staging.path)
+                .filter { $0 != restoreOwnVoiceEntryName }
+                .sorted { lhs, rhs in
+                    (lhs == location.storeName ? 1 : 0, lhs) < (rhs == location.storeName ? 1 : 0, rhs)
+                }
             for name in staged {
-                try fileManager.moveItem(at: staging.appending(path: name), to: location.folder.appending(path: name))
-                movedIn.append(name)
+                let target = location.folder.appending(path: name)
+                try fileManager.moveItem(at: staging.appending(path: name), to: target)
+                movedIn.append(target)
             }
         } catch {
-            for name in movedIn.reversed() { try? fileManager.removeItem(at: location.folder.appending(path: name)) }
-            for name in movedAside.reversed() { try? fileManager.moveItem(at: aside.appending(path: name), to: location.folder.appending(path: name)) }
+            for target in movedIn.reversed() { try? fileManager.removeItem(at: target) }
+            for item in movedAside.reversed() {
+                if item.live == location.ownVoiceMemoriesFolder, pathStat(at: location.voiceMemoriesFolder) == nil {
+                    try? fileManager.createDirectory(at: location.voiceMemoriesFolder, withIntermediateDirectories: false)
+                }
+                try? fileManager.moveItem(at: item.aside, to: item.live)
+            }
             if (try? fileManager.contentsOfDirectory(atPath: aside.path))?.isEmpty == true { try? fileManager.removeItem(at: aside) }
             throw error
         }
@@ -511,8 +630,9 @@ enum LibraryBackup {
     /// unfinished copies a quit or crash left behind (`.incoming-*`,
     /// `.restore-staging-*`). If a crash came in the middle of a restore,
     /// after the current store was moved aside but before the backup was in
-    /// place, the store set aside is moved back; otherwise it is removed, as
-    /// its "before restore" backup was made first.
+    /// place, the store (and `VoiceMemories/Own/`, if moved aside) is moved
+    /// back without touching `VoiceMemories/Cache/`; otherwise it is removed,
+    /// as its "before restore" backup was made first.
     static func cleanUpLeftovers(location: LibraryLocation) {
         let fileManager = FileManager.default
         if let names = try? fileManager.contentsOfDirectory(atPath: location.backupsFolder.path) {
@@ -527,8 +647,15 @@ enum LibraryBackup {
         for name in names.sorted() where name.hasPrefix(".restore-old-") {
             let aside = location.folder.appending(path: name, directoryHint: .isDirectory)
             let asideStore = aside.appending(path: location.storeName)
-            if !fileManager.fileExists(atPath: location.storeURL.path), fileManager.fileExists(atPath: asideStore.path) {
+            let storeExistedBeforeRollback = fileManager.fileExists(atPath: location.storeURL.path)
+            let asideHasStore = fileManager.fileExists(atPath: asideStore.path)
+
+            if !storeExistedBeforeRollback, asideHasStore {
                 for item in (try? fileManager.contentsOfDirectory(atPath: aside.path)) ?? [] {
+                    if item == restoreOwnVoiceEntryName {
+                        restoreOwnVoiceFromAside(aside.appending(path: item), to: location, replaceExisting: true)
+                        continue
+                    }
                     // Anything already in its place came from the backup (the
                     // store goes in last), and the backup still has it.
                     let target = location.folder.appending(path: item)
@@ -536,10 +663,47 @@ enum LibraryBackup {
                     try? fileManager.moveItem(at: aside.appending(path: item), to: target)
                 }
                 MomentsLog.notice(.backup, "restore-rolled-back")
+            } else if storeExistedBeforeRollback, !asideHasStore {
+                let asideOwnVoice = aside.appending(path: restoreOwnVoiceEntryName, directoryHint: .isDirectory)
+                if pathStat(at: asideOwnVoice) != nil, pathStat(at: location.ownVoiceMemoriesFolder) == nil {
+                    restoreOwnVoiceFromAside(asideOwnVoice, to: location, replaceExisting: false)
+                }
             }
-            if (try? fileManager.contentsOfDirectory(atPath: aside.path))?.isEmpty == true || fileManager.fileExists(atPath: location.storeURL.path) {
+
+            let asideIsEmpty = (try? fileManager.contentsOfDirectory(atPath: aside.path))?.isEmpty == true
+            // Only remove a non-empty aside when the swap had already committed
+            // (both live store and aside store existed before cleanup); never
+            // discard un-restored items left by a partial or blocked rollback.
+            let committedLeftover = storeExistedBeforeRollback && asideHasStore
+            if asideIsEmpty || committedLeftover {
                 try? fileManager.removeItem(at: aside)
+            } else {
+                MomentsLog.notice(.backup, "restore-aside-retained")
             }
+        }
+    }
+
+    private static func restoreOwnVoiceFromAside(
+        _ asideOwnVoice: URL,
+        to location: LibraryLocation,
+        replaceExisting: Bool
+    ) {
+        let fileManager = FileManager.default
+        do {
+            try validateContainedPath(location.ownVoiceMemoriesFolder, within: location.folder)
+            if pathStat(at: location.voiceMemoriesFolder) != nil, !isDirectoryNotSymlink(at: location.voiceMemoriesFolder) {
+                throw LibraryBackupError.copyFailed("library VoiceMemories path is not a directory")
+            }
+            if pathStat(at: location.ownVoiceMemoriesFolder) != nil {
+                guard replaceExisting else { return }
+                try fileManager.removeItem(at: location.ownVoiceMemoriesFolder)
+            }
+            if pathStat(at: location.voiceMemoriesFolder) == nil {
+                try fileManager.createDirectory(at: location.voiceMemoriesFolder, withIntermediateDirectories: false)
+            }
+            try fileManager.moveItem(at: asideOwnVoice, to: location.ownVoiceMemoriesFolder)
+        } catch {
+            MomentsLog.error(.backup, "restore-own-voice-rollback-failed", error: error)
         }
     }
 
@@ -569,6 +733,213 @@ enum LibraryBackup {
         if let filmsFolder = location.filmsFolderURL,
            fileManager.fileExists(atPath: filmsFolder.path) {
             total += lightweightFilmMetadataSize(in: filmsFolder)
+        }
+        if VoiceCachePolicy.shouldIncludeInLibraryBackup(bucket: .own),
+           (try? validateContainedPath(location.ownVoiceMemoriesFolder, within: location.folder)) != nil,
+           isDirectoryNotSymlink(at: location.ownVoiceMemoriesFolder) {
+            total += ownVoiceMemoriesSize(in: location.ownVoiceMemoriesFolder, within: location.folder)
+        }
+        return total
+    }
+
+    /// Clones own voice recordings from `VoiceMemories/Own/` into a backup
+    /// archive using APFS copy-on-write cloning when supported (falling back
+    /// to standard file copy across volumes), enforcing strict root containment
+    /// and never following symlinks or touching `VoiceMemories/Cache/`.
+    static func cloneOwnVoiceMemories(
+        from source: URL,
+        sourceRoot: URL,
+        to destination: URL,
+        destinationRoot: URL,
+        overwriteExisting: Bool = true,
+        ignoreVanishedSource: Bool = false
+    ) throws {
+        try copyOwnVoiceTree(
+            from: source,
+            sourceRoot: sourceRoot,
+            to: destination,
+            destinationRoot: destinationRoot,
+            overwriteExisting: overwriteExisting,
+            ignoreVanishedSource: ignoreVanishedSource,
+            rejectSourceSymlinks: false
+        )
+    }
+
+    private static func copyOwnVoiceTree(
+        from source: URL,
+        sourceRoot: URL,
+        to destination: URL,
+        destinationRoot: URL,
+        overwriteExisting: Bool,
+        ignoreVanishedSource: Bool,
+        rejectSourceSymlinks: Bool
+    ) throws {
+        let canonicalSource = try validateContainedPath(source, within: sourceRoot)
+        let canonicalDestination = try validateContainedPath(destination, within: destinationRoot)
+        let fileManager = FileManager.default
+        let names: [String]
+        do {
+            names = try fileManager.contentsOfDirectory(atPath: canonicalSource.path)
+        } catch {
+            if ignoreVanishedSource && pathStat(at: canonicalSource) == nil { return }
+            throw error
+        }
+        for name in names where !name.hasPrefix(".") {
+            let from = canonicalSource.appending(path: name)
+            let to = canonicalDestination.appending(path: name)
+            if isSymbolicLink(at: from) {
+                if rejectSourceSymlinks {
+                    throw LibraryBackupError.copyFailed("symlink refused at \(name)")
+                }
+                continue
+            }
+            _ = try validateContainedPath(from, within: sourceRoot)
+            _ = try validateContainedPath(to, within: destinationRoot)
+
+            if isDirectoryNotSymlink(at: from) {
+                if pathStat(at: to) != nil && !isDirectoryNotSymlink(at: to) {
+                    throw LibraryBackupError.copyFailed("destination is not a directory at \(name)")
+                }
+                try copyOwnVoiceTree(
+                    from: from,
+                    sourceRoot: sourceRoot,
+                    to: to,
+                    destinationRoot: destinationRoot,
+                    overwriteExisting: overwriteExisting,
+                    ignoreVanishedSource: ignoreVanishedSource,
+                    rejectSourceSymlinks: rejectSourceSymlinks
+                )
+            } else if isRegularFileNotSymlink(at: from) {
+                let targetStat = pathStat(at: to)
+                let targetExists = targetStat != nil
+                if !overwriteExisting && targetExists { continue }
+                if targetExists && !isRegularFileNotSymlink(at: to) {
+                    throw LibraryBackupError.copyFailed("destination is not a regular file at \(name)")
+                }
+                try validateContainedPath(canonicalDestination, within: destinationRoot)
+                try fileManager.createDirectory(at: canonicalDestination, withIntermediateDirectories: true)
+                // Re-verify canonical containment after directory creation.
+                _ = try validateContainedPath(to, within: destinationRoot)
+                let staged = canonicalDestination.appending(path: ".\(name).stage-\(UUID().uuidString)")
+                do {
+                    try cloneOrCopyFile(from: from, to: staged)
+                    if targetExists {
+                        _ = try fileManager.replaceItemAt(to, withItemAt: staged)
+                    } else {
+                        try fileManager.moveItem(at: staged, to: to)
+                    }
+                } catch {
+                    try? fileManager.removeItem(at: staged)
+                    if ignoreVanishedSource && pathStat(at: from) == nil { continue }
+                    throw error
+                }
+            }
+        }
+    }
+
+    /// Validates that `target` stays strictly inside `root` (or equals `root`)
+    /// and that no existing component from `root` down to `target` is a symlink
+    /// (including dangling symlinks). Returns the canonicalized URL of `target`.
+    @discardableResult
+    private static func validateContainedPath(_ target: URL, within root: URL) throws -> URL {
+        guard !target.pathComponents.contains("..") else {
+            throw LibraryBackupError.copyFailed("invalid path component")
+        }
+        let canonicalRoot = root.resolvingSymlinksInPath().standardizedFileURL
+        let rootPath = canonicalRoot.path
+        let rootPrefix = rootPath == "/" ? "/" : rootPath + "/"
+
+        let standardizedRoot = root.standardizedFileURL.path
+        let standardizedTarget = target.standardizedFileURL.path
+        let standardizedPrefix = standardizedRoot == "/" ? "/" : standardizedRoot + "/"
+
+        let relativePath: String
+        if standardizedTarget == standardizedRoot {
+            relativePath = ""
+        } else if standardizedTarget.hasPrefix(standardizedPrefix) {
+            relativePath = String(standardizedTarget.dropFirst(standardizedPrefix.count))
+        } else if standardizedTarget == rootPath {
+            relativePath = ""
+        } else if standardizedTarget.hasPrefix(rootPrefix) {
+            relativePath = String(standardizedTarget.dropFirst(rootPrefix.count))
+        } else {
+            throw LibraryBackupError.copyFailed("path escapes root")
+        }
+
+        var current = canonicalRoot
+        for component in relativePath.split(separator: "/").map(String.init) {
+            guard component != "." && component != ".." else {
+                throw LibraryBackupError.copyFailed("invalid path component")
+            }
+            current = current.appending(path: component)
+            if isSymbolicLink(at: current) {
+                throw LibraryBackupError.copyFailed("symlink refused at \(component)")
+            }
+        }
+
+        let canonicalTarget = current.resolvingSymlinksInPath().standardizedFileURL
+        let targetPath = canonicalTarget.path
+        guard targetPath == rootPath || targetPath.hasPrefix(rootPrefix) else {
+            throw LibraryBackupError.copyFailed("resolved path escapes root")
+        }
+        return canonicalTarget
+    }
+
+    private static func pathStat(at url: URL) -> stat? {
+        #if canImport(Darwin)
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return nil }
+        return info
+        #else
+        return nil
+        #endif
+    }
+
+    private static func isSymbolicLink(at url: URL) -> Bool {
+        guard let info = pathStat(at: url) else { return false }
+        return (info.st_mode & S_IFMT) == S_IFLNK
+    }
+
+    private static func isDirectoryNotSymlink(at url: URL) -> Bool {
+        guard let info = pathStat(at: url) else { return false }
+        return (info.st_mode & S_IFMT) == S_IFDIR
+    }
+
+    private static func isRegularFileNotSymlink(at url: URL) -> Bool {
+        guard let info = pathStat(at: url) else { return false }
+        return (info.st_mode & S_IFMT) == S_IFREG
+    }
+
+    private static func cloneOrCopyFile(from source: URL, to destination: URL) throws {
+        #if canImport(Darwin)
+        if clonefile(source.path, destination.path, UInt32(CLONE_NOFOLLOW)) == 0 {
+            return
+        }
+        let code = errno
+        if code == ENOSPC {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        #endif
+        try FileManager.default.copyItem(at: source, to: destination)
+    }
+
+    private static func ownVoiceMemoriesSize(in folder: URL, within root: URL) -> Int64 {
+        guard let canonicalFolder = try? validateContainedPath(folder, within: root),
+              isDirectoryNotSymlink(at: canonicalFolder),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: canonicalFolder.path) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for name in names where !name.hasPrefix(".") {
+            let entry = canonicalFolder.appending(path: name)
+            guard let info = pathStat(at: entry) else { continue }
+            let kind = info.st_mode & S_IFMT
+            if kind == S_IFLNK { continue }
+            if kind == S_IFDIR {
+                total += ownVoiceMemoriesSize(in: entry, within: root)
+            } else if kind == S_IFREG {
+                total += Int64(info.st_size)
+            }
         }
         return total
     }
