@@ -568,4 +568,201 @@ final class PrivateChapterNameSyncTests: XCTestCase {
         XCTAssertNil(try CrossDeviceSyncKeys.restorePrivateChapterName(for: "t1", in: ctx, updatedAt: t0.addingTimeInterval(30)))
         XCTAssertEqual(rowAfter.updatedAt, expectedStamp)
     }
+
+    // MARK: - R2-MF-1 (Probe A): Membership shrink / restore / rewire / non-explicit deletions never wipe aliases
+
+    func testMembershipShrinkRestoreRewireAndNonExplicitDeletionsNeverWipeAliases() async throws {
+        let partnerDev = try makeContainer()
+        let partnerAccounts = SyncAccountMap(currentAccountID: partnerAccount, partnerAccountID: ownerAccount)
+        let aliasKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.privateChapterNamesRecordID)
+
+        // Seed active partner aliases for t1 and t2.
+        XCTAssertNotNil(try CrossDeviceSyncKeys.setPrivateChapterName("Secret Kyoto", for: "t1", viewerIsOwner: false, in: partnerDev.mainContext, updatedAt: t0.addingTimeInterval(10)))
+        XCTAssertNotNil(try CrossDeviceSyncKeys.setPrivateChapterName("Secret Osaka", for: "t2", viewerIsOwner: false, in: partnerDev.mainContext, updatedAt: t0.addingTimeInterval(10)))
+        try partnerDev.mainContext.save()
+
+        func makeSharedTripCK(_ id: String, name: String) throws -> CKRecord {
+            let trip = Trip(id: id, name: name, startDate: t0, endDate: t0, updatedAt: t0, updatedBy: ownerAccount)
+            var rec = partnerAccounts.toWire(SyncModelCoding.record(trip))
+            rec.fields[SyncSchema.idField] = .string(id)
+            rec.fields[SyncSchema.formatField] = .int(SyncFormat.current)
+            return try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: rec, space: .shared, recordName: SyncRecordName.make(type: .trip, id: id),
+                zoneID: sharedZoneID, systemFields: nil, currentAccountID: ownerAccount, assetFileByField: { _, _ in nil }
+            ))
+        }
+
+        // 1) Probe A: Restore / engine rewire emits an empty initial membershipUpdate (allBaseKeys() == [])
+        // while syncedSharedTripIDs previously held ["t1", "t2"] -> MUST preserve all aliases and queue 0 tombstones.
+        let freshSharedEngine = try CloudSyncEngine.makeForTesting(
+            container: partnerDev, scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: sharedZoneID, stateFolder: tempDir("probeA-fresh"), isPartner: true)],
+            accounts: partnerAccounts, previews: SharedPreviewFiles(folder: tempDir("probeA-prev"))
+        )
+        let partnerOwnEngine = try CloudSyncEngine.makeForTesting(
+            container: partnerDev, scope: .privateDatabase,
+            zones: [.init(space: .own, zoneID: ownZoneID, stateFolder: tempDir("probeA-own"), phonePushOnly: true, isPartner: true, recordNameKey: partnerOwnKey)],
+            accounts: partnerAccounts, previews: SharedPreviewFiles(folder: tempDir("probeA-own-prev"))
+        )
+        var partnerSettings = SyncStateStore.Settings()
+        partnerSettings.role = .participant
+        partnerSettings.partnerAccountID = ownerAccount
+        let controller = SharingController(phonePushOnly: true)
+        controller.testConfigureAccountSwitchState(
+            container: partnerDev, accountID: partnerAccount,
+            settingsStore: try SyncStateStore(folder: tempDir("probeA-sc")),
+            settings: partnerSettings, privateEngine: partnerOwnEngine, sharedEngine: freshSharedEngine
+        )
+        controller.testSetSyncedSharedTripIDs(["t1", "t2"])
+        await controller.testWirePartnerSharedHandlers()
+        for _ in 0..<5 { await Task.yield() }
+
+        XCTAssertEqual(CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext(partnerDev)).activeNames, ["t1": "Secret Kyoto", "t2": "Secret Osaka"], "Restore/rewire empty membership snapshot must never wipe partner aliases")
+        let ownOutAfterRewire = await partnerOwnEngine.testBuildOutgoingRecords(for: .own, now: t0.addingTimeInterval(15))
+        XCTAssertTrue(ownOutAfterRewire.saves.isEmpty && !controller.testPendingPhoneSavedKeys.contains(aliasKey), "Empty membership snapshot must not queue moments-own tombstones")
+
+        // 2) Partial / out-of-order membership snapshot ({"t1", "t2"} -> {"t1"}) must preserve t2's alias.
+        controller.testSetSyncedSharedTripIDs(["t1", "t2"])
+        await freshSharedEngine.testApplyFetched(modifications: [try makeSharedTripCK("t1", name: "Kyoto")])
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertEqual(CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext(partnerDev)).activeNames, ["t1": "Secret Kyoto", "t2": "Secret Osaka"], "Partial membership update must never wipe partner aliases")
+        let ownOutAfterPartial = await partnerOwnEngine.testBuildOutgoingRecords(for: .own, now: t0.addingTimeInterval(16))
+        XCTAssertTrue(ownOutAfterPartial.saves.isEmpty && !controller.testPendingPhoneSavedKeys.contains(aliasKey))
+
+        // 3) Listing-inferred non-explicit deletion (explicitDeletions: false, as in takeDirectReadTokenCore) must NOT clear aliases.
+        await freshSharedEngine.testApplyFetched(modifications: [try makeSharedTripCK("t2", name: "Osaka")])
+        let t1RecordID = CKRecord.ID(recordName: SyncRecordName.make(type: .trip, id: "t1"), zoneID: sharedZoneID)
+        await freshSharedEngine.testApplyFetched(modifications: [], deletions: [(id: t1RecordID, type: "Trip")], explicitDeletions: false)
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertEqual(CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext(partnerDev)).activeNames, ["t1": "Secret Kyoto", "t2": "Secret Osaka"], "Listing-inferred deletionsMissing must never wipe partner aliases")
+        let ownOutAfterNonExplicit = await partnerOwnEngine.testBuildOutgoingRecords(for: .own, now: t0.addingTimeInterval(17))
+        XCTAssertTrue(ownOutAfterNonExplicit.saves.isEmpty && !controller.testPendingPhoneSavedKeys.contains(aliasKey))
+
+        // 4) Owner-side deletion on privateDatabase shared slot must NOT touch privateChapterNames.
+        let ownerPrivateSharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownerEngine = try CloudSyncEngine.makeForTesting(
+            container: partnerDev, scope: .privateDatabase,
+            zones: [.init(space: .shared, zoneID: ownerPrivateSharedZone, stateFolder: tempDir("probeA-owner"), isPartner: false)],
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            previews: SharedPreviewFiles(folder: tempDir("probeA-owner-prev"))
+        )
+        let ownerTripCK: CKRecord = try {
+            let trip = Trip(id: "t2", name: "Osaka", startDate: t0, endDate: t0, updatedAt: t0, updatedBy: ownerAccount)
+            var rec = SyncModelCoding.record(trip)
+            rec.fields[SyncSchema.idField] = .string("t2")
+            rec.fields[SyncSchema.formatField] = .int(SyncFormat.current)
+            return try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: rec, space: .shared, recordName: SyncRecordName.make(type: .trip, id: "t2"),
+                zoneID: ownerPrivateSharedZone, systemFields: nil, currentAccountID: ownerAccount, assetFileByField: { _, _ in nil }
+            ))
+        }()
+        await ownerEngine.testApplyFetched(modifications: [ownerTripCK])
+        await ownerEngine.testApplyFetched(modifications: [], deletions: [(id: ownerTripCK.recordID, type: "Trip")], explicitDeletions: true)
+        XCTAssertEqual(CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext(partnerDev)).activeNames, ["t1": "Secret Kyoto", "t2": "Secret Osaka"], "Owner-side shared deletion must never clear partner aliases")
+
+        // 5) Backup restore catch-up (isCatchingUpAfterRestore == true) must NOT clear aliases even on explicit deletion.
+        let restoreRoot = tempDir("probeA-restore-root")
+        let acctFolder = restoreRoot.appending(path: "account-test", directoryHint: .isDirectory)
+        let acctStore = try SyncStateStore(folder: acctFolder)
+        try acctStore.saveSettings(partnerSettings)
+        let restoredEngineFolder = SyncStateStore.engineFolder(accountFolder: acctFolder, role: .participant)
+        try SyncStateStore.forgetProgressAfterRestore(root: restoreRoot, restoredAt: t0.addingTimeInterval(20))
+        let restoringEngine = try CloudSyncEngine.makeForTesting(
+            container: partnerDev, scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: sharedZoneID, stateFolder: restoredEngineFolder, isPartner: true)],
+            accounts: partnerAccounts, previews: SharedPreviewFiles(folder: tempDir("probeA-restore-prev"))
+        )
+        await restoringEngine.testApplyFetched(modifications: [try makeSharedTripCK("t2", name: "Osaka")], finishFetch: false)
+        let t2RecordID = CKRecord.ID(recordName: SyncRecordName.make(type: .trip, id: "t2"), zoneID: sharedZoneID)
+        await restoringEngine.testApplyFetched(modifications: [], deletions: [(id: t2RecordID, type: "Trip")], explicitDeletions: true, finishFetch: false)
+        XCTAssertEqual(CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext(partnerDev)).activeNames, ["t1": "Secret Kyoto", "t2": "Secret Osaka"], "Restore catch-up must never clear partner aliases")
+
+        // 6) Verified explicit partner deletion on .partnerShared (.sharedDatabase, not catching up) DOES clear t2 and queue moments-own sync.
+        await freshSharedEngine.testMarkZoneComplete(forZoneID: sharedZoneID)
+        await freshSharedEngine.testApplyFetched(modifications: [], deletions: [(id: t2RecordID, type: "Trip")], explicitDeletions: true)
+        var ownOutSaves: [CKRecord] = []
+        for _ in 0..<20 {
+            if !controller.testPendingPhoneSavedKeys.contains(aliasKey) {
+                let probe = await partnerOwnEngine.testBuildOutgoingRecords(for: .own, now: t0.addingTimeInterval(30))
+                if !probe.saves.isEmpty { ownOutSaves = probe.saves; break }
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let afterConfirmedUnshare = CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext(partnerDev))
+        XCTAssertNil(afterConfirmedUnshare.alias(for: "t2"), "Confirmed explicit partner unshare must clear t2's alias")
+        XCTAssertEqual(afterConfirmedUnshare.alias(for: "t1"), "Secret Kyoto", "Unrelated chapter alias must survive")
+        let queuedInController = controller.testPendingPhoneSavedKeys.contains(aliasKey)
+        let queuedInOwnEngine = ownOutSaves.contains {
+            ($0.encryptedValues[SyncSchema.idField] as? String) == CrossDeviceSyncKeys.privateChapterNamesRecordID
+        }
+        XCTAssertTrue(queuedInController || queuedInOwnEngine, "Confirmed explicit unshare must queue moments-own tombstone")
+    }
+
+    // MARK: - R2-MF-2 (Probe B): FilmPackager & FilmDirector fail closed when Trip is missing
+
+    func testFilmPackagerAndDirectorFailClosedWhenTripIsMissing() async throws {
+        let container = try makeContainer()
+        let ctx = container.mainContext
+        let photoDir = tempDir("probeB-photo")
+        try FileManager.default.createDirectory(at: photoDir, withIntermediateDirectories: true)
+        let photoURL = photoDir.appending(path: "frame.jpg")
+        try FilmStandInSamples.poster().write(to: photoURL)
+        let bookmark = try photoURL.bookmarkData()
+
+        // Photo remains in memory/UI sheet while Trip("t1") has already been deleted/unshared from SwiftData
+        // and "t1" has been tombstoned to nil in PrivateChapterNameLedger (Probe B exact scenario).
+        let item = MediaItem(id: "m-probeB-1", captureDate: t0, width: 480, height: 270, originalBookmarkData: bookmark, localDayKey: "2024-07-03")
+        item.tripID = "t1"
+        item.updatedAt = t0
+        ctx.insert(item)
+        let secretAlias = "Partner Secret Alias"
+        XCTAssertNotNil(try CrossDeviceSyncKeys.setPrivateChapterName(secretAlias, for: "t1", viewerIsOwner: false, in: ctx, updatedAt: t0.addingTimeInterval(5)))
+        XCTAssertNotNil(try CrossDeviceSyncKeys.restorePrivateChapterName(for: "t1", in: ctx, updatedAt: t0.addingTimeInterval(10)))
+        try ctx.save()
+
+        let snapshot = TimelineItemSnapshot(item: item)
+        let source = TimelineSourceTrip(id: "t1", name: secretAlias, itemIDs: [item.id])
+        let doc = TimelineBuilder(calendar: .current).build(items: [snapshot], trips: [source])
+        let chapter = try XCTUnwrap(doc.trips.first { $0.id == "t1" })
+
+        // 1) realTitleForSharing fails closed for missing Trip (and still resolves Characters reference).
+        XCTAssertEqual(FilmPackager.realTitleForSharing(chapterID: "t1", container: container), "")
+        XCTAssertEqual(FilmPackager.realTitleForSharing(chapterID: FilmPackager.charactersReferenceID, container: container), String(localized: "Characters"))
+
+        // 2) FilmPackager.prepare never echoes caller-supplied alias when Trip is missing.
+        let prepared = try FilmPackager.prepare(
+            chapter, title: secretAlias, kind: "script", isRelayOwner: false, character: nil,
+            container: container, relations: PersonRelations(), knownPlaces: KnownPlaceBook()
+        )
+        XCTAssertEqual(prepared.input.title, "")
+        XCTAssertFalse(prepared.input.title.contains(secretAlias))
+
+        // 3) FilmDirector.start, FilmDirector.sample, and FilmDirector.drawCharacters never store raw alias
+        // in FilmChapterRecord.title or leak it to the Film Relay or owner asks/notifications.
+        let relay = FilmRelayStandIn()
+        let ownerStudio = FilmStudio(store: FilmStandInStore(relay: relay))
+        try await ownerStudio.join(relay.invite(owner: true))
+        let ownerDirector = FilmDirector(studio: ownerStudio, folder: FilmFolder(root: tempDir("probeB-owner-film")), pollInterval: .seconds(30))
+
+        let partnerStudio = FilmStudio(store: FilmStandInStore(relay: relay))
+        try await partnerStudio.join(relay.invite(owner: false))
+        let partnerDirector = FilmDirector(studio: partnerStudio, folder: FilmFolder(root: tempDir("probeB-partner-film")), pollInterval: .seconds(30))
+
+        await partnerDirector.start(chapter, title: secretAlias, style: FilmStyle.defaultID, note: nil, container: container)
+        XCTAssertFalse((partnerDirector.records["t1"]?.title ?? "").contains(secretAlias), "FilmChapterRecord.title must never store partner alias")
+        XCTAssertFalse((partnerDirector.jobs["t1"]?.title ?? "").contains(secretAlias), "Relay job title must never leak partner alias when Trip is missing")
+
+        await partnerDirector.drawCharacters(from: chapter, title: secretAlias, note: nil, container: container)
+        XCTAssertFalse((partnerDirector.characterJob?.title ?? "").contains(secretAlias), "Character job title must never leak partner alias when Trip is missing")
+
+        await ownerDirector.lookForPartnersFilms()
+        XCTAssertFalse((ownerDirector.asks["t1"]?.title ?? "").contains(secretAlias), "Owner chapter ask must never leak partner alias")
+        XCTAssertFalse((ownerDirector.asks[FilmDirector.charactersID]?.title ?? "").contains(secretAlias), "Owner character ask must never leak partner alias")
+
+        // Also verify FilmDirector.sample never stores the raw alias in FilmChapterRecord.title.
+        let sampleDirector = FilmDirector(studio: partnerStudio, folder: FilmFolder(root: tempDir("probeB-sample-film")), pollInterval: .seconds(30))
+        await sampleDirector.sample(chapter, title: secretAlias, words: "warm watercolor", note: nil, container: container)
+        XCTAssertFalse((sampleDirector.records["t1"]?.title ?? "").contains(secretAlias), "sample() must never store partner alias in FilmChapterRecord.title")
+        XCTAssertFalse((sampleDirector.jobs["t1"]?.title ?? "").contains(secretAlias), "sample() relay job must never leak partner alias")
+    }
 }

@@ -404,9 +404,10 @@ final class FilmDirector {
     /// Writes the script for a chapter. The film keeps the style it is started with.
     func start(_ trip: TimelineTrip, title: String, style: String, note: String?, model: String? = nil, container: ModelContainer) async {
         guard !isBusy(chapterID: trip.id) else { return }
-        var record = records[trip.id] ?? FilmChapterRecord(chapterID: trip.id, title: title, style: style)
+        let sharingTitle = FilmPackager.realTitleForSharing(chapterID: trip.id, container: container)
+        var record = records[trip.id] ?? FilmChapterRecord(chapterID: trip.id, title: sharingTitle, style: style)
         let chosenModel = model ?? studio.effectiveModelID
-        record.title = title
+        record.title = sharingTitle
         record.style = style
         record.note = note
         record.model = chosenModel
@@ -453,9 +454,10 @@ final class FilmDirector {
     /// words. A second try starts from the style the first one wrote.
     func sample(_ trip: TimelineTrip, title: String, words: String, note: String?, model: String? = nil, container: ModelContainer) async {
         guard !isBusy(chapterID: trip.id) else { return }
-        var record = records[trip.id] ?? FilmChapterRecord(chapterID: trip.id, title: title, style: FilmCustomStyle.relayID)
+        let sharingTitle = FilmPackager.realTitleForSharing(chapterID: trip.id, container: container)
+        var record = records[trip.id] ?? FilmChapterRecord(chapterID: trip.id, title: sharingTitle, style: FilmCustomStyle.relayID)
         let chosenModel = model ?? studio.effectiveModelID
-        record.title = title
+        record.title = sharingTitle
         record.style = FilmCustomStyle.relayID
         record.note = note
         record.sampleWords = words
@@ -633,7 +635,7 @@ final class FilmDirector {
         let relations = PeopleRelationStore.relations()
         let knownPlaces = KnownPlaceStore.book()
         let share = Self.isShared(chapterID: trip.id, container: container)
-        let sharingTitle = FilmPackager.realTitleForSharing(chapterID: trip.id, fallback: title, container: container)
+        let sharingTitle = FilmPackager.realTitleForSharing(chapterID: trip.id, container: container)
         let chosenModel = model ?? studio.effectiveModelID
         let workTask = Task<(FilmJob, FilmPackage.Plan)?, Never> { @MainActor [weak self] in
             guard let self else { return nil }

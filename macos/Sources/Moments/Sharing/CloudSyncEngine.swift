@@ -3371,7 +3371,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// it or ``readZoneDirectly()`` read it.
     private func applyFetched(
         modifications: [CKRecord],
-        deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)]
+        deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)],
+        explicitDeletions: Bool = true
     ) {
         assetWriteFailedInBatch = false
         batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
@@ -3535,12 +3536,21 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id == CrossDeviceSyncKeys.ownerSharingScopeRecordID {
                 touchedOwnerSharingScope = true
             }
-            if slot.kind == .partnerShared, type == .trip,
-               let unsharedTripID = slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id {
-                unsharedPartnerTripIDs.insert(unsharedTripID)
-            }
+            let candidateUnsharedTripKey: SyncRecordKey? =
+                (explicitDeletions
+                 && slot.kind == .partnerShared
+                 && slot.isPartner
+                 && scope == .sharedDatabase
+                 && !slot.state.isCatchingUpAfterRestore
+                 && type == .trip)
+                ? slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)
+                : nil
+            let hadTripBaseBefore = candidateUnsharedTripKey.map { slot.state.hasBase(for: $0) } ?? false
             store.withApplyCircleID(dailyCircleID(for: slot)) {
                 slot.coordinator.fetchedDeletion(type: type, recordName: deletion.id.recordName)
+            }
+            if let tripKey = candidateUnsharedTripKey, hadTripBaseBefore, !slot.state.hasBase(for: tripKey) {
+                unsharedPartnerTripIDs.insert(tripKey.id)
             }
             if let deletedVoiceID,
                store.record(for: SyncRecordKey(.voiceMemory, deletedVoiceID)) == nil {
@@ -4319,7 +4329,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             let didApplyChanges = !fetched.isEmpty || !deletions.isEmpty
             if didApplyChanges {
                 MomentsLog.notice(.sharing, "direct-read-caught-up", count: fetched.count + deletions.count)
-                applyFetched(modifications: fetched, deletions: deletions)
+                applyFetched(modifications: fetched, deletions: deletions, explicitDeletions: false)
                 guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
                       engine != nil, slotsByZoneID[slot.zoneID] === slot else { return nil }
             }
@@ -4768,9 +4778,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func testApplyFetched(
         modifications: [CKRecord],
         deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)] = [],
+        explicitDeletions: Bool = true,
         finishFetch: Bool = true
     ) {
-        applyFetched(modifications: modifications, deletions: deletions)
+        applyFetched(modifications: modifications, deletions: deletions, explicitDeletions: explicitDeletions)
         guard finishFetch else { return }
         for slot in slots {
             fetchFinished(for: slot)

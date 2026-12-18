@@ -1652,40 +1652,9 @@ final class SharingController {
             try? SyncStateStore(folder: SyncStateStore.engineFolder(accountFolder: store.folder, role: previousRole)).reset()
         }
         sync = CloudSyncEngine.Status()
-        var clearedPartnerBindings: PersonRecipientBindings?
-        var clearedPrivateChapterNames = false
-        if removingReceived {
-            let hadPartnerBindings = modelContainer.map {
-                PersonBindingStore.bindings(in: ModelContext($0)).values.values.contains { $0.target == .partner }
-            } ?? false
-            let hadPrivateChapterNames = modelContainer.map {
-                !CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext($0)).isEmpty
-            } ?? false
-            do {
-                try removeReceivedRecords()
-                if hadPartnerBindings, let modelContainer {
-                    clearedPartnerBindings = PersonBindingStore.bindings(in: ModelContext(modelContainer))
-                }
-                if hadPrivateChapterNames, let modelContainer,
-                   CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext(modelContainer)).isEmpty {
-                    clearedPrivateChapterNames = true
-                }
-            } catch {
-                noteFailure(error)
-            }
-            if effectiveSyncScaleEnabled {
-                partnerTripsEpoch.withLock { $0 &+= 1 }
-            }
-        }
-        if clearedPartnerBindings == nil, let modelContainer {
-            let cleared = Self.clearPartnerBindings(in: modelContainer)
-            if cleared.changed {
-                clearedPartnerBindings = cleared.updated
-                PersonBindingStore.notifyBindingsChangedInStore(cleared.updated, container: modelContainer)
-            }
-        }
-        if !clearedPrivateChapterNames, let modelContainer {
-            clearedPrivateChapterNames = Self.clearPrivateChapterNames(in: modelContainer)
+        let clearedPartnerState = clearPartnerStateOnShareExit(removingReceived: removingReceived) { noteFailure($0) }
+        if removingReceived, effectiveSyncScaleEnabled {
+            partnerTripsEpoch.withLock { $0 &+= 1 }
         }
         invalidateTranslationsForReset()
         settings = SyncStateStore.Settings()
@@ -1720,18 +1689,45 @@ final class SharingController {
             await OnDemandCloudMediaStore.shared.configure()
             await VoiceAudioStore.shared.configure()
         }
-        if let updatedBindings = clearedPartnerBindings {
-            let syncKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
-            if phonePushOnly {
-                notePhoneSave(
-                    saved: updatedBindings.isEmpty ? [] : [syncKey],
-                    deleted: updatedBindings.isEmpty ? [syncKey] : []
-                )
-            } else {
-                scheduleSync(after: 2)
+        queueClearedPartnerStateSync(clearedPartnerState)
+    }
+
+    private func clearPartnerStateOnShareExit(
+        removingReceived: Bool,
+        onRemoveError: (any Error) -> Void
+    ) -> (bindings: PersonRecipientBindings?, privateNamesCleared: Bool) {
+        var clearedBindings: PersonRecipientBindings?
+        var clearedNames = false
+        if removingReceived {
+            let hadBindings = modelContainer.map { PersonBindingStore.bindings(in: ModelContext($0)).values.values.contains { $0.target == .partner } } ?? false
+            let hadNames = modelContainer.map { !CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext($0)).isEmpty } ?? false
+            do {
+                try removeReceivedRecords()
+                if let modelContainer {
+                    if hadBindings { clearedBindings = PersonBindingStore.bindings(in: ModelContext(modelContainer)) }
+                    if hadNames, CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext(modelContainer)).isEmpty { clearedNames = true }
+                }
+            } catch { onRemoveError(error) }
+        }
+        if clearedBindings == nil, let modelContainer {
+            let cleared = Self.clearPartnerBindings(in: modelContainer)
+            if cleared.changed {
+                clearedBindings = cleared.updated
+                PersonBindingStore.notifyBindingsChangedInStore(cleared.updated, container: modelContainer)
             }
         }
-        if clearedPrivateChapterNames {
+        if !clearedNames, let modelContainer { clearedNames = Self.clearPrivateChapterNames(in: modelContainer) }
+        return (clearedBindings, clearedNames)
+    }
+
+    private func queueClearedPartnerStateSync(_ cleared: (bindings: PersonRecipientBindings?, privateNamesCleared: Bool)) {
+        if let updatedBindings = cleared.bindings {
+            let syncKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
+            if phonePushOnly {
+                notePhoneSave(saved: updatedBindings.isEmpty ? [] : [syncKey], deleted: updatedBindings.isEmpty ? [syncKey] : [])
+            } else { scheduleSync(after: 2) }
+        }
+        if cleared.privateNamesCleared {
             queuePrivateChapterNamesSync(in: modelContainer.map { ModelContext($0) }, delay: phonePushOnly ? 2 : 0)
         }
     }
@@ -2552,50 +2548,10 @@ final class SharingController {
         sync = CloudSyncEngine.Status()
         syncedSharedTripIDs = []
         partnerJoinedAt = nil
-        var clearedPartnerBindings: PersonRecipientBindings?
-        var clearedPrivateChapterNames = false
-        let hadPartnerBindings = modelContainer.map {
-            PersonBindingStore.bindings(in: ModelContext($0)).values.values.contains { $0.target == .partner }
-        } ?? false
-        let hadPrivateChapterNames = modelContainer.map {
-            !CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext($0)).isEmpty
-        } ?? false
-        do {
-            try removeReceivedRecords()
-            if hadPartnerBindings, let modelContainer {
-                clearedPartnerBindings = PersonBindingStore.bindings(in: ModelContext(modelContainer))
-            }
-            if hadPrivateChapterNames, let modelContainer,
-               CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext(modelContainer)).isEmpty {
-                clearedPrivateChapterNames = true
-            }
-        } catch {
-            MomentsLog.error(.sharing, "accept-clear-received-failed", error: error)
+        let clearedPartnerState = clearPartnerStateOnShareExit(removingReceived: true) {
+            MomentsLog.error(.sharing, "accept-clear-received-failed", error: $0)
         }
-        if clearedPartnerBindings == nil, let modelContainer {
-            let cleared = Self.clearPartnerBindings(in: modelContainer)
-            if cleared.changed {
-                clearedPartnerBindings = cleared.updated
-                PersonBindingStore.notifyBindingsChangedInStore(cleared.updated, container: modelContainer)
-            }
-        }
-        if !clearedPrivateChapterNames, let modelContainer {
-            clearedPrivateChapterNames = Self.clearPrivateChapterNames(in: modelContainer)
-        }
-        if let updatedBindings = clearedPartnerBindings {
-            let syncKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
-            if phonePushOnly {
-                notePhoneSave(
-                    saved: updatedBindings.isEmpty ? [] : [syncKey],
-                    deleted: updatedBindings.isEmpty ? [syncKey] : []
-                )
-            } else {
-                scheduleSync(after: 2)
-            }
-        }
-        if clearedPrivateChapterNames {
-            queuePrivateChapterNamesSync(in: modelContainer.map { ModelContext($0) }, delay: phonePushOnly ? 2 : 0)
-        }
+        queueClearedPartnerStateSync(clearedPartnerState)
         invalidateTranslationsForReset()
         if effectiveSyncScaleEnabled {
             partnerTripsEpoch.withLock { $0 &+= 1 }
@@ -3182,11 +3138,7 @@ final class SharingController {
                 let tripIDs = Set(keys.lazy.filter { $0.type == .trip }.map(\.id))
                 Task { @MainActor [weak self] in
                     guard let self, self.syncedSharedTripIDs != tripIDs else { return }
-                    let removedTripIDs = self.syncedSharedTripIDs.subtracting(tripIDs)
                     self.syncedSharedTripIDs = tripIDs
-                    if self.settings.role == .participant, !removedTripIDs.isEmpty {
-                        self.clearPrivateChapterNamesOnUnshare(removedTripIDs)
-                    }
                 }
             }
         }
@@ -4143,9 +4095,7 @@ extension SharingController {
             let tripIDs = Set(keys.lazy.filter { $0.type == .trip }.map(\.id))
             Task { @MainActor [weak self] in
                 guard let self, self.syncedSharedTripIDs != tripIDs else { return }
-                let removed = self.syncedSharedTripIDs.subtracting(tripIDs)
                 self.syncedSharedTripIDs = tripIDs
-                if self.settings.role == .participant, !removed.isEmpty { self.clearPrivateChapterNamesOnUnshare(removed) }
             }
         }
         await shared.setPartnerTripsUnsharedHandler { [weak self] ids in
