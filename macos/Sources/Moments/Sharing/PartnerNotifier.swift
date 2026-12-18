@@ -74,20 +74,42 @@ enum PartnerNotifier {
                 title = String(localized: "\(partner) replied to you")
                 memoryID = arrival.memoryID; dailyMomentID = nil; emptyFallbackBody = ""
             case .dailyMoment:
-                let sender = arrival.authorName ?? partner
-                title = if let circle = arrival.circleName, !circle.isEmpty {
-                    String(localized: "\(sender) (\(circle)) shared a photo", table: "Recent")
+                let circle = arrival.circleName.flatMap { $0.isEmpty ? nil : $0 }
+                if arrival.isCircle {
+                    if let sender = arrival.authorName, !sender.isEmpty {
+                        title = if let circle {
+                            String(localized: "\(sender) (\(circle)) shared a photo", table: "Recent")
+                        } else {
+                            String(localized: "\(sender) shared a photo", table: "Recent")
+                        }
+                    } else if let circle {
+                        title = String(localized: "New photo in \(circle)", table: "Recent")
+                    } else {
+                        title = String(localized: "New photo in Daily", table: "Recent")
+                    }
                 } else {
-                    String(localized: "\(sender) shared a photo", table: "Recent")
+                    let sender = arrival.authorName ?? partner
+                    title = String(localized: "\(sender) shared a photo", table: "Recent")
                 }
                 memoryID = nil; dailyMomentID = arrival.dailyMomentID
                 emptyFallbackBody = String(localized: "Open Moments to see it.", table: "Recent")
             case .dailyReply:
-                let sender = arrival.authorName ?? partner
-                title = if let circle = arrival.circleName, !circle.isEmpty {
-                    String(localized: "\(sender) (\(circle)) replied in Daily", table: "Recent")
+                let circle = arrival.circleName.flatMap { $0.isEmpty ? nil : $0 }
+                if arrival.isCircle {
+                    if let sender = arrival.authorName, !sender.isEmpty {
+                        title = if let circle {
+                            String(localized: "\(sender) (\(circle)) replied in Daily", table: "Recent")
+                        } else {
+                            String(localized: "\(sender) replied in Daily", table: "Recent")
+                        }
+                    } else if let circle {
+                        title = String(localized: "New reply in \(circle)", table: "Recent")
+                    } else {
+                        title = String(localized: "New reply in Daily", table: "Recent")
+                    }
                 } else {
-                    String(localized: "\(sender) replied in Daily", table: "Recent")
+                    let sender = arrival.authorName ?? partner
+                    title = String(localized: "\(sender) replied in Daily", table: "Recent")
                 }
                 memoryID = nil; dailyMomentID = arrival.dailyMomentID; emptyFallbackBody = ""
             }
@@ -167,7 +189,7 @@ enum PartnerNotifier {
                 }
                 let remaining = ContinuousClock.now.duration(to: deadline)
                 let itemTimeout: Duration = remaining > .zero ? remaining : .zero
-                let senderName = arrival.authorName ?? partner
+                let senderName: String? = arrival.isCircle ? arrival.authorName : (arrival.authorName ?? partner)
                 group.addTask { @MainActor in
                     let body = await translatedBody(
                         for: arrival.text, id: arrival.recordID, author: .partner,

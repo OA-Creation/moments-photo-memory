@@ -34,6 +34,9 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
     public let authorName: String?
     /// Circle display name for non-couple circle arrivals, if known.
     public let circleName: String?
+    /// True when the arrival came from a non-couple friend circle (even if its name is unknown),
+    /// so notifications never fall back to the partner's name.
+    public let isCircle: Bool
 
     public var isDaily: Bool {
         kind == .dailyMoment || kind == .dailyReply
@@ -47,7 +50,8 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
         isSealed: Bool = false,
         dailyMomentID: String? = nil,
         authorName: String? = nil,
-        circleName: String? = nil
+        circleName: String? = nil,
+        isCircle: Bool? = nil
     ) {
         self.kind = kind
         self.recordID = recordID
@@ -57,6 +61,7 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
         self.dailyMomentID = dailyMomentID
         self.authorName = authorName
         self.circleName = circleName
+        self.isCircle = isCircle ?? (circleName != nil)
     }
 }
 
@@ -133,13 +138,30 @@ public enum SyncArrivalNotices {
         return SyncArrival(kind: kind, recordID: record.id, memoryID: memoryID, text: text)
     }
 
+    /// Sanitizes an author or circle display name for lock-screen notifications
+    /// and translation glossaries: collapses newlines, rejects raw CloudKit account
+    /// IDs (`_<hex>`), `local-me`, `__defaultOwner__`, and known account IDs, and
+    /// clamps length via `PromotedDailySource.sanitizedDisplayName`.
+    public static func sanitizedNotificationName(
+        _ raw: String?,
+        forbiddenAccountIDs: Set<String> = []
+    ) -> String? {
+        guard let raw else { return nil }
+        let singleLine = raw.split(whereSeparator: \.isNewline).joined(separator: " ")
+        let cleaned = PromotedDailySource.sanitizedDisplayName(singleLine, forbiddenAccountIDs: forbiddenAccountIDs)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
     /// Decides whether a daily record (`.dailyMoment` or `.dailyReply`) from the
     /// server is an arrival from someone else worth notifying.
     public static func dailyArrival(
         of record: SyncRecord,
         known: Bool,
         accounts: SyncAccountMap,
-        circleName: String? = nil
+        circleName: String? = nil,
+        isCircle: Bool? = nil,
+        circleMemberName: ((String) -> String?)? = nil,
+        isParentMomentDeleted: ((String) -> Bool)? = nil
     ) -> SyncArrival? {
         guard !known, record.type == .dailyMoment || record.type == .dailyReply else { return nil }
         guard record.fields["deletedAt"] == nil else { return nil }
@@ -148,10 +170,19 @@ public enum SyncArrivalNotices {
               accounts.role(of: authorID) != .me else {
             return nil
         }
-        let rawName = record.fields["authorDisplayName"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let authorName = (rawName?.isEmpty == false) ? rawName : nil
-        let trimmedCircle = circleName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedCircle = (trimmedCircle?.isEmpty == false) ? trimmedCircle : nil
+        var forbidden: Set<String> = [authorID]
+        if !accounts.currentAccountID.isEmpty { forbidden.insert(accounts.currentAccountID) }
+        if let partnerID = accounts.partnerAccountID, !partnerID.isEmpty { forbidden.insert(partnerID) }
+
+        let authorName = sanitizedNotificationName(
+            record.fields["authorDisplayName"]?.stringValue,
+            forbiddenAccountIDs: forbidden
+        ) ?? sanitizedNotificationName(
+            circleMemberName?(authorID),
+            forbiddenAccountIDs: forbidden
+        )
+        let resolvedCircle = sanitizedNotificationName(circleName, forbiddenAccountIDs: forbidden)
+        let resolvedIsCircle = isCircle ?? (resolvedCircle != nil)
 
         let isSealed = record.bool("sealedUntilBothWritten") == true
         if record.type == .dailyMoment {
@@ -164,7 +195,8 @@ public enum SyncArrivalNotices {
                 isSealed: isSealed,
                 dailyMomentID: record.id,
                 authorName: authorName,
-                circleName: resolvedCircle
+                circleName: resolvedCircle,
+                isCircle: resolvedIsCircle
             )
         }
         let text = (record.fields["text"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -173,6 +205,7 @@ public enum SyncArrivalNotices {
               !dailyMomentID.isEmpty else {
             return nil
         }
+        if isParentMomentDeleted?(dailyMomentID) == true { return nil }
         return SyncArrival(
             kind: .dailyReply,
             recordID: record.id,
@@ -181,7 +214,8 @@ public enum SyncArrivalNotices {
             isSealed: isSealed,
             dailyMomentID: dailyMomentID,
             authorName: authorName,
-            circleName: resolvedCircle
+            circleName: resolvedCircle,
+            isCircle: resolvedIsCircle
         )
     }
 }

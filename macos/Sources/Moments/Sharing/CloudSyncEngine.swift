@@ -3116,15 +3116,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 if slot.announcesArrivals, !slot.arrivalsSuppressed {
                     let isDailyRecord = record.type == .dailyMoment || record.type == .dailyReply
                     let allowsDaily = isDailyCirclesEnabled
+                    var circleID: String? = nil
                     var circleName: String? = nil
                     var circleStillExists = true
                     if case .circle(let id) = slot.kind {
+                        circleID = id
                         circleStillExists = slot.coordinator.hasLocalCircle(id: id)
                         circleName = circleStillExists ? slot.coordinator.localCircleName(id: id) : nil
                     }
                     let canAnnounce = (slot.kind == .partnerShared && (!isDailyRecord || allowsDaily))
                         || (allowsDaily && isDailyRecord && slot.space == .circle && circleStillExists)
-                    if canAnnounce, let arrival = slot.coordinator.arrival(of: record, circleName: circleName) {
+                    if canAnnounce, let arrival = slot.coordinator.arrival(of: record, circleID: circleID, circleName: circleName) {
                         arrivals.append((zoneID: slot.zoneID, arrival: arrival))
                     }
                 }

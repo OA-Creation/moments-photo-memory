@@ -306,4 +306,55 @@ final class DailyCircleArrivalEngineTests: XCTestCase {
         XCTAssertEqual(batches[0].count, 4)
         XCTAssertEqual(SyncArrivalNotices.notices(for: batches[0]), [.dailySummary(count: 4)])
     }
+
+    @MainActor
+    func testEngineUsesCircleMemberNameScrubsRawIDAndSuppressesReplyOnDeletedMoment() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let circleID = "c-sanitize"
+        let zoneID = circleZoneID(circleID)
+        let rawFriendID = "_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+        container.mainContext.insert(DailyCircle(
+            id: circleID, zoneName: zoneID.zoneName, zoneOwnerName: zoneID.ownerName,
+            isSharedDatabase: true, name: "Hikers", kind: .group,
+            ownerAccountID: "_friendOwner",
+            memberNamesJSON: CircleMemberMap.encodeMemberNames([rawFriendID: "Nora"]),
+            createdAt: t0, updatedAt: t0
+        ))
+        let deletedMoment = DailyMoment(
+            id: "dm-soft-deleted", circleID: circleID, authorAccountID: rawFriendID,
+            authorDisplayName: "Nora", captureDate: t0, createdAt: t0, updatedAt: t0,
+            remarkText: "Gone", deletedAt: t0
+        )
+        container.mainContext.insert(deletedMoment)
+        try container.mainContext.save()
+
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [.init(kind: .circle(id: circleID), zoneID: zoneID, stateFolder: dir("sanitize"))],
+            accounts: accounts, previews: SharedPreviewFiles(folder: dir("previews-sanitize")),
+            dailyCirclesEnabled: { true }
+        )
+        let received = OSAllocatedUnfairLock<[[SyncArrival]]>(initialState: [])
+        await engine.setArrivalsHandler { batch in received.withLock { $0.append(batch) } }
+        await engine.testCompleteFetchPass(forZoneID: zoneID)
+
+        // Moment carries raw CloudKit account ID as authorDisplayName -> scrubbed & resolved from CircleMeta.memberNamesJSON.
+        let momentWithRawID = try makeCircleMomentCK(
+            id: "dm-raw-1", authorID: rawFriendID, authorName: rawFriendID, remark: "Trailhead", zoneID: zoneID
+        )
+        // Reply on soft-deleted parent moment -> must be suppressed.
+        let replyOnDeleted = try makeCircleReplyCK(
+            id: "dr-on-deleted", momentID: "dm-soft-deleted", authorID: rawFriendID, authorName: "Nora", text: "Ghost reply", zoneID: zoneID
+        )
+        await engine.testApplyFetched(modifications: [momentWithRawID, replyOnDeleted])
+
+        let batches = received.withLock { $0 }
+        XCTAssertEqual(batches.count, 1)
+        XCTAssertEqual(batches[0].count, 1)
+        XCTAssertEqual(batches[0][0].recordID, "dm-raw-1")
+        XCTAssertEqual(batches[0][0].authorName, "Nora")
+        XCTAssertEqual(batches[0][0].circleName, "Hikers")
+        XCTAssertTrue(batches[0][0].isCircle)
+    }
 }

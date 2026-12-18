@@ -148,6 +148,31 @@ final class PartnerNotifierTests: XCTestCase {
         let deSummary = String(localized: "\(count) new daily shares", table: "Recent", bundle: deBundle)
         XCTAssertEqual(zhSummary, "5 条新日常分享")
         XCTAssertEqual(deSummary, "5 neue Alltagsfotos")
+
+        XCTAssertEqual(String(localized: "New photo in \(circle)", table: "Recent", bundle: zhBundle), "Good Friends有新照片")
+        XCTAssertEqual(String(localized: "New reply in \(circle)", table: "Recent", bundle: deBundle), "Neue Antwort in Good Friends")
+    }
+
+    func testMissingNameFriendCircleArrivalNeverAttributesToPartner() {
+        let missingFriendPhoto = PartnerNotifier.content(
+            for: .single(SyncArrival(
+                kind: .dailyMoment, recordID: "dm-anon", memoryID: nil,
+                text: "Sunny bench", dailyMomentID: "dm-anon", authorName: nil, circleName: "Good Friends", isCircle: true
+            )),
+            partner: "Sam"
+        )
+        XCTAssertEqual(missingFriendPhoto.title, "New photo in Good Friends")
+        XCTAssertFalse(missingFriendPhoto.title.contains("Sam"))
+
+        let missingFriendNoCircleName = PartnerNotifier.content(
+            for: .single(SyncArrival(
+                kind: .dailyReply, recordID: "dr-anon", memoryID: nil,
+                text: "Haha", dailyMomentID: "dm-anon", authorName: nil, circleName: nil, isCircle: true
+            )),
+            partner: "Sam"
+        )
+        XCTAssertEqual(missingFriendNoCircleName.title, "New reply in Daily")
+        XCTAssertFalse(missingFriendNoCircleName.title.contains("Sam"))
     }
 
     func testSealedBlindBoxArrivalHidesTextSkipsInkAndSkipsTranslation() async throws {

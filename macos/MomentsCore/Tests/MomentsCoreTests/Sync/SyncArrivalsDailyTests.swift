@@ -95,4 +95,43 @@ final class SyncArrivalsDailyTests: XCTestCase {
         let afterWindow = SyncArrival(kind: .dailyMoment, recordID: "dm-6", memoryID: nil, text: "Later", dailyMomentID: "dm-6")
         XCTAssertEqual(limiter.consume([afterWindow], now: t0.addingTimeInterval(35)), [.single(afterWindow)])
     }
+
+    func testScrubsRawAccountIDsFallsBackToCircleMemberNameAndSuppressesRepliesOnDeletedMoment() {
+        var rawIDMoment = SyncRecord(type: .dailyMoment, id: "dm-raw")
+        rawIDMoment.fields["authorAccountID"] = .string("_0123456789abcdef0123456789abcdef")
+        rawIDMoment.fields["authorDisplayName"] = .string("_0123456789abcdef0123456789abcdef")
+        rawIDMoment.fields["remarkText"] = .string("Walk in the park")
+
+        // Raw CloudKit account ID is scrubbed; falls back to sanitized CircleMeta member name.
+        let resolvedFromMemberMap = SyncArrivalNotices.dailyArrival(
+            of: rawIDMoment, known: false, accounts: accounts,
+            circleName: "Good\nFriends", isCircle: true,
+            circleMemberName: { $0 == "_0123456789abcdef0123456789abcdef" ? "Ajie" : nil }
+        )
+        XCTAssertEqual(resolvedFromMemberMap?.authorName, "Ajie")
+        XCTAssertEqual(resolvedFromMemberMap?.circleName, "Good Friends")
+        XCTAssertEqual(resolvedFromMemberMap?.isCircle, true)
+
+        // When member map also has no usable name (or sentinel __defaultOwner__), authorName stays nil (never raw ID).
+        var sentinelMoment = rawIDMoment
+        sentinelMoment.fields["authorDisplayName"] = .string("__defaultOwner__")
+        let scrubbed = SyncArrivalNotices.dailyArrival(
+            of: sentinelMoment, known: false, accounts: accounts,
+            circleName: "_fedcba9876543210fedcba9876543210", isCircle: true
+        )
+        XCTAssertNil(scrubbed?.authorName)
+        XCTAssertNil(scrubbed?.circleName)
+        XCTAssertEqual(scrubbed?.isCircle, true)
+
+        // Reply on a soft-deleted parent DailyMoment must never notify.
+        var reply = SyncRecord(type: .dailyReply, id: "dr-del")
+        reply.fields["authorAccountID"] = .string("friend-mia")
+        reply.fields["authorDisplayName"] = .string("Mia")
+        reply.fields["dailyMomentID"] = .string("dm-deleted")
+        reply.fields["text"] = .string("Still here?")
+        XCTAssertNil(SyncArrivalNotices.dailyArrival(
+            of: reply, known: false, accounts: accounts,
+            isParentMomentDeleted: { $0 == "dm-deleted" }
+        ))
+    }
 }
