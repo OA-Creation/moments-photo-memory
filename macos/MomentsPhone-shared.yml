@@ -120,6 +120,7 @@ targets:
       - path: Sources/Moments/Sharing/SyncModelApplying.swift
       - path: Sources/Moments/Sharing/SyncModelCoding.swift
       - path: Sources/Moments/Sharing/SyncSaveFilter.swift
+      - path: Sources/Moments/Sharing/WidgetSnapshotCoordinator.swift
       - path: Sources/Moments/Sharing/WidgetSnapshotWriter.swift
       - path: Sources/Moments/Sharing/ZoneDirectRead.swift
       - path: Sources/Moments/Stacks/PhotoStackAnalysis.swift
