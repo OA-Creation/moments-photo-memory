@@ -38,6 +38,17 @@ class WidgetFoundationConfigTests(unittest.TestCase):
             phone_info = plistlib.load(handle)
         self.assertEqual(phone_info["MomentsAppGroupIdentifier"], "$(MOMENTS_PHONE_APP_GROUP)")
 
+    def test_both_info_plists_register_moments_url_scheme(self):
+        for name in ("Moments-Info.plist", "MomentsPhone-Info.plist"):
+            with open(MACOS / "Config" / name, "rb") as handle:
+                info = plistlib.load(handle)
+            schemes = [
+                scheme
+                for entry in info.get("CFBundleURLTypes", [])
+                for scheme in entry.get("CFBundleURLSchemes", [])
+            ]
+            self.assertIn("moments", schemes, f"{name} must register moments:// URL scheme")
+
     def test_both_entitlements_declare_application_groups(self):
         with open(MACOS / "Config" / "Moments.entitlements", "rb") as handle:
             mac_ent = plistlib.load(handle)

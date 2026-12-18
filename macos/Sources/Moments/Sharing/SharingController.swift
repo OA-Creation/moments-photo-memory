@@ -1819,6 +1819,9 @@ final class SharingController {
                 dailyCirclesEnabled: dailyCirclesEnabled
             )
         } catch {
+            #if DEBUG
+            labLastFailure = error
+            #endif
             MomentsLog.error(.sharing, "circle-invitation-accept-failed", error: error)
         }
     }
@@ -2766,7 +2769,10 @@ final class SharingController {
             }
         }
         let arrivals: @Sendable ([SyncArrival]) -> Void = { arrivals in
-            Task { @MainActor in PartnerNotifier.post(arrivals) }
+            Task { @MainActor in
+                PartnerNotifier.post(arrivals)
+                WidgetSnapshotCoordinator.shared.requestRefresh()
+            }
         }
         let settled: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in self?.scheduleSync(after: 2) }
@@ -3118,6 +3124,7 @@ final class SharingController {
                 let ownDeletionsAfter = await capturedPrivate?.ownZoneDeletionCount ?? 0
                 self.lastSyncPassRan = ranAny
                 self.syncPassesEnded += 1
+                if ranAny { WidgetSnapshotCoordinator.shared.requestRefresh() }
                 #if os(macOS)
                 ThumbnailCache.shared.retryMissingSyncedPreviews()
                 if privateFetchedAfter > privateFetchedBefore {
@@ -3179,12 +3186,28 @@ extension CloudSyncEngine {
 /// steps a person takes through the system sharing panel and an invitation
 /// link, done in code, so a script can run them on two test accounts.
 extension SharingController {
+    var labDailyCirclesEnabled: Bool { effectiveDailyCirclesEnabled }
+
     /// Adds the partner to the share by the email address or phone number
     /// their Apple Account signs in with, as the sharing panel does, and
     /// returns the link to send.
     func labInvite(account: String, tripIDs: Set<String>) async throws -> URL {
         guard let cloud else { throw SharingError.notReady }
-        var share = try await makeShare(tripIDs: tripIDs)
+        let share = try await makeShare(tripIDs: tripIDs)
+        return try await labAddParticipant(account: account, to: share, in: cloud)
+    }
+
+    /// Adds a member to an owned daily circle's zone-wide `CKShare` in the
+    /// sharing lab without touching `moments-shared` or couple-share settings.
+    func labInviteCircle(circleID: String, account: String) async throws -> URL {
+        guard let cloud else { throw SharingError.notReady }
+        let invitation = try await prepareCircleInvitation(forCircleID: circleID)
+        guard let share = invitation.share else { throw CircleSharingError.notReady }
+        return try await labAddParticipant(account: account, to: share, in: cloud)
+    }
+
+    private func labAddParticipant(account: String, to initialShare: CKShare, in cloud: CKContainer) async throws -> URL {
+        var share = initialShare
         let userRecordPrefix = "userRecordID:"
         let userRecordID = account.hasPrefix(userRecordPrefix)
             ? String(account.dropFirst(userRecordPrefix.count))
@@ -3244,11 +3267,13 @@ extension SharingController {
             }
         }
         labLastFailure = nil
+        let route = CircleZoneDiscovery.routeInvitation(zoneName: metadata.share.recordID.zoneID.zoneName)
         await accept(metadata)
+        if let failure = labLastFailure {
+            throw SharingLabError.refused(String(describing: failure))
+        }
+        if case .circle = route, effectiveDailyCirclesEnabled { return }
         if case .failed(let message)? = joining {
-            if let failure = labLastFailure {
-                throw SharingLabError.refused(String(describing: failure))
-            }
             throw SharingLabError.refused(message ?? "joining failed")
         }
     }
@@ -3421,6 +3446,41 @@ extension SharingController {
         default:
             break
         }
+        for (engine, isShared) in [(privateEngine, false), (sharedEngine, true)] {
+            guard let engine else { continue }
+            for zoneID in await engine.registeredCircleZoneIDs {
+                _ = try? await engine.unregisterCircleSlot(zoneID: zoneID, forgetState: true)
+            }
+            if await engine.registeredZoneIDs.isEmpty {
+                await engine.stop()
+                engineContextIDs.remove(engine.contextID)
+                if isShared { sharedEngine = nil } else { privateEngine = nil }
+            }
+        }
+        if let modelContainer {
+            let ctx = ModelContext(modelContainer)
+            let moments = (try? ctx.fetch(FetchDescriptor<DailyMoment>())) ?? []
+            for moment in moments {
+                SharedPreviewFiles.standard?.remove(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: moment.id))
+                ctx.delete(moment)
+            }
+            for reaction in (try? ctx.fetch(FetchDescriptor<DailyReaction>())) ?? [] { ctx.delete(reaction) }
+            for reply in (try? ctx.fetch(FetchDescriptor<DailyReply>())) ?? [] { ctx.delete(reply) }
+            for circle in (try? ctx.fetch(FetchDescriptor<DailyCircle>())) ?? [] {
+                if let folder = settingsStore?.folder {
+                    try? SyncStateStore(folder: SyncStateStore.circleEngineFolder(accountFolder: folder, circleID: circle.id)).reset()
+                }
+                ctx.delete(circle)
+            }
+            do { try ctx.save() } catch { MomentsLog.error(.sharing, "lab-wipe-daily-save-failed", error: error) }
+        }
+        if let folder = settingsStore?.folder {
+            for cid in CircleAccountIndex.load(accountFolder: folder).entries.keys {
+                try? SyncStateStore(folder: SyncStateStore.circleEngineFolder(accountFolder: folder, circleID: cid)).reset()
+            }
+            try? FileManager.default.removeItem(at: CircleAccountIndex.fileURL(accountFolder: folder))
+            try? FileManager.default.removeItem(at: DailySendQueue.pendingStoreURL(accountFolder: folder))
+        }
         guard let cloud else { throw SharingError.notReady }
         for zoneName in [Self.zoneName, SyncStateStore.ownZoneName, SyncStateStore.ownPreviewsZoneName] {
             let zoneID = CKRecordZone.ID(zoneName: zoneName, ownerName: CKCurrentUserDefaultName)
@@ -3430,7 +3490,16 @@ extension SharingController {
                 // Nothing left from before.
             }
         }
-        for zone in try await cloud.sharedCloudDatabase.allRecordZones() where zone.zoneID.zoneName == Self.zoneName {
+        for zone in try await cloud.privateCloudDatabase.allRecordZones()
+            where SyncWireNames.isCircleZoneName(zone.zoneID.zoneName) {
+            do {
+                _ = try await cloud.privateCloudDatabase.deleteRecordZone(withID: zone.zoneID)
+            } catch let error as CKError where error.code == .zoneNotFound || error.code == .unknownItem {
+                // Already gone.
+            }
+        }
+        for zone in try await cloud.sharedCloudDatabase.allRecordZones()
+            where zone.zoneID.zoneName == Self.zoneName || SyncWireNames.isCircleZoneName(zone.zoneID.zoneName) {
             let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zone.zoneID)
             do {
                 _ = try await cloud.sharedCloudDatabase.deleteRecord(withID: shareID)
@@ -3438,6 +3507,91 @@ extension SharingController {
                 // Already left.
             }
         }
+    }
+
+    struct OwnZoneBindingInspection: Equatable, Sendable {
+        let presentInOwnZone: Bool
+        let isKeyedRecordName: Bool
+        let recordType: String?
+        let plaintextFields: [String]
+        let encryptedFieldCount: Int
+        let presentInSharedOrCircle: Bool
+    }
+
+    /// Evaluates one `CKRecord` from `moments-own` without exposing private payload
+    /// values. Because CloudKit's `CKRecord.allKeys()` includes `encryptedValues`
+    /// keys, plaintext fields are strictly keys outside `encryptedValues` or keys
+    /// carrying a non-nil unencrypted value.
+    nonisolated static func inspectOwnZoneBindingRecord(
+        _ record: CKRecord,
+        hasUnkeyedCopyInOwnZone: Bool = false,
+        presentInSharedOrCircle: Bool = false
+    ) -> OwnZoneBindingInspection {
+        let encryptedKeys = Set(record.encryptedValues.allKeys())
+        let plaintextFields = record.allKeys().filter { key in
+            !encryptedKeys.contains(key) || record[key] != nil
+        }.sorted()
+        return OwnZoneBindingInspection(
+            presentInOwnZone: true,
+            isKeyedRecordName: OwnZoneRecordName.isKeyed(record.recordID.recordName) && !hasUnkeyedCopyInOwnZone,
+            recordType: record.recordType,
+            plaintextFields: plaintextFields,
+            encryptedFieldCount: encryptedKeys.count,
+            presentInSharedOrCircle: presentInSharedOrCircle
+        )
+    }
+
+    /// Inspects CloudKit wire storage of `PersonRecipientBinding` (`moments.people.recipientBindings`)
+    /// without returning any private payload values: verifies it lives only in `moments-own` as an
+    /// encrypted `OwnPeopleGroup` with a keyed `ok-*` record name, 0 plaintext fields, 0 unkeyed
+    /// copies in `moments-own`, and 0 copies in `moments-shared` or any `moments-circle-*` zone.
+    func labInspectOwnZoneBinding() async throws -> OwnZoneBindingInspection {
+        guard let cloud, let key = ownZoneKey else { throw SharingError.notReady }
+        let recordIDText = CrossDeviceSyncKeys.personRecipientBindingsRecordID
+        let ownRecordName = OwnZoneRecordName.make(type: .peopleGroup, wireID: recordIDText, key: key)
+        let plainRecordName = SyncRecordName.make(type: .peopleGroup, id: recordIDText)
+
+        func fetchOptional(_ recordName: String, in zoneID: CKRecordZone.ID) async throws -> CKRecord? {
+            do { return try await cloud.privateCloudDatabase.record(for: CKRecord.ID(recordName: recordName, zoneID: zoneID)) }
+            catch let error as CKError where error.code == .unknownItem || error.code == .zoneNotFound { return nil }
+        }
+
+        let keyedRecord = try await fetchOptional(ownRecordName, in: ownZoneID)
+        let unkeyedRecord = try await fetchOptional(plainRecordName, in: ownZoneID)
+
+        var probeZones = Set<CKRecordZone.ID>([CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)])
+        if let priv = privateEngine { probeZones.formUnion(await priv.registeredCircleZoneIDs) }
+        for zone in try await cloud.privateCloudDatabase.allRecordZones()
+            where SyncWireNames.isCircleZoneName(zone.zoneID.zoneName) {
+            probeZones.insert(zone.zoneID)
+        }
+        var presentInSharedOrCircle = false
+        outer: for zoneID in probeZones {
+            for candidateName in [plainRecordName, ownRecordName] {
+                if try await fetchOptional(candidateName, in: zoneID) != nil {
+                    presentInSharedOrCircle = true
+                    break outer
+                }
+            }
+        }
+        if let keyedRecord {
+            return Self.inspectOwnZoneBindingRecord(
+                keyedRecord,
+                hasUnkeyedCopyInOwnZone: unkeyedRecord != nil,
+                presentInSharedOrCircle: presentInSharedOrCircle
+            )
+        }
+        if let unkeyedRecord {
+            return Self.inspectOwnZoneBindingRecord(
+                unkeyedRecord,
+                hasUnkeyedCopyInOwnZone: true,
+                presentInSharedOrCircle: presentInSharedOrCircle
+            )
+        }
+        return OwnZoneBindingInspection(
+            presentInOwnZone: false, isKeyedRecordName: false, recordType: nil,
+            plaintextFields: [], encryptedFieldCount: 0, presentInSharedOrCircle: presentInSharedOrCircle
+        )
     }
 
     func testConfigureLifecycleState(

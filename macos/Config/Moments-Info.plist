@@ -19,6 +19,20 @@
 	<!-- Lets the app accept CloudKit share invitations. -->
 	<key>CKSharingSupported</key>
 	<true/>
+	<!-- Opens moments://open/<PageLink path> deep links from widgets. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>moments</string>
+			</array>
+		</dict>
+	</array>
 	<!-- Built-in updates (Sparkle 2, Settings/AppUpdates.swift). The feed is
 	     the appcast.xml that release-mac.yml attaches to each published
 	     release; GitHub's latest/download never points at a draft or a

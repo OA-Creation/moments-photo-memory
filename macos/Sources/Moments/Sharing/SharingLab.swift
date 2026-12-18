@@ -138,6 +138,17 @@ final class SharingLabRemote {
     /// Keeps the Mac awake and the app out of App Nap while the lab runs:
     /// its user is in the background, where macOS would otherwise slow it.
     private var activity: NSObjectProtocol?
+    private lazy var dailySendQueue: DailySendQueue = {
+        let previewFiles = self.previews ?? SharedPreviewFiles(folder: originals.appending(path: "daily-previews", directoryHint: .isDirectory))
+        let dispatcher = LiveDailySendDispatcher(
+            modelContainer: container, previews: previewFiles,
+            hasSlot: { [weak sharing] target in await sharing?.hasDailySyncSlot(for: target) ?? false },
+            enqueueInSlot: { [weak sharing] id, target in try await sharing?.enqueueDailyMoment(id: id, target: target, scheduleSync: false) ?? false },
+            discardInSlot: { [weak sharing] id, target in _ = await sharing?.discardPendingDailyMoment(id: id, target: target) },
+            scheduleSync: { [weak sharing] in await MainActor.run { _ = sharing?.scheduleSync(after: 0, readZone: false) } }
+        )
+        return DailySendQueue(dispatcher: dispatcher, isDailyCirclesEnabled: { [weak sharing] in sharing?.labDailyCirclesEnabled ?? DailyCirclesFlag.isEnabled })
+    }()
 
     static func startIfRequested(sharing: SharingController, container: ModelContainer) {
         guard current == nil, let folder = SharingLab.folder else { return }
@@ -298,6 +309,7 @@ final class SharingLabRemote {
             return status()
         case "wipeCloud":
             try requireDevelopment()
+            dailySendQueue.clearForAccountSwitch()
             try await sharing.labWipeCloud()
             return status()
         case "pretendStorageFull":
@@ -401,6 +413,50 @@ final class SharingLabRemote {
         case "seedCoupleRituals":
             try seedCoupleRituals(command)
             return snapshot()
+        case "setDailyCircles":
+            let enabled = try Self.parseBool(command.argument("enabled"), name: "enabled")
+            sharing.testDailyCirclesEnabled = enabled
+            var result = status(); result["dailyCirclesEnabled"] = .bool(enabled); return result
+        case "writeComment":
+            try writeComment(memoryID: command.argument("memory"), text: command.argument("text"), id: command.args["id"])
+            return snapshot()
+        case "createCircle":
+            try requireDevelopment(); try requireDailyCircles()
+            let kindRaw = command.args["kind"] ?? DailyCircle.Kind.group.rawValue
+            guard let kind = DailyCircle.Kind(rawValue: kindRaw) else { throw SharingLabError.refused("kind is group or direct, not \(kindRaw)") }
+            let created = try await sharing.createCircle(id: command.argument("id"), name: command.argument("name"), kind: kind, ownerDisplayName: command.args["ownerDisplayName"] ?? "")
+            var result = snapshot(); result["circleID"] = .string(created.circleID); return result
+        case "inviteCircle":
+            try requireDevelopment(); try requireDailyCircles()
+            let circleID = try command.argument("circle")
+            let url = try await sharing.labInviteCircle(circleID: circleID, account: command.argument("account"))
+            var result = status(); result["url"] = .string(url.absoluteString); result["circleID"] = .string(circleID); return result
+        case "leaveCircle":
+            try requireDevelopment(); try requireDailyCircles()
+            try await sharing.leaveCircle(circleID: command.argument("circle")); return snapshot()
+        case "dissolveCircle":
+            try requireDevelopment(); try requireDailyCircles()
+            try await sharing.dissolveCircle(circleID: command.argument("circle")); return snapshot()
+        case "sendDailyMoment":
+            try requireDevelopment(); try requireDailyCircles(); return try await sendDailyMoment(command)
+        case "seedDailyReply":
+            try requireDailyCircles(); try seedDailyReply(command); return snapshot()
+        case "seedDailyReaction":
+            try requireDailyCircles(); try seedDailyReaction(command); return snapshot()
+        case "promoteDailyMoment":
+            try requireDailyCircles(); return try promoteDailyMoment(command)
+        case "setPersonBinding":
+            try requireDailyCircles(); try setPersonBinding(command); return snapshot()
+        case "inspectOwnZoneBinding":
+            try requireDevelopment()
+            let info = try await sharing.labInspectOwnZoneBinding()
+            var result = status()
+            result["ownZoneBinding"] = .object([
+                "presentInOwnZone": .bool(info.presentInOwnZone), "isKeyedRecordName": .bool(info.isKeyedRecordName),
+                "recordType": .optional(info.recordType), "plaintextFields": .array(info.plaintextFields.map { .string($0) }),
+                "encryptedFieldCount": .int(info.encryptedFieldCount), "presentInSharedOrCircle": .bool(info.presentInSharedOrCircle),
+            ])
+            return result
         default:
             throw SharingLabError.unknownOperation(command.op)
         }
@@ -453,6 +509,12 @@ final class SharingLabRemote {
         }
     }
 
+    private func requireDailyCircles() throws {
+        guard sharing.labDailyCirclesEnabled else {
+            throw SharingLabError.refused("DailyCirclesFlag is off")
+        }
+    }
+
     static let defaultUnknownField = "labUnknownField"
 
     /// Ensures a lab unknown-field name is a valid CloudKit field identifier
@@ -483,6 +545,7 @@ final class SharingLabRemote {
             "version": .optional(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String),
             "sharedTrips": .array(sharing.sharedTripIDs.sorted().map { .string($0) }),
             "ownZoneActive": .bool(sharing.isOwnZoneActive),
+            "dailyCirclesEnabled": .bool(sharing.labDailyCirclesEnabled),
             "joining": .optional(sharing.joining.map { (joining: SharingController.Joining) -> String in Self.joiningName(joining) }),
             "lastError": .optional(sharing.lastError),
             // The script reads this Mac's own lines from the system log by
@@ -578,14 +641,17 @@ final class SharingLabRemote {
                 "faceCount": .int(faceCountByPerson[person.id] ?? 0),
             ])
         }
-        let groupValues: [SharingLabValue] = decisions.peopleGroups.sorted { $0.id < $1.id }.map { (record: SyncRecord) -> SharingLabValue in
-            let members = OwnZonePeopleCodec.decodeMemberIDs(record.string("memberPersonIDs")).sorted()
-            return .object([
-                "id": .string(record.id),
-                "name": .optional(record.string("name")),
-                "members": .array(members.map { .string($0) }),
-            ])
-        }
+        let groupValues: [SharingLabValue] = decisions.peopleGroups
+            .filter { CrossDeviceSyncKeys.decisionKey(fromSyncedRecordID: $0.id) == nil }
+            .sorted { $0.id < $1.id }
+            .map { (record: SyncRecord) -> SharingLabValue in
+                let members = OwnZonePeopleCodec.decodeMemberIDs(record.string("memberPersonIDs")).sorted()
+                return .object([
+                    "id": .string(record.id),
+                    "name": .optional(record.string("name")),
+                    "members": .array(members.map { .string($0) }),
+                ])
+            }
         let knownPlacesValues: [SharingLabValue] = {
             guard let bookRecord = decisions.knownPlaceBook,
                   let data = bookRecord.data("payloadData"),
@@ -649,6 +715,35 @@ final class SharingLabRemote {
                 "mine": .bool(AuthorNames.isLocal(w.proposedByAccountID)),
             ])
         }
+        let comments: [Comment] = (try? context.fetch(FetchDescriptor<Comment>())) ?? []
+        let activeMediaCount = allItems.filter { $0.deletedAt == nil }.count
+        // Daily-circle snapshots never expose remark/reply text, member names, or sealed content.
+        let dailyCircleValues: [SharingLabValue] = ((try? context.fetch(FetchDescriptor<DailyCircle>())) ?? []).sorted { $0.id < $1.id }.map { c in
+            .object(["id": .string(c.id), "zoneName": .string(c.zoneName), "isSharedDatabase": .bool(c.isSharedDatabase),
+                     "kind": .string(c.kindRaw), "mine": .bool(!c.isSharedDatabase)])
+        }
+        let dailyMomentValues: [SharingLabValue] = ((try? context.fetch(FetchDescriptor<DailyMoment>())) ?? [])
+            .filter { $0.deletedAt == nil }.sorted { $0.id < $1.id }.map { m in
+                let key = SharedPreview.dailyMomentPreviewKey(momentID: m.id)
+                let hasPreview = previews.map { FileManager.default.fileExists(atPath: $0.url(mediaID: key).path) } ?? false
+                return .object(["id": .string(m.id), "circleID": .string(m.circleID), "mediaKind": .string(m.mediaKindRaw),
+                                "hasRemark": .bool(!m.remarkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
+                                "hasPreview": .bool(hasPreview), "promotedMediaID": .optional(m.promotedMediaID),
+                                "promotedTripID": .optional(m.promotedTripID), "mine": .bool(AuthorNames.isLocal(m.authorAccountID))])
+            }
+        let dailyReplyValues: [SharingLabValue] = ((try? context.fetch(FetchDescriptor<DailyReply>())) ?? []).sorted { $0.id < $1.id }.map { r in
+            .object(["id": .string(r.id), "dailyMomentID": .string(r.dailyMomentID),
+                     "hasText": .bool(!r.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
+                     "mine": .bool(AuthorNames.isLocal(r.authorAccountID))])
+        }
+        let dailyReactionValues: [SharingLabValue] = ((try? context.fetch(FetchDescriptor<DailyReaction>())) ?? []).sorted { $0.id < $1.id }.map { r in
+            .object(["id": .string(r.id), "dailyMomentID": .string(r.dailyMomentID), "isLiked": .bool(r.isLiked),
+                     "mine": .bool(AuthorNames.isLocal(r.accountID))])
+        }
+        let bindingValues: [SharingLabValue] = readPersonBindings(in: context).values.values.sorted { $0.personID < $1.personID }.map { b in
+            let targetLabel: String = { switch b.target { case .partner: return "partner"; case .circle(let id): return "circle:\(id)" } }()
+            return .object(["personID": .string(b.personID), "target": .string(targetLabel), "autoSend": .bool(b.autoSend)])
+        }
         var result = status()
         result["trips"] = .array(tripValues)
         result["memories"] = .array(memoryValues)
@@ -661,6 +756,14 @@ final class SharingLabRemote {
         result["timeCapsules"] = .array(capsuleValues)
         result["milestoneDates"] = .array(milestoneValues)
         result["wishlistPlaces"] = .array(wishValues)
+        result["mediaItemCount"] = .int(activeMediaCount)
+        result["commentCount"] = .int(comments.count)
+        result["faceObservationCount"] = .int(faces.count)
+        result["dailyCircles"] = .array(dailyCircleValues)
+        result["dailyMoments"] = .array(dailyMomentValues)
+        result["dailyReplies"] = .array(dailyReplyValues)
+        result["dailyReactions"] = .array(dailyReactionValues)
+        result["personBindings"] = .array(bindingValues)
         return result
     }
 
@@ -738,6 +841,135 @@ final class SharingLabRemote {
             updatedBy: MomentsAccount.localID
         ))
         try context.save()
+    }
+
+    private func writeComment(memoryID: String, text: String, id: String?) throws {
+        let context = container.mainContext, targetID = memoryID
+        guard try context.fetch(FetchDescriptor<Memory>(predicate: #Predicate { $0.id == targetID })).first != nil else {
+            throw SharingLabError.notFound("memory \(memoryID)")
+        }
+        context.insert(Comment(id: (id?.isEmpty == false ? id! : UUID().uuidString), memoryID: memoryID, text: text, authorAccountID: MomentsAccount.localID))
+        try context.save()
+    }
+
+    private func sendDailyMoment(_ command: SharingLabCommand) async throws -> [String: SharingLabValue] {
+        let draftID = try command.argument("id")
+        let targets = try Self.parseDailyRecipients(command.argument("target"))
+        try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+        let imageURL = originals.appending(path: "daily-\(draftID).jpg")
+        try Self.writeImage(to: imageURL, hue: 0.12)
+        let draft = DailySendDraft(id: draftID, recipients: targets, remarkText: command.args["remark"] ?? "",
+                                   placeName: command.args["place"], captureDate: .now, authorAccountID: MomentsAccount.localID)
+        if case .failure(let error) = dailySendQueue.enqueue(draft, imageSource: .encodedData(try Data(contentsOf: imageURL))) {
+            throw SharingLabError.refused("daily send enqueue failed: \(error.reasonCode)")
+        }
+        if let undoMsRaw = command.args["undoAfterMs"], !undoMsRaw.isEmpty {
+            guard let ms = Int(undoMsRaw), ms >= 0, ms <= 4_000 else { throw SharingLabError.refused("undoAfterMs must be 0...4000, not \(undoMsRaw)") }
+            if ms > 0 { try? await Task.sleep(for: .milliseconds(ms)) }
+            let restored = dailySendQueue.undo(draftID: draftID)
+            await dailySendQueue.waitForInFlightCommits()
+            let didSend: Bool = {
+                guard let status = dailySendQueue.items.first(where: { $0.id == draftID })?.status, case .sent = status else { return false }
+                return true
+            }()
+            var result = snapshot(); result["undone"] = .bool(restored != nil); result["sent"] = .bool(didSend); return result
+        }
+        if try Self.parseBool(command.args["commitNow"] ?? "true", name: "commitNow") {
+            dailySendQueue.commitImmediately(draftID: draftID)
+        } else {
+            try? await Task.sleep(for: .seconds(DailyUndoSendStateMachine.undoWindowSeconds + 0.3)); dailySendQueue.tick()
+        }
+        await dailySendQueue.waitForInFlightCommits()
+        guard let item = dailySendQueue.items.first(where: { $0.id == draftID }) else { throw SharingLabError.refused("daily send item missing after commit") }
+        switch item.status {
+        case .sent(let momentIDs):
+            var result = snapshot()
+            result["undone"] = .bool(false); result["sent"] = .bool(true)
+            result["momentIDs"] = .array(momentIDs.values.sorted().map { .string($0) })
+            return result
+        case .failed(let reason): throw SharingLabError.refused("daily send failed: \(reason)")
+        default: throw SharingLabError.refused("daily send did not settle")
+        }
+    }
+
+    private func seedDailyReply(_ command: SharingLabCommand) throws {
+        let momentID = try command.argument("moment"), text = try command.argument("text"), context = container.mainContext
+        guard try context.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.id == momentID })).first != nil else {
+            throw SharingLabError.notFound("daily moment \(momentID)")
+        }
+        let replyID = command.args["id"].flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString
+        context.insert(DailyReply(id: replyID, dailyMomentID: momentID, authorAccountID: MomentsAccount.localID,
+                                  authorDisplayName: command.args["authorDisplayName"] ?? "", text: text))
+        try context.save()
+    }
+
+    private func seedDailyReaction(_ command: SharingLabCommand) throws {
+        let momentID = try command.argument("moment"), liked = try Self.parseBool(command.args["liked"] ?? "true", name: "liked"), context = container.mainContext
+        guard try context.fetch(FetchDescriptor<DailyMoment>(predicate: #Predicate { $0.id == momentID })).first != nil else {
+            throw SharingLabError.notFound("daily moment \(momentID)")
+        }
+        if let existing = try DailyReaction.lookup(dailyMomentID: momentID, accountID: MomentsAccount.localID, in: context) {
+            existing.isLiked = liked; existing.changedAt = .now
+        } else {
+            context.insert(DailyReaction(dailyMomentID: momentID, accountID: MomentsAccount.localID, isLiked: liked))
+        }
+        try context.save()
+    }
+
+    private func promoteDailyMoment(_ command: SharingLabCommand) throws -> [String: SharingLabValue] {
+        let momentID = try command.argument("moment"), allowOthers = try Self.parseBool(command.args["allowOthers"] ?? "true", name: "allowOthers")
+        let target: DailyPromotionTarget = try (command.args["trip"].flatMap { $0.isEmpty ? nil : $0 }).map { .existingChapter(tripID: $0) }
+            ?? .newChapter(name: command.argument("chapterName"))
+        let promoted = try DailyPromotionService.promote(momentID: momentID, to: target, in: container.mainContext, previews: previews,
+                                                         dailyCirclesEnabled: sharing.labDailyCirclesEnabled, allowOthers: allowOthers)
+        var result = snapshot()
+        result["promotedTripID"] = .string(promoted.tripID); result["promotedMediaID"] = .string(promoted.mediaItemID)
+        result["createdNewChapter"] = .bool(promoted.createdNewChapter); result["alreadyPromoted"] = .bool(promoted.alreadyPromoted)
+        return result
+    }
+
+    private func setPersonBinding(_ command: SharingLabCommand) throws {
+        let personID = try command.argument("person"), targetRaw = try command.argument("target")
+        let autoSend = try Self.parseBool(command.args["autoSend"] ?? "false", name: "autoSend")
+        let target: PersonRecipientTarget
+        if targetRaw == "partner" || targetRaw == "couple" {
+            target = .partner
+        } else if targetRaw.hasPrefix("circle:"), !targetRaw.dropFirst("circle:".count).isEmpty {
+            target = .circle(String(targetRaw.dropFirst("circle:".count)))
+        } else {
+            throw SharingLabError.refused("target is partner or circle:<id>, not \(targetRaw)")
+        }
+        let context = container.mainContext, relationsKey = PeopleDecisionKeys.relations
+        let stored = (try? context.fetch(FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key == relationsKey })).first)
+            .flatMap { LibraryDecisions.decode($0.value) as? [String: String] } ?? [:]
+        let relations = PersonRelations(stored: stored)
+        let updated = try readPersonBindings(in: context).setting(target, autoSend: autoSend, for: personID, relation: relations.relation(of: personID), updatedAt: .now)
+        guard let encoded = PersonBindingStore.encodePayload(updated) else { throw SharingLabError.refused("could not encode person bindings") }
+        try upsertDecision(key: PeopleDecisionKeys.recipientBindings, value: encoded, now: .now, in: context)
+        try context.save()
+    }
+
+    private func readPersonBindings(in context: ModelContext) -> PersonRecipientBindings {
+        let key = PeopleDecisionKeys.recipientBindings
+        guard let row = try? context.fetch(FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key == key })).first,
+              let data = LibraryDecisions.decode(row.value) as? Data else { return PersonRecipientBindings() }
+        return PersonBindingStore.decodePayload(data)
+    }
+
+    private static func parseBool(_ raw: String, name: String) throws -> Bool {
+        guard raw == "true" || raw == "false" else { throw SharingLabError.refused("\(name) is true or false, not \(raw)") }
+        return raw == "true"
+    }
+
+    private static func parseDailyRecipients(_ raw: String) throws -> [DailyRecipient] {
+        var recipients: [DailyRecipient] = []
+        for token in raw.split(separator: ",").map({ String($0).trimmingCharacters(in: .whitespacesAndNewlines) }) where !token.isEmpty {
+            if token == "couple" { recipients.append(.couple) }
+            else if token.hasPrefix("circle:"), !token.dropFirst("circle:".count).isEmpty { recipients.append(.circle(id: String(token.dropFirst("circle:".count)))) }
+            else { throw SharingLabError.refused("target must be couple or circle:<id>, not \(token)") }
+        }
+        guard !recipients.isEmpty else { throw SharingLabError.refused("missing target recipient") }
+        return recipients
     }
 
     static func phaseName(_ phase: SharingController.Phase) -> String {

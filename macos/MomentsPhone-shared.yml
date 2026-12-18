@@ -99,6 +99,8 @@ targets:
       - path: Sources/Moments/Places/PlaceSearch.swift
       - path: Sources/Moments/Places/PlacesViewModel.swift
       - path: Sources/Moments/Postcards/DailyShareCardRenderer.swift
+      - path: Sources/Moments/Postcards/PostcardRenderer.swift
+      - path: Sources/Moments/Postcards/StoryCardRenderer.swift
       - path: Sources/Moments/Sharing/CircleSharingManager.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine.swift
@@ -118,6 +120,7 @@ targets:
       - path: Sources/Moments/Sharing/SyncModelApplying.swift
       - path: Sources/Moments/Sharing/SyncModelCoding.swift
       - path: Sources/Moments/Sharing/SyncSaveFilter.swift
+      - path: Sources/Moments/Sharing/WidgetSnapshotCoordinator.swift
       - path: Sources/Moments/Sharing/WidgetSnapshotWriter.swift
       - path: Sources/Moments/Sharing/ZoneDirectRead.swift
       - path: Sources/Moments/Stacks/PhotoStackAnalysis.swift

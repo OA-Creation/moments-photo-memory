@@ -23,7 +23,13 @@ final class WidgetSnapshotWriter: @unchecked Sendable {
     #endif
     let containerURL: URL?; let defaults: UserDefaults?; let defaultsSuiteName: String?
     private let ioLock = NSLock(); private let reloadTimelinesHandler: @Sendable () -> Void
+    private var writeEpoch: UInt64 = 0
     var isAvailable: Bool { containerURL != nil }
+    var currentWriteEpoch: UInt64 { ioLock.lock(); defer { ioLock.unlock() }; return writeEpoch }
+
+    /// Advances the write epoch under `ioLock` so any in-flight `write(..., expectedEpoch:)`
+    /// started earlier aborts without writing stale data.
+    func invalidatePendingWrites() { ioLock.lock(); defer { ioLock.unlock() }; writeEpoch &+= 1 }
 
     static func liveChannel(bundle: Bundle = .main, fileManager: FileManager = .default) -> (containerURL: URL?, defaults: UserDefaults?, suiteName: String?) {
         #if DEBUG
@@ -114,9 +120,10 @@ final class WidgetSnapshotWriter: @unchecked Sendable {
     }
 
     @discardableResult
-    func write(snapshot: WidgetSnapshot, thumbnailDataByFilename: [String: Data] = [:]) -> Bool {
+    func write(snapshot: WidgetSnapshot, thumbnailDataByFilename: [String: Data] = [:], expectedEpoch: UInt64? = nil) -> Bool {
         guard let containerURL else { return false }
         ioLock.lock(); defer { ioLock.unlock() }
+        if let expectedEpoch, writeEpoch != expectedEpoch { return false }
         let alwaysHide = defaults != nil ? alwaysHideTextOnLockScreen : snapshot.privacyPolicy.alwaysHideTextOnLockScreen
         let policy = WidgetPrivacyPolicy(hidePrivateTextOnLockScreen: true, alwaysHideTextOnLockScreen: alwaysHide)
         do {
@@ -142,8 +149,9 @@ final class WidgetSnapshotWriter: @unchecked Sendable {
     }
 
     func clearSnapshot() {
-        guard containerURL != nil || defaults != nil else { return }
         ioLock.lock(); defer { ioLock.unlock() }
+        writeEpoch &+= 1
+        guard containerURL != nil || defaults != nil else { return }
         if let containerURL {
             let dir = WidgetAppGroupChannel.widgetsDirectoryURL(in: containerURL)
             TestDataIsolationGuard.assertSafeFileURL(dir, purpose: "WidgetSnapshotWriter")

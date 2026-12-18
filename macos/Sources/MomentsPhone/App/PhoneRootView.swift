@@ -53,6 +53,7 @@ struct PhoneRootView: View {
                 .environment(session.actions)
                 .environment(session.people)
                 .environment(session.daily)
+                .environment(session.exportService)
                 .environment(\.recentPeople, session.people.recentPeople)
                 .environment(\.writingSupplementary) { (photoID: String) in
                     session.actions.writingSupplementary(for: photoID)
@@ -415,6 +416,7 @@ private struct PhoneSessionView: View {
                         .environment(session.actions)
                         .environment(session.people)
                         .environment(session.daily)
+                        .environment(session.exportService)
                         .environment(\.recentPeople, session.people.recentPeople)
                         .environment(\.writingSupplementary) { (photoID: String) in
                             session.actions.writingSupplementary(for: photoID)

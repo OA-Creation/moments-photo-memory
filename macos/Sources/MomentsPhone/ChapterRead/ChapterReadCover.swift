@@ -578,6 +578,7 @@ struct ChapterReadTopBar: View {
     var onWriteTripMemory: (() -> Void)? = nil
     var hasManualCover: Bool = false
     var onUseAutomaticCover: (() -> Void)? = nil
+    var onMakeStoryCard: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var barWidth: CGFloat = 0
@@ -585,7 +586,7 @@ struct ChapterReadTopBar: View {
     @State private var trailingWidth: CGFloat = PhoneMetrics.control
 
     var body: some View {
-        let hasMoreMenu: Bool = onRename != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil)
+        let hasMoreMenu: Bool = onRename != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil) || onMakeStoryCard != nil
         let titlePlacement: ChapterReadTopBarLayout.TitlePlacement = ChapterReadTopBarLayout.collapsedTitlePlacement(
             containerWidth: barWidth,
             leadingWidth: leadingWidth,
@@ -756,6 +757,17 @@ struct ChapterReadTopBar: View {
                 } label: {
                     Label("Use automatic cover", systemImage: "sparkles")
                 }
+            }
+            if let onMakeStoryCard {
+                Divider()
+                Button(action: onMakeStoryCard) {
+                    Label {
+                        Text("Make Story Card…", tableName: "Review")
+                    } icon: {
+                        Image(systemName: "rectangle.stack")
+                    }
+                }
+                .accessibilityIdentifier("chapter.more.storyCard")
             }
         } label: {
             Image(systemName: "ellipsis")
