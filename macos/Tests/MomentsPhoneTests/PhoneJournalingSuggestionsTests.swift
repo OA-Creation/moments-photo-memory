@@ -81,6 +81,35 @@ final class PhoneJournalingSuggestionsTests: XCTestCase {
         #endif
     }
 
+    @MainActor
+    func testRepeatedAvailabilityReadsHitProcessCache() {
+        PhoneJournalingSuggestionsAvailability.resetCachedAvailabilityForTesting()
+        defer { PhoneJournalingSuggestionsAvailability.resetCachedAvailabilityForTesting() }
+
+        var trueEvaluations = 0
+        for _ in 0..<4 {
+            let value = PhoneJournalingSuggestionsAvailability.cachedAvailability {
+                trueEvaluations += 1
+                return true
+            }
+            XCTAssertTrue(value)
+        }
+        XCTAssertEqual(trueEvaluations, 1)
+        XCTAssertTrue(PhoneJournalingSuggestionsAvailability.current)
+
+        PhoneJournalingSuggestionsAvailability.resetCachedAvailabilityForTesting()
+        var falseEvaluations = 0
+        for _ in 0..<4 {
+            let value = PhoneJournalingSuggestionsAvailability.cachedAvailability {
+                falseEvaluations += 1
+                return false
+            }
+            XCTAssertFalse(value)
+        }
+        XCTAssertEqual(falseEvaluations, 1)
+        XCTAssertFalse(PhoneJournalingSuggestionsAvailability.current)
+    }
+
     // MARK: - Draft session integration (editable prefill, never auto-save)
 
     func testSuggestionPrefillUpdatesEditableDraftWithoutAutoSaving() {

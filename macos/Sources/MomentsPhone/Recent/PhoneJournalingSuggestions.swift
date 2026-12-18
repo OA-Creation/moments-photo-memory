@@ -29,14 +29,39 @@ enum PhoneJournalingSuggestionsAvailability {
     #endif
 
     @MainActor
+    private static var cachedMainBundleAvailability: Bool?
+
+    @MainActor
     static var current: Bool {
         #if DEBUG
         if isDebugPreviewRequested {
             return true
         }
         #endif
-        return isAvailable(bundle: .main, isPhoneIdiom: UIDevice.current.userInterfaceIdiom == .phone)
+        return cachedAvailability {
+            isAvailable(bundle: .main, isPhoneIdiom: UIDevice.current.userInterfaceIdiom == .phone)
+        }
     }
+
+    /// Computes and caches the `.main` bundle availability once per process so
+    /// SwiftUI body re-evaluations (e.g. on every keystroke) never re-read or
+    /// re-parse `embedded.mobileprovision`.
+    @MainActor
+    static func cachedAvailability(evaluator: () -> Bool) -> Bool {
+        if let cached = cachedMainBundleAvailability {
+            return cached
+        }
+        let value: Bool = evaluator()
+        cachedMainBundleAvailability = value
+        return value
+    }
+
+    #if DEBUG
+    @MainActor
+    static func resetCachedAvailabilityForTesting() {
+        cachedMainBundleAvailability = nil
+    }
+    #endif
 
     static func isAvailable(bundle: Bundle = .main, isPhoneIdiom: Bool) -> Bool {
         let frameworkAvailable: Bool
