@@ -194,17 +194,21 @@ public struct MemoryBookOptions: Equatable, Sendable {
     public var includesChapterAndDayMemories: Bool
     public var includesPlaceNotes: Bool
     public var includesComments: Bool
+    /// Partner-authored memories, place notes, and replies (default on for the couple).
+    public var includesPartnerWriting: Bool
 
     public init(
         photos: Photos = .withMemories,
         includesChapterAndDayMemories: Bool = true,
         includesPlaceNotes: Bool = true,
-        includesComments: Bool = true
+        includesComments: Bool = true,
+        includesPartnerWriting: Bool = true
     ) {
         self.photos = photos
         self.includesChapterAndDayMemories = includesChapterAndDayMemories
         self.includesPlaceNotes = includesPlaceNotes
         self.includesComments = includesComments
+        self.includesPartnerWriting = includesPartnerWriting
     }
 }
 
@@ -222,7 +226,8 @@ public enum MemoryBookPlan {
     /// are the ones its card shows and its first day is day 1.
     public static func prepared(_ document: MemoryBookDocument, options: MemoryBookOptions, calendar: Calendar = .current) -> MemoryBookDocument {
         var result = document
-        result.chapterMemories = options.includesChapterAndDayMemories ? cleaned(document.chapterMemories) : []
+        let includePartner = options.includesPartnerWriting
+        result.chapterMemories = options.includesChapterAndDayMemories ? cleaned(document.chapterMemories, includePartner: includePartner) : []
         let numbered: (chapter: ChapterDays?, numbers: [String: Int]) = numbering(document, calendar: calendar)
         if let chapter = numbered.chapter {
             result.startDate = chapter.first
@@ -231,22 +236,22 @@ public enum MemoryBookPlan {
         result.days = document.days.compactMap { (original: MemoryBookDay) -> MemoryBookDay? in
             var day = original
             day.number = numbered.numbers[day.id]
-            day.memories = options.includesChapterAndDayMemories ? cleaned(day.memories) : []
+            day.memories = options.includesChapterAndDayMemories ? cleaned(day.memories, includePartner: includePartner) : []
             day.openings = options.includesChapterAndDayMemories
                 ? day.openings.compactMap { (opening: MemoryBookChapterOpening) -> MemoryBookChapterOpening? in
-                    let memories = cleaned(opening.memories)
+                    let memories = cleaned(opening.memories, includePartner: includePartner)
                     return memories.isEmpty ? nil : MemoryBookChapterOpening(title: opening.title, memories: memories)
                 }
                 : []
             day.placeNotes = options.includesPlaceNotes
-                ? day.placeNotes.filter { !$0.text.isBlank }
+                ? day.placeNotes.filter { !$0.text.isBlank && (includePartner || $0.isOwn) }
                 : []
             day.photos = day.photos.compactMap { (photo: MemoryBookPhoto) -> MemoryBookPhoto? in
                 var photo = photo
                 photo.memories = photo.memories.compactMap { (memory: MemoryBookMemory) -> MemoryBookMemory? in
-                    guard !memory.text.isBlank else { return nil }
+                    guard !memory.text.isBlank, includePartner || memory.isOwn else { return nil }
                     var memory = memory
-                    memory.comments = options.includesComments ? memory.comments.filter { !$0.text.isBlank } : []
+                    memory.comments = options.includesComments ? filteredComments(memory.comments, includePartner: includePartner) : []
                     return memory
                 }
                 if options.photos == .withMemories, photo.memories.isEmpty { return nil }
@@ -304,8 +309,25 @@ public enum MemoryBookPlan {
         return !hasComments && length <= shortMemoryLength
     }
 
-    private static func cleaned(_ notes: [MemoryBookNote]) -> [MemoryBookNote] {
-        notes.filter { !$0.text.isBlank }
+    private static func cleaned(_ notes: [MemoryBookNote], includePartner: Bool) -> [MemoryBookNote] {
+        notes.filter { !$0.text.isBlank && (includePartner || $0.isOwn) }
+    }
+
+    private static func filteredComments(_ comments: [MemoryBookComment], includePartner: Bool) -> [MemoryBookComment] {
+        var kept: [MemoryBookComment] = []
+        var parentKept = false
+        for comment in comments where !comment.text.isBlank {
+            let allow = includePartner || comment.isOwn
+            if comment.depth == 0 {
+                parentKept = allow
+                if allow { kept.append(comment) }
+            } else if allow {
+                var reply = comment
+                if !parentKept { reply.depth = 0 }
+                kept.append(reply)
+            }
+        }
+        return kept
     }
 
     /// Each dated day's number by its id, as the chapter's page numbers

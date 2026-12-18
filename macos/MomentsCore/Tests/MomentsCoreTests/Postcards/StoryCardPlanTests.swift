@@ -50,4 +50,47 @@ struct StoryCardPlanTests {
         #expect(built.quote?.count == StoryCardPlan.maxQuoteCharacters)
         #expect(built.quote?.hasSuffix("…") == true)
     }
+
+    @Test func memoryBookOptionsPartnerWritingToggleFiltersPartnerContent() {
+        let doc = MemoryBookDocument(
+            title: "Lisbon",
+            chapterMemories: [MemoryBookNote(text: "My intro", isOwn: true), MemoryBookNote(text: "Partner intro", isOwn: false)],
+            days: [
+                MemoryBookDay(
+                    id: "d1",
+                    memories: [MemoryBookNote(text: "My day note", isOwn: true), MemoryBookNote(text: "Partner day note", isOwn: false)],
+                    placeNotes: [MemoryBookPlaceNote(placeName: "Alfama", text: "Partner tip", isOwn: false)],
+                    photos: [
+                        MemoryBookPhoto(
+                            id: "p1",
+                            memories: [
+                                MemoryBookMemory(
+                                    text: "My memory", isOwn: true,
+                                    comments: [
+                                        MemoryBookComment(text: "Partner reply", isOwn: false, depth: 0),
+                                        MemoryBookComment(text: "My follow-up", isOwn: true, depth: 1),
+                                    ]
+                                ),
+                                MemoryBookMemory(text: "Partner memory", isOwn: false),
+                            ]
+                        ),
+                        MemoryBookPhoto(id: "p2", memories: [MemoryBookMemory(text: "Only partner wrote", isOwn: false)]),
+                    ]
+                ),
+            ]
+        )
+
+        let defaultPrepared = MemoryBookPlan.prepared(doc, options: MemoryBookOptions())
+        #expect(defaultPrepared.chapterMemories.count == 2)
+        #expect(defaultPrepared.photos.count == 2)
+
+        let ownOnly = MemoryBookPlan.prepared(doc, options: MemoryBookOptions(includesPartnerWriting: false))
+        #expect(ownOnly.chapterMemories.map(\.text) == ["My intro"])
+        #expect(ownOnly.days.first?.memories.map(\.text) == ["My day note"])
+        #expect(ownOnly.days.first?.placeNotes.isEmpty == true)
+        #expect(ownOnly.photos.map(\.id) == ["p1"])
+        #expect(ownOnly.photos.first?.memories.map(\.text) == ["My memory"])
+        #expect(ownOnly.photos.first?.memories.first?.comments.map(\.text) == ["My follow-up"])
+        #expect(ownOnly.photos.first?.memories.first?.comments.first?.depth == 0)
+    }
 }
