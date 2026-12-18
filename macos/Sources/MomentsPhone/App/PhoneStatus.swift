@@ -150,6 +150,16 @@ final class PhoneStatus {
     func prepareShareInvitation(tripIDs: Set<String>) async {
         if let onPrepareShareInvitation { await onPrepareShareInvitation(tripIDs) } else { _ = await sharing?.shareForInvitation(tripIDs: tripIDs) }
     }
+    func prepareShareInvitationPayload(tripIDs: Set<String>) async -> PhoneShareInvitationPayload? {
+        if let onPrepareShareInvitationItem { return await onPrepareShareInvitationItem(tripIDs) }
+        if let onPrepareShareInvitation {
+            await onPrepareShareInvitation(tripIDs)
+            return PhoneShareInvitationPayload(itemProvider: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
+        }
+        guard let sharing, let share = await sharing.shareForInvitation(tripIDs: tripIDs),
+              let provider = sharing.invitationItem(for: share) else { return nil }
+        return PhoneShareInvitationPayload(itemProvider: provider, tripIDs: tripIDs, isSimulatedForTesting: false)
+    }
     func updateFixedSharing(
         facts: SyncStatusFacts? = nil, role: PhoneSharingManageModel.Role? = nil, partnerJoinedAt: Date?? = nil,
         sharedTripIDs: Set<String>? = nil, isExiting: Bool? = nil, exitProblem: ShareExit.Reason?? = nil, lastSharingError: String?? = nil
@@ -260,6 +270,7 @@ final class PhoneStatus {
     @ObservationIgnored var onStopSharing: (@MainActor () async -> Void)?
     @ObservationIgnored var onSetTripShared: (@MainActor (_ tripID: String, _ shared: Bool) -> Void)?
     @ObservationIgnored var onPrepareShareInvitation: (@MainActor (_ tripIDs: Set<String>) async -> Void)?
+    @ObservationIgnored var onPrepareShareInvitationItem: (@MainActor (_ tripIDs: Set<String>) async -> PhoneShareInvitationPayload?)?
     /// True while a user-initiated join retry is in flight.
     private(set) var isRetryingJoin = false
 

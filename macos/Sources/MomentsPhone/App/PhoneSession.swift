@@ -221,6 +221,12 @@ final class PhoneSession {
         status.onPrepareShareInvitation = { [weak self, weak sharing] tripIDs in
             _ = await sharing?.shareForInvitation(tripIDs: tripIDs); self?.syncSharedChapterIDs()
         }
+        status.onPrepareShareInvitationItem = { [weak self, weak sharing] tripIDs in
+            guard let sharing, let share = await sharing.shareForInvitation(tripIDs: tripIDs),
+                  let provider = sharing.invitationItem(for: share) else { return nil }
+            self?.syncSharedChapterIDs()
+            return PhoneShareInvitationPayload(itemProvider: provider, tripIDs: tripIDs, isSimulatedForTesting: false)
+        }
     }
 
     private static func makeDailyStore(
@@ -1010,15 +1016,26 @@ final class PhoneSession {
         // (or UI tests pass `-MomentsPhoneTestAI <mode>` for synthetic states).
         let noteService: PhotoNoteService = notes ?? Self.makeDebugNoteService(arguments: ProcessInfo.processInfo.arguments)
         noteService.loadPlaceFixes(context: container.mainContext)
+        let sharingDemoMode: String? = Self.requestedSharingDemoMode(in: arguments)
+        if sharingDemoMode == "ownerMixedChapters", let partnerTripID = demo?.chapterIDs.last {
+            let items = try container.mainContext.fetch(FetchDescriptor<MediaItem>())
+            for item in items where (item.trip?.id ?? item.tripID) == partnerTripID {
+                item.ownerAccountID = DemoSeeder.demoPartnerAccountID
+            }
+            try container.mainContext.save()
+        }
         let store = LibraryStore()
         if startsStore { store.start(context: container.mainContext) }
         let facts: SyncStatusFacts = scenario?.facts ?? SyncStatusFacts(account: .unavailableInThisBuild)
-        let sharingDemoMode: String? = Self.requestedSharingDemoMode(in: arguments)
         let initialSync: Bool? = arguments.contains("-MomentsPhoneDebugInitialSync") ? true : nil
         let status = PhoneStatus(
             fixed: facts,
             unsentMemoryIDs: Set(demo?.unsentMemoryIDs ?? []),
-            ownZoneActive: sharingDemoMode == "ownerSharing" || sharingDemoMode == "invitedWaiting",
+            ownZoneActive: sharingDemoMode == "ownerSharing"
+                || sharingDemoMode == "ownerPartialSharing"
+                || sharingDemoMode == "ownerMixedChapters"
+                || sharingDemoMode == "invitedWaiting"
+                || sharingDemoMode == "notSharedOwnChapters",
             initialSyncInProgress: initialSync
         )
         let cache = ThumbnailCache(directory: nil, photos: nil)
@@ -1098,7 +1115,10 @@ final class PhoneSession {
         let status = session.status
         let allIDs = Set(chapterIDs)
         let config: (SyncStatusFacts, PhoneSharingManageModel.Role, Date?, Set<String>)? = switch mode {
+        case "notSharedOwnChapters": (SyncStatusFacts(account: .signedIn, sharing: .none, isOnline: true), .none, nil, [])
         case "ownerSharing": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), allIDs)
+        case "ownerPartialSharing": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), Set(chapterIDs.prefix(2)))
+        case "ownerMixedChapters": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), Set(chapterIDs.prefix(1)))
         case "invitedWaiting": (SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true), .owner, nil, Set(chapterIDs.prefix(2)))
         case "partnerOfflineUnsent": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: false, unsent: 3), .partner, nil, allIDs)
         case "partnerUnsent": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true, unsent: 3), .partner, nil, allIDs)
@@ -1133,6 +1153,23 @@ final class PhoneSession {
         }
         status.onStopSharing = { await exitHandler(String(localized: "You need to be online to stop sharing")) }
         status.onLeave = { _ in await exitHandler(String(localized: "You need to be online to leave the share")) }
+        status.onPrepareShareInvitationItem = { [weak session, weak status] tripIDs in
+            guard let session, let status else { return nil }
+            let effectiveIDs: Set<String>
+            if status.facts.sharing == .none {
+                effectiveIDs = tripIDs
+                status.updateFixedSharing(
+                    facts: SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: status.facts.isOnline),
+                    role: .owner, partnerJoinedAt: .some(nil), sharedTripIDs: effectiveIDs,
+                    exitProblem: .some(nil), lastSharingError: .some(nil)
+                )
+                session.shelf.sharedChapterIDs = effectiveIDs
+                await session.shelf.refresh()
+            } else {
+                effectiveIDs = status.sharedTripIDs
+            }
+            return PhoneShareInvitationPayload(itemProvider: nil, tripIDs: effectiveIDs, isSimulatedForTesting: true)
+        }
     }
 
     private static func seedPersonBindingSamples(context: ModelContext, includeDailyBindings: Bool) throws {

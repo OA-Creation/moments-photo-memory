@@ -116,4 +116,33 @@ final class PhoneSharingManageTests: XCTestCase {
         host.loadViewIfNeeded()
         XCTAssertNotNil(host.view)
     }
+
+    func testPhoneCloudShareSheetFactoryAndRouterSharingRequest() async throws {
+        let provider = NSItemProvider(object: "https://example.invalid/share" as NSString)
+        let controller = PhoneCloudShareSheet.makeActivityViewController(itemProvider: provider)
+        XCTAssertNotNil(controller)
+
+        let router = PhoneRouter()
+        router.showSharingSettings(preselectedTripID: "journeyB")
+        XCTAssertTrue(router.isShowingSettings)
+        XCTAssertEqual(router.consumePendingSettingsSubpageRequest(), .sharingManage(preselectedTripID: "journeyB"))
+        XCTAssertNil(router.consumePendingSettingsSubpageRequest())
+
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let chapterIDs = try XCTUnwrap(session.demo?.chapterIDs)
+        PhoneSession.configureSharingDemo(mode: "notSharedOwnChapters", session: session, chapterIDs: chapterIDs)
+        XCTAssertEqual(session.status.facts.sharing, .none)
+        XCTAssertTrue(session.status.canOfferSharing)
+
+        let picked: Set<String> = [chapterIDs[0], chapterIDs[1]]
+        let payload = await session.status.prepareShareInvitationPayload(tripIDs: picked)
+        XCTAssertEqual(payload?.isSimulatedForTesting, true)
+        XCTAssertEqual(payload?.tripIDs, picked)
+        XCTAssertEqual(session.status.facts.sharing, .invited)
+        XCTAssertEqual(session.status.sharedTripIDs, picked)
+
+        let resendPayload = await session.status.prepareShareInvitationPayload(tripIDs: [chapterIDs[2]])
+        XCTAssertEqual(resendPayload?.tripIDs, picked, "resending must keep existing shared chapters")
+        XCTAssertEqual(session.status.sharedTripIDs, picked)
+    }
 }

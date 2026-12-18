@@ -346,6 +346,117 @@ final class SettingsUITests: PhoneUITestCase {
         _ = expect("sharing.not-shared", "withdrawing invitation did not transition to not-shared state")
     }
 
+    func testSettingsNotSharedSelectChaptersAndStartInvitation() {
+        launch(
+            language: "zh-Hans",
+            more: [
+                "-MomentsPhoneSharingDemo", "notSharedOwnChapters",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityLarge",
+            ]
+        )
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+
+        let partnerEntry = expect("settings.partner", "the partner entry row is missing")
+        XCTAssertTrue(partnerEntry.label.contains("和对方一起记录"), "not-shared settings row should invite starting sharing, got: \(partnerEntry.label)")
+        partnerEntry.tap()
+        _ = expect("settings.sharing.page", "Sharing management subpage did not push")
+        _ = expect("sharing.not-shared", "not-shared intro text is missing")
+
+        let inviteBefore = scrollToElement("sharing.invite", message: "Invite button is missing", listIdentifier: "settings.sharing.page")
+        XCTAssertFalse(inviteBefore.isEnabled, "Invite button must be disabled before selecting any chapter")
+
+        let rowC = scrollToTopAndExpect("sharing.not-shared.chapter.journeyC", listIdentifier: "settings.sharing.page")
+        rowC.tap()
+        let rowB = scrollToElement("sharing.not-shared.chapter.journeyB", message: "journeyB chapter row is missing", listIdentifier: "settings.sharing.page")
+        rowB.tap()
+
+        let inviteAfter = scrollToElement("sharing.invite", message: "Invite button missing after selecting chapters", listIdentifier: "settings.sharing.page")
+        XCTAssertTrue(inviteAfter.isEnabled, "Invite button must enable after selecting 2 chapters")
+        XCTAssertTrue(inviteAfter.label.contains("2"), "Invite button should reflect 2 chosen chapters, got: \(inviteAfter.label)")
+        XCTAssertGreaterThan(inviteAfter.frame.height, 36, "Invite button should not clip at AX text size")
+        inviteAfter.tap()
+
+        let hook = expect("sharing.invite.hook", "UI-test share hook did not fire after tapping Invite")
+        let hookValue = (hook.value as? String) ?? ""
+        XCTAssertTrue(hookValue.hasPrefix("1:") && hookValue.contains("journeyB") && hookValue.contains("journeyC"), "unexpected share hook value: \(hookValue)")
+
+        let waitingPill = scrollToTopAndExpect("sharing.status-pill", listIdentifier: "settings.sharing.page")
+        XCTAssertTrue(waitingPill.label.contains("等待接受"), "starting invitation should transition into invited state, got: \(waitingPill.label)")
+        _ = expect("sharing.resend", "Resend invitation button missing after starting invitation")
+    }
+
+    func testSettingsOwnerAddChaptersPickerSupportsSelectAllClearAndUnshareConfirm() {
+        launch(
+            language: "zh-Hans",
+            more: [
+                "-MomentsPhoneSharingDemo", "ownerPartialSharing",
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityLarge",
+            ]
+        )
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+        expect("settings.partner", "the partner entry row is missing").tap()
+        _ = expect("settings.sharing.page", "Sharing management subpage did not push")
+
+        XCTAssertNil(find("sharing.chapter.journeyA", timeout: 0.5), "journeyA should start unshared in ownerPartialSharing")
+        let addBtn = scrollToElement("sharing.chapters.add", message: "Add chapters button is missing", listIdentifier: "settings.sharing.page")
+        XCTAssertGreaterThan(addBtn.frame.height, 16, "Add chapters button should remain readable at AX text size")
+        addBtn.tap()
+
+        let picker = expect("sharing.picker.sheet", "Chapter picker sheet did not open")
+        let selectAll = expect("sharing.picker.selectAll", "Select All button is missing")
+        selectAll.tap()
+        let pickerRowA = scrollToElement("sharing.picker.row.journeyA", message: "journeyA missing from chapter picker", listIdentifier: "sharing.picker.sheet")
+        XCTAssertEqual(pickerRowA.value as? String, "selected", "Select All should select journeyA")
+        expect("sharing.picker.done", "Done button missing in picker").tap()
+
+        XCTAssertTrue(picker.waitForNonExistence(timeout: timeout), "adding chapters should save immediately without confirmation dialog")
+        _ = scrollToElement("sharing.chapter.journeyA", message: "journeyA should appear in shared chapters after saving", listIdentifier: "settings.sharing.page")
+
+        // Reopen picker, Clear all, then keep journeyB/journeyC and uncheck journeyA -> confirmation dialog must appear.
+        let addAgain = scrollToTopAndExpect("sharing.chapters.add", listIdentifier: "settings.sharing.page")
+        addAgain.tap()
+        _ = expect("sharing.picker.sheet", "Chapter picker sheet did not reopen")
+        expect("sharing.picker.clear", "Clear button is missing").tap()
+        _ = scrollToElement("sharing.picker.unshare-hint", message: "Unshare hint should appear when shared chapters are unchecked", listIdentifier: "sharing.picker.sheet")
+
+        scrollToTopAndExpect("sharing.picker.row.journeyC", listIdentifier: "sharing.picker.sheet").tap()
+        scrollToElement("sharing.picker.row.journeyB", message: "journeyB missing from picker", listIdentifier: "sharing.picker.sheet").tap()
+        expect("sharing.picker.done", "Done button missing in picker").tap()
+
+        let confirmUnshare = app.buttons["不再共享"].firstMatch
+        XCTAssertTrue(confirmUnshare.waitForExistence(timeout: timeout), "unchecking an already-shared chapter must require confirmation")
+        confirmUnshare.tap()
+
+        XCTAssertTrue(picker.waitForNonExistence(timeout: timeout), "picker did not dismiss after confirming unshare")
+        XCTAssertNil(find("sharing.chapter.journeyA", timeout: 1.5), "journeyA should be removed after confirming unshare")
+        _ = scrollToTopAndExpect("sharing.chapter.journeyC", listIdentifier: "settings.sharing.page")
+    }
+
+    func testInvitedStateResendInvitationReusesExistingShare() {
+        launch(language: "zh-Hans", more: ["-MomentsPhoneSharingDemo", "invitedWaiting"])
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+        expect("settings.partner", "the partner entry row is missing").tap()
+        _ = expect("settings.sharing.page", "Sharing management subpage did not push")
+
+        _ = expect("sharing.chapter.journeyC", "journeyC should be listed in invitedWaiting")
+        _ = expect("sharing.chapter.journeyB", "journeyB should be listed in invitedWaiting")
+
+        let resendButton = expect("sharing.resend", "Send the invitation again button is missing")
+        resendButton.tap()
+
+        let hook = expect("sharing.invite.hook", "UI-test share hook did not fire on resend")
+        let hookValue = (hook.value as? String) ?? ""
+        XCTAssertTrue(hookValue.hasPrefix("1:") && hookValue.contains("journeyB") && hookValue.contains("journeyC"), "resend must preserve existing shared chapters, got: \(hookValue)")
+
+        let waitingPill = expect("sharing.status-pill", "Waiting pill disappeared after resend")
+        XCTAssertTrue(waitingPill.label.contains("等待接受"), "expected Waiting pill after resend, got: \(waitingPill.label)")
+        XCTAssertTrue(expect("sharing.chapter.journeyC", "journeyC disappeared after resend").exists)
+        XCTAssertTrue(expect("sharing.chapter.journeyB", "journeyB disappeared after resend").exists)
+    }
+
     private func scrollToTopAndExpect(_ identifier: String, listIdentifier: String) -> XCUIElement {
         if let found = find(identifier, timeout: 1.5), found.isHittable { return found }
         let list: XCUIElement = app.collectionViews[listIdentifier].firstMatch

@@ -41,6 +41,7 @@ final class PhoneRouter {
     /// One-shot request for Settings to push a specific subpage on open.
     enum SettingsSubpageRequest: Equatable, Hashable, Sendable {
         case personBindings
+        case sharingManage(preselectedTripID: String? = nil)
     }
 
     var tab: PhoneTab = .recent
@@ -193,6 +194,12 @@ final class PhoneRouter {
     func showPersonBindingsSettings() {
         yearRecapPDFRequest = nil
         pendingSettingsSubpageRequest = .personBindings
+        isShowingSettings = true
+    }
+
+    func showSharingSettings(preselectedTripID: String? = nil) {
+        yearRecapPDFRequest = nil
+        pendingSettingsSubpageRequest = .sharingManage(preselectedTripID: preselectedTripID)
         isShowingSettings = true
     }
 

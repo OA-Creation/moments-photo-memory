@@ -106,9 +106,14 @@ struct WelcomePage: View {
 /// account alongside partner invite links.
 struct NoSharedChaptersView: View {
     @Environment(PhoneStatus.self) private var status: PhoneStatus?
+    @Environment(PhoneRouter.self) private var router: PhoneRouter?
 
     private var showsOwnZoneGuidance: Bool {
         status?.ownZoneActive == true
+    }
+
+    private var canOpenSharingSettings: Bool {
+        router != nil && status?.canOfferSharing != false
     }
 
     var body: some View {
@@ -129,13 +134,24 @@ struct NoSharedChaptersView: View {
                                 .accessibilityAddTraits(.isHeader)
                             Text(
                                 showsOwnZoneGuidance
-                                    ? "Sign in to the same iCloud account in Moments on your Mac to sync your library here, or choose chapters to share."
-                                    : "Choose the chapters to share and invite your partner in Moments on your Mac, and they appear here."
+                                    ? String(localized: "Open Moments on your Mac with the same iCloud account to sync your library automatically, or start sharing here to invite your partner.", table: "Settings")
+                                    : String(localized: "Choose chapters and invite your partner on your Mac or this iPhone to view photos and write memories together.", table: "Settings")
                             )
                                 .font(.callout)
                                 .foregroundStyle(Paper.muted)
                                 .multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)
+                            if canOpenSharingSettings {
+                                PhoneActionButton(
+                                    String(localized: "Go to sharing settings", table: "Settings"),
+                                    kind: showsOwnZoneGuidance ? .plain : .prominent,
+                                    size: .small
+                                ) {
+                                    router?.showSharingSettings()
+                                }
+                                .padding(.top, 4)
+                                .accessibilityIdentifier("chapters.noShared.openSharingSettings")
+                            }
                         }
                         Rectangle()
                             .fill(Paper.line)
