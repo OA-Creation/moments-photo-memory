@@ -1,6 +1,7 @@
 import CloudKit
 import Foundation
 import MomentsCore
+import os
 import SwiftData
 import XCTest
 @testable import Moments
@@ -389,5 +390,83 @@ final class CoupleRitualEngineGateAndLeaveTests: XCTestCase {
         try shellCtx.save()
         XCTAssertEqual(onRes.evictedDecisionCount, 1)
         XCTAssertTrue(try shellCtx.fetch(FetchDescriptor<LocalDecision>()).isEmpty)
+    }
+
+    // MARK: - 4. Review Fix (1): SyncLibrarySnapshot invalidates on live CoupleRitualsFlag toggles
+
+    func testLiveFlagToggleInvalidatesSyncLibrarySnapshotWithoutDeletingOpenedIDs() async throws {
+        let container = try makeContainer()
+        let ctx = container.mainContext
+        let openedKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.capsuleOpenedIDsRecordID)
+
+        ctx.insert(MilestoneDate(id: MilestoneDate.togetherStartID, title: "Together", kind: .togetherStart, dayKey: "2022-06-15", createdAt: t0, updatedAt: t0))
+        ctx.insert(LocalDecision(
+            key: CrossDeviceSyncKeys.capsuleOpenedIDsKey,
+            value: try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["cap-opened-1"])))),
+            updatedAt: t0
+        ))
+        try ctx.save()
+
+        let flag = OSAllocatedUnfairLock<Bool>(initialState: false)
+        let engine = try makeEngine(
+            container: container,
+            folderName: "live-snapshot-toggle",
+            coupleRitualsEnabled: { flag.withLock { $0 } }
+        )
+        await engine.testMarkZoneComplete(forZoneID: sharedZoneID)
+        await engine.testMarkZoneComplete(forZoneID: ownZoneID)
+
+        // Part A (OFF -> ON): prime SyncLibrarySnapshot while OFF, then flip ON with zero new SwiftData edits.
+        await engine.reconcile(sharingScope: .selectedTrips([]))
+        let ownPendingOff = await engine.testPendingKeys(for: ownZoneID)
+        XCTAssertFalse(ownPendingOff.saves.contains(openedKey), "flag OFF must not queue openedIDs")
+
+        flag.withLock { $0 = true }
+        await engine.reconcile(sharingScope: .selectedTrips([]))
+        let ownPendingAfterOn = await engine.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(
+            ownPendingAfterOn.saves.contains(openedKey),
+            "OFF -> ON on a live engine must invalidate SyncLibrarySnapshot and queue moments.capsule.openedIDs"
+        )
+
+        // Confirm initial ON upload so `openedKey` and `MilestoneDate` live in ownSlot.state.base & scopeKeys.
+        _ = await engine.testSendAndConfirmNextBatch(forZoneID: ownZoneID, now: t0)
+        _ = await engine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0)
+        let ownPendingSynced = await engine.testPendingKeys(for: ownZoneID)
+        XCTAssertTrue(ownPendingSynced.saves.isEmpty && ownPendingSynced.deletes.isEmpty)
+
+        // Part B (ON -> OFF + unrelated LocalDecision save -> ON): must NEVER queue a CloudKit DELETE for openedIDs
+        // and must cause zero resend storm for unchanged rituals.
+        flag.withLock { $0 = false }
+        let unrelated = LocalDecision(
+            key: CrossDeviceSyncKeys.recentReadActivityIDs,
+            value: try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(CrossDeviceSyncKeys.encodeStringSet(["act-1"])))),
+            updatedAt: t0.addingTimeInterval(30)
+        )
+        ctx.insert(unrelated)
+        try ctx.save()
+        let unrelatedChanges = SyncLocalChanges(saved: [unrelated.persistentModelID])
+        await engine.reconcile(sharingScope: .selectedTrips([]), localChanges: unrelatedChanges)
+        let ownPendingWhileOff = await engine.testPendingKeys(for: ownZoneID)
+        XCTAssertFalse(ownPendingWhileOff.deletes.contains(openedKey), "flag OFF must never delete openedIDs")
+        XCTAssertFalse(ownPendingWhileOff.saves.contains(openedKey), "flag OFF must never save openedIDs")
+
+        flag.withLock { $0 = true }
+        await engine.reconcile(sharingScope: .selectedTrips([]))
+        let ownPendingBackOn = await engine.testPendingKeys(for: ownZoneID)
+        let sharedPendingBackOn = await engine.testPendingKeys(for: sharedZoneID)
+        XCTAssertFalse(
+            ownPendingBackOn.deletes.contains(openedKey),
+            "ON -> OFF -> ON must NEVER queue a server DELETE for moments.capsule.openedIDs"
+        )
+        XCTAssertTrue(
+            ownPendingBackOn.saves.filter { SyncCoordinator.isCoupleRitualKey($0) }.isEmpty,
+            "unchanged rituals must not trigger a resend storm on ON -> OFF -> ON"
+        )
+        XCTAssertTrue(
+            sharedPendingBackOn.saves.filter { SyncCoordinator.isCoupleRitualKey($0) }.isEmpty
+                && sharedPendingBackOn.deletes.filter { SyncCoordinator.isCoupleRitualKey($0) }.isEmpty,
+            "unchanged shared rituals must produce 0 saves and 0 deletes on ON -> OFF -> ON"
+        )
     }
 }
