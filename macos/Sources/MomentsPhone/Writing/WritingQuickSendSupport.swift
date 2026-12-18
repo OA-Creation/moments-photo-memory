@@ -26,9 +26,15 @@ final class QuickSendManualFlag: @unchecked Sendable {
 /// 5-second undo / chapter-isolation reminder.
 struct WritingQuickSendHintBar: View {
     let state: DailyQuickSendState
+    var errorMessage: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let errorMessage, !errorMessage.isEmpty {
+                PaperStatus(.problem, errorMessage)
+                    .accessibilityIdentifier("writing.quickSend.error")
+            }
+
             if state.isAutoPreselected, !state.matchedPersonNames.isEmpty {
                 let names = ListFormatter.localizedString(byJoining: state.matchedPersonNames)
                 HStack(spacing: 6) {
@@ -124,5 +130,20 @@ enum WritingQuickSendActions {
             return Array(single.avatarInitials.prefix(2))
         }
         return options.prefix(2).compactMap { $0.avatarInitials.first }
+    }
+
+    /// Maps `DailySendError` to user-facing inline feedback for `WritingPage`.
+    /// Benign double-tap deduplication (`.duplicateDraftID`) and disabled-flag
+    /// gates stay silent; real failures surface calm recovery text while keeping
+    /// the user's draft intact.
+    static func failureMessage(for error: DailySendError) -> String? {
+        switch error {
+        case .duplicateDraftID, .featureDisabled:
+            return nil
+        case .invalidRecipients:
+            return String(localized: "Choose recipients", table: "Recent")
+        case .invalidDraftID, .previewRenderFailed, .targetSlotUnavailable, .persistenceFailed, .dispatchFailed:
+            return String(localized: "Could not send this photo right now. Check iCloud and try again.", table: "Recent")
+        }
     }
 }

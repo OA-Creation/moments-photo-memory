@@ -686,6 +686,26 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         XCTAssertTrue(PhoneDailyUndoBannerAvatars.resolve(for: multiBanner, selfFace: selfFace, partnerFace: partnerFace).isEmpty)
         _ = coordinator.undoActiveSend()
     }
+
+    func testQuickSendFailureMessageSurfacesRealErrorsAndIgnoresDuplicateTap() {
+        XCTAssertNil(WritingQuickSendActions.failureMessage(for: .duplicateDraftID))
+        XCTAssertNil(WritingQuickSendActions.failureMessage(for: .featureDisabled))
+        XCTAssertEqual(WritingQuickSendActions.failureMessage(for: .invalidRecipients)?.isEmpty, false)
+        XCTAssertEqual(WritingQuickSendActions.failureMessage(for: .targetSlotUnavailable)?.isEmpty, false)
+        XCTAssertEqual(WritingQuickSendActions.failureMessage(for: .previewRenderFailed)?.isEmpty, false)
+        XCTAssertEqual(WritingQuickSendActions.failureMessage(for: .persistenceFailed)?.isEmpty, false)
+        XCTAssertEqual(WritingQuickSendActions.failureMessage(for: .dispatchFailed("offline"))?.isEmpty, false)
+
+        let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "S"])
+        let state = DailyQuickSendState(hasPartnerShare: true, circles: [], coupleOption: couple)
+        let host = UIHostingController(rootView: WritingQuickSendHintBar(
+            state: state,
+            errorMessage: WritingQuickSendActions.failureMessage(for: .targetSlotUnavailable)
+        ))
+        host.view.frame = CGRect(x: 0, y: 0, width: 350, height: 120)
+        host.view.layoutIfNeeded()
+        XCTAssertGreaterThan(host.view.bounds.height, 0)
+    }
 }
 
 private struct FailingOrRecordingDispatcher: DailySendDispatcher {

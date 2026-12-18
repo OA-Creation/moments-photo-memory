@@ -286,6 +286,7 @@ struct WritingPage: View {
     @State private var localDraftBaseline = ""
     @State private var localAutosaveTask: Task<Void, Never>?
     @State private var quickSendState: DailyQuickSendState?
+    @State private var quickSendErrorMessage: String?
     @State private var isShowingRecipientPicker = false
     @State private var circleSheet: WritingCircleSheetPresentation?
     @State private var pendingSendAfterCircleCreate = false
@@ -777,6 +778,7 @@ struct WritingPage: View {
             isDismissing = false
             pendingSendAfterCircleCreate = false
             didSendDailyQuickSend = false
+            quickSendErrorMessage = nil
             refreshWindowMetrics()
             if lockedPagingScope == nil {
                 lockedPagingScope = WritingPagingScope.resolve(tab: router.tab, path: router.rootPath)
@@ -802,6 +804,7 @@ struct WritingPage: View {
                 }
                 if isPhotoZoomed {
                     isPhotoZoomed = false
+        quickSendErrorMessage = nil
                     zoomResetToken += 1
                 }
             } else if wasFocused && !isShowingExpandedEditor && !isShowingQuickSendModal && !isDismissing {
@@ -1298,6 +1301,7 @@ struct WritingPage: View {
                     mode: resolvedQuickSendState.controlMode,
                     avatarsByRecipient: quickSendAvatars,
                     onOpenPicker: {
+                        quickSendErrorMessage = nil
                         isShowingRecipientPicker = true
                         isEditorFocused = false
                     },
@@ -1736,7 +1740,10 @@ struct WritingPage: View {
             }
 
             if isDailyQuickSendActive {
-                WritingQuickSendHintBar(state: resolvedQuickSendState)
+                WritingQuickSendHintBar(
+                    state: resolvedQuickSendState,
+                    errorMessage: quickSendErrorMessage
+                )
             }
 
             if case .failed(let reason) = aiStatusMark,
@@ -2340,6 +2347,7 @@ struct WritingPage: View {
         focusedCommentTarget = nil
         activeCommentTarget = nil
         isPhotoZoomed = false
+        quickSendErrorMessage = nil
         zoomResetToken += 1
         dragTranslationY = 0
         isDraggingVertically = false
@@ -2387,6 +2395,7 @@ struct WritingPage: View {
         focusedCommentTarget = nil
         isChromeHidden = false
         isPhotoZoomed = false
+        quickSendErrorMessage = nil
         zoomResetToken += 1
         if !isLocalOnlyPhoto {
             actions.beginWriting(for: ownWritingTargetID)
@@ -2875,6 +2884,7 @@ struct WritingPage: View {
             return
         }
         guard let quickSend = daily?.quickSend else { return }
+        quickSendErrorMessage = nil
         let remark = isLocalOnlyPhoto ? localDraftText : actions.memoryText(for: ownWritingTargetID)
         let targets = state.fanOutTargets
         guard !targets.isEmpty else { isShowingRecipientPicker = true; return }
@@ -2891,11 +2901,12 @@ struct WritingPage: View {
         let names = state.selectedSharedOptions.map(\.name)
         let initials = WritingQuickSendActions.bannerAvatarInitials(for: state.selectedSharedOptions)
         let source = DailySendImageSource.deferred { snapshotImage?.jpegData(compressionQuality: 0.9) }
-        if case .success(let item) = quickSend.enqueueSend(
+        switch quickSend.enqueueSend(
             draft: draft, imageSource: source,
             recipientNames: names, avatarInitials: initials,
             hasPartnerShare: hasPartnerShareForQuickSend
         ) {
+        case .success(let item):
             didSendDailyQuickSend = true
             isDismissing = true
             isEditorFocused = false
@@ -2910,6 +2921,12 @@ struct WritingPage: View {
             }
             sentPlaneTrigger += 1
             dismiss()
+        case .failure(let error):
+            quickSendErrorMessage = WritingQuickSendActions.failureMessage(for: error)
+            if error == .invalidRecipients {
+                isShowingRecipientPicker = true
+                isEditorFocused = false
+            }
         }
     }
 
