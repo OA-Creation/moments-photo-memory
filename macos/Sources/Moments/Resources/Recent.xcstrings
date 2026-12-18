@@ -1127,6 +1127,28 @@
         }
       }
     },
+    "Could not send this photo right now. Check iCloud and try again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Foto konnte gerade nicht gesendet werden. Prüfe iCloud und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not send this photo right now. Check iCloud and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂时没能发出这张照片，请检查 iCloud 后重试。"
+          }
+        }
+      }
+    },
     "Could not update circle. Check iCloud and try again." : {
       "localizations" : {
         "de" : {
