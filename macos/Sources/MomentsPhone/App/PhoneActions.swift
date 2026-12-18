@@ -351,6 +351,8 @@ final class PhoneActions {
         /// Revision IDs inserted by intermediate autosaves during this sitting,
         /// deleted if the sitting is discarded for a daily-only quick send.
         var intermediateRevisionIDs: [String] = []
+        /// Suppresses intermediate autosaves/background commits while answering a sealed blind box.
+        var deferAutosave = false
         var saveTask: Task<Void, Never>?
     }
 
@@ -374,6 +376,7 @@ final class PhoneActions {
         let targetContainerID = ObjectIdentifier(context.container)
         let targetContextID = ObjectIdentifier(context)
         let mediaEntityName = String(describing: MediaItem.self)
+        let stampEntityName = String(describing: MemoryStamp.self)
         contextSaveObserver = NotificationCenter.default.addObserver(
             forName: ModelContext.didSave,
             object: nil,
@@ -387,6 +390,7 @@ final class PhoneActions {
             let isOwnContext: Bool = savedContext.map { ObjectIdentifier($0) == targetContextID } ?? false
             let changes = LibraryStore.changes(in: notification.userInfo)
             let touchesMedia: Bool = !changes.isKnown || changes.touchedEntities.contains(mediaEntityName)
+            let touchesStamps: Bool = !changes.isKnown || changes.touchedEntities.contains(stampEntityName)
             let hasInsertedOrDeletedMedia: Bool = !changes.isKnown
                 || changes.inserted.contains(where: { $0.entityName == mediaEntityName })
                 || changes.deleted.contains(where: { $0.entityName == mediaEntityName })
@@ -394,6 +398,7 @@ final class PhoneActions {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.contextSaveGeneration &+= 1
+                    if touchesStamps && self.nonMediaLocalSaveDepth == 0 { self.stampsRevision &+= 1 }
                     if self.nonMediaLocalSaveDepth > 0 {
                         if hasInsertedOrDeletedMedia {
                             self.mediaSaveGeneration &+= 1
@@ -409,6 +414,7 @@ final class PhoneActions {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.contextSaveGeneration &+= 1
+                    if touchesStamps { self.stampsRevision &+= 1 }
                     if touchesMedia {
                         self.mediaSaveGeneration &+= 1
                     }
@@ -494,12 +500,13 @@ final class PhoneActions {
             guard own.sealedUntilBothWritten != next else { pendingSealedPhotoIDs.remove(photoID); return }
             own.sealedUntilBothWritten = next; own.updatedAt = .now; own.updatedBy = MomentsAccount.localID; own.revision += 1
             pendingSealedPhotoIDs.remove(photoID)
-            if saveNonMediaLocally() { onLocalSave([SyncRecordKey(.memory, own.id)], []); stampsRevision &+= 1 }
-        } else if sealed {
-            pendingSealedPhotoIDs.insert(photoID)
-        } else {
-            pendingSealedPhotoIDs.remove(photoID)
-        }
+            if saveNonMediaLocally() {
+                if let session = writingSessions[photoID], session.baseline == nil || session.baseline?.id == own.id {
+                    writingSessions[photoID]?.baseline = LibraryMemorySnapshot(memory: own)
+                }
+                onLocalSave([SyncRecordKey(.memory, own.id)], []); stampsRevision &+= 1
+            }
+        } else if sealed { pendingSealedPhotoIDs.insert(photoID) } else { pendingSealedPhotoIDs.remove(photoID) }
     }
 
     /// True while a sitting has meaningful text changes not yet committed for `photoID`.
@@ -817,24 +824,17 @@ final class PhoneActions {
         writingSessions[photoID]?.wasEdited = true
     }
 
-    /// Updates the in-progress draft for `photoID` and schedules a debounced
-    /// local save after a short pause unless `deferAutosave` is true (e.g. while
-    /// answering a partner's sealed blind-box memory so pausing mid-sentence
-    /// never prematurely unseals it).
+    /// Updates the in-progress draft and schedules a debounced save unless `deferAutosave` is true.
     func updateDraft(_ text: String, for photoID: String, deferAutosave: Bool = false) {
         if writingSessions[photoID] == nil {
             beginWriting(for: photoID)
         }
+        writingSessions[photoID]?.deferAutosave = deferAutosave
         let current: String = memoryDrafts[photoID] ?? writingSessions[photoID]?.textAtStart ?? ""
         guard current != text else { return }
         memoryDrafts[photoID] = text
         writingSessions[photoID]?.wasEdited = true
-        if deferAutosave {
-            writingSessions[photoID]?.saveTask?.cancel()
-            writingSessions[photoID]?.saveTask = nil
-        } else {
-            scheduleDraftSave(for: photoID)
-        }
+        if deferAutosave { writingSessions[photoID]?.saveTask?.cancel(); writingSessions[photoID]?.saveTask = nil } else { scheduleDraftSave(for: photoID) }
     }
 
     /// Flushes the current draft for `photoID` to SwiftData right away
@@ -846,7 +846,7 @@ final class PhoneActions {
     func saveDraft(for photoID: String) -> Bool {
         writingSessions[photoID]?.saveTask?.cancel()
         writingSessions[photoID]?.saveTask = nil
-        guard let session = writingSessions[photoID], session.wasEdited else { return true }
+        guard let session = writingSessions[photoID], session.wasEdited, !session.deferAutosave else { return true }
         let draftText: String = memoryDrafts[photoID] ?? session.textAtStart
         let storedText: String = liveItem(id: photoID)?.ownMemory?.text ?? ""
         guard WritingLeaveOutcome.resolve(from: storedText, to: draftText).shouldSave else {
@@ -903,6 +903,7 @@ final class PhoneActions {
     /// network call time to finish cleanly.
     @discardableResult
     func commitForBackground(for photoID: String) -> Bool {
+        if writingSessions[photoID]?.deferAutosave == true { return true }
         let saved: Bool = leaveWriting(for: photoID)
         guard isOrganizingMemory(for: photoID) else { return saved }
         var taskID: UIBackgroundTaskIdentifier = .invalid
@@ -939,6 +940,7 @@ final class PhoneActions {
         writingSessions[photoID]?.saveTask?.cancel()
         writingSessions[photoID]?.saveTask = nil
         guard let session = writingSessions[photoID] else {
+            pendingSealedPhotoIDs.remove(photoID)
             return true
         }
         let before: String = session.textAtStart
@@ -958,6 +960,7 @@ final class PhoneActions {
                 memoryDrafts.removeValue(forKey: photoID)
             }
             writingSessions.removeValue(forKey: photoID)
+            pendingSealedPhotoIDs.remove(photoID)
             return true
         case .cleared:
             guard persistDraft(for: photoID, clearDraftOnSuccess: true) != .failed else {
@@ -970,7 +973,7 @@ final class PhoneActions {
             }
             return true
         case .sendToAI(let addedWords):
-            guard persistDraft(for: photoID, clearDraftOnSuccess: true) != .failed else {
+            guard persistDraft(for: photoID, clearDraftOnSuccess: true, ritualsEnabled: ritualsEnabled) != .failed else {
                 return false
             }
             writingSessions.removeValue(forKey: photoID)
@@ -1020,7 +1023,7 @@ final class PhoneActions {
     /// `LibraryMemoryPersistence` rules (conflict history, single edit
     /// revision per sitting, delete on empty) and `context.saveOrReport()`.
     @discardableResult
-    private func persistDraft(for photoID: String, clearDraftOnSuccess: Bool) -> DraftPersistResult {
+    private func persistDraft(for photoID: String, clearDraftOnSuccess: Bool, ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled) -> DraftPersistResult {
         guard let item = liveItem(id: photoID), var session = writingSessions[photoID] else {
             return .failed
         }
@@ -1091,7 +1094,7 @@ final class PhoneActions {
                 // Remote sync deleted the baseline memory while the user was
                 // editing: rescue the user's words as a fresh memory so they
                 // persist locally and upload instead of silently evaporating.
-                let pendingSeal: Bool? = pendingSealedPhotoIDs.contains(photoID) ? true : nil
+                let pendingSeal: Bool? = ritualsEnabled && pendingSealedPhotoIDs.contains(photoID) ? true : nil
                 let created = Memory(
                     text: newText,
                     author: .me,
@@ -1154,7 +1157,7 @@ final class PhoneActions {
             savedMemory = memory
             savedKeys.insert(SyncRecordKey(.memory, memory.id))
         case .insert:
-            let pendingSeal: Bool? = pendingSealedPhotoIDs.contains(photoID) ? true : nil
+            let pendingSeal: Bool? = ritualsEnabled && pendingSealedPhotoIDs.contains(photoID) ? true : nil
             let newMemory = Memory(
                 text: newText,
                 author: .me,

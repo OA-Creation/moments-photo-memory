@@ -27,8 +27,7 @@ enum PhoneCoupleRitualPolicy {
     }
 
     /// Opt-in "Reveal together" toggle appears ONLY when the flag is on, writing a
-    /// brand-new own memory (never for partner or existing own memories), a partner
-    /// is sharing, and the partner has not written yet on this photo.
+    /// brand-new own memory, a partner is sharing, and the partner has not written yet.
     static func showsRevealTogetherToggle(
         isWritingOwnMemory: Bool, hasExistingOwnMemory: Bool, hasPartnerMemory: Bool,
         isPartnerSharing: Bool, enabled: Bool = isEnabled
@@ -46,8 +45,7 @@ enum PhoneCoupleRitualPolicy {
 
     static func showsOpenedTogetherBadge(for photo: TimelineItemSnapshot, savedOwnMemoryText: String? = nil, ownMemoryIsSealed: Bool = false, enabled: Bool = isEnabled) -> Bool {
         guard enabled else { return false }
-        let ownSnippet = savedOwnSnippet(in: photo)
-        let ownText = normalizedText(savedOwnMemoryText) ?? ownSnippet?.text
+        let ownSnippet = savedOwnSnippet(in: photo), ownText = normalizedText(savedOwnMemoryText) ?? ownSnippet?.text
         let ownSealed = ownMemoryIsSealed || (ownSnippet?.isSealedUntilBothWritten ?? false)
         return photo.memories.contains { !$0.isOwn && BlindBoxRules.showsOpenedTogetherBadge(for: BlindBoxRules.evaluate(
             BlindBoxInput(ownText: ownText, partnerText: $0.text, ownSealed: ownSealed, partnerSealed: $0.isSealedUntilBothWritten)
@@ -56,8 +54,7 @@ enum PhoneCoupleRitualPolicy {
 
     static func isWaitingForPartner(for photo: TimelineItemSnapshot, savedOwnMemoryText: String? = nil, ownMemoryIsSealed: Bool = false, enabled: Bool = isEnabled) -> Bool {
         guard enabled else { return false }
-        let ownSnippet = savedOwnSnippet(in: photo)
-        let ownText = normalizedText(savedOwnMemoryText) ?? ownSnippet?.text
+        let ownSnippet = savedOwnSnippet(in: photo), ownText = normalizedText(savedOwnMemoryText) ?? ownSnippet?.text
         let ownSealed = ownMemoryIsSealed || (ownSnippet?.isSealedUntilBothWritten ?? false)
         let partnerText = photo.memories.first { !$0.isOwn && normalizedText($0.text) != nil }?.text
         return BlindBoxRules.evaluate(BlindBoxInput(ownText: ownText, partnerText: partnerText, ownSealed: ownSealed, partnerSealed: false)) == .waitingForPartner
@@ -79,15 +76,17 @@ struct PhoneWritingRitualState: Equatable, Sendable {
     @MainActor
     static func resolve(
         photo: TimelineItemSnapshot, writingTargetID: String, actions: PhoneActions,
-        sharing: SyncStatusFacts.Sharing, sharedChapterIDs: Set<String>?, enabled: Bool = PhoneCoupleRitualPolicy.isEnabled
+        sharing: SyncStatusFacts.Sharing, sharedChapterIDs: Set<String>?,
+        photoTripID: String? = nil, isWritingOwnMemory: Bool = true,
+        enabled: Bool = PhoneCoupleRitualPolicy.isEnabled
     ) -> PhoneWritingRitualState {
         guard enabled else { return .disabled }
         let savedOwn = actions.savedOwnMemoryText(for: writingTargetID), ownSealed = actions.isOwnMemorySealed(for: writingTargetID)
-        let partnerSharing = PhoneCoupleRitualPolicy.isPartnerSharingPhoto(sharing: sharing, photoTripID: photo.tripID, sharedChapterIDs: sharedChapterIDs)
+        let partnerSharing = PhoneCoupleRitualPolicy.isPartnerSharingPhoto(sharing: sharing, photoTripID: photoTripID ?? photo.tripID, sharedChapterIDs: sharedChapterIDs)
         return PhoneWritingRitualState(
             isAnsweringBlindBox: PhoneCoupleRitualPolicy.isAnsweringBlindBox(for: photo, savedOwnMemoryText: savedOwn, enabled: true),
             showsRevealTogetherToggle: PhoneCoupleRitualPolicy.showsRevealTogetherToggle(
-                isWritingOwnMemory: true, hasExistingOwnMemory: !actions.isNewMemorySitting(for: writingTargetID),
+                isWritingOwnMemory: isWritingOwnMemory, hasExistingOwnMemory: !actions.isNewMemorySitting(for: writingTargetID),
                 hasPartnerMemory: PhoneCoupleRitualPolicy.hasPartnerWrittenMemory(in: photo), isPartnerSharing: partnerSharing, enabled: true
             ),
             showsOpenedTogether: PhoneCoupleRitualPolicy.showsOpenedTogetherBadge(for: photo, savedOwnMemoryText: savedOwn, ownMemoryIsSealed: ownSealed, enabled: true),
@@ -99,16 +98,12 @@ struct PhoneWritingRitualState: Equatable, Sendable {
 private struct PhoneStampFlowLayout: Layout {
     var spacing: CGFloat = 6
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxW: CGFloat = {
-            guard let w = proposal.width, w.isFinite, w > 0 else { return .infinity }
-            return w
-        }()
+        let maxW: CGFloat = (proposal.width.map { $0.isFinite && $0 > 0 ? $0 : .infinity }) ?? .infinity
         var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, usedW: CGFloat = 0
         for view in subviews {
             let s = view.sizeThatFits(.unspecified)
             if x > 0 && x + s.width > maxW { x = 0; y += rowH + spacing; rowH = 0 }
-            usedW = max(usedW, x + s.width)
-            x += s.width + spacing; rowH = max(rowH, s.height)
+            usedW = max(usedW, x + s.width); x += s.width + spacing; rowH = max(rowH, s.height)
         }
         return CGSize(width: maxW.isFinite ? maxW : usedW, height: y + rowH)
     }
@@ -124,7 +119,6 @@ private struct PhoneStampFlowLayout: Layout {
     }
 }
 
-/// Dashed warm-paper stamp capsule shared by applied stamps and partner badges.
 struct PhoneMemoryStampPill: View {
     let kind: MemoryStampKind; let tone: Color; var authorPrefix: String? = nil
     var body: some View {
@@ -134,8 +128,7 @@ struct PhoneMemoryStampPill: View {
             Text(PhoneCoupleRitualPolicy.stampLabel(kind))
         }
         .font(.caption.weight(.medium)).foregroundStyle(tone).lineLimit(1)
-        .padding(.horizontal, 10).padding(.vertical, 4)
-        .background(tone.opacity(0.09), in: Capsule())
+        .padding(.horizontal, 10).padding(.vertical, 4).background(tone.opacity(0.09), in: Capsule())
         .overlay(Capsule().strokeBorder(tone.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
     }
 }
@@ -152,9 +145,7 @@ struct PhonePartnerMemoryStampsView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 if let myStamp {
-                    CompactInlineHitArea(visualMinHeight: PhoneMetrics.smallChip, alignment: .leading) {
-                        PhoneMemoryStampPill(kind: myStamp, tone: Paper.accent)
-                    } control: {
+                    CompactInlineHitArea(visualMinHeight: PhoneMetrics.smallChip, alignment: .leading) { PhoneMemoryStampPill(kind: myStamp, tone: Paper.accent) } control: {
                         Button { toggleTray() } label: { PhoneMemoryStampPill(kind: myStamp, tone: Paper.accent).frame(minHeight: PhoneMetrics.control).contentShape(Rectangle()) }
                             .buttonStyle(.plain).accessibilityLabel(PhoneCoupleRitualPolicy.stampLabel(myStamp))
                             .accessibilityValue(String(localized: "Stamped", table: "MainWindow"))
@@ -194,13 +185,10 @@ struct PhonePartnerMemoryStampsView: View {
         HStack(spacing: 4) {
             Image(systemName: "plus").font(.caption2.weight(.semibold)).accessibilityHidden(true)
             Text(hasStamp ? String(localized: "Stamp", table: "MainWindow") : String(localized: "Leave a stamp", table: "MainWindow"))
-        }
-        .font(.caption).foregroundStyle(Paper.muted).lineLimit(1)
-        .padding(.horizontal, 10).padding(.vertical, 4).background(Paper.well, in: Capsule())
+        }.font(.caption).foregroundStyle(Paper.muted).lineLimit(1).padding(.horizontal, 10).padding(.vertical, 4).background(Paper.well, in: Capsule())
     }
 
     private func toggleTray() { withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { isTrayOpen.toggle() } }
-
     private func toggleStamp(_ kind: MemoryStampKind) {
         let next = actions.toggleMyStamp(kind, on: memoryID)
         PaperAnnouncement.post(next.map(PhoneCoupleRitualPolicy.stampLabel) ?? String(localized: "Remove stamp", table: "MainWindow"))
@@ -208,7 +196,6 @@ struct PhonePartnerMemoryStampsView: View {
     }
 }
 
-/// Partner's quiet muted-plum dashed stamp badge beside this person's own memory byline.
 struct PhoneOwnMemoryPartnerStampBadge: View {
     @Environment(PhoneActions.self) private var actions
     let memoryID: String; let partnerName: String
@@ -256,8 +243,7 @@ struct PhoneWaitingForPartnerLabel: View {
     let itemID: String
     var body: some View {
         HStack(spacing: 4) { Image(systemName: "envelope").font(.caption2).accessibilityHidden(true); Text(String(localized: "Waiting for partner", table: "MainWindow")) }
-            .font(.caption).foregroundStyle(Paper.muted)
-            .accessibilityElement(children: .combine).accessibilityIdentifier("memory.blindbox.waiting.\(itemID)")
+            .font(.caption).foregroundStyle(Paper.muted).accessibilityElement(children: .combine).accessibilityIdentifier("memory.blindbox.waiting.\(itemID)")
     }
 }
 
@@ -271,9 +257,7 @@ struct PhoneRevealTogetherToggleRow: View {
             CompactInlineHitArea(visualMinHeight: PhoneMetrics.chip, alignment: .leading) { toggleCapsule(labelText) } control: {
                 Button { withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { onToggle() } } label: {
                     toggleCapsule(labelText).frame(minHeight: PhoneMetrics.control).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).accessibilityAddTraits(isOn ? .isSelected : []).accessibilityValue(labelText)
-                .accessibilityIdentifier("memory.blindbox.toggle.\(photoID)")
+                }.buttonStyle(.plain).accessibilityAddTraits(isOn ? .isSelected : []).accessibilityIdentifier("memory.blindbox.toggle.\(photoID)")
             }
             if isOn {
                 Text(String(localized: "Softly veiled until your partner writes too, then both open together.", table: "MainWindow"))
@@ -286,8 +270,7 @@ struct PhoneRevealTogetherToggleRow: View {
     private func toggleCapsule(_ labelText: String) -> some View {
         HStack(spacing: 5) { Image(systemName: isOn ? "envelope.fill" : "envelope").font(.caption2).accessibilityHidden(true); Text(verbatim: labelText) }
             .font(.caption.weight(isOn ? .medium : .regular)).foregroundStyle(isOn ? Paper.accent : Paper.muted)
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(isOn ? Paper.accent.opacity(0.10) : Paper.well, in: Capsule())
+            .padding(.horizontal, 10).padding(.vertical, 6).background(isOn ? Paper.accent.opacity(0.10) : Paper.well, in: Capsule())
             .overlay(Capsule().strokeBorder(isOn ? Paper.accent.opacity(0.42) : Paper.muted.opacity(0.18), lineWidth: 1))
     }
 }
@@ -296,10 +279,7 @@ struct PhoneRevealTogetherOpenButton: View {
     let photoID: String; let action: () -> Void
     var body: some View {
         Button(action: action) {
-            Label(String(localized: "Save & Open Together", table: "MainWindow"), systemImage: "sparkles")
-                .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.borderedProminent).tint(Paper.accent).controlSize(.regular)
-        .accessibilityIdentifier("memory.blindbox.openButton.\(photoID)")
+            Label(String(localized: "Save & Open Together", table: "MainWindow"), systemImage: "sparkles").font(.subheadline.weight(.medium)).frame(maxWidth: .infinity)
+        }.buttonStyle(.borderedProminent).tint(Paper.accent).controlSize(.regular).accessibilityIdentifier("memory.blindbox.openButton.\(photoID)")
     }
 }

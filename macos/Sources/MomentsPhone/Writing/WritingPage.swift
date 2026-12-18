@@ -932,12 +932,12 @@ struct WritingPage: View {
                 videoController.pause()
                 if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
                     flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
-                } else {
+                } else if !isCurrentlyAnsweringBlindBox {
                     actions.saveDraft(for: ownWritingTargetID)
                 }
             case .background:
                 videoController.pause()
-                commitForBackground()
+                if !isCurrentlyAnsweringBlindBox { commitForBackground() }
             case .active:
                 break
             @unknown default:
@@ -1612,7 +1612,9 @@ struct WritingPage: View {
 
         let ritual = PhoneWritingRitualState.resolve(
             photo: photo, writingTargetID: writingTargetID, actions: actions,
-            sharing: status.facts.sharing, sharedChapterIDs: shelf.sharedChapterIDs
+            sharing: status.facts.sharing, sharedChapterIDs: shelf.sharedChapterIDs,
+            photoTripID: photo.tripID ?? shelf.chapterID(containingPhoto: photo.id),
+            isWritingOwnMemory: mode == .typing
         )
 
         Group {
@@ -1758,6 +1760,12 @@ struct WritingPage: View {
         )
     }
 
+    private var isCurrentlyAnsweringBlindBox: Bool {
+        PhoneCoupleRitualPolicy.isEnabled && activeLibraryPhoto.map {
+            PhoneCoupleRitualPolicy.isAnsweringBlindBox(for: $0, savedOwnMemoryText: actions.savedOwnMemoryText(for: ownWritingTargetID), enabled: true)
+        } == true
+    }
+
     private var draftBinding: Binding<String> {
         let targetID: String = ownWritingTargetID
         return Binding(
@@ -1765,10 +1773,7 @@ struct WritingPage: View {
             set: { (newText: String) in
                 guard newText != actions.memoryText(for: targetID) else { return }
                 draftHasUnsavedEdits = true
-                let deferAutosave: Bool = activeLibraryPhoto.map {
-                    PhoneCoupleRitualPolicy.isAnsweringBlindBox(for: $0, savedOwnMemoryText: actions.savedOwnMemoryText(for: targetID))
-                } ?? false
-                actions.updateDraft(newText, for: targetID, deferAutosave: deferAutosave)
+                actions.updateDraft(newText, for: targetID, deferAutosave: isCurrentlyAnsweringBlindBox)
             }
         )
     }
@@ -1846,11 +1851,7 @@ struct WritingPage: View {
                 }
             }
 
-            TextField(
-                ritual.isAnsweringBlindBox ? PhoneCoupleRitualPolicy.answerBlindBoxPrompt : String(localized: "Write a memory…"),
-                text: activeDraftBinding,
-                axis: .vertical
-            )
+            TextField(ritual.isAnsweringBlindBox ? PhoneCoupleRitualPolicy.answerBlindBoxPrompt : String(localized: "Write a memory…"), text: activeDraftBinding, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(PaperType.memory)
                 .foregroundStyle(Paper.ink)
@@ -1992,25 +1993,13 @@ struct WritingPage: View {
             )
         )
         let metadataRow = WritingPlaceMetadataRow(
-            placeState: placeState,
-            dateText: dateText,
-            dayWeather: dayWeather,
-            isShowingDescription: isShowingPlaceDescription,
-            skipPlaceAnimation: skipNextPlaceAnimation,
-            badgeNamespace: aiBadgeNamespace,
-            onToggleDescription: togglePlaceDescription,
-            onUndoPlaceFix: undoAI
+            placeState: placeState, dateText: dateText, dayWeather: dayWeather, isShowingDescription: isShowingPlaceDescription,
+            skipPlaceAnimation: skipNextPlaceAnimation, badgeNamespace: aiBadgeNamespace, onToggleDescription: togglePlaceDescription, onUndoPlaceFix: undoAI
         )
         let content = VStack(alignment: .leading, spacing: 10) {
             if ritual.showsOpenedTogether {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    metadataRow
-                    Spacer(minLength: 4)
-                    PhoneOpenedTogetherBadge(itemID: activeLibraryPhotoID ?? activePhotoID)
-                }
-            } else {
-                metadataRow
-            }
+                HStack(alignment: .firstTextBaseline, spacing: 8) { metadataRow; Spacer(minLength: 4); PhoneOpenedTogetherBadge(itemID: activeLibraryPhotoID ?? activePhotoID) }
+            } else { metadataRow }
 
             if isShowingPlaceDescription, let description = placeState.description {
                 WritingPlaceDescriptionCard(
@@ -2029,20 +2018,6 @@ struct WritingPage: View {
                 versionsByMemoryID: versionsByMemoryID,
                 ritual: ritual
             )
-
-            if ritual.isAnsweringBlindBox {
-                if !activeDraftBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    PhoneRevealTogetherOpenButton(photoID: ownWritingTargetID) {
-                        isEditorFocused = false
-                        commitWritingIfNeeded(settleToReading: true)
-                    }
-                }
-            } else if ritual.showsRevealTogetherToggle {
-                let targetID = ownWritingTargetID
-                PhoneRevealTogetherToggleRow(photoID: targetID, isOn: actions.isOwnMemorySealed(for: targetID)) {
-                    actions.setOwnMemorySealed(!actions.isOwnMemorySealed(for: targetID), for: targetID)
-                }
-            }
 
             if let notImportedHint {
                 notImportedFootnote(notImportedHint)
@@ -2192,9 +2167,7 @@ struct WritingPage: View {
                         state: aiStatusMark,
                         lastOrganizedAt: aiLastOrganizedAt
                     )
-                    if PhoneCoupleRitualPolicy.isEnabled, !item.memoryID.isEmpty {
-                        PhoneOwnMemoryPartnerStampBadge(memoryID: item.memoryID, partnerName: resolvedPartnerName)
-                    }
+                    if PhoneCoupleRitualPolicy.isEnabled, !item.memoryID.isEmpty { PhoneOwnMemoryPartnerStampBadge(memoryID: item.memoryID, partnerName: resolvedPartnerName) }
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -2206,9 +2179,7 @@ struct WritingPage: View {
                             state: aiStatusMark,
                             lastOrganizedAt: aiLastOrganizedAt
                         )
-                        if PhoneCoupleRitualPolicy.isEnabled, !item.memoryID.isEmpty {
-                            PhoneOwnMemoryPartnerStampBadge(memoryID: item.memoryID, partnerName: resolvedPartnerName)
-                        }
+                        if PhoneCoupleRitualPolicy.isEnabled, !item.memoryID.isEmpty { PhoneOwnMemoryPartnerStampBadge(memoryID: item.memoryID, partnerName: resolvedPartnerName) }
                     }
                 }
                 earlierVersionsButton(item: item, history: effectiveHistory)
@@ -2236,10 +2207,7 @@ struct WritingPage: View {
                     }
                     .accessibilityIdentifier(identifier)
 
-                    if isWaitingForPartner {
-                        PhoneWaitingForPartnerLabel(itemID: ownWritingTargetID)
-                            .padding(.top, 2)
-                    }
+                    if isWaitingForPartner { PhoneWaitingForPartnerLabel(itemID: ownWritingTargetID).padding(.top, 2) }
 
                     if case .failed(let reason) = aiStatusMark {
                         WritingAIFailureRow(
@@ -2250,11 +2218,7 @@ struct WritingPage: View {
                         .padding(.top, 2)
                     }
                 } else if item.isMasked {
-                    PhoneBlindBoxVeilCard(
-                        partnerName: resolvedPartnerName,
-                        placeholderText: item.text,
-                        accessibilityID: "writing.memory.masked"
-                    )
+                    PhoneBlindBoxVeilCard(partnerName: resolvedPartnerName, placeholderText: item.text, accessibilityID: "writing.memory.masked")
                 } else {
                     let translationItemID: String = PhoneWritingTranslationSupport.memoryItemID(for: item)
                     TranslatedTextBlock(
@@ -2282,9 +2246,7 @@ struct WritingPage: View {
                         aiNotConfiguredMessage: PhoneTranslationGuidance.aiNotConfiguredMessage,
                         aiNotConfiguredActionTitle: PhoneTranslationGuidance.aiNotConfiguredActionTitle
                     )
-                    if PhoneCoupleRitualPolicy.isEnabled, !item.memoryID.isEmpty {
-                        PhonePartnerMemoryStampsView(memoryID: item.memoryID)
-                    }
+                    if PhoneCoupleRitualPolicy.isEnabled, !item.memoryID.isEmpty { PhonePartnerMemoryStampsView(memoryID: item.memoryID) }
                 }
 
                 if item.isUnsent {

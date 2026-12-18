@@ -144,6 +144,10 @@ final class PhoneMemoryStampsUITests: PhoneUITestCase {
             more: ["-MomentsCoupleRituals", "YES"]
         )
 
+        // Review Fix #2: clean reading mode must NOT show the Reveal together toggle before entering writing mode.
+        _ = expect("writing.panel.reading", "Reading panel missing on unwritten photo")
+        XCTAssertNil(find("memory.blindbox.toggle.D0028", timeout: 1.0), "Clean reading mode must not show Reveal together toggle")
+
         expect("writing.prompt", "Write prompt missing on unwritten photo").tap()
         _ = expect("writing.editor", "Editor did not open")
 

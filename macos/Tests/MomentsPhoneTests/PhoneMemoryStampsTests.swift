@@ -159,9 +159,24 @@ final class PhoneMemoryStampsTests: XCTestCase {
 
         let stateNewShared = PhoneWritingRitualState.resolve(
             photo: newSnapshot, writingTargetID: unwrittenPhoto.id, actions: actions,
-            sharing: .joined, sharedChapterIDs: ["trip-shared"], enabled: true
+            sharing: .joined, sharedChapterIDs: ["trip-shared"], isWritingOwnMemory: true, enabled: true
         )
         XCTAssertTrue(stateNewShared.showsRevealTogetherToggle)
+
+        // Review Fix #2: clean reading mode (not typing) must hide the Reveal together toggle.
+        let stateNewReading = PhoneWritingRitualState.resolve(
+            photo: newSnapshot, writingTargetID: unwrittenPhoto.id, actions: actions,
+            sharing: .joined, sharedChapterIDs: ["trip-shared"], isWritingOwnMemory: false, enabled: true
+        )
+        XCTAssertFalse(stateNewReading.showsRevealTogetherToggle)
+
+        // Review Non-Blocking #4: photoTripID fallback works when photo.tripID is nil.
+        let tripLessPhoto = TimelineItemSnapshot(id: "toggle-photo-tripless", date: now, tripID: nil, memories: [])
+        let stateTripFallback = PhoneWritingRitualState.resolve(
+            photo: tripLessPhoto, writingTargetID: tripLessPhoto.id, actions: actions,
+            sharing: .joined, sharedChapterIDs: ["trip-shared"], photoTripID: "trip-shared", isWritingOwnMemory: true, enabled: true
+        )
+        XCTAssertTrue(stateTripFallback.showsRevealTogetherToggle)
 
         let stateNewUnshared = PhoneWritingRitualState.resolve(
             photo: newSnapshot, writingTargetID: unwrittenPhoto.id, actions: actions,
@@ -198,9 +213,23 @@ final class PhoneMemoryStampsTests: XCTestCase {
         XCTAssertTrue(actions.isOwnMemorySealed(for: untouchedPhoto.id))
         XCTAssertTrue(actions.leaveWriting(for: untouchedPhoto.id))
         XCTAssertFalse(actions.isOwnMemorySealed(for: untouchedPhoto.id))
+
+        // Review Fix #2: toggling without an active session or clearing a draft back to empty
+        // must both clear pendingSealedPhotoIDs so reopening defaults OFF.
+        actions.setOwnMemorySealed(true, for: untouchedPhoto.id)
+        XCTAssertTrue(actions.isOwnMemorySealed(for: untouchedPhoto.id))
+        XCTAssertTrue(actions.leaveWriting(for: untouchedPhoto.id))
+        XCTAssertFalse(actions.isOwnMemorySealed(for: untouchedPhoto.id), "leaveWriting without session must clear pending seal")
+
+        actions.beginWriting(for: untouchedPhoto.id)
+        actions.setOwnMemorySealed(true, for: untouchedPhoto.id)
+        actions.updateDraft("Temporary words", for: untouchedPhoto.id)
+        actions.updateDraft("", for: untouchedPhoto.id)
+        XCTAssertTrue(actions.leaveWriting(for: untouchedPhoto.id))
+        XCTAssertFalse(actions.isOwnMemorySealed(for: untouchedPhoto.id), "Clearing draft back to empty (.unchanged) must clear pending seal")
     }
 
-    func testBlindBoxMaskDecisionsDeferAutosaveAndOwnMemoryNeverMasked() throws {
+    func testBlindBoxMaskDecisionsDeferAutosaveAndOwnMemoryNeverMasked() async throws {
         let (_, context, store) = try makeInMemoryStore()
         let now = Date(timeIntervalSince1970: 1_763_300_000)
         let photo = MediaItem(id: "bb-photo-1", captureDate: now, kind: .photo, tripID: "trip-shared")
@@ -246,10 +275,21 @@ final class PhoneMemoryStampsTests: XCTestCase {
         XCTAssertFalse(maskedState.showsOpenedTogether)
         XCTAssertTrue(ChapterReadMemoryDisplay.resolve(snapshot.memories[0], on: snapshot, ritualsEnabled: true).isMasked)
 
-        // Typing with deferAutosave: true never saves mid-typing or unseals!
+        // Review Fix #1 & #5: typing with deferAutosave: true must NOT persist after autosaveDelay,
+        // nor on saveDraft / flushAllDrafts / commitForBackground (app switcher / phone call / background).
         actions.beginWriting(for: photo.id)
         actions.updateDraft("Still typing my answer...", for: photo.id, deferAutosave: true)
-        XCTAssertNil(actions.savedOwnMemoryText(for: photo.id))
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertNil(actions.savedOwnMemoryText(for: photo.id), "Deferred blind-box draft must not autosave past autosaveDelay")
+        XCTAssertNil(photo.ownMemory, "Deferred blind-box draft must not insert a SwiftData Memory row on autosave timer")
+        XCTAssertTrue(PhoneCoupleRitualPolicy.isAnsweringBlindBox(for: snapshot, savedOwnMemoryText: actions.savedOwnMemoryText(for: photo.id), enabled: true))
+
+        XCTAssertTrue(actions.saveDraft(for: photo.id))
+        actions.flushAllDrafts()
+        XCTAssertTrue(actions.commitForBackground(for: photo.id))
+        XCTAssertNil(actions.savedOwnMemoryText(for: photo.id), "saveDraft/flushAllDrafts/commitForBackground must not persist or unseal an unfinished blind-box answer")
+        XCTAssertNil(photo.ownMemory)
+        XCTAssertEqual(actions.memoryText(for: photo.id), "Still typing my answer...", "In-memory draft text must remain intact while deferred")
         XCTAssertTrue(PhoneCoupleRitualPolicy.isAnsweringBlindBox(for: snapshot, savedOwnMemoryText: actions.savedOwnMemoryText(for: photo.id), enabled: true))
 
         // Committing own memory immediately unseals and enables Opened together badge.
@@ -277,6 +317,78 @@ final class PhoneMemoryStampsTests: XCTestCase {
         XCTAssertFalse(ownSealedPhoto.isMasked(ownSealedPhoto.memories[0], surface: .detail, enabled: true))
         XCTAssertFalse(ChapterReadMemoryDisplay.resolve(ownSealedPhoto.memories[0], on: ownSealedPhoto, ritualsEnabled: true).isMasked)
         XCTAssertTrue(PhoneCoupleRitualPolicy.isWaitingForPartner(for: ownSealedPhoto, enabled: true))
+    }
+
+    /// Review Fix #3: toggling Reveal together after an intermediate autosave must refresh
+    /// WritingSession.baseline so continuing to type and finishing does not fabricate a conflict revision.
+    func testSetOwnMemorySealedAfterAutosaveUpdatesBaselineWithoutSpuriousConflictRevision() throws {
+        let (_, context, store) = try makeInMemoryStore()
+        let now = Date(timeIntervalSince1970: 1_763_350_000)
+        let photo = MediaItem(id: "seal-baseline-photo", captureDate: now, kind: .photo, tripID: "trip-shared")
+        context.insert(photo)
+        try context.save()
+
+        let actions = PhoneActions(store: store, context: context, notes: PhotoNoteService(makeOrganizers: { [] }))
+        actions.beginWriting(for: photo.id)
+        actions.updateDraft("First line.", for: photo.id)
+        XCTAssertTrue(actions.saveDraft(for: photo.id))
+        let persistedBeforeSeal = try XCTUnwrap(photo.ownMemory)
+        XCTAssertEqual(persistedBeforeSeal.revision, 1)
+
+        actions.setOwnMemorySealed(true, for: photo.id)
+        XCTAssertEqual(persistedBeforeSeal.revision, 2)
+        XCTAssertEqual(persistedBeforeSeal.sealedUntilBothWritten, true)
+
+        actions.updateDraft("First line. Second line.", for: photo.id)
+        XCTAssertTrue(actions.finishWriting(for: photo.id, ritualsEnabled: true))
+        let own = try XCTUnwrap(photo.ownMemory)
+        XCTAssertEqual(own.text, "First line. Second line.")
+        XCTAssertEqual(own.sealedUntilBothWritten, true)
+        XCTAssertTrue(own.revisions.isEmpty, "Toggling Reveal together mid-sitting must not create a spurious conflict revision")
+    }
+
+    /// Review Fix #4: incoming synced MemoryStamp rows saved directly to SwiftData must bump
+    /// stampsRevision so observing views refresh immediately without waiting for another local edit.
+    func testIncomingSyncedMemoryStampBumpsStampsRevisionAndRefreshesPartnerStamp() throws {
+        let (_, context, store) = try makeInMemoryStore()
+        let now = Date(timeIntervalSince1970: 1_763_400_000)
+        let photo = MediaItem(id: "sync-stamp-photo", captureDate: now, kind: .photo)
+        let ownMemory = Memory(
+            id: "sync-stamp-own-mem",
+            text: "Synthetic harbor dusk.",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            createdAt: now,
+            updatedAt: now,
+            mediaItem: photo
+        )
+        context.insert(photo)
+        context.insert(ownMemory)
+        try context.save()
+
+        let actions = PhoneActions(store: store, context: context, notes: PhotoNoteService(makeOrganizers: { [] }))
+        XCTAssertNil(actions.partnerStamp(for: ownMemory.id))
+        let rev0 = actions.stampsRevision
+
+        let incoming = MemoryStamp(
+            memoryID: ownMemory.id,
+            accountID: "acct-partner",
+            stampKindRaw: MemoryStampKind.wantToGoAgain.rawValue,
+            changedAt: now.addingTimeInterval(60)
+        )
+        context.insert(incoming)
+        try context.save()
+
+        XCTAssertGreaterThan(actions.stampsRevision, rev0, "Synced MemoryStamp insert must bump stampsRevision")
+        XCTAssertEqual(actions.partnerStamp(for: ownMemory.id), .wantToGoAgain)
+
+        let rev1 = actions.stampsRevision
+        incoming.stampKind = nil
+        incoming.changedAt = now.addingTimeInterval(120)
+        try context.save()
+
+        XCTAssertGreaterThan(actions.stampsRevision, rev1, "Synced MemoryStamp soft-clear must bump stampsRevision")
+        XCTAssertNil(actions.partnerStamp(for: ownMemory.id))
     }
 
     func testAllFiveStampsHaveLocalizedLabels() {
