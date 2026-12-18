@@ -13,6 +13,7 @@ struct ChaptersPage: View {
     @Environment(PhoneActions.self) private var actions
     @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(PhoneRouter.self) private var router: PhoneRouter?
+    @Environment(\.translationCoordinator) private var translationCoordinator
     @Environment(\.calendar) private var calendar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -163,7 +164,10 @@ struct ChaptersPage: View {
                     } else {
                         LazyVStack(spacing: 16) {
                             ForEach(displayedCards) { (card: ChapterCard) in
-                                NavigationLink(value: PhoneRoute.chapter(card.id)) {
+                                NavigationLink(value: PhoneRoute.chapter(
+                                    card.id,
+                                    searchQuery: trimmedSearchText.isEmpty ? nil : trimmedSearchText
+                                )) {
                                     ChapterCardRow(
                                         card: card,
                                         matchingPhotoCount: filterResult?.matchingPhotoCountByChapterID[card.id]
@@ -262,6 +266,9 @@ struct ChaptersPage: View {
         }
         guard !query.isEmpty else { return afterFilter }
         let commentsByMemory: [String: [String]] = actions.commentTextsByMemoryID()
+        let translatedTerms: [String: [String]] = PhoneChapterSearchTranslation.termsBySourceHash(
+            coordinator: translationCoordinator
+        )
         let peopleByID: [String: PhonePeople.Entry] = Dictionary(
             (people?.people ?? []).map { ($0.id, $0) },
             uniquingKeysWith: { first, _ in first }
@@ -270,6 +277,7 @@ struct ChaptersPage: View {
             let doc: ChapterSearchDocument = makeSearchDocument(
                 for: card,
                 commentsByMemory: commentsByMemory,
+                translatedTerms: translatedTerms,
                 peopleByID: peopleByID
             )
             return doc.matches(query: query, calendar: calendar)
@@ -279,6 +287,7 @@ struct ChaptersPage: View {
     private func makeSearchDocument(
         for card: ChapterCard,
         commentsByMemory: [String: [String]],
+        translatedTerms: [String: [String]],
         peopleByID: [String: PhonePeople.Entry]
     ) -> ChapterSearchDocument {
         let chapter: TimelineTrip? = shelf.chapter(id: card.id)
@@ -291,6 +300,7 @@ struct ChaptersPage: View {
             chapter: chapter,
             offlinePlaces: shelf.offlinePlaceNames(forChapter: card.id),
             commentsByMemory: commentsByMemory,
+            translatedTerms: translatedTerms,
             collectionMemories: collectionMems,
             personIDsForPhoto: { photoID in people?.personIDs(forPhoto: photoID) },
             peopleByID: peopleByID
@@ -302,6 +312,7 @@ struct ChaptersPage: View {
         chapter: TimelineTrip?,
         offlinePlaces: [String] = [],
         commentsByMemory: [String: [String]] = [:],
+        translatedTerms: [String: [String]] = [:],
         collectionMemories: [ChapterReadCollectionMemory] = [],
         personIDsForPhoto: (String) -> Set<String>? = { _ in nil },
         peopleByID: [String: PhonePeople.Entry] = [:]
@@ -309,7 +320,7 @@ struct ChaptersPage: View {
         var places: [String] = card.cityNames + offlinePlaces
         var peopleNames: [String] = []
         var relationWords: [String] = []
-        var memories: [String] = []
+        var memories: [String] = PhoneChapterSearchTranslation.translations(for: card.name, in: translatedTerms)
         var dayKeys: [String] = []
         var seenPersonIDs = Set<String>()
 
@@ -326,8 +337,12 @@ struct ChaptersPage: View {
                         if let hint = item.placeHint, !hint.isEmpty { places.append(hint) }
                         for memory in item.searchableMemories {
                             memories.append(memory.text)
+                            memories.append(contentsOf: PhoneChapterSearchTranslation.translations(for: memory.text, in: translatedTerms))
                             if !memory.memoryID.isEmpty, let comments = commentsByMemory[memory.memoryID] {
                                 memories.append(contentsOf: comments)
+                                for comment in comments {
+                                    memories.append(contentsOf: PhoneChapterSearchTranslation.translations(for: comment, in: translatedTerms))
+                                }
                             }
                         }
                         if let photoPeople = personIDsForPhoto(item.id) {
@@ -346,6 +361,7 @@ struct ChaptersPage: View {
             }
             for mem in collectionMemories {
                 memories.append(mem.text)
+                memories.append(contentsOf: PhoneChapterSearchTranslation.translations(for: mem.text, in: translatedTerms))
             }
         }
 

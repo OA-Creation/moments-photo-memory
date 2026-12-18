@@ -129,6 +129,90 @@ final class ChaptersUITests: PhoneUITestCase {
         )
     }
 
+    /// Product #18 (IT3): tapping a chapter from search results opens the
+    /// chapter on its keyword locate bar with highlighted hit photo cards,
+    /// taps through to the photo page, and restores the full chapter on "Show all".
+    func testSearchIntoChapterShowsLocateBarHighlightedPhotoAndShowAll() {
+        let captureAppearance = ProcessInfo.processInfo.environment["IT3_APPEARANCE"]
+        let shouldCapture = ProcessInfo.processInfo.environment["IT3_CAPTURE_SHOTS"] == "1"
+        if let captureAppearance {
+            XCUIDevice.shared.appearance = captureAppearance == "dark" ? .dark : .light
+        }
+        defer {
+            if captureAppearance != nil { XCUIDevice.shared.appearance = .light }
+        }
+        func attachShot(_ name: String) {
+            guard shouldCapture else { return }
+            settle(0.8)
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        let suffix = captureAppearance == "dark" ? "dark" : "light"
+
+        if shouldCapture {
+            launch(language: "zh-Hans")
+        } else {
+            launch()
+        }
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        expect("chapters.card", "Chapters did not show any chapter card")
+
+        let field: XCUIElement = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: timeout), "Chapters has no system search field")
+        field.tap()
+        field.typeText(shouldCapture ? "Synthetic" : "morning")
+        settle(0.6)
+
+        let firstCard: XCUIElement = expect("chapters.card", "Search did not leave a matching chapter card")
+        if !shouldCapture {
+            XCTAssertEqual(
+                app.descendants(matching: .any).matching(identifier: "chapters.card").count, 1,
+                "searching 'morning' should narrow to the matching chapter"
+            )
+        }
+        firstCard.tap()
+
+        let locateBar: XCUIElement = expect("chapter.search.locateBar", "Opening a chapter from search did not show the keyword locate bar")
+        let barTitle: XCUIElement = expect("chapter.bar.title", "Collapsed chapter top bar title is missing in search locate mode")
+        XCTAssertGreaterThanOrEqual(
+            locateBar.frame.minY, barTitle.frame.maxY - 1,
+            "Locate bar (\(locateBar.frame)) must sit cleanly below top bar title (\(barTitle.frame))"
+        )
+        let locateTitle: XCUIElement = expect("chapter.search.locateBar.title", "Keyword locate bar title is missing")
+        if shouldCapture {
+            XCTAssertTrue(locateTitle.label.contains("Synthetic"), "Locate bar should echo the query: \(locateTitle.label)")
+            XCTAssertTrue(locateTitle.label.contains("关于"), "Chinese locate bar should use zh-Hans wording: \(locateTitle.label)")
+        } else {
+            XCTAssertTrue(locateTitle.label.contains("morning"), "Locate bar should echo the query: \(locateTitle.label)")
+        }
+
+        let hitRow: XCUIElement = expect("chapter.search.hit", "Keyword locate mode did not show a hit photo card")
+        let snippet: XCUIElement = expect("chapter.search.hit.snippet", "Hit photo card did not show the highlighted memory snippet")
+        XCTAssertTrue(
+            snippet.label.localizedCaseInsensitiveContains(shouldCapture ? "Synthetic" : "morning"),
+            "Hit snippet should contain the matched keyword: \(snippet.label)"
+        )
+        attachShot("it3-locate-\(suffix)")
+
+        hitRow.tap()
+        expect("writing.back", "Tapping a hit photo card did not open the photo page")
+        expect("writing.back", "Back button missing on photo page").tap()
+
+        XCTAssertTrue(locateBar.waitForExistence(timeout: timeout), "Returning from photo lost the keyword locate bar")
+        let showAll: XCUIElement = expect("chapter.search.showAll", "Show all button missing from locate bar")
+        showAll.tap()
+
+        XCTAssertTrue(
+            locateBar.waitForNonExistence(timeout: timeout),
+            "Tapping Show all did not dismiss the keyword locate bar"
+        )
+        expect("chapter.cover", "Tapping Show all did not restore the full chapter cover")
+        expect("chapter.photo", "Tapping Show all did not restore chapter photos")
+        attachShot("it3-all-\(suffix)")
+    }
+
     /// A long press on a chapter card lifts the chapter above its menu
     /// (maple 2026-12-12) and the menu keeps Rename.
     func testLongPressOnChapterCardShowsPreviewAndMenu() {

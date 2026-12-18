@@ -101,12 +101,15 @@ struct ChapterReadPage: View {
     /// Whole-chapter and day-level memories supplied by the shared layer once
     /// wired in `MomentsPhone/App/` (empty until then).
     var collectionMemories: [ChapterReadCollectionMemory] = []
+    /// Optional search keyword carried in from `ChaptersPage` (Product #18).
+    var initialSearchQuery: String? = nil
 
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneActions.self) private var actions
     @Environment(PhoneStatus.self) private var status: PhoneStatus?
     @Environment(PhoneRouter.self) private var router: PhoneRouter?
     @Environment(PhonePeople.self) private var people: PhonePeople?
+    @Environment(\.translationCoordinator) private var translationCoordinator
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
@@ -115,7 +118,19 @@ struct ChapterReadPage: View {
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
 
     @State private var filter = ChapterReadFilter()
+    @State private var activeSearchQuery: String?
     @State private var isShowingFilter = false
+
+    init(
+        chapterID: String,
+        collectionMemories: [ChapterReadCollectionMemory] = [],
+        initialSearchQuery: String? = nil
+    ) {
+        self.chapterID = chapterID
+        self.collectionMemories = collectionMemories
+        self.initialSearchQuery = initialSearchQuery
+        _activeSearchQuery = State(initialValue: ChapterSearchMatch.Policy.normalizedQuery(initialSearchQuery))
+    }
     @State private var scrollTracker = ChapterScrollTracker()
     @State private var windowMetrics: ChapterReadWindowMetrics = ChapterReadWindowMetrics.current()
     @State private var bodyShown = false
@@ -162,6 +177,7 @@ struct ChapterReadPage: View {
             refreshWindowMetrics()
         }
         .toolbar(.hidden, for: .navigationBar)
+        .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .tabBar)
         .phoneInteractivePopEnabled()
     }
@@ -234,8 +250,47 @@ struct ChapterReadPage: View {
         let safeTop: Double = windowMetrics.safeTop
         let coverHeight: CGFloat = CGFloat(ChapterReadCoverMetrics.height(forScreenHeight: containerHeight))
         let availablePeople: [PhonePeople.Entry] = chapterPeople(for: photoInputs)
+        let searchMatchResult = PhoneChapterSearchBuilder.resolve(
+            chapter: chapter, query: activeSearchQuery, matchingIDs: matchingIDs,
+            actions: actions, people: people, placeNameByPhotoID: placeNameByPhotoID,
+            translationCoordinator: translationCoordinator, glossary: translationGlossary, calendar: calendar
+        )
+        let makeTopBar: (Bool) -> ChapterReadScrollAwareTopBar = { forceCollapsed in
+            ChapterReadScrollAwareTopBar(
+                tracker: scrollTracker, forceCollapsed: forceCollapsed, chapterID: chapter.id,
+                title: chapter.name, isPartnerNamedTitle: isPartnerNamedTitle, translationGlossary: translationGlossary,
+                activeFilterCount: filter.activeCount, onBack: { dismiss() }, onFilter: { isShowingFilter = true },
+                onRename: { renamingTarget = ChapterRenameTarget(id: chapter.id, currentName: chapter.name) },
+                onWriteTripMemory: {
+                    let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
+                    editingCollectionMemory = ChapterCollectionMemoryTarget(scope: .trip, scopeKey: chapter.id, title: chapter.name, initialText: existing)
+                },
+                hasManualCover: hasManualCover, onUseAutomaticCover: { shelf.setChapterCover(nil, forChapter: chapter.id) }
+            )
+        }
 
-        return ZStack(alignment: .top) {
+        return Group {
+            if let searchMatchResult {
+                VStack(spacing: 0) {
+                    makeTopBar(true)
+                    ScrollView {
+                        ChapterReadSearchLocateView(
+                            result: searchMatchResult, partnerName: partnerName, isFilterActive: !filter.isEmpty,
+                            onClearFilter: { withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { filter = ChapterReadFilter() } },
+                            onShowAll: {
+                                withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                                    activeSearchQuery = nil
+                                    scrollTracker.updateHeaderCollapsed(false)
+                                }
+                            }
+                        )
+                        .padding(.top, 8).padding(.bottom, 48)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                }
+                .background(ChapterReadSearchNavBarHider())
+            } else {
+            ZStack(alignment: .top) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ChapterReadCover(
@@ -423,32 +478,9 @@ struct ChapterReadPage: View {
                 )
             }
 
-            ChapterReadScrollAwareTopBar(
-                tracker: scrollTracker,
-                chapterID: chapter.id,
-                title: chapter.name,
-                isPartnerNamedTitle: isPartnerNamedTitle,
-                translationGlossary: translationGlossary,
-                activeFilterCount: filter.activeCount,
-                onBack: { dismiss() },
-                onFilter: { isShowingFilter = true },
-                onRename: {
-                    renamingTarget = ChapterRenameTarget(id: chapter.id, currentName: chapter.name)
-                },
-                onWriteTripMemory: {
-                    let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
-                    editingCollectionMemory = ChapterCollectionMemoryTarget(
-                        scope: .trip,
-                        scopeKey: chapter.id,
-                        title: chapter.name,
-                        initialText: existing
-                    )
-                },
-                hasManualCover: hasManualCover,
-                onUseAutomaticCover: {
-                    shelf.setChapterCover(nil, forChapter: chapter.id)
-                }
-            )
+            makeTopBar(false)
+            }
+            }
         }
         .background(Paper.canvas.ignoresSafeArea())
         .onAppear {
@@ -652,6 +684,7 @@ struct ChapterReadPage: View {
 /// state transitions never rebuild `ChapterReadPage.chapterContent`.
 private struct ChapterReadScrollAwareTopBar: View {
     let tracker: ChapterScrollTracker
+    var forceCollapsed: Bool = false
     var chapterID: String = ""
     let title: String
     var isPartnerNamedTitle: Bool = false
@@ -670,7 +703,7 @@ private struct ChapterReadScrollAwareTopBar: View {
             title: title,
             isPartnerNamedTitle: isPartnerNamedTitle,
             translationGlossary: translationGlossary,
-            isCollapsed: tracker.isHeaderCollapsed,
+            isCollapsed: forceCollapsed || tracker.isHeaderCollapsed,
             activeFilterCount: activeFilterCount,
             onBack: onBack,
             onFilter: onFilter,
