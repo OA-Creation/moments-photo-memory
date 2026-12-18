@@ -514,6 +514,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var onOwnZoneRecreated: (@Sendable () -> Void)?
     private var onOwnerSharedTripsFetched: (@Sendable ([(id: String, updatedAt: Date)]) -> Void)?
     private var onOwnerSharingScopeChanged: (@Sendable () -> Void)?
+    private var onPartnerTripsUnshared: (@Sendable (Set<String>) -> Void)?
     private var onPartnerTripsChanged: (@Sendable () -> Void)?
     private var partnerTripsEpochProvider: (@Sendable () -> UInt64)?
     private var lastObservedPartnerTripsEpoch: UInt64 = 0
@@ -1319,6 +1320,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func setOwnerSharedTripsFetchedHandler(_ handler: (@Sendable ([(id: String, updatedAt: Date)]) -> Void)?) { onOwnerSharedTripsFetched = handler }
     func setOwnerSharingScopeChangedHandler(_ handler: (@Sendable () -> Void)?) { onOwnerSharingScopeChanged = handler }
+    func setPartnerTripsUnsharedHandler(_ handler: (@Sendable (Set<String>) -> Void)?) { onPartnerTripsUnshared = handler }
 
     func setPartnerTripsChangedHandler(_ handler: (@Sendable () -> Void)?) {
         onPartnerTripsChanged = handler
@@ -3142,6 +3144,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var limitExceededZones = Set<CKRecordZone.ID>()
         var handledOwnZoneDeletion = false
         var touchedOwnerSharingScope = false
+        var touchedPrivateChapterNames = false
         for failure in failedRecordSaves {
             guard let slot = slotsByZoneID[failure.record.recordID.zoneID] else { continue }
             if failure.record.recordType == SyncSchema.deviceRecordType {
@@ -3162,9 +3165,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 if let serverRecord = failure.error.serverRecord {
                     if reconcileServerRecordConflict(serverRecord: serverRecord, change: change, recordName: name, in: slot) != nil,
-                       slot.kind == .own,
-                       change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID) {
-                        touchedOwnerSharingScope = true
+                       slot.kind == .own {
+                        if change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID) {
+                            touchedOwnerSharingScope = true
+                        } else if change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.privateChapterNamesRecordID) {
+                            touchedPrivateChapterNames = true
+                        }
                     }
                 } else {
                     slot.coordinator.sendRefused(change)
@@ -3214,6 +3220,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         let saved = saveLocal()
         if saved, touchedOwnerSharingScope { onOwnerSharingScopeChanged?() }
+        if saved, touchedPrivateChapterNames {
+            Task { @MainActor in LibraryDecisions.shared.reloadKeyFromStore(CrossDeviceSyncKeys.privateChapterNamesKey) }
+        }
         if let error = store.takeApplyError() { noteLocalFailure(error, applying: true) }
         for slot in slots {
             notifyZoneMembership(for: slot)
@@ -3601,7 +3610,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// it or ``readZoneDirectly()`` read it.
     private func applyFetched(
         modifications: [CKRecord],
-        deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)]
+        deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)],
+        explicitDeletions: Bool = true
     ) {
         assetWriteFailedInBatch = false
         batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
@@ -3734,6 +3744,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
         }
         var deletedVoiceIDs: [String] = []
+        var unsharedPartnerTripIDs: Set<String> = []
         for deletion in deletions {
             guard let slot = slotsByZoneID[deletion.id.zoneID] else { continue }
             if slot.kind == .partnerShared, Self.isShare(recordType: deletion.type, zoneID: deletion.id.zoneID, of: slot.zoneID) {
@@ -3764,8 +3775,21 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id == CrossDeviceSyncKeys.ownerSharingScopeRecordID {
                 touchedOwnerSharingScope = true
             }
+            let candidateUnsharedTripKey: SyncRecordKey? =
+                (explicitDeletions
+                 && slot.kind == .partnerShared
+                 && slot.isPartner
+                 && scope == .sharedDatabase
+                 && !slot.state.isCatchingUpAfterRestore
+                 && type == .trip)
+                ? slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)
+                : nil
+            let hadTripBaseBefore = candidateUnsharedTripKey.map { slot.state.hasBase(for: $0) } ?? false
             store.withApplyCircleID(dailyCircleID(for: slot)) {
                 slot.coordinator.fetchedDeletion(type: type, recordName: deletion.id.recordName)
+            }
+            if let tripKey = candidateUnsharedTripKey, hadTripBaseBefore, !slot.state.hasBase(for: tripKey) {
+                unsharedPartnerTripIDs.insert(tripKey.id)
             }
             if let deletedVoiceID,
                store.record(for: SyncRecordKey(.voiceMemory, deletedVoiceID)) == nil {
@@ -3783,6 +3807,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         if isScaleEnabled && touchedPartnerTrips {
             owesPartnerTripsInvalidation = true
+        }
+        var clearedUnsharedAliases = false
+        if !unsharedPartnerTripIDs.isEmpty, onPartnerTripsUnshared == nil {
+            clearedUnsharedAliases = (try? CrossDeviceSyncKeys.clearPrivateChapterNames(
+                for: unsharedPartnerTripIDs, in: store.context
+            )) != nil
         }
         fetchedBatches += 1
         let saved = saveLocal()
@@ -3820,6 +3850,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         if saved, !fetchedOwnerSharedTrips.isEmpty { onOwnerSharedTripsFetched?(fetchedOwnerSharedTrips) }
         if saved, touchedOwnerSharingScope { onOwnerSharingScopeChanged?() }
+        if saved, !unsharedPartnerTripIDs.isEmpty {
+            if let handler = onPartnerTripsUnshared {
+                handler(unsharedPartnerTripIDs)
+            } else if clearedUnsharedAliases {
+                Task { @MainActor in LibraryDecisions.shared.reloadKeyFromStore(CrossDeviceSyncKeys.privateChapterNamesKey) }
+            }
+        }
         let arrivedPartnerMediaIDs = batchPartnerMediaIDs
         batchPartnerMediaIDs.removeAll(keepingCapacity: true)
         if saved, !arrivedPartnerMediaIDs.isEmpty, !PartnerPhotosAutoSaver.isAutomatedTestHost {
@@ -4632,7 +4669,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             let didApplyChanges = !fetched.isEmpty || !deletions.isEmpty
             if didApplyChanges {
                 MomentsLog.notice(.sharing, "direct-read-caught-up", count: fetched.count + deletions.count)
-                applyFetched(modifications: fetched, deletions: deletions)
+                applyFetched(modifications: fetched, deletions: deletions, explicitDeletions: false)
                 guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
                       hasActiveEngineForLiveDirectRead, slotsByZoneID[slot.zoneID] === slot else { return nil }
             }
@@ -5131,9 +5168,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func testApplyFetched(
         modifications: [CKRecord],
         deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)] = [],
+        explicitDeletions: Bool = true,
         finishFetch: Bool = true
     ) {
-        applyFetched(modifications: modifications, deletions: deletions)
+        applyFetched(modifications: modifications, deletions: deletions, explicitDeletions: explicitDeletions)
         guard finishFetch else { return }
         for slot in slots {
             fetchFinished(for: slot)
@@ -5286,9 +5324,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard case .save(_, let name, _, let change)? = outgoing.first else { return nil }
         let merged = reconcileServerRecordConflict(serverRecord: serverRecord, change: change, recordName: name, in: slot)
         let saved = saveLocal()
-        if saved, merged != nil, slot.kind == .own,
-           change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID) {
-            onOwnerSharingScopeChanged?()
+        if saved, merged != nil, slot.kind == .own {
+            if change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID) {
+                onOwnerSharingScopeChanged?()
+            } else if change.key == SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.privateChapterNamesRecordID) {
+                Task { @MainActor in LibraryDecisions.shared.reloadKeyFromStore(CrossDeviceSyncKeys.privateChapterNamesKey) }
+            }
         }
         let baseHasAudio = slot.state.base(for: change.key)?["audio"] != nil
         return merged.map { ($0.needsUpload, baseHasAudio) }

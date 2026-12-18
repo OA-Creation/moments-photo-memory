@@ -1631,6 +1631,28 @@
         }
       }
     },
+    "Named by %@: %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Von %1$@ benannt: %2$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Named by %@: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@取的名字：%2$@"
+          }
+        }
+      }
+    },
     "No memories written for this day yet." : {
       "localizations" : {
         "de" : {
@@ -1737,6 +1759,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写一句让你心动的理由…"
+          }
+        }
+      }
+    },
+    "Only you see this name. It syncs across your devices and is never shown to the owner." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur du siehst diesen Namen. Er wird auf deinen Geräten synchronisiert und der anderen Person nie angezeigt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only you see this name. It syncs across your devices and is never shown to the owner."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有你自己看得到这个名字，会同步到你的其他设备，对方永远看不到。"
           }
         }
       }
@@ -2051,6 +2095,72 @@
         }
       }
     },
+    "Rename for me" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur für mich umbenennen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename for me"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只给自己改名"
+          }
+        }
+      }
+    },
+    "Rename for me…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur für mich umbenennen …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rename for me…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只给自己改名…"
+          }
+        }
+      }
+    },
+    "Restore original name" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ursprünglichen Namen wiederherstellen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore original name"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复原名"
+          }
+        }
+      }
+    },
     "Reveal together" : {
       "localizations" : {
         "de" : {
@@ -2201,6 +2311,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已选中：%1$@ · %2$lld 张照片"
+          }
+        }
+      }
+    },
+    "Shared chapter name: %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Name des gemeinsamen Kapitels: %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shared chapter name: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共享篇章名：%@"
           }
         }
       }
@@ -2687,6 +2819,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已经去过的愿望"
+          }
+        }
+      }
+    },
+    "Wait for this shared chapter to finish syncing before renaming it for yourself." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Warte, bis dieses gemeinsame Kapitel synchronisiert ist, bevor du es für dich umbenennst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wait for this shared chapter to finish syncing before renaming it for yourself."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等这个共享篇章同步完，再给自己改名。"
           }
         }
       }

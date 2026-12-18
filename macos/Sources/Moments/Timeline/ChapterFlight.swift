@@ -760,6 +760,10 @@ struct ChapterCover<DateLine: View>: View {
     let tripID: String
     let item: MediaItem
     let name: String
+    /// Grey real-name line shown beneath a partner's private chapter name (NQ1 A).
+    var ownerGreyLine: String? = nil
+    /// Partner-only menu action to rename a received shared chapter privately.
+    var onRenameForMe: (() -> Void)? = nil
     /// "5 days · 86 photos", after the dates.
     var detail: String? = nil
     var shared: Bool = false
@@ -806,6 +810,8 @@ struct ChapterCover<DateLine: View>: View {
         tripID: String,
         item: MediaItem,
         name: String,
+        ownerGreyLine: String? = nil,
+        onRenameForMe: (() -> Void)? = nil,
         detail: String? = nil,
         shared: Bool = false,
         ownFace: FaceObservation? = nil,
@@ -825,6 +831,8 @@ struct ChapterCover<DateLine: View>: View {
         self.tripID = tripID
         self.item = item
         self.name = name
+        self.ownerGreyLine = ownerGreyLine
+        self.onRenameForMe = onRenameForMe
         self.detail = detail
         self.shared = shared
         self.ownFace = ownFace
@@ -895,6 +903,15 @@ struct ChapterCover<DateLine: View>: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
+                        .accessibilityIdentifier("trips.cover.name.\(tripID)")
+                    if let ownerGreyLine {
+                        Text(ownerGreyLine)
+                            .font(.callout)
+                            .foregroundStyle(Color.white.opacity(0.84))
+                            .lineLimit(1)
+                            .shadow(color: Paper.shadow.opacity(0.45), radius: 3, y: 1)
+                            .accessibilityIdentifier("trips.cover.realName.\(tripID)")
+                    }
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         dateLine()
                             .lineLimit(1)
@@ -911,6 +928,14 @@ struct ChapterCover<DateLine: View>: View {
                     }
                 }
                 .allowsHitTesting(!isRepositioning)
+                .contextMenu {
+                    if let onRenameForMe {
+                        Button(action: onRenameForMe) {
+                            Label(String(localized: "Rename for me…", table: "MainWindow"), systemImage: "pencil")
+                        }
+                        .accessibilityIdentifier("trips.cover.renameForMe.\(tripID)")
+                    }
+                }
 
                 Spacer(minLength: 16)
 

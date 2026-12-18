@@ -213,11 +213,11 @@ jobs:
   release:
     name: Build, sign and notarize Mac release
     needs: validate
-    # Use macos-latest (macOS 26 / Xcode 26, Apple Silicon) rather than macos-15:
-    # Xcode 26's asset tool crashes compiling AppIcon.icon on macos-15
-    # (.github/actions/newest-xcode/action.yml), while MACOSX_DEPLOYMENT_TARGET
-    # remains 15.0 so the shipped app runs on macOS 15+.
-    runs-on: macos-latest
+    # Use xcode-27 (macOS 27 / Xcode 27.x, Apple Silicon, GA) rather than
+    # macos-latest (macOS 26 / Xcode 26.6): Xcode 26.6's Swift type-checker
+    # fails to archive Moments 1.1.0, while MACOSX_DEPLOYMENT_TARGET remains
+    # 15.0 so the shipped app runs on macOS 15+.
+    runs-on: xcode-27
     timeout-minutes: 60
     permissions:
       contents: write  # create/update the GitHub Release and upload assets
@@ -242,6 +242,21 @@ jobs:
           test "$(uname -s)" = "Darwin"
           test "$(uname -m)" = "arm64"
           sw_vers
+          xcode_app="$(
+            for candidate in /Applications/Xcode_27*.app; do
+              [[ -d "$candidate" && ! -L "$candidate" ]] || continue
+              printf '%s\n' "$candidate"
+            done | grep -vi 'beta' | sort -V | tail -n 1 || true
+          )"
+          if [[ -z "$xcode_app" ]]; then
+            xcode_app="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | grep -vi 'beta' | sort -V | tail -n 1 || true)"
+          fi
+          if [[ -z "$xcode_app" ]]; then
+            echo "::error::No Xcode 27.x installation found under /Applications/Xcode_27*.app."
+            exit 1
+          fi
+          sudo xcode-select -s "$xcode_app/Contents/Developer"
+          echo "Selected Xcode: $xcode_app"
           xcode_version="$(xcodebuild -version | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
           echo "Xcode: $xcode_version"
           build="$(git rev-list --count HEAD)"
@@ -774,7 +789,7 @@ jobs:
             echo "iCloud container: iCloud.com.momentsphotomemory.Moments (signed environment: $SIGNED_CONTAINER_ENV)"
             echo "push environment: $SIGNED_APS_ENV"
             echo "built with: $XCODE_VERSION"
-            echo "built on: GitHub Actions (macos-latest, $(sw_vers -productVersion))"
+            echo "built on: GitHub Actions (xcode-27, $(sw_vers -productVersion))"
             echo "signed: Developer ID"
             echo "notarized: $notarized"
             echo "architectures: arm64"

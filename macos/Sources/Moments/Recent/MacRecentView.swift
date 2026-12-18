@@ -459,7 +459,7 @@ private struct MacRecentContentView: View {
     private var dailyFeedSnapshot: MacDailyFeedSnapshot {
         var namesByID: [String: String] = [:]
         for trip in trips where trip.id != TimelineBuilder.unassignedTripID {
-            namesByID[trip.id] = trip.effectiveName
+            namesByID[trip.id] = PrivateChapterNamePolicy.displayTitle(for: trip, sharing: sharing)
         }
         return MacDailyFeedSnapshot.build(
             moments: dailyMoments,
@@ -497,6 +497,7 @@ private struct MacRecentContentView: View {
         hasher.combine(collectionMemories.count)
         hasher.combine(onThisDayDismissed)
         hasher.combine(OnThisDayEngine.todayKey())
+        hasher.combine(PrivateChapterNameStore.shared.revision)
         return hasher.finalize()
     }
 
@@ -817,8 +818,8 @@ private struct MacRecentContentView: View {
 
         var tripNames: [String: String] = [:]
         for trip in trips where trip.id != TimelineBuilder.unassignedTripID {
-            let override = trip.overrideName?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let name = (override?.isEmpty == false ? override : nil) ?? trip.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = PrivateChapterNamePolicy.displayTitle(for: trip, sharing: sharing)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty { tripNames[trip.id] = name }
         }
 
