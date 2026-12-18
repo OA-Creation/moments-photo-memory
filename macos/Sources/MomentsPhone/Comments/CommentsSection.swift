@@ -41,7 +41,8 @@ enum CommentsArrivalResolver {
         photo: TimelineItemSnapshot?,
         openedMemoryID: String?,
         router: PhoneRouter,
-        actions: PhoneActions
+        actions: PhoneActions,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> CommentsNotificationArrival? {
         guard let photo,
               let memoryID = resolvedOpenedMemoryID(
@@ -51,7 +52,10 @@ enum CommentsArrivalResolver {
               ) else {
             return nil
         }
-        let writtenMemories: [TimelineMemorySnippet] = photo.memories.filter { (snippet: TimelineMemorySnippet) -> Bool in
+        let writtenMemories: [TimelineMemorySnippet] = photo.unmaskedMemories(
+            surface: .detail,
+            enabled: ritualsEnabled
+        ).filter { (snippet: TimelineMemorySnippet) -> Bool in
             CommentsRule.normalizedText(snippet.text) != nil && !snippet.memoryID.isEmpty
         }
         let infos: [CommentsMemoryInfo] = writtenMemories.map { (snippet: TimelineMemorySnippet) -> CommentsMemoryInfo in
