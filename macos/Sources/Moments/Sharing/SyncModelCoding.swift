@@ -398,6 +398,38 @@ enum SyncModelCoding {
         return record
     }
 
+    static func record(_ milestone: MilestoneDate) -> SyncRecord {
+        var record = SyncRecord(type: .milestoneDate, id: milestone.id)
+        record.set("title", milestone.title)
+        record.set("kindRaw", milestone.kindRaw)
+        record.set("dayKey", milestone.dayKey)
+        record.set("repeatsYearly", milestone.repeatsYearly)
+        record.set("note", milestone.note)
+        record.setReference("linkedTripID", milestone.linkedTripID)
+        record.set("createdByAccountID", milestone.createdByAccountID)
+        record.set("createdAt", milestone.createdAt)
+        record.set("updatedAt", milestone.updatedAt)
+        record.set("updatedBy", milestone.updatedBy)
+        return record
+    }
+
+    static func record(_ place: WishlistPlace) -> SyncRecord {
+        var record = SyncRecord(type: .wishlistPlace, id: place.id)
+        record.set("displayName", place.displayName)
+        record.set("cityName", place.cityName)
+        record.set("countryCode", place.countryCode)
+        record.set("latitude", place.latitude)
+        record.set("longitude", place.longitude)
+        record.set("proposedByAccountID", place.proposedByAccountID)
+        record.set("reason", place.reason)
+        record.set("visitedAt", place.visitedAt)
+        record.setReference("visitedTripID", place.visitedTripID)
+        record.set("createdAt", place.createdAt)
+        record.set("updatedAt", place.updatedAt)
+        record.set("updatedBy", place.updatedBy)
+        return record
+    }
+
     // MARK: LocalDecision helpers (own-zone private people & known places)
 
     /// Per-group sync metadata (`groupID -> [sortOrder, updatedAtMs]`, plus
@@ -748,6 +780,8 @@ enum SyncModelCoding {
         records += try context.fetch(FetchDescriptor<DailyReaction>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<MemoryStamp>()).map { record($0) }
         records += try context.fetch(FetchDescriptor<TimeCapsule>()).map { record($0) }
+        records += try context.fetch(FetchDescriptor<MilestoneDate>()).map { record($0) }
+        records += try context.fetch(FetchDescriptor<WishlistPlace>()).map { record($0) }
         return records
     }
 
@@ -799,6 +833,10 @@ enum SyncModelCoding {
             return try find(MemoryStamp.self, #Predicate { $0.id == id }, in: context).map { record($0) }
         case .timeCapsule:
             return try find(TimeCapsule.self, #Predicate { $0.id == id }, in: context).map { record($0) }
+        case .milestoneDate:
+            return try find(MilestoneDate.self, #Predicate { $0.id == id }, in: context).map { record($0) }
+        case .wishlistPlace:
+            return try find(WishlistPlace.self, #Predicate { $0.id == id }, in: context).map { record($0) }
         case .previewAsset:
             return nil
         }

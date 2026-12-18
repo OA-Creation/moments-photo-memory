@@ -87,9 +87,15 @@ struct PhoneFootprintsWorld: Equatable, Sendable {
         static let empty = ScopeView(summary: .empty, pins: [], routes: [], countries: [], cameraTarget: FootprintsSnapshot.empty.cameraTarget)
     }
 
-    let compactBarState: FootprintsCompactBarState
-    let showsTogetherToggle: Bool
-    let allView, togetherView: ScopeView
+    let compactBarState: FootprintsCompactBarState; let showsTogetherToggle: Bool; let allView, togetherView: ScopeView
+    let wishlistPhotos: [WishlistPhotoEvidence]; let chaptersByID: [String: ChapterRef]
+
+    init(compactBarState: FootprintsCompactBarState, showsTogetherToggle: Bool, allView: ScopeView, togetherView: ScopeView,
+         wishlistPhotos: [WishlistPhotoEvidence] = [], chaptersByID: [String: ChapterRef] = [:]) {
+        self.compactBarState = compactBarState; self.showsTogetherToggle = showsTogetherToggle
+        self.allView = allView; self.togetherView = togetherView
+        self.wishlistPhotos = wishlistPhotos; self.chaptersByID = chaptersByID
+    }
 
     static let empty = PhoneFootprintsWorld(
         compactBarState: FootprintsCompactBarState(isVisible: false, allCountries: 0, allCities: 0, togetherCountries: nil, wishlistCount: nil),
@@ -183,6 +189,7 @@ enum PhoneFootprintsBuilder {
 
         let (baseGeo, baseOff, baseFB) = resolve(baseSnap)
         var evalPhotos: [TogetherFootprintsPhoto] = []; evalPhotos.reserveCapacity(baseSnap.photoCount)
+        var wishlistPhotos: [WishlistPhotoEvidence] = []; wishlistPhotos.reserveCapacity(baseSnap.photoCount)
         for c in baseSnap.cityClusters {
             let g: FootprintsGeocodeResult? = baseGeo[c.id]
             let o: OfflinePlace? = baseOff[c.id]
@@ -194,7 +201,13 @@ enum PhoneFootprintsBuilder {
                                         countryCode: country, cityName: city, cityClusterID: c.id,
                                         dayOrdinal: TogetherFootprintsPhoto.resolveDayOrdinal(dayKey: sig.dayKey, date: sig.date),
                                         owner: sig.owner, faces: sig.faces))
+                wishlistPhotos.append(.init(id: stopID, capturedAt: sig.date, countryCode: country, cityName: city,
+                                            coordinate: GeoPoint(latitude: sig.latitude, longitude: sig.longitude), tripID: sig.tripID))
             }
+        }
+        for stopID in baseSnap.journeys.flatMap(\.cluster.stopIDs) {
+            guard let sig = signalByID[stopID] else { continue }
+            wishlistPhotos.append(.init(id: stopID, capturedAt: sig.date, coordinate: GeoPoint(latitude: sig.latitude, longitude: sig.longitude), tripID: sig.tripID, isInTransit: true))
         }
         let result = TogetherFootprintsFilter.evaluate(photos: evalPhotos, sharedTripIDs: input.sharedTripIDs, policy: policy.filterPolicy)
         let togetherSnap = narrowSnapshot(baseSnap, keeping: result.togetherPhotoIDs, orderedStops: stops)
@@ -227,7 +240,9 @@ enum PhoneFootprintsBuilder {
             compactBarState: result.compactBarState(wishlistCount: 0, policy: policy.filterPolicy),
             showsTogetherToggle: result.shouldShowTogetherToggle(hasPartnerOrSharing: input.hasPartnerOrSharing, policy: policy.filterPolicy),
             allView: makeView(baseSnap, summary: result.all, geo: baseGeo, off: baseOff, fb: baseFB),
-            togetherView: makeView(togetherSnap, summary: result.together, geo: baseGeo, off: baseOff, fb: baseFB)
+            togetherView: makeView(togetherSnap, summary: result.together, geo: baseGeo, off: baseOff, fb: baseFB),
+            wishlistPhotos: wishlistPhotos,
+            chaptersByID: input.chaptersByID
         )
     }
 

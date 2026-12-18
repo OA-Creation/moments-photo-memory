@@ -306,3 +306,199 @@ public struct ShareExtensionQueue: Sendable {
         return try? decoder.decode(ShareExtensionContextSnapshot.self, from: data)
     }
 }
+
+/// Pure, thread-safe EXIF timestamp (with timezone offset) and GPS-to-coarse-town
+/// parsers shared between the iOS Share Extension and Linux-runnable tests.
+public enum ShareExtensionMetadataParser {
+    /// Parses an EXIF date string (`"yyyy:MM:dd HH:mm:ss"`) honoring an optional
+    /// EXIF offset (`"+09:00"`, `"-05:00"`, `"+0530"`, `"Z"`). Falls back to
+    /// `fallbackTimeZone` when no valid offset is present.
+    public static func parseEXIFDate(
+        dateString: String?,
+        offsetString: String? = nil,
+        fallbackTimeZone: TimeZone = .current
+    ) -> Date? {
+        guard let raw = dateString?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        let parts = raw.split(separator: " ")
+        guard parts.count == 2 else { return nil }
+        let dateParts = parts[0].split(separator: ":")
+        let timeParts = parts[1].split(separator: ":")
+        guard dateParts.count == 3, timeParts.count == 3,
+              let year = Int(dateParts[0]), (1900...2200).contains(year),
+              let month = Int(dateParts[1]), (1...12).contains(month),
+              let day = Int(dateParts[2]), (1...31).contains(day),
+              let hour = Int(timeParts[0]), (0...23).contains(hour),
+              let minute = Int(timeParts[1]), (0...59).contains(minute),
+              let second = Int(timeParts[2]), (0...60).contains(second) else {
+            return nil
+        }
+        let timeZone = parseOffsetTimeZone(offsetString) ?? fallbackTimeZone
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        var comps = DateComponents()
+        comps.calendar = calendar
+        comps.timeZone = timeZone
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        comps.hour = hour
+        comps.minute = minute
+        comps.second = min(second, 59)
+        return calendar.date(from: comps)
+    }
+
+    public static func parseOffsetTimeZone(_ raw: String?) -> TimeZone? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed == "Z" || trimmed == "z" {
+            return TimeZone(secondsFromGMT: 0)
+        }
+        let sign: Int
+        if trimmed.hasPrefix("+") {
+            sign = 1
+        } else if trimmed.hasPrefix("-") {
+            sign = -1
+        } else {
+            return nil
+        }
+        let digits = trimmed.dropFirst().replacingOccurrences(of: ":", with: "")
+        guard digits.count == 4,
+              let hours = Int(digits.prefix(2)), (0...14).contains(hours),
+              let minutes = Int(digits.suffix(2)), (0...59).contains(minutes) else {
+            return nil
+        }
+        let totalSeconds = sign * (hours * 3600 + minutes * 60)
+        guard abs(totalSeconds) <= 14 * 3600 else { return nil }
+        return TimeZone(secondsFromGMT: totalSeconds)
+    }
+
+    /// Parses EXIF GPS latitude/longitude with N/S and E/W refs strictly in
+    /// memory; rejects invalid, NaN, out-of-range, or Null-Island `(0, 0)` values.
+    public static func parseGPSCoordinate(
+        latitude: Double?,
+        latitudeRef: String?,
+        longitude: Double?,
+        longitudeRef: String?
+    ) -> GeoPoint? {
+        guard var lat = latitude, var lon = longitude,
+              lat.isFinite, lon.isFinite,
+              abs(lat) <= 90, abs(lon) <= 180 else {
+            return nil
+        }
+        if let ref = latitudeRef?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(), ref == "S", lat > 0 {
+            lat = -lat
+        }
+        if let ref = longitudeRef?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(), ref == "W", lon > 0 {
+            lon = -lon
+        }
+        if abs(lat) < 0.0001 && abs(lon) < 0.0001 { return nil }
+        return GeoPoint(latitude: lat, longitude: lon)
+    }
+
+    /// Resolves a coarse localized city/town name offline from `OfflineTowns`
+    /// without any network request or persisting exact coordinates.
+    public static func resolveCoarsePlaceName(
+        point: GeoPoint,
+        towns: OfflineTowns,
+        preferredLanguage: String = "en"
+    ) -> String? {
+        guard let match = towns.nearest(to: point, within: OfflinePlaces.nearbyMeters) else {
+            return nil
+        }
+        let name = match.town.name(forLanguage: preferredLanguage).trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+}
+
+/// Fail-closed JPEG metadata segment scrubber shared by the Share Extension
+/// (keeps only whitelisted `APP0` JFIF and `APP2` `ICC_PROFILE\0`, strips all
+/// EXIF/GPS/XMP/IPTC/MPF/COM segments and trailing bytes after EOI).
+public enum ShareExtensionJPEGScrubber {
+    private static let iccProfilePrefix: [UInt8] = Array("ICC_PROFILE\0".utf8)
+
+    public static func stripMetadataSegments(from jpeg: Data) -> Data? {
+        let bytes = Array(jpeg)
+        guard bytes.count >= 4, bytes[0] == 0xFF, bytes[1] == 0xD8 else { return nil }
+        var result = Data()
+        result.reserveCapacity(bytes.count)
+        result.append(contentsOf: [0xFF, 0xD8])
+        var index = 2
+        var sawSOS = false
+        while index < bytes.count {
+            guard bytes[index] == 0xFF else { return nil }
+            while index < bytes.count && bytes[index] == 0xFF { index += 1 }
+            guard index < bytes.count else { return nil }
+            let marker = bytes[index]
+            index += 1
+            if marker == 0x00 || marker == 0xD8 || (marker >= 0xD0 && marker <= 0xD7) {
+                return nil
+            }
+            if marker == 0xD9 {
+                guard sawSOS else { return nil }
+                result.append(contentsOf: [0xFF, 0xD9])
+                return result
+            }
+            if marker == 0x01 {
+                result.append(contentsOf: [0xFF, 0x01])
+                continue
+            }
+            guard index + 1 < bytes.count else { return nil }
+            let length = (Int(bytes[index]) << 8) | Int(bytes[index + 1])
+            let end = index + length
+            guard length >= 2, end <= bytes.count else { return nil }
+            if marker == 0xDA {
+                sawSOS = true
+                result.append(contentsOf: [0xFF, 0xDA])
+                result.append(contentsOf: bytes[index..<end])
+                index = end
+                while index < bytes.count {
+                    let byte = bytes[index]
+                    if byte != 0xFF {
+                        result.append(byte)
+                        index += 1
+                        continue
+                    }
+                    var ffEnd = index + 1
+                    while ffEnd < bytes.count && bytes[ffEnd] == 0xFF { ffEnd += 1 }
+                    guard ffEnd < bytes.count else { return nil }
+                    let next = bytes[ffEnd]
+                    if next == 0x00 {
+                        guard ffEnd == index + 1 else { return nil }
+                        result.append(contentsOf: [0xFF, 0x00])
+                        index = ffEnd + 1
+                        continue
+                    }
+                    if next >= 0xD0 && next <= 0xD7 {
+                        result.append(contentsOf: [0xFF, next])
+                        index = ffEnd + 1
+                        continue
+                    }
+                    break
+                }
+                continue
+            }
+            let keep: Bool
+            switch marker {
+            case 0xE0:
+                keep = true
+            case 0xE2:
+                let payloadStart = index + 2
+                keep = end - payloadStart >= iccProfilePrefix.count
+                    && bytes[payloadStart..<(payloadStart + iccProfilePrefix.count)].elementsEqual(iccProfilePrefix)
+            case 0xE1, 0xE3...0xEF, 0xFE:
+                keep = false
+            default:
+                keep = true
+            }
+            if keep {
+                result.append(contentsOf: [0xFF, marker])
+                result.append(contentsOf: bytes[index..<end])
+            }
+            index = end
+        }
+        return nil
+    }
+}
