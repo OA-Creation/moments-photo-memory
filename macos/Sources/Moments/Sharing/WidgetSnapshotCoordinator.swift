@@ -17,7 +17,7 @@ import SwiftData
 final class WidgetSnapshotCoordinator {
     static let shared = WidgetSnapshotCoordinator()
 
-    private static let watchedEntities: Set<String> = [
+    private nonisolated static let watchedEntities: Set<String> = [
         String(describing: Memory.self), String(describing: Favorite.self),
         String(describing: MediaItem.self), String(describing: Trip.self),
         String(describing: Place.self), String(describing: PlaceOverride.self),
@@ -28,7 +28,9 @@ final class WidgetSnapshotCoordinator {
     private let now: @Sendable () -> Date; private let calendar: @Sendable () -> Calendar
     private let thumbnailLoader: @Sendable (ThumbnailSource) async -> CGImage?
     private var container: ModelContainer?; private var debouncer: WidgetRefreshDebouncer?
-    private var activeRefreshTask: Task<Bool, Never>?
+    private var configGeneration: UInt64 = 0; private var nextRefreshID: UInt64 = 0
+    private var activeRefresh: (id: UInt64, task: Task<Bool, Never>)?
+    private var refreshWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
     private var observers: [NSObjectProtocol] = []
 
     init(
@@ -45,7 +47,7 @@ final class WidgetSnapshotCoordinator {
 
     func configure(container: ModelContainer, authorNamesDefaults: UserDefaults? = nil, triggerInitialRefresh: Bool = true) {
         if let authorNamesDefaults { self.authorNamesDefaults = authorNamesDefaults }
-        self.container = container; stop()
+        stop(); self.container = container
         guard writer.isAvailable else { return }
         debouncer = WidgetRefreshDebouncer(minimumInterval: minimumInterval, now: now) { [weak self] in
             if let self { _ = await self.refreshNow() }
@@ -60,26 +62,58 @@ final class WidgetSnapshotCoordinator {
     }
 
     func stop() {
+        configGeneration &+= 1
+        container = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
-        activeRefreshTask?.cancel(); activeRefreshTask = nil
+        activeRefresh?.task.cancel(); activeRefresh = nil
+        resumeRefreshWaiters()
         if let debouncer { self.debouncer = nil; Task { await debouncer.cancel() } }
+    }
+
+    private func resumeRefreshWaiters() {
+        let waiters = refreshWaiters; refreshWaiters.removeAll()
+        for waiter in waiters { waiter.continuation.resume() }
+    }
+
+    private func cancelRefreshWaiter(_ id: UUID) {
+        guard let idx = refreshWaiters.firstIndex(where: { $0.id == id }) else { return }
+        refreshWaiters.remove(at: idx).continuation.resume()
     }
 
     @discardableResult
     func refreshNow() async -> Bool {
-        guard !Task.isCancelled, writer.isAvailable, let container else { return false }
-        while let prior = activeRefreshTask {
-            await withTaskCancellationHandler { _ = await prior.value } onCancel: { prior.cancel() }
-            guard !Task.isCancelled else { return false }
+        let startGeneration = configGeneration
+        guard !Task.isCancelled, writer.isAvailable, container != nil else { return false }
+        while activeRefresh != nil {
+            let waiterID = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if Task.isCancelled || activeRefresh == nil || configGeneration != startGeneration {
+                        continuation.resume()
+                    } else {
+                        refreshWaiters.append((waiterID, continuation))
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor [weak self] in self?.cancelRefreshWaiter(waiterID) }
+            }
+            guard !Task.isCancelled, configGeneration == startGeneration else { return false }
         }
-        guard writer.isAvailable else { return false }
+        guard writer.isAvailable, let container else { return false }
+        nextRefreshID &+= 1
+        let refreshID = nextRefreshID
         let task = Task { @MainActor [weak self] () async -> Bool in
+            defer {
+                if let self, self.activeRefresh?.id == refreshID {
+                    self.activeRefresh = nil
+                    self.resumeRefreshWaiters()
+                }
+            }
             guard let self else { return false }
             return await self.performRefresh(container: container)
         }
-        activeRefreshTask = task
-        defer { if activeRefreshTask == task { activeRefreshTask = nil } }
+        activeRefresh = (refreshID, task)
         return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 

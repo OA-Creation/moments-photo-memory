@@ -301,4 +301,192 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         XCTAssertEqual(snapshot.onThisDay.first?.placeTitle, "Newest Trip Name")
         XCTAssertEqual(snapshot.onThisDay.first?.isFavorite, true)
     }
+
+    private actor RefreshGate {
+        private var started = false
+        private var cancelled = false
+        private var released = false
+        private var calls = 0
+        private var startWaiters: [CheckedContinuation<Void, Never>] = []
+        private var releaseWaiters: [(id: UUID, cont: CheckedContinuation<Bool, Never>)] = []
+
+        func waitUntilStarted() async {
+            if started { return }
+            await withCheckedContinuation { startWaiters.append($0) }
+        }
+
+        func blockFirstCallOnly() async -> Bool {
+            calls += 1
+            if calls > 1 { return true }
+            started = true
+            let sw = startWaiters; startWaiters.removeAll()
+            for c in sw { c.resume() }
+            if released { return true }
+            if Task.isCancelled { cancelled = true; return false }
+            let id = UUID()
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { cont in
+                    if released { cont.resume(returning: true) }
+                    else if Task.isCancelled { cancelled = true; cont.resume(returning: false) }
+                    else { releaseWaiters.append((id, cont)) }
+                }
+            } onCancel: {
+                Task { await self.cancelWaiter(id) }
+            }
+        }
+
+        func release() {
+            released = true
+            let rw = releaseWaiters; releaseWaiters.removeAll()
+            for w in rw { w.cont.resume(returning: true) }
+        }
+
+        func wasCancelled() -> Bool { cancelled }
+        func callCount() -> Int { calls }
+
+        private func cancelWaiter(_ id: UUID) {
+            cancelled = true
+            guard let idx = releaseWaiters.firstIndex(where: { $0.id == id }) else { return }
+            let w = releaseWaiters.remove(at: idx)
+            w.cont.resume(returning: false)
+        }
+    }
+
+    func testCoordinatorCancellingQueuedRefreshPreservesActiveAndStopAbortsQueued() async throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let cal = utc
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 12))!
+
+        func makeLibrary(photoID: String, memoryID: String, text: String) throws -> ModelContainer {
+            let container = try MomentsPersistence.makeContainer(inMemory: true)
+            let photo = MediaItem(id: photoID, captureDate: now, title: "Pier", localDayKey: "2026-12-17")
+            container.mainContext.insert(photo)
+            container.mainContext.insert(Memory(
+                id: memoryID, text: text, author: .partner,
+                authorAccountID: "partner-account", createdAt: now, updatedAt: now, mediaItem: photo
+            ))
+            try container.mainContext.save()
+            return container
+        }
+
+        // 1. Cancelling a queued refresh unwinds promptly without cancelling the active refresh.
+        let gate1 = RefreshGate()
+        let container1 = try makeLibrary(photoID: "cancel-p1", memoryID: "cancel-m1", text: "Active write must survive.")
+        let writer1 = WidgetSnapshotWriter(
+            containerURL: tempRoot.appendingPathComponent("cancel-case", isDirectory: true),
+            defaults: defaults, defaultsSuiteName: defaultsSuiteName, reloadTimelines: {}
+        )
+        let coord1 = WidgetSnapshotCoordinator(
+            writer: writer1, authorNamesDefaults: authorDefaults, minimumInterval: 30,
+            now: { now }, calendar: { cal },
+            thumbnailLoader: { _ in _ = await gate1.blockFirstCallOnly(); return nil }
+        )
+        coord1.configure(container: container1, triggerInitialRefresh: false)
+        defer { coord1.stop() }
+
+        let active = Task { @MainActor in await coord1.refreshNow() }
+        await gate1.waitUntilStarted()
+
+        let queued = Task { @MainActor in await coord1.refreshNow() }
+        try? await Task.sleep(for: .milliseconds(25))
+        let clock = ContinuousClock()
+        let cancelAt = clock.now
+        queued.cancel()
+        let queuedResult = await queued.value
+        XCTAssertFalse(queuedResult)
+        XCTAssertLessThan(clock.now - cancelAt, .seconds(2), "Cancelling a queued refresh must unwind promptly")
+        let activeWasCancelled = await gate1.wasCancelled()
+        XCTAssertFalse(activeWasCancelled, "Cancelling a queued caller must not cancel the active refresh")
+
+        await gate1.release()
+        let activeResult = await active.value
+        XCTAssertTrue(activeResult, "Active refresh must complete and write its snapshot")
+        XCTAssertEqual(writer1.readSnapshot()?.latestFromPartner?.memoryID, "cancel-m1")
+
+        // 2. stop() aborts both the active refresh and any queued caller without launching a post-stop refresh.
+        let gate2 = RefreshGate()
+        let container2 = try makeLibrary(photoID: "stop-p1", memoryID: "stop-m1", text: "Must not write after stop.")
+        final class ReloadBox: @unchecked Sendable {
+            private let lock = NSLock(); private(set) var count = 0
+            func inc() { lock.lock(); count += 1; lock.unlock() }
+        }
+        let reloads2 = ReloadBox()
+        let writer2 = WidgetSnapshotWriter(
+            containerURL: tempRoot.appendingPathComponent("stop-case", isDirectory: true),
+            defaults: defaults, defaultsSuiteName: defaultsSuiteName, reloadTimelines: { reloads2.inc() }
+        )
+        let coord2 = WidgetSnapshotCoordinator(
+            writer: writer2, authorNamesDefaults: authorDefaults, minimumInterval: 30,
+            now: { now }, calendar: { cal },
+            thumbnailLoader: { _ in _ = await gate2.blockFirstCallOnly(); return nil }
+        )
+        coord2.configure(container: container2, triggerInitialRefresh: false)
+
+        let active2 = Task { @MainActor in await coord2.refreshNow() }
+        await gate2.waitUntilStarted()
+        let queued2 = Task { @MainActor in await coord2.refreshNow() }
+        try? await Task.sleep(for: .milliseconds(25))
+
+        coord2.stop()
+        let (rActive2, rQueued2) = await (active2.value, queued2.value)
+        XCTAssertFalse(rActive2)
+        XCTAssertFalse(rQueued2, "Queued caller woken by stop() must not start a post-stop refresh")
+        let calls2 = await gate2.callCount()
+        XCTAssertEqual(calls2, 1)
+        XCTAssertEqual(reloads2.count, 0)
+        XCTAssertNil(writer2.readSnapshot())
+    }
+
+    func testCoordinatorSerializesOverlappingDebouncerAndDirectRefresh() async throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let cal = utc
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 12))!
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let photo = MediaItem(id: "overlap-p1", captureDate: now, title: "Train", localDayKey: "2026-12-17")
+        container.mainContext.insert(photo)
+        container.mainContext.insert(Memory(
+            id: "overlap-m1", text: "Before sync.", author: .partner,
+            authorAccountID: "partner-account", createdAt: now.addingTimeInterval(-60),
+            updatedAt: now.addingTimeInterval(-60), mediaItem: photo
+        ))
+        try container.mainContext.save()
+
+        final class ReloadBox: @unchecked Sendable {
+            private let lock = NSLock(); private(set) var count = 0
+            func inc() { lock.lock(); count += 1; lock.unlock() }
+        }
+        let reloads = ReloadBox()
+        let gate = RefreshGate()
+        let writer = WidgetSnapshotWriter(
+            containerURL: tempRoot.appendingPathComponent("overlap-case", isDirectory: true),
+            defaults: defaults, defaultsSuiteName: defaultsSuiteName, reloadTimelines: { reloads.inc() }
+        )
+        let coord = WidgetSnapshotCoordinator(
+            writer: writer, authorNamesDefaults: authorDefaults, minimumInterval: 30,
+            now: { now }, calendar: { cal },
+            thumbnailLoader: { _ in _ = await gate.blockFirstCallOnly(); return nil }
+        )
+        // Leading refresh via debouncer overlaps with a direct refreshNow() after new data arrives.
+        coord.configure(container: container, triggerInitialRefresh: true)
+        defer { coord.stop() }
+
+        await gate.waitUntilStarted()
+        container.mainContext.insert(Memory(
+            id: "overlap-m2", text: "Arrived from sync.", author: .partner,
+            authorAccountID: "partner-account", createdAt: now, updatedAt: now, mediaItem: photo
+        ))
+        try container.mainContext.save()
+
+        let directTask = Task { @MainActor in await coord.refreshNow() }
+        try? await Task.sleep(for: .milliseconds(25))
+        await gate.release()
+
+        let wroteDirect = await directTask.value
+        XCTAssertTrue(wroteDirect, "Direct refresh overlapping leading debouncer refresh must complete without MainActor livelock")
+        XCTAssertEqual(reloads.count, 2)
+        XCTAssertEqual(writer.readSnapshot()?.latestFromPartner?.memoryID, "overlap-m2")
+        XCTAssertEqual(writer.readSnapshot()?.latestFromPartner?.memorySnippet, "Arrived from sync.")
+    }
 }

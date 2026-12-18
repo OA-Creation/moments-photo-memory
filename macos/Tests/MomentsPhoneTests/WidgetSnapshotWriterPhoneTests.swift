@@ -302,5 +302,56 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         }
         await preCancelled.value
         XCTAssertEqual(preCancelProbe.refreshCalls, 0)
+
+        // 4. Cold background start with triggerInitialRefresh: true overlaps leading refresh with refreshNow() without livelock.
+        let overlapRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moments-phone-bg-overlap-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: overlapRoot) }
+        let overlapSuite = "moments-phone-bg-overlap-\(UUID().uuidString)"
+        let overlapDefaults = try XCTUnwrap(UserDefaults(suiteName: overlapSuite))
+        defer { overlapDefaults.removePersistentDomain(forName: overlapSuite) }
+        let overlapProbe = Probe()
+        let overlapWriter = WidgetSnapshotWriter(
+            containerURL: overlapRoot, defaults: overlapDefaults, defaultsSuiteName: overlapSuite,
+            reloadTimelines: { overlapProbe.incReload() }
+        )
+        let overlapCal = cal
+        let overlapCoord = WidgetSnapshotCoordinator(
+            writer: overlapWriter, authorNamesDefaults: overlapDefaults, minimumInterval: 30,
+            now: { now }, calendar: { overlapCal },
+            thumbnailLoader: { _ in
+                overlapProbe.markStarted()
+                try? await Task.sleep(for: .milliseconds(60))
+                return nil
+            }
+        )
+        defer { overlapCoord.stop() }
+        let overlapApp = PhoneApp(
+            launch: launch,
+            openSession: { _ in
+                let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
+                let photo = MediaItem(id: "bg-overlap-photo", captureDate: now, title: "Ferry", localDayKey: "2026-12-17")
+                session.container.mainContext.insert(photo)
+                session.container.mainContext.insert(Memory(
+                    id: "bg-overlap-mem", text: "Boarded on time.", author: .partner,
+                    authorAccountID: "partner-bg", createdAt: now, updatedAt: now, mediaItem: photo
+                ))
+                try session.container.mainContext.save()
+                overlapCoord.configure(container: session.container, triggerInitialRefresh: true)
+                return session
+            },
+            refreshWidgetSnapshot: {
+                let deadline = Date().addingTimeInterval(5)
+                while !overlapProbe.loaderStarted && Date() < deadline {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                overlapProbe.incCalls()
+                return await overlapCoord.refreshNow()
+            }
+        )
+        await overlapApp.refreshInBackground()
+        XCTAssertEqual(overlapProbe.refreshCalls, 1)
+        XCTAssertEqual(overlapProbe.reloads, 2)
+        XCTAssertEqual(overlapWriter.readSnapshot()?.latestFromPartner?.memoryID, "bg-overlap-mem")
     }
 }
