@@ -179,6 +179,11 @@ private struct PhoneSessionView: View {
                 endRoutePushFreeze()
             }
         }
+        .onChange(of: session.daily.quickSend?.activeUndoBanner?.draftID) { (_: String?, draftID: String?) in
+            if draftID == nil {
+                router.clearUndoRecentLocalDeck()
+            }
+        }
         .onDisappear {
             endRoutePushFreeze()
         }
@@ -354,7 +359,21 @@ private struct PhoneSessionView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let toast = partnerToast {
+            if session.daily.isDailyCirclesEnabled, let undoBanner = session.daily.quickSend?.activeUndoBanner {
+                UndoSendBanner(
+                    state: undoBanner,
+                    avatars: PhoneDailyUndoBannerAvatars.resolve(
+                        for: undoBanner,
+                        selfFace: selfFace,
+                        partnerFace: partnerFace
+                    )
+                ) {
+                    handleUndoDailySend()
+                }
+                .padding(.horizontal, PhoneMetrics.screenInset)
+                .padding(.bottom, bottomInset)
+                .transition(toastTransition)
+            } else if let toast = partnerToast {
                 RecentPartnerToastView(
                     arrival: toast.arrival,
                     partnerName: partnerName,
@@ -454,6 +473,16 @@ private struct PhoneSessionView: View {
         }
     }
 
+    private func handleUndoDailySend() {
+        guard let restored = session.daily.quickSend?.undoActiveSend() else { return }
+        PhoneDailyUndoRestorer.restore(
+            restored: restored,
+            shelf: session.shelf,
+            actions: session.actions,
+            router: router
+        )
+    }
+
     private func openPartnerToast(_ toast: PhonePartnerToastPresentation) {
         session.actions.markRecentActivitiesRead(toast.activityIDs)
         withAnimation(Motion.fadeOut) {
@@ -500,10 +529,11 @@ private struct PhoneSessionView: View {
                         .phoneInteractivePopEnabled()
                         .phoneSidewaysSwipeGuard()
                 }
-            case .recentLocalPhoto(let localPhotoID):
+            case .recentLocalPhoto(let localPhotoID, let opensForWriting):
                 WritingPage(
                     photoID: localPhotoID,
                     memoryID: nil,
+                    opensForWriting: opensForWriting,
                     localDeck: router.recentLocalDeck
                 )
                 .phoneInteractivePopEnabled()
@@ -512,6 +542,51 @@ private struct PhoneSessionView: View {
         .overlay(alignment: .top) {
             StatusLayer(topPadding: PhoneMetrics.control + 12)
         }
+    }
+}
+
+/// Resolves face avatars for `UndoSendBanner`: only passes couple face photos when
+/// the active daily send targets `[.couple]` exclusively — never for a single friend
+/// circle or multi-circle send.
+enum PhoneDailyUndoBannerAvatars {
+    static func resolve(
+        for state: UndoSendBannerState,
+        selfFace: Image?,
+        partnerFace: Image?
+    ) -> [Image] {
+        guard state.isCoupleOnly else { return [] }
+        return [selfFace, partnerFace].compactMap { $0 }
+    }
+}
+
+/// Restores a daily-sent draft into `WritingPage` when the person taps "Undo Send"
+/// within the 5-second countdown window, including local-only Recent photos whose
+/// `recentLocalDeck` was released when `WritingPage` dismissed.
+enum PhoneDailyUndoRestorer {
+    @MainActor
+    @discardableResult
+    static func restore(
+        restored: DailySendDraft,
+        shelf: ChapterShelf,
+        actions: PhoneActions,
+        router: PhoneRouter
+    ) -> Bool {
+        guard let photoID = restored.photosLocalIdentifier, !photoID.isEmpty else { return false }
+        if shelf.photo(id: photoID) != nil {
+            actions.restoreDraftForDailyUndo(restored.remarkText, for: photoID)
+            let route = PhoneRoute.photo(photoID, memoryID: nil, opensForWriting: true)
+            if router.rootPath.last != route {
+                router.rootPath.append(route)
+            }
+            return true
+        }
+        if let deck = router.consumeRecentLocalDeckForUndo(draftID: restored.id) ?? router.recentLocalDeck,
+           let deckPhoto = deck.photo(for: photoID) {
+            deck.saveDraft(restored.remarkText, for: deckPhoto, actions: actions)
+            router.openRecentLocalPhoto(photoID, deck: deck, opensForWriting: true)
+            return true
+        }
+        return false
     }
 }
 
@@ -774,7 +849,7 @@ enum PhonePartnerActivityTracker {
         switch router.rootPath.last {
         case .photo(let currentID, _, _):
             return currentID == photoID
-        case .recentLocalPhoto(let localID):
+        case .recentLocalPhoto(let localID, _):
             return localID == photoID || router.recentLocalDeck?.photo(for: localID)?.libraryPhotoID == photoID
         case .chapter, .dailyFeed, nil:
             return false

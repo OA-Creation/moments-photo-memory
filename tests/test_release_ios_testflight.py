@@ -126,6 +126,8 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
             "xcrun altool --validate-app --type ios",
             "xcrun altool --upload-app --type ios",
             "ITSAppUsesNonExemptEncryption",
+            "NSPhotoLibraryUsageDescription",
+            "NSMicrophoneUsageDescription",
             "PrivacyInfo.xcprivacy",
             "Assets.car",
             "embedded.mobileprovision",
@@ -203,6 +205,20 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
         self.assertEqual(entitlements["aps-environment"], "$(MOMENTS_APS_ENVIRONMENT)")
         self.assertIn("$(AppIdentifierPrefix)com.momentsphotomemory.Moments", entitlements["keychain-access-groups"])
         self.assertEqual(entitlements["com.apple.security.application-groups"], ["$(MOMENTS_APP_GROUP)"])
+        # iOS needs no Mac Hardened Runtime audio-input entitlement and no background audio mode.
+        self.assertNotIn("com.apple.security.device.audio-input", entitlements)
+        self.assertNotIn("audio", info.get("UIBackgroundModes", []))
+
+        privacy_path = MACOS / "Sources" / "MomentsPhone" / "App" / "PrivacyInfo.xcprivacy"
+        with open(privacy_path, "rb") as handle:
+            phone_privacy = plistlib.load(handle)
+        self.assertIs(phone_privacy["NSPrivacyTracking"], False)
+        collected = [entry["NSPrivacyCollectedDataType"] for entry in phone_privacy["NSPrivacyCollectedDataTypes"]]
+        self.assertEqual(collected, ["NSPrivacyCollectedDataTypeCoarseLocation"])
+        privacy_text = privacy_path.read_text(encoding="utf-8")
+        self.assertIn("voice recordings", privacy_text)
+        self.assertIn("voice transcription runs strictly on-device", privacy_text)
+        self.assertIn('[[ -n "$(plist_val NSMicrophoneUsageDescription)" ]]', self.workflow)
 
         with open(MACOS / "Config" / "MomentsShareExtension-Info.plist", "rb") as handle:
             ext_info = plistlib.load(handle)

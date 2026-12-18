@@ -130,7 +130,7 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
-            container: container, shelf: shelf, sharing: sharing,
+            container: container, shelf: shelf, status: status, sharing: sharing,
             previews: dailyPreviews, pendingStoreURL: dailySendPendingStoreURL,
             defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
@@ -197,7 +197,7 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
-            container: container, shelf: shelf, sharing: sharing,
+            container: container, shelf: shelf, status: status, sharing: sharing,
             previews: dailyPreviews, pendingStoreURL: dailySendPendingStoreURL,
             defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
@@ -210,7 +210,7 @@ final class PhoneSession {
     #endif
 
     private static func makeDailyStore(
-        container: ModelContainer, shelf: ChapterShelf, sharing: SharingController?,
+        container: ModelContainer, shelf: ChapterShelf, status: PhoneStatus, sharing: SharingController?,
         previews: SharedPreviewFiles?, pendingStoreURL: URL? = nil, defaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in }
@@ -222,6 +222,7 @@ final class PhoneSession {
                 return shelf?.sharedChapterIDs.map(SharingScope.selectedTrips) ?? .wholeLibrary
             },
             dailyCirclesEnabled: dailyCirclesEnabled,
+            isAccountLocked: { [weak status] in status?.connection == .otherAccount },
             onLocalSave: onLocalSave
         )
         store.quickSend = PhoneDailyQuickSend(
@@ -549,6 +550,7 @@ final class PhoneSession {
         if !LibraryOwnership.maySync(owner: library.owner, account: mark) {
             if status.connection != .otherAccount {
                 status.connection = .otherAccount
+                daily.lockForForeignAccountSwitch()
                 if status.invitationState == .pending { status.invitationState = .idle }
                 translationCoordinator.resetCache()
                 TranslationSyncBridge.invalidateSharedForShareOrAccountReset()
@@ -606,6 +608,7 @@ final class PhoneSession {
             } else {
                 if status.connection != .otherAccount {
                     status.connection = .otherAccount
+                    daily.lockForForeignAccountSwitch()
                     if status.invitationState == .pending { status.invitationState = .idle }
                     MomentsLog.notice(.sharing, "phone-library-of-another-account")
                 }
@@ -1037,6 +1040,9 @@ final class PhoneSession {
                 transitionGate: nil
             )
         }
+        if arguments.contains("-MomentsPhoneUITestPersonBindings") {
+            try Self.seedPersonBindingSamples(context: container.mainContext, includeDailyBindings: isDailyEnabled())
+        }
         let session = PhoneSession(
             container: container,
             store: store,
@@ -1054,9 +1060,48 @@ final class PhoneSession {
             demo: demo
         )
         if startsStore {
+            if arguments.contains("-MomentsPhoneUITestPersonBindings") {
+                session.people.refresh()
+            }
             session.daily.refresh()
         }
         return session
+    }
+
+    private static func seedPersonBindingSamples(context: ModelContext, includeDailyBindings: Bool) throws {
+        if try context.fetch(FetchDescriptor<Person>()).isEmpty {
+            let items = try context.fetch(FetchDescriptor<MediaItem>(sortBy: [SortDescriptor(\.id)]))
+            for (index, spec) in [("demo-person-me", "Taylor"), ("demo-person-alex", "Alex"), ("demo-person-sam", "Sam"), ("demo-person-robin", "Robin")].enumerated() {
+                context.insert(Person(id: spec.0, name: spec.1))
+                if index < items.count {
+                    context.insert(FaceObservation(id: "demo-binding-face-\(index + 1)", mediaID: items[index].id, rect: (0.35, 0.3, 0.3, 0.3), embedding: Data(), cropData: Data(), quality: 1, personID: spec.0, confirmed: true))
+                }
+            }
+        }
+        let relationMap: [String: String] = [
+            "demo-person-me": PersonRelation.kind(.me).storedValue,
+            "demo-person-alex": PersonRelation.kind(.partner).storedValue,
+            "demo-person-sam": PersonRelation.kind(.friend).storedValue,
+            "demo-person-robin": PersonRelation.kind(.mother).storedValue,
+        ]
+        if let encoded = LibraryDecisions.encode(relationMap) {
+            let relKey = PeopleDecisionKeys.relations
+            var d = FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key == relKey }); d.fetchLimit = 1
+            if let existing = try context.fetch(d).first { existing.value = encoded; existing.updatedAt = .now }
+            else { context.insert(LocalDecision(key: relKey, value: encoded, updatedAt: .now)) }
+        }
+        if includeDailyBindings {
+            let existingCircles = Set(try context.fetch(FetchDescriptor<DailyCircle>()).map(\.id))
+            for (id, name) in [("demo-circle-friends", "Friends"), ("demo-circle-family", "Family")] where !existingCircles.contains(id) {
+                context.insert(DailyCircle(id: id, zoneName: "moments-circle-\(id)", name: name, kind: .group))
+            }
+            let relations = PersonRelations(stored: relationMap), now = Date(timeIntervalSince1970: 1_750_000_000)
+            var initial = try PersonRecipientBindings().setting(.partner, autoSend: true, for: "demo-person-alex", relation: relations.relation(of: "demo-person-alex"), updatedAt: now)
+            initial = try initial.setting(.circle("demo-circle-friends"), autoSend: false, for: "demo-person-sam", relation: relations.relation(of: "demo-person-sam"), updatedAt: now)
+            PersonBindingStore.write(initial, in: context, now: now)
+        }
+        try context.save()
+        LibraryDecisions.shared.applyPersistedValue(relationMap, forKey: PeopleDecisionKeys.relations, container: context.container)
     }
 
     private static func seedTranslationSamples(context: ModelContext) throws {

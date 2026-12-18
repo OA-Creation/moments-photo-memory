@@ -72,17 +72,17 @@ class PhoneTourCase: PhoneUITestCase {
     // MARK: For the page files
 
     /// Starts this file's group and opens the app in the tour's language.
-    func begin(_ group: String, _ title: String, scenario: String? = nil, open link: String? = nil) {
+    func begin(_ group: String, _ title: String, scenario: String? = nil, open link: String? = nil, more: [String] = []) {
         self.group = group
         groupTitle = title
-        relaunch(scenario: scenario, open: link)
+        relaunch(scenario: scenario, open: link, more: more)
     }
 
     /// Opens the app again, in another state or on another page, within the
     /// same group.
-    func relaunch(scenario: String? = nil, open link: String? = nil) {
+    func relaunch(scenario: String? = nil, open link: String? = nil, more: [String] = []) {
         if app.state != .notRunning { app.terminate() }
-        launch(scenario: scenario, open: link, language: language)
+        launch(scenario: scenario, open: link, language: language, more: more)
     }
 
     /// The whole screen as it is now.

@@ -148,6 +148,7 @@ struct CircleSharingContext {
     let setZonePendingDeletion: @MainActor (_ pending: Bool, _ zoneID: CKRecordZone.ID) async throws -> Void
     var setCircleArrivalsSuppressed: (@MainActor (_ suppressed: Bool, _ zoneID: CKRecordZone.ID, _ isSharedDatabase: Bool) async -> Void)? = nil
     let scheduleSync: @MainActor (_ readZone: Bool) -> Void
+    var notePhoneSave: @MainActor (_ saved: Set<SyncRecordKey>, _ deleted: Set<SyncRecordKey>) -> Void = { _, _ in }
 }
 
 /// Manages daily circle (`moments-circle-*`) lifecycle behind ``DailyCirclesFlag``,
@@ -365,7 +366,22 @@ final class CircleSharingManager {
         _ = try? await context.unregisterSlot(zoneID, isSharedDatabase, true)
         try? SyncStateStore(folder: SyncStateStore.circleEngineFolder(accountFolder: context.accountFolder, circleID: circleID)).reset()
         Self.removeAccountIndex(circleID: circleID, accountFolder: context.accountFolder)
-        return try Self.purgeLocalCircleData(circleID: circleID, in: context.modelContainer)
+        let hadCircleBindings = PersonBindingStore.bindings(in: ModelContext(context.modelContainer))
+            .values.values.contains { $0.target == .circle(circleID) }
+        let purged = try Self.purgeLocalCircleData(circleID: circleID, in: context.modelContainer)
+        if hadCircleBindings {
+            if context.phonePushOnly {
+                let updatedBindings = PersonBindingStore.bindings(in: ModelContext(context.modelContainer))
+                let syncKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
+                context.notePhoneSave(
+                    updatedBindings.isEmpty ? [] : [syncKey],
+                    updatedBindings.isEmpty ? [syncKey] : []
+                )
+            } else {
+                context.scheduleSync(false)
+            }
+        }
+        return purged
     }
     @discardableResult
     static func purgeLocalCircleData(circleID: String, in container: ModelContainer) throws -> Int {
@@ -377,8 +393,15 @@ final class CircleSharingManager {
             for reaction in try context.fetch(FetchDescriptor<DailyReaction>()) where momentIDs.contains(reaction.dailyMomentID) { context.delete(reaction) }
             for moment in moments { context.delete(moment) }
         }
-        for circle in try context.fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == validID })) { context.delete(circle) }
+        let deletedCircles = try context.fetch(FetchDescriptor<DailyCircle>(predicate: #Predicate { $0.id == validID }))
+        for circle in deletedCircles { context.delete(circle) }
+        let (updatedBindings, bindingsChanged) = PersonBindingStore.removeCircleBindings(circleID: validID, in: context)
         try context.save()
+        if bindingsChanged {
+            PersonBindingStore.notifyBindingsChangedInStore(updatedBindings, container: container)
+        } else if !deletedCircles.isEmpty {
+            NotificationCenter.default.post(name: .libraryDecisionChanged, object: PeopleDecisionKeys.recipientBindings)
+        }
         return moments.count
     }
     static func validateCircleID(_ rawID: String) throws -> String {

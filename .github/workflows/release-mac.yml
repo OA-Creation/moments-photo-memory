@@ -601,6 +601,8 @@ jobs:
           fi
           [[ "$(entitlement com.apple.security.personal-information.photos-library)" == "true" ]] \
             || { echo "::error::Signed app has no Photos library entitlement."; exit 1; }
+          [[ "$(entitlement com.apple.security.device.audio-input)" == "true" ]] \
+            || { echo "::error::Signed app has no microphone (audio-input) entitlement."; exit 1; }
           signed_container_env="$(entitlement com.apple.developer.icloud-container-environment)"
           signed_aps_env="$(entitlement com.apple.developer.aps-environment)"
           [[ "${signed_container_env:-Production}" == "Production" ]] \
@@ -615,6 +617,8 @@ jobs:
             || { echo "::error::CFBundleIdentifier is $built_id, expected $bundle_id."; exit 1; }
           [[ "$built_ver" == "$VERSION" && "$built_build" == "$BUILD_NUMBER" ]] \
             || { echo "::error::Built version is $built_ver ($built_build), expected $VERSION ($BUILD_NUMBER)."; exit 1; }
+          [[ -n "$(/usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist" 2>/dev/null || true)" ]] \
+            || { echo "::error::Info.plist has no NSMicrophoneUsageDescription."; exit 1; }
 
           # Verify embedded Mac app extensions (MomentsMacWidgets.appex and any future .appex).
           mac_widget_appex="$app/Contents/PlugIns/MomentsMacWidgets.appex"
