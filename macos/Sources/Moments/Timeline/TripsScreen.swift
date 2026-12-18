@@ -4655,7 +4655,9 @@ private struct TripDetailView: View {
             }
         }
         .task(id: chapterCommentsKey) {
-            let memoryIDs = Set(trip.orderedItems.flatMap { $0.memories.map(\.memoryID).filter { !$0.isEmpty } })
+            let memoryIDs = Set(trip.orderedItems.flatMap {
+                $0.unmaskedMemories(surface: .chapterRead).map(\.memoryID).filter { !$0.isEmpty }
+            })
             guard !memoryIDs.isEmpty else {
                 commentsByMemoryID = [:]
                 return
@@ -5287,10 +5289,13 @@ struct TripPlaceBlock: View {
             ForEach(entry.memories) { memory in
                 let refID = memory.memoryID.isEmpty ? memory.id : memory.memoryID
                 let ref = ChapterEpigraphStore.photoRef(refID)
-                let isEpigraph = epigraphRef == ref
+                let display = ChapterFeaturedMemoryDisplay.resolve(memory, among: entry.memories)
+                let isEpigraph = display.allowsEpigraph && epigraphRef == ref
                 let authorLabel = AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName)
                 let accent = memory.isOwn ? Paper.accent : Paper.partner
-                let threads = commentsByMemoryID[memory.memoryID].map(ChapterCommentThread.threads) ?? []
+                let threads = display.showsComments
+                    ? (commentsByMemoryID[memory.memoryID].map(ChapterCommentThread.threads) ?? [])
+                    : []
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .center, spacing: 6) {
@@ -5308,15 +5313,33 @@ struct TripPlaceBlock: View {
                             .foregroundStyle(accent)
                         Spacer(minLength: 4)
                     }
-                    if memory.isOwn {
-                        Text(memory.text)
+                    if display.isMasked {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "envelope")
+                                .font(.caption)
+                                .foregroundStyle(Paper.partner)
+                                .inlineIcon()
+                                .accessibilityHidden(true)
+                            Text(display.text)
+                                .font(.caption)
+                                .foregroundStyle(Paper.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("trips.featuredMemory.masked.\(refID)")
+                    } else if memory.isOwn {
+                        Text(display.text)
                             .font(PaperType.memory)
                             .foregroundStyle(Paper.ink)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
                         TranslatedTextBlock(
                             itemID: refID,
-                            text: memory.text,
+                            text: display.text,
                             author: .partner,
                             glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
                             presentation: .expanded,
@@ -5351,7 +5374,7 @@ struct TripPlaceBlock: View {
                     Button { onOpen(entry.item.id) } label: {
                         Label(String(localized: "Open photo"), systemImage: "photo")
                     }
-                    if let onToggleEpigraph {
+                    if display.allowsEpigraph, let onToggleEpigraph {
                         Divider()
                         Button {
                             onToggleEpigraph(ref)
@@ -6042,7 +6065,8 @@ enum ChapterEpigraphStore {
     static func resolve(
         ref: String?,
         trip: TimelineTrip,
-        collectionMemories: [CollectionMemory]
+        collectionMemories: [CollectionMemory],
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> ChapterEpigraph? {
         guard let ref, !ref.isEmpty else { return nil }
         if ref.hasPrefix("collection:") {
@@ -6065,6 +6089,7 @@ enum ChapterEpigraphStore {
             let targetID = String(ref.dropFirst("photo:".count))
             for item in trip.orderedItems {
                 for snippet in item.memories where (snippet.memoryID.isEmpty ? snippet.id : snippet.memoryID) == targetID {
+                    guard !item.isMasked(snippet, surface: .chapterRead, enabled: ritualsEnabled) else { return nil }
                     let trimmed = snippet.text.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !trimmed.isEmpty else { return nil }
                     return ChapterEpigraph(
@@ -6203,6 +6228,41 @@ struct ChapterCommentThread: Identifiable, Equatable {
             }
         }
         return roots.map { ChapterCommentThread(root: $0, replies: replies[$0.id] ?? []) }
+    }
+}
+
+/// Resolved display state for one photo memory in `TripsScreen.featuredMemoryColumn`,
+/// backed by `BlindBoxVisibility` (`BlindBoxRules`) on `.chapterRead`.
+struct ChapterFeaturedMemoryDisplay: Equatable, Sendable {
+    let isMasked: Bool
+    let text: String
+    let showsComments: Bool
+    let allowsEpigraph: Bool
+
+    static func resolve(
+        _ memory: TimelineMemorySnippet,
+        among siblings: [TimelineMemorySnippet],
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> ChapterFeaturedMemoryDisplay {
+        if BlindBoxVisibility.shouldMask(
+            memory,
+            among: siblings,
+            surface: .chapterRead,
+            enabled: ritualsEnabled
+        ) {
+            return ChapterFeaturedMemoryDisplay(
+                isMasked: true,
+                text: BlindBoxVisibility.sealedPartnerPlaceholder,
+                showsComments: false,
+                allowsEpigraph: false
+            )
+        }
+        return ChapterFeaturedMemoryDisplay(
+            isMasked: false,
+            text: memory.text,
+            showsComments: true,
+            allowsEpigraph: true
+        )
     }
 }
 
