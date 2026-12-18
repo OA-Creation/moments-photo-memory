@@ -492,6 +492,13 @@ private struct PhoneSessionView: View {
             case .photo(let photoID, let memoryID, let opensForWriting):
                 WritingPage(photoID: photoID, memoryID: memoryID, opensForWriting: opensForWriting)
                     .phoneInteractivePopEnabled()
+            case .recentLocalPhoto(let localPhotoID):
+                WritingPage(
+                    photoID: localPhotoID,
+                    memoryID: nil,
+                    localDeck: router.recentLocalDeck
+                )
+                .phoneInteractivePopEnabled()
             }
         }
         .overlay(alignment: .top) {
@@ -756,10 +763,14 @@ enum PhonePartnerActivityTracker {
 
     @MainActor
     static func isViewingPhoto(_ photoID: String, on router: PhoneRouter) -> Bool {
-        if case .photo(let currentID, _, _) = router.rootPath.last {
+        switch router.rootPath.last {
+        case .photo(let currentID, _, _):
             return currentID == photoID
+        case .recentLocalPhoto(let localID):
+            return localID == photoID || router.recentLocalDeck?.photo(for: localID)?.libraryPhotoID == photoID
+        case .chapter, nil:
+            return false
         }
-        return false
     }
 
     @MainActor
