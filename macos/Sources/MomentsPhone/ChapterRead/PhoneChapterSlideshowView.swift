@@ -396,6 +396,7 @@ struct PhoneChapterSlideshowView: View {
                 model.isAtEnd ? String(localized: "Close", table: "Review") : String(localized: "End Slideshow", table: "Review"),
                 symbol: "xmark", glass: .regular, iconOnly: true, action: onClose
             )
+            .fixedSize()
             .accessibilityIdentifier("slideshow.close")
             Spacer(minLength: 8)
             if !model.isAtEnd {
@@ -414,6 +415,7 @@ struct PhoneChapterSlideshowView: View {
             } else { Color.clear.frame(width: PhoneMetrics.control, height: 1) }
         }
         .padding(.horizontal, PhoneMetrics.screenInset).padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
     }
 
     private var resolvedChapterTitle: String {
@@ -577,7 +579,7 @@ struct PhoneChapterSlideshowView: View {
                 }
                 .frame(height: 5)
             }
-            .frame(minWidth: 28, maxWidth: .infinity).accessibilityHidden(true).accessibilityIdentifier("slideshow.progress")
+            .frame(minWidth: 28, maxWidth: .infinity).accessibilityIdentifier("slideshow.progress").accessibilityHidden(true)
 
             Menu {
                 Section(String(localized: "Background Music", table: "Review")) {
