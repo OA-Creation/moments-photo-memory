@@ -125,6 +125,7 @@ struct ChapterReadPage: View {
     @State private var isLoadingFilm = false
     @State private var playingFilm: ChapterFilmPlaybackItem?
     @State private var filmLoadFailed = false
+    @State private var isShowingStoryCard = false
 
     private let scrollSpaceName = "chapter.read.scroll"
 
@@ -447,7 +448,8 @@ struct ChapterReadPage: View {
                 hasManualCover: hasManualCover,
                 onUseAutomaticCover: {
                     shelf.setChapterCover(nil, forChapter: chapter.id)
-                }
+                },
+                onMakeStoryCard: { isShowingStoryCard = true }
             )
         }
         .background(Paper.canvas.ignoresSafeArea())
@@ -480,6 +482,15 @@ struct ChapterReadPage: View {
                 _ = shelf.saveCollectionMemory(scope: target.scope, scopeKey: target.scopeKey, text: text)
             }
             .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $isShowingStoryCard) {
+            PhoneStoryCardSheet(
+                chapterTitle: chapter.name,
+                coverPhotoID: resolvedCoverID,
+                coverFocus: resolvedCoverFocus,
+                input: makeStoryCardInput(for: chapter, tripMemories: tripMemories, placeName: chapterPlaceName)
+            )
+            .presentationDetents([.fraction(0.75), .large])
         }
         .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
             _ = shelf.renameChapter(id: target.id, to: updatedName)
@@ -558,6 +569,25 @@ struct ChapterReadPage: View {
     }
 
     // MARK: Pure view-model projections
+
+    private func makeStoryCardInput(
+        for chapter: TimelineTrip,
+        tripMemories: [ChapterReadCollectionMemory],
+        placeName: String?
+    ) -> StoryCardInput {
+        var quotes = tripMemories.map { StoryCardQuoteCandidate(text: $0.text, isOwn: $0.isOwn, isChapterMemory: true) }
+        for item in chapter.orderedItems {
+            for mem in item.memories {
+                quotes.append(StoryCardQuoteCandidate(text: mem.text, isOwn: mem.isOwn, isChapterMemory: false))
+            }
+        }
+        let dateText = chapter.chapterDays(calendar: calendar).map { ChapterDateRange.text($0, locale: locale) } ?? ""
+        let statsText = String(localized: "count.photos", defaultValue: "\(chapter.media.photos) photos")
+        return StoryCardInput(
+            title: chapter.name, dateRangeText: dateText, statsText: statsText,
+            placeName: placeName, myName: myName, partnerName: partnerName, quotes: quotes
+        )
+    }
 
     private func coverSubtitle(for chapter: TimelineTrip) -> String {
         var parts: [String] = []
@@ -663,6 +693,7 @@ private struct ChapterReadScrollAwareTopBar: View {
     var onWriteTripMemory: (() -> Void)? = nil
     var hasManualCover: Bool = false
     var onUseAutomaticCover: (() -> Void)? = nil
+    var onMakeStoryCard: (() -> Void)? = nil
 
     var body: some View {
         ChapterReadTopBar(
@@ -677,7 +708,8 @@ private struct ChapterReadScrollAwareTopBar: View {
             onRename: onRename,
             onWriteTripMemory: onWriteTripMemory,
             hasManualCover: hasManualCover,
-            onUseAutomaticCover: onUseAutomaticCover
+            onUseAutomaticCover: onUseAutomaticCover,
+            onMakeStoryCard: onMakeStoryCard
         )
     }
 }

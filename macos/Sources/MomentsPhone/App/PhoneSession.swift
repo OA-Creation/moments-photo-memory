@@ -24,6 +24,7 @@ final class PhoneSession {
     let actions: PhoneActions
     let people: PhonePeople
     let daily: PhoneDailyStore
+    let exportService: PhoneExportService
     let translationSessionHost: TranslationSessionHostController
     let translationCoordinator: TranslationCoordinator
     /// Sharing and sync; nil for an in-memory library, which never reaches
@@ -131,6 +132,7 @@ final class PhoneSession {
             previews: dailyPreviews, defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
         )
+        exportService = PhoneExportService(container: container, store: store, shelf: shelf, thumbnails: thumbnails)
         status.onRetryJoining = { [weak self] in
             await self?.retryJoining()
         }
@@ -195,6 +197,7 @@ final class PhoneSession {
             previews: dailyPreviews, defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
         )
+        exportService = PhoneExportService(container: container, store: store, shelf: shelf, thumbnails: thumbnails)
         status.onRetryJoining = { [weak self] in
             await self?.retryJoining()
         }
