@@ -51,12 +51,12 @@ final class ChapterReadTourUITests: PhoneTourCase {
 
         if let slideshowButton = find("chapter.slideshow", timeout: 5) {
             slideshowButton.tap()
-            shot("05", "篇章回忆放映", when: "slideshow.root", else: "点放映后没有打开篇章放映")
+            shot("06", "篇章回忆放映", when: "slideshow.root", else: "点放映后没有打开篇章放映")
             if let closeButton = find("slideshow.close", timeout: 5) {
                 closeButton.tap()
             }
         } else {
-            missing("05", "篇章回忆放映", "篇章封面右上没有放映按钮")
+            missing("06", "篇章回忆放映", "篇章封面右上没有放映按钮")
         }
 
         finish()
