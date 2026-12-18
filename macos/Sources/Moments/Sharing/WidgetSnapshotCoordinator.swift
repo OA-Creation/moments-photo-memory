@@ -42,7 +42,7 @@ final class WidgetSnapshotCoordinator {
     ) {
         self.writer = writer; self.authorNamesDefaults = authorNamesDefaults
         self.minimumInterval = minimumInterval; self.now = now; self.calendar = calendar
-        self.thumbnailLoader = thumbnailLoader ?? Self.defaultThumbnailLoader
+        self.thumbnailLoader = thumbnailLoader ?? { await Self.defaultThumbnailLoader($0) }
     }
 
     func configure(container: ModelContainer, authorNamesDefaults: UserDefaults? = nil, triggerInitialRefresh: Bool = true) {
@@ -61,12 +61,13 @@ final class WidgetSnapshotCoordinator {
         Task { await debouncer.request() }
     }
 
-    func stop() {
+    func stop(clearSnapshot: Bool = false) {
         configGeneration &+= 1
         container = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers.removeAll()
         activeRefresh?.task.cancel(); activeRefresh = nil
+        if clearSnapshot { writer.clearSnapshot() } else { writer.invalidatePendingWrites() }
         resumeRefreshWaiters()
         if let debouncer { self.debouncer = nil; Task { await debouncer.cancel() } }
     }
@@ -119,6 +120,7 @@ final class WidgetSnapshotCoordinator {
 
     private func performRefresh(container: ModelContainer) async -> Bool {
         guard !Task.isCancelled else { return false }
+        let writeEpoch = writer.currentWriteEpoch
         let myRaw = authorNamesDefaults.string(forKey: AuthorNames.myNameKey) ?? ""
         let partnerRaw = authorNamesDefaults.string(forKey: AuthorNames.partnerNameKey) ?? ""
         let defaultMy = AuthorNames.label(isOwn: true, myName: "", partnerName: "")
@@ -155,7 +157,7 @@ final class WidgetSnapshotCoordinator {
                 now: currentNow, calendar: currentCalendar, privacyPolicy: policy,
                 thumbnailFilenameForPhotoID: { id in WidgetSnapshotBuilder.thumbnailFilename(forPhotoID: id).flatMap { available.contains($0) ? $0 : nil } }
             )
-            return writer.write(snapshot: snapshot, thumbnailDataByFilename: thumbs)
+            return writer.write(snapshot: snapshot, thumbnailDataByFilename: thumbs, expectedEpoch: writeEpoch)
         }
         return await withTaskCancellationHandler { await writeTask.value } onCancel: { writeTask.cancel() }
     }
@@ -259,7 +261,11 @@ final class WidgetSnapshotCoordinator {
         return nil
     }
 
-    private static func defaultThumbnailLoader(_ source: ThumbnailSource) async -> CGImage? {
+    private nonisolated static func defaultThumbnailLoader(_ source: ThumbnailSource) async -> CGImage? {
+        await loadDefaultThumbnail(source)
+    }
+
+    private static func loadDefaultThumbnail(_ source: ThumbnailSource) async -> CGImage? {
         guard let image = await ThumbnailCache.shared.image(
             for: source, width: WidgetSnapshotWriter.maxThumbnailDimension,
             height: (WidgetSnapshotWriter.maxThumbnailDimension * 3) / 4, allowNetworkAccess: false, priority: .utility

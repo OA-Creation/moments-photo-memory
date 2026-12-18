@@ -354,4 +354,164 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         XCTAssertEqual(overlapProbe.reloads, 2)
         XCTAssertEqual(overlapWriter.readSnapshot()?.latestFromPartner?.memoryID, "bg-overlap-mem")
     }
+
+    @MainActor
+    func testPhoneAccountSwitchOtherAccountAndMoveAsideClearWidgetsAndBlockRefreshes() async throws {
+        let baseTemp = FileManager.default.temporaryDirectory.standardizedFileURL
+        let root = baseTemp.appendingPathComponent("moments-phone-acct-switch-\(UUID().uuidString)", isDirectory: true)
+        XCTAssertTrue(root.standardizedFileURL.path.hasPrefix(baseTemp.path), "Test data must live inside temporaryDirectory")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let cal = utc
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 12))!
+
+        func makeOwnedLibrary(name: String, owner: String, defaults: UserDefaults, memoryID: String, secret: String) throws -> PhoneLibrary {
+            let folder = root.appendingPathComponent(name, isDirectory: true)
+            let lib = PhoneLibrary(folder: folder)
+            try lib.prepare()
+            try lib.apply(.adopt(owner))
+            do {
+                let container = try lib.open(notices: defaults)
+                let photo = MediaItem(id: "\(name)-photo", captureDate: now, title: "Secret", localDayKey: "2026-12-17")
+                container.mainContext.insert(photo)
+                container.mainContext.insert(Memory(
+                    id: memoryID, text: secret, author: .partner,
+                    authorAccountID: "partner-a", createdAt: now, updatedAt: now, mediaItem: photo
+                ))
+                try container.mainContext.save()
+            }
+            return lib
+        }
+
+        // 1. Optimistic fast-open (owner == lastSeen == mark-A) followed by CloudKit answering mark-B (.otherAccount):
+        //    must stop coordinator, wipe Account A's snapshot/thumbnails, and block foreground/background/save rewrites.
+        let suite1 = "moments-phone-acct-1-\(UUID().uuidString)"
+        let defaults1 = try XCTUnwrap(UserDefaults(suiteName: suite1))
+        defer { defaults1.removePersistentDomain(forName: suite1) }
+        defaults1.set("mark-A", forKey: PhoneAccount.lastSeenKey)
+        let lib1 = try makeOwnedLibrary(name: "lib1", owner: "mark-A", defaults: defaults1, memoryID: "acctA-m1", secret: "ACCOUNT_A_SECRET_1")
+        let writer1 = WidgetSnapshotWriter(
+            containerURL: root.appendingPathComponent("ag1", isDirectory: true),
+            defaults: defaults1, defaultsSuiteName: suite1, reloadTimelines: {}
+        )
+        let coord1 = WidgetSnapshotCoordinator(
+            writer: writer1, authorNamesDefaults: defaults1, minimumInterval: 0,
+            now: { now }, calendar: { cal }, thumbnailLoader: { _ in nil }
+        )
+        defer { coord1.stop() }
+        // Seed existing Account A snapshot in App Group.
+        let seedA = WidgetSnapshot(
+            generatedAt: now, calendarDayKey: "2026-12-17",
+            latestFromPartner: WidgetPartnerMomentItem(
+                id: "acctA-m1", photoID: "lib1-photo", memoryID: "acctA-m1",
+                authorInitial: "A", partnerDisplayName: "PartnerA",
+                memorySnippet: "ACCOUNT_A_SECRET_1", writtenAt: now
+            )
+        )
+        XCTAssertTrue(writer1.write(snapshot: seedA))
+        XCTAssertNotNil(writer1.readSnapshot())
+
+        let launch = PhoneLaunch(library: .inMemory, scenario: nil, link: nil, isUnitTestHost: false)
+        let app1 = PhoneApp(
+            launch: launch,
+            openSession: { _ in
+                try await PhoneSession.openOwn(
+                    library: lib1, defaults: defaults1,
+                    lookUp: {
+                        try? await Task.sleep(for: .milliseconds(30))
+                        return .signedIn("mark-B")
+                    },
+                    widgetSnapshotCoordinator: coord1
+                )
+            }
+        )
+        await app1.start()
+        let session1 = try XCTUnwrap(app1.session)
+        let settled1Deadline = Date().addingTimeInterval(5)
+        while session1.status.connection != .otherAccount && Date() < settled1Deadline {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(session1.status.connection, .otherAccount)
+        XCTAssertFalse(session1.allowsWidgetSnapshots)
+        XCTAssertNil(writer1.readSnapshot(), "Foreign account switch in settle() must clear Account A widget snapshot")
+        XCTAssertNil(writer1.readLockScreenSnapshot())
+
+        // Foreground, background, and SwiftData saves must never rewrite Account A's snapshot while in .otherAccount.
+        await app1.cameToFront()
+        await app1.refreshInBackground()
+        await app1.refreshWidgetSnapshotIfAllowed()
+        session1.container.mainContext.insert(Memory(
+            id: "acctA-after", text: "Should never write", author: .partner,
+            authorAccountID: "partner-a", createdAt: now.addingTimeInterval(60), updatedAt: now.addingTimeInterval(60)
+        ))
+        try session1.container.mainContext.save()
+        try? await Task.sleep(for: .milliseconds(40))
+        XCTAssertNil(writer1.readSnapshot(), "Blocked .otherAccount session must never rewrite widget snapshot")
+
+        // 2. Mid-session connected session switches account via handleForeignAccountDetected(mark:):
+        //    must clear active Account A snapshot and block further refreshes.
+        let suite2 = "moments-phone-acct-2-\(UUID().uuidString)"
+        let defaults2 = try XCTUnwrap(UserDefaults(suiteName: suite2))
+        defer { defaults2.removePersistentDomain(forName: suite2) }
+        defaults2.set("mark-A", forKey: PhoneAccount.lastSeenKey)
+        let lib2 = try makeOwnedLibrary(name: "lib2", owner: "mark-A", defaults: defaults2, memoryID: "acctA-m2", secret: "ACCOUNT_A_SECRET_2")
+        let writer2 = WidgetSnapshotWriter(
+            containerURL: root.appendingPathComponent("ag2", isDirectory: true),
+            defaults: defaults2, defaultsSuiteName: suite2, reloadTimelines: {}
+        )
+        let coord2 = WidgetSnapshotCoordinator(
+            writer: writer2, authorNamesDefaults: defaults2, minimumInterval: 0,
+            now: { now }, calendar: { cal }, thumbnailLoader: { _ in nil }
+        )
+        defer { coord2.stop() }
+        let session2 = try await PhoneSession.openOwn(
+            library: lib2, defaults: defaults2, lookUp: { .signedIn("mark-A") }, widgetSnapshotCoordinator: coord2
+        )
+        let connDeadline = Date().addingTimeInterval(5)
+        while session2.status.connection != .connected && Date() < connDeadline {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertEqual(session2.status.connection, .connected)
+        session2.configureWidgetSnapshots()
+        let wroteBeforeSwitch = await session2.refreshWidgetSnapshotNow()
+        XCTAssertTrue(wroteBeforeSwitch)
+        XCTAssertEqual(writer2.readSnapshot()?.latestFromPartner?.memoryID, "acctA-m2")
+
+        session2.handleForeignAccountDetected(mark: "mark-B")
+        XCTAssertEqual(session2.status.connection, .otherAccount)
+        XCTAssertNil(writer2.readSnapshot(), "Mid-session foreign account detection must clear widget snapshot")
+        XCTAssertNil(writer2.readLockScreenSnapshot())
+        session2.configureWidgetSnapshots()
+        let wroteAfterSwitch = await session2.refreshWidgetSnapshotNow()
+        XCTAssertFalse(wroteAfterSwitch)
+        XCTAssertNil(writer2.readSnapshot())
+
+        // 3. Launch library move-aside (library.apply(.moveAside)) must clear prior Account A App Group snapshot immediately.
+        let suite3 = "moments-phone-acct-3-\(UUID().uuidString)"
+        let defaults3 = try XCTUnwrap(UserDefaults(suiteName: suite3))
+        defer { defaults3.removePersistentDomain(forName: suite3) }
+        defaults3.set("mark-B", forKey: PhoneAccount.lastSeenKey)
+        let lib3 = try makeOwnedLibrary(name: "lib3", owner: "mark-A", defaults: defaults3, memoryID: "acctA-m3", secret: "ACCOUNT_A_SECRET_3")
+        let writer3 = WidgetSnapshotWriter(
+            containerURL: root.appendingPathComponent("ag3", isDirectory: true),
+            defaults: defaults3, defaultsSuiteName: suite3, reloadTimelines: {}
+        )
+        let coord3 = WidgetSnapshotCoordinator(
+            writer: writer3, authorNamesDefaults: defaults3, minimumInterval: 0,
+            now: { now }, calendar: { cal }, thumbnailLoader: { _ in nil }
+        )
+        defer { coord3.stop() }
+        XCTAssertTrue(writer3.write(snapshot: seedA))
+        XCTAssertNotNil(writer3.readSnapshot())
+
+        let session3 = try await PhoneSession.openOwn(
+            library: lib3, defaults: defaults3, lookUp: { .signedIn("mark-B") }, widgetSnapshotCoordinator: coord3
+        )
+        XCTAssertEqual(lib3.owner, "mark-B", "Library must have moved aside for Account B")
+        XCTAssertNil(writer3.readSnapshot(), "Moving another account's library aside must immediately clear App Group widget snapshot")
+        XCTAssertNil(writer3.readLockScreenSnapshot())
+        _ = session3
+    }
 }

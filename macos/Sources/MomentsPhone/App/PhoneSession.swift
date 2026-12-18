@@ -48,6 +48,7 @@ final class PhoneSession {
     private var defaults: UserDefaults = .standard
     private var network: NetworkWatch?
     private var accountObserver: NSObjectProtocol?
+    private var widgetSnapshotCoordinator: WidgetSnapshotCoordinator = .shared
     private var lookUp: @MainActor () async -> PhoneAccount.Check = { await PhoneAccount.lookUp() }
     private var acceptShare: AcceptShare = PhoneSession.acceptWithSharing
     /// True only when a unit test supplied a stand-in acceptor instead of
@@ -249,8 +250,10 @@ final class PhoneSession {
         defaults: UserDefaults = .standard,
         lookUp: (@MainActor () async -> PhoneAccount.Check)? = nil,
         acceptShare: AcceptShare? = nil,
-        dailyCirclesEnabled: (@MainActor () -> Bool)? = nil
+        dailyCirclesEnabled: (@MainActor () -> Bool)? = nil,
+        widgetSnapshotCoordinator: WidgetSnapshotCoordinator? = nil
     ) async throws -> PhoneSession {
+        let widgetCoordinator = widgetSnapshotCoordinator ?? .shared
         try library.prepare()
         let ask: @MainActor () async -> PhoneAccount.Check = lookUp ?? { await PhoneAccount.lookUp(defaults: defaults) }
         let lookup: Task<PhoneAccount.Check, Never> = Task { @MainActor in await ask() }
@@ -273,6 +276,7 @@ final class PhoneSession {
         if case .signedIn(let mark) = answer { account = mark }
         let decision: LibraryOwnership.Decision = LibraryOwnership.decide(owner: library.owner, account: account)
         if try library.apply(decision) != nil {
+            widgetCoordinator.stop(clearSnapshot: true)
             MomentsLog.notice(.backup, "phone-library-moved-aside")
         }
         let container: ModelContainer = try library.open(notices: defaults)
@@ -340,6 +344,7 @@ final class PhoneSession {
         session.defaults = defaults
         session.network = network
         session.lookUp = ask
+        session.widgetSnapshotCoordinator = widgetCoordinator
         sharing.onForeignAccountDetected = { [weak session] foreignAccountID in
             session?.handleForeignAccountDetected(mark: PhoneAccount.mark(of: foreignAccountID))
         }
@@ -394,9 +399,44 @@ final class PhoneSession {
         }
     }
 
-    /// Starts the shared widget snapshot coordinator for this session's store.
+    /// True when this session belongs to the active account (not frozen at
+    /// `.otherAccount` or locked after a foreign account switch) and may write
+    /// snapshots into the shared App Group widget container.
+    var allowsWidgetSnapshots: Bool {
+        guard status.connection != .otherAccount, sharing?.lockedForAccountSwitch != true else { return false }
+        if let owner = library?.owner, !owner.isEmpty,
+           let lastSeen = PhoneAccount.lastSeen(in: defaults), !lastSeen.isEmpty,
+           !LibraryOwnership.maySync(owner: owner, account: lastSeen) {
+            return false
+        }
+        return true
+    }
+
+    /// Starts the shared widget snapshot coordinator for this session's store,
+    /// or stops and clears snapshots when this session is locked to another account.
     func configureWidgetSnapshots() {
-        WidgetSnapshotCoordinator.shared.configure(container: container, authorNamesDefaults: defaults)
+        guard allowsWidgetSnapshots else {
+            widgetSnapshotCoordinator.stop(clearSnapshot: true)
+            return
+        }
+        widgetSnapshotCoordinator.configure(container: container, authorNamesDefaults: defaults)
+    }
+
+    func requestWidgetSnapshotRefresh() {
+        guard allowsWidgetSnapshots else {
+            widgetSnapshotCoordinator.stop(clearSnapshot: true)
+            return
+        }
+        widgetSnapshotCoordinator.requestRefresh()
+    }
+
+    @discardableResult
+    func refreshWidgetSnapshotNow() async -> Bool {
+        guard allowsWidgetSnapshots else {
+            widgetSnapshotCoordinator.stop(clearSnapshot: true)
+            return false
+        }
+        return await widgetSnapshotCoordinator.refreshNow()
     }
 
     /// Asks iCloud again while sharing is not connected: the account
@@ -459,11 +499,13 @@ final class PhoneSession {
     func handleForeignAccountDetected(mark: String) {
         defaults.set(mark, forKey: PhoneAccount.lastSeenKey)
         guard let library else { return }
-        if !LibraryOwnership.maySync(owner: library.owner, account: mark),
-           status.connection != .otherAccount {
-            status.connection = .otherAccount
-            if status.invitationState == .pending { status.invitationState = .idle }
-            MomentsLog.notice(.sharing, "phone-library-of-another-account")
+        if !LibraryOwnership.maySync(owner: library.owner, account: mark) {
+            if status.connection != .otherAccount {
+                status.connection = .otherAccount
+                if status.invitationState == .pending { status.invitationState = .idle }
+                MomentsLog.notice(.sharing, "phone-library-of-another-account")
+            }
+            widgetSnapshotCoordinator.stop(clearSnapshot: true)
         }
     }
 
@@ -502,10 +544,13 @@ final class PhoneSession {
                 status.connection = .connected
                 sharing.configure(container: container, expectedAccountMark: library.owner)
                 drainPendingInvitation()
-            } else if status.connection != .otherAccount {
-                status.connection = .otherAccount
-                if status.invitationState == .pending { status.invitationState = .idle }
-                MomentsLog.notice(.sharing, "phone-library-of-another-account")
+            } else {
+                if status.connection != .otherAccount {
+                    status.connection = .otherAccount
+                    if status.invitationState == .pending { status.invitationState = .idle }
+                    MomentsLog.notice(.sharing, "phone-library-of-another-account")
+                }
+                widgetSnapshotCoordinator.stop(clearSnapshot: true)
             }
         case .signedOut:
             // Another account's library stays aside from sync either way
@@ -1341,8 +1386,24 @@ final class PhoneApp {
     func cameToFront() async {
         await reopenIfFailed()
         await session?.sharing?.appBecameActive()
-        if !launch.isUnitTestHost, session != nil {
-            WidgetSnapshotCoordinator.shared.requestRefresh()
+        if !launch.isUnitTestHost, let session {
+            session.requestWidgetSnapshotRefresh()
+        }
+    }
+
+    /// Awaits a direct widget snapshot refresh when the session is active,
+    /// allowed to write widgets (not locked to another account), and the
+    /// enclosing task has not been cancelled.
+    func refreshWidgetSnapshotIfAllowed() async {
+        guard !Task.isCancelled, !launch.isUnitTestHost, let session else { return }
+        guard session.allowsWidgetSnapshots else {
+            _ = await session.refreshWidgetSnapshotNow()
+            return
+        }
+        if let refreshWidgetSnapshot {
+            _ = await refreshWidgetSnapshot()
+        } else {
+            _ = await session.refreshWidgetSnapshotNow()
         }
     }
 
@@ -1358,11 +1419,7 @@ final class PhoneApp {
         await start()
         guard !Task.isCancelled else { return }
         await session?.syncOnce(within: PhoneBackground.refreshBudget, readsZone: true)
-        guard !Task.isCancelled else { return }
-        if !launch.isUnitTestHost, session != nil {
-            let refresh = refreshWidgetSnapshot ?? { await WidgetSnapshotCoordinator.shared.refreshNow() }
-            _ = await refresh()
-        }
+        await refreshWidgetSnapshotIfAllowed()
     }
 
     /// Opens a link from a notification: now if the chapters hold it, else

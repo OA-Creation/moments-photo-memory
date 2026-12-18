@@ -500,4 +500,84 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         XCTAssertEqual(writer.readSnapshot()?.latestFromPartner?.memoryID, "overlap-m2")
         XCTAssertEqual(writer.readSnapshot()?.latestFromPartner?.memorySnippet, "Arrived from sync.")
     }
+
+    func testStopClearSnapshotBlocksInFlightDetachedWriteResurrection() async throws {
+        XCTAssertTrue(
+            tempRoot.standardizedFileURL.path.hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path),
+            "Test storage must stay inside temporaryDirectory"
+        )
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let cal = utc
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 12))!
+
+        let containerA = try MomentsPersistence.makeContainer(inMemory: true)
+        let photoA = MediaItem(id: "resurrect-pA", captureDate: now, title: "OldAccount", localDayKey: "2026-12-17")
+        containerA.mainContext.insert(photoA)
+        containerA.mainContext.insert(Memory(
+            id: "resurrect-mA", text: "OLD_ACCOUNT_SECRET", author: .partner,
+            authorAccountID: "partner-a", createdAt: now, updatedAt: now, mediaItem: photoA
+        ))
+        try containerA.mainContext.save()
+
+        let sampleCGImage = try makeTestImage()
+        let sampleJPEG = try XCTUnwrap(WidgetSnapshotWriter.prepareThumbnailJPEGData(from: sampleCGImage))
+        let thumbName = try XCTUnwrap(WidgetSnapshotBuilder.thumbnailFilename(forPhotoID: "resurrect-pA"))
+        let writer = WidgetSnapshotWriter(
+            containerURL: tempRoot.appendingPathComponent("resurrect-case", isDirectory: true),
+            defaults: defaults, defaultsSuiteName: defaultsSuiteName, reloadTimelines: {}
+        )
+        let seedSnapshot = WidgetSnapshot(
+            generatedAt: now, calendarDayKey: "2026-12-17",
+            latestFromPartner: WidgetPartnerMomentItem(
+                id: "resurrect-mA", photoID: "resurrect-pA", memoryID: "resurrect-mA",
+                authorInitial: "P", partnerDisplayName: "PartnerA",
+                memorySnippet: "OLD_ACCOUNT_SECRET", writtenAt: now, thumbnailFilename: thumbName
+            )
+        )
+        XCTAssertTrue(writer.write(snapshot: seedSnapshot, thumbnailDataByFilename: [thumbName: sampleJPEG]))
+        XCTAssertNotNil(writer.readSnapshot())
+        XCTAssertNotNil(WidgetSnapshotStoreReader.thumbnailURL(filename: thumbName, in: try XCTUnwrap(writer.containerURL)))
+
+        let gate = RefreshGate()
+        let coord = WidgetSnapshotCoordinator(
+            writer: writer, authorNamesDefaults: authorDefaults, minimumInterval: 30,
+            now: { now }, calendar: { cal },
+            thumbnailLoader: { _ in
+                _ = await gate.blockFirstCallOnly()
+                return sampleCGImage
+            }
+        )
+        coord.configure(container: containerA, triggerInitialRefresh: false)
+        let staleEpoch = writer.currentWriteEpoch
+
+        // Start an in-flight refresh, then stop(clearSnapshot: true) before it can write.
+        let inFlight = Task { @MainActor in await coord.refreshNow() }
+        await gate.waitUntilStarted()
+        coord.stop(clearSnapshot: true)
+
+        XCTAssertNil(writer.readSnapshot(), "stop(clearSnapshot: true) must immediately clear persisted snapshot")
+        XCTAssertNil(writer.readLockScreenSnapshot(), "stop(clearSnapshot: true) must immediately clear lock-screen snapshot")
+        XCTAssertNil(WidgetSnapshotStoreReader.thumbnailURL(filename: thumbName, in: try XCTUnwrap(writer.containerURL)))
+
+        await gate.release()
+        let wroteAfterStop = await inFlight.value
+        XCTAssertFalse(wroteAfterStop)
+        XCTAssertNil(writer.readSnapshot(), "Cancelled in-flight refresh must never resurrect cleared data")
+
+        // Even if a detached writeTask already passed !Task.isCancelled before stop(clearSnapshot: true),
+        // the writeEpoch check under ioLock must reject it without resurrecting files.
+        XCTAssertFalse(writer.write(snapshot: seedSnapshot, thumbnailDataByFilename: [thumbName: sampleJPEG], expectedEpoch: staleEpoch))
+        XCTAssertNil(writer.readSnapshot())
+        XCTAssertNil(WidgetSnapshotStoreReader.thumbnailURL(filename: thumbName, in: try XCTUnwrap(writer.containerURL)))
+
+        // Reconfiguring to a new container also advances writeEpoch so stale pre-configure writes cannot overwrite it.
+        let containerB = try MomentsPersistence.makeContainer(inMemory: true)
+        let epochBeforeReconfigure = writer.currentWriteEpoch
+        coord.configure(container: containerB, triggerInitialRefresh: false)
+        defer { coord.stop() }
+        XCTAssertNotEqual(writer.currentWriteEpoch, epochBeforeReconfigure)
+        XCTAssertFalse(writer.write(snapshot: seedSnapshot, expectedEpoch: epochBeforeReconfigure))
+        XCTAssertNil(writer.readSnapshot())
+    }
 }
