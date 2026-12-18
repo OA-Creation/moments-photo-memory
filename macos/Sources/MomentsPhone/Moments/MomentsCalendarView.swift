@@ -62,6 +62,7 @@ struct PhoneCalendarDayCell: Identifiable, Equatable, Sendable {
 
 struct PhoneCalendarMemoryEntry: Identifiable, Equatable, Sendable {
     let id: String; let isOwn: Bool; let authorName: String; let text: String
+    var isMasked: Bool = false
 }
 
 /// Pure calendar projection, formatting, and tone helpers reusing `MomentsCore.CalendarMemorySummary`.
@@ -115,16 +116,17 @@ enum PhoneCalendarBuilder {
         dayMemories: [ChapterReadCollectionMemory],
         myName: String,
         partnerName: String,
-        limit: Int = PhoneCalendarPolicy.recommended.maxCardMemories
+        limit: Int = PhoneCalendarPolicy.recommended.maxCardMemories,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> [PhoneCalendarMemoryEntry] {
         guard day.photoCount > 0, limit > 0 else { return [] }
         var entries: [PhoneCalendarMemoryEntry] = []
         var seen = Set<String>()
-        func appendIfNew(id: String, isOwn: Bool, text: String) -> Bool {
+        func appendIfNew(id: String, isOwn: Bool, text: String, isMasked: Bool = false) -> Bool {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seen.insert("\(isOwn)|\(trimmed)").inserted else { return false }
+            guard !trimmed.isEmpty, seen.insert("\(isOwn)|\(isMasked)|\(trimmed)").inserted else { return false }
             entries.append(PhoneCalendarMemoryEntry(
-                id: id, isOwn: isOwn, authorName: AuthorNames.label(isOwn: isOwn, myName: myName, partnerName: partnerName), text: trimmed
+                id: id, isOwn: isOwn, authorName: AuthorNames.label(isOwn: isOwn, myName: myName, partnerName: partnerName), text: trimmed, isMasked: isMasked
             ))
             return entries.count >= limit
         }
@@ -135,7 +137,11 @@ enum PhoneCalendarBuilder {
             for candidateID in shelf.foldedPhotoIDs(for: photoID) {
                 guard let snapshot = shelf.photo(id: candidateID) else { continue }
                 for snippet in snapshot.memories {
-                    if appendIfNew(id: "mem-\(snippet.id)", isOwn: snippet.isOwn, text: snippet.text) { return entries }
+                    let trimmed = snippet.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    let masked = snapshot.isMasked(snippet, surface: .gridPreview, enabled: ritualsEnabled)
+                    let shownText = masked ? BlindBoxVisibility.sealedPartnerPlaceholder : trimmed
+                    if appendIfNew(id: "mem-\(snippet.id)", isOwn: snippet.isOwn, text: shownText, isMasked: masked) { return entries }
                 }
             }
         }
@@ -483,7 +489,23 @@ struct MomentsCalendarView: View {
                                     Circle().fill(entry.isOwn ? Paper.accent : Paper.partner).frame(width: 6, height: 6).accessibilityHidden(true)
                                     Text(entry.authorName).font(.caption.weight(.semibold)).foregroundStyle(entry.isOwn ? Paper.accent : Paper.partner)
                                 }
-                                Text(entry.text).font(PaperType.comment).foregroundStyle(Paper.ink).fixedSize(horizontal: false, vertical: true)
+                                if entry.isMasked {
+                                    HStack(alignment: .top, spacing: 5) {
+                                        Image(systemName: "envelope")
+                                            .font(.caption)
+                                            .foregroundStyle(Paper.partner)
+                                            .inlineIcon()
+                                            .accessibilityHidden(true)
+                                        Text(entry.text)
+                                            .font(.caption)
+                                            .foregroundStyle(Paper.muted)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityIdentifier("moments.calendar.dayCard.memory.masked")
+                                } else {
+                                    Text(entry.text).font(PaperType.comment).foregroundStyle(Paper.ink).fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                         }
                     }

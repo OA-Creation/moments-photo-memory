@@ -201,6 +201,28 @@
         }
       }
     },
+    "%lld photos matching “%@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld Fotos zu „%2$@“"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld photos matching “%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关于「%2$@」的 %1$lld 张"
+          }
+        }
+      }
+    },
     "%lld selected (together)" : {
       "localizations" : {
         "de" : {
@@ -241,6 +263,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "一起 %lld 国"
+          }
+        }
+      }
+    },
+    "1 photo matching “%@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 Foto zu „%@“"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 photo matching “%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关于「%@」的 1 张"
           }
         }
       }
@@ -1973,6 +2017,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已选中：%1$@ · %2$lld 张照片"
+          }
+        }
+      }
+    },
+    "Show all" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle zeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show all"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看全部"
           }
         }
       }
