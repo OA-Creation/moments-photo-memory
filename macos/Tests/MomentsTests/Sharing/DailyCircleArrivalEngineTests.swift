@@ -407,4 +407,57 @@ final class DailyCircleArrivalEngineTests: XCTestCase {
         await engine2.testApplyFetched(modifications: [launchMoment])
         XCTAssertEqual(received.withLock { $0.flatMap { $0 }.map(\.recordID) }, ["dm-next-launch"])
     }
+
+    @MainActor
+    func testLeavingOrUnregisteringCircleDropsQueuedArrivalsAndStopMidFetchDoesNotStrand() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let cA = "c-drop-a", cB = "c-keep-b", cC = "c-unreg-c"
+        let zA = circleZoneID(cA), zB = circleZoneID(cB), zC = circleZoneID(cC)
+        for (id, zone, name) in [(cA, zA, "DropA"), (cB, zB, "KeepB"), (cC, zC, "UnregC")] {
+            container.mainContext.insert(DailyCircle(
+                id: id, zoneName: zone.zoneName, zoneOwnerName: zone.ownerName,
+                isSharedDatabase: true, name: name, kind: .group,
+                ownerAccountID: "_friendOwner", createdAt: t0, updatedAt: t0
+            ))
+        }
+        try container.mainContext.save()
+
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [
+                .init(kind: .circle(id: cA), zoneID: zA, stateFolder: dir("q-a")),
+                .init(kind: .circle(id: cB), zoneID: zB, stateFolder: dir("q-b")),
+                .init(kind: .circle(id: cC), zoneID: zC, stateFolder: dir("q-c")),
+            ],
+            accounts: accounts, previews: SharedPreviewFiles(folder: dir("previews-q")),
+            dailyCirclesEnabled: { true }
+        )
+        let received = OSAllocatedUnfairLock<[[SyncArrival]]>(initialState: [])
+        await engine.setArrivalsHandler { batch in received.withLock { $0.append(batch) } }
+        await engine.testCompleteFetchPass(forZoneID: zA)
+        await engine.testCompleteFetchPass(forZoneID: zB)
+        await engine.testCompleteFetchPass(forZoneID: zC)
+
+        // 1. Buffer arrivals for A, B, C during a multi-zone fetch pass; suppress A and unregister C (forgetState: false) before pass ends.
+        await engine.testBeginFetchArrivalBatch()
+        await engine.testApplyFetched(modifications: [
+            try makeCircleMomentCK(id: "dm-q-a", authorID: "_f1", authorName: "Ajie", remark: "A", zoneID: zA),
+            try makeCircleMomentCK(id: "dm-q-b", authorID: "_f2", authorName: "Mia", remark: "B", zoneID: zB),
+            try makeCircleMomentCK(id: "dm-q-c", authorID: "_f3", authorName: "Leo", remark: "C", zoneID: zC),
+        ])
+        await engine.setCircleArrivalsSuppressed(true, zoneID: zA)
+        _ = try await engine.unregisterCircleSlot(zoneID: zC, forgetState: false)
+        await engine.testEndFetchArrivalBatch()
+
+        XCTAssertEqual(received.withLock { $0.flatMap { $0 }.map(\.recordID) }, ["dm-q-b"], "suppressed and unregistered circles must drop queued arrivals")
+
+        // 2. Calling stop() mid-fetch (without didFetchChanges) must reset engineFetchBatchOpen so future arrivals are not stranded.
+        await engine.testBeginFetchArrivalBatch()
+        await engine.stop()
+        await engine.testCompleteFetchPass(forZoneID: zB)
+        let postStopMoment = try makeCircleMomentCK(id: "dm-after-stop", authorID: "_f2", authorName: "Mia", remark: "After stop", zoneID: zB)
+        await engine.testApplyFetched(modifications: [postStopMoment])
+        XCTAssertEqual(received.withLock { $0.flatMap { $0 }.map(\.recordID) }, ["dm-q-b", "dm-after-stop"], "stop() mid-fetch must not strand future notifications")
+    }
 }
