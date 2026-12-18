@@ -1,20 +1,51 @@
 import Foundation
 import MomentsCore
+import Observation
 import os
 
 /// Feeds local `TranslationCache` entries incrementally into `LibrarySearchIndex`
-/// so cross-language search (Chinese <-> German) works without writing to
+/// and iPhone search (`ChapterSearchDocument`, `MomentsGridProjection`) so
+/// cross-language search (Chinese <-> German) works without writing to
 /// SwiftData, changing the schema, or entering backups. Mirrors `VisualSceneTagger`.
 @MainActor
+@Observable
 final class TranslationSearchFeeder {
     static let shared = TranslationSearchFeeder()
 
     private(set) var termsBySourceHash: [String: [String]] = [:]
+    /// Bumped whenever `termsBySourceHash` changes so SwiftUI search views
+    /// (`ChaptersPage`, `MomentsPage`) refresh automatically.
+    private(set) var revision: Int = 0
 
-    private weak var attachedCache: TranslationCache?
-    private var lastClearVersion: UInt64 = 0
-    private var lastVersionByHash: [String: UInt64] = [:]
-    private let teardown = FeederTeardownBox()
+    @ObservationIgnored private weak var attachedCache: TranslationCache?
+    @ObservationIgnored private var lastClearVersion: UInt64 = 0
+    @ObservationIgnored private var lastVersionByHash: [String: UInt64] = [:]
+    @ObservationIgnored private let teardown = FeederTeardownBox()
+
+    /// Resolves cached translated strings for `sourceTexts` (checking both raw
+    /// and trimmed SHA-256 keys, matching `LibrarySearchIndex`).
+    nonisolated static func translatedTerms(
+        for sourceTexts: [String],
+        in termsBySourceHash: [String: [String]]
+    ) -> [String] {
+        guard !termsBySourceHash.isEmpty, !sourceTexts.isEmpty else { return [] }
+        var seen = Set<String>()
+        var results: [String] = []
+        for text in sourceTexts where !text.isEmpty {
+            for candidate in termsBySourceHash[TranslationCacheKey.hashText(text)] ?? []
+                where seen.insert(candidate).inserted {
+                results.append(candidate)
+            }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, trimmed != text {
+                for candidate in termsBySourceHash[TranslationCacheKey.hashText(trimmed)] ?? []
+                    where seen.insert(candidate).inserted {
+                    results.append(candidate)
+                }
+            }
+        }
+        return results
+    }
 
     deinit {
         teardown.cleanup()
@@ -94,6 +125,7 @@ final class TranslationSearchFeeder {
         lastVersionByHash.removeAll()
         let hadTerms = !termsBySourceHash.isEmpty
         termsBySourceHash.removeAll()
+        if hadTerms { revision &+= 1 }
         if clearIndex && hadTerms { LibrarySearchIndex.clearTranslationTerms() }
     }
 
@@ -124,6 +156,7 @@ final class TranslationSearchFeeder {
                     clearedHashes[hash] = []
                 }
             }
+            if !clearedHashes.isEmpty { revision &+= 1 }
             if termsBySourceHash.isEmpty {
                 if !clearedHashes.isEmpty {
                     LibrarySearchIndex.clearTranslationTerms()
@@ -156,7 +189,10 @@ final class TranslationSearchFeeder {
                 changed[hash] = texts
             }
         }
-        if !changed.isEmpty { LibrarySearchIndex.applyTranslationTerms(changed) }
+        if !changed.isEmpty {
+            revision &+= 1
+            LibrarySearchIndex.applyTranslationTerms(changed)
+        }
     }
 
     #if DEBUG
