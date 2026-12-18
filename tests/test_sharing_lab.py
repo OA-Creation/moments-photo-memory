@@ -3023,5 +3023,119 @@ class OwnZoneMacIPhoneScenarioTests(unittest.TestCase):
                 self.assertIn(expected, step.detail)
 
 
+class CoupleRitualsScenarioTests(unittest.TestCase):
+    """Fake-device coverage for CoupleRitualsScenario (`--scenario couple-rituals`)."""
+
+    class _FakePeer:
+        def __init__(self, name, cloud, *, leak_when_off=False):
+            self.name = name
+            self.cloud = cloud
+            self.leak_when_off = leak_when_off
+            self.enabled = False
+            self.phase = 'notShared'
+            self.trips = []
+            self.memories = []
+            self.stamps = []
+            self.capsules = []
+            self.milestones = []
+            self.wishes = []
+
+        def send(self, op, **args):
+            if op == 'ping':
+                return {'environment': 'development', 'phase': self.phase}
+            if op == 'setCoupleRituals':
+                self.enabled = (args['enabled'] == 'true')
+                return {'coupleRitualsEnabled': self.enabled}
+            if op == 'wipeCloud':
+                self.cloud.clear()
+                self.phase = 'notShared'
+                self.trips, self.memories, self.stamps, self.capsules, self.milestones, self.wishes = [], [], [], [], [], []
+                return {'phase': self.phase}
+            if op == 'seed':
+                self.trips = [{'id': t['id'], 'name': t['name']} for t in json.loads(args['trips'])]
+                return {'trips': self.trips}
+            if op == 'invite':
+                self.phase = 'sharedOwner'
+                self.cloud['shared_trips'] = [t for t in self.trips if t['id'] in args['trips'].split(',')]
+                return {'url': 'https://example.invalid/share/1', 'phase': self.phase}
+            if op == 'accept':
+                self.phase = 'sharedPartner'
+                return {'phase': self.phase}
+            if op == 'writeMemory':
+                row = {'id': f"mem-{args['photo']}", 'photo': args['photo'], 'text': args['text'], 'mine': True}
+                self.memories.append(row)
+                self.cloud.setdefault('memories', []).append({**row, 'mine': False})
+                return {'ok': True}
+            if op == 'seedCoupleRituals':
+                p = args.get('prefix', 'lab')
+                if args.get('memory'):
+                    self.stamps.append({'id': f"{args['memory']}:me", 'memoryID': args['memory'], 'mine': True})
+                self.capsules.append({'id': f'{p}-cap-standalone', 'mediaID': None, 'tripID': None, 'mine': True})
+                if args.get('sharedPhoto'):
+                    self.capsules.append({'id': f'{p}-cap-shared', 'mediaID': args['sharedPhoto'], 'tripID': args.get('sharedTrip'), 'mine': True})
+                if args.get('privatePhoto'):
+                    self.capsules.append({'id': f'{p}-cap-private', 'mediaID': args['privatePhoto'], 'tripID': None, 'mine': True})
+                self.milestones.append({'id': args.get('milestoneID', 'couple:together-start'), 'linkedTripID': args.get('sharedTrip'), 'mine': True})
+                self.wishes.append({'id': f'{p}-wish', 'visitedTripID': args.get('sharedTrip'), 'mine': True})
+                return self.send('snapshot')
+            if op == 'sync':
+                if self.name == 'owner':
+                    if self.enabled or self.leak_when_off:
+                        self.cloud['stamps'] = [{**s, 'mine': False} for s in self.stamps]
+                        self.cloud['capsules'] = [{**c, 'mine': False} for c in self.capsules if c['mediaID'] != 'lab-private-p1']
+                        self.cloud['milestones'] = [{**m, 'mine': False} for m in self.milestones]
+                        self.cloud['wishes'] = [{**w, 'mine': False} for w in self.wishes]
+                elif self.phase == 'sharedPartner':
+                    for t in self.cloud.get('shared_trips', []):
+                        if not any(x['id'] == t['id'] for x in self.trips):
+                            self.trips.append(t)
+                    for m in self.cloud.get('memories', []):
+                        if not any(x['id'] == m['id'] for x in self.memories):
+                            self.memories.append(m)
+                    if self.enabled or self.leak_when_off:
+                        for attr, key in (('stamps', 'stamps'), ('capsules', 'capsules'), ('milestones', 'milestones'), ('wishes', 'wishes')):
+                            cur = getattr(self, attr)
+                            for row in self.cloud.get(key, []):
+                                if not any(x['id'] == row['id'] for x in cur):
+                                    cur.append(row)
+                return {'phase': self.phase}
+            if op == 'leave':
+                self.phase = 'notShared'
+                removed_trips = {t['id'] for t in self.cloud.get('shared_trips', [])}
+                self.stamps = [s for s in self.stamps if s['mine']]
+                self.capsules = [c for c in self.capsules if c['mine']]
+                self.milestones = [
+                    {**m, 'linkedTripID': None if m.get('linkedTripID') in removed_trips else m.get('linkedTripID')}
+                    for m in self.milestones if m['mine']
+                ]
+                self.wishes = [
+                    {**w, 'visitedTripID': None if w.get('visitedTripID') in removed_trips else w.get('visitedTripID')}
+                    for w in self.wishes if w['mine']
+                ]
+                return {'phase': self.phase}
+            if op == 'snapshot':
+                return {
+                    'phase': self.phase, 'trips': self.trips, 'memories': self.memories,
+                    'memoryStamps': self.stamps, 'timeCapsules': self.capsules,
+                    'milestoneDates': self.milestones, 'wishlistPlaces': self.wishes,
+                }
+            raise AssertionError(f'unexpected op {op}')
+
+    def test_couple_rituals_scenario_passes_and_catches_flag_off_leak(self):
+        cloud = {}
+        owner = self._FakePeer('owner', cloud)
+        partner = self._FakePeer('partner', cloud)
+        report = lab.CoupleRitualsScenario(owner, partner, 'partner@example.invalid', wait_timeout=2, poll=0.0, sleep=lambda _: None).run()
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+
+        leaky_cloud = {}
+        leaky_owner = self._FakePeer('owner', leaky_cloud, leak_when_off=True)
+        leaky_partner = self._FakePeer('partner', leaky_cloud, leak_when_off=True)
+        leaky_report = lab.CoupleRitualsScenario(leaky_owner, leaky_partner, 'partner@example.invalid', wait_timeout=2, poll=0.0, sleep=lambda _: None).run()
+        step = next(s for s in leaky_report.steps if s.name == 'flag_off_gate')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn('CoupleRitualsFlag was OFF', step.detail)
+
+
 if __name__ == '__main__':
     unittest.main()
