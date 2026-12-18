@@ -46,10 +46,7 @@ struct PhoneYearRecapView: View {
             } else if let recap = snapshot.recap {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        if let modeBinding {
-                            PhoneChaptersModeRow(selection: modeBinding)
-                                .padding(.horizontal, -PhoneMetrics.screenInset)
-                        }
+                        if let modeBinding { PhoneChaptersModeRow(selection: modeBinding).padding(.horizontal, -PhoneMetrics.screenInset) }
                         heroCard(recap)
                         collectionsSection
                     }
@@ -59,15 +56,12 @@ struct PhoneYearRecapView: View {
                 .accessibilityElement(children: .contain).accessibilityIdentifier("recap.page")
             } else {
                 VStack(spacing: 0) {
-                    if let modeBinding {
-                        PhoneChaptersModeRow(selection: modeBinding).padding(.top, 8)
-                    }
+                    if let modeBinding { PhoneChaptersModeRow(selection: modeBinding).padding(.top, 8) }
                     PaperEmptyState(
                         symbol: "sparkles",
                         title: String(localized: "No year recap yet", table: "Review"),
                         message: String(localized: "Once you have dated photos, your year recap will gather here on its own.", table: "Review")
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    ).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).background(Paper.canvas.ignoresSafeArea())
                 .accessibilityIdentifier("recap.empty")
@@ -95,8 +89,7 @@ struct PhoneYearRecapView: View {
                     Text(PhoneYearRecapHintStore.localized(YearRecapHintPolicy.default.yearHeadingKey, year: summary.year))
                         .font(PaperType.title).foregroundStyle(Paper.ink)
                         .accessibilityAddTraits(.isHeader).accessibilityIdentifier("recap.heading")
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxWidth: .infinity, alignment: .leading)
                 if snapshot.availableYears.count > 1 { yearPickerMenu(activeYear: summary.year) }
             }
             Text(PhoneRecapBuilder.summarySentence(summary, locale: locale))
@@ -108,8 +101,7 @@ struct PhoneYearRecapView: View {
     }
 
     private func yearPickerMenu(activeYear: Int) -> some View {
-        let night = colorScheme == .dark
-        return Menu {
+        Menu {
             ForEach(snapshot.availableYears, id: \.self) { year in Button(String(year)) { selectedYear = year } }
         } label: {
             HStack(spacing: 4) {
@@ -117,27 +109,20 @@ struct PhoneYearRecapView: View {
                 Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).accessibilityHidden(true)
             }
             .foregroundStyle(Paper.ink).padding(.horizontal, 12).padding(.vertical, 6)
-            .background(Paper.well, in: Capsule())
-            .overlay(Capsule().strokeBorder(Paper.ink.opacity(night ? 0.08 : 0.05), lineWidth: 0.5))
+            .modifier(PhoneRecapPillSurface(fill: Paper.well))
         }
         .accessibilityLabel(String(localized: "Year", table: "Review")).accessibilityIdentifier("recap.yearPicker")
     }
 
     private func statsStrip(_ summary: YearRecapSummary) -> some View {
-        let countries = String(localized: "Countries visited", table: "Review")
-        let cities = String(localized: "Cities explored", table: "Review")
-        let memories = String(localized: "Memories written", table: "Review")
+        let items: [(Int, String, Color)] = [
+            (summary.countryCount, String(localized: "Countries visited", table: "Review"), Paper.accent),
+            (summary.cityCount, String(localized: "Cities explored", table: "Review"), Paper.ink),
+            (summary.memoryCount, String(localized: "Memories written", table: "Review"), Paper.partner),
+        ]
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                statWell(summary.countryCount, countries, Paper.accent)
-                statWell(summary.cityCount, cities, Paper.ink)
-                statWell(summary.memoryCount, memories, Paper.partner)
-            }.fixedSize(horizontal: false, vertical: true)
-            VStack(spacing: 8) {
-                statWell(summary.countryCount, countries, Paper.accent)
-                statWell(summary.cityCount, cities, Paper.ink)
-                statWell(summary.memoryCount, memories, Paper.partner)
-            }
+            HStack(spacing: 8) { ForEach(items, id: \.1) { statWell($0.0, $0.1, $0.2) } }.fixedSize(horizontal: false, vertical: true)
+            VStack(spacing: 8) { ForEach(items, id: \.1) { statWell($0.0, $0.1, $0.2) } }
         }
         .accessibilityElement(children: .contain).accessibilityIdentifier("recap.stats")
     }
@@ -148,8 +133,7 @@ struct PhoneYearRecapView: View {
             Text(label).font(.caption).foregroundStyle(Paper.muted)
                 .multilineTextAlignment(.center).lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(.horizontal, 8).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.horizontal, 8).padding(.vertical, 10)
         .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
         .accessibilityElement(children: .combine)
     }
@@ -159,8 +143,7 @@ struct PhoneYearRecapView: View {
             Text("Moments through the year", tableName: "Review").font(.caption.weight(.semibold)).foregroundStyle(Paper.muted)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) { ForEach(months) { monthPrintTile($0) } }.padding(.vertical, 2)
-            }
-            .accessibilityElement(children: .contain).accessibilityIdentifier("recap.months")
+            }.accessibilityElement(children: .contain).accessibilityIdentifier("recap.months")
         }
     }
 
@@ -172,8 +155,7 @@ struct PhoneYearRecapView: View {
                 PhoneRecapThumbnail(photoID: card.representativePhotoID, targetSize: CGSize(width: 220, height: 165))
                     .aspectRatio(4 / 3, contentMode: .fill).frame(width: w, height: w * 0.75)
                     .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
-                Text(meta).font(.caption2.weight(.medium))
-                    .foregroundStyle(night ? Paper.canvas : Paper.ink)
+                Text(meta).font(.caption2.weight(.medium)).foregroundStyle(night ? Paper.canvas : Paper.ink)
                     .lineLimit(1).frame(width: w, alignment: .leading)
             }
             .padding(6)
@@ -186,8 +168,7 @@ struct PhoneYearRecapView: View {
     private var collectionsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Three automatic collections", tableName: "Review")
-                .font(.footnote.weight(.semibold)).foregroundStyle(Paper.muted)
-                .padding(.horizontal, 4).accessibilityAddTraits(.isHeader)
+                .font(.footnote.weight(.semibold)).foregroundStyle(Paper.muted).padding(.horizontal, 4).accessibilityAddTraits(.isHeader)
             VStack(spacing: 10) { ForEach(snapshot.collections) { collectionRow($0) } }
         }
         .accessibilityElement(children: .contain).accessibilityIdentifier("recap.smartCollections")
@@ -205,15 +186,9 @@ struct PhoneYearRecapView: View {
                     if let coverID = result.coverPhotoID {
                         PhoneRecapThumbnail(photoID: coverID, targetSize: CGSize(width: 120, height: 120))
                     } else {
-                        ZStack {
-                            Paper.well
-                            Image(systemName: result.kind.symbol).font(.headline)
-                                .foregroundStyle(result.kind.tint.opacity(0.75)).accessibilityHidden(true)
-                        }
+                        ZStack { Paper.well; Image(systemName: result.kind.symbol).font(.headline).foregroundStyle(result.kind.tint.opacity(0.75)).accessibilityHidden(true) }
                     }
-                }
-                .frame(width: 52, height: 52)
-                .clipShape(RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous))
+                }.frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -222,20 +197,15 @@ struct PhoneYearRecapView: View {
                             .foregroundStyle(result.kind.tint).padding(.horizontal, 8).padding(.vertical, 2)
                             .background(result.kind.tint.opacity(night ? 0.22 : 0.12), in: Capsule()).fixedSize()
                     }
-                    Text(subtitle).font(.footnote).foregroundStyle(Paper.muted)
-                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(subtitle).font(.footnote).foregroundStyle(Paper.muted).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading)
 
                 Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Paper.muted).accessibilityHidden(true)
-            }
-            .phoneCard(padding: 12)
+            }.phoneCard(padding: 12)
         }
         .buttonStyle(ChapterCardButtonStyle()).accessibilityElement(children: .combine)
         .accessibilityIdentifier("recap.smart.\(result.kind.rawValue)")
     }
 
-    private func openPhoto(_ photoID: String) {
-        router?.chaptersPath.append(.photo(photoID, memoryID: nil))
-    }
+    private func openPhoto(_ photoID: String) { router?.chaptersPath.append(.photo(photoID, memoryID: nil)) }
 }

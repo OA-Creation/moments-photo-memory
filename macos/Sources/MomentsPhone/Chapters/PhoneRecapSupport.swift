@@ -16,7 +16,7 @@ struct PhoneChaptersModePicker: View {
     @Binding var selection: PhoneChaptersMode
     var body: some View {
         Picker(String(localized: "Chapters view", table: "Review"), selection: $selection) {
-            ForEach(PhoneChaptersMode.allCases) { mode in Text(mode.label).tag(mode) }
+            ForEach(PhoneChaptersMode.allCases) { Text($0.label).tag($0) }
         }
         .pickerStyle(.segmented).labelsHidden()
         .accessibilityLabel(String(localized: "Chapters view", table: "Review"))
@@ -28,14 +28,24 @@ struct PhoneChaptersModePicker: View {
 struct PhoneChaptersModeRow: View {
     @Binding var selection: PhoneChaptersMode
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
     var body: some View {
         HStack {
             if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
-            PhoneChaptersModePicker(selection: $selection)
-                .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 168)
+            PhoneChaptersModePicker(selection: $selection).frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 168)
         }
         .padding(.horizontal, PhoneMetrics.screenInset)
+    }
+}
+
+/// Shared warm-paper capsule surface for Recap back/switcher/year pills.
+struct PhoneRecapPillSurface: ViewModifier {
+    var fill: Color = Paper.raised
+    @Environment(\.colorScheme) private var colorScheme
+    func body(content: Content) -> some View {
+        content
+            .background(fill, in: Capsule())
+            .overlay(Capsule().strokeBorder(Paper.ink.opacity(colorScheme == .dark ? 0.08 : 0.06), lineWidth: 0.5))
+            .contentShape(Capsule())
     }
 }
 
@@ -55,10 +65,7 @@ enum PhoneYearRecapHintStore {
         return updated
     }
 
-    static func referenceDate(
-        arguments: [String] = ProcessInfo.processInfo.arguments,
-        calendar: Calendar = .autoupdatingCurrent
-    ) -> Date {
+    static func referenceDate(arguments: [String] = ProcessInfo.processInfo.arguments, calendar: Calendar = .autoupdatingCurrent) -> Date {
         #if DEBUG
         if let i = arguments.firstIndex(of: testDateArgument), i + 1 < arguments.count,
            let parsed = parseDay(arguments[i + 1], calendar: calendar) { return parsed }
@@ -73,30 +80,22 @@ enum PhoneYearRecapHintStore {
     ) -> YearRecapShelfHint? {
         policy.hint(
             for: surface, on: date ?? referenceDate(calendar: calendar),
-            availableYears: availableYears, dismissedYears: dismissedYears ?? self.dismissedYears(from: store),
-            calendar: calendar
+            availableYears: availableYears, dismissedYears: dismissedYears ?? self.dismissedYears(from: store), calendar: calendar
         )
     }
 
     @MainActor
     static func availableYears(in shelf: ChapterShelf, calendar: Calendar = .autoupdatingCurrent) -> [Int] {
-        var inputs: [RecapMomentInput] = []
-        for card in shelf.cards {
+        let inputs: [RecapMomentInput] = shelf.cards.flatMap { card -> [RecapMomentInput] in
             if let chapter = shelf.chapter(id: card.id), !chapter.days.isEmpty {
-                inputs.append(contentsOf: chapter.days.map {
-                    RecapMomentInput(id: $0.id, captureDate: $0.date, localDayKey: $0.places.first?.items.first?.dayKey)
-                })
-            } else if let date = card.startDate ?? card.endDate {
-                inputs.append(RecapMomentInput(id: card.id, captureDate: date))
+                return chapter.days.map { RecapMomentInput(id: $0.id, captureDate: $0.date, localDayKey: $0.places.first?.items.first?.dayKey) }
             }
+            return (card.startDate ?? card.endDate).map { [RecapMomentInput(id: card.id, captureDate: $0)] } ?? []
         }
         return YearRecapBuilder.availableYears(from: inputs, calendar: calendar)
     }
 
-    static func localized(
-        _ key: String, table: String = YearRecapHintPolicy.default.stringTable,
-        year: Int? = nil, bundle: Bundle = .main
-    ) -> String {
+    static func localized(_ key: String, table: String = YearRecapHintPolicy.default.stringTable, year: Int? = nil, bundle: Bundle = .main) -> String {
         let template = bundle.localizedString(forKey: key, value: nil, table: table)
         return year.map { String(format: template, Int64($0)) } ?? template
     }
@@ -113,32 +112,29 @@ enum PhoneYearRecapHintStore {
 
 /// Quiet collapsible warm-paper hint strip shown at the top of Chapters › Shelf in Dec–Jan only.
 struct PhoneYearRecapHintBar: View {
-    let hint: YearRecapShelfHint
-    let onOpen: (Int) -> Void
-    let onDismiss: (Int) -> Void
+    let hint: YearRecapShelfHint; let onOpen: (Int) -> Void; let onDismiss: (Int) -> Void
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let policy = hint.policy, night = colorScheme == .dark
-        let dismissLabel = PhoneYearRecapHintStore.localized(policy.dismissActionKey, table: policy.stringTable)
+        let p = hint.policy, night = colorScheme == .dark
         let shape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
         HStack(spacing: 8) {
             Image(systemName: "sparkles").font(.subheadline).foregroundStyle(Paper.accent).accessibilityHidden(true)
-            Text(PhoneYearRecapHintStore.localized(policy.shelfHintKey, table: policy.stringTable, year: hint.year))
+            Text(PhoneYearRecapHintStore.localized(p.shelfHintKey, table: p.stringTable, year: hint.year))
                 .font(.footnote).foregroundStyle(Paper.ink).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
             Button { onOpen(hint.year) } label: {
                 HStack(spacing: 2) {
-                    Text(PhoneYearRecapHintStore.localized(policy.openRecapActionKey, table: policy.stringTable)).lineLimit(1)
+                    Text(PhoneYearRecapHintStore.localized(p.openRecapActionKey, table: p.stringTable)).lineLimit(1)
                     Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).accessibilityHidden(true)
                 }
                 .font(.footnote.weight(.semibold)).foregroundStyle(Paper.accent).fixedSize()
-            }
-            .buttonStyle(.plain).accessibilityIdentifier("chapters.recapHint.open")
+            }.buttonStyle(.plain).accessibilityIdentifier("chapters.recapHint.open")
             Button { onDismiss(hint.year) } label: {
                 Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(Paper.muted)
                     .frame(width: 28, height: 28).contentShape(Circle())
-            }
-            .buttonStyle(.plain).accessibilityLabel(dismissLabel).accessibilityIdentifier("chapters.recapHint.dismiss")
+            }.buttonStyle(.plain)
+                .accessibilityLabel(PhoneYearRecapHintStore.localized(p.dismissActionKey, table: p.stringTable))
+                .accessibilityIdentifier("chapters.recapHint.dismiss")
         }
         .padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
         .background(Paper.raised, in: shape)
@@ -158,12 +154,10 @@ extension SmartCollectionKind {
 }
 
 struct PhoneRecapBuildInput: Sendable {
-    let moments: [RecapMomentInput]; let couple: RecapCouplePeople
-    let calendar: Calendar; let policy: SmartCollectionsPolicy
-    init(moments: [RecapMomentInput], couple: RecapCouplePeople = RecapCouplePeople(),
-         calendar: Calendar = .autoupdatingCurrent, policy: SmartCollectionsPolicy = .default) {
-        self.moments = moments; self.couple = couple; self.calendar = calendar; self.policy = policy
-    }
+    var moments: [RecapMomentInput]
+    var couple: RecapCouplePeople = RecapCouplePeople()
+    var calendar: Calendar = .autoupdatingCurrent
+    var policy: SmartCollectionsPolicy = .default
 }
 
 struct PhoneRecapSnapshot: Equatable, Sendable {
@@ -190,10 +184,8 @@ enum PhoneRecapBuilder {
             mePersonID: entries.first(where: { $0.relation?.role == .me })?.id,
             partnerPersonID: entries.first(where: { $0.relation?.role == .partner })?.id
         )
-        let ownFavs = actions.favoritePhotoIDs()
-        let resolvedPartnerFavs = partnerFavoritePhotoIDs ?? actions.partnerFavoritePhotoIDs()
-        let commentsByMemory = actions.commentsByMemoryID()
-        let offline = OfflinePlaces.shipped
+        let ownFavs = actions.favoritePhotoIDs(), partnerFavs = partnerFavoritePhotoIDs ?? actions.partnerFavoritePhotoIDs()
+        let commentsByMemory = actions.commentsByMemoryID(), offline = OfflinePlaces.shipped
         var countryCache: [Int: String?] = [:], seen = Set<String>(), moments: [RecapMomentInput] = []
 
         for card in shelf.cards {
@@ -204,8 +196,6 @@ enum PhoneRecapBuilder {
                     let placeCity = cleaned(place.cityName) ?? cleaned(place.name)
                     for item in place.items where seen.insert(item.id).inserted {
                         let folded = shelf.foldedPhotoIDs(for: item.id)
-                        let isOwnFav = shelf.isMergedFavorite(photoID: item.id) || folded.contains(where: ownFavs.contains)
-                        let isPartnerFav = folded.contains(where: resolvedPartnerFavs.contains)
                         var hasOwn = false, hasPartner = false, ownR = 0, partnerR = 0, snippet: String?
                         for mem in item.memories {
                             let trimmed = mem.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -215,19 +205,16 @@ enum PhoneRecapBuilder {
                         var country: String?
                         if let lat = item.latitude, let lon = item.longitude, lat.isFinite, lon.isFinite, let offline {
                             let key = (Int((lat * 100).rounded()) &* 100_003) ^ Int((lon * 100).rounded())
-                            country = countryCache[key] ?? {
-                                let resolved = offline.place(at: GeoPoint(latitude: lat, longitude: lon))?.countryCode
-                                countryCache[key] = resolved; return resolved
-                            }()
+                            country = countryCache[key] ?? { let r = offline.place(at: GeoPoint(latitude: lat, longitude: lon))?.countryCode; countryCache[key] = r; return r }()
                         }
                         moments.append(RecapMomentInput(
                             id: item.id, captureDate: item.date, localDayKey: item.dayKey,
                             isVideo: item.kindRaw == MediaKind.video.rawValue,
-                            isOwnFavorite: isOwnFav, isPartnerFavorite: isPartnerFav,
-                            hasOwnMemory: hasOwn, hasPartnerMemory: hasPartner,
-                            ownReplyCount: ownR, partnerReplyCount: partnerR, featuredMemoryText: snippet,
-                            countryKey: country, cityName: placeCity ?? cleaned(item.placeHint), chapterID: card.id,
-                            personIDs: facesByPhoto[item.id] ?? [], isChapterCover: covers.contains(item.id),
+                            isOwnFavorite: shelf.isMergedFavorite(photoID: item.id) || folded.contains(where: ownFavs.contains),
+                            isPartnerFavorite: folded.contains(where: partnerFavs.contains),
+                            hasOwnMemory: hasOwn, hasPartnerMemory: hasPartner, ownReplyCount: ownR, partnerReplyCount: partnerR,
+                            featuredMemoryText: snippet, countryKey: country, cityName: placeCity ?? cleaned(item.placeHint),
+                            chapterID: card.id, personIDs: facesByPhoto[item.id] ?? [], isChapterCover: covers.contains(item.id),
                             isPortrait: (shelf.aspectRatio(for: item.id) ?? 1.33) < 1.0
                         ))
                     }
@@ -241,10 +228,7 @@ enum PhoneRecapBuilder {
             for i in moments.indices {
                 if i < 4 { moments[i].personIDs.formUnion([me, partner]) }
                 if i < 3 { moments[i].isOwnFavorite = true; moments[i].isPartnerFavorite = true }
-                if i < 2 {
-                    moments[i].hasOwnMemory = true; moments[i].hasPartnerMemory = true
-                    moments[i].ownReplyCount = max(1, moments[i].ownReplyCount); moments[i].partnerReplyCount = max(1, moments[i].partnerReplyCount)
-                }
+                if i < 2 { moments[i].hasOwnMemory = true; moments[i].hasPartnerMemory = true; moments[i].ownReplyCount = max(1, moments[i].ownReplyCount); moments[i].partnerReplyCount = max(1, moments[i].partnerReplyCount) }
             }
         }
         #endif
@@ -252,8 +236,7 @@ enum PhoneRecapBuilder {
     }
 
     static func taskKey(shelfRev: Int, decisionRev: Int, favRev: Int, commentsRev: Int, peopleRev: Int, year: Int?) -> Int {
-        var h = Hasher()
-        h.combine(shelfRev); h.combine(decisionRev); h.combine(favRev); h.combine(commentsRev); h.combine(peopleRev); h.combine(year)
+        var h = Hasher(); h.combine(shelfRev); h.combine(decisionRev); h.combine(favRev); h.combine(commentsRev); h.combine(peopleRev); h.combine(year)
         return h.finalize()
     }
 
@@ -263,11 +246,13 @@ enum PhoneRecapBuilder {
 
     nonisolated static func build(input: PhoneRecapBuildInput, requestedYear: Int?) -> PhoneRecapSnapshot {
         let years = YearRecapBuilder.availableYears(from: input.moments, calendar: input.calendar)
-        let targetYear = requestedYear.flatMap { years.contains($0) ? $0 : nil } ?? years.first
-        let recap = targetYear.flatMap { YearRecapBuilder.build(year: $0, from: input.moments, couple: input.couple, calendar: input.calendar) }
+        let target = requestedYear.flatMap { years.contains($0) ? $0 : nil } ?? years.first
+        let recap = target.flatMap { YearRecapBuilder.build(year: $0, from: input.moments, couple: input.couple, calendar: input.calendar) }
         let collections = SmartCollectionsBuilder.buildAll(from: input.moments, couple: input.couple, year: nil, calendar: input.calendar, policy: input.policy)
-        let byID = Dictionary(input.moments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return PhoneRecapSnapshot(availableYears: years, selectedYear: targetYear, recap: recap, collections: collections, momentByID: byID)
+        return PhoneRecapSnapshot(
+            availableYears: years, selectedYear: target, recap: recap, collections: collections,
+            momentByID: Dictionary(input.moments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        )
     }
 
     static func momentCountText(_ count: Int, locale: Locale = .current) -> String {
@@ -280,32 +265,32 @@ enum PhoneRecapBuilder {
     }
 
     static func summarySentence(_ summary: YearRecapSummary, locale: Locale = .current) -> String {
-        let moments = summary.photoCount + summary.videoCount, memories = summary.memoryCount, cities = summary.cityCount
-        if let first = summary.firstHighlightCity, let last = summary.lastHighlightCity, first != last, cities > 0 {
-            return memories > 0
-                ? String(localized: LocalizedStringResource("From \(first) to \(last), \(moments) moments and \(memories) memories across \(cities) cities.", table: "Review", locale: locale))
-                : String(localized: LocalizedStringResource("From \(first) to \(last), \(moments) moments across \(cities) cities.", table: "Review", locale: locale))
+        let m = summary.photoCount + summary.videoCount, mem = summary.memoryCount, c = summary.cityCount
+        let res: LocalizedStringResource
+        if let f = summary.firstHighlightCity, let l = summary.lastHighlightCity, f != l, c > 0 {
+            res = mem > 0
+                ? LocalizedStringResource("From \(f) to \(l), \(m) moments and \(mem) memories across \(c) cities.", table: "Review", locale: locale)
+                : LocalizedStringResource("From \(f) to \(l), \(m) moments across \(c) cities.", table: "Review", locale: locale)
+        } else if c > 0 {
+            res = mem > 0
+                ? LocalizedStringResource("\(m) moments and \(mem) memories across \(c) cities this year.", table: "Review", locale: locale)
+                : LocalizedStringResource("\(m) moments across \(c) cities this year.", table: "Review", locale: locale)
+        } else {
+            res = mem > 0
+                ? LocalizedStringResource("\(m) moments and \(mem) memories this year.", table: "Review", locale: locale)
+                : LocalizedStringResource("\(m) moments this year.", table: "Review", locale: locale)
         }
-        if cities > 0 {
-            return memories > 0
-                ? String(localized: LocalizedStringResource("\(moments) moments and \(memories) memories across \(cities) cities this year.", table: "Review", locale: locale))
-                : String(localized: LocalizedStringResource("\(moments) moments across \(cities) cities this year.", table: "Review", locale: locale))
-        }
-        return memories > 0
-            ? String(localized: LocalizedStringResource("\(moments) moments and \(memories) memories this year.", table: "Review", locale: locale))
-            : String(localized: LocalizedStringResource("\(moments) moments this year.", table: "Review", locale: locale))
+        return String(localized: res)
     }
 
     private static func cleaned(_ raw: String?) -> String? {
-        guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
-        return t
+        guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }; return t
     }
 }
 
 /// Flicker-free thumbnail loader for recap prints and smart-collection tiles.
 struct PhoneRecapThumbnail: View {
-    let photoID: String
-    let targetSize: CGSize
+    let photoID: String; let targetSize: CGSize
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(ChapterShelf.self) private var shelf: ChapterShelf?
     @Environment(\.displayScale) private var displayScale
@@ -313,11 +298,7 @@ struct PhoneRecapThumbnail: View {
     @State private var slot = ThumbnailSlot<ThumbnailImage>()
 
     var body: some View {
-        let picture = slot.shown(
-            for: photoID,
-            exact: thumbnails.cachedImage(for: photoID, size: targetSize, scale: displayScale),
-            best: thumbnails.bestCachedImage(for: photoID)
-        )
+        let picture = slot.shown(for: photoID, exact: thumbnails.cachedImage(for: photoID, size: targetSize, scale: displayScale), best: thumbnails.bestCachedImage(for: photoID))
         let loadKey = "\(photoID)|\(thumbnails.edition(of: photoID))|\(Int(targetSize.width))|\(Int(displayScale))"
         ZStack {
             Paper.well
@@ -325,11 +306,8 @@ struct PhoneRecapThumbnail: View {
         }
         .clipped()
         .task(id: loadKey) {
-            let id = photoID
-            slot.begin(id)
-            if let immediate = thumbnails.cachedImage(for: id, size: targetSize, scale: displayScale) {
-                slot.finish(id, loaded: immediate); return
-            }
+            let id = photoID; slot.begin(id)
+            if let immediate = thumbnails.cachedImage(for: id, size: targetSize, scale: displayScale) { slot.finish(id, loaded: immediate); return }
             guard let fetched = await thumbnails.image(for: id, size: targetSize, scale: displayScale), !Task.isCancelled else { return }
             withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) { slot.finish(id, loaded: fetched) }
         }

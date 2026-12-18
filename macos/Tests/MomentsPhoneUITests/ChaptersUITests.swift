@@ -508,9 +508,9 @@ final class ChaptersUITests: PhoneUITestCase {
         let wishlistBtn = expect("footprints.map.wishlist", "Wishlist button missing after dismiss")
         XCTAssertTrue(wishlistBtn.label.contains("想去 3"), "Dismissed wish must stay active: \(wishlistBtn.label)")
 
-        // Default flag off hides all wishlist UI cleanly.
+        // Explicit flag off hides all wishlist UI cleanly (overrides any persisted shared-simulator default).
         app.terminate()
-        launch(language: "zh-Hans", more: ["-MomentsPhoneUITestFootprintsSamples"])
+        launch(language: "zh-Hans", more: ["-MomentsCoupleRituals", "NO", "-MomentsPhoneUITestFootprintsSamples"])
         XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
         expect("chapters.footprints.bar", "Footprints bar missing with flag off").tap()
         expect("footprints.map.screen", "World map did not open with flag off")

@@ -30,8 +30,7 @@ struct PhoneSmartCollectionsView: View {
     }
 
     var body: some View {
-        let current = activeCollection
-        let copy = current?.copy ?? SmartCollectionsPolicy.default.copy(for: selectedKind)
+        let current = activeCollection, copy = current?.copy ?? SmartCollectionsPolicy.default.copy(for: selectedKind)
         let title = PhoneYearRecapHintStore.localized(copy.titleKey, table: copy.stringTable)
         let subtitle = PhoneYearRecapHintStore.localized(copy.subtitleKey, table: copy.stringTable)
         let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: dynamicTypeSize.isAccessibilitySize ? 1 : 2)
@@ -55,12 +54,10 @@ struct PhoneSmartCollectionsView: View {
                 if let current, !current.isEmpty {
                     ForEach(current.yearSections) { yearSection($0, columns: columns, kind: current.kind) }
                 } else {
-                    let messageKey = current?.emptyMessageKey ?? copy.emptyMessageKey
                     PaperEmptyState(
                         symbol: (current?.kind ?? selectedKind).symbol, title: title,
-                        message: PhoneYearRecapHintStore.localized(messageKey, table: copy.stringTable)
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 240).accessibilityIdentifier("recap.smart.empty")
+                        message: PhoneYearRecapHintStore.localized(current?.emptyMessageKey ?? copy.emptyMessageKey, table: copy.stringTable)
+                    ).frame(maxWidth: .infinity, minHeight: 240).accessibilityIdentifier("recap.smart.empty")
                 }
             }
             .padding(.horizontal, PhoneMetrics.screenInset).padding(.top, 8).padding(.bottom, 32)
@@ -70,20 +67,15 @@ struct PhoneSmartCollectionsView: View {
     }
 
     private var topBar: some View {
-        let night = colorScheme == .dark
-        return HStack(spacing: 10) {
+        HStack(spacing: 10) {
             Button(action: onBack) {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left").font(.caption.weight(.semibold)).accessibilityHidden(true)
                     Text("Recap", tableName: "Review").font(.subheadline.weight(.medium)).lineLimit(1)
                 }
-                .foregroundStyle(Paper.ink).padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Paper.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(Paper.ink.opacity(night ? 0.08 : 0.06), lineWidth: 0.5))
-                .contentShape(Capsule())
+                .foregroundStyle(Paper.ink).padding(.horizontal, 12).padding(.vertical, 8).modifier(PhoneRecapPillSurface())
             }
-            .buttonStyle(.plain).accessibilityLabel(String(localized: "Back to Recap", table: "Review"))
-            .accessibilityIdentifier("recap.smart.back")
+            .buttonStyle(.plain).accessibilityLabel(String(localized: "Back to Recap", table: "Review")).accessibilityIdentifier("recap.smart.back")
 
             Spacer(minLength: 8)
 
@@ -98,11 +90,8 @@ struct PhoneSmartCollectionsView: View {
                     Text("Automatic collections", tableName: "Review").font(.footnote.weight(.medium)).lineLimit(1)
                     Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).accessibilityHidden(true)
                 }
-                .foregroundStyle(Paper.ink).padding(.horizontal, 12).padding(.vertical, 8)
-                .background(Paper.raised, in: Capsule())
-                .overlay(Capsule().strokeBorder(Paper.ink.opacity(night ? 0.08 : 0.06), lineWidth: 0.5))
-            }
-            .accessibilityIdentifier("recap.smart.switcher")
+                .foregroundStyle(Paper.ink).padding(.horizontal, 12).padding(.vertical, 8).modifier(PhoneRecapPillSurface())
+            }.accessibilityIdentifier("recap.smart.switcher")
         }
     }
 
@@ -111,9 +100,7 @@ struct PhoneSmartCollectionsView: View {
         return VStack(alignment: .leading, spacing: 10) {
             Text(Self.sectionHeading(year: section.year, countText: countText))
                 .font(PaperType.heading).foregroundStyle(Paper.ink).accessibilityAddTraits(.isHeader)
-            LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(section.photoIDs, id: \.self) { photoCard(photoID: $0, kind: kind) }
-            }
+            LazyVGrid(columns: columns, spacing: 12) { ForEach(section.photoIDs, id: \.self) { photoCard(photoID: $0, kind: kind) } }
         }
     }
 
@@ -147,8 +134,7 @@ struct PhoneSmartCollectionsView: View {
                             .foregroundStyle(Paper.ink).lineLimit(1)
                     }
                     if !metaText.isEmpty { Text(metaText).font(.caption).foregroundStyle(Paper.muted).lineLimit(1) }
-                }
-                .padding(.horizontal, 4)
+                }.padding(.horizontal, 4)
             }
             .padding(8).frame(maxWidth: .infinity, alignment: .topLeading)
             .background(Paper.raised, in: cardShape)
@@ -167,9 +153,7 @@ struct PhoneSmartCollectionsView: View {
     }
 
     static func sectionHeading(year: Int?, countText: String, bundle: Bundle = .main) -> String {
-        if let year {
-            return String(format: PhoneYearRecapHintStore.localized("%lld · %@", bundle: bundle), Int64(year), countText)
-        }
+        if let year { return String(format: PhoneYearRecapHintStore.localized("%lld · %@", bundle: bundle), Int64(year), countText) }
         return "\(PhoneYearRecapHintStore.localized("Undated", bundle: bundle)) · \(countText)"
     }
 }
