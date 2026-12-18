@@ -113,6 +113,18 @@ final class WritingTourUITests: PhoneTourCase {
         } else {
             missing("14", "新回忆写完一起拆开关", "写新回忆时没看到写完一起拆开关胶囊")
         }
+
+        // V14-7: iPhone voice memories playback (partner plum + own terracotta) and hands-free recording bar.
+        relaunch(open: "photo/D0029", more: ["-MomentsVoiceMemories", "YES", "-MomentsUITestVoiceSeed"])
+        shot("15", "语音回忆回放（对方梅子紫与我赤陶）", when: "voice.strip.demo-voice-D0029-me.play", else: "开启语音回忆开关后没看到语音波形条")
+
+        relaunch(open: "photo/D0028", more: ["-MomentsVoiceMemories", "YES"])
+        if let mic = find("writing.voice.mic") {
+            mic.tap()
+            shot("16", "语音回忆免按录音条", when: "writing.voice.handsFree", else: "轻点麦克风后没进入免按录音条")
+        } else {
+            missing("16", "语音回忆免按录音条", "未写回忆浏览态没看到麦克风入口")
+        }
         finish()
     }
 }

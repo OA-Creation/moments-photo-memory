@@ -45,6 +45,28 @@
         }
       }
     },
+    "%lld s left" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch %lld Sek."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld s left"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "余 %lld 秒"
+          }
+        }
+      }
+    },
     "Add a note" : {
       "localizations" : {
         "de" : {
@@ -195,6 +217,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "联网后即可播放。"
+          }
+        }
+      }
+    },
+    "Couldn’t start recording. Check microphone access in Settings." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aufnahme konnte nicht gestartet werden. Prüfe den Mikrofonzugriff in den Einstellungen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t start recording. Check microphone access in Settings."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能开始录音，请在「设置」中检查麦克风权限。"
           }
         }
       }
@@ -507,6 +551,50 @@
         }
       }
     },
+    "Lock" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sperren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lock"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "锁定"
+          }
+        }
+      }
+    },
+    "Locked · Hands-free" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gesperrt · Freihändig"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Locked · Hands-free"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已锁定 · 免按"
+          }
+        }
+      }
+    },
     "More voice memory options" : {
       "localizations" : {
         "de" : {
@@ -705,6 +793,50 @@
         }
       }
     },
+    "Recording saved after interruption (%@). Nothing was lost." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aufnahme nach Unterbrechung gesichert (%@). Nichts ging verloren."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recording saved after interruption (%@). Nothing was lost."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "录音因中断已自动保存（%@），一秒未丢。"
+          }
+        }
+      }
+    },
+    "Recording saved automatically (%@). Nothing was lost." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aufnahme automatisch gesichert (%@). Nichts ging verloren."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recording saved automatically (%@). Nothing was lost."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "录音已自动保存（%@），一秒未丢。"
+          }
+        }
+      }
+    },
     "Recording was too short to keep." : {
       "localizations" : {
         "de" : {
@@ -723,6 +855,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "录音太短，已自动舍弃。"
+          }
+        }
+      }
+    },
+    "Recording, %@" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aufnahme läuft, %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recording, %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在录音，已录 %@"
           }
         }
       }
@@ -749,6 +903,72 @@
         }
       }
     },
+    "Release to cancel" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loslassen zum Abbrechen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Release to cancel"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "松手取消"
+          }
+        }
+      }
+    },
+    "Release to save, slide left to cancel, slide up to lock" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loslassen zum Sichern, nach links zum Abbrechen, nach oben zum Sperren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Release to save, slide left to cancel, slide up to lock"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "松手保存录音，左滑取消，上滑锁定免按"
+          }
+        }
+      }
+    },
+    "Slide to cancel" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zum Abbrechen wischen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Slide to cancel"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "左滑取消"
+          }
+        }
+      }
+    },
     "Stop and save voice memory" : {
       "localizations" : {
         "de" : {
@@ -767,6 +987,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止并保存语音回忆"
+          }
+        }
+      }
+    },
+    "Tap for hands-free recording, or press and hold to talk" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tippen für freihändige Aufnahme oder gedrückt halten zum Sprechen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap for hands-free recording, or press and hold to talk"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轻点开始免按录音，或按住直接说话"
           }
         }
       }
@@ -855,6 +1097,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "每张照片每人最多留 3 条语音回忆"
+          }
+        }
+      }
+    },
+    "Voice memories" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spracherinnerungen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voice memories"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语音回忆"
           }
         }
       }
