@@ -398,13 +398,13 @@ enum LibraryFilterEngine {
     }
 
     /// The photo's own words search looks in: its place, its trip, either
-    /// person's memory and its tags. `LibrarySearchIndex` indexes the same.
+    /// person's unmasked memory and its tags. `LibrarySearchIndex` indexes the same.
     static func searchableOwnTexts(of item: MediaItem) -> [String] {
         [
             item.effectivePlaceName,
             item.displayPlaceName,
             item.trip?.effectiveName,
-        ].compactMap { $0 } + item.memories.map(\.text) + item.tags.map(\.displayName)
+        ].compactMap { $0 } + item.searchableMemories.map(\.text) + item.tags.map(\.displayName)
     }
 
     /// Every word must appear somewhere: place, trip, either person's memory or a tag.

@@ -103,6 +103,7 @@ RECORD TYPE MediaItem (
     "deletedAt" TIMESTAMP,
     "deletedBy" STRING,
     "ownerAccountID" STRING,
+    "dailySourceJSON" STRING,
     "updatedAt" TIMESTAMP,
     "updatedBy" STRING,
     "mid" STRING,
@@ -142,6 +143,7 @@ RECORD TYPE Memory (
     "authorAccountID" STRING,
     "createdAt" TIMESTAMP,
     "revision" INT64,
+    "sealedUntilBothWritten" INT64,
     "updatedAt" TIMESTAMP,
     "updatedBy" STRING,
     "mid" STRING,
@@ -437,6 +439,48 @@ RECORD TYPE DailyReaction (
     GRANT READ TO "_world"
 );
 
+RECORD TYPE MemoryStamp (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "memoryID" STRING,
+    "accountID" STRING,
+    "stampKindRaw" STRING,
+    "changedAt" TIMESTAMP,
+    "mid" STRING,
+    "fmt" INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
+RECORD TYPE TimeCapsule (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "groupID" STRING,
+    "mediaID" STRING,
+    "tripID" STRING,
+    "authorAccountID" STRING,
+    "title" STRING,
+    "text" STRING,
+    "unlockDayKey" STRING,
+    "sealedAt" TIMESTAMP,
+    "createdAt" TIMESTAMP,
+    "updatedAt" TIMESTAMP,
+    "mid" STRING,
+    "fmt" INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
 RECORD TYPE SyncDevice (
     "___createTime" TIMESTAMP,
     "___createdBy" REFERENCE,
@@ -545,6 +589,7 @@ RECORD TYPE OwnMediaItem (
     "deletedAt" ENCRYPTED TIMESTAMP,
     "deletedBy" ENCRYPTED STRING,
     "ownerAccountID" ENCRYPTED STRING,
+    "dailySourceJSON" ENCRYPTED STRING,
     "updatedAt" ENCRYPTED TIMESTAMP,
     "updatedBy" ENCRYPTED STRING,
     "mid" ENCRYPTED STRING,
@@ -584,6 +629,7 @@ RECORD TYPE OwnMemory (
     "authorAccountID" ENCRYPTED STRING,
     "createdAt" ENCRYPTED TIMESTAMP,
     "revision" ENCRYPTED INT64,
+    "sealedUntilBothWritten" ENCRYPTED INT64,
     "updatedAt" ENCRYPTED TIMESTAMP,
     "updatedBy" ENCRYPTED STRING,
     "mid" ENCRYPTED STRING,
@@ -868,6 +914,48 @@ RECORD TYPE OwnFaceObservation (
     "rejectedPersonIDs" ENCRYPTED STRING,
     "assignmentSource" ENCRYPTED STRING,
     "ownerAccountID" ENCRYPTED STRING,
+    "createdAt" ENCRYPTED TIMESTAMP,
+    "updatedAt" ENCRYPTED TIMESTAMP,
+    "mid" ENCRYPTED STRING,
+    "fmt" ENCRYPTED INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
+RECORD TYPE OwnMemoryStamp (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "memoryID" ENCRYPTED STRING,
+    "accountID" ENCRYPTED STRING,
+    "stampKindRaw" ENCRYPTED STRING,
+    "changedAt" ENCRYPTED TIMESTAMP,
+    "mid" ENCRYPTED STRING,
+    "fmt" ENCRYPTED INT64,
+    GRANT WRITE TO "_creator",
+    GRANT CREATE TO "_icloud",
+    GRANT READ TO "_world"
+);
+
+RECORD TYPE OwnTimeCapsule (
+    "___createTime" TIMESTAMP,
+    "___createdBy" REFERENCE,
+    "___etag" STRING,
+    "___modTime" TIMESTAMP,
+    "___modifiedBy" REFERENCE,
+    "___recordID" REFERENCE QUERYABLE,
+    "groupID" ENCRYPTED STRING,
+    "mediaID" ENCRYPTED STRING,
+    "tripID" ENCRYPTED STRING,
+    "authorAccountID" ENCRYPTED STRING,
+    "title" ENCRYPTED STRING,
+    "text" ENCRYPTED STRING,
+    "unlockDayKey" ENCRYPTED STRING,
+    "sealedAt" ENCRYPTED TIMESTAMP,
     "createdAt" ENCRYPTED TIMESTAMP,
     "updatedAt" ENCRYPTED TIMESTAMP,
     "mid" ENCRYPTED STRING,

@@ -11,6 +11,10 @@ enum PhoneRoute: Hashable {
     /// explicit write entry points (such as Recent's "Not written yet" strip)
     /// that open directly in typing mode with the keyboard focused.
     case photo(String, memoryID: String?, opensForWriting: Bool = false)
+    /// A full-screen recent local photo deck entry from Recent's day-grouped
+    /// collage (Product #19), paging across local-only and library-backed
+    /// recent photos inside `WritingPage`.
+    case recentLocalPhoto(String)
 }
 
 /// Which tab shows, each tab's independent navigation stack inside the native
@@ -22,14 +26,34 @@ enum PhoneRoute: Hashable {
 @MainActor
 @Observable
 final class PhoneRouter {
+    /// One-shot request for the Moments tab to present its filter sheet on a
+    /// specific subpage (Product #35, Question 4 option A).
+    enum MomentsFilterSheetRequest: Equatable, Hashable, Sendable {
+        case people
+    }
+
     var tab: PhoneTab = .recent
-    var recentPath: [PhoneRoute] = []
+    var recentPath: [PhoneRoute] = [] {
+        didSet {
+            if recentLocalDeck != nil, !recentPath.contains(where: { route in
+                if case .recentLocalPhoto = route { return true }
+                return false
+            }) {
+                recentLocalDeck = nil
+            }
+        }
+    }
     var chaptersPath: [PhoneRoute] = []
     var momentsPath: [PhoneRoute] = []
     var isShowingSettings = false
     /// True while the Moments tab is in multi-selection mode so root chrome
     /// hides Settings and disables horizontal tab switching.
     var isSelectingMoments = false
+    /// Active ordered recent-photos deck passed from `RecentPage` when opening
+    /// a `.recentLocalPhoto` route inside full-screen `WritingPage`.
+    @ObservationIgnored var recentLocalDeck: PhoneRecentPhotoDeck?
+    /// Pending filter sheet subpage request consumed by `MomentsPage`.
+    private(set) var pendingMomentsFilterRequest: MomentsFilterSheetRequest?
     /// A link that could not be placed yet.
     private(set) var pending: PageLink?
     @ObservationIgnored private var pendingSince: Date?
@@ -78,6 +102,7 @@ final class PhoneRouter {
         pendingSince = nil
         isShowingSettings = false
         isSelectingMoments = false
+        pendingMomentsFilterRequest = nil
         tab = .chapters
         chaptersPath = path
         return true
@@ -105,6 +130,13 @@ final class PhoneRouter {
         isShowingSettings = true
     }
 
+    /// Pushes a full-screen `WritingPage` backed by `deck` on the Recent tab's
+    /// navigation stack (Product #19).
+    func openRecentLocalPhoto(_ photoID: String, deck: PhoneRecentPhotoDeck) {
+        recentLocalDeck = deck
+        recentPath.append(.recentLocalPhoto(photoID))
+    }
+
     /// True when `tab` has no pushed destinations on its `NavigationStack`.
     func isAtRoot(of tab: PhoneTab) -> Bool {
         switch tab {
@@ -119,8 +151,26 @@ final class PhoneRouter {
     func showChaptersForJoining() {
         isShowingSettings = false
         isSelectingMoments = false
+        pendingMomentsFilterRequest = nil
         tab = .chapters
         chaptersPath = []
+    }
+
+    /// Switches to the Moments tab at root and opens its filter sheet on the
+    /// People subpage (Product #35, Question 4 option A).
+    func showMomentsPeopleFilter() {
+        isShowingSettings = false
+        isSelectingMoments = false
+        momentsPath = []
+        pendingMomentsFilterRequest = .people
+        tab = .moments
+    }
+
+    /// Consumes and returns any pending Moments filter sheet request.
+    @discardableResult
+    func consumePendingMomentsFilterRequest() -> MomentsFilterSheetRequest? {
+        defer { pendingMomentsFilterRequest = nil }
+        return pendingMomentsFilterRequest
     }
 
     static func path(to link: PageLink, in shelf: ChapterShelf) -> [PhoneRoute]? {

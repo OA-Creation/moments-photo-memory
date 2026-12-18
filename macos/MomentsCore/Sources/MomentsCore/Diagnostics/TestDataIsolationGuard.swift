@@ -12,6 +12,7 @@ public enum TestDataIsolationGuard {
     ]
     public static let productionDefaultsSuites: Set<String> = [
         "com.momentsphotomemory.Moments", "com.momentsphotomemory.Moments.dev",
+        "group.com.momentsphotomemory.Moments", "group.com.momentsphotomemory.Moments.dev",
         "org.example.Moments", "org.example.Moments.peoplepreview",
     ]
     public static let productionKeychainServices: Set<String> = [
