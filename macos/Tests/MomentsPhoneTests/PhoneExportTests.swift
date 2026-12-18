@@ -149,12 +149,39 @@ struct PhoneExportTests {
     }
 
     @MainActor
-    @Test func routerYearRecapPDFEntryPointDeduplicatesAndOrdersYears() {
+    @Test func routerYearRecapPDFEntryPointDeduplicatesOrdersAndDismissesOnNavigation() throws {
         let router = PhoneRouter()
-        router.showYearRecapPDF(initialYear: 2026, availableYears: [2026, 2025], coverIDs: ["c1"])
-        #expect(router.yearRecapPDFRequest?.initialYear == 2026)
-        #expect(router.yearRecapPDFRequest?.availableYears == [2026, 2025])
-        #expect(router.yearRecapPDFRequest?.coverIDs == ["c1"])
+        router.showSettings()
+        #expect(router.isShowingSettings == true)
+
+        router.showYearRecapPDF(initialYear: 2025, availableYears: [2024, 2026, 2025, 2026], coverIDs: ["c1"])
+        let first = try #require(router.yearRecapPDFRequest)
+        #expect(router.isShowingSettings == false)
+        #expect(first.initialYear == 2025)
+        #expect(first.availableYears == [2026, 2025, 2024])
+        #expect(first.coverIDs == ["c1"])
+
+        router.showYearRecapPDF(initialYear: 2025, availableYears: [2025], coverIDs: ["c2"])
+        let second = try #require(router.yearRecapPDFRequest)
+        #expect(second.id != first.id)
+
+        router.showSettings()
+        #expect(router.yearRecapPDFRequest == nil)
+        #expect(router.isShowingSettings == true)
+
+        router.showYearRecapPDF(initialYear: 2026, availableYears: [2026])
+        router.showChaptersForJoining()
+        #expect(router.yearRecapPDFRequest == nil)
+
+        router.showYearRecapPDF(initialYear: 2026, availableYears: [2026])
+        router.showMomentsPeopleFilter()
+        #expect(router.yearRecapPDFRequest == nil)
+
+        let store = LibraryStore()
+        let shelf = ChapterShelf(store: store)
+        router.showYearRecapPDF(initialYear: 2026, availableYears: [2026])
+        #expect(router.open(.daily(nil), in: shelf, dailyCirclesEnabled: true) == true)
+        #expect(router.yearRecapPDFRequest == nil)
     }
 
     @Test func runTempFileExportPropagatesCancellationAndLeavesNoTempFiles() async {
@@ -431,6 +458,154 @@ struct PhoneExportTests {
         #expect(runner.progress == nil)
         #expect(runner.isError == true)
         #expect(runner.sharePayload == nil)
+        #expect(Self.currentExportTempEntries().subtracting(before).isEmpty)
+    }
+
+    @Test func chapterBookSnapshotCapsLargeChaptersAndUpdatesPartnerCountsOffMain() {
+        let photos: [MemoryBookPhoto] = (0..<135).map { idx in
+            var memories: [MemoryBookMemory] = []
+            if idx == 133 { memories.append(MemoryBookMemory(text: "Own sunset note.", isOwn: true)) }
+            if idx == 134 { memories.append(MemoryBookMemory(text: "Partner sunset note.", isOwn: false)) }
+            return MemoryBookPhoto(id: "c-\(idx)", memories: memories)
+        }
+        let doc = MemoryBookDocument(title: "Long Road Trip", days: [MemoryBookDay(id: "d1", photos: photos)])
+        let book = MemoryBookCollector.Book(document: doc, sources: [:], previewOnlyIDs: [])
+        let words = MemoryBookExporter.strings(myName: "Alex", partnerName: "Sam")
+
+        let allWithPartner = PhoneChapterBookSnapshot.build(
+            book: book, options: MemoryBookOptions(photos: .all, includesPartnerWriting: true),
+            words: words, offsets: [:], preferredCover: nil
+        )
+        #expect(allWithPartner.prepared.photos.count == MemoryBookPlan.iOSMaxPhotos)
+        #expect(allWithPartner.omittedPhotos == 15)
+        #expect(allWithPartner.withMemoriesCount == 2)
+        #expect(allWithPartner.allPhotosCount == 135)
+        #expect(Set(allWithPartner.prepared.photos.map(\.id)).contains("c-133"))
+        #expect(Set(allWithPartner.prepared.photos.map(\.id)).contains("c-134"))
+
+        let ownOnly = PhoneChapterBookSnapshot.build(
+            book: book, options: MemoryBookOptions(photos: .all, includesPartnerWriting: false),
+            words: words, offsets: [:], preferredCover: nil
+        )
+        #expect(ownOnly.withMemoriesCount == 1)
+        #expect(ownOnly.prepared.photos.count == MemoryBookPlan.iOSMaxPhotos)
+        #expect(ownOnly.omittedPhotos == 15)
+        let capNote = PhoneExportStatus.iOSPhotoCapNote(omitted: ownOnly.omittedPhotos)
+        #expect(capNote.contains("\(MemoryBookPlan.iOSMaxPhotos)"))
+        #expect(capNote.contains("15"))
+    }
+
+    @Test func yearRecapPDFPolicyIOSCapsAllWithMemoriesAndReportsOmittedCount() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        var moments: [RecapMomentInput] = []
+        var photosByID: [String: MemoryBookPhoto] = [:]
+        for idx in 0..<130 {
+            let month = (idx % 12) + 1
+            let day = (idx / 12) + 1
+            let date = cal.date(from: DateComponents(year: 2026, month: month, day: day, hour: 12))!
+            let id = String(format: "y-%03d", idx)
+            let dayKey = String(format: "2026-%02d-%02d", month, day)
+            moments.append(RecapMomentInput(id: id, captureDate: date, localDayKey: dayKey, hasOwnMemory: true, cityName: "Kyoto"))
+            photosByID[id] = MemoryBookPhoto(id: id, date: date, placeName: "Kyoto", memories: [MemoryBookMemory(text: "Memory \(idx)", isOwn: true)])
+        }
+        let recap = try #require(YearRecapBuilder.build(year: 2026, from: moments, couple: RecapCouplePeople(), calendar: cal))
+        let data = YearRecapPDFData(
+            year: 2026, recap: recap, moments: moments, collections: [],
+            photosByID: photosByID, sources: [:], photoTimeZoneOffsets: [:],
+            routeStops: [], myName: "Alex", partnerName: "Sam"
+        )
+        let en = Locale(identifier: "en_US")
+        let opts = YearRecapPDFOptions(scope: .allWithMemories)
+
+        let iosPlan = MemoryBookPDF.yearRecapPlan(data: data, options: opts, locale: en, calendar: cal, policy: .iOSDefault)
+        #expect(iosPlan.uniquePhotoCount == MemoryBookPlan.iOSMaxPhotos)
+        #expect(iosPlan.omittedPhotoCount == 10)
+
+        let macPlan = MemoryBookPDF.yearRecapPlan(data: data, options: opts, locale: en, calendar: cal, policy: .default)
+        #expect(macPlan.uniquePhotoCount == 130)
+        #expect(macPlan.omittedPhotoCount == 0)
+    }
+
+    @Test func chapterMemoryBookExporterEndToEndOnIOSExcludesPartnerWhenOffAndCleansUpOnCancel() async throws {
+        let before = Self.currentExportTempEntries()
+        let synthetic = Self.makeSyntheticImage()
+        let doc = MemoryBookDocument(
+            title: "Lisbon Walk",
+            chapterMemories: [
+                MemoryBookNote(text: "Own chapter intro.", isOwn: true),
+                MemoryBookNote(text: "Partner secret chapter intro.", isOwn: false),
+            ],
+            days: [
+                MemoryBookDay(
+                    id: "d1",
+                    placeNotes: [MemoryBookPlaceNote(placeName: "Alfama", text: "Partner secret place tip.", isOwn: false)],
+                    photos: [
+                        MemoryBookPhoto(
+                            id: "p1",
+                            placeName: "Alfama",
+                            memories: [
+                                MemoryBookMemory(
+                                    text: "Own sunny tram memory.", isOwn: true,
+                                    comments: [MemoryBookComment(text: "Partner secret reply.", isOwn: false)]
+                                ),
+                                MemoryBookMemory(text: "Partner secret memory.", isOwn: false),
+                            ]
+                        ),
+                    ]
+                ),
+            ]
+        )
+        let prepared = MemoryBookPlan.prepared(doc, options: MemoryBookOptions(photos: .all, includesPartnerWriting: false))
+        let words = MemoryBookExporter.strings(myName: "Alex", partnerName: "", hasPartnerWriting: false)
+
+        let outcome = await PhoneExportService.runTempPDFExport(fileName: "Lisbon Walk") { destination in
+            try await MemoryBookExporter.export(
+                prepared, sources: [:], format: .pdf, strings: words, to: destination,
+                imageLoader: { _ in (synthetic, .sharedPreview) }, progress: { _ in }
+            ).url
+        }
+        guard case let .success(url) = outcome else {
+            Issue.record("Expected chapter PDF export to succeed")
+            return
+        }
+        defer { PhoneExportService.cleanupTemporaryFile(url) }
+        let pdfText = try #require(PDFDocument(url: url)?.string)
+        #expect(pdfText.contains("Own chapter intro."))
+        #expect(pdfText.contains("Own sunny tram memory."))
+        #expect(!pdfText.contains("Partner secret chapter intro."))
+        #expect(!pdfText.contains("Partner secret memory."))
+        #expect(!pdfText.contains("Partner secret reply."))
+        #expect(!pdfText.contains("Partner secret place tip."))
+
+        PhoneExportService.cleanupTemporaryFile(url)
+        #expect(Self.currentExportTempEntries().subtracting(before).isEmpty)
+
+        // Cancellation mid-export must throw CancellationError and leave zero temp directories.
+        let (entered, enteredCont) = AsyncStream<Void>.makeStream()
+        let (release, releaseCont) = AsyncStream<Void>.makeStream()
+        let cancelTask = Task {
+            await PhoneExportService.runTempPDFExport(fileName: "Cancelled Book") { destination in
+                try await MemoryBookExporter.export(
+                    prepared, sources: [:], format: .pdf, strings: words, to: destination,
+                    imageLoader: { _ in
+                        enteredCont.yield(); enteredCont.finish()
+                        for await _ in release { break }
+                        return (synthetic, .sharedPreview)
+                    },
+                    progress: { _ in }
+                ).url
+            }
+        }
+        for await _ in entered { break }
+        cancelTask.cancel()
+        releaseCont.yield(); releaseCont.finish()
+        let cancelled = await cancelTask.value
+        if case let .failure(err) = cancelled {
+            #expect(err is CancellationError)
+        } else {
+            Issue.record("Expected CancellationError when chapter PDF export is cancelled")
+        }
         #expect(Self.currentExportTempEntries().subtracting(before).isEmpty)
     }
 }

@@ -42,18 +42,12 @@ final class PhoneTempExportRunner {
         }
     }
 
-    func startPDF(
-        fileName: String, initialProgress: MemoryBookProgress,
-        export: @escaping @Sendable (URL, @escaping @Sendable (MemoryBookProgress) -> Void) async throws -> URL
-    ) {
+    func startPDF(fileName: String, initialProgress: MemoryBookProgress, export: @escaping @Sendable (URL, @escaping @Sendable (MemoryBookProgress) -> Void) async throws -> URL) {
         guard !isExporting else { return }
         cleanupShare(); generation &+= 1; let token = generation
         isExporting = true; progress = initialProgress; statusText = nil; isError = false
         let report: @Sendable (MemoryBookProgress) -> Void = { [weak self] update in
-            Task { @MainActor [weak self] in
-                guard let self, self.generation == token, self.isExporting else { return }
-                self.progress = update
-            }
+            Task { @MainActor [weak self] in guard let self, self.generation == token, self.isExporting else { return }; self.progress = update }
         }
         exportTask = Task { [weak self] in
             let outcome = await PhoneExportService.runTempPDFExport(fileName: fileName) { try await export($0, report) }
@@ -63,8 +57,7 @@ final class PhoneTempExportRunner {
 
     private func finish(_ outcome: Result<URL, Error>, token: UInt64) {
         guard !Task.isCancelled, generation == token else {
-            if case let .success(url) = outcome { PhoneExportService.cleanupTemporaryFile(url) }
-            return
+            if case let .success(url) = outcome { PhoneExportService.cleanupTemporaryFile(url) }; return
         }
         generation &+= 1; isExporting = false; progress = nil
         switch outcome {
@@ -93,6 +86,9 @@ enum PhoneExportStatus {
             : (String(localized: "Couldn’t prepare the file to share.", table: "Review"), true)
     }
     static var privacyNote: String { String(localized: "Generated on this iPhone. No camera EXIF or exact GPS coordinates are included.", table: "Review") }
+    static func iOSPhotoCapNote(maxPhotos: Int = MemoryBookPlan.iOSMaxPhotos, omitted: Int) -> String {
+        String(localized: "iPhone PDFs include up to \(maxPhotos) photos (\(omitted) more kept in your library). Export on Mac for the full book.", table: "Review")
+    }
 }
 
 struct PhoneExportRow<Control: View>: View {
@@ -161,8 +157,7 @@ struct PhoneSpreadPreview: View {
                 miniPage {
                     VStack(spacing: 4) {
                         Text(verbatim: kicker).font(.caption2.monospacedDigit()).foregroundStyle(Paper.muted).lineLimit(1)
-                        thumb(id: coverPhotoID)
-                        Spacer(minLength: 2)
+                        thumb(id: coverPhotoID); Spacer(minLength: 2)
                         Text(coverTitle).font(PaperType.heading).foregroundStyle(Paper.ink).lineLimit(1)
                         if !coverMeta.isEmpty { Text(coverMeta).font(.caption2).foregroundStyle(Paper.muted).lineLimit(1) }
                         Spacer(minLength: 0)
@@ -175,8 +170,7 @@ struct PhoneSpreadPreview: View {
                         thumb(id: samplePhotoID)
                         ForEach(Array(sampleLines.prefix(2).enumerated()), id: \.offset) { _, line in
                             let sep = line.author.unicodeScalars.contains { (0x3040...0x9FFF).contains($0.value) } ? "：" : ": "
-                            (Text(line.author + sep).foregroundStyle(line.isOwn ? Paper.accent : Paper.partner) + Text(line.text).foregroundStyle(Paper.ink))
-                                .font(.caption2).lineLimit(1)
+                            (Text(line.author + sep).foregroundStyle(line.isOwn ? Paper.accent : Paper.partner) + Text(line.text).foregroundStyle(Paper.ink)).font(.caption2).lineLimit(1)
                         }
                         Spacer(minLength: 0)
                         Text(verbatim: pageBadge).font(.caption2.monospacedDigit()).foregroundStyle(Paper.muted).frame(maxWidth: .infinity, alignment: .trailing)
@@ -192,8 +186,7 @@ struct PhoneSpreadPreview: View {
     private func miniPage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         content().padding(8).frame(maxWidth: .infinity).aspectRatio(aspectRatio, contentMode: .fit)
             .background(Paper.printPaper, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
-            .shadow(color: Paper.shadow.opacity(0.08), radius: 5, y: 2)
-            .environment(\.colorScheme, .light)
+            .shadow(color: Paper.shadow.opacity(0.08), radius: 5, y: 2).environment(\.colorScheme, .light)
     }
 
     private func thumb(id: String?) -> some View {
@@ -207,7 +200,6 @@ private struct PhoneSpreadThumb: View {
     let photoID: String
     let thumbnails: PhoneThumbnails
     @State private var image: ThumbnailImage?
-
     var body: some View {
         Group {
             if let image = image ?? thumbnails.bestCachedImage(for: photoID) { Image(uiImage: image).resizable().scaledToFill() }

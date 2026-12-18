@@ -262,10 +262,28 @@ public enum MemoryBookPlan {
         return result
     }
 
-    /// How many photos have a memory, and how many there are in all.
-    public static func photoCounts(_ document: MemoryBookDocument) -> (withMemories: Int, all: Int) {
+    /// Upper photo limit for iPhone PDF exports so huge chapters/years stay within iOS memory limits.
+    public static let iOSMaxPhotos = 120
+
+    /// Caps a prepared book to at most `maxPhotos` photos (prioritising photos with memories, then chronologically).
+    public static func bounded(_ document: MemoryBookDocument, maxPhotos: Int) -> (document: MemoryBookDocument, omittedPhotos: Int) {
+        let all = document.photos
+        guard maxPhotos > 0, all.count > maxPhotos else { return (document, 0) }
+        var keptIDs: Set<String> = []; keptIDs.reserveCapacity(maxPhotos)
+        for photo in all where photo.hasMemory && keptIDs.count < maxPhotos { keptIDs.insert(photo.id) }
+        for photo in all where !photo.hasMemory && keptIDs.count < maxPhotos { keptIDs.insert(photo.id) }
+        var result = document
+        result.days = document.days.compactMap { original in
+            var day = original; day.photos = original.photos.filter { keptIDs.contains($0.id) }; return day.isEmpty ? nil : day
+        }
+        return (result, max(0, all.count - result.photos.count))
+    }
+
+    /// How many photos have a memory (respecting `includePartner`), and how many there are in all.
+    public static func photoCounts(_ document: MemoryBookDocument, includePartner: Bool = true) -> (withMemories: Int, all: Int) {
         let photos = document.photos
-        return (photos.filter(\.hasMemory).count, photos.count)
+        let withMemories = includePartner ? photos.filter(\.hasMemory).count : photos.filter { $0.memories.contains { !$0.text.isBlank && $0.isOwn } }.count
+        return (withMemories, photos.count)
     }
 
     /// True when nobody has written anything in the chapter at all.

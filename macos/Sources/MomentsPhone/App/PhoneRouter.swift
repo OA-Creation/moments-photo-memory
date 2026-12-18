@@ -53,10 +53,10 @@ final class PhoneRouter {
     /// Public request payload to present the Year Recap PDF sheet from any iPhone page
     /// (such as `PhoneYearRecapView`) without coupling to `ChaptersPage.swift`.
     struct YearRecapPDFRequest: Identifiable, Equatable, Sendable {
+        let id = UUID()
         let initialYear: Int
         let availableYears: [Int]
         let coverIDs: Set<String>
-        var id: Int { initialYear }
     }
 
     var isShowingSettings = false
@@ -121,6 +121,7 @@ final class PhoneRouter {
             guard dailyCirclesEnabled else { return false }
             let momentID = rawMomentID.flatMap(PageLink.validatedDailyMomentID)
             isShowingSettings = false
+            yearRecapPDFRequest = nil
             isSelectingMoments = false
             pendingMomentsFilterRequest = nil
             tab = .recent
@@ -134,6 +135,7 @@ final class PhoneRouter {
         pending = nil
         pendingSince = nil
         isShowingSettings = false
+        yearRecapPDFRequest = nil
         isSelectingMoments = false
         pendingMomentsFilterRequest = nil
         tab = .chapters
@@ -164,11 +166,13 @@ final class PhoneRouter {
     }
 
     func showYearRecapPDF(initialYear: Int, availableYears: [Int], coverIDs: Set<String> = []) {
-        let years = availableYears.contains(initialYear) ? availableYears : [initialYear] + availableYears
+        isShowingSettings = false
+        let years = Array(Set(availableYears + [initialYear])).sorted(by: >)
         yearRecapPDFRequest = YearRecapPDFRequest(initialYear: initialYear, availableYears: years, coverIDs: coverIDs)
     }
 
     func showSettings() {
+        yearRecapPDFRequest = nil
         isShowingSettings = true
     }
 
@@ -192,6 +196,7 @@ final class PhoneRouter {
     /// arriving shared chapters appear right away.
     func showChaptersForJoining() {
         isShowingSettings = false
+        yearRecapPDFRequest = nil
         isSelectingMoments = false
         pendingMomentsFilterRequest = nil
         tab = .chapters
@@ -202,6 +207,7 @@ final class PhoneRouter {
     /// People subpage (Product #35, Question 4 option A).
     func showMomentsPeopleFilter() {
         isShowingSettings = false
+        yearRecapPDFRequest = nil
         isSelectingMoments = false
         momentsPath = []
         pendingMomentsFilterRequest = .people

@@ -93,4 +93,32 @@ struct StoryCardPlanTests {
         #expect(ownOnly.photos.first?.memories.first?.comments.map(\.text) == ["My follow-up"])
         #expect(ownOnly.photos.first?.memories.first?.comments.first?.depth == 0)
     }
+
+    @Test func memoryBookBoundedCapsLargeChaptersPrioritizesMemoriesAndCountsRespectPartner() {
+        let photos: [MemoryBookPhoto] = (0..<140).map { idx in
+            var memories: [MemoryBookMemory] = []
+            if idx >= 130 && idx < 135 {
+                memories.append(MemoryBookMemory(text: "Own memory \(idx)", isOwn: true))
+            } else if idx == 135 {
+                memories.append(MemoryBookMemory(text: "Partner-only memory", isOwn: false))
+            }
+            return MemoryBookPhoto(id: "p-\(idx)", memories: memories)
+        }
+        let doc = MemoryBookDocument(title: "Big Trip", days: [MemoryBookDay(id: "d1", photos: photos)])
+
+        let withPartnerCounts = MemoryBookPlan.photoCounts(doc, includePartner: true)
+        let ownOnlyCounts = MemoryBookPlan.photoCounts(doc, includePartner: false)
+        #expect(withPartnerCounts.withMemories == 6)
+        #expect(withPartnerCounts.all == 140)
+        #expect(ownOnlyCounts.withMemories == 5)
+        #expect(ownOnlyCounts.all == 140)
+
+        let bounded = MemoryBookPlan.bounded(doc, maxPhotos: MemoryBookPlan.iOSMaxPhotos)
+        #expect(bounded.document.photos.count == MemoryBookPlan.iOSMaxPhotos)
+        #expect(bounded.omittedPhotos == 20)
+        let keptIDs = Set(bounded.document.photos.map(\.id))
+        for idx in 130...135 {
+            #expect(keptIDs.contains("p-\(idx)"))
+        }
+    }
 }

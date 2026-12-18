@@ -49,7 +49,10 @@ final class ExportUITests: PhoneUITestCase {
         _ = expect("phone.chapterBook.sheet", "Chapter Memory Book PDF sheet should appear")
         _ = expect("phone.chapterBook.preview", "Chapter Memory Book spread preview should render")
         let partnerSwitch = expect("phone.chapterBook.partner", "Chapter book partner switch should exist")
+        let before = partnerSwitch.value as? String
         partnerSwitch.tap()
+        let after = partnerSwitch.value as? String
+        XCTAssertNotEqual(before, after, "Tapping chapter book partner switch should toggle its state")
         _ = expect("phone.chapterBook.share", "Chapter book share button should be visible")
 
         expect("phone.chapterBook.close", "Chapter book close button should exist").tap()
@@ -60,7 +63,10 @@ final class ExportUITests: PhoneUITestCase {
         _ = expect("phone.yearPDF.sheet", "Year recap PDF sheet should appear via public entry")
         _ = expect("phone.yearPDF.preview", "Year recap spread preview should render")
         let partnerSwitch = expect("phone.yearPDF.partner", "Year recap partner switch should exist")
+        let before = partnerSwitch.value as? String
         partnerSwitch.tap()
+        let after = partnerSwitch.value as? String
+        XCTAssertNotEqual(before, after, "Tapping year recap partner switch should toggle its state")
         _ = expect("phone.yearPDF.share", "Year recap share button should be visible")
 
         expect("phone.yearPDF.close", "Year recap close button should exist").tap()

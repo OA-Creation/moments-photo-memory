@@ -551,10 +551,12 @@ enum YearRecapPDFContentScope: String, CaseIterable, Identifiable, Sendable {
 /// Centralized defaults and limits so copy or scope adjustments stay one-line edits.
 struct YearRecapPDFPolicy: Equatable, Sendable {
     static let `default` = YearRecapPDFPolicy()
+    static let iOSDefault = YearRecapPDFPolicy(maxTotalPhotos: MemoryBookPlan.iOSMaxPhotos)
     var defaultScope: YearRecapPDFContentScope = .monthlyAndCollections
     var defaultIncludesPartnerWriting = true, defaultIncludesFootprintsSummary = true
     var defaultPageSize: MemoryBookPageSize = .a5
     var maxPhotosPerMonth = 4, maxPhotosPerCollection = 6, maxCoverPlaces = 5
+    var maxTotalPhotos: Int? = nil
 }
 
 struct YearRecapPDFOptions: Equatable, Sendable {
@@ -589,6 +591,7 @@ struct YearRecapPDFPlan: Sendable {
     let pages: [MemoryBookPage]
     let routeStops: [TripRouteStop]
     let uniquePhotoCount, previewPageNumber: Int
+    let omittedPhotoCount: Int
     let estimatedBytes: Int64
     let previewMonthHeading, previewDateCaption, previewPhotoID: String?
     let previewLines: [YearRecapPDFPreviewLine]
@@ -628,11 +631,16 @@ extension MemoryBookPDF {
             return card.placeName.map { "\(name) · \($0)" } ?? name
         }
 
+        var omittedPhotoCount = 0
         for card in data.recap.months {
             let monthMoments = (byMonth[card.month] ?? []).sorted(by: chronological)
-            let pickedIDs: [String] = options.scope == .allWithMemories
+            var pickedIDs: [String] = options.scope == .allWithMemories
                 ? monthMoments.compactMap { m in data.photosByID[m.id].flatMap { filteredPhoto($0, includePartner: options.includesPartnerWriting).hasMemory ? m.id : nil } }
                 : pickMonthHighlights(representativeID: card.representativePhotoID, moments: monthMoments, limit: policy.maxPhotosPerMonth)
+            if options.scope == .allWithMemories, let cap = policy.maxTotalPhotos {
+                let remaining = max(0, cap - usedPhotoIDs.count)
+                if pickedIDs.count > remaining { omittedPhotoCount += pickedIDs.count - remaining; pickedIDs = Array(pickedIDs.prefix(remaining)) }
+            }
             guard !pickedIDs.isEmpty else { continue }
             usedPhotoIDs.formUnion(pickedIDs)
             addSection(id: "month-\(year)-\(card.month)", heading: monthHeading(card),
@@ -752,7 +760,8 @@ extension MemoryBookPDF {
         return YearRecapPDFPlan(
             title: title, document: document, strings: strings, metrics: metrics, pages: pages,
             routeStops: includesRouteMap ? data.routeStops : [], uniquePhotoCount: uniquePhotoIDs.count,
-            previewPageNumber: previewPage, estimatedBytes: 80_000 + Int64(uniquePhotoIDs.count) * options.pageSize.estimatedBytesPerPhoto,
+            previewPageNumber: previewPage, omittedPhotoCount: omittedPhotoCount,
+            estimatedBytes: 80_000 + Int64(uniquePhotoIDs.count) * options.pageSize.estimatedBytesPerPhoto,
             previewMonthHeading: previewDay?.number.flatMap { sectionTitles[$0] },
             previewDateCaption: previewPhoto?.date.map { $0.formatted(.dateTime.month(.abbreviated).day().locale(locale)) },
             previewPhotoID: previewPhoto?.id ?? coverID,
