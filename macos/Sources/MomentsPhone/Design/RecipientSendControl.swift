@@ -37,6 +37,24 @@ struct DailyRecipientBadge: View {
     }
 }
 
+/// Ensures a completed long-press on `RecipientSendControl`'s terracotta send button
+/// opens the recipient picker only and suppresses the trailing button tap on finger lift.
+struct RecipientSendTapGate: Equatable, Sendable {
+    private(set) var suppressNextTap = false
+
+    mutating func noteLongPressTriggered() {
+        suppressNextTap = true
+    }
+
+    mutating func shouldFireSendOnTap() -> Bool {
+        if suppressNextTap {
+            suppressNextTap = false
+            return false
+        }
+        return true
+    }
+}
+
 /// Top-right iOS 26 Liquid Glass quick-send control on `WritingPage`:
 /// left recipient avatar pill (or up to 2 removable auto-preselect chips / `Only me`)
 /// paired with a 44×44 pt `.prominent` terracotta circle (`paperplane.fill` → `checkmark`).
@@ -44,6 +62,7 @@ struct RecipientSendControl: View {
     let mode: RecipientSendControlMode
     var avatarsByRecipient: [DailyRecipient: [Image]] = [:]; var isSendEnabled: Bool = true
     let onOpenPicker: () -> Void; var onRemoveAutoChip: (DailyRecipient) -> Void = { _ in }; let onSend: () -> Void
+    @State private var tapGate = RecipientSendTapGate()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var showsCheckmark: Bool { if case .onlyMe = mode { return true }; return false }
@@ -122,7 +141,10 @@ struct RecipientSendControl: View {
             .accessibilityIdentifier("writing.recipient.chip.\(option.id)")
 
             Button { onRemoveAutoChip(option.recipient) } label: {
-                Image(systemName: "xmark").font(.caption2.weight(.bold)).padding(4).contentShape(Circle())
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+                    .frame(minWidth: 28, minHeight: 28)
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Text("Remove \(option.name)", tableName: "Recent"))
@@ -150,7 +172,11 @@ struct RecipientSendControl: View {
     }
 
     private var sendCircle: some View {
-        Button(action: onSend) {
+        Button {
+            if tapGate.shouldFireSendOnTap() {
+                onSend()
+            }
+        } label: {
             Image(systemName: showsCheckmark ? "checkmark" : "paperplane.fill")
                 .imageScale(.large)
                 .font(.subheadline.weight(.semibold))
@@ -164,7 +190,12 @@ struct RecipientSendControl: View {
         .buttonBorderShape(.circle)
         .tint(PhoneGlass.accentFill)
         .disabled(!isSendEnabled)
-        .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in onOpenPicker() })
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                tapGate.noteLongPressTriggered()
+                onOpenPicker()
+            }
+        )
         .accessibilityLabel(showsCheckmark ? Text("Save for only me", tableName: "Recent") : Text("Send daily photo", tableName: "Recent"))
         .accessibilityIdentifier("writing.recipient.send")
     }

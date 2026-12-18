@@ -63,6 +63,27 @@ final class DailyQuickSendControlTests: XCTestCase {
         }
     }
 
+    func testLongPressSuppressesSubsequentSendTapAndAllowsLaterNormalTap() {
+        var gate = RecipientSendTapGate()
+        var sendCount = 0
+        var pickerCount = 0
+
+        // Normal tap fires send.
+        if gate.shouldFireSendOnTap() { sendCount += 1 }
+        XCTAssertEqual(sendCount, 1)
+
+        // Long-press opens picker and suppresses the trailing button tap on finger lift.
+        gate.noteLongPressTriggered()
+        pickerCount += 1
+        if gate.shouldFireSendOnTap() { sendCount += 1 }
+        XCTAssertEqual(pickerCount, 1)
+        XCTAssertEqual(sendCount, 1, "Long-press release must never also fire onSend()")
+
+        // Subsequent normal tap works again.
+        if gate.shouldFireSendOnTap() { sendCount += 1 }
+        XCTAssertEqual(sendCount, 2)
+    }
+
     func testQuickSendStringsResolveFromRecentCatalog() {
         let keys = [
             "Us", "Only me", "Choose…", "Send to", "Undo Send",
