@@ -347,7 +347,17 @@ private struct PhoneSessionView: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let toast = partnerToast {
+            if session.daily.isDailyCirclesEnabled, let undoBanner = session.daily.quickSend?.activeUndoBanner {
+                UndoSendBanner(
+                    state: undoBanner,
+                    avatars: undoBanner.recipientNames.count == 1 ? [selfFace, partnerFace].compactMap { $0 } : []
+                ) {
+                    handleUndoDailySend()
+                }
+                .padding(.horizontal, PhoneMetrics.screenInset)
+                .padding(.bottom, bottomInset)
+                .transition(toastTransition)
+            } else if let toast = partnerToast {
                 RecentPartnerToastView(
                     arrival: toast.arrival,
                     partnerName: partnerName,
@@ -443,6 +453,21 @@ private struct PhoneSessionView: View {
         let showAnimation: Animation = reduceMotion ? Motion.fadeIn : Animation.tempo(.glass)
         withAnimation(showAnimation) {
             partnerToast = detected
+        }
+    }
+
+    private func handleUndoDailySend() {
+        guard let restored = session.daily.quickSend?.undoActiveSend() else { return }
+        guard let photoID = restored.photosLocalIdentifier, !photoID.isEmpty else { return }
+        if session.shelf.photo(id: photoID) != nil {
+            session.actions.updateDraft(restored.remarkText, for: photoID)
+            let route = PhoneRoute.photo(photoID, memoryID: nil, opensForWriting: true)
+            if router.rootPath.last != route {
+                router.rootPath.append(route)
+            }
+        } else if let deck = router.recentLocalDeck, let deckPhoto = deck.photo(for: photoID) {
+            deck.saveDraft(restored.remarkText, for: deckPhoto, actions: session.actions)
+            router.openRecentLocalPhoto(photoID, deck: deck)
         }
     }
 

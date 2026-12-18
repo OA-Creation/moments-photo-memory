@@ -361,6 +361,23 @@ final class PhoneDailyQuickSendTests: XCTestCase {
             XCTAssertGreaterThan(manageSheet.view.bounds.height, 0)
         }
     }
+
+    func testAutoMatchChipsAndManualProtection() {
+        let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "L"])
+        let friends = DailyRecipientOption(recipient: .circle(id: "friends"), name: "Close Friends", kind: .group, memberCount: 3, avatarInitials: ["J", "A"])
+        var state = DailyQuickSendState(hasPartnerShare: true, circles: [friends], coupleOption: couple)
+        let group = PersonBindingResolution(
+            matchedPersonIDs: ["p-partner", "p-friend"], targets: [.partner, .circle("friends")],
+            deliveryMode: .preselectConfirm, degradedFromAutoSend: true, partnerAutoSendEligibleAlone: true
+        )
+        XCTAssertTrue(state.applyAutomaticMatch(resolution: group, matchedNames: ["Lina", "Jie"]))
+        XCTAssertTrue(state.isDegradedGroupPhoto)
+        XCTAssertEqual(state.controlMode, .autoPreselectChips([couple, friends]))
+        state.removeAutoSelectedChip(.circle(id: "friends"))
+        XCTAssertEqual(state.selectedRecipients, [.couple])
+        XCTAssertFalse(state.isDegradedGroupPhoto)
+        XCTAssertFalse(state.applyAutomaticMatch(resolution: group, matchedNames: ["Lina", "Jie"]))
+    }
 }
 
 private struct FailingOrRecordingDispatcher: DailySendDispatcher {
