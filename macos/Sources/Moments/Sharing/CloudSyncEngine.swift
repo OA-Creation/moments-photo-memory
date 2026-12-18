@@ -2295,6 +2295,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         for slot in slots {
             slot.inFlight.removeAll()
             slot.registrationInFlight = nil
+            slot.zoneSavedByEngine = false
             if isScaleEnabled, !libraryOwesASave { try? slot.coordinator.flush(force: true) }
         }
         cancelTroubleRetry()
@@ -2451,6 +2452,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         for slot in slots {
             slot.inFlight.removeAll()
             slot.registrationInFlight = nil
+            slot.zoneSavedByEngine = false
         }
         forgotten = true
     }
@@ -2651,10 +2653,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
         case .sentDatabaseChanges(let sent):
             noteSavedZones(sent.savedZones.map(\.zoneID))
+            noteDeletedZones(sent.deletedZoneIDs)
 
         case .fetchedDatabaseChanges(let changes):
             for deletion in changes.deletions {
                 guard let slot = slotsByZoneID[deletion.zoneID] else { continue }
+                slot.zoneSavedByEngine = false
                 switch slot.kind {
                 case .partnerShared:
                     shareEnded()
@@ -2690,17 +2694,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         case .didFetchRecordZoneChanges(let event):
             guard let slot = slotsByZoneID[event.zoneID] else { break }
             if let error = event.error {
-                slot.zoneFetchFailed = true
-                if slot.kind == .own,
-                   (error.code == .userDeletedZone || (error.code == .zoneNotFound && !slot.state.allBaseKeys().isEmpty)) {
-                    if !ownZoneDeletedInCurrentFetch {
-                        ownZoneDeletedInCurrentFetch = true
-                        let reason: OwnZoneRemoteDeletionReason = error.code == .userDeletedZone ? .userPurged : .zoneDeleted
-                        await handleOwnZoneRemotelyDeleted(slot: slot, engine: syncEngine, reason: reason)
-                    }
-                } else {
-                    noteFailure(error, during: .fetch, slot: slot)
-                }
+                await handleZoneFetchError(error, in: slot, engine: syncEngine)
             } else {
                 slot.engineReadTheZone = true
                 slot.troubles.iCloudAnswered(.fetch)
@@ -2909,12 +2903,30 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return outgoing
     }
 
+    private func handleZoneFetchError(_ error: CKError, in slot: ZoneSlot, engine: CKSyncEngine?) async {
+        slot.zoneFetchFailed = true
+        if error.code == .zoneNotFound || error.code == .userDeletedZone {
+            slot.zoneSavedByEngine = false
+        }
+        if slot.kind == .own,
+           (error.code == .userDeletedZone || (error.code == .zoneNotFound && !slot.state.allBaseKeys().isEmpty)) {
+            if !ownZoneDeletedInCurrentFetch {
+                ownZoneDeletedInCurrentFetch = true
+                let reason: OwnZoneRemoteDeletionReason = error.code == .userDeletedZone ? .userPurged : .zoneDeleted
+                await handleOwnZoneRemotelyDeleted(slot: slot, engine: engine, reason: reason)
+            }
+        } else {
+            noteFailure(error, during: .fetch, slot: slot)
+        }
+    }
+
     private func handleZoneNotFound(
         in slot: ZoneSlot,
         engine: CKSyncEngine?,
         code: CKError.Code,
         handledOwnZoneDeletion: inout Bool
     ) async {
+        slot.zoneSavedByEngine = false
         if slot.kind == .own {
             if code == .userDeletedZone || !slot.state.allBaseKeys().isEmpty {
                 guard !handledOwnZoneDeletion else { return }
@@ -3293,6 +3305,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func canTakeDirectReadToken(for slot: ZoneSlot) -> Bool { slot.fetchedSinceStart || startedFromSavedState || slot.zoneSavedByEngine }
     private func noteSavedZones(_ zoneIDs: [CKRecordZone.ID]) { for id in zoneIDs { slotsByZoneID[id]?.zoneSavedByEngine = true } }
+    private func noteDeletedZones(_ zoneIDs: [CKRecordZone.ID]) { for id in zoneIDs { slotsByZoneID[id]?.zoneSavedByEngine = false } }
 
     private func isSlotEligibleForDirectRead(_ slot: ZoneSlot, now: Date) -> Bool {
         guard slot.formats?.needsUpdate != true, slot.directReadGate.isReady(now: now) else { return false }
@@ -3573,6 +3586,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func directReadFailed(_ error: Error, in slot: ZoneSlot) async {
         switch ZoneDirectRead.failure(of: error) {
         case .zoneGone:
+            slot.zoneSavedByEngine = false
             MomentsLog.notice(.sharing, "direct-read-zone-gone")
             if slot.kind == .partnerShared, (scope == .sharedDatabase || slot.phonePushOnly), hasActiveEngineForDirectRead {
                 shareEnded()
@@ -3704,7 +3718,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func completeDirectReadTokenListing(for slot: ZoneSlot, missing: Int) {
         guard missing == 0 else { MomentsLog.notice(.sharing, "direct-read-records-missing", count: missing); return }
         slot.coordinator.zoneIsComplete = true
-        slot.status.isInitialFetch = false
+        if slot.formats?.needsUpdate != true { slot.status.isInitialFetch = false }
         zoneReadToTheEnd(for: slot, fromStart: true)
         if !slot.fetchedSinceStart, slot.formats?.needsUpdate != true { fetchFinished(for: slot) }
     }
@@ -4175,9 +4189,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// a live `CKSyncEngine`.
     func testApplyFetched(
         modifications: [CKRecord],
-        deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)] = []
+        deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)] = [],
+        finishFetch: Bool = true
     ) {
         applyFetched(modifications: modifications, deletions: deletions)
+        guard finishFetch else { return }
         for slot in slots {
             fetchFinished(for: slot)
         }
@@ -4469,6 +4485,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     func testNoteSavedZones(_ zoneIDs: [CKRecordZone.ID]) { noteSavedZones(zoneIDs) }
+    func testNoteDeletedZones(_ zoneIDs: [CKRecordZone.ID]) { noteDeletedZones(zoneIDs) }
     func testCanTakeDirectReadToken(for space: SyncSpace) -> Bool { slot(space: space).map(canTakeDirectReadToken(for:)) ?? false }
     func testCompleteDirectReadTokenListing(for space: SyncSpace, missing: Int = 0) { if let s = slot(space: space) { completeDirectReadTokenListing(for: s, missing: missing) } }
     @discardableResult
@@ -4478,6 +4495,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func testConfigureTokenTake(active: Bool, handler: ((CKRecordZone.ID) async -> Error?)?) { testSimulatedTokenTakeEngineActive = active; testTokenTakeHandler = handler }
     func testTokenTakeContext(forZoneID zoneID: CKRecordZone.ID) -> (generation: UInt64, slotID: UUID)? { guard let s = slotsByZoneID[zoneID] else { return nil }; return (engineGeneration, s.instanceID) }
     func testRunDetachedTokenTakeEntry(forZoneID zoneID: CKRecordZone.ID, expectedGeneration: UInt64, expectedSlotID: UUID) async { directReading = true; await takeDirectReadToken(forZoneID: zoneID, expectedEngine: engine, expectedGeneration: expectedGeneration, expectedSlotID: expectedSlotID) }
+    func testSimulateZoneFetchError(_ error: CKError, forZoneID zoneID: CKRecordZone.ID) async { if let s = slotsByZoneID[zoneID] { await handleZoneFetchError(error, in: s, engine: engine) } }
     #endif
 
     private func shouldEndCircleForZoneGone(slot: ZoneSlot, isUserDeletedZone: Bool) -> Bool {

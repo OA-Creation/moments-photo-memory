@@ -636,10 +636,15 @@ final class OwnZoneEngineTests: XCTestCase {
             deviceID: "dev-fmt-guard"
         )
 
+        let settledCount = OSAllocatedUnfairLock(initialState: 0)
+        await engine.setFetchSettledHandler { settledCount.withLock { $0 += 1 } }
+
         await engine.reconcile(sharingScope: nil)
         await engine.testNoteSavedZones([ownZoneID])
 
-        // Simulate an existing format-2 record fetched when listing the zone.
+        // Simulate an existing format-2 record fetched when listing the zone WITHOUT
+        // pre-running fetchFinished, so `!slot.fetchedSinceStart` stays true and the
+        // `needsUpdate != true` guards in `completeDirectReadTokenListing` are exercised.
         var futureRecord = SyncRecord(type: .trip, id: "t-future")
         futureRecord["name"] = .string("Future Trip")
         futureRecord["updatedAt"] = .date(t0)
@@ -655,11 +660,13 @@ final class OwnZoneEngineTests: XCTestCase {
                 assetFile: { _ in nil }
             )
         )
-        await engine.testApplyFetched(modifications: [futureCK])
+        await engine.testApplyFetched(modifications: [futureCK], finishFetch: false)
         await engine.testCompleteDirectReadTokenListing(for: .own, missing: 0)
 
         let status = await engine.status(for: .own)
         XCTAssertTrue(status.needsUpdate, "format-2 record must force update-needed even after zone save")
+        XCTAssertTrue(status.isInitialFetch, "needsUpdate must keep isInitialFetch true")
+        XCTAssertEqual(settledCount.withLock { $0 }, 0, "needsUpdate must suppress fetchFinished / onFetchSettled")
         let isComplete = await engine.testIsZoneComplete(for: .own)
         XCTAssertFalse(isComplete, "refused format-2 records must keep zoneIsComplete false")
         let outgoing = await engine.testBuildBatchOutgoing(for: .own, now: t0)
@@ -1045,6 +1052,80 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertEqual(rpcCalls.withLock { $0 }, 0, "stale slot instanceID must abort detached token-take")
         let readingAfterReplace = await engine.testIsDirectReading()
         XCTAssertFalse(readingAfterReplace)
+    }
+
+    @MainActor
+    func testZoneSavedByEngineResetsAcrossLifecycleAndZoneNotFoundPaths() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+
+        let key = Data(repeating: 0x67, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+
+        func makeOwnEngine(_ name: String) throws -> CloudSyncEngine {
+            try CloudSyncEngine.makeForTesting(
+                container: modelContainer,
+                scope: .privateDatabase,
+                zones: [
+                    CloudSyncEngine.ZoneRegistration(
+                        space: .own,
+                        zoneID: ownZoneID,
+                        stateFolder: folder.appending(path: "\(name)-own", directoryHint: .isDirectory),
+                        recordNameKey: key
+                    )
+                ],
+                accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+                previews: SharedPreviewFiles(folder: folder.appending(path: "\(name)-previews", directoryHint: .isDirectory)),
+                deviceID: "dev-\(name)"
+            )
+        }
+
+        // 1. stop() resets zoneSavedByEngine.
+        let engine = try makeOwnEngine("lifecycle")
+        await engine.testNoteSavedZones([ownZoneID])
+        let beforeStop = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertTrue(beforeStop)
+        await engine.stop()
+        let afterStop = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertFalse(afterStop, "stop() must reset zoneSavedByEngine")
+
+        // 2. handleZoneNotFound (empty bases) resets zoneSavedByEngine.
+        await engine.testNoteSavedZones([ownZoneID])
+        await engine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: ownZoneID)
+        let afterSendZNF = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertFalse(afterSendZNF, "handleZoneNotFound must reset zoneSavedByEngine")
+
+        // 3. directReadFailed (.zoneGone, empty bases) resets zoneSavedByEngine.
+        await engine.testNoteSavedZones([ownZoneID])
+        await engine.testSimulateDirectReadZoneGone(CKError(.zoneNotFound), in: .own)
+        let afterDirectReadGone = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertFalse(afterDirectReadGone, "directReadFailed(.zoneGone) must reset zoneSavedByEngine")
+
+        // 4. .didFetchRecordZoneChanges (.zoneNotFound, empty bases) resets zoneSavedByEngine.
+        await engine.testNoteSavedZones([ownZoneID])
+        await engine.testSimulateZoneFetchError(CKError(.zoneNotFound), forZoneID: ownZoneID)
+        let afterZoneFetchZNF = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertFalse(afterZoneFetchZNF, "didFetchRecordZoneChanges(.zoneNotFound) must reset zoneSavedByEngine")
+
+        // 5. .sentDatabaseChanges (deletedZoneIDs) resets zoneSavedByEngine.
+        await engine.testNoteSavedZones([ownZoneID])
+        await engine.testNoteDeletedZones([ownZoneID])
+        let afterDeletedZone = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertFalse(afterDeletedZone, "sentDatabaseChanges(deletedZoneIDs) must reset zoneSavedByEngine")
+
+        // 6. stopForAccountChange() (via letGoOfEngine) resets zoneSavedByEngine.
+        let acctEngine = try makeOwnEngine("acct")
+        await acctEngine.testNoteSavedZones([ownZoneID])
+        try await acctEngine.stopForAccountChange()
+        let afterAcctChange = await acctEngine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertFalse(afterAcctChange, "stopForAccountChange() must reset zoneSavedByEngine")
+
+        // 6. stopAndForget() (via letGoOfEngine) resets zoneSavedByEngine.
+        let forgetEngine = try makeOwnEngine("forget")
+        await forgetEngine.testNoteSavedZones([ownZoneID])
+        try await forgetEngine.stopAndForget()
+        let afterForget = await forgetEngine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertFalse(afterForget, "stopAndForget() must reset zoneSavedByEngine")
     }
 }
 
