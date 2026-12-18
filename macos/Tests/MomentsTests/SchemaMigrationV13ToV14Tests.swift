@@ -389,21 +389,30 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
 
     func testDailyAndBeforeUpgradeBackupsCloneOwnVoiceAudioAndExcludePartnerCache() throws {
         let now = Date(timeIntervalSince1970: 1_790_100_000)
+        let libraryFolder = folder.appending(path: "library-main", directoryHint: .isDirectory)
+        let outsideFolder = folder.appending(path: "outside-external", directoryHint: .isDirectory)
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: libraryFolder, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: outsideFolder, withIntermediateDirectories: true)
+
+        let liveStoreURL = libraryFolder.appending(path: "Moments.store")
         let location = LibraryLocation(
-            storeURL: storeURL,
-            correctionLogURL: folder.appending(path: "trip-corrections.jsonl")
+            storeURL: liveStoreURL,
+            correctionLogURL: libraryFolder.appending(path: "trip-corrections.jsonl")
         )
 
         // Seed a V14 store with a photo and own/partner VoiceMemory metadata rows.
-        let ownBytesA = Data("synthetic-own-voice-recording-A".utf8)
-        let ownBytesB = Data("synthetic-own-voice-recording-B".utf8)
+        let ownBytesA = Data(repeating: 0x41, count: 128_000)
+        let ownBytesB = Data(repeating: 0x42, count: 64_000)
+        let totalOwnBytes = Int64(ownBytesA.count + ownBytesB.count)
         let partnerCacheBytes = Data(repeating: 0xCC, count: 2_200_000) // ~2.2 MB cache file
+        let outsideLargeBytes = Data(repeating: 0xEE, count: 1_200_000) // ~1.2 MB external symlink target
         let ownFileNameA = VoiceCachePolicy.fileName(for: "voice-own-a")
         let ownFileNameB = VoiceCachePolicy.fileName(for: "voice-own-b")
         let partnerFileName = VoiceCachePolicy.fileName(for: "voice-partner-1")
 
         do {
-            let container = try MomentsPersistence.makeContainer(url: storeURL)
+            let container = try MomentsPersistence.makeContainer(url: liveStoreURL)
             let context = container.mainContext
             context.insert(MediaItem(id: "photo-voice-1"))
             context.insert(VoiceMemory(
@@ -425,11 +434,13 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
             try context.save()
         }
 
-        let fileManager = FileManager.default
-        let ownDir = folder
+        // Measure librarySize before adding VoiceMemories/ to make Own/ inclusion falsifiable.
+        let baseLibrarySize = LibraryBackup.librarySize(location)
+
+        let ownDir = libraryFolder
             .appending(path: VoiceCachePolicy.rootFolderName, directoryHint: .isDirectory)
             .appending(path: VoiceCachePolicy.ownFolderName, directoryHint: .isDirectory)
-        let cacheDir = folder
+        let cacheDir = libraryFolder
             .appending(path: VoiceCachePolicy.rootFolderName, directoryHint: .isDirectory)
             .appending(path: VoiceCachePolicy.cacheFolderName, directoryHint: .isDirectory)
         try fileManager.createDirectory(at: ownDir, withIntermediateDirectories: true)
@@ -438,17 +449,30 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
         let ownURLA = ownDir.appending(path: ownFileNameA)
         let ownURLB = ownDir.appending(path: ownFileNameB)
         let hiddenTempURL = ownDir.appending(path: ".in-progress.tmp")
+        let externalTargetURL = outsideFolder.appending(path: "external-secret.m4a")
+        let childSymlinkURL = ownDir.appending(path: "symlinked-outside.m4a")
         let partnerCacheURL = cacheDir.appending(path: partnerFileName)
         try ownBytesA.write(to: ownURLA)
         try ownBytesB.write(to: ownURLB)
         try Data("temp".utf8).write(to: hiddenTempURL)
+        try outsideLargeBytes.write(to: externalTargetURL)
+        try fileManager.createSymbolicLink(at: childSymlinkURL, withDestinationURL: externalTargetURL)
         try partnerCacheBytes.write(to: partnerCacheURL)
 
-        // librarySize must include Own/ and exclude the 2.2 MB Cache/.
+        // Falsifiable librarySize check: counts Own/ (192 KB), excludes Cache/ (2.2 MB) and symlink target (1.2 MB).
         let estimatedSize = LibraryBackup.librarySize(location)
-        XCTAssertLessThan(estimatedSize, 2_000_000, "librarySize must exclude VoiceMemories/Cache/")
+        XCTAssertGreaterThanOrEqual(
+            estimatedSize,
+            baseLibrarySize + totalOwnBytes,
+            "librarySize must include VoiceMemories/Own/ audio bytes"
+        )
+        XCTAssertLessThan(
+            estimatedSize,
+            baseLibrarySize + totalOwnBytes + 500_000,
+            "librarySize must exclude VoiceMemories/Cache/ and external symlink targets"
+        )
 
-        // 1. Daily backup clones Own/ and strictly excludes Cache/ and dotfiles.
+        // 1. Daily backup clones Own/ and strictly excludes Cache/, dotfiles, and child symlinks.
         let dailyBackup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: now)
         let dailyOwn = LibraryBackup.ownVoiceMemoriesFolder(in: dailyBackup)
         let dailyCache = dailyBackup
@@ -457,28 +481,49 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: dailyOwn.appending(path: ownFileNameA)), ownBytesA)
         XCTAssertEqual(try Data(contentsOf: dailyOwn.appending(path: ownFileNameB)), ownBytesB)
         XCTAssertFalse(fileManager.fileExists(atPath: dailyOwn.appending(path: ".in-progress.tmp").path))
+        XCTAssertFalse(
+            fileManager.fileExists(atPath: dailyOwn.appending(path: "symlinked-outside.m4a").path),
+            "daily backup must skip symlinks placed inside VoiceMemories/Own/"
+        )
         XCTAssertFalse(fileManager.fileExists(atPath: dailyCache.path), "daily backup must never include VoiceMemories/Cache/")
 
-        // 2. Before-upgrade backup (simulating V13 -> V14 upgrade) also clones Own/ and excludes Cache/.
+        // Remove the stray child symlink before testing valid restore flows below.
+        try fileManager.removeItem(at: childSymlinkURL)
+
+        // 2. Before-upgrade backup triggers via the default LibraryBackup.currentSchemaVersion ("14.0.0")
+        //    when the library was last opened under "13.0.0", labels the manifest "13.0.0", and clones Own/.
         LibraryBackup.recordOpened(location: location, schemaVersion: "13.0.0")
         let upgradeBackup = try XCTUnwrap(
             LibraryBackup.backUpBeforeUpgradeIfNeeded(
                 location: location,
                 defaults: defaults,
-                now: now.addingTimeInterval(60),
-                schemaVersion: "14.0.0"
-            )
+                now: now.addingTimeInterval(60)
+            ),
+            "backUpBeforeUpgradeIfNeeded must trigger on default currentSchemaVersion (14.0.0)"
         )
+        let upgradeManifest = try XCTUnwrap(LibraryBackup.readManifest(in: upgradeBackup))
+        XCTAssertEqual(upgradeManifest.kind, .beforeUpgrade)
+        XCTAssertEqual(upgradeManifest.schemaVersion, "13.0.0")
         let upgradeOwn = LibraryBackup.ownVoiceMemoriesFolder(in: upgradeBackup)
         let upgradeCache = upgradeBackup
             .appending(path: VoiceCachePolicy.rootFolderName, directoryHint: .isDirectory)
             .appending(path: VoiceCachePolicy.cacheFolderName, directoryHint: .isDirectory)
-        XCTAssertEqual(LibraryBackup.readManifest(in: upgradeBackup)?.kind, .beforeUpgrade)
         XCTAssertEqual(try Data(contentsOf: upgradeOwn.appending(path: ownFileNameA)), ownBytesA)
         XCTAssertEqual(try Data(contentsOf: upgradeOwn.appending(path: ownFileNameB)), ownBytesB)
         XCTAssertFalse(fileManager.fileExists(atPath: upgradeCache.path), "beforeUpgrade backup must never include VoiceMemories/Cache/")
 
-        // 3. In-place restore: deletes own A, corrupts own B, adds newer own C, keeps partner cache.
+        // Recording opened at default currentSchemaVersion (14.0.0) suppresses a second upgrade backup.
+        LibraryBackup.recordOpened(location: location)
+        XCTAssertEqual(LibraryBackup.lastOpenedSchema(location), "14.0.0")
+        XCTAssertNil(
+            LibraryBackup.backUpBeforeUpgradeIfNeeded(
+                location: location,
+                defaults: defaults,
+                now: now.addingTimeInterval(120)
+            )
+        )
+
+        // 3. In-place atomic restore: deletes own A, corrupts own B, adds newer own C, keeps partner cache.
         let ownFileNameC = VoiceCachePolicy.fileName(for: "voice-own-c-newer")
         let ownBytesC = Data("synthetic-newer-own-recording-C".utf8)
         try fileManager.removeItem(at: ownURLA)
@@ -494,6 +539,8 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: ownURLB), ownBytesB, "corrupted own voice recording must be restored from backup")
         XCTAssertEqual(try Data(contentsOf: ownDir.appending(path: ownFileNameC)), ownBytesC, "newer extra local own recording must not be deleted")
         XCTAssertEqual(try Data(contentsOf: partnerCacheURL), partnerCacheBytes, "existing local partner cache must stay untouched")
+        let restoreLeftovers = try fileManager.contentsOfDirectory(atPath: libraryFolder.path).filter { $0.hasPrefix(".restore-") }
+        XCTAssertEqual(restoreLeftovers, [])
 
         // 4. Restore onto a fresh Mac location restores Own/ and does NOT create Cache/.
         let freshRoot = folder.appending(path: "fresh-mac", directoryHint: .isDirectory)
@@ -512,6 +559,306 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
             .appending(path: VoiceCachePolicy.rootFolderName, directoryHint: .isDirectory)
             .appending(path: VoiceCachePolicy.cacheFolderName, directoryHint: .isDirectory)
         XCTAssertFalse(fileManager.fileExists(atPath: freshCache.path), "restoring onto a fresh Mac must not carry partner cache")
+    }
+
+    func testOwnVoiceBackupAndRestoreRefuseSymlinkEscapesOnSourceAndDestination() throws {
+        let now = Date(timeIntervalSince1970: 1_790_200_000)
+        let fileManager = FileManager.default
+        let outside = folder.appending(path: "outside-sandbox", directoryHint: .isDirectory)
+        try fileManager.createDirectory(at: outside, withIntermediateDirectories: true)
+
+        let victimOriginal = Data("outside-victim-do-not-overwrite".utf8)
+        let secretOriginal = Data(repeating: 0x99, count: 512_000)
+        let victimName = VoiceCachePolicy.fileName(for: "voice-victim")
+        let victimURL = outside.appending(path: victimName)
+        let secretURL = outside.appending(path: "secret.m4a")
+        try victimOriginal.write(to: victimURL)
+        try secretOriginal.write(to: secretURL)
+
+        // Build a valid backup containing victimName and sub/victimName.
+        let seedFolder = folder.appending(path: "seed-lib", directoryHint: .isDirectory)
+        try fileManager.createDirectory(at: seedFolder, withIntermediateDirectories: true)
+        let seedLocation = LibraryLocation(
+            storeURL: seedFolder.appending(path: "Moments.store"),
+            correctionLogURL: seedFolder.appending(path: "trip-corrections.jsonl")
+        )
+        try seedStore(at: seedLocation.storeURL, itemIDs: ["backup-item"])
+        let backupOwnBytes = Data("backup-voice-payload".utf8)
+        try fileManager.createDirectory(at: seedLocation.ownVoiceMemoriesFolder.appending(path: "sub", directoryHint: .isDirectory), withIntermediateDirectories: true)
+        try backupOwnBytes.write(to: seedLocation.ownVoiceMemoriesFolder.appending(path: victimName))
+        try backupOwnBytes.write(to: seedLocation.ownVoiceMemoriesFolder.appending(path: "sub/\(victimName)"))
+        let validBackup = try LibraryBackup.makeBackup(.daily, location: seedLocation, defaults: defaults, now: now)
+
+        // 1. Fresh restore destination where VoiceMemories/Own is symlinked to `outside`:
+        //    must fail cleanly, never create Moments.store, and never touch `outside`.
+        do {
+            let freshLib = folder.appending(path: "dest-own-symlink", directoryHint: .isDirectory)
+            let freshVoiceParent = freshLib.appending(path: VoiceCachePolicy.rootFolderName, directoryHint: .isDirectory)
+            try fileManager.createDirectory(at: freshVoiceParent, withIntermediateDirectories: true)
+            try fileManager.createSymbolicLink(
+                at: freshVoiceParent.appending(path: VoiceCachePolicy.ownFolderName),
+                withDestinationURL: outside
+            )
+            let location = LibraryLocation(
+                storeURL: freshLib.appending(path: "Moments.store"),
+                correctionLogURL: freshLib.appending(path: "trip-corrections.jsonl")
+            )
+            try LibraryBackup.scheduleRestore(from: validBackup, location: location)
+            let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults, now: now))
+            XCTAssertNotNil(notice.failure, "restore must refuse symlinked VoiceMemories/Own destination")
+            XCTAssertFalse(fileManager.fileExists(atPath: location.storeURL.path), "store must not be swapped in when Own destination is a symlink")
+            XCTAssertEqual(try Data(contentsOf: victimURL), victimOriginal, "outside victim must never be overwritten")
+        }
+
+        // 2. Existing library where VoiceMemories itself is symlinked to `outside`:
+        //    both librarySize, makeBackup, and restore must refuse/ignore it without touching `outside`.
+        do {
+            let liveLib = folder.appending(path: "dest-parent-symlink", directoryHint: .isDirectory)
+            try fileManager.createDirectory(at: liveLib, withIntermediateDirectories: true)
+            let location = LibraryLocation(
+                storeURL: liveLib.appending(path: "Moments.store"),
+                correctionLogURL: liveLib.appending(path: "trip-corrections.jsonl")
+            )
+            try seedStore(at: location.storeURL, itemIDs: ["live-keep"])
+            let baseSize = LibraryBackup.librarySize(location)
+            try fileManager.createSymbolicLink(
+                at: liveLib.appending(path: VoiceCachePolicy.rootFolderName),
+                withDestinationURL: outside
+            )
+            XCTAssertEqual(
+                LibraryBackup.librarySize(location),
+                baseSize,
+                "librarySize must not follow a symlinked VoiceMemories folder"
+            )
+            XCTAssertThrowsError(try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: now)) { error in
+                guard case LibraryBackupError.copyFailed = error else {
+                    return XCTFail("Expected LibraryBackupError.copyFailed, got \(error)")
+                }
+            }
+            try LibraryBackup.scheduleRestore(from: validBackup, location: location)
+            let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults, now: now))
+            XCTAssertNotNil(notice.failure, "restore must refuse symlinked VoiceMemories parent")
+            XCTAssertEqual(try storedMediaIDs(at: location.storeURL), ["live-keep"])
+            XCTAssertEqual(try Data(contentsOf: victimURL), victimOriginal)
+        }
+
+        // 3. Existing library where Own/sub is a symlink to `outside`, or Own/<victimName> is a file/dangling symlink:
+        for variant in ["subdir-symlink", "file-symlink", "dangling-file-symlink"] {
+            let liveLib = folder.appending(path: "dest-\(variant)", directoryHint: .isDirectory)
+            let location = LibraryLocation(
+                storeURL: liveLib.appending(path: "Moments.store"),
+                correctionLogURL: liveLib.appending(path: "trip-corrections.jsonl")
+            )
+            try fileManager.createDirectory(at: location.ownVoiceMemoriesFolder, withIntermediateDirectories: true)
+            try seedStore(at: location.storeURL, itemIDs: ["live-keep-\(variant)"])
+            switch variant {
+            case "subdir-symlink":
+                try fileManager.createSymbolicLink(
+                    at: location.ownVoiceMemoriesFolder.appending(path: "sub"),
+                    withDestinationURL: outside
+                )
+            case "file-symlink":
+                try fileManager.createSymbolicLink(
+                    at: location.ownVoiceMemoriesFolder.appending(path: victimName),
+                    withDestinationURL: victimURL
+                )
+            default:
+                try fileManager.createSymbolicLink(
+                    at: location.ownVoiceMemoriesFolder.appending(path: victimName),
+                    withDestinationURL: outside.appending(path: "dangling-target.m4a")
+                )
+            }
+            try LibraryBackup.scheduleRestore(from: validBackup, location: location)
+            let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults, now: now))
+            XCTAssertNotNil(notice.failure, "restore must refuse \(variant) inside VoiceMemories/Own/")
+            XCTAssertEqual(try storedMediaIDs(at: location.storeURL), ["live-keep-\(variant)"])
+            XCTAssertEqual(try Data(contentsOf: victimURL), victimOriginal)
+            XCTAssertFalse(fileManager.fileExists(atPath: outside.appending(path: "dangling-target.m4a").path))
+        }
+
+        // 4. Crafted backups with source symlinks (backup/VoiceMemories/Own -> outside, AND child symlink inside Own):
+        for sourceCase in ["backup-own-dir-symlink", "backup-child-file-symlink"] {
+            let craftedBackup = folder.appending(path: "crafted-\(sourceCase)", directoryHint: .isDirectory)
+            try fileManager.copyItem(at: validBackup, to: craftedBackup)
+            let craftedOwn = LibraryBackup.ownVoiceMemoriesFolder(in: craftedBackup)
+            try fileManager.removeItem(at: craftedOwn)
+            if sourceCase == "backup-own-dir-symlink" {
+                try fileManager.createSymbolicLink(at: craftedOwn, withDestinationURL: outside)
+            } else {
+                try fileManager.createDirectory(at: craftedOwn, withIntermediateDirectories: true)
+                try fileManager.createSymbolicLink(
+                    at: craftedOwn.appending(path: "escape.m4a"),
+                    withDestinationURL: secretURL
+                )
+            }
+
+            let targetLib = folder.appending(path: "target-\(sourceCase)", directoryHint: .isDirectory)
+            let location = LibraryLocation(
+                storeURL: targetLib.appending(path: "Moments.store"),
+                correctionLogURL: targetLib.appending(path: "trip-corrections.jsonl")
+            )
+            try fileManager.createDirectory(at: targetLib, withIntermediateDirectories: true)
+            try seedStore(at: location.storeURL, itemIDs: ["live-untouched-\(sourceCase)"])
+
+            try LibraryBackup.scheduleRestore(from: craftedBackup, location: location)
+            let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults, now: now))
+            XCTAssertNotNil(notice.failure, "restore must refuse \(sourceCase)")
+            XCTAssertEqual(try storedMediaIDs(at: location.storeURL), ["live-untouched-\(sourceCase)"])
+            XCTAssertFalse(fileManager.fileExists(atPath: location.ownVoiceMemoriesFolder.appending(path: "secret.m4a").path))
+            XCTAssertFalse(fileManager.fileExists(atPath: location.ownVoiceMemoriesFolder.appending(path: "escape.m4a").path))
+        }
+
+        // 5. Direct cloneOwnVoiceMemories must refuse a destination escaping destinationRoot.
+        let confinedRoot = folder.appending(path: "confined-root", directoryHint: .isDirectory)
+        try fileManager.createDirectory(at: confinedRoot, withIntermediateDirectories: true)
+        XCTAssertThrowsError(
+            try LibraryBackup.cloneOwnVoiceMemories(
+                from: seedLocation.ownVoiceMemoriesFolder,
+                sourceRoot: seedFolder,
+                to: outside,
+                destinationRoot: confinedRoot
+            )
+        ) { error in
+            guard case LibraryBackupError.copyFailed = error else {
+                return XCTFail("Expected LibraryBackupError.copyFailed, got \(error)")
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: victimURL), victimOriginal)
+    }
+
+    func testOwnVoiceRestoreFailureRollsBackStoreAndOwnAudioAtomically() throws {
+        let now = Date(timeIntervalSince1970: 1_790_300_000)
+        let fileManager = FileManager.default
+        let liveFolder = folder.appending(path: "rollback-lib", directoryHint: .isDirectory)
+        try fileManager.createDirectory(at: liveFolder, withIntermediateDirectories: true)
+        let location = LibraryLocation(
+            storeURL: liveFolder.appending(path: "Moments.store"),
+            correctionLogURL: liveFolder.appending(path: "trip-corrections.jsonl")
+        )
+
+        let fileA = VoiceCachePolicy.fileName(for: "voice-rollback-a")
+        let fileB = VoiceCachePolicy.fileName(for: "voice-rollback-b")
+        let backupBytesA = Data("backup-voice-A".utf8)
+        let backupBytesB = Data("backup-voice-B".utf8)
+        let liveBytesA = Data("live-voice-A-current".utf8)
+        let liveBytesB = Data("live-voice-B-current".utf8)
+
+        // 1. Seed backup state and take backup.
+        try seedStore(at: location.storeURL, itemIDs: ["backup-photo"])
+        try fileManager.createDirectory(at: location.ownVoiceMemoriesFolder, withIntermediateDirectories: true)
+        try backupBytesA.write(to: location.ownVoiceMemoriesFolder.appending(path: fileA))
+        try backupBytesB.write(to: location.ownVoiceMemoriesFolder.appending(path: fileB))
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: now)
+
+        // 2. Advance live library (both store and Own/ audio) so rollback is observable.
+        try seedStore(at: location.storeURL, itemIDs: ["backup-photo", "live-photo-newer"])
+        try liveBytesA.write(to: location.ownVoiceMemoriesFolder.appending(path: fileA))
+        try liveBytesB.write(to: location.ownVoiceMemoriesFolder.appending(path: fileB))
+
+        // 3. Make one backed-up own voice file unreadable so staging fails mid-restore.
+        let unreadableFile = LibraryBackup.ownVoiceMemoriesFolder(in: backup).appending(path: fileB)
+        try fileManager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadableFile.path)
+        defer { try? fileManager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: unreadableFile.path) }
+        XCTAssertFalse(
+            fileManager.isReadableFile(atPath: unreadableFile.path),
+            "needs a non-root user so chmod 000 blocks reading the backup file"
+        )
+
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let notice = try XCTUnwrap(
+            LibraryBackup.performPendingRestore(location: location, defaults: defaults, now: now.addingTimeInterval(600))
+        )
+        try fileManager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: unreadableFile.path)
+
+        XCTAssertNotNil(notice.failure, "restore must report failure and never swallow own-voice errors")
+        XCTAssertEqual(
+            try storedMediaIDs(at: location.storeURL),
+            ["backup-photo", "live-photo-newer"],
+            "Moments.store must stay at its pre-restore state when own-voice restore fails"
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: location.ownVoiceMemoriesFolder.appending(path: fileA)),
+            liveBytesA,
+            "first own voice file must not be half-overwritten on restore failure"
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: location.ownVoiceMemoriesFolder.appending(path: fileB)),
+            liveBytesB,
+            "second own voice file must stay untouched on restore failure"
+        )
+        let leftovers = try fileManager.contentsOfDirectory(atPath: liveFolder.path).filter { $0.hasPrefix(".restore-") }
+        XCTAssertEqual(leftovers, [], "failed restore must leave no .restore-* staging or aside directories")
+        let ownHidden = try fileManager.contentsOfDirectory(atPath: location.ownVoiceMemoriesFolder.path).filter { $0.hasPrefix(".") }
+        XCTAssertEqual(ownHidden, [], "failed restore must leave no stray hidden temp files in Own/")
+    }
+
+    func testCleanUpLeftoversRollsBackInterruptedOwnVoiceRestorePreservingCache() throws {
+        let fileManager = FileManager.default
+        let liveFolder = folder.appending(path: "crash-recovery-lib", directoryHint: .isDirectory)
+        try fileManager.createDirectory(at: liveFolder, withIntermediateDirectories: true)
+        let location = LibraryLocation(
+            storeURL: liveFolder.appending(path: "Moments.store"),
+            correctionLogURL: liveFolder.appending(path: "trip-corrections.jsonl")
+        )
+        let ownFile = VoiceCachePolicy.fileName(for: "voice-crash-own")
+        let partnerFile = VoiceCachePolicy.fileName(for: "voice-crash-partner")
+        let oldOwnBytes = Data("old-own-audio-before-crash".utf8)
+        let partialBackupOwnBytes = Data("partial-backup-own-audio".utf8)
+        let partnerCacheBytes = Data("partner-cache-must-survive".utf8)
+
+        try seedStore(at: location.storeURL, itemIDs: ["old-photo-before-crash"])
+        let cacheDir = location.voiceMemoriesFolder.appending(path: VoiceCachePolicy.cacheFolderName, directoryHint: .isDirectory)
+        try fileManager.createDirectory(at: location.ownVoiceMemoriesFolder, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        try oldOwnBytes.write(to: location.ownVoiceMemoriesFolder.appending(path: ownFile))
+        try partnerCacheBytes.write(to: cacheDir.appending(path: partnerFile))
+
+        // Simulate a crash after Moments.store + VoiceMemories/Own moved to .restore-old-*
+        // and backup's VoiceMemories/Own moved in, but before backup's Moments.store moved in.
+        let aside = liveFolder.appending(path: ".restore-old-synthetic", directoryHint: .isDirectory)
+        let staging = liveFolder.appending(path: ".restore-staging-synthetic", directoryHint: .isDirectory)
+        try fileManager.createDirectory(at: aside, withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
+        for name in try fileManager.contentsOfDirectory(atPath: liveFolder.path) where name.hasPrefix("Moments.store") {
+            try fileManager.moveItem(at: liveFolder.appending(path: name), to: aside.appending(path: name))
+        }
+        try fileManager.moveItem(
+            at: location.ownVoiceMemoriesFolder,
+            to: aside.appending(path: LibraryBackup.restoreOwnVoiceEntryName, directoryHint: .isDirectory)
+        )
+        try fileManager.createDirectory(at: location.ownVoiceMemoriesFolder, withIntermediateDirectories: true)
+        try partialBackupOwnBytes.write(to: location.ownVoiceMemoriesFolder.appending(path: ownFile))
+
+        LibraryBackup.cleanUpLeftovers(location: location)
+
+        XCTAssertEqual(try storedMediaIDs(at: location.storeURL), ["old-photo-before-crash"])
+        XCTAssertEqual(
+            try Data(contentsOf: location.ownVoiceMemoriesFolder.appending(path: ownFile)),
+            oldOwnBytes,
+            "cleanUpLeftovers must roll back old VoiceMemories/Own/ on interrupted restore"
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: cacheDir.appending(path: partnerFile)),
+            partnerCacheBytes,
+            "cleanUpLeftovers must never touch VoiceMemories/Cache/"
+        )
+        XCTAssertFalse(fileManager.fileExists(atPath: aside.path))
+        XCTAssertFalse(fileManager.fileExists(atPath: staging.path))
+    }
+
+    private func seedStore(at url: URL, itemIDs: [String]) throws {
+        let container = try MomentsPersistence.makeContainer(url: url)
+        let context = container.mainContext
+        let existing = Set(try context.fetch(FetchDescriptor<MediaItem>()).map(\.id))
+        for id in itemIDs where !existing.contains(id) {
+            context.insert(MediaItem(id: id))
+        }
+        try context.save()
+    }
+
+    private func storedMediaIDs(at url: URL) throws -> [String] {
+        let container = try MomentsPersistence.makeContainer(url: url)
+        return try container.mainContext.fetch(FetchDescriptor<MediaItem>()).map(\.id).sorted()
     }
 
     // MARK: - SQLite Inspection Helpers
