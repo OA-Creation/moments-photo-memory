@@ -53,7 +53,7 @@ class CloudKitSchemaTests(unittest.TestCase):
     def test_own_zone_types_encrypt_every_non_asset_field(self):
         types = MODULE.parse(MODULE.CKDB.read_text())
         own_types = {name: fields for name, fields in types.items() if name.startswith("Own")}
-        self.assertEqual(len(own_types), 20, "one encrypted Own* type per current SyncRecordType")
+        self.assertEqual(len(own_types), 22, "one encrypted Own* type per current SyncRecordType")
         self.assertEqual(own_types["OwnPreviewAsset"]["preview"], "ASSET")
         self.assertEqual(own_types["OwnPerson"]["avatar"], "ASSET")
         asset_fields = {("OwnPreviewAsset", "preview"), ("OwnPerson", "avatar")}

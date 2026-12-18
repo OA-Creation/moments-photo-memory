@@ -24,13 +24,28 @@ if [[ ! -d "$app" ]]; then
   exit 2
 fi
 
-# Every Mach-O file the bundle can load: the executables in Contents/MacOS,
-# any dylib, and the binary inside every framework (versioned or flat).
+# Every Mach-O file the bundle can load: the executables in Contents/MacOS
+# (or the flat iOS main executable `<App>.app/<App>`), any embedded app
+# extension (.appex) executable, any dylib, and the binary inside every
+# framework (versioned or flat).
 collect_binaries() {
-  local candidate framework name
+  local candidate framework appex name
   if [[ -d "$app/Contents/MacOS" ]]; then
     find "$app/Contents/MacOS" -maxdepth 1 -type f -print
+  else
+    name="$(basename "$app" .app)"
+    if [[ -f "$app/$name" && ! -L "$app/$name" ]]; then
+      printf '%s\n' "$app/$name"
+    fi
   fi
+  while IFS= read -r appex; do
+    name="$(basename "$appex" .appex)"
+    if [[ -d "$appex/Contents/MacOS" ]]; then
+      find "$appex/Contents/MacOS" -maxdepth 1 -type f -print
+    elif [[ -f "$appex/$name" && ! -L "$appex/$name" ]]; then
+      printf '%s\n' "$appex/$name"
+    fi
+  done < <(find "$app" -type d -name '*.appex' -print)
   find "$app" -type f -name '*.dylib' -print
   # A framework binary is either flat (<X.framework>/<X>) or versioned
   # (<X.framework>/Versions/<version>/<X>). Versions/Current is a symlink to

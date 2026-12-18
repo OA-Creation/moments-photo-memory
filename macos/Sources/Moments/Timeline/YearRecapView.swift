@@ -115,6 +115,7 @@ struct YearRecapView: View {
     @State private var builtPage: YearRecapBuiltPage?
     @State private var smartCollections: [SmartCollectionResult] = []
     @State private var loadedEmptyKey: Int?
+    @State private var showingPDFSheet = false
 
     private var refreshKey: Int { YearRecapLoader.refreshKey(for: store) }
 
@@ -179,6 +180,28 @@ struct YearRecapView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityIdentifier("recap.loading")
+            }
+        }
+        .toolbar {
+            if shownPage != nil {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showingPDFSheet = true } label: {
+                        Text(YearRecapHintStore.localized(YearRecapHintPolicy.default.saveBookActionKey))
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("recap.exportPDF")
+                }
+            }
+        }
+        .sheet(isPresented: $showingPDFSheet) {
+            if let year = shownPage?.year ?? selectedYear ?? availableYears.first {
+                YearRecapPDFSheet(
+                    initialYear: year,
+                    availableYears: availableYears.isEmpty ? [year] : availableYears,
+                    coverIDs: coverIDs,
+                    itemByID: itemByID
+                )
             }
         }
         .task(id: LoadKey(refreshKey: refreshKey, requestedYear: selectedYear)) {
