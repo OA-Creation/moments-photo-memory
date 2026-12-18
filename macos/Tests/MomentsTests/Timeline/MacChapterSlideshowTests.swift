@@ -300,6 +300,47 @@ final class MacChapterSlideshowTests: XCTestCase {
         XCTAssertLessThanOrEqual(withChrome.captionMaxWidth, size.width)
     }
 
+    func testStopHaltsPlaybackAudioAndImmersionLifecycle() {
+        let (candidates, entries) = makeCandidates(count: 3)
+        let (player, spy) = makeSilentPlayer()
+        let t0 = Date(timeIntervalSince1970: 1_760_600_000)
+        let model = MacChapterSlideshowModel(
+            chapterTitle: "Lifecycle Stop",
+            dateSpan: nil,
+            dayCount: 1,
+            isTogether: false,
+            myName: "Me",
+            partnerName: "Partner",
+            candidates: candidates,
+            entriesByID: entries,
+            memoryCount: 0,
+            endQuote: nil,
+            endPreviewIDs: ["photo-0"],
+            reduceMotion: false,
+            audioPlayer: player,
+            now: t0
+        )
+
+        model.isNativeFullScreen = true
+        model.hideControlsIfIdle()
+        XCTAssertTrue(model.isPlaying)
+        XCTAssertTrue(model.shouldHideCursor)
+
+        let tStop = t0.addingTimeInterval(2.0)
+        model.stop(now: tStop)
+
+        XCTAssertFalse(model.isPlaying, "Closing slideshow must halt playback")
+        XCTAssertFalse(model.canHideControls)
+        XCTAssertTrue(model.controlsVisible)
+        XCTAssertFalse(model.shouldHideCursor)
+        XCTAssertFalse(model.isNativeFullScreen)
+        XCTAssertFalse(model.isAirPlayPickerPresented)
+        XCTAssertGreaterThanOrEqual(spy.stopCalls, 1, "Closing slideshow must stop background audio")
+        XCTAssertEqual(model.elapsedOnCurrentSlide(at: tStop.addingTimeInterval(30)), 2.0, accuracy: 0.01)
+        model.advanceIfElapsed(at: tStop.addingTimeInterval(60))
+        XCTAssertEqual(model.currentIndex, 0, "Stopped slideshow must never auto-advance")
+    }
+
     func testBuildInputsPrioritizesCoverTripQuoteAndOurPeople() {
         let baseDate = Date(timeIntervalSince1970: 1_760_400_000)
         let itemA = MediaItem(id: "a", captureDate: baseDate, isScreenshot: false, title: "A")

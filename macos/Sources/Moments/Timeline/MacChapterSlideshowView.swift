@@ -188,6 +188,14 @@ final class MacChapterSlideshowModel {
 
     func startAudio() { if !slides.isEmpty { audioPlayer.start() } }
     func stopAudio() { audioPlayer.stop() }
+    func stop(now: Date = .now) {
+        if isPlaying { pausedElapsed = elapsedOnCurrentSlide(at: now) }
+        isPlaying = false
+        isAirPlayPickerPresented = false
+        isNativeFullScreen = false
+        controlsVisible = true
+        audioPlayer.stop()
+    }
     func noteActivity() { controlsVisible = true; idleTick &+= 1 }
     func hideControlsIfIdle() { if canHideControls { controlsVisible = false } }
     func setAirPlayPickerPresented(_ presented: Bool) {
@@ -333,7 +341,7 @@ struct MacChapterSlideshowView: View {
         .frame(minWidth: ChapterSlideshowMacPolicy.minimumWindowSize.width, minHeight: ChapterSlideshowMacPolicy.minimumWindowSize.height)
         .accessibilityElement(children: .contain).accessibilityIdentifier("slideshow.root")
         .onAppear { model.startAudio(); model.noteActivity() }
-        .onDisappear { onCursorHiddenChanged(false); model.stopAudio() }
+        .onDisappear { onCursorHiddenChanged(false); model.stop() }
         .onChange(of: model.shouldHideCursor) { _, hide in onCursorHiddenChanged(hide) }
         .task(id: "\(model.isPlaying)-\(model.currentIndex)-\(model.isAtEnd)-\(model.scope.rawValue)") {
             guard model.isPlaying, !model.isAtEnd, let slide = model.currentSlide else { return }
@@ -685,6 +693,10 @@ private struct AirPlayRoutePickerRepresentable: NSViewRepresentable {
         nsView.setRoutePickerButtonColor(tintColor, for: .normal)
         nsView.setRoutePickerButtonColor(tintColor, for: .active)
     }
+    static func dismantleNSView(_ nsView: AVRoutePickerView, coordinator: Coordinator) {
+        nsView.delegate = nil
+        nsView.player = nil
+    }
 }
 
 struct ChapterSlideshowHost: ViewModifier {
@@ -725,8 +737,9 @@ struct ChapterSlideshowHost: ViewModifier {
             myName: myName, partnerName: partnerName, candidates: built.candidates, entriesByID: built.entriesByID,
             memoryCount: built.memoryCount, endQuote: built.endQuote, endPreviewIDs: built.endPreviewIDs, reduceMotion: reduceMotion
         )
-        controller.present(model: model, hostWindow: NSApp.keyWindow ?? NSApp.mainWindow, locale: locale, translationCoordinator: translationCoordinator, openTranslationAISettings: openTranslationAISettings) { [self] in
-            if isPresented { isPresented = false }
+        let presented = $isPresented
+        controller.present(model: model, hostWindow: NSApp.keyWindow ?? NSApp.mainWindow, locale: locale, translationCoordinator: translationCoordinator, openTranslationAISettings: openTranslationAISettings) {
+            if presented.wrappedValue { presented.wrappedValue = false }
         }
     }
 }
@@ -772,11 +785,19 @@ private final class ChapterSlideshowWindowController: NSObject, NSWindowDelegate
 
     func dismiss() {
         let active = window; window = nil
-        active?.delegate = nil; active?.orderOut(nil); active?.close()
+        let inFullScreen = active?.styleMask.contains(.fullScreen) == true
+        active?.delegate = nil
+        active?.contentViewController = nil
+        if !inFullScreen { active?.orderOut(nil) }
+        active?.close()
         finishDismiss()
     }
 
-    func windowWillClose(_ notification: Notification) { window = nil; finishDismiss() }
+    func windowWillClose(_ notification: Notification) {
+        (notification.object as? NSWindow)?.contentViewController = nil
+        window = nil
+        finishDismiss()
+    }
     func windowDidBecomeKey(_ notification: Notification) { model?.setWindowKey(true) }
     func windowDidResignKey(_ notification: Notification) { model?.setWindowKey(false); NSCursor.setHiddenUntilMouseMoves(false) }
     func windowDidEnterFullScreen(_ notification: Notification) { model?.isNativeFullScreen = true }
@@ -801,7 +822,7 @@ private final class ChapterSlideshowWindowController: NSObject, NSWindowDelegate
     private func finishDismiss() {
         NSCursor.setHiddenUntilMouseMoves(false)
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
-        eventMonitor = nil; model?.stopAudio(); model?.isNativeFullScreen = false; model = nil
+        eventMonitor = nil; model?.stop(); model = nil
         hostWindow?.makeKeyAndOrderFront(nil); hostWindow = nil
         let callback = onDismissed; onDismissed = nil; callback?()
     }
