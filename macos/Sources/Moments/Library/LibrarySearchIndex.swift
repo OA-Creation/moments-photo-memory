@@ -93,7 +93,24 @@ enum LibrarySearchIndex {
                     extras += sceneWords
                 }
                 if !state.translatedTermsBySourceHash.isEmpty {
-                    var unreadTexts = item.writtenMemories.map(\.text)
+                    let unreadMemories: [Memory]
+                    if CoupleRitualsFlag.isEnabled {
+                        let allMemories = item.memories
+                        let ownText = allMemories.filter(\.isOwn).max { $0.updatedAt < $1.updatedAt }?.text
+                        unreadMemories = item.writtenMemories.filter { memory in
+                            guard !memory.isOwn else { return true }
+                            let boxState = BlindBoxRules.evaluate(BlindBoxInput(
+                                ownText: ownText,
+                                partnerText: memory.text,
+                                ownSealed: false,
+                                partnerSealed: memory.isSealedUntilBothWritten
+                            ))
+                            return !BlindBoxRules.shouldMaskPartnerText(state: boxState, surface: .detail)
+                        }
+                    } else {
+                        unreadMemories = item.writtenMemories
+                    }
+                    var unreadTexts = unreadMemories.map(\.text)
                     if let tripName = item.trip?.effectiveName, !tripName.isEmpty {
                         unreadTexts.append(tripName)
                     }
@@ -227,6 +244,14 @@ enum LibrarySearchIndex {
 
     /// Heavy initial search state built off the main thread during `warmUp`,
     /// avoiding a ~350 ms main-thread freeze on 50,000-photo libraries.
+    private struct MemoryIndexEntry: Sendable, Equatable {
+        let id: String
+        let mediaID: String
+        let text: String
+        let isOwn: Bool
+        let isSealed: Bool
+    }
+
     private struct PreparedInitialState: Sendable {
         let tags: [String: [String]]
         let memberships: [String: [String]]
@@ -234,12 +259,15 @@ enum LibrarySearchIndex {
         let recordKeysByRow: [PersistentIdentifier: [String]]
         let rowIDs: [PersistentIdentifier: String]
         let rowsByEntity: [String: Set<PersistentIdentifier>]
+        let memoryEntryByRow: [PersistentIdentifier: MemoryIndexEntry]
+        let memoryRowsByPhotoID: [String: Set<PersistentIdentifier>]
         let rowsRead: Int
         let names: [String: [String]]
         let exactNames: [String: [String]]
         let placeAncestorsByID: [String: [String]]
         let pending: [String]
         let pendingSet: Set<String>
+        let ritualsMaskingEnabled: Bool
     }
 
     private static func prepareInitialOffMainThread(
@@ -273,6 +301,7 @@ enum LibrarySearchIndex {
         let wordsByPerson: [String: [String]] = PeopleRelationStore.searchWords(people: people, relations: relations)
         let exactWordsByPerson: [String: [String]] = PeopleRelationStore.exactSearchWords(people: people, relations: relations)
         let personIndex: [String: Set<String>] = store.personIDsByPhoto()
+        let ritualsMaskingEnabled: Bool = CoupleRitualsFlag.isEnabled
 
         #if DEBUG
         let offMainStarted: CFTimeInterval = CACurrentMediaTime()
@@ -285,12 +314,15 @@ enum LibrarySearchIndex {
             var recordKeysByRow: [PersistentIdentifier: [String]] = [:]
             var rowIDs: [PersistentIdentifier: String] = [:]
             var rowsByEntity: [String: Set<PersistentIdentifier>] = [:]
+            var memoryEntryByRow: [PersistentIdentifier: MemoryIndexEntry] = [:]
+            var memoryRowsByPhotoID: [String: Set<PersistentIdentifier>] = [:]
+            var dirtyMemoryPhotos: Set<String> = []
             var records: [String: WrittenTextIndex.Book.Record?] = [:]
             var rowsRead = 0
             for entity in writtenEntities {
                 let models: [any PersistentModel] = fetchAllWritten(entity, context: bgContext)
                 for model in models {
-                    guard let read = Self.records(of: model) else { continue }
+                    guard let read = Self.records(of: model, maskBlindBox: ritualsMaskingEnabled) else { continue }
                     let row: PersistentIdentifier = model.persistentModelID
                     rowsRead += 1
                     let keys: [String] = read.records.map(\.0)
@@ -298,7 +330,20 @@ enum LibrarySearchIndex {
                     recordKeysByRow[row] = keys
                     rowIDs[row] = read.id
                     rowsByEntity[row.entityName, default: []].insert(row)
+                    if let entry = read.memoryEntry {
+                        memoryEntryByRow[row] = entry
+                        memoryRowsByPhotoID[entry.mediaID, default: []].insert(row)
+                        dirtyMemoryPhotos.insert(entry.mediaID)
+                    }
                 }
+            }
+            if ritualsMaskingEnabled, !dirtyMemoryPhotos.isEmpty {
+                Self.reconcileMemoryPhotos(
+                    dirtyMemoryPhotos,
+                    memoryEntryByRow: memoryEntryByRow,
+                    memoryRowsByPhotoID: memoryRowsByPhotoID,
+                    into: &records
+                )
             }
             var book = WrittenTextIndex.Book()
             _ = book.set(records)
@@ -328,12 +373,15 @@ enum LibrarySearchIndex {
                 recordKeysByRow: recordKeysByRow,
                 rowIDs: rowIDs,
                 rowsByEntity: rowsByEntity,
+                memoryEntryByRow: memoryEntryByRow,
+                memoryRowsByPhotoID: memoryRowsByPhotoID,
                 rowsRead: rowsRead,
                 names: names,
                 exactNames: exactNames,
                 placeAncestorsByID: placeAncestorsByID,
                 pending: pending,
-                pendingSet: pendingSet
+                pendingSet: pendingSet,
+                ritualsMaskingEnabled: ritualsMaskingEnabled
             )
         }
 
@@ -348,7 +396,7 @@ enum LibrarySearchIndex {
         #endif
         Self.state?.sliceTask?.cancel()
         Self.state?.cancelBackgroundReads()
-        let state = State(store: store, calendar: calendar)
+        let state = State(store: store, calendar: calendar, ritualsMaskingEnabled: prepared.ritualsMaskingEnabled)
         state.tags = prepared.tags
         state.memberships = prepared.memberships
         state.membershipsKey = chapterKey
@@ -356,6 +404,8 @@ enum LibrarySearchIndex {
         state.recordKeysByRow = prepared.recordKeysByRow
         state.rowIDs = prepared.rowIDs
         state.rowsByEntity = prepared.rowsByEntity
+        state.memoryEntryByRow = prepared.memoryEntryByRow
+        state.memoryRowsByPhotoID = prepared.memoryRowsByPhotoID
         state.rowsRead = prepared.rowsRead
         state.writtenMark = writtenMark
         state.sourceRevisions = entityRevisions
@@ -619,6 +669,9 @@ enum LibrarySearchIndex {
         var recordKeysByRow: [PersistentIdentifier: [String]] = [:]
         var rowIDs: [PersistentIdentifier: String] = [:]
         var rowsByEntity: [String: Set<PersistentIdentifier>] = [:]
+        var memoryEntryByRow: [PersistentIdentifier: MemoryIndexEntry] = [:]
+        var memoryRowsByPhotoID: [String: Set<PersistentIdentifier>] = [:]
+        let ritualsMaskingEnabled: Bool
         var writtenMark: LibraryStore.SearchSourceMark?
         var rowsRead = 0
         var filed: [String: Filed] = [:]
@@ -711,15 +764,18 @@ enum LibrarySearchIndex {
         var entriesChanged = 0
         var longestSlice: CFTimeInterval = 0
 
-        init(store: LibraryStore, calendar: Calendar) {
+        init(store: LibraryStore, calendar: Calendar, ritualsMaskingEnabled: Bool = CoupleRitualsFlag.isEnabled) {
             self.storeID = ObjectIdentifier(store)
             self.store = store
             self.calendar = calendar
             self.calendarKey = LibrarySearchIndex.calendarKey(calendar)
+            self.ritualsMaskingEnabled = ritualsMaskingEnabled
         }
 
         func belongs(to store: LibraryStore, calendar: Calendar) -> Bool {
-            storeID == ObjectIdentifier(store) && calendarKey == LibrarySearchIndex.calendarKey(calendar)
+            storeID == ObjectIdentifier(store)
+                && calendarKey == LibrarySearchIndex.calendarKey(calendar)
+                && ritualsMaskingEnabled == CoupleRitualsFlag.isEnabled
         }
 
         var hasWork: Bool { !pending.isEmpty || fullReadRequested }
@@ -1639,12 +1695,13 @@ enum LibrarySearchIndex {
         let mark: LibraryStore.SearchSourceMark = store.searchSourceMark
         guard state.writtenMark != mark else { return [] }
         var records: [String: WrittenTextIndex.Book.Record?] = [:]
+        var dirtyMemoryPhotos: Set<String> = []
         if let from = state.writtenMark, let rows = store.searchSourceChanges(of: writtenEntitySet, since: from) {
-            for row in rows.deleted { forget(row, in: state, into: &records) }
+            for row in rows.deleted { forget(row, in: state, into: &records, dirtyMemoryPhotos: &dirtyMemoryPhotos) }
             var savedByEntity: [String: [PersistentIdentifier]] = [:]
             for row in rows.saved { savedByEntity[row.entityName, default: []].append(row) }
             for (entity, rows) in savedByEntity {
-                readRows(entity, rows, state: state, context: context, into: &records)
+                readRows(entity, rows, state: state, context: context, into: &records, dirtyMemoryPhotos: &dirtyMemoryPhotos)
             }
             for entity in writtenEntities { state.sourceRevisions[entity] = store.searchSourceRevision(of: entity) }
         } else {
@@ -1652,8 +1709,16 @@ enum LibrarySearchIndex {
                 let key: Int = store.searchSourceRevision(of: entity)
                 guard state.sourceRevisions[entity] != key else { continue }
                 state.sourceRevisions[entity] = key
-                readAll(entity, state: state, context: context, into: &records)
+                readAll(entity, state: state, context: context, into: &records, dirtyMemoryPhotos: &dirtyMemoryPhotos)
             }
+        }
+        if state.ritualsMaskingEnabled, !dirtyMemoryPhotos.isEmpty {
+            reconcileMemoryPhotos(
+                dirtyMemoryPhotos,
+                memoryEntryByRow: state.memoryEntryByRow,
+                memoryRowsByPhotoID: state.memoryRowsByPhotoID,
+                into: &records
+            )
         }
         state.writtenMark = mark
         let changes: WrittenTextIndex.Lookup.Changes = state.book.set(records)
@@ -1664,6 +1729,7 @@ enum LibrarySearchIndex {
         let row: PersistentIdentifier
         let id: String
         let records: [(String, WrittenTextIndex.Book.Record)]
+        let memoryEntry: MemoryIndexEntry?
     }
 
     private struct OffMainWrittenResult: Sendable {
@@ -1714,6 +1780,7 @@ enum LibrarySearchIndex {
                 }
 
                 let knownSnapshot: [PersistentIdentifier: String] = knownRowIDs
+                let maskBlindBox: Bool = state.ritualsMaskingEnabled
                 let read: OffMainWrittenResult = await readOffMain { () -> OffMainWrittenResult in
                     let started: CFTimeInterval = CACurrentMediaTime()
                     let bgContext = ModelContext(container)
@@ -1723,8 +1790,13 @@ enum LibrarySearchIndex {
                         var rows: [OffMainWrittenRow] = []
                         rows.reserveCapacity(models.count)
                         for model in models {
-                            guard let parsed = Self.records(of: model) else { continue }
-                            rows.append(OffMainWrittenRow(row: model.persistentModelID, id: parsed.id, records: parsed.records))
+                            guard let parsed = Self.records(of: model, maskBlindBox: maskBlindBox) else { continue }
+                            rows.append(OffMainWrittenRow(
+                                row: model.persistentModelID,
+                                id: parsed.id,
+                                records: parsed.records,
+                                memoryEntry: parsed.memoryEntry
+                            ))
                         }
                         fullRead[entity] = rows
                     }
@@ -1760,8 +1832,13 @@ enum LibrarySearchIndex {
                             }
                         }
                         for row in rows {
-                            if let model = found[row], let parsed = Self.records(of: model) {
-                                incFound.append(OffMainWrittenRow(row: row, id: parsed.id, records: parsed.records))
+                            if let model = found[row], let parsed = Self.records(of: model, maskBlindBox: maskBlindBox) {
+                                incFound.append(OffMainWrittenRow(
+                                    row: row,
+                                    id: parsed.id,
+                                    records: parsed.records,
+                                    memoryEntry: parsed.memoryEntry
+                                ))
                             } else {
                                 incMissing.append(row)
                             }
@@ -1782,6 +1859,7 @@ enum LibrarySearchIndex {
                 #endif
 
                 var records: [String: WrittenTextIndex.Book.Record?] = [:]
+                var dirtyMemoryPhotos: Set<String> = []
                 @MainActor
                 func applyRow(_ item: OffMainWrittenRow) {
                     state.rowsRead += 1
@@ -1793,6 +1871,15 @@ enum LibrarySearchIndex {
                     state.recordKeysByRow[item.row] = newKeys
                     state.rowIDs[item.row] = item.id
                     state.rowsByEntity[item.row.entityName, default: []].insert(item.row)
+                    if state.ritualsMaskingEnabled {
+                        trackMemoryRow(
+                            item.row,
+                            entry: item.memoryEntry,
+                            in: state,
+                            into: &records,
+                            dirtyMemoryPhotos: &dirtyMemoryPhotos
+                        )
+                    }
                 }
                 for (entity, rows) in read.fullEntities {
                     var gone: Set<PersistentIdentifier> = state.rowsByEntity[entity] ?? []
@@ -1800,11 +1887,19 @@ enum LibrarySearchIndex {
                         gone.remove(item.row)
                         applyRow(item)
                     }
-                    for row in gone { forget(row, in: state, into: &records) }
+                    for row in gone { forget(row, in: state, into: &records, dirtyMemoryPhotos: &dirtyMemoryPhotos) }
                 }
-                for row in read.deleted { forget(row, in: state, into: &records) }
-                for row in read.incrementalMissing { forget(row, in: state, into: &records) }
+                for row in read.deleted { forget(row, in: state, into: &records, dirtyMemoryPhotos: &dirtyMemoryPhotos) }
+                for row in read.incrementalMissing { forget(row, in: state, into: &records, dirtyMemoryPhotos: &dirtyMemoryPhotos) }
                 for item in read.incrementalFound { applyRow(item) }
+                if state.ritualsMaskingEnabled, !dirtyMemoryPhotos.isEmpty {
+                    reconcileMemoryPhotos(
+                        dirtyMemoryPhotos,
+                        memoryEntryByRow: state.memoryEntryByRow,
+                        memoryRowsByPhotoID: state.memoryRowsByPhotoID,
+                        into: &records
+                    )
+                }
 
                 for (entity, rev) in targetRevisions { state.sourceRevisions[entity] = rev }
                 state.writtenMark = targetMark
@@ -2133,15 +2228,28 @@ enum LibrarySearchIndex {
     /// The records one row gives, by key: a memory, note, day or trip
     /// memory, comment or trip name gives one; a place note two when its
     /// stored key no longer matches its name.
-    nonisolated private static func records(of model: any PersistentModel) -> (id: String, records: [(String, WrittenTextIndex.Book.Record)])? {
+    nonisolated private static func records(
+        of model: any PersistentModel,
+        maskBlindBox: Bool
+    ) -> (id: String, records: [(String, WrittenTextIndex.Book.Record)], memoryEntry: MemoryIndexEntry?)? {
         switch model {
         case let memory as Memory:
             // Both people's memories, also one whose photo link is not set yet.
-            guard let mediaID = memory.mediaID ?? memory.mediaItem?.id else { return (memory.id, []) }
-            return (memory.id, [("Memory/\(memory.id)", .photo(id: memory.id, mediaID: mediaID, text: memory.text))])
+            guard let mediaID = memory.mediaID ?? memory.mediaItem?.id else { return (memory.id, [], nil) }
+            if maskBlindBox {
+                let entry = MemoryIndexEntry(
+                    id: memory.id,
+                    mediaID: mediaID,
+                    text: memory.text,
+                    isOwn: memory.isOwn,
+                    isSealed: memory.isSealedUntilBothWritten
+                )
+                return (memory.id, [], entry)
+            }
+            return (memory.id, [("Memory/\(memory.id)", .photo(id: memory.id, mediaID: mediaID, text: memory.text))], nil)
         case let note as PhotoNote:
             // What was typed before the AI organized it.
-            return (note.id, [("PhotoNote/\(note.id)", .photo(id: nil, mediaID: note.mediaID, text: note.text))])
+            return (note.id, [("PhotoNote/\(note.id)", .photo(id: nil, mediaID: note.mediaID, text: note.text))], nil)
         case let memory as CollectionMemory:
             let record: WrittenTextIndex.Book.Record
             switch memory.scope {
@@ -2150,26 +2258,101 @@ enum LibrarySearchIndex {
             // Not written by the app; a photo's memory is a `Memory`.
             case .photo: record = .photo(id: memory.id, mediaID: memory.scopeKey, text: memory.text)
             }
-            return (memory.id, [("CollectionMemory/\(memory.id)", record)])
+            return (memory.id, [("CollectionMemory/\(memory.id)", record)], nil)
         case let note as PlaceNote:
             var found: [(String, WrittenTextIndex.Book.Record)] = [("PlaceNote/\(note.id)", .place(placeName: note.placeName, text: note.text))]
             // Keyed by its stored key too, in case the name was corrected since.
             if note.placeKey != WrittenTextIndex.placeKey(for: note.placeName) {
                 found.append(("PlaceNote/\(note.id)#key", .place(placeName: note.placeKey, text: note.text)))
             }
-            return (note.id, found)
+            return (note.id, found, nil)
         case let comment as Comment:
-            return (comment.id, [("Comment/\(comment.id)", .comment(memoryID: comment.memoryID, text: comment.text))])
+            return (comment.id, [("Comment/\(comment.id)", .comment(memoryID: comment.memoryID, text: comment.text))], nil)
         case let trip as Trip:
-            return (trip.id, [("Trip/\(trip.id)", .tripName(tripID: trip.id, name: trip.effectiveName))])
+            return (trip.id, [("Trip/\(trip.id)", .tripName(tripID: trip.id, name: trip.effectiveName))], nil)
         default:
             return nil
         }
     }
 
+    private static func trackMemoryRow(
+        _ row: PersistentIdentifier,
+        entry: MemoryIndexEntry?,
+        in state: State,
+        into changes: inout [String: WrittenTextIndex.Book.Record?],
+        dirtyMemoryPhotos: inout Set<String>
+    ) {
+        if let previous = state.memoryEntryByRow[row] {
+            if let entry, previous == entry {
+                dirtyMemoryPhotos.insert(entry.mediaID)
+                return
+            }
+            if previous.id != entry?.id {
+                changes["Memory/\(previous.id)"] = .some(nil)
+            }
+            if previous.mediaID != entry?.mediaID {
+                state.memoryRowsByPhotoID[previous.mediaID]?.remove(row)
+                if state.memoryRowsByPhotoID[previous.mediaID]?.isEmpty == true {
+                    state.memoryRowsByPhotoID.removeValue(forKey: previous.mediaID)
+                }
+                dirtyMemoryPhotos.insert(previous.mediaID)
+            }
+        }
+        if let entry {
+            state.memoryEntryByRow[row] = entry
+            state.memoryRowsByPhotoID[entry.mediaID, default: []].insert(row)
+            dirtyMemoryPhotos.insert(entry.mediaID)
+        } else if let removed = state.memoryEntryByRow.removeValue(forKey: row) {
+            state.memoryRowsByPhotoID[removed.mediaID]?.remove(row)
+            if state.memoryRowsByPhotoID[removed.mediaID]?.isEmpty == true {
+                state.memoryRowsByPhotoID.removeValue(forKey: removed.mediaID)
+            }
+            changes["Memory/\(removed.id)"] = .some(nil)
+            dirtyMemoryPhotos.insert(removed.mediaID)
+        }
+    }
+
+    /// Reconciles `Memory` records for `photoIDs` against blind-box rules so
+    /// sealed partner memories (and comments/translations anchored to them)
+    /// stay out of `WrittenTextIndex.Book` until the local user writes theirs.
+    nonisolated private static func reconcileMemoryPhotos(
+        _ photoIDs: Set<String>,
+        memoryEntryByRow: [PersistentIdentifier: MemoryIndexEntry],
+        memoryRowsByPhotoID: [String: Set<PersistentIdentifier>],
+        into changes: inout [String: WrittenTextIndex.Book.Record?]
+    ) {
+        for mediaID in photoIDs {
+            let entries = (memoryRowsByPhotoID[mediaID] ?? []).compactMap { memoryEntryByRow[$0] }
+            let ownText = entries.first(where: { $0.isOwn && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.text
+            for entry in entries {
+                let masked: Bool
+                if entry.isOwn {
+                    masked = false
+                } else {
+                    let boxState = BlindBoxRules.evaluate(BlindBoxInput(
+                        ownText: ownText,
+                        partnerText: entry.text,
+                        ownSealed: false,
+                        partnerSealed: entry.isSealed
+                    ))
+                    masked = BlindBoxRules.shouldMaskPartnerText(state: boxState, surface: .detail)
+                }
+                changes["Memory/\(entry.id)"] = masked
+                    ? .some(nil)
+                    : .photo(id: entry.id, mediaID: entry.mediaID, text: entry.text)
+            }
+        }
+    }
+
     /// Files what one row gives now in place of what it gave before.
-    private static func fileRow(_ row: PersistentIdentifier, _ model: any PersistentModel, in state: State, into changes: inout [String: WrittenTextIndex.Book.Record?]) {
-        guard let read = records(of: model) else { return }
+    private static func fileRow(
+        _ row: PersistentIdentifier,
+        _ model: any PersistentModel,
+        in state: State,
+        into changes: inout [String: WrittenTextIndex.Book.Record?],
+        dirtyMemoryPhotos: inout Set<String>
+    ) {
+        guard let read = records(of: model, maskBlindBox: state.ritualsMaskingEnabled) else { return }
         state.rowsRead += 1
         let newKeys: [String] = read.records.map(\.0)
         for key in state.recordKeysByRow[row] ?? [] where !newKeys.contains(key) { changes[key] = .some(nil) }
@@ -2177,13 +2360,24 @@ enum LibrarySearchIndex {
         state.recordKeysByRow[row] = newKeys
         state.rowIDs[row] = read.id
         state.rowsByEntity[row.entityName, default: []].insert(row)
+        if state.ritualsMaskingEnabled {
+            trackMemoryRow(row, entry: read.memoryEntry, in: state, into: &changes, dirtyMemoryPhotos: &dirtyMemoryPhotos)
+        }
     }
 
     /// Takes out what a deleted row gave.
-    private static func forget(_ row: PersistentIdentifier, in state: State, into changes: inout [String: WrittenTextIndex.Book.Record?]) {
+    private static func forget(
+        _ row: PersistentIdentifier,
+        in state: State,
+        into changes: inout [String: WrittenTextIndex.Book.Record?],
+        dirtyMemoryPhotos: inout Set<String>
+    ) {
         for key in state.recordKeysByRow.removeValue(forKey: row) ?? [] { changes[key] = .some(nil) }
         state.rowIDs[row] = nil
         state.rowsByEntity[row.entityName]?.remove(row)
+        if state.ritualsMaskingEnabled {
+            trackMemoryRow(row, entry: nil, in: state, into: &changes, dirtyMemoryPhotos: &dirtyMemoryPhotos)
+        }
     }
 
     /// Reads every row of one kind of written record in `context`.
@@ -2200,15 +2394,21 @@ enum LibrarySearchIndex {
     }
 
     /// Reads every row of one kind of record again.
-    private static func readAll(_ entity: String, state: State, context: ModelContext, into changes: inout [String: WrittenTextIndex.Book.Record?]) {
+    private static func readAll(
+        _ entity: String,
+        state: State,
+        context: ModelContext,
+        into changes: inout [String: WrittenTextIndex.Book.Record?],
+        dirtyMemoryPhotos: inout Set<String>
+    ) {
         let models: [any PersistentModel] = fetchAllWritten(entity, context: context)
         var gone: Set<PersistentIdentifier> = state.rowsByEntity[entity] ?? []
         for model in models {
             let row: PersistentIdentifier = model.persistentModelID
             gone.remove(row)
-            fileRow(row, model, in: state, into: &changes)
+            fileRow(row, model, in: state, into: &changes, dirtyMemoryPhotos: &dirtyMemoryPhotos)
         }
-        for row in gone { forget(row, in: state, into: &changes) }
+        for row in gone { forget(row, in: state, into: &changes, dirtyMemoryPhotos: &dirtyMemoryPhotos) }
     }
 
     /// Reads the given rows of one kind of record again. A row read before
@@ -2219,7 +2419,8 @@ enum LibrarySearchIndex {
         _ rows: [PersistentIdentifier],
         state: State,
         context: ModelContext,
-        into changes: inout [String: WrittenTextIndex.Book.Record?]
+        into changes: inout [String: WrittenTextIndex.Book.Record?],
+        dirtyMemoryPhotos: inout Set<String>
     ) {
         var known: [String: PersistentIdentifier] = [:]
         var found: [PersistentIdentifier: any PersistentModel] = [:]
@@ -2251,10 +2452,10 @@ enum LibrarySearchIndex {
         }
         for row in rows {
             if let model = found[row] {
-                fileRow(row, model, in: state, into: &changes)
+                fileRow(row, model, in: state, into: &changes, dirtyMemoryPhotos: &dirtyMemoryPhotos)
             } else {
                 // Saved, then gone before this read.
-                forget(row, in: state, into: &changes)
+                forget(row, in: state, into: &changes, dirtyMemoryPhotos: &dirtyMemoryPhotos)
             }
         }
     }

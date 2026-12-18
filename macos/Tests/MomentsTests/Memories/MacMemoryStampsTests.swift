@@ -169,4 +169,114 @@ final class MacMemoryStampsTests: XCTestCase {
         }
         XCTAssertFalse(MacCoupleRitualPolicy.blindBoxMaskText(for: .blindBoxWaitingForViewer).isEmpty)
     }
+
+    func testBlindBoxPartnerTextNeverLeaksThroughMomentsSearchUntilOwnMemorySaved() throws {
+        let hadExplicitFlag = UserDefaults.standard.object(forKey: CoupleRitualsFlag.defaultsKey) != nil
+        let previousFlag = CoupleRitualsFlag.isEnabled
+        defer {
+            CoupleRitualsFlag.setEnabled(hadExplicitFlag ? previousFlag : nil)
+            LibrarySearchIndex.reset()
+        }
+
+        let store = try makeInMemoryStore()
+        let context = store.context
+        defer { _ = store.container }
+
+        let sealedPhoto = MediaItem(id: "photo-search-sealed", kind: .photo)
+        let unsealedPhoto = MediaItem(id: "photo-search-unsealed", kind: .photo)
+        let sealedPartner = Memory(
+            id: "mem-search-partner-sealed",
+            text: "Starlight rooftop surprise",
+            author: .partner,
+            authorAccountID: "acct-partner",
+            mediaItem: sealedPhoto,
+            sealedUntilBothWritten: true
+        )
+        let sealedComment = Comment(
+            id: "comment-search-sealed",
+            memoryID: sealedPartner.id,
+            text: "Hidden candle note",
+            authorAccountID: "acct-partner"
+        )
+        let openPartner = Memory(
+            id: "mem-search-partner-open",
+            text: "Harbor breeze afternoon",
+            author: .partner,
+            authorAccountID: "acct-partner",
+            mediaItem: unsealedPhoto
+        )
+        context.insert(sealedPhoto)
+        context.insert(unsealedPhoto)
+        context.insert(sealedPartner)
+        context.insert(sealedComment)
+        context.insert(openPartner)
+        try context.save()
+
+        let libraryStore = LibraryStore()
+        libraryStore.start(context: context)
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+
+        // 1. Flag ON + no own memory: sealed partner text and its comment must not match search.
+        CoupleRitualsFlag.setEnabled(true)
+        LibrarySearchIndex.reset()
+
+        XCTAssertFalse(LibraryFilterEngine.matchesSearch(sealedPhoto, "Starlight"))
+        XCTAssertTrue(LibraryFilterEngine.matchesSearch(unsealedPhoto, "Harbor"))
+
+        let veiledTextHits = LibrarySearchIndex.matchingIDs(
+            query: "Starlight", store: libraryStore, people: [], personIndex: [:], context: context, calendar: utc
+        ) ?? []
+        XCTAssertFalse(veiledTextHits.contains(sealedPhoto.id), "Sealed partner memory text must not leak into LibrarySearchIndex")
+
+        let veiledCommentHits = LibrarySearchIndex.matchingIDs(
+            query: "candle", store: libraryStore, people: [], personIndex: [:], context: context, calendar: utc
+        ) ?? []
+        XCTAssertFalse(veiledCommentHits.contains(sealedPhoto.id), "Comments on a sealed partner memory must not leak into LibrarySearchIndex")
+
+        let openHits = LibrarySearchIndex.matchingIDs(
+            query: "Harbor", store: libraryStore, people: [], personIndex: [:], context: context, calendar: utc
+        ) ?? []
+        XCTAssertTrue(openHits.contains(unsealedPhoto.id))
+
+        // 2. Saving local user's own memory unseals both the partner memory and its comments for search.
+        let ownMemory = Memory(
+            id: "mem-search-own",
+            text: "Our twilight walk",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            mediaItem: sealedPhoto
+        )
+        context.insert(ownMemory)
+        try context.save()
+
+        XCTAssertTrue(LibraryFilterEngine.matchesSearch(sealedPhoto, "Starlight"))
+        let revealedTextHits = LibrarySearchIndex.matchingIDs(
+            query: "Starlight", store: libraryStore, people: [], personIndex: [:], context: context, calendar: utc
+        ) ?? []
+        XCTAssertTrue(revealedTextHits.contains(sealedPhoto.id), "Partner memory must become searchable once both have written")
+
+        let revealedCommentHits = LibrarySearchIndex.matchingIDs(
+            query: "candle", store: libraryStore, people: [], personIndex: [:], context: context, calendar: utc
+        ) ?? []
+        XCTAssertTrue(revealedCommentHits.contains(sealedPhoto.id))
+
+        // 3. Deleting own memory masks the sealed partner memory in search again.
+        context.delete(ownMemory)
+        try context.save()
+
+        XCTAssertFalse(LibraryFilterEngine.matchesSearch(sealedPhoto, "Starlight"))
+        let remaskedHits = LibrarySearchIndex.matchingIDs(
+            query: "Starlight", store: libraryStore, people: [], personIndex: [:], context: context, calendar: utc
+        ) ?? []
+        XCTAssertFalse(remaskedHits.contains(sealedPhoto.id))
+
+        // 4. Flag OFF restores main search behavior identically.
+        CoupleRitualsFlag.setEnabled(false)
+        XCTAssertTrue(LibraryFilterEngine.matchesSearch(sealedPhoto, "Starlight"))
+        let flagOffHits = LibrarySearchIndex.matchingIDs(
+            query: "Starlight", store: libraryStore, people: [], personIndex: [:], context: context, calendar: utc
+        ) ?? []
+        XCTAssertTrue(flagOffHits.contains(sealedPhoto.id))
+    }
 }
