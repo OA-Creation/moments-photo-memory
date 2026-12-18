@@ -553,6 +553,7 @@ final class PhoneSession {
                 translationCoordinator.resetCache()
                 TranslationSyncBridge.invalidateSharedForShareOrAccountReset()
                 daily.quickSend?.clearForAccountSwitch()
+                Task { await VoiceAudioStore.shared.configure() }
                 MomentsLog.notice(.sharing, "phone-library-of-another-account")
             }
             widgetSnapshotCoordinator.stop(clearSnapshot: true)

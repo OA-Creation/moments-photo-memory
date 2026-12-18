@@ -3490,5 +3490,122 @@ class DailyCircleScenarioTests(unittest.TestCase):
         self.assertEqual(run_mock.call_args.args[1].scenario, 'daily-circle')
 
 
+class VoiceMemoriesScenarioTests(unittest.TestCase):
+    """Fake-device coverage for VoiceMemoriesScenario (`--scenario voice-memories`)."""
+
+    class _FakePeer:
+        def __init__(self, name, cloud, *, faults=()):
+            self.name = name
+            self.cloud = cloud
+            self.faults = set(faults)
+            self.enabled = False
+            self.phase = 'notShared'
+            self.trips = []
+            self.voices = {}
+
+        def send(self, op, **args):
+            if op == 'ping':
+                return {'environment': 'development', 'phase': self.phase}
+            if op == 'setVoiceMemories':
+                self.enabled = (args['enabled'] == 'true')
+                return {'voiceMemoriesEnabled': self.enabled}
+            if op == 'wipeCloud':
+                self.cloud.clear()
+                self.phase = 'notShared'
+                self.trips, self.voices = [], {}
+                return {'phase': self.phase}
+            if op == 'seed':
+                self.trips = [{'id': t['id'], 'name': t['name']} for t in json.loads(args['trips'])]
+                return {'trips': self.trips}
+            if op == 'invite':
+                self.phase = 'sharedOwner'
+                self.cloud['shared_trips'] = [t for t in self.trips if t['id'] in args['trips'].split(',')]
+                return {'url': 'https://example.invalid/share/v14', 'phase': self.phase}
+            if op == 'accept':
+                self.phase = 'sharedPartner'
+                return {'phase': self.phase}
+            if op == 'seedVoiceMemory':
+                self.voices[args['id']] = {
+                    'id': args['id'], 'mediaID': args['photo'],
+                    'transcript': args.get('transcript'), 'hasAudio': True, 'mine': True,
+                }
+                return self.send('snapshot')
+            if op == 'editVoiceTranscript':
+                self.voices[args['id']]['transcript'] = args['transcript']
+                return self.send('snapshot')
+            if op == 'evictVoiceCache':
+                if args['id'] in self.voices:
+                    self.voices[args['id']]['hasAudio'] = False
+                return self.send('snapshot')
+            if op == 'fetchVoiceAudio':
+                if 'refetch-fails' in self.faults:
+                    return {**self.send('snapshot'), 'fetched': False}
+                if args['id'] in self.voices and args['id'] in self.cloud.get('voices', {}):
+                    self.voices[args['id']]['hasAudio'] = True
+                    return {**self.send('snapshot'), 'fetched': True}
+                return {**self.send('snapshot'), 'fetched': False}
+            if op == 'sync':
+                if self.name == 'owner':
+                    if self.enabled or 'leak-when-off' in self.faults:
+                        shared = {}
+                        for vid, row in self.voices.items():
+                            if row['mediaID'] != 'lab-private-p1' or 'leak-private' in self.faults:
+                                shared[vid] = {**row, 'mine': False}
+                        self.cloud['voices'] = shared
+                elif self.phase == 'sharedPartner':
+                    for t in self.cloud.get('shared_trips', []):
+                        if not any(x['id'] == t['id'] for x in self.trips):
+                            self.trips.append(t)
+                    if self.enabled or 'leak-when-off' in self.faults:
+                        for vid, row in self.cloud.get('voices', {}).items():
+                            existing = self.voices.get(vid)
+                            if existing is None:
+                                self.voices[vid] = dict(row)
+                            else:
+                                existing['transcript'] = row['transcript']
+                return {'phase': self.phase}
+            if op == 'leave':
+                self.phase = 'notShared'
+                if 'leave-keeps-partner' not in self.faults:
+                    self.voices = {vid: r for vid, r in self.voices.items() if r['mine']}
+                return {'phase': self.phase}
+            if op == 'snapshot':
+                return {'phase': self.phase, 'trips': self.trips, 'voiceMemories': list(self.voices.values())}
+            raise AssertionError(f'unexpected op {op}')
+
+    def test_voice_memories_scenario_passes_and_catches_faults(self):
+        cloud = {}
+        report = lab.VoiceMemoriesScenario(
+            self._FakePeer('owner', cloud), self._FakePeer('partner', cloud),
+            'partner@example.invalid', wait_timeout=2, poll=0.0, sleep=lambda _: None
+        ).run()
+        self.assertTrue(report.passed, [(s.name, s.status, s.detail) for s in report.steps])
+
+        for faults, step_name, expected in (
+            (('leak-when-off',), 'flag_off_gate', 'VoiceMemoriesFlag was OFF'),
+            (('leak-private',), 'flag_on_sync', 'privacy leak'),
+            (('refetch-fails',), 'transcript_and_refetch', 'fetchVoiceAudio failed'),
+            (('leave-keeps-partner',), 'leave_cleanup', 'still holds received VoiceMemory'),
+        ):
+            with self.subTest(faults=faults):
+                c = {}
+                r = lab.VoiceMemoriesScenario(
+                    self._FakePeer('owner', c, faults=faults),
+                    self._FakePeer('partner', c, faults=faults),
+                    'partner@example.invalid', wait_timeout=2, poll=0.0, sleep=lambda _: None
+                ).run()
+                step = next(s for s in r.steps if s.name == step_name)
+                self.assertEqual(step.status, 'failed')
+                self.assertIn(expected, step.detail)
+
+    def test_cli_dispatches_voice_memories_scenario(self):
+        with unittest.mock.patch.object(lab, 'run_scenario', return_value=0) as run_mock, \
+             unittest.mock.patch.object(lab.Lab, 'load', return_value=SimpleNamespace()), \
+             unittest.mock.patch.object(lab, 'stay_awake'):
+            rc = lab.main(['scenario', '--scenario', 'voice-memories'])
+        self.assertEqual(rc, 0)
+        self.assertEqual(run_mock.call_args.args[1].scenario, 'voice-memories')
+
+
 if __name__ == '__main__':
     unittest.main()
