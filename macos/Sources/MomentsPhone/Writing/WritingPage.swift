@@ -159,6 +159,12 @@ enum PhoneWritingBlindBoxSupport {
             openedMemoryID: openedMemoryID
         )
     }
+
+    /// Prefill text for `PhonePostcardSheet`: skips masked partner entries so
+    /// neither sealed partner prose nor the blind-box placeholder prefills a card.
+    static func postcardInitialMessage(from memories: [WritingMemoryItem]) -> String {
+        memories.first(where: { !$0.isMasked })?.text ?? ""
+    }
 }
 
 /// Pure weather request & visibility helpers for `WritingPage`.
@@ -1026,7 +1032,7 @@ struct WritingPage: View {
                     photoID: photo.id,
                     date: photo.date,
                     placeName: photo.placeHint,
-                    initialMessage: memories.first?.text ?? ""
+                    initialMessage: PhoneWritingBlindBoxSupport.postcardInitialMessage(from: memories)
                 )
                 .presentationDetents([.fraction(0.75), .large])
             }

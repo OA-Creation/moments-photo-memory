@@ -714,4 +714,146 @@ final class PhoneBlindBoxPart2Tests: XCTestCase {
         XCTAssertFalse(json.contains("Secret sealed widget prose"))
         XCTAssertFalse(json.contains("Secret latest partner widget prose"))
     }
+
+    // MARK: - P-iOS-Export (#740): Story Card Quotes & Postcard Prefill
+
+    func testStoryCardInputAndPostcardPrefillExcludeSealedPartnerMemories() {
+        let now = Date(timeIntervalSince1970: 1_732_500_000)
+        let secretStoryQuote = "Secret sealed quote that must never appear on a Story Card."
+        let unlockedPartnerQuote = "Shared sunrise over the bridge."
+        let ownSealedQuote = "My own sealed quote stays eligible."
+
+        let photoSealed = TimelineItemSnapshot(
+            id: "export-photo-sealed",
+            date: now,
+            memories: [
+                TimelineMemorySnippet(
+                    id: "export-photo-sealed-0",
+                    text: secretStoryQuote,
+                    authorRaw: "partner",
+                    isOwn: false,
+                    memoryID: "mem-export-sealed",
+                    isSealedUntilBothWritten: true
+                ),
+            ]
+        )
+        let photoUnlocked = TimelineItemSnapshot(
+            id: "export-photo-unlocked",
+            date: now.addingTimeInterval(60),
+            memories: [
+                TimelineMemorySnippet(
+                    id: "export-photo-unlocked-0",
+                    text: unlockedPartnerQuote,
+                    authorRaw: "partner",
+                    isOwn: false,
+                    memoryID: "mem-export-unlocked-partner",
+                    isSealedUntilBothWritten: true
+                ),
+                TimelineMemorySnippet(
+                    id: "export-photo-unlocked-1",
+                    text: "My bridge note.",
+                    authorRaw: "me",
+                    isOwn: true,
+                    memoryID: "mem-export-unlocked-me",
+                    isSealedUntilBothWritten: false
+                ),
+            ]
+        )
+        let photoOwnSealed = TimelineItemSnapshot(
+            id: "export-photo-own-sealed",
+            date: now.addingTimeInterval(120),
+            memories: [
+                TimelineMemorySnippet(
+                    id: "export-photo-own-sealed-0",
+                    text: ownSealedQuote,
+                    authorRaw: "me",
+                    isOwn: true,
+                    memoryID: "mem-export-own-sealed",
+                    isSealedUntilBothWritten: true
+                ),
+            ]
+        )
+
+        let place = TimelinePlace(
+            id: "p1",
+            date: now,
+            name: "Bridge",
+            cityName: "Lisbon",
+            items: [photoSealed, photoUnlocked, photoOwnSealed]
+        )
+        let day = TimelineDay(id: "d1", date: now, events: [.place(place)], memoryKey: "2024-11-21")
+        let chapter = TimelineTrip(id: "trip-export", name: "Lisbon", days: [day], startDate: now)
+
+        // 1. Story Card: Flag ON excludes sealed partner quote (neither secret prose nor placeholder),
+        // keeps unlocked both-wrote partner quote and own sealed quote.
+        let cardOn = ChapterReadPage.makeStoryCardInput(
+            for: chapter,
+            tripMemories: [],
+            placeName: "Lisbon",
+            myName: "Ada",
+            partnerName: "Bo",
+            ritualsEnabled: true
+        )
+        XCTAssertFalse(cardOn.quotes.contains(where: { $0.text.contains(secretStoryQuote) }))
+        XCTAssertFalse(cardOn.quotes.contains(where: { $0.text.contains(BlindBoxVisibility.sealedPartnerPlaceholder) }))
+        XCTAssertTrue(cardOn.quotes.contains(where: { $0.text == unlockedPartnerQuote && !$0.isOwn }))
+        XCTAssertTrue(cardOn.quotes.contains(where: { $0.text == ownSealedQuote && $0.isOwn }))
+
+        // Story Card: Flag OFF includes sealed partner quote identically to main.
+        let cardOff = ChapterReadPage.makeStoryCardInput(
+            for: chapter,
+            tripMemories: [],
+            placeName: "Lisbon",
+            myName: "Ada",
+            partnerName: "Bo",
+            ritualsEnabled: false
+        )
+        XCTAssertTrue(cardOff.quotes.contains(where: { $0.text == secretStoryQuote && !$0.isOwn }))
+
+        // 2. Postcard prefill: Flag ON returns "" for partner-only sealed photo (never secret text or placeholder).
+        let maskedMemories = PhoneWritingBlindBoxSupport.orderedMemories(
+            for: photoSealed,
+            ownMemoryText: nil,
+            savedOwnMemoryText: nil,
+            unsentMemoryIDs: [],
+            openedMemoryID: nil,
+            ritualsEnabled: true
+        )
+        let prefillSealedOn = PhoneWritingBlindBoxSupport.postcardInitialMessage(from: maskedMemories)
+        XCTAssertEqual(prefillSealedOn, "")
+        XCTAssertFalse(prefillSealedOn.contains(secretStoryQuote))
+        XCTAssertFalse(prefillSealedOn.contains(BlindBoxVisibility.sealedPartnerPlaceholder))
+
+        // Postcard prefill: Flag ON uses unlocked partner memory when both wrote, and own sealed memory.
+        let unlockedMemories = PhoneWritingBlindBoxSupport.orderedMemories(
+            for: photoUnlocked,
+            ownMemoryText: "My bridge note.",
+            savedOwnMemoryText: "My bridge note.",
+            unsentMemoryIDs: [],
+            openedMemoryID: nil,
+            ritualsEnabled: true
+        )
+        XCTAssertEqual(PhoneWritingBlindBoxSupport.postcardInitialMessage(from: unlockedMemories), unlockedPartnerQuote)
+
+        let ownSealedMemories = PhoneWritingBlindBoxSupport.orderedMemories(
+            for: photoOwnSealed,
+            ownMemoryText: ownSealedQuote,
+            savedOwnMemoryText: ownSealedQuote,
+            unsentMemoryIDs: [],
+            openedMemoryID: nil,
+            ritualsEnabled: true
+        )
+        XCTAssertEqual(PhoneWritingBlindBoxSupport.postcardInitialMessage(from: ownSealedMemories), ownSealedQuote)
+
+        // Postcard prefill: Flag OFF keeps sealed partner prose identically to main.
+        let flagOffMemories = PhoneWritingBlindBoxSupport.orderedMemories(
+            for: photoSealed,
+            ownMemoryText: nil,
+            savedOwnMemoryText: nil,
+            unsentMemoryIDs: [],
+            openedMemoryID: nil,
+            ritualsEnabled: false
+        )
+        XCTAssertEqual(PhoneWritingBlindBoxSupport.postcardInitialMessage(from: flagOffMemories), secretStoryQuote)
+    }
 }

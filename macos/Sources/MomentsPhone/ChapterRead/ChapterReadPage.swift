@@ -640,13 +640,33 @@ struct ChapterReadPage: View {
 
     // MARK: Pure view-model projections
 
-    private func makeStoryCardInput(for chapter: TimelineTrip, tripMemories: [ChapterReadCollectionMemory], placeName: String?) -> StoryCardInput {
+    static func makeStoryCardInput(
+        for chapter: TimelineTrip,
+        tripMemories: [ChapterReadCollectionMemory],
+        placeName: String?,
+        myName: String,
+        partnerName: String,
+        calendar: Calendar = .autoupdatingCurrent,
+        locale: Locale = .autoupdatingCurrent,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> StoryCardInput {
         var quotes = tripMemories.map { StoryCardQuoteCandidate(text: $0.text, isOwn: $0.isOwn, isChapterMemory: true) }
-        for item in chapter.orderedItems { quotes += item.memories.map { StoryCardQuoteCandidate(text: $0.text, isOwn: $0.isOwn) } }
+        for item in chapter.orderedItems {
+            quotes += item.unmaskedMemories(surface: .chapterRead, enabled: ritualsEnabled).map {
+                StoryCardQuoteCandidate(text: $0.text, isOwn: $0.isOwn)
+            }
+        }
         let dateText = chapter.chapterDays(calendar: calendar).map { ChapterDateRange.text($0, locale: locale) } ?? ""
         return StoryCardInput(
             title: chapter.name, dateRangeText: dateText, statsText: String(localized: "count.photos", defaultValue: "\(chapter.media.photos) photos"),
             placeName: placeName, myName: myName, partnerName: partnerName, quotes: quotes
+        )
+    }
+
+    private func makeStoryCardInput(for chapter: TimelineTrip, tripMemories: [ChapterReadCollectionMemory], placeName: String?) -> StoryCardInput {
+        Self.makeStoryCardInput(
+            for: chapter, tripMemories: tripMemories, placeName: placeName,
+            myName: myName, partnerName: partnerName, calendar: calendar, locale: locale
         )
     }
 
