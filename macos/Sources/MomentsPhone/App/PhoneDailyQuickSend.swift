@@ -44,6 +44,7 @@ final class PhoneDailyQuickSend {
 
     init(
         container: ModelContainer, sharing: SharingController? = nil, previews: SharedPreviewFiles? = nil,
+        pendingStoreURL: URL? = nil,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         sendQueue: DailySendQueue? = nil, faceMatcher: OnDemandFaceMatcher? = nil,
         shareCardRenderer: @escaping @Sendable (Data, DailyShareCardContent, Bool) -> Data? = { data, content, enabled in
@@ -56,12 +57,29 @@ final class PhoneDailyQuickSend {
         self.shareCardRenderer = shareCardRenderer
         self.sendQueue = sendQueue ?? DailySendQueue(
             dispatcher: Self.makeDispatcher(container: container, sharing: sharing, previews: previews),
-            pendingStoreURL: sharing?.dailySendPendingStoreURL,
+            pendingStoreURL: pendingStoreURL ?? sharing?.dailySendPendingStoreURL,
             isAlreadyCommitted: { LiveDailySendDispatcher.isAlreadyCommitted($0, in: ModelContext(container)) },
             isDailyCirclesEnabled: dailyCirclesEnabled,
             onCommitted: { _, _ in onMomentsChanged?() }
         )
         self.faceMatcher = faceMatcher ?? OnDemandFaceMatcher(prototypeCache: BoundPersonPrototypeCache())
+    }
+
+    var unsentDrafts: [DailySendItem] { sendQueue.unsentItems }
+
+    /// Clears all in-memory quick-send state, active countdowns, and pending face
+    /// matching when switching or locking on a foreign iCloud account.
+    func clearForAccountSwitch() {
+        bannerMirrorTask?.cancel(); bannerMirrorTask = nil
+        sendQueue.clearForAccountSwitch()
+        cancelFaceMatch()
+        circles = []
+        lastSendMemory = nil
+        isColdLaunchSession = true
+        activeUndoBanner = nil
+        activeBannerMeta = nil
+        lastRestoredDraft = nil
+        pendingInvitation = nil
     }
 
     func refreshCircles() {

@@ -125,6 +125,44 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         XCTAssertNil(props[kCGImagePropertyExifDictionary])
     }
 
+    func testPendingStoreURLPersistsMidCountdownDraftAcrossRelaunchAndClearsOnAccountSwitch() async throws {
+        let container = try makeInMemoryContainer()
+        let folder = FileManager.default.temporaryDirectory
+            .appending(path: "PhoneDailyQuickSendPending-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        tempFolders.append(folder)
+        let pendingURL = DailySendQueue.pendingStoreURL(accountFolder: folder)
+
+        let coordinator = PhoneDailyQuickSend(
+            container: container,
+            pendingStoreURL: pendingURL,
+            dailyCirclesEnabled: { true }
+        )
+        let created = try await coordinator.createCircle(name: "Walk Club")
+        let jpeg = try makeJPEGData()
+        let draft = DailySendDraft(id: "draft-persist-1", recipients: [.circle(id: created.id)], remarkText: "Sunset sky")
+        let queued = coordinator.enqueueSend(draft: draft, imageSource: .encodedData(jpeg), recipientNames: [created.name])
+        guard case .success = queued else { return XCTFail("Expected enqueue to succeed") }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pendingURL.path), "Mid-countdown draft must persist to pendingStoreURL")
+
+        // Simulate relaunch with a fresh coordinator pointing to the same temp pendingStoreURL.
+        let relaunched = PhoneDailyQuickSend(
+            container: container,
+            pendingStoreURL: pendingURL,
+            dailyCirclesEnabled: { true }
+        )
+        XCTAssertEqual(relaunched.unsentDrafts.map(\.id), ["draft-persist-1"])
+        XCTAssertEqual(relaunched.unsentDrafts.first?.draft.remarkText, "Sunset sky")
+
+        // Account switch clears all in-memory quick-send state cleanly.
+        coordinator.clearForAccountSwitch()
+        XCTAssertTrue(coordinator.circles.isEmpty)
+        XCTAssertNil(coordinator.activeUndoBanner)
+        XCTAssertNil(coordinator.lastSendMemory)
+        XCTAssertTrue(coordinator.isColdLaunchSession)
+        XCTAssertTrue(coordinator.unsentDrafts.isEmpty)
+    }
+
     func testRecipientPickerAndCircleManageSheetsHostInLightAndDark() {
         let couple = DailyRecipientOption(recipient: .couple, name: "Us", kind: .couple, memberCount: 2, avatarInitials: ["M", "L"])
         let circle = PhoneDailyCircleInfo(

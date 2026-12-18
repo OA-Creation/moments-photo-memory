@@ -106,6 +106,7 @@ final class PhoneDailyStore {
     func refresh() {
         guard isDailyCirclesEnabled else {
             if !moments.isEmpty || !circles.isEmpty { moments = []; circles = []; revision &+= 1 }
+            quickSend?.refreshCircles()
             return
         }
         let readContext = ModelContext(container)

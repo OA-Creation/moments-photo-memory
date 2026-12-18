@@ -80,6 +80,7 @@ final class PhoneSession {
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
         onLocalSave: ((Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void)? = nil,
         dailyPreviews: SharedPreviewFiles? = nil,
+        dailySendPendingStoreURL: URL? = nil,
         dailyDefaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         translationSessionHost: TranslationSessionHostController,
@@ -126,7 +127,8 @@ final class PhoneSession {
         )
         daily = Self.makeDailyStore(
             container: container, shelf: shelf, sharing: sharing,
-            previews: dailyPreviews, defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
+            previews: dailyPreviews, pendingStoreURL: dailySendPendingStoreURL,
+            defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
         )
         status.onRetryJoining = { [weak self] in
@@ -146,6 +148,7 @@ final class PhoneSession {
         commentDraftsDefaults: UserDefaults? = nil,
         autosaveDelay: Duration = PhoneActions.defaultAutosaveDelay,
         dailyPreviews: SharedPreviewFiles? = nil,
+        dailySendPendingStoreURL: URL? = nil,
         dailyDefaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         translationSessionHost: TranslationSessionHostController,
@@ -190,7 +193,8 @@ final class PhoneSession {
         )
         daily = Self.makeDailyStore(
             container: container, shelf: shelf, sharing: sharing,
-            previews: dailyPreviews, defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
+            previews: dailyPreviews, pendingStoreURL: dailySendPendingStoreURL,
+            defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
         )
         status.onRetryJoining = { [weak self] in
@@ -201,7 +205,7 @@ final class PhoneSession {
 
     private static func makeDailyStore(
         container: ModelContainer, shelf: ChapterShelf, sharing: SharingController?,
-        previews: SharedPreviewFiles?, defaults: UserDefaults = .standard,
+        previews: SharedPreviewFiles?, pendingStoreURL: URL? = nil, defaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in }
     ) -> PhoneDailyStore {
@@ -216,6 +220,7 @@ final class PhoneSession {
         )
         store.quickSend = PhoneDailyQuickSend(
             container: container, sharing: sharing, previews: previews,
+            pendingStoreURL: pendingStoreURL,
             dailyCirclesEnabled: dailyCirclesEnabled,
             onMomentsChanged: { [weak store] in store?.refresh() }
         )
@@ -306,6 +311,9 @@ final class PhoneSession {
             cache: translationCache
         )
         let resolvedDailyCirclesEnabled: @MainActor () -> Bool = dailyCirclesEnabled ?? { DailyCirclesFlag.isEnabled }
+        let dailySendPendingURL = DailySendQueue.pendingStoreURL(
+            accountFolder: library.folder.appending(path: "Sync", directoryHint: .isDirectory)
+        )
         #if DEBUG
         let session = PhoneSession(
             container: container,
@@ -318,6 +326,7 @@ final class PhoneSession {
             authorNamesDefaults: defaults,
             commentDraftsDefaults: defaults,
             dailyPreviews: SharedPreviewFiles.standard,
+            dailySendPendingStoreURL: dailySendPendingURL,
             dailyDefaults: defaults,
             dailyCirclesEnabled: resolvedDailyCirclesEnabled,
             translationSessionHost: translationSessionHost,
@@ -336,6 +345,7 @@ final class PhoneSession {
             authorNamesDefaults: defaults,
             commentDraftsDefaults: defaults,
             dailyPreviews: SharedPreviewFiles.standard,
+            dailySendPendingStoreURL: dailySendPendingURL,
             dailyDefaults: defaults,
             dailyCirclesEnabled: resolvedDailyCirclesEnabled,
             translationSessionHost: translationSessionHost,
@@ -464,6 +474,7 @@ final class PhoneSession {
            status.connection != .otherAccount {
             status.connection = .otherAccount
             if status.invitationState == .pending { status.invitationState = .idle }
+            daily.quickSend?.clearForAccountSwitch()
             MomentsLog.notice(.sharing, "phone-library-of-another-account")
         }
     }
