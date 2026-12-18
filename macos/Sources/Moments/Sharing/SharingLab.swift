@@ -389,6 +389,18 @@ final class SharingLabRemote {
             var result = status()
             result["restorePending"] = .bool(LibraryBackup.hasPendingRestore(location: library))
             return result
+        case "setCoupleRituals":
+            let value = try command.argument("enabled")
+            guard value == "true" || value == "false" else {
+                throw SharingLabError.refused("enabled is true or false, not \(value)")
+            }
+            sharing.testCoupleRitualsEnabled = (value == "true")
+            var result = status()
+            result["coupleRitualsEnabled"] = .bool(value == "true")
+            return result
+        case "seedCoupleRituals":
+            try seedCoupleRituals(command)
+            return snapshot()
         default:
             throw SharingLabError.unknownOperation(command.op)
         }
@@ -600,6 +612,43 @@ final class SharingLabRemote {
             }
             .map(\.id)
             .sorted()
+        let stamps: [MemoryStamp] = (try? context.fetch(FetchDescriptor<MemoryStamp>())) ?? []
+        let stampValues: [SharingLabValue] = stamps.sorted { $0.id < $1.id }.map { s in
+            .object([
+                "id": .string(s.id),
+                "memoryID": .string(s.memoryID),
+                "stampKindRaw": .optional(s.stampKindRaw),
+                "mine": .bool(AuthorNames.isLocal(s.accountID)),
+            ])
+        }
+        let capsules: [TimeCapsule] = (try? context.fetch(FetchDescriptor<TimeCapsule>())) ?? []
+        let capsuleValues: [SharingLabValue] = capsules.sorted { $0.id < $1.id }.map { c in
+            .object([
+                "id": .string(c.id),
+                "mediaID": .optional(c.mediaID),
+                "tripID": .optional(c.tripID),
+                "unlockDayKey": .string(c.unlockDayKey),
+                "mine": .bool(AuthorNames.isLocal(c.authorAccountID)),
+            ])
+        }
+        let milestones: [MilestoneDate] = (try? context.fetch(FetchDescriptor<MilestoneDate>())) ?? []
+        let milestoneValues: [SharingLabValue] = milestones.sorted { $0.id < $1.id }.map { m in
+            .object([
+                "id": .string(m.id),
+                "dayKey": .string(m.dayKey),
+                "linkedTripID": .optional(m.linkedTripID),
+                "mine": .bool(AuthorNames.isLocal(m.createdByAccountID)),
+            ])
+        }
+        let wishes: [WishlistPlace] = (try? context.fetch(FetchDescriptor<WishlistPlace>())) ?? []
+        let wishValues: [SharingLabValue] = wishes.sorted { $0.id < $1.id }.map { w in
+            .object([
+                "id": .string(w.id),
+                "displayName": .string(w.displayName),
+                "visitedTripID": .optional(w.visitedTripID),
+                "mine": .bool(AuthorNames.isLocal(w.proposedByAccountID)),
+            ])
+        }
         var result = status()
         result["trips"] = .array(tripValues)
         result["memories"] = .array(memoryValues)
@@ -608,7 +657,87 @@ final class SharingLabRemote {
         result["knownPlaces"] = .array(knownPlacesValues)
         result["favorites"] = .array(favoritePhotoIDs.map { .string($0) })
         result["ownPreviewsCached"] = .array(cachedPreviews.map { .string($0) })
+        result["memoryStamps"] = .array(stampValues)
+        result["timeCapsules"] = .array(capsuleValues)
+        result["milestoneDates"] = .array(milestoneValues)
+        result["wishlistPlaces"] = .array(wishValues)
         return result
+    }
+
+    private func seedCoupleRituals(_ command: SharingLabCommand) throws {
+        let context = ModelContext(container)
+        let prefix = command.args["prefix"] ?? "lab-ritual"
+        let now = Date()
+        if let memoryID = command.args["memory"], !memoryID.isEmpty {
+            context.insert(MemoryStamp(
+                memoryID: memoryID,
+                accountID: MomentsAccount.localID,
+                stampKindRaw: MemoryStampKind.love.rawValue,
+                changedAt: now
+            ))
+        }
+        context.insert(TimeCapsule(
+            id: "\(prefix)-cap-standalone",
+            authorAccountID: MomentsAccount.localID,
+            title: "Synthetic letter",
+            text: "Synthetic sealed lab letter",
+            unlockDayKey: "2028-06-15",
+            sealedAt: now,
+            createdAt: now,
+            updatedAt: now
+        ))
+        if let sharedPhoto = command.args["sharedPhoto"], !sharedPhoto.isEmpty {
+            context.insert(TimeCapsule(
+                id: "\(prefix)-cap-shared",
+                mediaID: sharedPhoto,
+                tripID: command.args["sharedTrip"],
+                authorAccountID: MomentsAccount.localID,
+                title: "Shared photo capsule",
+                text: "Synthetic sealed shared photo letter",
+                unlockDayKey: "2028-06-15",
+                sealedAt: now,
+                createdAt: now,
+                updatedAt: now
+            ))
+        }
+        if let privatePhoto = command.args["privatePhoto"], !privatePhoto.isEmpty {
+            context.insert(TimeCapsule(
+                id: "\(prefix)-cap-private",
+                mediaID: privatePhoto,
+                authorAccountID: MomentsAccount.localID,
+                title: "Private photo capsule",
+                text: "Synthetic sealed private photo letter",
+                unlockDayKey: "2028-06-15",
+                sealedAt: now,
+                createdAt: now,
+                updatedAt: now
+            ))
+        }
+        context.insert(MilestoneDate(
+            id: command.args["milestoneID"] ?? MilestoneDate.togetherStartID,
+            title: "Lab Milestone",
+            kind: command.args["milestoneID"] == nil ? .togetherStart : .custom,
+            dayKey: "2022-06-15",
+            repeatsYearly: true,
+            linkedTripID: command.args["sharedTrip"],
+            createdByAccountID: MomentsAccount.localID,
+            createdAt: now,
+            updatedAt: now,
+            updatedBy: MomentsAccount.localID
+        ))
+        context.insert(WishlistPlace(
+            id: "\(prefix)-wish",
+            displayName: "Synthetic Harbor",
+            cityName: "Synthetic Harbor",
+            countryCode: "JP",
+            proposedByAccountID: MomentsAccount.localID,
+            reason: "Autumn light",
+            visitedTripID: command.args["sharedTrip"],
+            createdAt: now,
+            updatedAt: now,
+            updatedBy: MomentsAccount.localID
+        ))
+        try context.save()
     }
 
     static func phaseName(_ phase: SharingController.Phase) -> String {

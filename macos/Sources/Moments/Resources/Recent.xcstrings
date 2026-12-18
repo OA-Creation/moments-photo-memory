@@ -885,6 +885,28 @@
         }
       }
     },
+    "Choose a place, walk, or song to start your memory. Only what you pick is shared with Moments." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähl einen Ort, Spaziergang oder Song als Anfang für deine Erinnerung. Nur deine Auswahl wird an Moments weitergegeben."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a place, walk, or song to start your memory. Only what you pick is shared with Moments."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选一段外出、散步或听过的歌作为开头，只有你选中的内容会传给 Moments。"
+          }
+        }
+      }
+    },
     "Choose recipients" : {
       "localizations" : {
         "de" : {
@@ -1457,6 +1479,28 @@
         }
       }
     },
+    "From your suggestion" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aus deinem Vorschlag"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "From your suggestion"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "来自你选的灵感"
+          }
+        }
+      }
+    },
     "Gentle reminder the day before" : {
       "localizations" : {
         "de" : {
@@ -1475,6 +1519,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "纪念日前一天轻提醒"
+          }
+        }
+      }
+    },
+    "Ideas from your iPhone…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ideen von deinem iPhone …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ideas from your iPhone…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从 iPhone 找点灵感…"
           }
         }
       }
