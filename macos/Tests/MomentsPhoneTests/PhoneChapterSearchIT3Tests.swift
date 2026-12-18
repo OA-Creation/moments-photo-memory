@@ -434,4 +434,84 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         XCTAssertEqual(hits.hits.map(\.photoID), ["P-COLD-1"])
         XCTAssertEqual(hits.hits.first?.snippet?.isTranslated, true)
     }
+
+    func testTranslationCacheConcurrentLoadOnceIfNeededBothReceivePopulatedTerms() async {
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("ConcurrentLoadCache", isDirectory: true),
+            maxAge: 90 * 86_400,
+            maxBytes: 20 * 1_024 * 1_024
+        )
+        let coordinator = TranslationCoordinator(
+            engine: PhoneSearchStubTranslationEngine(),
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { PhoneSearchUnavailableCloudEngine() },
+            transitionGate: nil
+        )
+        let germanText = "Zwei Aufrufe gleichzeitig."
+        _ = await coordinator.translate(TranslationItemInput(id: "m-conc", text: germanText, author: .partner))
+
+        // Delay the off-main snapshot read so a second concurrent caller awaits the in-flight load.
+        let cacheHolder = PhoneChapterSearchTranslationCache(snapshotLoader: { target in
+            Thread.sleep(forTimeInterval: 0.05)
+            return target.translationSnapshotBySourceHash()
+        })
+
+        async let firstCall = cacheHolder.loadOnceIfNeeded(coordinator: coordinator)
+        async let secondCall = cacheHolder.loadOnceIfNeeded(coordinator: coordinator)
+        let (firstTerms, secondTerms) = await (firstCall, secondCall)
+
+        XCTAssertEqual(cacheHolder.snapshotLoadCount, 1, "Concurrent callers must share one off-main snapshot load")
+        XCTAssertTrue(
+            chapterSearchTranslatedTerms(for: [germanText], in: firstTerms).contains("晚上在先斗町吃了热腾腾的拉面。"),
+            "First concurrent caller must receive populated terms"
+        )
+        XCTAssertTrue(
+            chapterSearchTranslatedTerms(for: [germanText], in: secondTerms).contains("晚上在先斗町吃了热腾腾的拉面。"),
+            "Second concurrent caller must await merged terms instead of receiving empty [:]"
+        )
+    }
+
+    func testTranslationCacheLiveObserverAndVersionedSnapshotNeverOverwriteNewerMutations() async {
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("LiveObserverCache", isDirectory: true),
+            maxAge: 90 * 86_400,
+            maxBytes: 20 * 1_024 * 1_024
+        )
+        let coordinator = TranslationCoordinator(
+            engine: PhoneSearchStubTranslationEngine(),
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { PhoneSearchUnavailableCloudEngine() },
+            transitionGate: nil
+        )
+        let cacheHolder = PhoneChapterSearchTranslationCache()
+        let initial = await cacheHolder.loadOnceIfNeeded(coordinator: coordinator)
+        XCTAssertTrue(initial.isEmpty)
+        XCTAssertEqual(cacheHolder.snapshotLoadCount, 1)
+
+        // Translate AFTER initial attach: live observer must update in memory without rescanning SQLite.
+        let liveSource = "Live übersetzte Erinnerung."
+        let revisionBeforeLive = cacheHolder.revision
+        _ = await coordinator.translate(TranslationItemInput(id: "m-live", text: liveSource, author: .partner))
+        XCTAssertEqual(cacheHolder.snapshotLoadCount, 1, "Live observer update must never trigger a second SQLite snapshot")
+        XCTAssertGreaterThan(cacheHolder.revision, revisionBeforeLive)
+        XCTAssertTrue(
+            chapterSearchTranslatedTerms(for: [liveSource], in: cacheHolder.mergedTerms()).contains("晚上在先斗町吃了热腾腾的拉面。")
+        )
+
+        // Newer versioned update must NOT be overwritten by an older stale snapshot.
+        let hashA = TranslationCacheKey.hashText("source-version-a")
+        cacheHolder.applyEvent(.updated(translationsBySourceHash: [hashA: ["新译文"]], version: 50), from: cache)
+        cacheHolder.applySnapshot(.init(version: 40, translationsBySourceHash: [hashA: ["旧快照译文"]]), from: cache)
+        XCTAssertEqual(cacheHolder.termsBySourceHash[hashA], ["新译文"])
+
+        // Live clear removes entries and blocks older snapshots from resurrecting cleared hashes.
+        cacheHolder.applyEvent(.cleared(version: 60), from: cache)
+        XCTAssertNil(cacheHolder.termsBySourceHash[hashA])
+        cacheHolder.applySnapshot(.init(version: 55, translationsBySourceHash: [hashA: ["被清空的旧译文"]]), from: cache)
+        XCTAssertNil(cacheHolder.termsBySourceHash[hashA], "Stale snapshot older than lastClearVersion must not resurrect cleared terms")
+    }
 }

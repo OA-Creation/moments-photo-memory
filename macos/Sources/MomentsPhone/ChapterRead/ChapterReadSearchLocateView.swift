@@ -17,8 +17,19 @@ final class PhoneChapterSearchTranslationCache {
 
     @ObservationIgnored private weak var attachedCache: TranslationCache?
     @ObservationIgnored private var observerToken: UUID?
-    @ObservationIgnored private var loadTask: Task<[String: [String]], Never>?
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var lastClearVersion: UInt64 = 0
+    @ObservationIgnored private var lastVersionByHash: [String: UInt64] = [:]
+    @ObservationIgnored private let snapshotLoader: @Sendable (TranslationCache) -> TranslationCache.TranslationSnapshot
     @ObservationIgnored private(set) var snapshotLoadCount: Int = 0
+
+    init(
+        snapshotLoader: @escaping @Sendable (TranslationCache) -> TranslationCache.TranslationSnapshot = {
+            $0.translationSnapshotBySourceHash()
+        }
+    ) {
+        self.snapshotLoader = snapshotLoader
+    }
 
     deinit {
         loadTask?.cancel()
@@ -28,29 +39,39 @@ final class PhoneChapterSearchTranslationCache {
     }
 
     /// Loads the attached `TranslationCache` snapshot at most once off-main,
-    /// keeps it current via `addChangeObserver`, and merges `TranslationSearchFeeder.shared`.
+    /// keeps it current via `addChangeObserver`, and guarantees concurrent
+    /// callers await the merged `@MainActor` snapshot before reading `mergedTerms()`.
     func loadOnceIfNeeded(coordinator: TranslationCoordinator?) async -> [String: [String]] {
         if let cache = coordinator?.cache {
             if attachedCache !== cache {
                 detach()
                 attachedCache = cache
                 observerToken = cache.addChangeObserver { [weak self, weak cache] event in
-                    Task { @MainActor [weak self, weak cache] in
-                        guard let self, let cache, self.attachedCache === cache else { return }
-                        self.apply(event)
+                    guard let cache else { return }
+                    if Thread.isMainThread {
+                        MainActor.assumeIsolated { self?.applyEvent(event, from: cache) }
+                    } else {
+                        Task { @MainActor [weak self, weak cache] in
+                            guard let self, let cache else { return }
+                            self.applyEvent(event, from: cache)
+                        }
                     }
                 }
                 snapshotLoadCount += 1
-                let task = Task.detached(priority: .utility) {
-                    cache.translationSnapshotBySourceHash().translationsBySourceHash
+                let loader = snapshotLoader
+                let task = Task { @MainActor [weak self, weak cache] in
+                    let snapshot = await Task.detached(priority: .utility) {
+                        cache.map(loader)
+                    }.value
+                    guard !Task.isCancelled, let self, let cache, let snapshot,
+                          self.attachedCache === cache else { return }
+                    self.applySnapshot(snapshot, from: cache)
+                    self.loadTask = nil
                 }
                 loadTask = task
-                let snapshot = await task.value
-                guard attachedCache === cache else { return mergedTerms() }
-                loadTask = nil
-                mergeInMemory(snapshot)
+                await task.value
             } else if let inFlight = loadTask {
-                _ = await inFlight.value
+                await inFlight.value
             }
         }
         return mergedTerms()
@@ -72,18 +93,49 @@ final class PhoneChapterSearchTranslationCache {
         revision = 0
     }
 
+    func applyEvent(_ event: TranslationCache.ChangeEvent, from cache: TranslationCache) {
+        guard attachedCache === cache else { return }
+        switch event {
+        case .updated(let updates, let version):
+            guard version > lastClearVersion else { return }
+            var accepted: [String: [String]] = [:]
+            for (hash, texts) in updates {
+                guard version > (lastVersionByHash[hash] ?? 0) else { continue }
+                lastVersionByHash[hash] = version
+                accepted[hash] = texts
+            }
+            if !accepted.isEmpty { mergeInMemory(accepted) }
+
+        case .cleared(let version):
+            guard version > lastClearVersion else { return }
+            lastClearVersion = version
+            loadTask?.cancel(); loadTask = nil
+            var changed = false
+            for (hash, hashVersion) in lastVersionByHash where hashVersion <= version {
+                lastVersionByHash.removeValue(forKey: hash)
+                if termsBySourceHash.removeValue(forKey: hash) != nil { changed = true }
+            }
+            if changed { revision &+= 1 }
+        }
+    }
+
+    func applySnapshot(_ snapshot: TranslationCache.TranslationSnapshot, from cache: TranslationCache) {
+        guard attachedCache === cache, snapshot.version > lastClearVersion else { return }
+        var accepted: [String: [String]] = [:]
+        for (hash, texts) in snapshot.translationsBySourceHash {
+            guard snapshot.version > (lastVersionByHash[hash] ?? 0) else { continue }
+            lastVersionByHash[hash] = snapshot.version
+            accepted[hash] = texts
+        }
+        if !accepted.isEmpty { mergeInMemory(accepted) }
+    }
+
     private func detach() {
         loadTask?.cancel(); loadTask = nil
         if let cache = attachedCache, let token = observerToken { cache.removeChangeObserver(token) }
-        observerToken = nil; attachedCache = nil; termsBySourceHash.removeAll()
-    }
-
-    private func apply(_ event: TranslationCache.ChangeEvent) {
-        switch event {
-        case .updated(let updates, _): mergeInMemory(updates)
-        case .cleared:
-            if !termsBySourceHash.isEmpty { termsBySourceHash.removeAll(); revision &+= 1 }
-        }
+        observerToken = nil; attachedCache = nil
+        lastClearVersion = 0; lastVersionByHash.removeAll()
+        termsBySourceHash.removeAll()
     }
 
     private func mergeInMemory(_ updates: [String: [String]]) {
