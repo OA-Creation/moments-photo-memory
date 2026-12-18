@@ -221,6 +221,8 @@ final class PhoneActions {
     /// Bumped when synced `Recent` drafts, day memories, or partner read state
     /// change locally so `RecentPage` refreshes immediately.
     private(set) var recentSyncRevision = 0
+    private(set) var stampsRevision = 0
+    private(set) var pendingSealedPhotoIDs: Set<String> = []
 
     @ObservationIgnored private let store: LibraryStore
     @ObservationIgnored private let context: ModelContext
@@ -272,6 +274,7 @@ final class PhoneActions {
         let recentSyncRevision: Int
         let saveGeneration: Int
     }
+    private struct StampsCacheKey: Equatable { let stampsRevision, writtenTextRevision, saveGeneration: Int }
     private struct WritingSupplementaryCacheKey: Equatable {
         let photoPlaceRevision: Int
         let writtenTextRevision: Int
@@ -302,6 +305,8 @@ final class PhoneActions {
     @ObservationIgnored private var cachedReadActivityIDs: Set<String> = []
     @ObservationIgnored private var cachedRecentDraftsKey: ReadActivityCacheKey?
     @ObservationIgnored private var cachedRecentDraftsByCloudID: [String: String] = [:]
+    @ObservationIgnored private var cachedStampsKey: StampsCacheKey?
+    @ObservationIgnored private var cachedStampsByMemoryID: [String: [MemoryStampEntry]] = [:]
     @ObservationIgnored private var cachedSupplementaryKey: WritingSupplementaryCacheKey?
     @ObservationIgnored private var cachedSupplementaryByPhotoID: [String: CachedWritingSupplementaryEntry] = [:]
 
@@ -460,6 +465,31 @@ final class PhoneActions {
     /// True while a writing sitting is open for `photoID`.
     func isWriting(photoID: String) -> Bool {
         writingSessions[photoID] != nil
+    }
+
+    func isNewMemorySitting(for photoID: String) -> Bool {
+        _ = stampsRevision; _ = store.writtenTextRevision
+        if let session = writingSessions[photoID] { return session.initialBaseline == nil }
+        return savedOwnMemoryText(for: photoID) == nil
+    }
+
+    func isOwnMemorySealed(for photoID: String) -> Bool {
+        _ = stampsRevision; _ = store.writtenTextRevision
+        return liveItem(id: photoID)?.ownMemory?.isSealedUntilBothWritten ?? pendingSealedPhotoIDs.contains(photoID)
+    }
+
+    func setOwnMemorySealed(_ sealed: Bool, for photoID: String) {
+        if let own = liveItem(id: photoID)?.ownMemory {
+            let next: Bool? = sealed ? true : nil
+            guard own.sealedUntilBothWritten != next else { pendingSealedPhotoIDs.remove(photoID); return }
+            own.sealedUntilBothWritten = next; own.updatedAt = .now; own.updatedBy = MomentsAccount.localID; own.revision += 1
+            pendingSealedPhotoIDs.remove(photoID)
+            if saveNonMediaLocally() { onLocalSave([SyncRecordKey(.memory, own.id)], []); stampsRevision &+= 1 }
+        } else if sealed {
+            pendingSealedPhotoIDs.insert(photoID)
+        } else {
+            pendingSealedPhotoIDs.remove(photoID)
+        }
     }
 
     /// True while a sitting has meaningful text changes not yet committed for `photoID`.
@@ -720,6 +750,7 @@ final class PhoneActions {
     /// chapters"), rolling back any intermediate 1.2 s autosave to the pre-sitting
     /// baseline without bumping `memoryFinishedCount` or invoking AI organizing.
     func discardWritingForDailyQuickSend(for photoID: String) {
+        pendingSealedPhotoIDs.remove(photoID)
         guard let session = writingSessions.removeValue(forKey: photoID) else {
             memoryDrafts.removeValue(forKey: photoID)
             return
@@ -777,8 +808,10 @@ final class PhoneActions {
     }
 
     /// Updates the in-progress draft for `photoID` and schedules a debounced
-    /// local save after a short pause.
-    func updateDraft(_ text: String, for photoID: String) {
+    /// local save after a short pause unless `deferAutosave` is true (e.g. while
+    /// answering a partner's sealed blind-box memory so pausing mid-sentence
+    /// never prematurely unseals it).
+    func updateDraft(_ text: String, for photoID: String, deferAutosave: Bool = false) {
         if writingSessions[photoID] == nil {
             beginWriting(for: photoID)
         }
@@ -786,7 +819,12 @@ final class PhoneActions {
         guard current != text else { return }
         memoryDrafts[photoID] = text
         writingSessions[photoID]?.wasEdited = true
-        scheduleDraftSave(for: photoID)
+        if deferAutosave {
+            writingSessions[photoID]?.saveTask?.cancel()
+            writingSessions[photoID]?.saveTask = nil
+        } else {
+            scheduleDraftSave(for: photoID)
+        }
     }
 
     /// Flushes the current draft for `photoID` to SwiftData right away
@@ -833,6 +871,7 @@ final class PhoneActions {
             session.saveTask?.cancel()
             writingSessions.removeValue(forKey: photoID)
             memoryDrafts.removeValue(forKey: photoID)
+            pendingSealedPhotoIDs.remove(photoID)
             return true
         }
         if liveItem(id: photoID) == nil {
@@ -1042,18 +1081,21 @@ final class PhoneActions {
                 // Remote sync deleted the baseline memory while the user was
                 // editing: rescue the user's words as a fresh memory so they
                 // persist locally and upload instead of silently evaporating.
+                let pendingSeal: Bool? = pendingSealedPhotoIDs.contains(photoID) ? true : nil
                 let created = Memory(
                     text: newText,
                     author: .me,
                     authorAccountID: MomentsAccount.localID,
                     updatedBy: MomentsAccount.localID,
-                    mediaItem: item
+                    mediaItem: item,
+                    sealedUntilBothWritten: pendingSeal
                 )
                 context.insert(created)
                 savedMemory = created
                 savedKeys.insert(SyncRecordKey(.memory, created.id))
             }
         case .delete:
+            pendingSealedPhotoIDs.remove(photoID)
             guard let memory else {
                 if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
                 return .noChange
@@ -1102,12 +1144,14 @@ final class PhoneActions {
             savedMemory = memory
             savedKeys.insert(SyncRecordKey(.memory, memory.id))
         case .insert:
+            let pendingSeal: Bool? = pendingSealedPhotoIDs.contains(photoID) ? true : nil
             let newMemory = Memory(
                 text: newText,
                 author: .me,
                 authorAccountID: MomentsAccount.localID,
                 updatedBy: MomentsAccount.localID,
-                mediaItem: item
+                mediaItem: item,
+                sealedUntilBothWritten: pendingSeal
             )
             context.insert(newMemory)
             savedMemory = newMemory
@@ -1118,6 +1162,7 @@ final class PhoneActions {
         // on save failure the draft stays in `memoryDrafts` so nothing is lost.
         session.baseline = savedMemory.map(LibraryMemorySnapshot.init(memory:))
         guard saveNonMediaLocally() else { return .failed }
+        if savedMemory != nil { pendingSealedPhotoIDs.remove(photoID) }
         if !savedKeys.isEmpty || !deletedKeys.isEmpty {
             onLocalSave(savedKeys, deletedKeys)
         }
@@ -1388,6 +1433,44 @@ final class PhoneActions {
         onLocalSave([], [SyncRecordKey(.comment, commentID)])
         commentsRevision &+= 1
         return true
+    }
+
+    // MARK: Memory Stamps (#20, CoupleRituals)
+
+    func stampsByMemoryID() -> [String: [MemoryStampEntry]] {
+        let key = StampsCacheKey(stampsRevision: stampsRevision, writtenTextRevision: store.writtenTextRevision, saveGeneration: contextSaveGeneration)
+        if cachedStampsKey == key { return cachedStampsByMemoryID }
+        let rows: [MemoryStamp] = (try? context.fetch(FetchDescriptor<MemoryStamp>(sortBy: [SortDescriptor(\MemoryStamp.changedAt)]))) ?? []
+        var grouped: [String: [MemoryStampEntry]] = [:]
+        for row in rows {
+            guard let kind = row.stampKind else { continue }
+            grouped[row.memoryID, default: []].append(MemoryStampEntry(author: AuthorNames.isLocal(row.accountID) ? .me : .partner, kind: kind, stampedAt: row.changedAt))
+        }
+        cachedStampsByMemoryID = grouped.mapValues { MemoryStampRules.normalize($0, policy: .default) }
+        cachedStampsKey = key
+        return cachedStampsByMemoryID
+    }
+
+    func myStamp(for memoryID: String) -> MemoryStampKind? { stampsByMemoryID()[memoryID]?.first(where: { $0.author == .me })?.kind }
+    func partnerStamp(for memoryID: String) -> MemoryStampKind? { stampsByMemoryID()[memoryID]?.first(where: { $0.author == .partner })?.kind }
+
+    @discardableResult
+    func toggleMyStamp(_ kind: MemoryStampKind, on memoryID: String, now: Date = .now) -> MemoryStampKind? {
+        guard !memoryID.isEmpty else { return nil }
+        let nextKind = MemoryStampRules.toggle(kind, by: .me, in: stampsByMemoryID()[memoryID] ?? [], at: now, policy: .default).first(where: { $0.author == .me })?.kind
+        let recordID: String
+        if let existing = try? MemoryStamp.lookup(memoryID: memoryID, accountID: MomentsAccount.localID, in: context) {
+            existing.stampKind = nextKind; existing.changedAt = now; recordID = existing.id
+        } else if let nextKind {
+            let row = MemoryStamp(memoryID: memoryID, accountID: MomentsAccount.localID, stampKindRaw: nextKind.rawValue, changedAt: now)
+            context.insert(row); recordID = row.id
+        } else {
+            return nil
+        }
+        guard saveNonMediaLocally() else { return nil }
+        onLocalSave([SyncRecordKey(.memoryStamp, recordID)], [])
+        stampsRevision &+= 1
+        return nextKind
     }
 
     // MARK: Favorites
