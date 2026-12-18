@@ -53,6 +53,194 @@ final class PartnerNotifierTests: XCTestCase {
         XCTAssertFalse(InkReveal.isArmed(InkReveal.memoryKey(commentID)), "A comment is not her memory")
     }
 
+    func testDailyMomentAndReplyNoticesCarryDailyMomentIDAndCircleContext() {
+        let couplePhoto = PartnerNotifier.content(
+            for: .single(SyncArrival(
+                kind: .dailyMoment, recordID: "dm-1", memoryID: nil,
+                text: "Sunset walk", dailyMomentID: "dm-1", authorName: "Lina", circleName: nil
+            )),
+            partner: "Sam"
+        )
+        XCTAssertEqual(couplePhoto.title, "Lina shared a photo")
+        XCTAssertEqual(couplePhoto.body, "Sunset walk")
+        XCTAssertNil(couplePhoto.memoryID)
+        XCTAssertEqual(couplePhoto.dailyMomentID, "dm-1")
+
+        let circlePhotoOnly = PartnerNotifier.content(
+            for: .single(SyncArrival(
+                kind: .dailyMoment, recordID: "dm-2", memoryID: nil,
+                text: "", dailyMomentID: "dm-2", authorName: "Ajie", circleName: "Good Friends"
+            )),
+            partner: "Sam"
+        )
+        XCTAssertEqual(circlePhotoOnly.title, "Ajie (Good Friends) shared a photo")
+        XCTAssertEqual(circlePhotoOnly.body, "Open Moments to see it.")
+        XCTAssertEqual(circlePhotoOnly.dailyMomentID, "dm-2")
+
+        let circleReply = PartnerNotifier.content(
+            for: .single(SyncArrival(
+                kind: .dailyReply, recordID: "dr-1", memoryID: nil,
+                text: "Love this!", dailyMomentID: "dm-2", authorName: "Mia", circleName: "Good Friends"
+            )),
+            partner: "Sam"
+        )
+        XCTAssertEqual(circleReply.title, "Mia (Good Friends) replied in Daily")
+        XCTAssertEqual(circleReply.body, "Love this!")
+        XCTAssertEqual(circleReply.dailyMomentID, "dm-2")
+
+        // Defense-in-depth: a sealed arrival on the daily path never leaks text either.
+        let sealedDaily = SyncArrival(
+            kind: .dailyMoment, recordID: "dm-sealed", memoryID: nil,
+            text: "Secret daily words", isSealed: true, dailyMomentID: "dm-sealed", authorName: "Lina"
+        )
+        XCTAssertEqual(sealedDaily.text, "")
+        let sealedDailyOff = PartnerNotifier.content(for: .single(sealedDaily), partner: "Sam", coupleRitualsEnabled: false)
+        XCTAssertEqual(sealedDailyOff.body, "")
+        let sealedDailyOn = PartnerNotifier.content(for: .single(sealedDaily), partner: "Sam", coupleRitualsEnabled: true)
+        XCTAssertFalse(sealedDailyOn.body.contains("Secret"))
+    }
+
+    func testDailySummaryAttributesDailyNotPartnerRoutesToDailyFeedAndUsesDeterministicRequestIDs() throws {
+        let dailySummary = PartnerNotifier.content(for: .dailySummary(count: 5), partner: "Sam")
+        XCTAssertEqual(dailySummary.title, "5 new daily shares")
+        XCTAssertFalse(dailySummary.title.contains("Sam"))
+        XCTAssertEqual(dailySummary.body, "Open Moments to see them.")
+        XCTAssertNil(dailySummary.memoryID)
+        XCTAssertNil(dailySummary.dailyMomentID)
+        XCTAssertTrue(dailySummary.isDailySummary)
+        XCTAssertTrue(dailySummary.opensDailyFeed)
+
+        let payload = PartnerNotifier.notificationPayload(for: dailySummary)
+        XCTAssertEqual(payload.threadIdentifier, "moments.daily")
+        XCTAssertEqual(PageLink(notification: payload.userInfo), .daily(nil))
+
+        let singleArrival = SyncArrival(kind: .dailyMoment, recordID: "dm-9", memoryID: nil, text: "Hi", dailyMomentID: "dm-9")
+        XCTAssertEqual(PartnerNotifier.requestIdentifier(for: .single(singleArrival)), "moments.arrival.dailyMoment.dm-9")
+        XCTAssertEqual(PartnerNotifier.requestIdentifier(for: .summary(count: 4)), "moments.summary.partner")
+        XCTAssertEqual(PartnerNotifier.requestIdentifier(for: .dailySummary(count: 5)), "moments.summary.daily")
+    }
+
+    func testCircleAndDailySummaryTitlesResolveInCompiledBundleLocales() throws {
+        let appBundle = Bundle.main
+        let zhPath = try XCTUnwrap(appBundle.path(forResource: "zh-Hans", ofType: "lproj"))
+        let dePath = try XCTUnwrap(appBundle.path(forResource: "de", ofType: "lproj"))
+        let zhBundle = try XCTUnwrap(Bundle(path: zhPath))
+        let deBundle = try XCTUnwrap(Bundle(path: dePath))
+
+        let sender = "Ajie"
+        let circle = "Good Friends"
+        XCTAssertNotEqual(zhBundle.localizedString(forKey: "%@ (%@) shared a photo", value: "<MISSING>", table: "Recent"), "<MISSING>")
+        XCTAssertNotEqual(deBundle.localizedString(forKey: "%@ (%@) shared a photo", value: "<MISSING>", table: "Recent"), "<MISSING>")
+        XCTAssertNotEqual(zhBundle.localizedString(forKey: "%@ (%@) replied in Daily", value: "<MISSING>", table: "Recent"), "<MISSING>")
+        XCTAssertNotEqual(deBundle.localizedString(forKey: "%@ (%@) replied in Daily", value: "<MISSING>", table: "Recent"), "<MISSING>")
+        let zhPhoto = String(localized: "\(sender) (\(circle)) shared a photo", table: "Recent", bundle: zhBundle)
+        let dePhoto = String(localized: "\(sender) (\(circle)) shared a photo", table: "Recent", bundle: deBundle)
+        XCTAssertEqual(zhPhoto, "Ajie（Good Friends）分享了一张照片")
+        XCTAssertEqual(dePhoto, "Ajie (Good Friends) hat ein Foto geteilt")
+
+        let zhReply = String(localized: "\(sender) (\(circle)) replied in Daily", table: "Recent", bundle: zhBundle)
+        let deReply = String(localized: "\(sender) (\(circle)) replied in Daily", table: "Recent", bundle: deBundle)
+        XCTAssertEqual(zhReply, "Ajie（Good Friends）在日常里留了言")
+        XCTAssertEqual(deReply, "Ajie (Good Friends) hat im Alltag geantwortet")
+
+        let one = 1
+        let count = 5
+        let enPath = try XCTUnwrap(appBundle.path(forResource: "en", ofType: "lproj"))
+        let enBundle = try XCTUnwrap(Bundle(path: enPath))
+        XCTAssertEqual(String(localized: "\(one) new daily shares", table: "Recent", bundle: enBundle), "1 new daily share")
+        XCTAssertEqual(String(localized: "\(count) new daily shares", table: "Recent", bundle: enBundle), "5 new daily shares")
+        XCTAssertEqual(String(localized: "\(one) new daily shares", table: "Recent", bundle: deBundle), "1 neues Alltagsfoto")
+        XCTAssertEqual(String(localized: "\(count) new daily shares", table: "Recent", bundle: deBundle), "5 neue Alltagsfotos")
+        XCTAssertEqual(String(localized: "\(one) new daily shares", table: "Recent", bundle: zhBundle), "1 条新日常分享")
+        XCTAssertEqual(String(localized: "\(count) new daily shares", table: "Recent", bundle: zhBundle), "5 条新日常分享")
+
+        XCTAssertEqual(String(localized: "New photo in \(circle)", table: "Recent", bundle: zhBundle), "Good Friends有新照片")
+        XCTAssertEqual(String(localized: "New reply in \(circle)", table: "Recent", bundle: deBundle), "Neue Antwort in Good Friends")
+    }
+
+    func testMissingNameFriendCircleArrivalNeverAttributesToPartner() {
+        let missingFriendPhoto = PartnerNotifier.content(
+            for: .single(SyncArrival(
+                kind: .dailyMoment, recordID: "dm-anon", memoryID: nil,
+                text: "Sunny bench", dailyMomentID: "dm-anon", authorName: nil, circleName: "Good Friends", isCircle: true
+            )),
+            partner: "Sam"
+        )
+        XCTAssertEqual(missingFriendPhoto.title, "New photo in Good Friends")
+        XCTAssertFalse(missingFriendPhoto.title.contains("Sam"))
+
+        let missingFriendNoCircleName = PartnerNotifier.content(
+            for: .single(SyncArrival(
+                kind: .dailyReply, recordID: "dr-anon", memoryID: nil,
+                text: "Haha", dailyMomentID: "dm-anon", authorName: nil, circleName: nil, isCircle: true
+            )),
+            partner: "Sam"
+        )
+        XCTAssertEqual(missingFriendNoCircleName.title, "New reply in Daily")
+        XCTAssertFalse(missingFriendNoCircleName.title.contains("Sam"))
+    }
+
+    func testPostSerializesDeliveriesAccumulatesSummariesAndNeverStarvesTimer() async throws {
+        PartnerNotifier.testResetBurstState()
+        defer { PartnerNotifier.testResetBurstState() }
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("PartnerNotifierPostTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let suiteName = "com.moments.tests.partner-notifier-post.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        TranslationSettings.setAutoTranslateEnabled(false, in: defaults)
+
+        let bridge = TranslationSyncBridge(
+            engine: T5StubEngine(),
+            cache: TranslationCache(directoryURL: tempDir),
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            transitionGate: nil
+        )
+
+        let fixedNow = Date(timeIntervalSince1970: 1_770_700_000)
+        PartnerNotifier.testNowProvider = { fixedNow }
+
+        var activeDelivers = 0
+        var maxConcurrentDelivers = 0
+        var delivered: [(id: String, title: String, isQuietUpdate: Bool)] = []
+        let makeDaily: (Int) -> SyncArrival = { i in
+            SyncArrival(kind: .dailyMoment, recordID: "dm-ser-\(i)", memoryID: nil, text: "Hi \(i)", dailyMomentID: "dm-ser-\(i)", authorName: "Ajie", circleName: "Friends")
+        }
+
+        var injectedFollowUp = false
+        PartnerNotifier.testDeliverySink = { id, content, isQuiet in
+            activeDelivers += 1
+            maxConcurrentDelivers = max(maxConcurrentDelivers, activeDelivers)
+            if !injectedFollowUp {
+                injectedFollowUp = true
+                // Post follow-up arrivals while the first delivery is still in flight.
+                PartnerNotifier.post([makeDaily(6)], defaults: defaults, bridge: bridge, coalesceDelay: .milliseconds(25))
+                PartnerNotifier.post([makeDaily(7)], defaults: defaults, bridge: bridge, coalesceDelay: .milliseconds(25))
+            }
+            try? await Task.sleep(for: .milliseconds(40))
+            delivered.append((id: id, title: content.title, isQuietUpdate: isQuiet))
+            activeDelivers -= 1
+        }
+
+        // First wave trickles in across two calls within the coalesce window (must coalesce without starving).
+        PartnerNotifier.post((1...3).map(makeDaily), defaults: defaults, bridge: bridge, coalesceDelay: .milliseconds(30))
+        try? await Task.sleep(for: .milliseconds(10))
+        PartnerNotifier.post((4...5).map(makeDaily), defaults: defaults, bridge: bridge, coalesceDelay: .milliseconds(30))
+        await PartnerNotifier.testWaitForDrain()
+
+        XCTAssertEqual(maxConcurrentDelivers, 1, "deliver() calls must be strictly serialized")
+        XCTAssertEqual(delivered.count, 2)
+        XCTAssertEqual(delivered[0].id, "moments.summary.daily")
+        XCTAssertEqual(delivered[0].title, "5 new daily shares")
+        XCTAssertFalse(delivered[0].isQuietUpdate)
+        XCTAssertEqual(delivered[1].id, "moments.summary.daily")
+        XCTAssertEqual(delivered[1].title, "7 new daily shares", "follow-up summary must accumulate 5 + 2 = 7 instead of regressing")
+        XCTAssertTrue(delivered[1].isQuietUpdate)
+    }
+
     func testSealedBlindBoxArrivalHidesTextSkipsInkAndSkipsTranslation() async throws {
         let sealedID = "sealed-\(UUID().uuidString)"
         let sealed = SyncArrival(kind: .memory, recordID: sealedID, memoryID: sealedID, text: "Secret anniversary note", isSealed: true)

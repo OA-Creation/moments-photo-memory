@@ -42,7 +42,7 @@ final class SyncLibrarySnapshot {
         .mediaTag, .favorite, .placeOverride, .userGroupItem, .photoNote, .placeNote, .collectionMemory,
         .person, .peopleGroup, .knownPlaceBook, .faceObservation,
         .circleMeta, .dailyMoment, .dailyReply, .dailyReaction,
-        .memoryStamp, .timeCapsule
+        .memoryStamp, .timeCapsule, .milestoneDate, .wishlistPlace
     ]
 
     /// Deleting one of these can change rows a save does not name (a photo's
@@ -79,7 +79,14 @@ final class SyncLibrarySnapshot {
     private var coverChoicesByTrip: [String: String] = [:]
     private var coverFocusesByTrip: [String: [String: CoverFocus]] = [:]
     private var isLoaded = false
+    private var cachedDailyCirclesEnabled: Bool?
+    private var cachedCoupleRitualsEnabled: Bool?
     private var pending = SyncLocalChanges()
+
+    private var flagsChanged: Bool {
+        cachedDailyCirclesEnabled != dailyCirclesEnabled()
+            || cachedCoupleRitualsEnabled != coupleRitualsEnabled()
+    }
 
     /// Whole reads and rows re-read, for tests and the page probe.
     private(set) var wholeReads = 0
@@ -91,6 +98,8 @@ final class SyncLibrarySnapshot {
     /// The next read is a whole one.
     func invalidate() {
         isLoaded = false
+        cachedDailyCirclesEnabled = nil
+        cachedCoupleRitualsEnabled = nil
         pending = SyncLocalChanges()
         rows.removeAll(keepingCapacity: false)
         decisionRecords.removeAll(keepingCapacity: false)
@@ -117,7 +126,7 @@ final class SyncLibrarySnapshot {
     @discardableResult
     func flushPending(in context: ModelContext) -> Set<String> {
         guard isLoaded else { return [] }
-        if context.hasChanges {
+        if context.hasChanges || flagsChanged {
             invalidate()
             return []
         }
@@ -151,7 +160,7 @@ final class SyncLibrarySnapshot {
         }
         let changes = pending
         pending = SyncLocalChanges()
-        if !isLoaded || !changes.isKnown || changes.deleted.contains(where: { Self.deletionsReadWhole.contains($0.entityName) }) {
+        if !isLoaded || flagsChanged || !changes.isKnown || changes.deleted.contains(where: { Self.deletionsReadWhole.contains($0.entityName) }) {
             return try readWhole(in: context)
         }
         var touched = Set<String>()
@@ -179,10 +188,12 @@ final class SyncLibrarySnapshot {
             for model in models { byRow[model.persistentModelID] = encode(model) }
             fresh[type] = byRow
         }
+        let dailyEnabled = dailyCirclesEnabled()
+        let ritualsEnabled = coupleRitualsEnabled()
         let decisions = try SyncModelCoding.decisionSnapshot(
             in: context,
-            dailyCirclesEnabled: dailyCirclesEnabled(),
-            coupleRitualsEnabled: coupleRitualsEnabled()
+            dailyCirclesEnabled: dailyEnabled,
+            coupleRitualsEnabled: ritualsEnabled
         )
         add(.place, try context.fetch(FetchDescriptor<Place>())) { SyncModelCoding.record($0) }
         add(.tag, try context.fetch(FetchDescriptor<Tag>())) { SyncModelCoding.record($0) }
@@ -211,6 +222,8 @@ final class SyncLibrarySnapshot {
         add(.dailyReaction, try context.fetch(FetchDescriptor<DailyReaction>())) { SyncModelCoding.record($0) }
         add(.memoryStamp, try context.fetch(FetchDescriptor<MemoryStamp>())) { SyncModelCoding.record($0) }
         add(.timeCapsule, try context.fetch(FetchDescriptor<TimeCapsule>())) { SyncModelCoding.record($0) }
+        add(.milestoneDate, try context.fetch(FetchDescriptor<MilestoneDate>())) { SyncModelCoding.record($0) }
+        add(.wishlistPlace, try context.fetch(FetchDescriptor<WishlistPlace>())) { SyncModelCoding.record($0) }
         var freshDecisions: [SyncRecordType: [String: SyncRecord]] = [:]
         if !decisions.peopleGroups.isEmpty {
             freshDecisions[.peopleGroup] = Dictionary(uniqueKeysWithValues: decisions.peopleGroups.map { ($0.id, $0) })
@@ -225,6 +238,8 @@ final class SyncLibrarySnapshot {
         coverChoicesByTrip = decisions.coverChoices
         coverFocusesByTrip = decisions.coverFocuses
         orderedMemo = nil
+        cachedDailyCirclesEnabled = dailyEnabled
+        cachedCoupleRitualsEnabled = ritualsEnabled
         isLoaded = true
         wholeReads += 1
         return Read(records: ordered(), wasWhole: true, touchedMediaIDs: [])
@@ -346,6 +361,8 @@ final class SyncLibrarySnapshot {
             case String(describing: DailyReaction.self): found = try reread(DailyReaction.self, .dailyReaction, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: MemoryStamp.self): found = try reread(MemoryStamp.self, .memoryStamp, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: TimeCapsule.self): found = try reread(TimeCapsule.self, .timeCapsule, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
+            case String(describing: MilestoneDate.self): found = try reread(MilestoneDate.self, .milestoneDate, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
+            case String(describing: WishlistPlace.self): found = try reread(WishlistPlace.self, .wishlistPlace, ids, in: context, touched: &touched) { SyncModelCoding.record($0) }
             case String(describing: LocalDecision.self): found = true
             default: found = true
             }
@@ -572,6 +589,8 @@ final class SyncLibrarySnapshot {
                 case String(describing: DailyReaction.self): fetched = try fetchRows(DailyReaction.self, ids, in: context) { SyncModelCoding.record($0) }
                 case String(describing: MemoryStamp.self): fetched = try fetchRows(MemoryStamp.self, ids, in: context) { SyncModelCoding.record($0) }
                 case String(describing: TimeCapsule.self): fetched = try fetchRows(TimeCapsule.self, ids, in: context) { SyncModelCoding.record($0) }
+                case String(describing: MilestoneDate.self): fetched = try fetchRows(MilestoneDate.self, ids, in: context) { SyncModelCoding.record($0) }
+                case String(describing: WishlistPlace.self): fetched = try fetchRows(WishlistPlace.self, ids, in: context) { SyncModelCoding.record($0) }
                 case String(describing: LocalDecision.self): fetched = []
                 default: fetched = []
                 }

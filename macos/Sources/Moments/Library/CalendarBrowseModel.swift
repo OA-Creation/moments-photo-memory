@@ -215,7 +215,8 @@ enum CalendarBrowseBuilder {
         for day: CalendarDaySummary,
         memories: [Memory],
         dayMemories: [CollectionMemory],
-        limit: Int = MacCalendarPolicy.recommended.maxDrawerMemories
+        limit: Int = MacCalendarPolicy.recommended.maxDrawerMemories,
+        ritualsEnabled: Bool = MacCoupleRitualPolicy.isEnabled
     ) -> [CalendarDayMemoryEntry] {
         guard day.photoCount > 0 else { return [] }
         let photoIDSet = Set(day.photoIDs)
@@ -226,11 +227,28 @@ enum CalendarBrowseBuilder {
             let isOwn = AuthorNames.isLocal(cm.authorAccountID)
             return CalendarDayMemoryEntry(id: "day-\(cm.id)", isOwn: isOwn, authorName: AuthorNames.label(isOwn: isOwn), text: text)
         }
+        var ownByMediaID: [String: Memory] = [:]
+        if ritualsEnabled {
+            for memory in memories where memory.isOwn {
+                guard let mediaID = memory.mediaID, photoIDSet.contains(mediaID) else { continue }
+                guard !memory.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                if let existing = ownByMediaID[mediaID], existing.updatedAt >= memory.updatedAt { continue }
+                ownByMediaID[mediaID] = memory
+            }
+        }
         for memory in memories {
             guard let mediaID = memory.mediaID, photoIDSet.contains(mediaID) else { continue }
             let text = memory.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
-            entries.append(CalendarDayMemoryEntry(id: "mem-\(memory.id)", isOwn: memory.isOwn, authorName: AuthorNames.label(isOwn: memory.isOwn), text: text))
+            let shownText = MacCoupleRitualPolicy.shouldMaskPartner(
+                memory,
+                own: ownByMediaID[mediaID],
+                surface: .gridPreview,
+                enabled: ritualsEnabled
+            )
+                ? MacCoupleRitualPolicy.blindBoxMaskText(for: .blindBoxWaitingForViewer)
+                : text
+            entries.append(CalendarDayMemoryEntry(id: "mem-\(memory.id)", isOwn: memory.isOwn, authorName: AuthorNames.label(isOwn: memory.isOwn), text: shownText))
             if entries.count >= limit { break }
         }
         return Array(entries.prefix(limit))

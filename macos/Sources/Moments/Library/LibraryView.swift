@@ -1019,6 +1019,11 @@ struct LibraryView: View {
         .onChange(of: peopleRelationFilter) { _, _ in
             refreshPinchSnapshot()
         }
+        #if DEBUG
+        .onAppear {
+            MacCoupleRitualsUITestSeeder.seedIfRequested(context: modelContext)
+        }
+        #endif
         .reportsLibraryGridColumns(to: state)
         .toolbar {
             if selection.libraryScope == nil {
@@ -3720,11 +3725,24 @@ struct PhotoMemories: View {
     @ViewBuilder
     private func ownSection(own: Memory?, showsNames: Bool, autoReplyMemoryID: String?) -> some View {
         if isLarge {
+            let ritualsEnabled = MacCoupleRitualPolicy.isEnabled
             VStack(alignment: .leading, spacing: 2) {
                 if let own {
-                    MemoryByline(memory: own, showsName: showsNames, name: "")
+                    if ritualsEnabled {
+                        MacOwnMemoryBylineRow(own: own, showsNames: showsNames, ownName: "")
+                    } else {
+                        MemoryByline(memory: own, showsName: showsNames, name: "")
+                    }
                 }
                 MemoryEditor(item: item, state: state, isLarge: true)
+                if ritualsEnabled {
+                    MacRevealTogetherControls(
+                        item: item,
+                        ownMemory: own,
+                        others: [],
+                        draftText: state.draft(for: item)
+                    )
+                }
                 // Why the AI couldn't organize what was written here, once
                 // for each reason (12-05 review, item 5).
                 AINotOrganizedLine(item: item)
@@ -3776,6 +3794,7 @@ private struct PhotoMemoriesWithOthers: View {
     @Environment(\.modelContext) private var modelContext
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
+    @State private var blindBoxCommitTrigger = 0
     let item: MediaItem
     let state: LibraryViewState
     let own: Memory?
@@ -3841,18 +3860,45 @@ private struct PhotoMemoriesWithOthers: View {
 
     var body: some View {
         let showsNames = others.contains { !$0.isOwn }
+        let ritualsEnabled = MacCoupleRitualPolicy.isEnabled
+        let surface: MemoryDisplaySurface = isLarge ? .detail : .gridPreview
+        let isAnsweringBlindBox = MacCoupleRitualPolicy.isAnsweringBlindBox(own: own, others: others, enabled: ritualsEnabled)
+        let showsOpenedTogether = isLarge && MacCoupleRitualPolicy.showsOpenedTogetherBadge(own: own, others: others, enabled: ritualsEnabled)
         VStack(alignment: .leading, spacing: 8) {
+            if showsOpenedTogether {
+                MacOpenedTogetherBadge(itemID: item.id)
+            }
             ForEach(others, id: \.id) { memory in
+                let masked = MacCoupleRitualPolicy.shouldMaskPartner(memory, own: own, surface: surface, enabled: ritualsEnabled)
                 VStack(alignment: .leading, spacing: 2) {
-                    MemoryByline(memory: memory, showsName: showsNames, name: name(isOwn: memory.isOwn))
-                    memoryText(memory)
-                    // Comments grow right under the memory (issue #28).
-                    gridOrLargeComments(memory)
-                        .padding(.leading, isLarge ? 12 : 0)
+                    if masked {
+                        if showsNames {
+                            Text(name(isOwn: memory.isOwn))
+                                .font(.caption)
+                                .foregroundStyle(Paper.partner)
+                                .lineLimit(1)
+                        }
+                        if isLarge {
+                            MacBlindBoxVeilCard(memoryID: memory.id, partnerName: name(isOwn: false))
+                        } else {
+                            MacGridBlindBoxPreview(memoryID: memory.id)
+                        }
+                    } else {
+                        MemoryByline(memory: memory, showsName: showsNames, name: name(isOwn: memory.isOwn))
+                        memoryText(memory)
+                        if isLarge, ritualsEnabled, !memory.isOwn {
+                            MacPartnerMemoryStampsView(memoryID: memory.id)
+                        }
+                        // Comments grow right under the memory (issue #28).
+                        gridOrLargeComments(memory)
+                            .padding(.leading, isLarge ? 12 : 0)
+                    }
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
-                if let own {
+                if isLarge, ritualsEnabled {
+                    MacOwnMemoryBylineRow(own: own, showsNames: showsNames, ownName: name(isOwn: true), partnerName: name(isOwn: false))
+                } else if let own {
                     MemoryByline(memory: own, showsName: showsNames, name: name(isOwn: true))
                 } else if showsNames {
                     Text(name(isOwn: true))
@@ -3861,7 +3907,25 @@ private struct PhotoMemoriesWithOthers: View {
                         .lineLimit(1)
                 }
                 if isLarge {
-                    MemoryEditor(item: item, state: state, isLarge: true)
+                    MemoryEditor(
+                        item: item,
+                        state: state,
+                        isLarge: true,
+                        deferAutosaveUntilCommit: isAnsweringBlindBox,
+                        customPrompt: isAnsweringBlindBox
+                            ? String(localized: "Write your memory, then open together…", table: "MainWindow")
+                            : nil,
+                        commitTrigger: blindBoxCommitTrigger
+                    )
+                    if ritualsEnabled {
+                        MacRevealTogetherControls(
+                            item: item,
+                            ownMemory: own,
+                            others: others,
+                            draftText: state.draft(for: item),
+                            onSaveAndOpenTogether: { blindBoxCommitTrigger &+= 1 }
+                        )
+                    }
                 } else {
                     GridMemoryLine(item: item, state: state, ownMemory: own)
                 }
@@ -4059,6 +4123,13 @@ struct MemoryEditor: View {
     var isLarge = false
     /// The floating card over the grid (see `floatingMemoryItemID`).
     var floats = false
+    /// Suppresses mid-typing debounced autosave while answering a partner's
+    /// blind-box memory so pausing mid-sentence never prematurely unseals it.
+    var deferAutosaveUntilCommit = false
+    /// Optional placeholder override (e.g. when answering a blind-box memory).
+    var customPrompt: String? = nil
+    /// Incrementing commits the current draft immediately (used by "Save & Open Together").
+    var commitTrigger = 0
     @State private var saveTask: Task<Void, Never>?
     @State private var baseline: LibraryMemorySnapshot?
     @State private var wasEdited = false
@@ -4075,6 +4146,13 @@ struct MemoryEditor: View {
         item.ownMemory
     }
 
+    private var shouldDeferAutosave: Bool {
+        if deferAutosaveUntilCommit { return true }
+        guard MacCoupleRitualPolicy.isEnabled else { return false }
+        let partnerMemories = item.memories.filter { !$0.isOwn }
+        return MacCoupleRitualPolicy.isAnsweringBlindBox(own: storedMemory, others: partnerMemories, enabled: true)
+    }
+
     private var textBinding: Binding<String> {
         Binding(
             get: { state.draft(for: item) },
@@ -4085,7 +4163,9 @@ struct MemoryEditor: View {
                     wasEdited = true
                 }
                 state.setDraft(newValue, for: item)
-                scheduleSave(newValue)
+                if !shouldDeferAutosave {
+                    scheduleSave(newValue)
+                }
             }
         )
     }
@@ -4208,7 +4288,7 @@ struct MemoryEditor: View {
     }
 
     private var field: some View {
-        TextField("", text: textBinding, prompt: Text(String(localized: "Write a memory…")), axis: .vertical)
+        TextField("", text: textBinding, prompt: Text(customPrompt ?? String(localized: "Write a memory…")), axis: .vertical)
             .textFieldStyle(.plain)
             .font(.system(.body, design: .serif))
             // In the grid the text under the field shows the words until
@@ -4260,6 +4340,13 @@ struct MemoryEditor: View {
             .onChange(of: state.focusedMemoryItemID) { _, focusedID in
                 if isLarge, focusedID == item.id, !isFocused {
                     isFocused = true
+                }
+            }
+            .onChange(of: commitTrigger) { _, _ in
+                if isFocused {
+                    isFocused = false
+                } else {
+                    finishEditing()
                 }
             }
             .onChange(of: isFocused) { _, focused in
@@ -4329,6 +4416,25 @@ struct MemoryEditor: View {
         }
     }
 
+    /// Returns `false` when `CoupleRitualsFlag` is on and the author's saved
+    /// memory is sealed waiting for the partner (`BlindBoxState.waitingForPartner`),
+    /// preventing AI organize from emitting unsealed synced `PhotoNote`,
+    /// `CollectionMemory`, or `PlaceNote` rows that would spoil the blind box.
+    static func shouldOrganizeAddedWords(
+        storedMemory: Memory?,
+        hasPartnerWrittenMemory: Bool,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> Bool {
+        guard ritualsEnabled, let storedMemory, storedMemory.isSealedUntilBothWritten else { return true }
+        let state = BlindBoxRules.evaluate(BlindBoxInput(
+            ownText: storedMemory.text,
+            partnerText: hasPartnerWrittenMemory ? "partner" : nil,
+            ownSealed: true,
+            partnerSealed: false
+        ))
+        return state != .waitingForPartner
+    }
+
     /// Saves now and, when words were added, hands them to the AI.
     private func finishEditing() {
         saveTask?.cancel()
@@ -4342,7 +4448,12 @@ struct MemoryEditor: View {
         textAtFocus = nil
         guard before.trimmingCharacters(in: .whitespacesAndNewlines) != text.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
         savedCount += 1
-        service.organize(PhotoNoteService.addedWords(from: before, to: text), for: item, context: modelContext)
+        if Self.shouldOrganizeAddedWords(
+            storedMemory: storedMemory,
+            hasPartnerWrittenMemory: item.hasPartnerWrittenMemory
+        ) {
+            service.organize(PhotoNoteService.addedWords(from: before, to: text), for: item, context: modelContext)
+        }
     }
 
     private func scheduleSave(_ newText: String) {
@@ -4397,6 +4508,9 @@ struct MemoryEditor: View {
             savedMemory = memory
         case .delete:
             guard let memory else { return true }
+            if MacCoupleRitualPolicy.isEnabled {
+                CoupleRitualDraftState.shared.clearPendingSeal(for: item.id)
+            }
             modelContext.delete(memory)
         case .update:
             guard let memory else { return true }
@@ -4426,12 +4540,14 @@ struct MemoryEditor: View {
             memory.revision += 1
             savedMemory = memory
         case .insert:
+            let sealed = MacCoupleRitualPolicy.isEnabled && CoupleRitualDraftState.shared.consumePendingSeal(for: item.id)
             let newMemory = Memory(
                 text: newText,
                 author: .me,
                 authorAccountID: MomentsAccount.localID,
                 updatedBy: MomentsAccount.localID,
-                mediaItem: item
+                mediaItem: item,
+                sealedUntilBothWritten: sealed ? true : nil
             )
             modelContext.insert(newMemory)
             savedMemory = newMemory

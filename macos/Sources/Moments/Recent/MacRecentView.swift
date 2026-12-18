@@ -59,10 +59,11 @@ enum MacRecentPolicy {
         hasLoaded: Bool,
         isInitialLoadInProgress: Bool,
         showsToday: Bool,
+        showsDailyFeed: Bool = false,
         showsPartnerFeed: Bool,
         showsUnwritten: Bool
     ) -> Bool {
-        hasLoaded && !isInitialLoadInProgress && !showsToday && !showsPartnerFeed && !showsUnwritten
+        hasLoaded && !isInitialLoadInProgress && !showsToday && !showsDailyFeed && !showsPartnerFeed && !showsUnwritten
     }
 }
 
@@ -175,6 +176,38 @@ enum MacRecentSectionBuilder {
         return Output(onThisDayEntries: onThisDayEntries, unwrittenChapters: unwritten)
     }
 
+    static func onThisDayMemorySummary(
+        from memories: [MemoryRecord],
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> MemorySummary? {
+        let written = memories.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !written.isEmpty else { return nil }
+        if !ritualsEnabled {
+            let first = written[0]
+            return MemorySummary(text: first.text.trimmingCharacters(in: .whitespacesAndNewlines), isOwn: first.isOwn)
+        }
+        if let unmasked = written.first(where: { !BlindBoxVisibility.shouldMask($0, among: written, surface: .recentFeed, enabled: true) }) {
+            return MemorySummary(text: unmasked.text.trimmingCharacters(in: .whitespacesAndNewlines), isOwn: unmasked.isOwn)
+        }
+        return MemorySummary(text: BlindBoxVisibility.sealedPartnerPlaceholder, isOwn: false)
+    }
+
+    static func onThisDayMemorySummary(
+        from memories: [Memory],
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    ) -> MemorySummary? {
+        let written = memories.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !written.isEmpty else { return nil }
+        if !ritualsEnabled {
+            let first = written[0]
+            return MemorySummary(text: first.text.trimmingCharacters(in: .whitespacesAndNewlines), isOwn: first.isOwn)
+        }
+        if let unmasked = written.first(where: { !BlindBoxVisibility.shouldMask($0, among: written, surface: .recentFeed, enabled: true) }) {
+            return MemorySummary(text: unmasked.text.trimmingCharacters(in: .whitespacesAndNewlines), isOwn: unmasked.isOwn)
+        }
+        return MemorySummary(text: BlindBoxVisibility.sealedPartnerPlaceholder, isOwn: false)
+    }
+
     static func buildFromReplica(
         regularIDs: [String],
         tables: ReplicaTables,
@@ -186,7 +219,8 @@ enum MacRecentSectionBuilder {
         day: Int,
         onThisDayDismissed: Bool,
         fallbackChapterName: String,
-        maxUnwrittenChapters: Int = Self.maxUnwrittenChapters
+        maxUnwrittenChapters: Int = Self.maxUnwrittenChapters,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> Output {
         var mergedTripNames = tripNames
         for (tripID, record) in tables.tripByID where tripID != TimelineBuilder.unassignedTripID && mergedTripNames[tripID] == nil {
@@ -210,11 +244,11 @@ enum MacRecentSectionBuilder {
                 isOnThisDayMatch = false
             }
             if isOnThisDayMatch {
-                if let memory = tables.memories(ofPhoto: id).first(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-                    onThisDayMemoryByPhotoID[id] = MemorySummary(
-                        text: memory.text.trimmingCharacters(in: .whitespacesAndNewlines),
-                        isOwn: memory.isOwn
-                    )
+                if let summary = Self.onThisDayMemorySummary(
+                    from: tables.memories(ofPhoto: id),
+                    ritualsEnabled: ritualsEnabled
+                ) {
+                    onThisDayMemoryByPhotoID[id] = summary
                 }
             }
             let needsPlaceName = isOnThisDayMatch
@@ -248,24 +282,153 @@ enum MacRecentSectionBuilder {
 }
 
 /// Top-level Mac "Recent" page (`sidebar.recent`), aligned with the iPhone
-/// Recent tab (2026-12-16 IA):
-/// - Single-slot Today card governed by `TodayCardPolicy` (currently hosting
-///   `Moments.OnThisDayCard`; due time capsules and anniversaries slot here
-///   in `CA1b`).
-/// - Partner feed ("What's new"), hidden when not sharing and empty
-///   (`MacRecentPolicy.showsPartnerFeedSection`; daily feed slots here in
-///   `S6-Mac`).
-/// - Horizontal "Not written yet" strip backed by `MomentsCore.RecentFeed`.
+/// Recent tab (2026-12-16 IA).
+///
+/// When `CoupleRitualsFlag.isEnabled` is `false`, renders `MacRecentContentView`
+/// directly with zero `MilestoneDate`/`TimeCapsule` `@Query` fetches, zero
+/// ritual `LibraryDecisions` reads, and zero notification observers.
 struct MacRecentView: View {
     let partnerActivity: PartnerActivityModel
     let onOpenChapter: (String) -> Void
+    var ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+
+    var body: some View {
+        if ritualsEnabled {
+            MacRecentRitualsHost(
+                partnerActivity: partnerActivity,
+                onOpenChapter: onOpenChapter
+            )
+        } else {
+            MacRecentContentView(
+                partnerActivity: partnerActivity,
+                onOpenChapter: onOpenChapter,
+                ritualOverlay: nil
+            )
+        }
+    }
+}
+
+private struct MacRecentRitualOverlay {
+    let daysTogetherSnapshot: DaysTogetherSnapshot?
+    let dueCapsule: TimeCapsule?
+    let anniversaryToday: (title: String, yearCount: Int?)?
+    let timeCapsules: [TimeCapsule]
+    let openedCapsuleIDs: Set<String>
+    let dismissedRitualKinds: Set<TodayCardKind>
+    let onOpenImportantDays: () -> Void
+    let onComposeCapsule: () -> Void
+    let onRetractCapsule: (TimeCapsule) -> Void
+    let onOpenCapsule: (TimeCapsule) -> Void
+    let onDismissRitualCard: (TodayCardKind) -> Void
+    let onPrepareUITestSeed: () -> Void
+}
+
+/// Mounted only when `CoupleRitualsFlag.isEnabled` is `true`, isolating all
+/// couple-ritual `@Query` fetches, `LibraryDecisions` reads, notification
+/// observers, and modal sheets from the default flag-off path.
+struct MacRecentRitualsHost: View {
+    let partnerActivity: PartnerActivityModel
+    let onOpenChapter: (String) -> Void
+    let decisionStore: any DecisionStore
+
+    @Environment(LibraryStore.self) private var store
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \MilestoneDate.createdAt) private var milestones: [MilestoneDate]
+    @Query(sort: \TimeCapsule.createdAt) private var timeCapsules: [TimeCapsule]
+
+    @State private var activeRitualSheet: MacRecentRitualSheet?
+    @State private var openedCapsuleIDs: Set<String>
+    @State private var dismissedRitualKinds: Set<TodayCardKind>
+
+    init(
+        partnerActivity: PartnerActivityModel,
+        onOpenChapter: @escaping (String) -> Void,
+        decisionStore: any DecisionStore = LibraryDecisions.shared
+    ) {
+        self.partnerActivity = partnerActivity
+        self.onOpenChapter = onOpenChapter
+        self.decisionStore = decisionStore
+        _openedCapsuleIDs = State(initialValue: MacCoupleRitualsStore.openedCapsuleIDs(store: decisionStore))
+        _dismissedRitualKinds = State(initialValue: MacCoupleRitualsStore.dismissedTodayRitualKinds(store: decisionStore))
+    }
+
+    var body: some View {
+        let snapshot = MacCoupleRitualsStore.daysTogetherSnapshot(in: milestones)
+        let due = MacCoupleRitualsStore.dueCapsules(in: timeCapsules, openedIDs: openedCapsuleIDs).first
+        let anniversary = MacCoupleRitualsStore.anniversaryToday(in: milestones)
+        let overlay = MacRecentRitualOverlay(
+            daysTogetherSnapshot: snapshot,
+            dueCapsule: due,
+            anniversaryToday: anniversary,
+            timeCapsules: timeCapsules,
+            openedCapsuleIDs: openedCapsuleIDs,
+            dismissedRitualKinds: dismissedRitualKinds,
+            onOpenImportantDays: { activeRitualSheet = .importantDays },
+            onComposeCapsule: { activeRitualSheet = .sealCapsule(nil) },
+            onRetractCapsule: { activeRitualSheet = .sealCapsule($0) },
+            onOpenCapsule: { openCapsule($0) },
+            onDismissRitualCard: { kind in
+                MacCoupleRitualsStore.dismissTodayCard(kind, store: decisionStore)
+                dismissedRitualKinds.insert(kind)
+            },
+            onPrepareUITestSeed: {
+                #if DEBUG
+                MacCoupleRitualsStore.seedUITestRitualsIfNeeded(milestones: milestones, capsules: timeCapsules, in: modelContext)
+                #endif
+            }
+        )
+
+        MacRecentContentView(
+            partnerActivity: partnerActivity,
+            onOpenChapter: onOpenChapter,
+            ritualOverlay: overlay
+        )
+        .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { note in
+            if (note.object as? String) == MacCoupleRitualsStore.openedCapsulesKey {
+                openedCapsuleIDs = MacCoupleRitualsStore.openedCapsuleIDs(store: decisionStore)
+            }
+        }
+        .sheet(item: $activeRitualSheet) { sheet in
+            switch sheet {
+            case .importantDays:
+                MacImportantDaysSheet(milestones: milestones)
+            case let .sealCapsule(editing):
+                MacTimeCapsuleSealSheet(editingCapsule: editing, coupleStartDay: snapshot?.startDay)
+            case let .readCapsule(letters):
+                MacTimeCapsuleReadSheet(letters: letters, itemByID: store.itemsByID, onOpenChapter: onOpenChapter)
+            }
+        }
+    }
+
+    private func openCapsule(_ capsule: TimeCapsule) {
+        let letters = MacCoupleRitualsStore.unlockedLettersToOpen(
+            for: capsule,
+            in: timeCapsules,
+            openedIDs: openedCapsuleIDs
+        )
+        guard !letters.isEmpty else { return }
+        openedCapsuleIDs = MacCoupleRitualsStore.markCapsulesOpened(letters.map(\.id), store: decisionStore)
+        activeRitualSheet = .readCapsule(letters)
+    }
+}
+
+private struct MacRecentContentView: View {
+    let partnerActivity: PartnerActivityModel
+    let onOpenChapter: (String) -> Void
+    let ritualOverlay: MacRecentRitualOverlay?
 
     @Environment(LibraryStore.self) private var store
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
     @Environment(\.locale) private var locale
+    @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @Query private var trips: [Trip]
     @Query(sort: \CollectionMemory.createdAt) private var collectionMemories: [CollectionMemory]
+    @Query(filter: #Predicate<DailyMoment> { $0.deletedAt == nil }) private var dailyMoments: [DailyMoment]
+    @Query private var dailyCircles: [DailyCircle]
+    @Query private var dailyReplies: [DailyReply]
+    @Query private var dailyReactions: [DailyReaction]
 
     @State private var onThisDayEntries: [OnThisDayEngine.Entry] = []
     @State private var onThisDayDismissed = OnThisDayEngine.isDismissedToday()
@@ -284,10 +447,40 @@ struct MacRecentView: View {
         )
     }
 
+    private var showsDailyFeed: Bool {
+        MacDailyFeedPolicy.showsDailyFeedSection(
+            isDailyCirclesEnabled: DailyCirclesFlag.isEnabled,
+            hasMoments: !dailyMoments.isEmpty,
+            hasCircles: !dailyCircles.isEmpty,
+            isSharingActive: isSharingActive
+        )
+    }
+
+    private var dailyFeedSnapshot: MacDailyFeedSnapshot {
+        var namesByID: [String: String] = [:]
+        for trip in trips where trip.id != TimelineBuilder.unassignedTripID {
+            namesByID[trip.id] = trip.effectiveName
+        }
+        return MacDailyFeedSnapshot.build(
+            moments: dailyMoments,
+            circles: dailyCircles,
+            replies: dailyReplies,
+            reactions: dailyReactions,
+            tripNamesByID: namesByID,
+            myName: myName,
+            partnerName: partnerName
+        )
+    }
+
     private var activeTodayCard: TodayCardKind? {
-        let dismissed: Set<TodayCardKind> = onThisDayDismissed ? [.onThisDay] : []
+        var dismissed = ritualOverlay?.dismissedRitualKinds ?? []
+        if onThisDayDismissed { dismissed.insert(.onThisDay) }
         return TodayCardPolicy.select(
-            inputs: TodayCardInputs(hasOnThisDay: !onThisDayEntries.isEmpty),
+            inputs: TodayCardInputs(
+                hasDueCapsule: ritualOverlay?.dueCapsule != nil,
+                hasAnniversaryToday: ritualOverlay?.anniversaryToday != nil,
+                hasOnThisDay: !onThisDayEntries.isEmpty
+            ),
             now: .now,
             dismissedKinds: dismissed
         )
@@ -309,13 +502,18 @@ struct MacRecentView: View {
 
     var body: some View {
         let todayCard = activeTodayCard
-        let showsToday = todayCard == .onThisDay && !onThisDayEntries.isEmpty
+        let showsToday = (todayCard == .dueCapsule && ritualOverlay?.dueCapsule != nil)
+            || (todayCard == .anniversaryToday && ritualOverlay?.anniversaryToday != nil)
+            || (todayCard == .onThisDay && !onThisDayEntries.isEmpty)
+        let showsDaily = showsDailyFeed
+        let showsCapsules = !(ritualOverlay?.timeCapsules.isEmpty ?? true)
         let showsUnwritten = !unwrittenChapters.isEmpty
         let isLoading = store.isInitialLoadInProgress || !hasLoaded
         let isAllQuiet = MacRecentPolicy.showsQuietEmptyState(
             hasLoaded: hasLoaded,
             isInitialLoadInProgress: store.isInitialLoadInProgress,
-            showsToday: showsToday,
+            showsToday: showsToday || showsCapsules,
+            showsDailyFeed: showsDaily,
             showsPartnerFeed: showsPartnerFeed,
             showsUnwritten: showsUnwritten
         )
@@ -324,7 +522,7 @@ struct MacRecentView: View {
             VStack(alignment: .leading, spacing: 24) {
                 header
 
-                if isLoading && !showsToday && !showsPartnerFeed && !showsUnwritten {
+                if isLoading && !showsToday && !showsDaily && !showsPartnerFeed && !showsUnwritten && !showsCapsules {
                     ZStack {
                         Color.clear
                         WaitingIndicator()
@@ -332,7 +530,19 @@ struct MacRecentView: View {
                     .frame(maxWidth: .infinity, minHeight: 180)
                     .accessibilityIdentifier("recent.loading")
                 } else {
-                    if showsToday {
+                    if todayCard == .dueCapsule, let overlay = ritualOverlay, let due = overlay.dueCapsule {
+                        MacRecentTodayRitualCard(
+                            content: .dueCapsule(due),
+                            onAction: { overlay.onOpenCapsule(due) },
+                            onDismiss: { overlay.onDismissRitualCard(.dueCapsule) }
+                        )
+                    } else if todayCard == .anniversaryToday, let overlay = ritualOverlay, let anniv = overlay.anniversaryToday {
+                        MacRecentTodayRitualCard(
+                            content: .anniversary(title: anniv.title, yearCount: anniv.yearCount),
+                            onAction: overlay.onOpenImportantDays,
+                            onDismiss: { overlay.onDismissRitualCard(.anniversaryToday) }
+                        )
+                    } else if todayCard == .onThisDay, !onThisDayEntries.isEmpty {
                         Moments.OnThisDayCard(
                             entries: onThisDayEntries,
                             itemByID: store.itemsByID,
@@ -346,8 +556,26 @@ struct MacRecentView: View {
                         )
                     }
 
+                    if showsDaily {
+                        MacDailyFeedView(
+                            snapshot: dailyFeedSnapshot,
+                            sharingScope: .selectedTrips(sharing?.effectiveSharedTripIDs ?? []),
+                            onOpenChapter: onOpenChapter
+                        )
+                    }
+
                     if showsPartnerFeed {
                         partnerFeedSection
+                    }
+
+                    if let overlay = ritualOverlay, showsCapsules {
+                        MacTimeCapsulesSection(
+                            capsules: overlay.timeCapsules,
+                            openedIDs: overlay.openedCapsuleIDs,
+                            onCompose: overlay.onComposeCapsule,
+                            onRetract: overlay.onRetractCapsule,
+                            onOpen: overlay.onOpenCapsule
+                        )
                     }
 
                     if showsUnwritten {
@@ -389,6 +617,7 @@ struct MacRecentView: View {
         #endif
         .task(id: refreshKey) {
             if store.isInitialLoadInProgress { return }
+            ritualOverlay?.onPrepareUITestSeed()
             #if DEBUG
             let probeToken = PageProbe.phaseToken
             #endif
@@ -410,15 +639,29 @@ struct MacRecentView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(String(localized: "Recent"))
-                .font(PaperType.hero)
-                .foregroundStyle(Paper.ink)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("recent.title")
-            Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day().locale(locale)))
-                .font(.callout)
-                .foregroundStyle(Paper.muted)
+        VStack(alignment: .leading, spacing: ritualOverlay == nil ? 4 : 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(String(localized: "Recent"))
+                        .font(PaperType.hero)
+                        .foregroundStyle(Paper.ink)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("recent.title")
+                    Text(Date.now.formatted(.dateTime.weekday(.wide).month(.wide).day().locale(locale)))
+                        .font(.callout)
+                        .foregroundStyle(Paper.muted)
+                }
+                if let overlay = ritualOverlay {
+                    Spacer(minLength: 8)
+                    Button(action: overlay.onComposeCapsule) {
+                        Label(String(localized: "Seal in a time capsule…", table: "Recent"), systemImage: "envelope")
+                    }
+                    .accessibilityIdentifier("recent.capsule.compose")
+                }
+            }
+            if let overlay = ritualOverlay {
+                MacDaysTogetherCapsule(snapshot: overlay.daysTogetherSnapshot, onOpen: overlay.onOpenImportantDays)
+            }
         }
     }
 
@@ -614,6 +857,7 @@ struct MacRecentView: View {
                 let snapshotTripNames = tripNames
                 let snapshotDayMemories = dayMemoriesByKey
                 let snapshotTripMemories = tripMemoriesByID
+                let ritualsEnabled = ritualOverlay != nil
                 return await Task.detached(priority: .userInitiated) {
                     guard let snapshot = handOff.take() else { return nil }
                     return MacRecentSectionBuilder.buildFromReplica(
@@ -626,7 +870,8 @@ struct MacRecentView: View {
                         month: month,
                         day: day,
                         onThisDayDismissed: dismissed || currentYear == 0,
-                        fallbackChapterName: fallbackChapterName
+                        fallbackChapterName: fallbackChapterName,
+                        ritualsEnabled: ritualsEnabled
                     )
                 }.value
             }
@@ -644,7 +889,8 @@ struct MacRecentView: View {
             month: month,
             day: day,
             onThisDayDismissed: dismissed || currentYear == 0,
-            fallbackChapterName: fallbackChapterName
+            fallbackChapterName: fallbackChapterName,
+            ritualsEnabled: ritualOverlay != nil
         )
     }
 
@@ -656,7 +902,8 @@ struct MacRecentView: View {
         month: Int,
         day: Int,
         onThisDayDismissed: Bool,
-        fallbackChapterName: String
+        fallbackChapterName: String,
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
     ) -> MacRecentSectionBuilder.Output {
         let suffix = String(format: "-%02d-%02d", month, day)
 
@@ -667,9 +914,12 @@ struct MacRecentView: View {
             for item in store.regularItems {
                 guard let key = item.localDayKey, key.hasSuffix(suffix), key.count >= 4,
                       let year = Int(key.prefix(4)), year < currentYear else { continue }
-                let photoMemory = item.memories.first { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                let photoMemory = MacRecentSectionBuilder.onThisDayMemorySummary(
+                    from: item.memories,
+                    ritualsEnabled: ritualsEnabled
+                )
                 let fallback = dayMemoriesByKey[key] ?? item.tripID.flatMap { tripMemoriesByID[$0] }
-                let memoryText = photoMemory?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? fallback?.text
+                let memoryText = photoMemory?.text ?? fallback?.text
                 let isOwnMemory = photoMemory?.isOwn ?? fallback?.isOwn ?? true
                 guard (memoryText != nil && !(memoryText?.isEmpty ?? true)) || item.isFavorite else { continue }
                 let title = item.tripID.flatMap { tripNames[$0] } ?? item.namedPlace ?? ""

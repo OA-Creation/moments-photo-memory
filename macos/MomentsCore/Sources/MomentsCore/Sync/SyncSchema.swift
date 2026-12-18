@@ -116,11 +116,13 @@ public enum SyncRecordType: String, CaseIterable, Sendable, Codable {
     case dailyReaction = "DailyReaction"
     case memoryStamp = "MemoryStamp"
     case timeCapsule = "TimeCapsule"
+    case milestoneDate = "MilestoneDate"
+    case wishlistPlace = "WishlistPlace"
 
     /// Whether this record type belongs to V13 couple rituals gated by ``CoupleRitualsFlag``.
     public var isCoupleRitualType: Bool {
         switch self {
-        case .memoryStamp, .timeCapsule: return true
+        case .memoryStamp, .timeCapsule, .milestoneDate, .wishlistPlace: return true
         default: return false
         }
     }
@@ -131,7 +133,7 @@ public enum SyncRecordType: String, CaseIterable, Sendable, Codable {
         switch self {
         case .place, .tag, .userGroup, .person, .knownPlaceBook, .circleMeta: return 0
         case .trip, .peopleGroup: return 1
-        case .mediaItem, .dailyMoment: return 2
+        case .mediaItem, .dailyMoment, .milestoneDate, .wishlistPlace: return 2
         case .previewAsset, .memory, .mediaTag, .favorite, .placeOverride, .userGroupItem, .photoNote, .faceObservation,
              .dailyReply, .dailyReaction, .timeCapsule: return 3
         case .memoryRevision, .placeNote, .collectionMemory, .comment, .memoryStamp: return 4
@@ -524,6 +526,43 @@ public enum SyncSchema {
                 SyncFieldSpec("updatedAt", .date, .stamp)
             ],
             ownership: .authored(field: "authorAccountID"), stampField: "updatedAt", editorField: "authorAccountID"
+        ),
+        // Shared couple milestone date (singleton `"couple:together-start"` for
+        // together-since, UUID for other dates). Reminder toggles stay local-only.
+        // Synced only in `[.shared, .own]`; never enters `.circle`.
+        .milestoneDate: SyncTypeSpec(
+            fields: [
+                SyncFieldSpec("title", .string, .latestWins),
+                SyncFieldSpec("kindRaw", .string, .latestWins),
+                SyncFieldSpec("dayKey", .string, .latestWins),
+                SyncFieldSpec("repeatsYearly", .bool, .latestWins),
+                SyncFieldSpec("note", .string, .latestWins),
+                SyncFieldSpec("linkedTripID", .reference, .latestWins, target: .trip),
+                SyncFieldSpec("createdByAccountID", .string, .immutable, account: true, nilMeansLocal: true),
+                SyncFieldSpec("createdAt", .date, .immutable),
+                SyncFieldSpec("updatedAt", .date, .stamp),
+                SyncFieldSpec("updatedBy", .string, .latestWins, account: true)
+            ],
+            ownership: .shared, stampField: "updatedAt", editorField: "updatedBy"
+        ),
+        // Shared couple wishlist place (3 inputs: place, proposer, optional reason,
+        // plus visited archive fields). Synced only in `[.shared, .own]`.
+        .wishlistPlace: SyncTypeSpec(
+            fields: [
+                SyncFieldSpec("displayName", .string, .latestWins),
+                SyncFieldSpec("cityName", .string, .latestWins),
+                SyncFieldSpec("countryCode", .string, .latestWins),
+                SyncFieldSpec("latitude", .double, .latestWins),
+                SyncFieldSpec("longitude", .double, .latestWins),
+                SyncFieldSpec("proposedByAccountID", .string, .immutable, account: true, nilMeansLocal: true),
+                SyncFieldSpec("reason", .string, .latestWins),
+                SyncFieldSpec("visitedAt", .date, .latestWins),
+                SyncFieldSpec("visitedTripID", .reference, .latestWins, target: .trip),
+                SyncFieldSpec("createdAt", .date, .immutable),
+                SyncFieldSpec("updatedAt", .date, .stamp),
+                SyncFieldSpec("updatedBy", .string, .latestWins, account: true)
+            ],
+            ownership: .shared, stampField: "updatedAt", editorField: "updatedBy"
         )
     ]
 

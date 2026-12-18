@@ -46,6 +46,7 @@ struct TripsScreen: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(\.modelContext) private var modelContext
     @Environment(\.undoManager) private var undoManager
+    @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(SharingController.self) private var sharing: SharingController?
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
@@ -158,6 +159,9 @@ struct TripsScreen: View {
     @State private var selectedRecapYear: Int?
     @State private var availableRecapYears: [Int] = []
     @State private var dismissedRecapHintYears: Set<Int> = YearRecapHintStore.dismissedYears()
+    @State private var openSmartCollection: SmartCollectionKind?
+    @State private var dismissedShareSuggestionIDs: Set<String> = SmartShareSuggestionStore.dismissedChapterIDs()
+    @State private var shareSuggestion: SmartShareSuggestion?
 
     private final class ShelfCompanionsCache {
         var byTripID: [String: [PeopleStripEntry]] = [:]
@@ -185,6 +189,7 @@ struct TripsScreen: View {
             let newPhotoOffersHash: Int
             let showsManualAIControls: Bool
             let recapHintYear: Int?
+            let shareSuggestionID: String?
         }
 
         struct Snapshot {
@@ -513,11 +518,13 @@ struct TripsScreen: View {
     private func shelfRenderToken(
         chapters: [TimelineTrip],
         covers: [String: String],
-        recapHintYear: Int?
+        recapHintYear: Int?,
+        shareSuggestionID: String?
     ) -> Int {
         var hasher = Hasher()
         hasher.combine(documentKey)
         hasher.combine(recapHintYear)
+        hasher.combine(shareSuggestionID)
         hasher.combine(coverStore)
         hasher.combine(coverFocusStore)
         hasher.combine(store.writtenTextRevision)
@@ -567,15 +574,21 @@ struct TripsScreen: View {
         return hasher.finalize()
     }
 
+    private var activeShelfBannerSlot: ChapterBannerQueue.ShelfBannerSlot? {
+        ChapterBannerQueue.shelfBanner(
+            hasNewPlace: newPlace != nil,
+            isJudgeRunning: judge.isRunning,
+            hasJudgeMisses: judgeMisses != nil,
+            hasChapterQuestions: !questionTrips.isEmpty,
+            hasShareSuggestion: shareSuggestion != nil && selection.filteredItemIDs == nil
+        )
+    }
+
     @ViewBuilder
     private var shelfBanners: some View {
         let misses = judgeMisses
-        let slot = ChapterBannerQueue.shelfBanner(
-            hasNewPlace: newPlace != nil,
-            isJudgeRunning: judge.isRunning,
-            hasJudgeMisses: misses != nil,
-            hasChapterQuestions: !questionTrips.isEmpty
-        )
+        let slot = activeShelfBannerSlot
+        let showsInsetBanner = slot != nil && slot != .shareSuggestion
         Group {
             switch slot {
             case .newPlace:
@@ -608,12 +621,12 @@ struct TripsScreen: View {
                     },
                     onLater: deferQuestions
                 )
-            case nil:
+            case .shareSuggestion, nil:
                 EmptyView()
             }
         }
         .padding(.horizontal, 24)
-        .padding(.top, slot != nil ? 12 : 0)
+        .padding(.top, showsInsetBanner ? 12 : 0)
         .transition(.opacity)
     }
 
@@ -655,7 +668,11 @@ struct TripsScreen: View {
                     availableYears: Set(docYears),
                     dismissedYears: dismissedRecapHintYears
                 )
-                let shelf = resolvedShelfSnapshot(recapHintYear: recapHint?.year)
+                let activeShareSuggestion = activeShelfBannerSlot == .shareSuggestion ? shareSuggestion : nil
+                let shelf = resolvedShelfSnapshot(
+                    recapHintYear: recapHint?.year,
+                    shareSuggestionID: activeShareSuggestion?.chapterID
+                )
                 let tripsByID: [String: Trip] = shelf.tripsByID
                 let chapters: [TimelineTrip] = shelf.chapters
                 let resolvedCovers: [String: String] = shelf.resolvedCovers
@@ -693,6 +710,14 @@ struct TripsScreen: View {
                     onDismissRecapHint: { year in
                         withAnimation(Motion.animation(Motion.quick, reduceMotion: motionReduced)) {
                             dismissedRecapHintYears = YearRecapHintStore.dismiss(year: year)
+                        }
+                    },
+                    shareSuggestion: activeShareSuggestion,
+                    onShareSuggestedTrip: shareSuggestedTrip,
+                    onDismissShareSuggestion: { chapterID in
+                        withAnimation(Motion.animation(Motion.quick, reduceMotion: motionReduced)) {
+                            dismissedShareSuggestionIDs = SmartShareSuggestionStore.dismiss(chapterID: chapterID)
+                            shareSuggestion = nil
                         }
                     },
                     onCompanionsResolved: { resolved in
@@ -737,13 +762,32 @@ struct TripsScreen: View {
                         onOpenOuting: openChapter
                     )
                     .transition(motionReduced ? ChapterMotion.fade : (flight?.isEntering(trip.id) == true ? ChapterMotion.pageUnderCover : ChapterMotion.page))
+                } else if chaptersMode == .recap, let smartKind = openSmartCollection {
+                    SmartCollectionsDetailView(
+                        selectedKind: Binding(
+                            get: { openSmartCollection ?? smartKind },
+                            set: { openSmartCollection = $0 }
+                        ),
+                        coverIDs: Set(resolvedCovers.values),
+                        itemByID: itemByID,
+                        onBack: {
+                            withAnimation(Motion.animation(Motion.quick, reduceMotion: motionReduced)) {
+                                openSmartCollection = nil
+                            }
+                        }
+                    )
                 } else {
                     if chaptersMode == .recap {
                         YearRecapView(
                             coverIDs: Set(resolvedCovers.values),
                             itemByID: itemByID,
                             selectedYear: $selectedRecapYear,
-                            availableYears: $availableRecapYears
+                            availableYears: $availableRecapYears,
+                            onOpenSmartCollection: { kind in
+                                withAnimation(Motion.animation(Motion.quick, reduceMotion: motionReduced)) {
+                                    openSmartCollection = kind
+                                }
+                            }
                         )
                     }
                     TripShelfChrome(
@@ -918,6 +962,8 @@ struct TripsScreen: View {
             case SameTripImport.offersKey, SameTripImport.datesByHandKey: refreshNewPhotoOffers()
             case YearRecapHintPolicy.dismissalDecisionKey:
                 dismissedRecapHintYears = YearRecapHintStore.dismissedYears()
+            case SmartShareSuggestionPolicy.dismissalDecisionKey:
+                dismissedShareSuggestionIDs = SmartShareSuggestionStore.dismissedChapterIDs()
             default: break
             }
         }
@@ -973,9 +1019,57 @@ struct TripsScreen: View {
         }
         .task(id: joinOfferKey) { await findJoinOffers() }
         .task(id: coverPickKey) { await pickCovers() }
+        .task(id: shareSuggestionKey) { await refreshShareSuggestion() }
         // After every change to the library, as the photos offered may have
         // moved, gone or come back.
         .task(id: wantedBuild) { refreshNewPhotoOffers() }
+        .onChange(of: chaptersMode) { _, mode in
+            if mode != .recap { openSmartCollection = nil }
+        }
+        #if DEBUG
+        .task(id: inputKey) {
+            SmartRecapUITestFixture.applyIfRequested(store: store, context: modelContext)
+        }
+        #endif
+    }
+
+    private var shareSuggestionKey: Int {
+        var hasher = Hasher()
+        hasher.combine(store.serial)
+        hasher.combine(documentKey)
+        hasher.combine(store.photoFaceRevision)
+        hasher.combine(store.relationRevision)
+        hasher.combine(dismissedShareSuggestionIDs)
+        hasher.combine(receivedTripIDs)
+        hasher.combine(sharing?.canOfferSharing ?? false)
+        hasher.combine(sharing?.effectiveSharedTripIDs ?? [])
+        return hasher.finalize()
+    }
+
+    private func refreshShareSuggestion() async {
+        guard !items.isEmpty, documentKey != 0 else { shareSuggestion = nil; return }
+        let candidates = SmartShareSuggestionLoader.candidates(
+            from: document.trips,
+            knownTripIDs: Set(tripByID.keys),
+            sharedTripIDs: (sharing?.effectiveSharedTripIDs ?? []).union(receivedTripIDs),
+            isShared: { sharing?.isShared(tripID: $0) == true }
+        )
+        let available = SmartShareSuggestionStore.isSharingAvailable(canOfferSharing: sharing?.canOfferSharing ?? false)
+        let found = await SmartShareSuggestionLoader.evaluate(
+            key: shareSuggestionKey, candidates: candidates, store: store,
+            dismissedChapterIDs: dismissedShareSuggestionIDs, isSharingAvailable: available
+        )
+        guard !Task.isCancelled else { return }
+        if found != shareSuggestion { shareSuggestion = found }
+    }
+
+    private func shareSuggestedTrip(_ chapterID: String) {
+        if SmartShareSuggestionStore.confirmShare(chapterID: chapterID, sharing: sharing, openSettings: { openSettings() }) {
+            withAnimation(Motion.animation(Motion.quick, reduceMotion: motionReduced)) {
+                dismissedShareSuggestionIDs = SmartShareSuggestionStore.dismiss(chapterID: chapterID)
+                shareSuggestion = nil
+            }
+        }
     }
 
     /// True when the active cloud plan requires explicit user triggers for
@@ -1687,7 +1781,7 @@ struct TripsScreen: View {
     /// Returns cached shelf collections and render token when no data input
     /// changed (e.g. toggling `selection.openTripID` on open/close), bypassing
     /// O(N) sorting and hashing on Frame 0.
-    private func resolvedShelfSnapshot(recapHintYear: Int?) -> ShelfMemo.Snapshot {
+    private func resolvedShelfSnapshot(recapHintYear: Int?, shareSuggestionID: String?) -> ShelfMemo.Snapshot {
         var pickedHasher = Hasher()
         for key in pickedCovers.keys.sorted() {
             pickedHasher.combine(key)
@@ -1729,7 +1823,8 @@ struct TripsScreen: View {
             joinOffersHash: joinHasher.finalize(),
             newPhotoOffersHash: newOffersHasher.finalize(),
             showsManualAIControls: showsManualAIControls,
-            recapHintYear: recapHintYear
+            recapHintYear: recapHintYear,
+            shareSuggestionID: shareSuggestionID
         )
         if !store.hasUnsavedEdits, shelfMemo.key == memoKey, let cached = shelfMemo.snapshot {
             return cached
@@ -1752,7 +1847,8 @@ struct TripsScreen: View {
         let renderToken: Int = shelfRenderToken(
             chapters: chapters,
             covers: resolvedCovers,
-            recapHintYear: recapHintYear
+            recapHintYear: recapHintYear,
+            shareSuggestionID: shareSuggestionID
         )
         let built = ShelfMemo.Snapshot(
             tripsByID: tripsByID,
@@ -3164,6 +3260,9 @@ private struct TripShelfView: View, Equatable {
     var recapHint: YearRecapShelfHint? = nil
     var onOpenRecap: (Int) -> Void = { _ in }
     var onDismissRecapHint: (Int) -> Void = { _ in }
+    var shareSuggestion: SmartShareSuggestion? = nil
+    var onShareSuggestedTrip: (String) -> Void = { _ in }
+    var onDismissShareSuggestion: (String) -> Void = { _ in }
     var onCompanionsResolved: ([String: [PeopleStripEntry]]) -> Void = { _ in }
     let onOpen: (TimelineTrip) -> Void
     /// Opens a chapter by its id: a trip listed under a long stay.
@@ -3237,6 +3336,14 @@ private struct TripShelfView: View, Equatable {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .center, spacing: 20) {
+                    if let shareSuggestion, selection.filteredItemIDs == nil, !shownTrips.isEmpty {
+                        SmartShareSuggestionBanner(
+                            suggestion: shareSuggestion,
+                            onShare: onShareSuggestedTrip,
+                            onDismiss: onDismissShareSuggestion
+                        )
+                        .transition(.opacity)
+                    }
                     if let recapHint, selection.filteredItemIDs == nil, !shownTrips.isEmpty {
                         YearRecapShelfHintBar(
                             hint: recapHint,
@@ -3904,6 +4011,7 @@ private struct TripDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.translationCoordinator) private var translationCoordinator
     @State private var exportingBook = false
+    @State private var showingSlideshow = false
     @State private var filmPanel: FilmPanel?
     @State private var filmSetupPopover = ClampedPopoverState()
     @State private var around: [TripNearbyDay] = []
@@ -4505,6 +4613,11 @@ private struct TripDetailView: View {
         // The window's back button returns to the shelf, or to where the
         // chapter was opened from.
         .toolbar {
+            if !trip.orderedItems.isEmpty {
+                ToolbarItem {
+                    ChapterSlideshowToolbarButton { showingSlideshow = true }
+                }
+            }
             if canShowFilmButton {
                 ToolbarItem {
                     FilmToolbarButton(chapterID: trip.id, panel: $filmPanel, setupPopover: filmSetupPopover)
@@ -4525,6 +4638,16 @@ private struct TripDetailView: View {
                         help: String(localized: "Merge, make a book or delete"),
                         style: .toolbar
                     ) {
+                        if !trip.orderedItems.isEmpty {
+                            TrailingMenuItem.action(
+                                title: String(localized: "Play Slideshow", table: "Review"),
+                                systemImage: "play.fill",
+                                identifier: "trips.more.slideshow"
+                            ) {
+                                showingSlideshow = true
+                            }
+                            TrailingMenuItem.divider
+                        }
                         if !trip.isUnsorted, let organize = actions.organizeChapterWithAI {
                             TrailingMenuItem.action(
                                 title: String(localized: "Let AI organize this chapter", table: "Settings"),
@@ -4637,6 +4760,18 @@ private struct TripDetailView: View {
                 .modelContext(modelContext)
         }
         .modifier(FilmPanels(trip: trip, title: TripText.name(trip), itemByID: itemByID, panel: $filmPanel, setupPopover: filmSetupPopover))
+        .modifier(ChapterSlideshowHost(
+            isPresented: $showingSlideshow,
+            trip: trip,
+            title: TripText.name(trip),
+            dateSpan: TripText.dateSpan(trip, locale: locale),
+            coverID: cover?.id,
+            itemByID: itemByID,
+            collectionMemories: memories,
+            isTogether: isTogether,
+            myName: myName,
+            partnerName: partnerName
+        ))
         .task(id: trip.id) {
             epigraphRef = ChapterEpigraphStore.epigraphRef(for: trip.id)
             freshPromptDismissed = ChapterFreshPrompt.isDismissed(for: trip.id)
@@ -4655,7 +4790,9 @@ private struct TripDetailView: View {
             }
         }
         .task(id: chapterCommentsKey) {
-            let memoryIDs = Set(trip.orderedItems.flatMap { $0.memories.map(\.memoryID).filter { !$0.isEmpty } })
+            let memoryIDs = Set(trip.orderedItems.flatMap {
+                $0.unmaskedMemories(surface: .chapterRead).map(\.memoryID).filter { !$0.isEmpty }
+            })
             guard !memoryIDs.isEmpty else {
                 commentsByMemoryID = [:]
                 return
@@ -5287,10 +5424,13 @@ struct TripPlaceBlock: View {
             ForEach(entry.memories) { memory in
                 let refID = memory.memoryID.isEmpty ? memory.id : memory.memoryID
                 let ref = ChapterEpigraphStore.photoRef(refID)
-                let isEpigraph = epigraphRef == ref
+                let display = entry.display(for: memory)
+                let isEpigraph = display.allowsEpigraph && epigraphRef == ref
                 let authorLabel = AuthorNames.label(isOwn: memory.isOwn, myName: myName, partnerName: partnerName)
                 let accent = memory.isOwn ? Paper.accent : Paper.partner
-                let threads = commentsByMemoryID[memory.memoryID].map(ChapterCommentThread.threads) ?? []
+                let threads = display.showsComments
+                    ? (commentsByMemoryID[memory.memoryID].map(ChapterCommentThread.threads) ?? [])
+                    : []
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .center, spacing: 6) {
@@ -5308,15 +5448,33 @@ struct TripPlaceBlock: View {
                             .foregroundStyle(accent)
                         Spacer(minLength: 4)
                     }
-                    if memory.isOwn {
-                        Text(memory.text)
+                    if display.isMasked {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "envelope")
+                                .font(.caption)
+                                .foregroundStyle(Paper.partner)
+                                .inlineIcon()
+                                .accessibilityHidden(true)
+                            Text(display.text)
+                                .font(.caption)
+                                .foregroundStyle(Paper.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("trips.featuredMemory.masked.\(refID)")
+                    } else if memory.isOwn {
+                        Text(display.text)
                             .font(PaperType.memory)
                             .foregroundStyle(Paper.ink)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
                         TranslatedTextBlock(
                             itemID: refID,
-                            text: memory.text,
+                            text: display.text,
                             author: .partner,
                             glossary: TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName),
                             presentation: .expanded,
@@ -5351,7 +5509,7 @@ struct TripPlaceBlock: View {
                     Button { onOpen(entry.item.id) } label: {
                         Label(String(localized: "Open photo"), systemImage: "photo")
                     }
-                    if let onToggleEpigraph {
+                    if display.allowsEpigraph, let onToggleEpigraph {
                         Divider()
                         Button {
                             onToggleEpigraph(ref)
@@ -5841,6 +5999,7 @@ enum ChapterBannerQueue {
         case judgeProgress
         case judgeMiss
         case chapterQuestions
+        case shareSuggestion
     }
 
     enum DetailBannerSlot: Equatable {
@@ -5858,12 +6017,14 @@ enum ChapterBannerQueue {
         hasNewPlace: Bool,
         isJudgeRunning: Bool,
         hasJudgeMisses: Bool,
-        hasChapterQuestions: Bool
+        hasChapterQuestions: Bool,
+        hasShareSuggestion: Bool = false
     ) -> ShelfBannerSlot? {
         if hasNewPlace { return .newPlace }
         if isJudgeRunning { return .judgeProgress }
         if hasJudgeMisses { return .judgeMiss }
         if hasChapterQuestions { return .chapterQuestions }
+        if hasShareSuggestion { return .shareSuggestion }
         return nil
     }
 
@@ -5983,300 +6144,5 @@ private struct ChapterFreshPromptBar: View {
         .shadow(color: Paper.shadow.opacity(0.05), radius: 6, y: 2)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("trips.freshPrompt")
-    }
-}
-
-// MARK: - Manual Starred Chapter Epigraph Pull-Quote (C-10)
-
-struct ChapterEpigraph: Equatable {
-    let ref: String
-    let text: String
-    let isOwn: Bool
-    let photoID: String?
-}
-
-/// Persists the single manually starred epigraph per chapter via `LocalDecision`
-/// (`moments.trip.epigraph.<tripID>`). Never auto-extracts quotes.
-enum ChapterEpigraphStore {
-    static let keyPrefix = "moments.trip.epigraph."
-
-    static func key(for tripID: String) -> String {
-        keyPrefix + tripID
-    }
-
-    static func collectionRef(_ memoryID: String) -> String {
-        "collection:\(memoryID)"
-    }
-
-    static func photoRef(_ memoryID: String) -> String {
-        "photo:\(memoryID)"
-    }
-
-    static func epigraphRef(for tripID: String, defaults: any DecisionStore = LibraryDecisions.shared) -> String? {
-        guard let raw = defaults.string(forKey: key(for: tripID))?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else { return nil }
-        return raw
-    }
-
-    static func setEpigraph(_ ref: String?, for tripID: String, defaults: any DecisionStore = LibraryDecisions.shared) {
-        let storageKey = key(for: tripID)
-        if let ref = ref?.trimmingCharacters(in: .whitespacesAndNewlines), !ref.isEmpty {
-            defaults.set(ref, forKey: storageKey)
-        } else {
-            defaults.removeObject(forKey: storageKey)
-        }
-    }
-
-    @discardableResult
-    static func toggleEpigraph(_ ref: String, for tripID: String, defaults: any DecisionStore = LibraryDecisions.shared) -> Bool {
-        if epigraphRef(for: tripID, defaults: defaults) == ref {
-            setEpigraph(nil, for: tripID, defaults: defaults)
-            return false
-        }
-        setEpigraph(ref, for: tripID, defaults: defaults)
-        return true
-    }
-
-    /// Resolves ONLY an explicitly pinned memory reference; returns `nil` when
-    /// nothing is pinned or the referenced memory no longer exists.
-    static func resolve(
-        ref: String?,
-        trip: TimelineTrip,
-        collectionMemories: [CollectionMemory]
-    ) -> ChapterEpigraph? {
-        guard let ref, !ref.isEmpty else { return nil }
-        if ref.hasPrefix("collection:") {
-            let targetID = String(ref.dropFirst("collection:".count))
-            let dayKeys = Set(trip.days.compactMap(\.memoryKey))
-            guard let memory = collectionMemories.first(where: { candidate in
-                candidate.id == targetID
-                    && (candidate.scope == .trip ? candidate.scopeKey == trip.id : dayKeys.contains(candidate.scopeKey))
-            }) else { return nil }
-            let trimmed = memory.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return nil }
-            return ChapterEpigraph(
-                ref: ref,
-                text: trimmed,
-                isOwn: AuthorNames.isLocal(memory.authorAccountID),
-                photoID: nil
-            )
-        }
-        if ref.hasPrefix("photo:") {
-            let targetID = String(ref.dropFirst("photo:".count))
-            for item in trip.orderedItems {
-                for snippet in item.memories where (snippet.memoryID.isEmpty ? snippet.id : snippet.memoryID) == targetID {
-                    let trimmed = snippet.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return nil }
-                    return ChapterEpigraph(
-                        ref: ref,
-                        text: trimmed,
-                        isOwn: snippet.isOwn,
-                        photoID: item.id
-                    )
-                }
-            }
-        }
-        return nil
-    }
-}
-
-private struct ChapterEpigraphView: View {
-    let epigraph: ChapterEpigraph
-    let myName: String
-    let partnerName: String
-    let partnerFace: FaceObservation?
-    let onOpenPhoto: (() -> Void)?
-    let onRemove: () -> Void
-
-    var body: some View {
-        let accent = epigraph.isOwn ? Paper.accent : Paper.partner
-        let author = AuthorNames.label(isOwn: epigraph.isOwn, myName: myName, partnerName: partnerName)
-        HStack(alignment: .top, spacing: 14) {
-            Rectangle()
-                .fill(accent.opacity(0.65))
-                .frame(width: 2)
-                .padding(.vertical, 2)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 6) {
-                    Text(verbatim: "“")
-                        .font(PaperType.title)
-                        .foregroundStyle(accent.opacity(0.5))
-                        .accessibilityHidden(true)
-                    Text(epigraph.text)
-                        .font(PaperType.title.italic())
-                        .foregroundStyle(Paper.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                HStack(spacing: 6) {
-                    if !epigraph.isOwn {
-                        PartnerAvatarView(face: partnerFace, name: author, size: 16)
-                    }
-                    Text(verbatim: "— \(author)")
-                        .font(.caption)
-                        .foregroundStyle(accent)
-                }
-                .padding(.leading, 16)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .background(Paper.raised, in: RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
-        .shadow(color: Paper.shadow.opacity(0.05), radius: 8, y: 2)
-        .contentShape(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
-        .onTapGesture { onOpenPhoto?() }
-        .contextMenu {
-            if let onOpenPhoto {
-                Button(action: onOpenPhoto) {
-                    Label(String(localized: "Open photo"), systemImage: "photo")
-                }
-                Divider()
-            }
-            Button(action: onRemove) {
-                Label(String(localized: "Remove Chapter Epigraph"), systemImage: "star.slash")
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("trips.epigraph")
-    }
-}
-
-// MARK: - Editorial Featured Blocks & Threaded Replies (A-01 Option 1A)
-
-struct ChapterCommentSnapshot: Identifiable, Equatable, Sendable {
-    let id: String
-    let memoryID: String
-    let parentCommentID: String?
-    let text: String
-    let isOwn: Bool
-    let createdAt: Date
-
-    nonisolated static func fetchGrouped(
-        for memoryIDs: Set<String>,
-        container: ModelContainer
-    ) async -> [String: [ChapterCommentSnapshot]] {
-        guard !memoryIDs.isEmpty else { return [:] }
-        return await Task.detached(priority: .utility) {
-            let context = ModelContext(container)
-            let rows = (try? context.fetch(FetchDescriptor<Comment>())) ?? []
-            var grouped: [String: [ChapterCommentSnapshot]] = [:]
-            for row in rows where memoryIDs.contains(row.memoryID) {
-                let trimmed = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else { continue }
-                grouped[row.memoryID, default: []].append(ChapterCommentSnapshot(
-                    id: row.id,
-                    memoryID: row.memoryID,
-                    parentCommentID: row.parentCommentID,
-                    text: trimmed,
-                    isOwn: AuthorNames.isLocal(row.authorAccountID),
-                    createdAt: row.createdAt
-                ))
-            }
-            return grouped
-        }.value
-    }
-}
-
-struct ChapterCommentThread: Identifiable, Equatable {
-    let root: ChapterCommentSnapshot
-    let replies: [ChapterCommentSnapshot]
-    var id: String { root.id }
-
-    static func threads(_ comments: [ChapterCommentSnapshot]) -> [ChapterCommentThread] {
-        let byID = Dictionary(comments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        func rootID(of comment: ChapterCommentSnapshot) -> String {
-            var current = comment
-            var seen: Set<String> = [comment.id]
-            while let parentID = current.parentCommentID, let parent = byID[parentID], seen.insert(parentID).inserted {
-                current = parent
-            }
-            return current.id
-        }
-        let ordered = comments.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
-        var replies: [String: [ChapterCommentSnapshot]] = [:]
-        var roots: [ChapterCommentSnapshot] = []
-        for comment in ordered {
-            let root = rootID(of: comment)
-            if root == comment.id {
-                roots.append(comment)
-            } else {
-                replies[root, default: []].append(comment)
-            }
-        }
-        return roots.map { ChapterCommentThread(root: $0, replies: replies[$0.id] ?? []) }
-    }
-}
-
-/// Splits a place's photos into editorial runs: photos with authored memories
-/// promote to Featured blocks, while unwritten photos stay in compact gallery rows.
-enum ChapterEditorialLayout {
-    struct FeaturedEntry: Identifiable, Equatable {
-        let item: TimelineItemSnapshot
-        let stackCount: Int
-        let memories: [TimelineMemorySnippet]
-        var id: String { item.id }
-    }
-
-    struct GalleryItem: Identifiable, Equatable {
-        let item: TimelineItemSnapshot
-        let count: Int
-        var id: String { item.id }
-    }
-
-    enum Block: Identifiable, Equatable {
-        case featured(FeaturedEntry)
-        case gallery([GalleryItem])
-
-        var id: String {
-            switch self {
-            case let .featured(entry): return "featured.\(entry.id)"
-            case let .gallery(items): return "gallery.\(items.first?.id ?? "")"
-            }
-        }
-    }
-
-    static func blocks(
-        shownItems: [(item: TimelineItemSnapshot, count: Int)],
-        allPlaceItems: [TimelineItemSnapshot],
-        stackMembers: (String) -> [String] = { [$0] }
-    ) -> [Block] {
-        let placeByID = Dictionary(allPlaceItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var result: [Block] = []
-        var pendingGallery: [GalleryItem] = []
-
-        func flushGallery() {
-            guard !pendingGallery.isEmpty else { return }
-            result.append(.gallery(pendingGallery))
-            pendingGallery = []
-        }
-
-        for shown in shownItems {
-            let memberIDs = shown.count > 1 ? stackMembers(shown.item.id) : [shown.item.id]
-            var seenMemoryKeys = Set<String>()
-            var authoredMemories: [TimelineMemorySnippet] = []
-            for memberID in memberIDs {
-                let candidate = placeByID[memberID] ?? (memberID == shown.item.id ? shown.item : nil)
-                guard let candidate else { continue }
-                for snippet in candidate.memories {
-                    let trimmed = snippet.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { continue }
-                    let dedupKey = snippet.memoryID.isEmpty ? snippet.id : snippet.memoryID
-                    if seenMemoryKeys.insert(dedupKey).inserted {
-                        authoredMemories.append(snippet)
-                    }
-                }
-            }
-            if !authoredMemories.isEmpty {
-                flushGallery()
-                result.append(.featured(FeaturedEntry(
-                    item: shown.item,
-                    stackCount: shown.count,
-                    memories: authoredMemories
-                )))
-            } else {
-                pendingGallery.append(GalleryItem(item: shown.item, count: shown.count))
-            }
-        }
-        flushGallery()
-        return result
     }
 }
