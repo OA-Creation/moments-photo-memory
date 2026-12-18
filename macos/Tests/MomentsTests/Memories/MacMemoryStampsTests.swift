@@ -279,4 +279,63 @@ final class MacMemoryStampsTests: XCTestCase {
         ) ?? []
         XCTAssertTrue(flagOffHits.contains(sealedPhoto.id))
     }
+
+    func testPinchCanvasFooterMasksSealedPartnerMemoryUntilOwnMemorySaved() throws {
+        let store = try makeInMemoryStore()
+        let context = store.context
+        defer { _ = store.container }
+
+        let photo = MediaItem(id: "photo-pinch-sealed", kind: .photo)
+        let sealedPartner = Memory(
+            id: "mem-pinch-partner-sealed",
+            text: "Secret anniversary lantern promise on the bridge.",
+            author: .partner,
+            authorAccountID: "acct-partner",
+            mediaItem: photo,
+            sealedUntilBothWritten: true
+        )
+        let revision = MemoryRevision(
+            text: "Earlier secret draft",
+            editedBy: "acct-partner",
+            baseRevision: 1,
+            reason: "edit",
+            memory: sealedPartner
+        )
+        context.insert(photo)
+        context.insert(sealedPartner)
+        context.insert(revision)
+        try context.save()
+
+        // 1. Flag ON + no own memory: masked placeholder, no secret text, no revisions, no comments.
+        let veiled = LibraryPinchTextRenderer.otherMemoryDisplay(for: sealedPartner, own: nil, ritualsEnabled: true)
+        XCTAssertTrue(veiled.isMasked)
+        XCTAssertEqual(veiled.text, MacCoupleRitualPolicy.blindBoxMaskText(for: .blindBoxWaitingForViewer))
+        XCTAssertFalse(veiled.text.contains("lantern"))
+        XCTAssertFalse(veiled.showsRevisions)
+        XCTAssertFalse(veiled.showsComments)
+
+        // 2. Flag OFF: exact main behavior (plaintext, revisions, comments).
+        let flagOff = LibraryPinchTextRenderer.otherMemoryDisplay(for: sealedPartner, own: nil, ritualsEnabled: false)
+        XCTAssertFalse(flagOff.isMasked)
+        XCTAssertEqual(flagOff.text, sealedPartner.text)
+        XCTAssertTrue(flagOff.showsRevisions)
+        XCTAssertTrue(flagOff.showsComments)
+
+        // 3. Saved own memory unseals the pinch canvas display.
+        let own = Memory(
+            id: "mem-pinch-own",
+            text: "Watching the bridge lights reflect in the river.",
+            author: .me,
+            authorAccountID: MomentsAccount.localID,
+            mediaItem: photo
+        )
+        context.insert(own)
+        try context.save()
+
+        let revealed = LibraryPinchTextRenderer.otherMemoryDisplay(for: sealedPartner, own: own, ritualsEnabled: true)
+        XCTAssertFalse(revealed.isMasked)
+        XCTAssertEqual(revealed.text, sealedPartner.text)
+        XCTAssertTrue(revealed.showsRevisions)
+        XCTAssertTrue(revealed.showsComments)
+    }
 }
