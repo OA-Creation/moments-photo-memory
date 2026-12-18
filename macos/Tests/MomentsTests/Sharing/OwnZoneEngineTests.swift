@@ -539,6 +539,206 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertNotNil(storedAvatarData, "second device must persist OwnPerson CKAsset into PersonAvatarFiles")
         XCTAssertFalse(PersonAvatarFiles.hasSensitiveMetadata(try XCTUnwrap(storedAvatarData)))
     }
+
+    @MainActor
+    func testFreshSavedOwnZoneUnlocksDirectReadAndSendingAfterEmptyListing() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let trip = Trip(id: "t-private-fresh", name: "Private Trip", updatedAt: t0)
+        modelContainer.mainContext.insert(trip)
+        try modelContainer.mainContext.save()
+
+        let key = Data(repeating: 0x61, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "fresh-own", directoryHint: .isDirectory),
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "fresh-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-fresh-own"
+        )
+
+        let settledCount = OSAllocatedUnfairLock(initialState: 0)
+        await engine.setFetchSettledHandler { settledCount.withLock { $0 += 1 } }
+        // Simulate `start()` / `.willFetchChanges` clearing `zoneIsComplete` on a fresh start.
+        let maybeCoordinator = await engine.testCoordinator(for: .own)
+        let coordinator = try XCTUnwrap(maybeCoordinator)
+        coordinator.zoneIsComplete = false
+
+        await engine.reconcile(sharingScope: nil)
+        let pendingBefore = await engine.status(for: .own).pendingCount
+        XCTAssertEqual(pendingBefore, 1)
+        let eligibleBeforeSave = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertFalse(eligibleBeforeSave, "fresh zone without engine fetch or save must not take a direct-read token yet")
+        let outgoingBeforeSave = await engine.testBuildBatchOutgoing(for: .own, now: t0)
+        XCTAssertTrue(outgoingBeforeSave.isEmpty, "format gate must hold outgoing records before the zone is listed")
+
+        // Saving the zone in `.sentDatabaseChanges` enables direct-read token taking
+        // without prematurely marking the zone complete or bypassing the format gate.
+        await engine.testNoteSavedZones([ownZoneID])
+        let eligibleAfterSave = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertTrue(eligibleAfterSave)
+        let completeAfterSave = await engine.testIsZoneComplete(for: .own)
+        XCTAssertFalse(completeAfterSave)
+        let outgoingAfterSave = await engine.testBuildBatchOutgoing(for: .own, now: t0)
+        XCTAssertTrue(outgoingAfterSave.isEmpty)
+
+        // Incomplete listing (missing > 0) keeps the zone incomplete and sending locked.
+        await engine.testCompleteDirectReadTokenListing(for: .own, missing: 1)
+        let completeAfterPartial = await engine.testIsZoneComplete(for: .own)
+        XCTAssertFalse(completeAfterPartial)
+        let outgoingAfterPartial = await engine.testBuildBatchOutgoing(for: .own, now: t0)
+        XCTAssertTrue(outgoingAfterPartial.isEmpty)
+
+        // Complete listing of an empty newly created zone (missing == 0) unlocks
+        // zoneIsComplete, formats.maySend, and triggers onFetchSettled to send.
+        await engine.testCompleteDirectReadTokenListing(for: .own, missing: 0)
+        let completeAfterFull = await engine.testIsZoneComplete(for: .own)
+        XCTAssertTrue(completeAfterFull)
+        let initialFetchAfterFull = await engine.testStatus(for: .own)?.isInitialFetch
+        XCTAssertEqual(initialFetchAfterFull, false)
+        XCTAssertEqual(settledCount.withLock { $0 }, 1)
+        let outgoingAfterFull = await engine.testBuildBatchOutgoing(for: .own, now: t0)
+        XCTAssertEqual(outgoingAfterFull.count, 1)
+    }
+
+    @MainActor
+    func testSavedOwnZoneWithNewerFormatRecordNeverUnlocksSending() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let trip = Trip(id: "t-local-fmt1", name: "Local Trip", updatedAt: t0)
+        modelContainer.mainContext.insert(trip)
+        try modelContainer.mainContext.save()
+
+        let key = Data(repeating: 0x62, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "fmt2-own", directoryHint: .isDirectory),
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "fmt2-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-fmt-guard"
+        )
+
+        await engine.reconcile(sharingScope: nil)
+        await engine.testNoteSavedZones([ownZoneID])
+
+        // Simulate an existing format-2 record fetched when listing the zone.
+        var futureRecord = SyncRecord(type: .trip, id: "t-future")
+        futureRecord["name"] = .string("Future Trip")
+        futureRecord["updatedAt"] = .date(t0)
+        futureRecord[SyncSchema.idField] = .string("t-future")
+        futureRecord[SyncSchema.formatField] = .int(2)
+        let futureCK = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: futureRecord,
+                space: .own,
+                recordName: OwnZoneRecordName.make(type: .trip, wireID: "t-future", key: key),
+                zoneID: ownZoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            )
+        )
+        await engine.testApplyFetched(modifications: [futureCK])
+        await engine.testCompleteDirectReadTokenListing(for: .own, missing: 0)
+
+        let status = await engine.status(for: .own)
+        XCTAssertTrue(status.needsUpdate, "format-2 record must force update-needed even after zone save")
+        let isComplete = await engine.testIsZoneComplete(for: .own)
+        XCTAssertFalse(isComplete, "refused format-2 records must keep zoneIsComplete false")
+        let outgoing = await engine.testBuildBatchOutgoing(for: .own, now: t0)
+        XCTAssertTrue(outgoing.isEmpty, "must never send into a newer-format zone")
+    }
+
+    @MainActor
+    func testOwnZoneTokenTakeZoneNotFoundQueuesZoneSaveOnlyWhenLocalPendingExists() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+
+        let key = Data(repeating: 0x63, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "missing-own", directoryHint: .isDirectory),
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "missing-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-missing-own"
+        )
+
+        // Empty library with zero pending records: zoneNotFound must not recreate an empty zone.
+        let saveWhenEmpty = await engine.testHandleDirectReadTokenFailure(CKError(.zoneNotFound), in: .own)
+        XCTAssertFalse(saveWhenEmpty)
+
+        // With pending local own records and empty bases, zoneNotFound requests queueing saveZone
+        // and clears zoneSavedByEngine until the zone is actually saved.
+        let trip = Trip(id: "t-pending-own", name: "Pending Own", updatedAt: t0)
+        modelContainer.mainContext.insert(trip)
+        try modelContainer.mainContext.save()
+        await engine.reconcile(sharingScope: nil)
+        await engine.testNoteSavedZones([ownZoneID])
+
+        let saveWhenPending = await engine.testHandleDirectReadTokenFailure(CKError(.zoneNotFound), in: .own)
+        XCTAssertTrue(saveWhenPending)
+        let eligibleAfterGone = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertFalse(eligibleAfterGone, "zoneGone must clear zoneSavedByEngine")
+
+        // Pending deletion suppresses recreation even when local records exist.
+        try await engine.setZonePendingDeletion(true, zoneID: ownZoneID)
+        let saveWhileDeleting = await engine.testHandleDirectReadTokenFailure(CKError(.zoneNotFound), in: .own)
+        XCTAssertFalse(saveWhileDeleting)
+        try await engine.setZonePendingDeletion(false, zoneID: ownZoneID)
+
+        // userDeletedZone routes through handleOwnZoneRemotelyDeleted instead of blind saveZone.
+        let recreated = OSAllocatedUnfairLock(initialState: false)
+        await engine.setOwnZoneRecreatedHandler { recreated.withLock { $0 = true } }
+        let saveOnUserDeleted = await engine.testHandleDirectReadTokenFailure(CKError(.userDeletedZone), in: .own)
+        XCTAssertFalse(saveOnUserDeleted)
+        XCTAssertTrue(recreated.withLock { $0 })
+
+        // Push-only iPhone own slot never queues saveZone.
+        let phoneEngine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "missing-phone-own", directoryHint: .isDirectory),
+                    phonePushOnly: true,
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "missing-phone-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-missing-phone"
+        )
+        let saveOnPhone = await phoneEngine.testHandleDirectReadTokenFailure(CKError(.zoneNotFound), in: .own)
+        XCTAssertFalse(saveOnPhone)
+    }
 }
 
 // MARK: - Test Doubles

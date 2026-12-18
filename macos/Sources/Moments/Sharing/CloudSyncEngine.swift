@@ -247,6 +247,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var fetchBroughtDeletions = false
         var zoneFetchFailed = false
         var engineReadTheZone = false
+        var zoneSavedByEngine = false
         let directReadToken: ZoneChangeTokenFile
         var directReadGate = ZoneDirectReadGate()
         var troubles = SyncTroubleState()
@@ -1307,6 +1308,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.announcesArrivals = slot.kind == .partnerShared && slotHadState && !slot.status.catchingUp
             slot.coordinator.zoneIsComplete = false
             slot.fetchedSinceStart = false
+            slot.zoneSavedByEngine = false
         }
         let configuration = CKSyncEngine.Configuration(database: database, stateSerialization: saved, delegate: self)
         let engine = CKSyncEngine(configuration)
@@ -2400,6 +2402,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if let engine { removePendingChanges(for: slot.zoneID, from: engine) }
         slot.inFlight.removeAll()
         slot.registrationInFlight = nil
+        slot.zoneSavedByEngine = false
         for operation in [SyncPendingChange.Operation.save, .delete] {
             for key in slot.coordinator.pending.keys(for: operation) {
                 if let change = slot.coordinator.pending.pending(key) {
@@ -2638,6 +2641,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             stopIfUpdateNeeded()
             mirrorPendingIntoEngine()
 
+        case .sentDatabaseChanges(let sent):
+            noteSavedZones(sent.savedZones.map(\.zoneID))
+
         case .fetchedDatabaseChanges(let changes):
             for deletion in changes.deletions {
                 guard let slot = slotsByZoneID[deletion.zoneID] else { continue }
@@ -2733,6 +2739,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 slot.registrationInFlight = nil
                 slot.troubles.ended(.send)
                 slot.status.lastSync = now
+                if slot.zoneSavedByEngine, !slot.fetchedSinceStart, slot.directReadToken.load() == nil { startTakingDirectReadToken(for: slot) }
             }
             publishAll()
 
@@ -3276,6 +3283,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return min(seconds, directReadBatchPolicy.effectiveMaxSharedGateBackoff)
     }
 
+    private func canTakeDirectReadToken(for slot: ZoneSlot) -> Bool { slot.fetchedSinceStart || startedFromSavedState || slot.zoneSavedByEngine }
+    private func noteSavedZones(_ zoneIDs: [CKRecordZone.ID]) { for id in zoneIDs { slotsByZoneID[id]?.zoneSavedByEngine = true } }
+
     private func isSlotEligibleForDirectRead(_ slot: ZoneSlot, now: Date) -> Bool {
         guard slot.formats?.needsUpdate != true, slot.directReadGate.isReady(now: now) else { return false }
         #if DEBUG
@@ -3283,7 +3293,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         #endif
         let wholeZone: Bool = slot.formats.map { $0.needsDeviceList || $0.needsRefetch } ?? false
         if slot.directReadToken.load() == nil || wholeZone {
-            return slot.fetchedSinceStart || startedFromSavedState
+            return canTakeDirectReadToken(for: slot)
         }
         return true
     }
@@ -3422,7 +3432,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func readSlotLiveForBatch(_ slot: ZoneSlot) async -> Error? {
         let wholeZone: Bool = slot.formats.map { $0.needsDeviceList || $0.needsRefetch } ?? false
         guard let start = slot.directReadToken.load(), !wholeZone else {
-            guard slot.fetchedSinceStart || startedFromSavedState else { return nil }
+            guard canTakeDirectReadToken(for: slot) else { return nil }
             batchedDirectReadWasTokenTake[slot.zoneID] = true
             return await takeDirectReadTokenCore(for: slot)
         }
@@ -3442,12 +3452,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
               let slot = slotsByZoneID[zoneID],
               slot.instanceID == expectedSlotID else { return }
         if batchedDirectReadWasTokenTake[zoneID] == true {
-            if case .wait(let seconds) = ZoneDirectRead.failure(of: error) {
-                let safeSeconds = clampedDirectReadWaitSeconds(seconds)
-                slot.directReadGate.maxHold = directReadBatchPolicy.effectiveMaxSharedGateBackoff
-                slot.directReadGate.wait(safeSeconds, now: directReadNow())
-            }
-            MomentsLog.notice(.sharing, "direct-read-token-not-taken")
+            await handleDirectReadTokenFailure(error, in: slot)
         } else {
             await directReadFailed(error, in: slot)
         }
@@ -3473,7 +3478,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard engine != nil, database != nil else { return }
         let wholeZone: Bool = slot.formats.map { $0.needsDeviceList || $0.needsRefetch } ?? false
         guard let start = slot.directReadToken.load(), !wholeZone else {
-            guard slot.fetchedSinceStart || startedFromSavedState, slot.directReadGate.take(now: directReadNow()) else { return }
+            guard canTakeDirectReadToken(for: slot), slot.directReadGate.take(now: directReadNow()) else { return }
             directReading = true
             await takeDirectReadToken(for: slot)
             return
@@ -3611,9 +3616,41 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func takeDirectReadToken(for slot: ZoneSlot) async {
         defer { directReading = false }
-        if await takeDirectReadTokenCore(for: slot) != nil {
-            MomentsLog.notice(.sharing, "direct-read-token-not-taken")
+        if let error = await takeDirectReadTokenCore(for: slot) {
+            await handleDirectReadTokenFailure(error, in: slot)
         }
+    }
+
+    @discardableResult
+    private func handleDirectReadTokenFailure(_ error: Error, in slot: ZoneSlot) async -> Bool {
+        var wantsZoneSave = false
+        switch ZoneDirectRead.failure(of: error) {
+        case .wait(let seconds) where isDailyCirclesEnabled:
+            slot.directReadGate.maxHold = directReadBatchPolicy.effectiveMaxSharedGateBackoff
+            slot.directReadGate.wait(clampedDirectReadWaitSeconds(seconds), now: directReadNow())
+        case .zoneGone:
+            slot.zoneSavedByEngine = false
+            if slot.kind == .own, !slot.phonePushOnly, scope == .privateDatabase, !slot.state.isZonePendingDeletion {
+                if Self.isUserDeletedZone(error) || !slot.state.allBaseKeys().isEmpty {
+                    await handleOwnZoneRemotelyDeleted(slot: slot, engine: engine, reason: Self.isUserDeletedZone(error) ? .userPurged : .zoneDeleted)
+                } else if !slot.coordinator.pending.isEmpty {
+                    wantsZoneSave = true
+                    let queued = engine?.state.pendingDatabaseChanges.contains { if case .saveZone(let z) = $0 { return z.zoneID == slot.zoneID }; return false } ?? true
+                    if !queued { engine?.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: slot.zoneID))]) }
+                }
+            }
+        default: break
+        }
+        MomentsLog.notice(.sharing, "direct-read-token-not-taken")
+        return wantsZoneSave
+    }
+
+    private func completeDirectReadTokenListing(for slot: ZoneSlot, missing: Int) {
+        guard missing == 0 else { MomentsLog.notice(.sharing, "direct-read-records-missing", count: missing); return }
+        slot.coordinator.zoneIsComplete = true
+        slot.status.isInitialFetch = false
+        zoneReadToTheEnd(for: slot, fromStart: true)
+        if !slot.fetchedSinceStart, slot.formats?.needsUpdate != true { fetchFinished(for: slot) }
     }
 
     private func takeDirectReadTokenCore(for slot: ZoneSlot) async -> Error? {
@@ -3684,11 +3721,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                       engine != nil, slotsByZoneID[slot.zoneID] === slot else { return nil }
                 fetchFinished(for: slot)
             }
-            if missing == 0 {
-                zoneReadToTheEnd(for: slot, fromStart: true)
-            } else {
-                MomentsLog.notice(.sharing, "direct-read-records-missing", count: missing)
-            }
+            completeDirectReadTokenListing(for: slot, missing: missing)
             slot.troubles.ended(.fetch)
             fetchEnded = true
             publishIfTroubleChanged()
@@ -4376,6 +4409,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func testMarkSharedPreviewSendPassCompleted(upToSequence seq: UInt64? = nil) {
         lastSentSharedPreviewSequence = seq ?? sharedPreviewEnqueueSequence
     }
+
+    func testNoteSavedZones(_ zoneIDs: [CKRecordZone.ID]) { noteSavedZones(zoneIDs) }
+    func testCanTakeDirectReadToken(for space: SyncSpace) -> Bool { slot(space: space).map(canTakeDirectReadToken(for:)) ?? false }
+    func testCompleteDirectReadTokenListing(for space: SyncSpace, missing: Int = 0) { if let s = slot(space: space) { completeDirectReadTokenListing(for: s, missing: missing) } }
+    @discardableResult
+    func testHandleDirectReadTokenFailure(_ error: Error, in space: SyncSpace) async -> Bool { guard let s = slot(space: space) else { return false }; return await handleDirectReadTokenFailure(error, in: s) }
     #endif
 
     private func shouldEndCircleForZoneGone(slot: ZoneSlot, isUserDeletedZone: Bool) -> Bool {
