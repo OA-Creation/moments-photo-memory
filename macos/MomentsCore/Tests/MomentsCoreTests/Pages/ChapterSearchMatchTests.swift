@@ -264,12 +264,12 @@ final class ChapterSearchMatchTests: XCTestCase {
             ),
         ]
 
-        let ramenHit = ChapterSearchMatch.match(photos: photos, query: "the ramen")
+        let ramenHit = ChapterSearchMatch.match(photos: photos, query: "in ramen")
         XCTAssertEqual(ramenHit.count, 1)
         XCTAssertEqual(
             ramenHit.hits[0].snippet?.segments.filter(\.isHighlighted).map(\.text),
             ["ramen"],
-            "Stopwords stripped by NaturalSearchQueryParser must not be highlighted"
+            "Connector stopwords stripped by NaturalSearchQueryParser must not be highlighted"
         )
 
         let placeHit = ChapterSearchMatch.match(photos: photos, query: "Kyoto")
