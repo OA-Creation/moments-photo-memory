@@ -1055,6 +1055,15 @@ enum CrossDeviceSyncKeys {
     static func loadPrivateChapterNames(from store: any DecisionStore = LibraryDecisions.shared) -> PrivateChapterNameLedger {
         decodePrivateChapterNames(store.object(forKey: privateChapterNamesKey)) ?? PrivateChapterNameLedger()
     }
+    private static func savePrivateChapterNames(_ ledger: PrivateChapterNameLedger, stamp: Date, in context: ModelContext) throws -> String? {
+        guard let encoded = encodePrivateChapterNames(ledger), let data = LibraryDecisions.encode(encoded) else { return nil }
+        let key = privateChapterNamesKey
+        if let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) {
+            existing.value = data
+            if existing.updatedAt < stamp { existing.updatedAt = stamp }
+        } else { context.insert(LocalDecision(key: key, value: data, updatedAt: stamp)) }
+        return encoded
+    }
     @discardableResult
     static func setPrivateChapterName(
         _ rawAlias: String?, for tripID: String, realName: String? = nil,
@@ -1062,18 +1071,33 @@ enum CrossDeviceSyncKeys {
     ) throws -> String? {
         guard !viewerIsOwner else { return nil }
         var ledger = loadPrivateChapterNames(in: context)
-        guard ledger.setAlias(rawAlias, for: tripID, realName: realName, viewerIsOwner: false, at: updatedAt),
-              let encoded = encodePrivateChapterNames(ledger), let data = LibraryDecisions.encode(encoded) else { return nil }
-        let key = privateChapterNamesKey
-        if let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) {
-            existing.value = data
-            if existing.updatedAt < updatedAt { existing.updatedAt = updatedAt }
-        } else { context.insert(LocalDecision(key: key, value: data, updatedAt: updatedAt)) }
-        return encoded
+        guard ledger.setAlias(rawAlias, for: tripID, realName: realName, viewerIsOwner: false, at: updatedAt) else { return nil }
+        let stamp = ledger.entries[tripID]?.updatedAt ?? SyncRecord.normalizedDate(updatedAt)
+        return try savePrivateChapterNames(ledger, stamp: stamp, in: context)
     }
     @discardableResult
     static func restorePrivateChapterName(for tripID: String, viewerIsOwner: Bool = false, in context: ModelContext, updatedAt: Date = .now) throws -> String? {
         try setPrivateChapterName(nil, for: tripID, viewerIsOwner: viewerIsOwner, in: context, updatedAt: updatedAt)
+    }
+    @discardableResult
+    static func clearPrivateChapterNames(for tripIDs: Set<String>, in context: ModelContext, updatedAt: Date = .now) throws -> String? {
+        guard !tripIDs.isEmpty else { return nil }
+        var ledger = loadPrivateChapterNames(in: context)
+        var changed = false
+        var stamp = SyncRecord.normalizedDate(updatedAt)
+        for tripID in tripIDs where ledger.restore(tripID: tripID, viewerIsOwner: false, at: updatedAt) {
+            changed = true
+            if let entryStamp = ledger.entries[tripID]?.updatedAt, stamp < entryStamp { stamp = entryStamp }
+        }
+        guard changed else { return nil }
+        return try savePrivateChapterNames(ledger, stamp: stamp, in: context)
+    }
+    @discardableResult
+    static func clearAllPrivateChapterNames(in context: ModelContext, updatedAt: Date = .now) throws -> String? {
+        var ledger = loadPrivateChapterNames(in: context)
+        guard ledger.restoreAll(at: updatedAt) else { return nil }
+        let stamp = ledger.entries.values.map(\.updatedAt).max() ?? SyncRecord.normalizedDate(updatedAt)
+        return try savePrivateChapterNames(ledger, stamp: stamp, in: context)
     }
 
     static func encodeStringMap(_ map: [String: String]) -> String? {

@@ -177,4 +177,52 @@ final class PrivateChapterNameLedgerTests: XCTestCase {
         let includedShared = SharingScopeResolver.includedKeys(scope: .wholeLibrary, records: [SyncFixtures.trip("t1"), record])
         XCTAssertFalse(includedShared.contains(record.key), "SharingScopeResolver must never include privateChapterNames")
     }
+
+    func testEntryDecodingNormalizesWhitespaceAndSubMsDatesAndRepeatOpsAreNoOps() throws {
+        // Whitespace-only alias in raw JSON must decode as nil (never an active blank alias).
+        let blankJSON = #"{"entries":{"t1":{"alias":"   \n\t ","updatedAt":1720000010000},"t2":{"alias":"  My Kyoto  ","updatedAt":1720000010000}}}"#
+        var decoded = try XCTUnwrap(SyncMerger.decodePrivateChapterNames(blankJSON))
+        XCTAssertNil(decoded.entries["t1"]?.alias)
+        XCTAssertNil(decoded.alias(for: "t1"))
+        XCTAssertEqual(decoded.alias(for: "t2"), "My Kyoto")
+        XCTAssertEqual(decoded.activeNames, ["t2": "My Kyoto"])
+
+        // Entry.init normalizes sub-millisecond dates like SyncRecord.normalizedDate.
+        let subMs = at(10.0004)
+        let entry = PrivateChapterNameLedger.Entry(alias: "  Trimmed  ", updatedAt: subMs)
+        XCTAssertEqual(entry.alias, "Trimmed")
+        XCTAssertEqual(entry.updatedAt, SyncRecord.normalizedDate(subMs))
+
+        // Repeat restore on an already-restored entry is a no-op even at a later timestamp.
+        let beforeRestoreStamp = decoded.entries["t1"]?.updatedAt
+        XCTAssertFalse(decoded.restore(tripID: "t1", at: at(30)))
+        XCTAssertEqual(decoded.entries["t1"]?.updatedAt, beforeRestoreStamp)
+
+        // Setting the exact same alias at a later timestamp is also a no-op.
+        let beforeSetStamp = decoded.entries["t2"]?.updatedAt
+        XCTAssertFalse(decoded.setAlias("  My Kyoto ", for: "t2", viewerIsOwner: false, at: at(30)))
+        XCTAssertEqual(decoded.entries["t2"]?.updatedAt, beforeSetStamp)
+
+        // restoreAll tombstones all active entries once and is a no-op when repeated.
+        XCTAssertTrue(decoded.restoreAll(at: at(40)))
+        XCTAssertTrue(decoded.isEmpty)
+        XCTAssertNil(decoded.alias(for: "t2"))
+        XCTAssertEqual(decoded.entries["t2"]?.updatedAt, at(40))
+        XCTAssertFalse(decoded.restoreAll(at: at(50)))
+    }
+
+    func testOwnerGreyLineReturnsNilWhenAliasEqualsRealTitle() {
+        var ledger = PrivateChapterNameLedger()
+        ledger.setAlias("Autumn Trip", for: "t1", viewerIsOwner: false, at: at(10))
+
+        // Owner later renames the chapter to match the partner's alias -> hide duplicate grey line.
+        let sameTitle = ChapterTitleTarget(tripID: "t1", realTitle: "Autumn Trip")
+        XCTAssertNil(ChapterDisplayTitleResolver.ownerGreyLine(for: sameTitle, viewer: .partner(ledger), ownerDisplayName: "Lin"))
+        let paddedSameTitle = ChapterTitleTarget(tripID: "t1", realTitle: "  Autumn Trip  ")
+        XCTAssertNil(ChapterDisplayTitleResolver.ownerGreyLine(for: paddedSameTitle, viewer: .partner(ledger), ownerDisplayName: "Lin"))
+
+        // Different real title still shows the owner grey line.
+        let diffTitle = ChapterTitleTarget(tripID: "t1", realTitle: "Kyoto Autumn")
+        XCTAssertNotNil(ChapterDisplayTitleResolver.ownerGreyLine(for: diffTitle, viewer: .partner(ledger), ownerDisplayName: "Lin"))
+    }
 }

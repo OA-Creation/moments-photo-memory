@@ -11,17 +11,29 @@ public struct PrivateChapterNameLedger: Codable, Equatable, Sendable {
         public init(alias: String?, updatedAt: Date) {
             let t = alias?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.alias = (t?.isEmpty == false) ? t : nil
-            self.updatedAt = updatedAt
+            self.updatedAt = SyncRecord.normalizedDate(updatedAt)
+        }
+        private enum CodingKeys: String, CodingKey { case alias, updatedAt }
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(
+                alias: try c.decodeIfPresent(String.self, forKey: .alias),
+                updatedAt: try c.decode(Date.self, forKey: .updatedAt)
+            )
         }
     }
 
     public var entries: [String: Entry]
     public init(entries: [String: Entry] = [:]) { self.entries = entries }
+    private static func normalizedAlias(_ raw: String?) -> String? {
+        guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        return t
+    }
     public var activeNames: [String: String] {
-        Dictionary(uniqueKeysWithValues: entries.compactMap { id, e in e.alias.flatMap { $0.isEmpty ? nil : (id, $0) } })
+        Dictionary(uniqueKeysWithValues: entries.compactMap { id, e in Self.normalizedAlias(e.alias).map { (id, $0) } })
     }
     public var isEmpty: Bool { activeNames.isEmpty }
-    public func alias(for tripID: String) -> String? { entries[tripID]?.alias.flatMap { $0.isEmpty ? nil : $0 } }
+    public func alias(for tripID: String) -> String? { Self.normalizedAlias(entries[tripID]?.alias) }
 
     /// Sets or restores a private name. Refuses when `viewerIsOwner == true`.
     @discardableResult
@@ -34,20 +46,31 @@ public struct PrivateChapterNameLedger: Codable, Equatable, Sendable {
         guard let normalized = trimmed, !normalized.isEmpty, normalized != normalizedReal else {
             return restore(tripID: tripID, viewerIsOwner: viewerIsOwner, at: updatedAt)
         }
+        let stamp = SyncRecord.normalizedDate(updatedAt)
         if let existing = entries[tripID] {
-            if existing.alias == normalized && !(existing.updatedAt < updatedAt) { return false }
-            entries[tripID] = Entry(alias: normalized, updatedAt: existing.updatedAt < updatedAt ? updatedAt : existing.updatedAt.addingTimeInterval(0.001))
-        } else { entries[tripID] = Entry(alias: normalized, updatedAt: updatedAt) }
+            if Self.normalizedAlias(existing.alias) == normalized { return false }
+            entries[tripID] = Entry(alias: normalized, updatedAt: existing.updatedAt < stamp ? stamp : existing.updatedAt.addingTimeInterval(0.001))
+        } else { entries[tripID] = Entry(alias: normalized, updatedAt: stamp) }
         return true
     }
 
     /// Restores the real name via a `nil` tombstone so `activeNames` drops `tripID` and merges clear it on other devices.
     @discardableResult
     public mutating func restore(tripID: String, viewerIsOwner: Bool = false, at updatedAt: Date) -> Bool {
-        guard !viewerIsOwner, let existing = entries[tripID] else { return false }
-        if existing.alias == nil && !(existing.updatedAt < updatedAt) { return false }
-        entries[tripID] = Entry(alias: nil, updatedAt: existing.updatedAt < updatedAt ? updatedAt : existing.updatedAt.addingTimeInterval(0.001))
+        guard !viewerIsOwner, let existing = entries[tripID], Self.normalizedAlias(existing.alias) != nil else { return false }
+        let stamp = SyncRecord.normalizedDate(updatedAt)
+        entries[tripID] = Entry(alias: nil, updatedAt: existing.updatedAt < stamp ? stamp : existing.updatedAt.addingTimeInterval(0.001))
         return true
+    }
+
+    /// Restores every active alias via `nil` tombstones (e.g. on share exit) so merges clear them across devices.
+    @discardableResult
+    public mutating func restoreAll(at updatedAt: Date) -> Bool {
+        var changed = false
+        for tripID in entries.keys where Self.normalizedAlias(entries[tripID]?.alias) != nil {
+            if restore(tripID: tripID, viewerIsOwner: false, at: updatedAt) { changed = true }
+        }
+        return changed
     }
 
     /// Commutative, associative, idempotent per-trip LWW merge; restore (`nil`) wins ties.
@@ -111,7 +134,9 @@ public enum ChapterDisplayTitleResolver {
     }
 
     public static func ownerGreyLine(for trip: ChapterTitleTarget, viewer: ChapterTitleViewer, ownerDisplayName: String?) -> OwnerGreyLine? {
-        guard case .partner(let ledger) = viewer, ledger.alias(for: trip.tripID) != nil else { return nil }
+        guard case .partner(let ledger) = viewer,
+              let alias = ledger.alias(for: trip.tripID),
+              alias != trip.realTitle.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         return ownerGreyLine(real: trip.realTitle, ownerDisplayName: ownerDisplayName)
     }
 
