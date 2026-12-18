@@ -24,6 +24,7 @@ struct PhoneShareActivityBridge: UIViewControllerRepresentable {
 @Observable
 final class PhoneTempExportRunner {
     var isExporting = false
+    var progress: MemoryBookProgress?
     var statusText: String?
     var isError = false
     var sharePayload: PhoneSharePayload?
@@ -34,34 +35,48 @@ final class PhoneTempExportRunner {
     func start(fileName: String, ext: String, render: @escaping @Sendable () throws -> Data?) {
         guard !isExporting else { return }
         cleanupShare(); generation &+= 1; let token = generation
-        isExporting = true; statusText = nil; isError = false
+        isExporting = true; progress = nil; statusText = nil; isError = false
         exportTask = Task { [weak self] in
             let outcome = await PhoneExportService.runTempFileExport(fileName: fileName, ext: ext, render: render)
-            guard let self, !Task.isCancelled, self.generation == token else {
-                if case let .success(url) = outcome { PhoneExportService.cleanupTemporaryFile(url) }
-                return
-            }
-            self.isExporting = false
-            switch outcome {
-            case let .success(url): self.activeShareURL = url; self.sharePayload = PhoneSharePayload(url: url)
-            case let .failure(err): let r = PhoneExportStatus.failureMessage(for: err); self.statusText = r.message; self.isError = r.isError
-            }
+            self?.finish(outcome, token: token)
+        }
+    }
+
+    func startPDF(fileName: String, initialProgress: MemoryBookProgress, export: @escaping @Sendable (URL, @escaping @Sendable (MemoryBookProgress) -> Void) async throws -> URL) {
+        guard !isExporting else { return }
+        cleanupShare(); generation &+= 1; let token = generation
+        isExporting = true; progress = initialProgress; statusText = nil; isError = false
+        let report: @Sendable (MemoryBookProgress) -> Void = { [weak self] update in
+            Task { @MainActor [weak self] in guard let self, self.generation == token, self.isExporting else { return }; self.progress = update }
+        }
+        exportTask = Task { [weak self] in
+            let outcome = await PhoneExportService.runTempPDFExport(fileName: fileName) { try await export($0, report) }
+            self?.finish(outcome, token: token)
+        }
+    }
+
+    private func finish(_ outcome: Result<URL, Error>, token: UInt64) {
+        guard !Task.isCancelled, generation == token else {
+            if case let .success(url) = outcome { PhoneExportService.cleanupTemporaryFile(url) }; return
+        }
+        generation &+= 1; isExporting = false; progress = nil
+        switch outcome {
+        case let .success(url): activeShareURL = url; sharePayload = PhoneSharePayload(url: url)
+        case let .failure(err): let r = PhoneExportStatus.failureMessage(for: err); statusText = r.message; isError = r.isError
         }
     }
 
     func stop() {
         generation &+= 1; exportTask?.cancel(); exportTask = nil
         guard isExporting else { return }
-        isExporting = false
+        isExporting = false; progress = nil
         let r = PhoneExportStatus.failureMessage(for: CancellationError()); statusText = r.message; isError = r.isError
     }
 
-    func cleanupShare() {
-        let url = sharePayload?.url ?? activeShareURL
-        sharePayload = nil; activeShareURL = nil; PhoneExportService.cleanupTemporaryFile(url)
-    }
-
-    func cancelAndCleanup() { generation &+= 1; exportTask?.cancel(); exportTask = nil; isExporting = false; cleanupShare() }
+    func clearStatus() { statusText = nil; isError = false }
+    func cleanupShare() { let url = sharePayload?.url ?? activeShareURL; sharePayload = nil; activeShareURL = nil; PhoneExportService.cleanupTemporaryFile(url) }
+    func cancelAndCleanup() { generation &+= 1; exportTask?.cancel(); exportTask = nil; isExporting = false; progress = nil; cleanupShare() }
+    func waitForExportForTesting() async { await exportTask?.value }
 }
 
 enum PhoneExportStatus {
@@ -71,6 +86,9 @@ enum PhoneExportStatus {
             : (String(localized: "Couldn’t prepare the file to share.", table: "Review"), true)
     }
     static var privacyNote: String { String(localized: "Generated on this iPhone. No camera EXIF or exact GPS coordinates are included.", table: "Review") }
+    static func iOSPhotoCapNote(maxPhotos: Int = MemoryBookPlan.iOSMaxPhotos, omitted: Int) -> String {
+        String(localized: "iPhone PDFs include up to \(maxPhotos) photos (\(omitted) more kept in your library). Export on Mac for the full book.", table: "Review")
+    }
 }
 
 struct PhoneExportRow<Control: View>: View {
@@ -122,5 +140,71 @@ struct PhoneExportFooter: View {
         .padding(.horizontal, PhoneMetrics.screenInset).padding(.top, 8).padding(.bottom, 12)
         .background(Paper.raised)
         .overlay(alignment: .top) { Paper.line.frame(height: 0.5) }
+    }
+}
+
+/// Compact warm-paper 2-page print spread preview shared by Chapter PDF and Year Recap PDF sheets.
+struct PhoneSpreadPreview: View {
+    let kicker, coverTitle, coverMeta, sampleHeading, pageBadge, summaryLine: String
+    let coverPhotoID, sampleCaption, samplePhotoID: String?
+    let sampleLines: [YearRecapPDFPreviewLine]
+    let aspectRatio: CGFloat
+    @Environment(PhoneThumbnails.self) private var thumbnails
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                miniPage {
+                    VStack(spacing: 4) {
+                        Text(verbatim: kicker).font(.caption2.monospacedDigit()).foregroundStyle(Paper.muted).lineLimit(1)
+                        thumb(id: coverPhotoID); Spacer(minLength: 2)
+                        Text(coverTitle).font(PaperType.heading).foregroundStyle(Paper.ink).lineLimit(1)
+                        if !coverMeta.isEmpty { Text(coverMeta).font(.caption2).foregroundStyle(Paper.muted).lineLimit(1) }
+                        Spacer(minLength: 0)
+                    }
+                }
+                miniPage {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(sampleHeading).font(.caption.weight(.semibold)).foregroundStyle(Paper.ink).lineLimit(1)
+                        if let sampleCaption, !sampleCaption.isEmpty { Text(sampleCaption).font(.caption2).foregroundStyle(Paper.muted).lineLimit(1) }
+                        thumb(id: samplePhotoID)
+                        ForEach(Array(sampleLines.prefix(2).enumerated()), id: \.offset) { _, line in
+                            let sep = line.author.unicodeScalars.contains { (0x3040...0x9FFF).contains($0.value) } ? "：" : ": "
+                            (Text(line.author + sep).foregroundStyle(line.isOwn ? Paper.accent : Paper.partner) + Text(line.text).foregroundStyle(Paper.ink)).font(.caption2).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        Text(verbatim: pageBadge).font(.caption2.monospacedDigit()).foregroundStyle(Paper.muted).frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+            }
+            if !summaryLine.isEmpty { Text(summaryLine).font(.caption.monospacedDigit()).foregroundStyle(Paper.muted).lineLimit(1) }
+        }
+        .padding(10).frame(maxWidth: .infinity)
+        .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
+    }
+
+    private func miniPage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        content().padding(8).frame(maxWidth: .infinity).aspectRatio(aspectRatio, contentMode: .fit)
+            .background(Paper.printPaper, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+            .shadow(color: Paper.shadow.opacity(0.08), radius: 5, y: 2).environment(\.colorScheme, .light)
+    }
+
+    private func thumb(id: String?) -> some View {
+        Color.clear.aspectRatio(4 / 3, contentMode: .fit)
+            .overlay { if let id { PhoneSpreadThumb(photoID: id, thumbnails: thumbnails) } else { Rectangle().fill(Paper.well) } }
+            .clipped().clipShape(RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous))
+    }
+}
+
+private struct PhoneSpreadThumb: View {
+    let photoID: String
+    let thumbnails: PhoneThumbnails
+    @State private var image: ThumbnailImage?
+    var body: some View {
+        Group {
+            if let image = image ?? thumbnails.bestCachedImage(for: photoID) { Image(uiImage: image).resizable().scaledToFill() }
+            else { Rectangle().fill(Paper.well) }
+        }
+        .task(id: photoID) { image = await thumbnails.image(for: photoID, longEdgePixels: 320) }
     }
 }

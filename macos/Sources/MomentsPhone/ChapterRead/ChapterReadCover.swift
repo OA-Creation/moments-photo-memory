@@ -579,6 +579,7 @@ struct ChapterReadTopBar: View {
     var hasManualCover: Bool = false
     var onUseAutomaticCover: (() -> Void)? = nil
     var onMakeStoryCard: (() -> Void)? = nil
+    var onMakeMemoryBook: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var barWidth: CGFloat = 0
@@ -586,7 +587,7 @@ struct ChapterReadTopBar: View {
     @State private var trailingWidth: CGFloat = PhoneMetrics.control
 
     var body: some View {
-        let hasMoreMenu: Bool = onRename != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil) || onMakeStoryCard != nil
+        let hasMoreMenu: Bool = onRename != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil) || onMakeStoryCard != nil || onMakeMemoryBook != nil
         let titlePlacement: ChapterReadTopBarLayout.TitlePlacement = ChapterReadTopBarLayout.collapsedTitlePlacement(
             containerWidth: barWidth,
             leadingWidth: leadingWidth,
@@ -758,16 +759,28 @@ struct ChapterReadTopBar: View {
                     Label("Use automatic cover", systemImage: "sparkles")
                 }
             }
-            if let onMakeStoryCard {
+            if onMakeStoryCard != nil || onMakeMemoryBook != nil {
                 Divider()
-                Button(action: onMakeStoryCard) {
-                    Label {
-                        Text("Make Story Card…", tableName: "Review")
-                    } icon: {
-                        Image(systemName: "rectangle.stack")
+                if let onMakeStoryCard {
+                    Button(action: onMakeStoryCard) {
+                        Label {
+                            Text("Make Story Card…", tableName: "Review")
+                        } icon: {
+                            Image(systemName: "rectangle.stack")
+                        }
                     }
+                    .accessibilityIdentifier("chapter.more.storyCard")
                 }
-                .accessibilityIdentifier("chapter.more.storyCard")
+                if let onMakeMemoryBook {
+                    Button(action: onMakeMemoryBook) {
+                        Label {
+                            Text("Make Memory Book PDF…", tableName: "Review")
+                        } icon: {
+                            Image(systemName: "book.closed")
+                        }
+                    }
+                    .accessibilityIdentifier("chapter.more.memoryBook")
+                }
             }
         } label: {
             Image(systemName: "ellipsis")
