@@ -411,9 +411,7 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
         let ownFileNameB = VoiceCachePolicy.fileName(for: "voice-own-b")
         let partnerFileName = VoiceCachePolicy.fileName(for: "voice-partner-1")
 
-        do {
-            let container = try MomentsPersistence.makeContainer(url: liveStoreURL)
-            let context = container.mainContext
+        try placeDetachedStore(at: liveStoreURL) { context in
             context.insert(MediaItem(id: "photo-voice-1"))
             context.insert(VoiceMemory(
                 id: "voice-own-a",
@@ -431,10 +429,10 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
                 byteCount: partnerCacheBytes.count,
                 audioSHA256: VoiceMemoryRules.sha256Hex(of: partnerCacheBytes)
             ))
-            try context.save()
         }
 
-        // Measure librarySize before adding VoiceMemories/ to make Own/ inclusion falsifiable.
+        // Measure librarySize on the WAL-free detached store before adding VoiceMemories/
+        // so the Own/ inclusion assertion is exact and immune to async `-wal` teardown.
         let baseLibrarySize = LibraryBackup.librarySize(location)
 
         let ownDir = libraryFolder
@@ -459,17 +457,13 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
         try fileManager.createSymbolicLink(at: childSymlinkURL, withDestinationURL: externalTargetURL)
         try partnerCacheBytes.write(to: partnerCacheURL)
 
-        // Falsifiable librarySize check: counts Own/ (192 KB), excludes Cache/ (2.2 MB) and symlink target (1.2 MB).
+        // Exact falsifiable librarySize check: counts Own/ (192 KB) to the byte,
+        // excluding Cache/ (2.2 MB), dotfiles, and external symlink target (1.2 MB).
         let estimatedSize = LibraryBackup.librarySize(location)
-        XCTAssertGreaterThanOrEqual(
+        XCTAssertEqual(
             estimatedSize,
             baseLibrarySize + totalOwnBytes,
-            "librarySize must include VoiceMemories/Own/ audio bytes"
-        )
-        XCTAssertLessThan(
-            estimatedSize,
-            baseLibrarySize + totalOwnBytes + 500_000,
-            "librarySize must exclude VoiceMemories/Cache/ and external symlink targets"
+            "librarySize must equal store size + VoiceMemories/Own/ bytes (excluding Cache/ and symlinks)"
         )
 
         // 1. Daily backup clones Own/ and strictly excludes Cache/, dotfiles, and child symlinks.
@@ -619,7 +613,9 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
                 storeURL: liveLib.appending(path: "Moments.store"),
                 correctionLogURL: liveLib.appending(path: "trip-corrections.jsonl")
             )
-            try seedStore(at: location.storeURL, itemIDs: ["live-keep"])
+            try placeDetachedStore(at: location.storeURL) { context in
+                context.insert(MediaItem(id: "live-keep"))
+            }
             let baseSize = LibraryBackup.librarySize(location)
             try fileManager.createSymbolicLink(
                 at: liveLib.appending(path: VoiceCachePolicy.rootFolderName),
@@ -844,6 +840,105 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
         )
         XCTAssertFalse(fileManager.fileExists(atPath: aside.path))
         XCTAssertFalse(fileManager.fileExists(atPath: staging.path))
+    }
+
+    func testCleanUpLeftoversRetainsAsideWhenOwnVoiceRollbackIsBlocked() throws {
+        let fileManager = FileManager.default
+        let outside = folder.appending(path: "probe7-outside", directoryHint: .isDirectory)
+        try fileManager.createDirectory(at: outside, withIntermediateDirectories: true)
+        let victimBytes = Data("outside-victim-untouched".utf8)
+        let victimURL = outside.appending(path: "victim.m4a")
+        try victimBytes.write(to: victimURL)
+
+        let ownFile = VoiceCachePolicy.fileName(for: "voice-probe7-own")
+        let irreplaceableBytes = Data("irreplaceable-own-voice-recording".utf8)
+
+        // 1. Interrupted restore before commit (!liveStore && asideStore): Own rollback blocked
+        //    by a symlink at VoiceMemories/Own. Moments.store rolls back, symlink is NOT followed,
+        //    and non-empty .restore-old-* retaining VoiceMemories-Own MUST NOT be deleted.
+        do {
+            let liveFolder = folder.appending(path: "probe7-interrupted", directoryHint: .isDirectory)
+            try fileManager.createDirectory(at: liveFolder, withIntermediateDirectories: true)
+            let location = LibraryLocation(
+                storeURL: liveFolder.appending(path: "Moments.store"),
+                correctionLogURL: liveFolder.appending(path: "trip-corrections.jsonl")
+            )
+            let aside = liveFolder.appending(path: ".restore-old-probe7", directoryHint: .isDirectory)
+            let asideOwn = aside.appending(path: LibraryBackup.restoreOwnVoiceEntryName, directoryHint: .isDirectory)
+            try fileManager.createDirectory(at: asideOwn, withIntermediateDirectories: true)
+            try placeDetachedStore(at: aside.appending(path: "Moments.store")) { context in
+                context.insert(MediaItem(id: "probe7-old-photo"))
+            }
+            try irreplaceableBytes.write(to: asideOwn.appending(path: ownFile))
+
+            // Block Own rollback with a symlink at VoiceMemories/Own -> outside.
+            try fileManager.createDirectory(at: location.voiceMemoriesFolder, withIntermediateDirectories: true)
+            try fileManager.createSymbolicLink(at: location.ownVoiceMemoriesFolder, withDestinationURL: outside)
+
+            LibraryBackup.cleanUpLeftovers(location: location)
+
+            XCTAssertEqual(try storedMediaIDs(at: location.storeURL), ["probe7-old-photo"])
+            XCTAssertEqual(try Data(contentsOf: victimURL), victimBytes, "blocked rollback must never follow symlink")
+            XCTAssertFalse(fileManager.fileExists(atPath: outside.appending(path: ownFile).path))
+            XCTAssertTrue(
+                fileManager.fileExists(atPath: asideOwn.appending(path: ownFile).path),
+                "cleanUpLeftovers must never delete a non-empty .restore-old-* when VoiceMemories-Own rollback failed"
+            )
+            XCTAssertEqual(try Data(contentsOf: asideOwn.appending(path: ownFile)), irreplaceableBytes)
+        }
+
+        // 2. Partial swapIn catch-block leftover (liveStore exists, asideStore already moved back,
+        //    aside still holds VoiceMemories-Own): must NOT delete aside while blocked, and MUST
+        //    recover VoiceMemories-Own once live Own/ is clear.
+        do {
+            let liveFolder = folder.appending(path: "probe7-partial-catch", directoryHint: .isDirectory)
+            try fileManager.createDirectory(at: liveFolder, withIntermediateDirectories: true)
+            let location = LibraryLocation(
+                storeURL: liveFolder.appending(path: "Moments.store"),
+                correctionLogURL: liveFolder.appending(path: "trip-corrections.jsonl")
+            )
+            try placeDetachedStore(at: location.storeURL) { context in
+                context.insert(MediaItem(id: "probe7-live-photo"))
+            }
+            let aside = liveFolder.appending(path: ".restore-old-partial", directoryHint: .isDirectory)
+            let asideOwn = aside.appending(path: LibraryBackup.restoreOwnVoiceEntryName, directoryHint: .isDirectory)
+            try fileManager.createDirectory(at: asideOwn, withIntermediateDirectories: true)
+            try irreplaceableBytes.write(to: asideOwn.appending(path: ownFile))
+
+            try fileManager.createDirectory(at: location.voiceMemoriesFolder, withIntermediateDirectories: true)
+            try fileManager.createSymbolicLink(at: location.ownVoiceMemoriesFolder, withDestinationURL: outside)
+
+            LibraryBackup.cleanUpLeftovers(location: location)
+            XCTAssertTrue(
+                fileManager.fileExists(atPath: asideOwn.appending(path: ownFile).path),
+                "partial swapIn leftover must retain VoiceMemories-Own when blocked"
+            )
+
+            // Once the blocking symlink is removed, cleanUpLeftovers recovers Own/ and removes empty aside.
+            try fileManager.removeItem(at: location.ownVoiceMemoriesFolder)
+            LibraryBackup.cleanUpLeftovers(location: location)
+            XCTAssertEqual(try Data(contentsOf: location.ownVoiceMemoriesFolder.appending(path: ownFile)), irreplaceableBytes)
+            XCTAssertFalse(fileManager.fileExists(atPath: aside.path))
+        }
+    }
+
+    /// Seeds a V14 store in a scratch directory and copies it into `destinationURL`
+    /// as a self-contained WAL-free SQLite file (`PRAGMA journal_mode=DELETE`),
+    /// avoiding async Core Data `-wal` teardown races when measuring `librarySize`.
+    private func placeDetachedStore(
+        at destinationURL: URL,
+        populate: (ModelContext) throws -> Void
+    ) throws {
+        let scratch = folder.appending(path: "scratch-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let scratchStore = scratch.appending(path: "Moments.store")
+        do {
+            let container = try MomentsPersistence.makeContainer(url: scratchStore)
+            try populate(container.mainContext)
+            try container.mainContext.save()
+        }
+        try LibraryBackup.copyDatabase(from: scratchStore, to: destinationURL)
     }
 
     private func seedStore(at url: URL, itemIDs: [String]) throws {
