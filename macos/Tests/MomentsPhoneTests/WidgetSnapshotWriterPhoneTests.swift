@@ -1,6 +1,7 @@
 import Foundation
 import MomentsCore
 import SwiftData
+import UIKit
 import XCTest
 @testable import MomentsPhone
 
@@ -513,5 +514,151 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         XCTAssertNil(writer3.readSnapshot(), "Moving another account's library aside must immediately clear App Group widget snapshot")
         XCTAssertNil(writer3.readLockScreenSnapshot())
         _ = session3
+    }
+
+    @MainActor
+    func testPhoneAppDelegateOpenHoldingOnAwaitsWidgetRefreshAndHandlesExpiration() async throws {
+        let baseTemp = FileManager.default.temporaryDirectory.standardizedFileURL
+        let root = baseTemp.appendingPathComponent("moments-phone-push-hold-\(UUID().uuidString)", isDirectory: true)
+        XCTAssertTrue(root.standardizedFileURL.path.hasPrefix(baseTemp.path), "Test data must live inside temporaryDirectory")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let cal = utc
+        let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 12))!
+        let launch = PhoneLaunch(library: .inMemory, scenario: nil, link: nil, isUnitTestHost: false)
+
+        // 1. Silent-push cold launch: openHoldingOn must await widget refresh BEFORE ending UIBackgroundTask.
+        let suite1 = "moments-phone-push-1-\(UUID().uuidString)"
+        let defaults1 = try XCTUnwrap(UserDefaults(suiteName: suite1))
+        defer { defaults1.removePersistentDomain(forName: suite1) }
+        let writer1 = WidgetSnapshotWriter(
+            containerURL: root.appendingPathComponent("push-ok", isDirectory: true),
+            defaults: defaults1, defaultsSuiteName: suite1, reloadTimelines: {}
+        )
+        let coord1 = WidgetSnapshotCoordinator(
+            writer: writer1, authorNamesDefaults: defaults1, minimumInterval: 30,
+            now: { now }, calendar: { cal },
+            thumbnailLoader: { _ in
+                try? await Task.sleep(for: .milliseconds(50))
+                return nil
+            }
+        )
+        defer { coord1.stop() }
+
+        var events: [String] = []
+        var memoryAtTaskEnd: String?
+        let app1 = PhoneApp(
+            launch: launch,
+            openSession: { _ in
+                let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
+                let photo = MediaItem(id: "push-photo-1", captureDate: now, title: "Sunset", localDayKey: "2026-12-17")
+                session.container.mainContext.insert(photo)
+                session.container.mainContext.insert(Memory(
+                    id: "push-mem-1", text: "Arrived via silent push.", author: .partner,
+                    authorAccountID: "partner-push", createdAt: now, updatedAt: now, mediaItem: photo
+                ))
+                try session.container.mainContext.save()
+                coord1.configure(container: session.container, triggerInitialRefresh: true)
+                return session
+            },
+            refreshWidgetSnapshot: {
+                events.append("refresh-start")
+                let ok = await coord1.refreshNow()
+                events.append("refresh-end")
+                return ok
+            }
+        )
+        let delegate1 = PhoneAppDelegate(app: app1)
+        let holdID1 = UIBackgroundTaskIdentifier(rawValue: 701)
+        var endedIDs1: [UIBackgroundTaskIdentifier] = []
+        let work1 = delegate1.openHoldingOn(
+            beginBackgroundTask: { _ in
+                events.append("begin")
+                return holdID1
+            },
+            endBackgroundTask: { id in
+                memoryAtTaskEnd = writer1.readSnapshot()?.latestFromPartner?.memoryID
+                endedIDs1.append(id)
+                events.append("end")
+            }
+        )
+        await work1.value
+        XCTAssertEqual(events, ["begin", "refresh-start", "refresh-end", "end"], "openHoldingOn must finish widget refresh before ending UIBackgroundTask")
+        XCTAssertEqual(endedIDs1, [holdID1])
+        XCTAssertEqual(memoryAtTaskEnd, "push-mem-1", "Widget snapshot must already be persisted when endBackgroundTask runs")
+
+        // 2. Expiration during silent-push launch hold: cancels widget refresh promptly and does not write.
+        final class ExpProbe: @unchecked Sendable {
+            private let lock = NSLock()
+            private(set) var started = false
+            private(set) var cancelled = false
+            private(set) var reloads = 0
+            func markStarted() { lock.lock(); started = true; lock.unlock() }
+            func markCancelled() { lock.lock(); cancelled = true; lock.unlock() }
+            func incReload() { lock.lock(); reloads += 1; lock.unlock() }
+        }
+        let expProbe = ExpProbe()
+        let suite2 = "moments-phone-push-2-\(UUID().uuidString)"
+        let defaults2 = try XCTUnwrap(UserDefaults(suiteName: suite2))
+        defer { defaults2.removePersistentDomain(forName: suite2) }
+        let writer2 = WidgetSnapshotWriter(
+            containerURL: root.appendingPathComponent("push-exp", isDirectory: true),
+            defaults: defaults2, defaultsSuiteName: suite2, reloadTimelines: { expProbe.incReload() }
+        )
+        let coord2 = WidgetSnapshotCoordinator(
+            writer: writer2, authorNamesDefaults: defaults2, minimumInterval: 30,
+            now: { now }, calendar: { cal },
+            thumbnailLoader: { _ in
+                expProbe.markStarted()
+                do { try await Task.sleep(for: .seconds(30)) } catch { expProbe.markCancelled() }
+                return nil
+            }
+        )
+        defer { coord2.stop() }
+        let app2 = PhoneApp(
+            launch: launch,
+            openSession: { _ in
+                let session = try PhoneSession.openInMemory(scenario: nil, startsStore: false)
+                let photo = MediaItem(id: "push-exp-photo", captureDate: now, title: "Pier", localDayKey: "2026-12-17")
+                session.container.mainContext.insert(photo)
+                session.container.mainContext.insert(Memory(
+                    id: "push-exp-mem", text: "Must unwind on expiration.", author: .partner,
+                    authorAccountID: "partner-push", createdAt: now, updatedAt: now, mediaItem: photo
+                ))
+                try session.container.mainContext.save()
+                coord2.configure(container: session.container, triggerInitialRefresh: false)
+                return session
+            },
+            refreshWidgetSnapshot: { await coord2.refreshNow() }
+        )
+        let delegate2 = PhoneAppDelegate(app: app2)
+        let holdID2 = UIBackgroundTaskIdentifier(rawValue: 702)
+        var expireHandler: (@MainActor () -> Void)?
+        var endedIDs2: [UIBackgroundTaskIdentifier] = []
+        let work2 = delegate2.openHoldingOn(
+            beginBackgroundTask: { onExpire in
+                expireHandler = onExpire
+                return holdID2
+            },
+            endBackgroundTask: { id in
+                endedIDs2.append(id)
+            }
+        )
+        let startDeadline = Date().addingTimeInterval(5)
+        while !expProbe.started && Date() < startDeadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(expProbe.started, "openHoldingOn must enter widget refresh during launch hold")
+        let clock = ContinuousClock()
+        let expiredAt = clock.now
+        expireHandler?()
+        await work2.value
+        XCTAssertLessThan(clock.now - expiredAt, .seconds(2), "Expired launch hold must cancel widget refresh promptly")
+        XCTAssertEqual(endedIDs2, [holdID2])
+        XCTAssertTrue(expProbe.cancelled)
+        XCTAssertEqual(expProbe.reloads, 0)
+        XCTAssertNil(writer2.readSnapshot())
     }
 }
