@@ -1,4 +1,7 @@
 // high-risk: backups: which files a library is, and how they are copied and restored
+#if canImport(Darwin)
+import Darwin
+#endif
 import Foundation
 import MomentsCore
 import os
@@ -10,6 +13,7 @@ import SQLite3
 ///
 ///     Moments.store          a self-contained SQLite copy (no -wal/-shm)
 ///     .Moments_SUPPORT/      SwiftData's external storage, when there is one
+///     VoiceMemories/Own/     own voice memory recordings (APFS-cloned; never Cache/)
 ///     trip-corrections.jsonl the hand-correction log, when there is one
 ///     Moments Films/         tiny film JSON scripts & records only (never *.mp4/*.mov)
 ///     decisions.plist        choices still kept in user defaults
@@ -40,6 +44,10 @@ struct LibraryLocation: Sendable {
     /// (`SyncStateStore`). Never backed up; a restore keeps the settings and
     /// this device's ID and forgets how far syncing had got.
     var syncStateFolder: URL { folder.appending(path: "Sync", directoryHint: .isDirectory) }
+    /// Own voice memory recordings (`VoiceMemories/Own/`). Backed up via APFS
+    /// cloning on Mac and restored on library restore; `VoiceMemories/Cache/`
+    /// (partner audio and evictable cache) is strictly excluded.
+    var ownVoiceMemoriesFolder: URL { LibraryBackup.ownVoiceMemoriesFolder(in: folder) }
     var storeName: String { storeURL.lastPathComponent }
     var supportName: String { "." + storeURL.deletingPathExtension().lastPathComponent + "_SUPPORT" }
 
@@ -170,11 +178,16 @@ enum LibraryBackup {
     /// Folder inside a backup archive storing only lightweight `.json` scripts
     /// and chapter/character records from `Moments Films/` (never `.mp4`/`.mov`).
     static let filmMetadataFolderName = "Moments Films"
+    /// Resolves `<root>/VoiceMemories/Own/` using `VoiceCachePolicy`'s shared layout.
+    static func ownVoiceMemoriesFolder(in root: URL) -> URL {
+        root.appending(path: VoiceCachePolicy.rootFolderName, directoryHint: .isDirectory)
+            .appending(path: VoiceCachePolicy.ownFolderName, directoryHint: .isDirectory)
+    }
     /// The schema from which covers, hand-placed photos and People answers
     /// are kept in the store rather than in user defaults.
     static let decisionsInStoreSchema = "9.0.0"
 
-    /// The schema the running app opens stores with, "11.0.0".
+    /// The schema the running app opens stores with, e.g. "14.0.0".
     static var currentSchemaVersion: String {
         let version = MomentsMigrationPlan.schemas.last?.versionIdentifier ?? SchemaV8.versionIdentifier
         return "\(version.major).\(version.minor).\(version.patch)"
@@ -221,10 +234,28 @@ enum LibraryBackup {
             if fileManager.fileExists(atPath: support.path) {
                 try fileManager.copyItem(at: support, to: copiedSupport)
             }
+            let backupOwnVoice = ownVoiceMemoriesFolder(in: incoming)
+            if VoiceCachePolicy.shouldIncludeInLibraryBackup(bucket: .own),
+               fileManager.fileExists(atPath: location.ownVoiceMemoriesFolder.path) {
+                try cloneOwnVoiceMemories(
+                    from: location.ownVoiceMemoriesFolder,
+                    to: backupOwnVoice,
+                    overwriteExisting: true
+                )
+            }
             let copiedStore = incoming.appending(path: location.storeName)
             try copyDatabase(from: location.storeURL, to: copiedStore)
             if fileManager.fileExists(atPath: support.path) {
                 try copyMissingItems(from: support, to: copiedSupport)
+            }
+            if VoiceCachePolicy.shouldIncludeInLibraryBackup(bucket: .own),
+               fileManager.fileExists(atPath: location.ownVoiceMemoriesFolder.path) {
+                try cloneOwnVoiceMemories(
+                    from: location.ownVoiceMemoriesFolder,
+                    to: backupOwnVoice,
+                    overwriteExisting: false,
+                    ignoreVanishedSource: true
+                )
             }
             if fileManager.fileExists(atPath: location.correctionLogURL.path) {
                 try fileManager.copyItem(at: location.correctionLogURL, to: incoming.appending(path: correctionLogFileName))
@@ -445,6 +476,18 @@ enum LibraryBackup {
                fileManager.fileExists(atPath: backupFilms.path) {
                 try? restoreMissingLightweightFilmMetadata(from: backupFilms, to: filmsFolder)
             }
+            // Restore own voice recordings (`VoiceMemories/Own/`) without ever
+            // touching `VoiceMemories/Cache/` or newer local recordings absent
+            // from the backup.
+            let backupOwnVoice = ownVoiceMemoriesFolder(in: backupFolder)
+            if VoiceCachePolicy.shouldIncludeInLibraryBackup(bucket: .own),
+               fileManager.fileExists(atPath: backupOwnVoice.path) {
+                do {
+                    try restoreOwnVoiceMemories(from: backupOwnVoice, to: location.ownVoiceMemoriesFolder)
+                } catch {
+                    MomentsLog.error(.backup, "restore-own-voice-failed", error: error)
+                }
+            }
             // The backup itself is the copy from before any migration, so the
             // restored store needs no extra "before update" backup.
             if let data = try? JSONEncoder().encode(LibraryState(lastOpenedSchema: schemaVersion)) {
@@ -569,6 +612,123 @@ enum LibraryBackup {
         if let filmsFolder = location.filmsFolderURL,
            fileManager.fileExists(atPath: filmsFolder.path) {
             total += lightweightFilmMetadataSize(in: filmsFolder)
+        }
+        if VoiceCachePolicy.shouldIncludeInLibraryBackup(bucket: .own),
+           fileManager.fileExists(atPath: location.ownVoiceMemoriesFolder.path) {
+            total += ownVoiceMemoriesSize(in: location.ownVoiceMemoriesFolder)
+        }
+        return total
+    }
+
+    /// Clones own voice recordings from `VoiceMemories/Own/` into a backup
+    /// archive using APFS copy-on-write cloning when supported (falling back
+    /// to standard file copy across volumes), skipping hidden temp files and
+    /// symlinks and never touching `VoiceMemories/Cache/`.
+    static func cloneOwnVoiceMemories(
+        from source: URL,
+        to destination: URL,
+        overwriteExisting: Bool = true,
+        ignoreVanishedSource: Bool = false
+    ) throws {
+        try copyOwnVoiceTree(
+            from: source,
+            to: destination,
+            overwriteExisting: overwriteExisting,
+            ignoreVanishedSource: ignoreVanishedSource
+        )
+    }
+
+    /// Restores backed-up own voice recordings into `VoiceMemories/Own/` via
+    /// atomic replacement (APFS-cloned when on the same volume), preserving
+    /// any extra local recordings and never touching `VoiceMemories/Cache/`.
+    static func restoreOwnVoiceMemories(from source: URL, to destination: URL) throws {
+        try copyOwnVoiceTree(
+            from: source,
+            to: destination,
+            overwriteExisting: true,
+            ignoreVanishedSource: false
+        )
+    }
+
+    private static func copyOwnVoiceTree(
+        from source: URL,
+        to destination: URL,
+        overwriteExisting: Bool,
+        ignoreVanishedSource: Bool
+    ) throws {
+        let fileManager = FileManager.default
+        let names: [String]
+        do {
+            names = try fileManager.contentsOfDirectory(atPath: source.path)
+        } catch {
+            if ignoreVanishedSource && !fileManager.fileExists(atPath: source.path) { return }
+            throw error
+        }
+        for name in names where !name.hasPrefix(".") {
+            let from = source.appending(path: name)
+            let to = destination.appending(path: name)
+            let values = try? from.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == true { continue }
+            if values?.isDirectory == true {
+                try copyOwnVoiceTree(
+                    from: from,
+                    to: to,
+                    overwriteExisting: overwriteExisting,
+                    ignoreVanishedSource: ignoreVanishedSource
+                )
+            } else if values?.isRegularFile == true {
+                let targetExists = fileManager.fileExists(atPath: to.path)
+                if !overwriteExisting && targetExists { continue }
+                try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
+                do {
+                    if targetExists {
+                        let staged = destination.appending(path: ".\(name).restore-\(UUID().uuidString)")
+                        do {
+                            try cloneOrCopyFile(from: from, to: staged)
+                            _ = try fileManager.replaceItemAt(to, withItemAt: staged)
+                        } catch {
+                            try? fileManager.removeItem(at: staged)
+                            throw error
+                        }
+                    } else {
+                        try cloneOrCopyFile(from: from, to: to)
+                    }
+                } catch {
+                    if ignoreVanishedSource && !fileManager.fileExists(atPath: from.path) { continue }
+                    throw error
+                }
+            }
+        }
+    }
+
+    private static func cloneOrCopyFile(from source: URL, to destination: URL) throws {
+        #if canImport(Darwin)
+        if clonefile(source.path, destination.path, UInt32(CLONE_NOFOLLOW)) == 0 {
+            return
+        }
+        let code = errno
+        if code == ENOSPC {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        #endif
+        try FileManager.default.copyItem(at: source, to: destination)
+    }
+
+    private static func ownVoiceMemoriesSize(in folder: URL) -> Int64 {
+        let fileManager = FileManager.default
+        guard let enumerator = fileManager.enumerator(
+            at: folder,
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for case let file as URL in enumerator {
+            guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  values.isSymbolicLink != true,
+                  values.isRegularFile == true else { continue }
+            total += Int64(values.fileSize ?? 0)
         }
         return total
     }
