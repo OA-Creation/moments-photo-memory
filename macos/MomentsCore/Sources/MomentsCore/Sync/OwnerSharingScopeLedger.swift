@@ -25,8 +25,15 @@ public struct OwnerSharingScopeLedger: Codable, Equatable, Sendable {
     public var sharingScope: SharingScope { .selectedTrips(sharedTripIDs) }
 
     public mutating func record(tripID: String, shared: Bool, at updatedAt: Date) {
-        let candidate = Entry(shared: shared, updatedAt: updatedAt)
-        entries[tripID] = entries[tripID].map { Self.preferred($0, candidate) } ?? candidate
+        if let existing = entries[tripID] {
+            if existing.updatedAt < updatedAt {
+                entries[tripID] = Entry(shared: shared, updatedAt: updatedAt)
+            } else if existing.shared != shared {
+                entries[tripID] = Entry(shared: shared, updatedAt: existing.updatedAt.addingTimeInterval(0.001))
+            }
+        } else {
+            entries[tripID] = Entry(shared: shared, updatedAt: updatedAt)
+        }
     }
 
     public mutating func record(tripIDs: Set<String>, shared: Bool, at updatedAt: Date) {
@@ -38,7 +45,7 @@ public struct OwnerSharingScopeLedger: Codable, Equatable, Sendable {
     @discardableResult
     public mutating func adoptRemoteSharedTrip(_ tripID: String, updatedAt: Date) -> Bool {
         if let existing = entries[tripID] {
-            if (!existing.shared && existing.updatedAt > updatedAt) || (existing.shared && existing.updatedAt >= updatedAt) {
+            if (!existing.shared && updatedAt < existing.updatedAt) || (existing.shared && !(existing.updatedAt < updatedAt)) {
                 return false
             }
         }
@@ -71,6 +78,8 @@ public struct OwnerSharingScopeLedger: Codable, Equatable, Sendable {
     }
 
     private static func preferred(_ a: Entry, _ b: Entry) -> Entry {
-        a.updatedAt != b.updatedAt ? (a.updatedAt > b.updatedAt ? a : b) : ((a.shared || !b.shared) ? a : b)
+        if a.updatedAt < b.updatedAt { return b }
+        if b.updatedAt < a.updatedAt { return a }
+        return (a.shared || !b.shared) ? a : b
     }
 }

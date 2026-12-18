@@ -78,4 +78,28 @@ final class OwnerSharingScopeLedgerTests: XCTestCase {
         XCTAssertEqual(ledger.applied(to: .wholeLibrary), .wholeLibrary)
         XCTAssertEqual(ledger.applied(to: .selectedTrips(["old"])), .selectedTrips(["t1", "t-new"]))
     }
+
+    func testLocalRecordUnshareAndReshareWinOnEqualOrSkewedTimestamps() {
+        let epoch = OwnerSharingScopeLedger.shareEpoch(from: t0)
+        var macLedger = OwnerSharingScopeLedger(shareEpoch: epoch)
+        macLedger.record(tripID: "t1", shared: true, at: at(100))
+
+        // Phone has the synced ledger entry, then user unshares t1 on the exact same
+        // timestamp tick (or with a 2s backward NTP clock skew).
+        var phoneEqual = macLedger
+        phoneEqual.record(tripID: "t1", shared: false, at: at(100))
+        XCTAssertEqual(phoneEqual.entries["t1"]?.shared, false, "local unshare on equal timestamp must take effect")
+        XCTAssertEqual(OwnerSharingScopeLedger.merge(macLedger, phoneEqual).sharedTripIDs, [], "local unshare must win merge back onto Mac")
+
+        var phoneSkewed = macLedger
+        phoneSkewed.record(tripID: "t1", shared: false, at: at(98))
+        XCTAssertEqual(phoneSkewed.entries["t1"]?.shared, false, "local unshare with backward clock skew must take effect")
+        XCTAssertEqual(OwnerSharingScopeLedger.merge(macLedger, phoneSkewed).sharedTripIDs, [], "clock-skewed local unshare must win merge back onto Mac")
+
+        // Re-sharing locally with backward clock skew also takes effect and wins merge.
+        var phoneReshared = phoneSkewed
+        phoneReshared.record(tripID: "t1", shared: true, at: at(97))
+        XCTAssertEqual(phoneReshared.entries["t1"]?.shared, true)
+        XCTAssertEqual(OwnerSharingScopeLedger.merge(phoneSkewed, phoneReshared).sharedTripIDs, ["t1"])
+    }
 }

@@ -258,8 +258,19 @@ public struct PhoneWriteRule {
     }
 
     private func isReferencedByQueuedOwnMediaPlace(_ placeID: String, in zoneCopy: SyncZoneCopy) -> Bool {
-        zoneCopy.queuedSaveRecords().contains { media in
-            isOwnMediaItem(media) && Self.placeChain(startingAt: media.fields["placeID"]?.stringValue) {
+        guard libraryWritePolicy.isEnabled else { return false }
+        return zoneCopy.queuedSaveRecords().contains { media in
+            guard isOwnMediaItem(media) else { return false }
+            let mediaAllowed: Bool
+            switch zone {
+            case .circle: return false
+            case .shared: mediaAllowed = isAllowedQueuedSharedParent(media.key, in: zoneCopy)
+            case .own(let belongs):
+                mediaAllowed = zoneCopy.zoneRecord(for: media.key)
+                    .map { accounts.role(of: $0.fields["ownerAccountID"]?.stringValue) == .me } ?? belongs(media)
+            }
+            guard mediaAllowed else { return false }
+            return Self.placeChain(startingAt: media.fields["placeID"]?.stringValue) {
                 zoneCopy.queuedRecord(for: $0) ?? zoneCopy.zoneRecord(for: $0)
             }.contains(placeID)
         }
@@ -445,13 +456,17 @@ public struct PhoneWriteRule {
             switch ref("scopeRaw") {
             case "trip": return there(SyncRecordKey(.trip, key))
             case "day":
-                return zoneCopy.zoneDayKeys().contains(key) || (libraryWritePolicy.isEnabled && zoneCopy.queuedSaveRecords().contains { $0.type == .mediaItem && $0.fields["localDayKey"]?.stringValue == key })
+                return zoneCopy.zoneDayKeys().contains(key) || (libraryWritePolicy.isEnabled && zoneCopy.queuedSaveRecords().contains {
+                    $0.type == .mediaItem && $0.fields["localDayKey"]?.stringValue == key && isAllowedQueuedSharedParent($0.key, in: zoneCopy)
+                })
             default: return fromNote()
             }
         case .placeNote:
             if fromNote() { return true }
             return ref("placeKey").map { key in
-                zoneCopy.zonePlaceNoteKeys().contains(key) || (libraryWritePolicy.isEnabled && zoneCopy.queuedSaveRecords().contains { $0.type == .place && $0.fields["name"]?.stringValue.map(SharingScopeResolver.placeNoteKey) == key })
+                zoneCopy.zonePlaceNoteKeys().contains(key) || (libraryWritePolicy.isEnabled && zoneCopy.queuedSaveRecords().contains {
+                    $0.type == .place && $0.fields["name"]?.stringValue.map(SharingScopeResolver.placeNoteKey) == key && isAllowedQueuedSharedParent($0.key, in: zoneCopy)
+                })
             } ?? false
         default:
             let anchors = restsOn(record)
@@ -628,7 +643,13 @@ public final class PhoneSyncWriter {
     /// or an older store) is resolved as a conflict: the zone's words win on
     /// the phone and the phone's words are kept as an earlier version.
     public func catchUp(localRecords: [SyncRecord]) {
-        let allowedPlaces = rule.libraryWritePolicy.isEnabled ? referencedPlaceKeys(for: Set(localRecords.map(\.key))) : []
+        let placeCandidates: Set<SyncRecordKey> = rule.libraryWritePolicy.isEnabled ? Set(localRecords.compactMap { record -> SyncRecordKey? in
+            guard record.type == .mediaItem || record.type == .trip, coordinator.pending.pending(record.key) == nil else { return nil }
+            if let base = coordinator.state.base(for: record.key),
+               SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest { return nil }
+            return record.key
+        }) : []
+        let allowedPlaces = referencedPlaceKeys(for: placeCandidates)
         inPass(allowedLibraryKeys: allowedPlaces) {
             let ordered = localRecords.sorted { (a: SyncRecord, b: SyncRecord) -> Bool in
                 PhoneWriteRule.wordsFirst(a.key, b.key)
@@ -725,13 +746,15 @@ public final class PhoneSyncWriter {
         var allowed = Set<SyncRecordKey>()
         for key in candidateKeys where key.type == .mediaItem {
             guard let media = coordinator.local.record(for: key), rule.isOwnMediaItem(media) else { continue }
+            if let held = coordinator.zoneRecord(for: key), coordinator.accounts.role(of: held.fields["ownerAccountID"]?.stringValue) != .me { continue }
             switch rule.zone {
             case .circle: continue
             case .own(let belongs): guard coordinator.isInZone(key) || belongs(media) else { continue }
             case .shared:
                 guard let tripID = media.fields["tripID"]?.stringValue else { continue }
                 let tripKey = SyncRecordKey(.trip, tripID)
-                guard coordinator.isInZone(tripKey) || (rule.libraryWritePolicy.isOwner && rule.libraryWritePolicy.ownerSharedTripIDs.contains(tripID) && candidateKeys.contains(tripKey)) else { continue }
+                let tripQueued = (candidateKeys.contains(tripKey) || coordinator.isQueuedToSave(tripKey)) && coordinator.local.record(for: tripKey) != nil
+                guard coordinator.isInZone(tripKey) || (rule.libraryWritePolicy.isOwner && rule.libraryWritePolicy.ownerSharedTripIDs.contains(tripID) && tripQueued) else { continue }
             }
             for placeID in PhoneWriteRule.placeChain(startingAt: media.fields["placeID"]?.stringValue, lookup: coordinator.local.record(for:)) { allowed.insert(SyncRecordKey(.place, placeID)) }
         }

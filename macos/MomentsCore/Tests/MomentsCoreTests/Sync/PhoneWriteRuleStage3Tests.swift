@@ -597,6 +597,110 @@ final class PhoneWriteRuleStage3Tests: XCTestCase {
         XCTAssertTrue(coord.pending.keys(for: .delete).isEmpty)
     }
 
+    // MARK: 9. MF-2 Regressions — private Place leak, illegal queued day/placeNote, multi-pass & catchUp Place churn
+
+    func testPrivatePlaceDoesNotLeakIntoSharedOutgoingBatchWhenTripUnsharedOrPhotoMoved() throws {
+        // Case A: ownerSharedTripIDs drops t1 before outgoingBatch() runs.
+        let secretPlace = SyncFixtures.place("p-secret", name: "Secret Home")
+        let t1 = SyncFixtures.trip("t1", name: "Briefly Shared")
+        let m1 = SyncFixtures.media("m1", trip: "t1", place: "p-secret", day: "2026-08-01")
+        let localA = InMemorySyncLocalStore([secretPlace, t1, m1])
+        var sharedTripsA: Set<String> = ["t1"]
+        let coordA = SyncCoordinator(accounts: ownerAccounts, state: try SyncStateStore(folder: makeFolder()), database: .privateDatabase, space: .shared, local: localA)
+        let writerA = PhoneSyncWriter(
+            coordinator: coordA,
+            zone: .shared,
+            libraryWritePolicy: .stage3(isOwner: { true }, ownerSharedTripIDs: { sharedTripsA })
+        )
+        writerA.shareTrips(["t1"], localRecords: Array(localA.records.values))
+        XCTAssertTrue(coordA.isQueuedToSave(secretPlace.key))
+
+        sharedTripsA = []
+        let batchA = coordA.outgoingBatch()
+        XCTAssertTrue(batchA.isEmpty, "private Place must not leak into .shared when ownerSharedTripIDs drops t1")
+        XCTAssertTrue(coordA.pending.isEmpty)
+
+        // Case B: photo moves locally to a private trip before outgoingBatch() runs.
+        let localB = InMemorySyncLocalStore([secretPlace, t1, m1])
+        let coordB = SyncCoordinator(accounts: ownerAccounts, state: try SyncStateStore(folder: makeFolder()), database: .privateDatabase, space: .shared, local: localB)
+        let writerB = PhoneSyncWriter(
+            coordinator: coordB,
+            zone: .shared,
+            libraryWritePolicy: .stage3(isOwner: true, ownerSharedTripIDs: ["t1"])
+        )
+        writerB.shareTrips(["t1"], localRecords: Array(localB.records.values))
+        var moved = m1
+        moved["tripID"] = .reference("t-private")
+        localB.write(moved)
+        let batchB = coordB.outgoingBatch()
+        let savedKeysB: [SyncRecordKey] = batchB.compactMap { if case .save(_, _, _, let ch) = $0 { return ch.key }; return nil }
+        XCTAssertFalse(savedKeysB.contains(secretPlace.key), "Place must not leak into .shared after its photo moved to a private trip")
+        XCTAssertFalse(savedKeysB.contains(m1.key))
+    }
+
+    func testDayNoteAndPlaceNoteRejectIllegalQueuedMediaAndPlaceInStage3() {
+        final class QueuedStubZoneCopy: SyncZoneCopy {
+            let queuedRecords: [SyncRecordKey: SyncRecord]
+            init(_ records: [SyncRecord]) {
+                self.queuedRecords = Dictionary(records.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+            }
+            func isInZone(_ key: SyncRecordKey) -> Bool { false }
+            func zoneRecord(for key: SyncRecordKey) -> SyncRecord? { nil }
+            func isQueuedToSave(_ key: SyncRecordKey) -> Bool { queuedRecords[key] != nil }
+            func zoneDayKeys() -> Set<String> { [] }
+            func zonePlaceNoteKeys() -> Set<String> { [] }
+            func queuedRecord(for key: SyncRecordKey) -> SyncRecord? { queuedRecords[key] }
+            func queuedSaveRecords() -> [SyncRecord] { Array(queuedRecords.values) }
+        }
+
+        let rule = PhoneWriteRule(
+            accounts: ownerAccounts,
+            zone: .shared,
+            libraryWritePolicy: .stage3(isOwner: true, ownerSharedTripIDs: ["t-shared"])
+        )
+        var softDeletedPrivate = SyncFixtures.media("m-bad", trip: "t-private", place: "p-bad", day: "2026-09-09")
+        softDeletedPrivate["deletedAt"] = .date(SyncFixtures.at(10))
+        let unallowedPlace = SyncFixtures.place("p-bad", name: "Private Alley")
+        let illegalZone = QueuedStubZoneCopy([softDeletedPrivate, unallowedPlace])
+
+        XCTAssertFalse(rule.maySend(PhoneRuleFixtures.dayNote("dn-bad", day: "2026-09-09"), in: illegalZone))
+        XCTAssertFalse(rule.maySend(PhoneRuleFixtures.placeNote("pn-bad", placeKey: "private alley"), in: illegalZone))
+    }
+
+    func testMultiPassOfflinePhotoAndPlaceOnQueuedSharedTripAndNoCatchUpPlaceChurn() throws {
+        // Multi-pass offline save: pass 1 queues shared trip t1; pass 2 adds photo + new place on t1.
+        let t1 = SyncFixtures.trip("t1", name: "Offline Shared Trip")
+        let local = InMemorySyncLocalStore([t1])
+        let coord = SyncCoordinator(accounts: ownerAccounts, state: try SyncStateStore(folder: makeFolder()), database: .privateDatabase, space: .shared, local: local)
+        let writer = PhoneSyncWriter(
+            coordinator: coord,
+            zone: .shared,
+            libraryWritePolicy: .stage3(isOwner: true, ownerSharedTripIDs: ["t1"])
+        )
+        writer.saved([t1.key], deleted: [])
+        XCTAssertTrue(coord.isQueuedToSave(t1.key))
+
+        let p2 = SyncFixtures.place("p-second-pass", name: "Second Pass Cove")
+        let m2 = SyncFixtures.media("m-second-pass", trip: "t1", place: "p-second-pass", day: "2026-10-01")
+        local.write(p2)
+        local.write(m2)
+        writer.saved([p2.key, m2.key], deleted: [])
+        XCTAssertEqual(Set(coord.pending.keys(for: .save)), [t1.key, p2.key, m2.key])
+        XCTAssertEqual(coord.outgoingBatch().count, 3)
+
+        // Sync everything to server, then make a standalone local Place edit: catchUp must NOT enqueue it!
+        let server = InMemorySyncServer()
+        InMemorySyncDriver(coordinator: coord, server: server).send()
+        XCTAssertTrue(coord.pending.isEmpty)
+
+        var editedPlace = p2
+        editedPlace["name"] = .string("Standalone Place Rename")
+        editedPlace["updatedAt"] = .date(SyncFixtures.at(50))
+        local.write(editedPlace)
+        writer.catchUp(localRecords: Array(local.records.values))
+        XCTAssertTrue(coord.pending.isEmpty, "standalone Place edit must not be enqueued during catchUp")
+    }
+
     private func syntheticRecord(of type: SyncRecordType) -> SyncRecord {
         switch type {
         case .circleMeta:
