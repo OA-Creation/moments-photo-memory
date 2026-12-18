@@ -1298,6 +1298,15 @@ final class MacNotificationRouter {
         route(link)
         return true
     }
+
+    /// Parses a `moments://open/<PageLink path>` widget deep link and routes it
+    /// into the active window (or holds it until the window appears).
+    @discardableResult
+    func handleDeepLinkURL(_ url: URL) -> Bool {
+        guard let link = WidgetDeepLink.pageLink(from: url) else { return false }
+        route(link)
+        return true
+    }
 }
 
 extension Notification.Name {

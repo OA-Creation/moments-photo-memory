@@ -271,6 +271,63 @@ final class WidgetSnapshotWriterTests: XCTestCase {
         XCTAssertEqual(channel.suiteName, WidgetSnapshotWriter.testDefaultsSuiteName)
     }
 
+    func testWriteEpochAbortsStaleWriteAfterClearOrInvalidate() throws {
+        XCTAssertTrue(
+            tempRoot.standardizedFileURL.path.hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path),
+            "Test storage must stay inside temporaryDirectory"
+        )
+        final class ReloadBox: @unchecked Sendable {
+            private let lock = NSLock(); private(set) var count = 0
+            func inc() { lock.lock(); count += 1; lock.unlock() }
+        }
+        let reloads = ReloadBox()
+        let writer = WidgetSnapshotWriter(
+            containerURL: tempRoot, defaults: defaults, defaultsSuiteName: suiteName,
+            reloadTimelines: { reloads.inc() }
+        )
+        let now = Date(timeIntervalSince1970: 1_765_880_000)
+        let thumbJPEG = try XCTUnwrap(WidgetSnapshotWriter.prepareThumbnailJPEGData(from: makeSyntheticImage(width: 120, height: 90)))
+        let accountASnapshot = WidgetSnapshot(
+            generatedAt: now, calendarDayKey: "2026-12-17",
+            latestFromPartner: WidgetPartnerMomentItem(
+                id: "m-a", photoID: "p-a", memoryID: "m-a", authorInitial: "A",
+                partnerDisplayName: "PartnerA", memorySnippet: "Account A secret",
+                writtenAt: now, thumbnailFilename: "thumb-a.jpg"
+            )
+        )
+        let epochBeforeClear = writer.currentWriteEpoch
+        XCTAssertTrue(writer.write(snapshot: accountASnapshot, thumbnailDataByFilename: ["thumb-a.jpg": thumbJPEG], expectedEpoch: epochBeforeClear))
+        XCTAssertEqual(reloads.count, 1)
+        XCTAssertNotNil(WidgetSnapshotStoreReader.thumbnailURL(filename: "thumb-a.jpg", in: tempRoot))
+
+        // clearSnapshot() advances writeEpoch and removes files; a late stale write with the old epoch must abort.
+        writer.clearSnapshot()
+        XCTAssertEqual(reloads.count, 2)
+        XCTAssertNotEqual(writer.currentWriteEpoch, epochBeforeClear)
+        XCTAssertFalse(
+            writer.write(snapshot: accountASnapshot, thumbnailDataByFilename: ["thumb-a.jpg": thumbJPEG], expectedEpoch: epochBeforeClear),
+            "Stale write from before clearSnapshot() must be rejected under ioLock"
+        )
+        XCTAssertEqual(reloads.count, 2, "Rejected stale write must not trigger timeline reload")
+        XCTAssertNil(writer.readSnapshot())
+        XCTAssertNil(writer.readLockScreenSnapshot())
+        XCTAssertNil(WidgetSnapshotStoreReader.thumbnailURL(filename: "thumb-a.jpg", in: tempRoot))
+
+        // invalidatePendingWrites() advances writeEpoch without deleting a newer snapshot, blocking older writes.
+        let epochForAccountB = writer.currentWriteEpoch
+        let accountBSnapshot = WidgetSnapshot(
+            generatedAt: now.addingTimeInterval(60), calendarDayKey: "2026-12-17",
+            latestFromPartner: WidgetPartnerMomentItem(
+                id: "m-b", photoID: "p-b", memoryID: "m-b", authorInitial: "B",
+                partnerDisplayName: "PartnerB", memorySnippet: "Account B fresh", writtenAt: now
+            )
+        )
+        XCTAssertTrue(writer.write(snapshot: accountBSnapshot, expectedEpoch: epochForAccountB))
+        writer.invalidatePendingWrites()
+        XCTAssertFalse(writer.write(snapshot: accountASnapshot, expectedEpoch: epochForAccountB))
+        XCTAssertEqual(writer.readSnapshot()?.latestFromPartner?.memoryID, "m-b")
+    }
+
     private func makeJPEGWithGPSAndEXIF(width: Int, height: Int) throws -> Data {
         let image = makeSyntheticImage(width: width, height: height)
         let output = NSMutableData()

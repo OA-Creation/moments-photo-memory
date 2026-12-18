@@ -50,5 +50,8 @@ struct MomentsPhoneApp: App {
     private var root: some View {
         PhoneRootView(app: delegate.app)
             .task { await delegate.app.start() }
+            .onOpenURL { url in
+                _ = delegate.app.handleDeepLinkURL(url)
+            }
     }
 }

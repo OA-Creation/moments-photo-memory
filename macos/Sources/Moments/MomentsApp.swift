@@ -501,6 +501,7 @@ struct MomentsApp: App {
                         if let pendingLink = MacNotificationRouter.shared.consumePendingLink() {
                             Self.openPageLink(pendingLink, selection: selection, container: modelContainer)
                         }
+                        WidgetSnapshotCoordinator.shared.configure(container: modelContainer)
                         // Order pages, forwarded screenshots and the like that
                         // Photos did not mark as screenshots.
                         ScreenImageSweeper.shared.start(container: modelContainer)
@@ -540,6 +541,10 @@ struct MomentsApp: App {
                         _ = MacNotificationRouter.shared.consumePendingLink()
                         Self.openPageLink(link, selection: selection, container: modelContainer)
                     }
+                    .onOpenURL { url in
+                        _ = MacNotificationRouter.shared.handleDeepLinkURL(url)
+                    }
+                    .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                     // Builds Chapters ahead of time while the app is quiet,
                     // so the first visit reuses a finished build. The trigger lives in its own tiny view,
                     // so values that move on every import save re-evaluate
@@ -726,7 +731,21 @@ struct MomentsApp: App {
         let context = container.mainContext
         switch link {
         case .chapter(let chapterID):
-            selection.showTrip(chapterID)
+            guard chapterID != TimelineBuilder.unassignedTripID else { return }
+            let id = chapterID
+            var tripDesc = FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id }); tripDesc.fetchLimit = 1
+            if (try? context.fetch(tripDesc).first) != nil {
+                selection.showTrip(id)
+                return
+            }
+            let groupID = id.hasPrefix("chapter.") ? String(id.dropFirst("chapter.".count)) : id
+            guard !groupID.isEmpty else { return }
+            let chapterKind = UserGroup.Kind.chapter.rawValue
+            var groupDesc = FetchDescriptor<UserGroup>(predicate: #Predicate { $0.id == groupID && $0.kindRaw == chapterKind })
+            groupDesc.fetchLimit = 1
+            if let group = try? context.fetch(groupDesc).first {
+                selection.showTrip(group.chapterPageID)
+            }
         case .photo(let photoID):
             let id = photoID
             var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == id && $0.deletedAt == nil })
@@ -739,10 +758,21 @@ struct MomentsApp: App {
             let id = memoryID
             var descriptor = FetchDescriptor<Memory>(predicate: #Predicate { $0.id == id })
             descriptor.fetchLimit = 1
-            if let memory = try? context.fetch(descriptor).first,
-               let item = memory.mediaItem, item.deletedAt == nil {
-                selection.select(item.id)
-                selection.openViewer(item.id, in: [item.id])
+            if let memory = try? context.fetch(descriptor).first {
+                let item: MediaItem?
+                if let direct = memory.mediaItem, direct.deletedAt == nil {
+                    item = direct
+                } else if let mid = memory.mediaID {
+                    var itemDesc = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mid && $0.deletedAt == nil })
+                    itemDesc.fetchLimit = 1
+                    item = try? context.fetch(itemDesc).first
+                } else {
+                    item = nil
+                }
+                if let item {
+                    selection.select(item.id)
+                    selection.openViewer(item.id, in: [item.id], showInfo: true)
+                }
             }
         case .daily:
             guard dailyCirclesEnabled else { return }
