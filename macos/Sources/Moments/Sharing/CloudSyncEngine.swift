@@ -396,6 +396,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var onCircleZoneEnded: (@Sendable (_ circleID: String, _ zoneID: CKRecordZone.ID) -> Void)?
     private var onAccountChange: (@Sendable (_ engineForgotten: Bool) -> Void)?
     private var onArrivals: (@Sendable ([SyncArrival]) -> Void)?
+    /// Latest serialized `CKSyncEngine.State` seen in `.stateUpdate`, flushed to
+    /// newly joined `.circle` slots once their initial fetch finishes in `.didFetchChanges`.
+    private var lastEngineStateData: Data?
     /// Coalesces arrivals across multi-zone / multi-page fetch passes so catch-up
     /// emits one combined batch instead of firing per zone/page.
     private var fetchArrivalBatchDepth = 0
@@ -1313,14 +1316,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         let saved = loadFreshestEngineState()
         startedFromSavedState = saved != nil
-        for slot in slots {
-            let slotHadState = slot.state.engineState(for: scope) != nil
-            slot.status.catchingUp = slot.state.isCatchingUpAfterRestore
-            slot.status.isInitialFetch = !slotHadState
-            slot.announcesArrivals = canAnnounceSlot(slot) && slotHadState && !slot.status.catchingUp
-            slot.coordinator.zoneIsComplete = false
-            slot.fetchedSinceStart = false
-        }
+        initializeSlotsForStart()
         let configuration = CKSyncEngine.Configuration(database: database, stateSerialization: saved, delegate: self)
         let engine = CKSyncEngine(configuration)
         self.engine = engine
@@ -2296,6 +2292,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         engine = nil
         engineGeneration &+= 1
+        lastEngineStateData = nil
         directReadSharedGate.reset()
         if isScaleEnabled && libraryOwesASave { _ = saveLocal() }
         for slot in slots {
@@ -2453,6 +2450,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         engine = nil
         engineGeneration &+= 1
+        lastEngineStateData = nil
         for slot in slots {
             slot.inFlight.removeAll()
             slot.registrationInFlight = nil
@@ -2484,11 +2482,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     try slot.coordinator.flush()
                 }
                 let data = try JSONEncoder().encode(update.stateSerialization)
-                for slot in slots {
-                    if slot.space == .circle, slot.status.isInitialFetch { continue }
-                    try slot.state.saveEngineState(data, for: scope)
-                    slot.troubles.savedHere(applied: false)
-                }
+                try persistEngineState(data)
                 publishIfTroubleChanged()
             } catch {
                 noteLocalFailure(error)
@@ -2723,7 +2717,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 let zoneFetched = !slot.zoneFetchFailed && (slot.engineReadTheZone || slot.fetchedSinceStart)
                 slot.coordinator.zoneIsComplete = zoneFetched
                 if zoneFetched {
-                    slot.status.isInitialFetch = false
+                    finishInitialFetchIfNeeded(for: slot)
                     engineFetchedTheZone(for: slot)
                     fetchFinished(for: slot)
                     if slot.kind == .partnerShared, slot.state.isConfirmingShareAfterRestore {
@@ -4164,10 +4158,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     /// Test-only helper: simulates `.didFetchChanges` completing for `zoneID`,
-    /// flipping `isInitialFetch` off and enabling `announcesArrivals` for eligible slots.
+    /// flipping `isInitialFetch` off, flushing cached engine state to circle slots,
+    /// and enabling `announcesArrivals` for eligible slots.
     func testCompleteFetchPass(forZoneID zoneID: CKRecordZone.ID) {
         guard let slot = slotsByZoneID[zoneID] else { return }
-        slot.status.isInitialFetch = false
+        finishInitialFetchIfNeeded(for: slot)
         slot.coordinator.zoneIsComplete = true
         slot.formats?.fetchFromStartCompleted()
         if canAnnounceSlot(slot) {
@@ -4177,10 +4172,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     /// Test-only helper: simulates `.stateUpdate` persistence across slots.
     func testPersistEngineState(_ data: Data) throws {
-        for slot in slots {
-            if slot.space == .circle, slot.status.isInitialFetch { continue }
-            try slot.state.saveEngineState(data, for: scope)
-        }
+        try persistEngineState(data)
+    }
+
+    /// Test-only helper: runs the exact slot-initialization pass from `start()`
+    /// so tests can verify restart state without a live `CKDatabase`.
+    func testInitializeSlotsForStart() {
+        initializeSlotsForStart()
     }
 
     /// Test-only helper: triggers `circleZoneEnded(slot:)` without awaiting async unregistration.
@@ -4485,6 +4483,35 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             return slot.state.isZonePendingDeletion
         case .sharedDatabase:
             return slot.fetchedSinceStart || slot.directReadToken.load() != nil || slot.directReadToken.expired
+        }
+    }
+
+    private func initializeSlotsForStart() {
+        for slot in slots {
+            let slotHadState = slot.state.engineState(for: scope) != nil
+            slot.status.catchingUp = slot.state.isCatchingUpAfterRestore
+            slot.status.isInitialFetch = !slotHadState
+            slot.announcesArrivals = canAnnounceSlot(slot) && slotHadState && !slot.status.catchingUp
+            slot.coordinator.zoneIsComplete = false
+            slot.fetchedSinceStart = false
+        }
+    }
+
+    private func persistEngineState(_ data: Data) throws {
+        lastEngineStateData = data
+        for slot in slots {
+            if slot.space == .circle, slot.status.isInitialFetch { continue }
+            try slot.state.saveEngineState(data, for: scope)
+            slot.troubles.savedHere(applied: false)
+        }
+    }
+
+    private func finishInitialFetchIfNeeded(for slot: ZoneSlot) {
+        let wasInitialFetch = slot.status.isInitialFetch
+        slot.status.isInitialFetch = false
+        if wasInitialFetch, slot.space == .circle, let stateData = lastEngineStateData {
+            try? slot.state.saveEngineState(stateData, for: scope)
+            slot.troubles.savedHere(applied: false)
         }
     }
 

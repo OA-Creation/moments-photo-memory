@@ -357,4 +357,54 @@ final class DailyCircleArrivalEngineTests: XCTestCase {
         XCTAssertEqual(batches[0][0].circleName, "Hikers")
         XCTAssertTrue(batches[0][0].isCircle)
     }
+
+    @MainActor
+    func testInitialFetchCircleFlushesCachedEngineStateOnDidFetchChangesSoRestartAnnouncesImmediately() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let circleID = "c-flush"
+        let zoneID = circleZoneID(circleID)
+        let circleFolder = dir("circle-flush-state")
+        container.mainContext.insert(DailyCircle(
+            id: circleID, zoneName: zoneID.zoneName, zoneOwnerName: zoneID.ownerName,
+            isSharedDatabase: true, name: "Book Club", kind: .group,
+            ownerAccountID: "_friendOwner", createdAt: t0, updatedAt: t0
+        ))
+        try container.mainContext.save()
+
+        let engine1 = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("shared-flush"))],
+            accounts: accounts, previews: SharedPreviewFiles(folder: dir("previews-flush")),
+            dailyCirclesEnabled: { true }
+        )
+        _ = try await engine1.registerCircleSlot(.init(kind: .circle(id: circleID), zoneID: zoneID, stateFolder: circleFolder))
+
+        // .stateUpdate during initial fetch caches state in memory without contaminating disk yet.
+        let serializedToken = Data("ck-state-v1".utf8)
+        try await engine1.testPersistEngineState(serializedToken)
+        let diskStore = try SyncStateStore(folder: circleFolder)
+        XCTAssertNil(diskStore.engineState(for: .sharedDatabase), "must not persist circle state before initial fetch finishes")
+
+        // .didFetchChanges finishes initial fetch and flushes cached engine state to disk.
+        await engine1.testCompleteFetchPass(forZoneID: zoneID)
+        XCTAssertEqual(diskStore.engineState(for: .sharedDatabase), serializedToken, "didFetchChanges must flush cached engine state to newly fetched circle slot")
+
+        // Next app launch constructs a fresh engine on the same folder: start() must see saved state and announce immediately.
+        let engine2 = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [.init(kind: .circle(id: circleID), zoneID: zoneID, stateFolder: circleFolder)],
+            accounts: accounts, previews: SharedPreviewFiles(folder: dir("previews-flush")),
+            dailyCirclesEnabled: { true }
+        )
+        let received = OSAllocatedUnfairLock<[[SyncArrival]]>(initialState: [])
+        await engine2.setArrivalsHandler { batch in received.withLock { $0.append(batch) } }
+        await engine2.testInitializeSlotsForStart()
+        let announcingOnRestart = await engine2.testIsAnnouncingArrivals(forZoneID: zoneID)
+        XCTAssertTrue(announcingOnRestart, "restarted engine must announce circle arrivals immediately without re-fetching from scratch")
+
+        let launchMoment = try makeCircleMomentCK(id: "dm-next-launch", authorID: "_friend1", authorName: "Ajie", remark: "Next morning", zoneID: zoneID)
+        await engine2.testApplyFetched(modifications: [launchMoment])
+        XCTAssertEqual(received.withLock { $0.flatMap { $0 }.map(\.recordID) }, ["dm-next-launch"])
+    }
 }
