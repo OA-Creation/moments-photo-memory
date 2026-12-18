@@ -205,6 +205,107 @@ final class ChaptersBlindBoxTests: XCTestCase {
         XCTAssertFalse(onDisplayB.allowsEpigraph)
     }
 
+    // MARK: - Mac Chapter Slideshow (Must-Fix #3)
+
+    func testChapterSlideshowMasksSealedPartnerCaptionAndEndQuoteWhenFlagOn() throws {
+        let secret = "SlideshowSecretBlindBoxCaption"
+        let openText = "SlideshowOpenPartnerCaption"
+        let unlockedPartnerText = "SlideshowUnlockedPartnerCaption"
+        let ownUnlockText = "SlideshowViewerOwnCaption"
+
+        let sealedSnap = TimelineItemSnapshot(
+            id: "slide-sealed",
+            date: baseDate,
+            memories: [
+                TimelineMemorySnippet(
+                    id: "slide-sealed-0",
+                    text: secret,
+                    authorRaw: MemoryAuthor.partner.rawValue,
+                    isOwn: false,
+                    memoryID: "sm-sealed",
+                    isSealedUntilBothWritten: true
+                ),
+            ]
+        )
+        let openSnap = TimelineItemSnapshot(
+            id: "slide-open",
+            date: baseDate.addingTimeInterval(60),
+            memories: [
+                TimelineMemorySnippet(
+                    id: "slide-open-0",
+                    text: openText,
+                    authorRaw: MemoryAuthor.partner.rawValue,
+                    isOwn: false,
+                    memoryID: "sm-open",
+                    isSealedUntilBothWritten: false
+                ),
+            ]
+        )
+        let unlockedSnap = TimelineItemSnapshot(
+            id: "slide-unlocked",
+            date: baseDate.addingTimeInterval(120),
+            memories: [
+                TimelineMemorySnippet(
+                    id: "slide-unlocked-0",
+                    text: unlockedPartnerText,
+                    authorRaw: MemoryAuthor.partner.rawValue,
+                    isOwn: false,
+                    memoryID: "sm-unlocked",
+                    isSealedUntilBothWritten: true
+                ),
+                TimelineMemorySnippet(
+                    id: "slide-unlocked-1",
+                    text: ownUnlockText,
+                    authorRaw: MemoryAuthor.me.rawValue,
+                    isOwn: true,
+                    memoryID: "sm-own"
+                ),
+            ]
+        )
+
+        let sealedOnlyTrip = makeTrip(id: "trip-slide-sealed-only", items: [sealedSnap])
+        let mixedTrip = makeTrip(id: "trip-slide-mixed", items: [sealedSnap, openSnap, unlockedSnap])
+
+        // Flag off: byte-identical to main (sealed text enters partnerCaption and endQuote).
+        let offInputs = MacChapterSlideshowModel.buildInputs(
+            trip: sealedOnlyTrip, coverID: nil, itemByID: [:], collectionMemories: [],
+            shortlistIDs: [], personIDsByPhoto: [:], relations: PersonRelations(),
+            stackIDForPhoto: { _ in nil }, ritualsEnabled: false
+        )
+        XCTAssertEqual(offInputs.entriesByID["slide-sealed"]?.partnerCaption, secret)
+        XCTAssertEqual(offInputs.entriesByID["slide-sealed"]?.hasMaskedPartnerMemory, false)
+        XCTAssertEqual(offInputs.candidates.first?.partnerCaption, secret)
+        XCTAssertEqual(offInputs.endQuote, secret)
+
+        // Flag on (sealed-only chapter): partnerCaption nil (never sent to TranslatedTextBlock),
+        // hasMaskedPartnerMemory true, and endQuote is nil (never exposes secret or placeholder).
+        let onSealedOnly = MacChapterSlideshowModel.buildInputs(
+            trip: sealedOnlyTrip, coverID: nil, itemByID: [:], collectionMemories: [],
+            shortlistIDs: [], personIDsByPhoto: [:], relations: PersonRelations(),
+            stackIDForPhoto: { _ in nil }, ritualsEnabled: true
+        )
+        XCTAssertNil(onSealedOnly.entriesByID["slide-sealed"]?.partnerCaption)
+        XCTAssertEqual(onSealedOnly.entriesByID["slide-sealed"]?.hasMaskedPartnerMemory, true)
+        XCTAssertNil(onSealedOnly.candidates.first?.partnerCaption)
+        XCTAssertNil(onSealedOnly.endQuote)
+
+        // Flag on (mixed chapter): sealed slide stays masked, open & unlocked slides show captions,
+        // and endQuote skips the sealed photo and picks the next unmasked photo quote.
+        let onMixed = MacChapterSlideshowModel.buildInputs(
+            trip: mixedTrip, coverID: nil, itemByID: [:], collectionMemories: [],
+            shortlistIDs: [], personIDsByPhoto: [:], relations: PersonRelations(),
+            stackIDForPhoto: { _ in nil }, ritualsEnabled: true
+        )
+        XCTAssertNil(onMixed.entriesByID["slide-sealed"]?.partnerCaption)
+        XCTAssertEqual(onMixed.entriesByID["slide-sealed"]?.hasMaskedPartnerMemory, true)
+        XCTAssertEqual(onMixed.entriesByID["slide-open"]?.partnerCaption, openText)
+        XCTAssertEqual(onMixed.entriesByID["slide-open"]?.hasMaskedPartnerMemory, false)
+        XCTAssertEqual(onMixed.entriesByID["slide-unlocked"]?.partnerCaption, unlockedPartnerText)
+        XCTAssertEqual(onMixed.entriesByID["slide-unlocked"]?.ownCaption, ownUnlockText)
+        XCTAssertEqual(onMixed.entriesByID["slide-unlocked"]?.hasMaskedPartnerMemory, false)
+        XCTAssertEqual(onMixed.endQuote, openText)
+    }
+
     // MARK: - TripMemoryLines Translation Queue & ChapterCoverPicking
 
     func testChapterTranslationQueueAndCoverWordsSkipSealedPartnerMemoriesWhenFlagOn() {
