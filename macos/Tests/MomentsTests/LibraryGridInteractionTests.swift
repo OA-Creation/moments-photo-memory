@@ -199,4 +199,27 @@ final class LibraryGridInteractionTests: XCTestCase {
         XCTAssertEqual(didChangeNotifications, 3)
         XCTAssertEqual(defaults.integer(forKey: LibraryThumbnailSize.storageKey), 8)
     }
+
+    func testZoomControlCompactsOnlyInNarrowWindows() {
+        // 900–1139 pt windows compact the slider, Filter, and Grid-mode picker so Search stays expanded.
+        XCTAssertTrue(LibraryZoomControl.isCompactToolbar(forWindowWidth: 900))
+        XCTAssertTrue(LibraryZoomControl.isCompactToolbar(forWindowWidth: 1139))
+        XCTAssertEqual(LibraryZoomControl.sliderWidth(forWindowWidth: 900), 44)
+        XCTAssertTrue(LibraryZoomControl.usesCompactBrowseModeSegments(forWindowWidth: 900, showsZoomControl: true))
+        XCTAssertFalse(LibraryZoomControl.usesCompactBrowseModeSegments(forWindowWidth: 900, showsZoomControl: false))
+        XCTAssertFalse(LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: 900, showsZoomControl: true))
+        XCTAssertFalse(LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: 900, showsZoomControl: false))
+
+        // 1140+ pt restores the 90 pt slider, full text segments, and .principal in Calendar mode.
+        XCTAssertFalse(LibraryZoomControl.isCompactToolbar(forWindowWidth: 0))
+        XCTAssertFalse(LibraryZoomControl.isCompactToolbar(forWindowWidth: 1140))
+        XCTAssertEqual(LibraryZoomControl.sliderWidth(forWindowWidth: 1140), 90)
+        XCTAssertFalse(LibraryZoomControl.usesCompactBrowseModeSegments(forWindowWidth: 1140, showsZoomControl: true))
+        XCTAssertTrue(LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: 1140, showsZoomControl: false))
+        XCTAssertFalse(LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: 1140, showsZoomControl: true))
+
+        // Wide Grid windows (1360+ pt, plus unmeasured 0) keep .principal centered beside the 90 pt slider.
+        XCTAssertTrue(LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: 0, showsZoomControl: true))
+        XCTAssertTrue(LibraryZoomControl.usesPrincipalBrowseMode(forWindowWidth: 1360, showsZoomControl: true))
+    }
 }

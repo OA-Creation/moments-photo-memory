@@ -282,6 +282,34 @@ actor OwnPreviewTransport {
         }
     }
 
+    /// iPhone append-only preview upload: never lists `moments-own-previews` and never prunes/deletes.
+    @discardableResult
+    func uploadOwnPhonePreviews(mediaIDs: Set<String>) async -> Set<String> {
+        let targets = mediaIDs.filter { !$0.isEmpty && !SharedPreview.isOnDemandMediaKey($0) }.sorted()
+        guard !targets.isEmpty, !storageHold.holds(now: now()), !(now() < retryNotBefore) else { return [] }
+        if !zoneEnsured {
+            do { try await backend.ensureZone(zoneID); zoneEnsured = true }
+            catch { handleCloudError(error, label: "own-preview-zone-create-failed"); return [] }
+        }
+        var uploaded = Set<String>(), batch: [CKRecord] = [], mediaByName: [String: String] = [:]
+        func flushBatch() async -> Bool {
+            guard !batch.isEmpty else { return true }
+            let records = batch; batch.removeAll(keepingCapacity: true)
+            let outcome = await uploadBatch(records)
+            for name in outcome.savedNames { if let id = mediaByName[name] { uploaded.insert(id) } }
+            return outcome.shouldContinue
+        }
+        for mediaID in targets {
+            if Task.isCancelled || storageHold.holds(now: now()) || now() < retryNotBefore { break }
+            let name = recordNameByMediaID[mediaID] ?? { let c = Self.recordName(mediaID: mediaID, key: nameKey); recordNameByMediaID[mediaID] = c; return c }()
+            guard let ckRecord = buildUploadRecord(name: name, mediaID: mediaID) else { continue }
+            mediaByName[name] = mediaID; batch.append(ckRecord)
+            if batch.count >= uploadBatchSize, !(await flushBatch()) { return uploaded }
+        }
+        if !Task.isCancelled, !storageHold.holds(now: now()), !(now() < retryNotBefore) { _ = await flushBatch() }
+        return uploaded
+    }
+
     /// iPhone/Mac-side: fetches one preview on demand by keyed `CKRecord.ID`,
     /// deduplicating concurrent requests for the same `mediaID`, and writes it
     /// to ``SharedPreviewFiles``.

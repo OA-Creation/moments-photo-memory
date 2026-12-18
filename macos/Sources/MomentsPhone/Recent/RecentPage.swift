@@ -791,6 +791,8 @@ private struct RecentPageContent: View {
         var libraryPhotoByCloudID: [String: RecentLibraryPhotoLink] = [:]
         let memoryDates: [String: Date] = actions.memoryUpdatedDates()
         let commentsByMemory: [String: [PhoneComment]] = actions.commentsByMemoryID()
+        let voicesByPhoto: [String: [PhoneActions.PhoneVoiceRecord]] = actions.voiceRecordsByPhotoID()
+        let voiceEnabled: Bool = actions.isVoiceMemoriesEnabled
         let mediaIndex: PhoneRecentMediaIndex = actions.recentMediaIndex()
         var localIDsByMediaID: [String: [String]] = [:]
         localIDsByMediaID.reserveCapacity(mediaIndex.mediaIDByLocalID.count)
@@ -848,7 +850,9 @@ private struct RecentPageContent: View {
                     chapterName: chapter.name,
                     chapterStartDate: chapter.startDate,
                     memoryDates: memoryDates,
-                    commentsByMemory: commentsByMemory
+                    commentsByMemory: commentsByMemory,
+                    voicesByPhotoID: voicesByPhoto,
+                    voiceMemoriesEnabled: voiceEnabled
                 ))
             }
 
@@ -955,11 +959,15 @@ enum PhoneRecentBlindBoxSupport {
         chapterStartDate: Date?,
         memoryDates: [String: Date],
         commentsByMemory: [String: [PhoneComment]],
-        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+        voicesByPhotoID: [String: [PhoneActions.PhoneVoiceRecord]] = [:],
+        ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled,
+        voiceMemoriesEnabled: Bool = VoiceMemoriesFlag.isEnabled
     ) -> [RecentActivityInput] {
         var activities: [RecentActivityInput] = []
+        var photoHasMaskedPartnerMemory = false
         for memory in photo.memories {
             let masked = photo.isMasked(memory, surface: .recentFeed, enabled: ritualsEnabled)
+            if !memory.isOwn && masked { photoHasMaskedPartnerMemory = true }
             let resolvedMemoryID: String = memory.memoryID.isEmpty ? memory.id : memory.memoryID
             if !memory.isOwn {
                 let writtenAt: Date? = memory.memoryID.isEmpty ? nil : memoryDates[memory.memoryID]
@@ -988,6 +996,24 @@ enum PhoneRecentBlindBoxSupport {
                 chapterName: chapterName,
                 photoID: photo.id
             ))
+        }
+        if voiceMemoriesEnabled {
+            for voice in (voicesByPhotoID[photo.id] ?? []) where !voice.isOwn {
+                activities.append(RecentActivityInput(
+                    id: "voice-\(voice.id)",
+                    kind: .voiceMemory,
+                    isOwn: false,
+                    chapterID: chapterID,
+                    chapterName: chapterName,
+                    photoID: photo.id,
+                    memoryID: "",
+                    text: photoHasMaskedPartnerMemory ? BlindBoxVisibility.sealedPartnerPlaceholder : (voice.transcript ?? ""),
+                    writtenAt: voice.createdAt,
+                    sortDate: photo.date ?? chapterStartDate,
+                    isMasked: photoHasMaskedPartnerMemory,
+                    voiceDurationSeconds: photoHasMaskedPartnerMemory ? nil : voice.durationSeconds
+                ))
+            }
         }
         return activities
     }

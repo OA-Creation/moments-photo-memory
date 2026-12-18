@@ -117,7 +117,7 @@ enum RecentUpdateTranslationSupport {
 
     static func context(for item: RecentUpdateRow.Single) -> TranslationContext {
         TranslationContext(
-            authorRoleDescription: item.kind == .memory ? "partner memory" : "partner reply",
+            authorRoleDescription: item.kind == .memory ? "partner memory" : (item.kind == .voiceMemory ? "partner voice memory" : "partner reply"),
             coarsePlaceName: item.chapterName.isEmpty ? nil : item.chapterName
         )
     }
@@ -229,6 +229,37 @@ struct RecentUpdateRowView: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("recent.update.preview.masked")
+            } else if item.kind == .voiceMemory {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "waveform").font(.caption2.weight(.semibold)).accessibilityHidden(true)
+                            Text(verbatim: VoiceMemoryRules.formatDuration(item.voiceDurationSeconds ?? 0))
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                        }
+                        .foregroundStyle(Paper.partner)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                        .background(Paper.partner.opacity(0.12), in: Capsule())
+                        .accessibilityIdentifier("recent.update.voiceChip")
+                        if !item.chapterName.isEmpty {
+                            Text(verbatim: item.chapterName).font(.caption).foregroundStyle(Paper.muted).lineLimit(1)
+                        }
+                    }
+                    if !item.preview.isEmpty {
+                        TranslatedTextBlock(
+                            itemID: item.id, text: item.preview, author: .partner, glossary: glossary,
+                            presentation: RecentUpdateTranslationSupport.presentation(isAccessibilitySize: dynamicTypeSize.isAccessibilitySize),
+                            font: PaperType.comment, foregroundStyle: Paper.muted, lineSpacing: 0,
+                            translationContext: { RecentUpdateTranslationSupport.context(for: item) },
+                            accessibilityIDPrefix: "recent.update.preview"
+                        )
+                        .multilineTextAlignment(.leading).truncationMode(.tail)
+                    } else {
+                        Text("Ambient sound · Tap to listen", tableName: "Voice")
+                            .font(.caption).foregroundStyle(Paper.muted).lineLimit(1)
+                            .accessibilityIdentifier("recent.update.voiceAmbient")
+                    }
+                }
             } else {
                 TranslatedTextBlock(
                     itemID: item.id,
@@ -294,6 +325,8 @@ struct RecentUpdateRowView: View {
                 return String(localized: "\(partnerName) replied to your memory")
             case .reply:
                 return String(localized: "\(partnerName) replied to you")
+            case .voiceMemory:
+                return String(localized: "\(partnerName) left a voice memory", table: "Voice")
             }
         case .chapterSummary(let summary):
             let count: Int = summary.count
@@ -499,6 +532,8 @@ struct RecentPartnerToastView: View {
                 return String(localized: "\(partnerName) replied to your memory")
             case .reply:
                 return String(localized: "\(partnerName) replied to you")
+            case .voiceMemory:
+                return String(localized: "\(partnerName) left a new voice memory", table: "Voice")
             }
         }
         return String(localized: "\(partnerName) wrote \(arrival.count) new memories")

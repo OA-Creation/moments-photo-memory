@@ -644,6 +644,10 @@ enum SyncModelCoding {
             let ids = CrossDeviceSyncKeys.decodeStringSet(rawValue)
             return ids.isEmpty ? nil : CrossDeviceSyncKeys.encodeStringSet(Array(ids))
         }
+        if key == CrossDeviceSyncKeys.ownerSharingScopeKey {
+            return CrossDeviceSyncKeys.decodeOwnerSharingScope(rawValue)
+                .flatMap(CrossDeviceSyncKeys.encodeOwnerSharingScope)
+        }
         if let boolValue = rawValue as? Bool {
             return boolValue ? "true" : "false"
         }
@@ -894,9 +898,11 @@ enum CrossDeviceSyncKeys {
     static let partnerMomentsAlbumCloudIDKey = "moments.partner.momentsAlbumCloudID"
     static let personRecipientBindingsKey = PeopleDecisionKeys.recipientBindings
     static let capsuleOpenedIDsKey = SyncMerger.capsuleOpenedIDsDecisionKey
+    static let ownerSharingScopeKey = SyncMerger.ownerSharingScopeDecisionKey
     static let syncedDecisionRecordPrefix = "moments.decision:"
     static let personRecipientBindingsRecordID = syncedDecisionRecordPrefix + personRecipientBindingsKey
     static let capsuleOpenedIDsRecordID = SyncMerger.capsuleOpenedIDsRecordID
+    static let ownerSharingScopeRecordID = SyncMerger.ownerSharingScopeRecordID
     static let photosCloudIDShardCount = 32
     static let partnerAssetBindingShardCount = 32
 
@@ -954,6 +960,7 @@ enum CrossDeviceSyncKeys {
         return key == TripCoverChoice.defaultsKey
             || key == TripCoverFocusChoice.defaultsKey
             || key == recentReadActivityIDs
+            || key == ownerSharingScopeKey
             || key == partnerAutoSaveToPhotosKey
             || key == partnerMomentsAlbumCloudIDKey
             || key.hasPrefix(recentDraftPrefix)
@@ -986,6 +993,43 @@ enum CrossDeviceSyncKeys {
             return Set(decoded.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
         }
         return Set(trimmed.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+    }
+
+    static func encodeOwnerSharingScope(_ ledger: OwnerSharingScopeLedger) -> String? {
+        SyncMerger.encodeOwnerSharingScope(ledger)
+    }
+
+    static func decodeOwnerSharingScope(_ raw: Any?) -> OwnerSharingScopeLedger? {
+        if let s = raw as? String { return SyncMerger.decodeOwnerSharingScope(s) }
+        if let data = raw as? Data { return SyncMerger.decodeOwnerSharingScope(String(data: data, encoding: .utf8)) }
+        return nil
+    }
+
+    static func loadOwnerSharingScope(in context: ModelContext) -> OwnerSharingScopeLedger? {
+        let key = ownerSharingScopeKey
+        guard let row = try? SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) else { return nil }
+        return decodeOwnerSharingScope(LibraryDecisions.decode(row.value))
+    }
+
+    @discardableResult
+    static func saveOwnerSharingScope(_ ledger: OwnerSharingScopeLedger, in context: ModelContext, updatedAt: Date = .now) throws -> Bool {
+        guard let encoded = encodeOwnerSharingScope(ledger), let data = LibraryDecisions.encode(encoded) else { return false }
+        let key = ownerSharingScopeKey
+        if let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) {
+            existing.value = data
+            if existing.updatedAt < updatedAt { existing.updatedAt = updatedAt }
+        } else {
+            context.insert(LocalDecision(key: key, value: data, updatedAt: updatedAt))
+        }
+        return true
+    }
+
+    @discardableResult
+    static func clearOwnerSharingScope(in context: ModelContext) throws -> Bool {
+        let key = ownerSharingScopeKey
+        guard let existing = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) else { return false }
+        context.delete(existing)
+        return true
     }
 
     static func encodeStringMap(_ map: [String: String]) -> String? {

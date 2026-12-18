@@ -1069,6 +1069,7 @@ struct LibraryFilterPublisher: View {
 /// toolbar, right of the page's +. It opens the chips in a popover and shows
 /// how many are on.
 struct LibraryFilterToolbarButton: View {
+    var compact = false
     private let filters = LibraryFilterState.shared
     @Environment(ClampedPopoverState.self) private var filterPopover: ClampedPopoverState?
 
@@ -1088,14 +1089,22 @@ struct LibraryFilterToolbarButton: View {
         Button {
             filterPopover?.toggle(triggerIdentifier: "toolbar.filter")
         } label: {
-            Label(
-                activeCount == 0 ? String(localized: "Filter") : String(format: String(localized: "Filter (%lld)"), activeCount),
-                systemImage: "line.3.horizontal.decrease"
-            )
-            .labelStyle(.titleAndIcon)
-            .foregroundStyle(activeCount == 0 ? Paper.ink : Paper.accent)
+            if compact && activeCount == 0 {
+                Image(systemName: "line.3.horizontal.decrease")
+                    .foregroundStyle(Paper.ink)
+            } else {
+                Label(
+                    compact
+                        ? "\(activeCount)"
+                        : (activeCount == 0 ? String(localized: "Filter") : String(format: String(localized: "Filter (%lld)"), activeCount)),
+                    systemImage: "line.3.horizontal.decrease"
+                )
+                .labelStyle(.titleAndIcon)
+                .foregroundStyle(activeCount == 0 ? Paper.ink : Paper.accent)
+            }
         }
         .help(String(localized: "Filter by place, chapter, date, memory or person"))
+        .accessibilityLabel(activeCount == 0 ? String(localized: "Filter") : String(format: String(localized: "Filter (%lld)"), activeCount))
         .accessibilityValue(String(activeCount))
         .accessibilityIdentifier("toolbar.filter")
     }

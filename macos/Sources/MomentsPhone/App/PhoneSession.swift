@@ -1,3 +1,6 @@
+#if DEBUG
+import AVFoundation
+#endif
 import CloudKit
 import CoreGraphics
 import Foundation
@@ -69,6 +72,7 @@ final class PhoneSession {
     /// Something asked again while a question was out, whose answer may
     /// predate it (a sign-in in Settings): ask once more after that answer.
     private var asksOnceMore = false
+    private var isRunningSharingExit = false
 
     #if DEBUG
     private init(
@@ -89,6 +93,11 @@ final class PhoneSession {
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         translationSessionHost: TranslationSessionHostController,
         translationCoordinator: TranslationCoordinator,
+        voiceAudioStore: VoiceAudioStore? = nil,
+        voiceRecorder: VoiceRecorder? = nil,
+        voicePlayer: VoicePlayer? = nil,
+        voiceTranscriber: VoiceTranscriber? = nil,
+        voiceMicPermission: PhoneMicrophonePermissionClient = .live,
         demo: DemoSeeder.SharedChapters?
     ) {
         self.container = container
@@ -127,6 +136,11 @@ final class PhoneSession {
             notes: notes,
             autosaveDelay: autosaveDelay,
             commentDraftsDefaults: commentDraftsDefaults,
+            voiceAudioStore: voiceAudioStore,
+            voiceRecorder: voiceRecorder,
+            voicePlayer: voicePlayer,
+            voiceTranscriber: voiceTranscriber,
+            voiceMicPermission: voiceMicPermission,
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
@@ -136,9 +150,7 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         exportService = PhoneExportService(container: container, store: store, shelf: shelf, thumbnails: thumbnails)
-        status.onRetryJoining = { [weak self] in
-            await self?.retryJoining()
-        }
+        wireSharingStatus()
     }
     #else
     private init(
@@ -157,7 +169,8 @@ final class PhoneSession {
         dailyDefaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         translationSessionHost: TranslationSessionHostController,
-        translationCoordinator: TranslationCoordinator
+        translationCoordinator: TranslationCoordinator,
+        voiceAudioStore: VoiceAudioStore? = nil
     ) {
         self.container = container
         self.store = store
@@ -194,6 +207,7 @@ final class PhoneSession {
             notes: notes,
             autosaveDelay: autosaveDelay,
             commentDraftsDefaults: commentDraftsDefaults,
+            voiceAudioStore: voiceAudioStore,
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
@@ -203,11 +217,42 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         exportService = PhoneExportService(container: container, store: store, shelf: shelf, thumbnails: thumbnails)
-        status.onRetryJoining = { [weak self] in
-            await self?.retryJoining()
-        }
+        wireSharingStatus()
     }
     #endif
+
+    private func wireSharingStatus() {
+        status.onRetryJoining = { [weak self] in await self?.retryJoining() }
+        guard let sharing else { return }
+        status.onUnsentChanges = { [weak sharing] in await sharing?.unsentChanges() ?? 0 }
+        status.onLeave = { [weak self, weak sharing] sendingFirst in
+            guard let self, let sharing, !self.isRunningSharingExit else { return }
+            self.isRunningSharingExit = true
+            defer { self.isRunningSharingExit = false }
+            await sharing.leave(sendingFirst: sendingFirst)
+            self.syncSharedChapterIDs()
+            await self.shelf.refresh()
+        }
+        status.onStopSharing = { [weak self, weak sharing] in
+            guard let self, let sharing, !self.isRunningSharingExit else { return }
+            self.isRunningSharingExit = true
+            defer { self.isRunningSharingExit = false }
+            await sharing.stopSharing()
+            self.syncSharedChapterIDs()
+            await self.shelf.refresh()
+        }
+        status.onSetTripShared = { [weak self, weak sharing] tripID, shared in
+            guard let self, let sharing, !self.isRunningSharingExit else { return }
+            if !shared, !sharing.sharedTripIDs.contains(tripID) { return }
+            sharing.setTrip(tripID, shared: shared)
+            self.syncSharedChapterIDs()
+        }
+        status.onPrepareShareInvitation = { [weak self, weak sharing] tripIDs in
+            guard let self, let sharing, !self.isRunningSharingExit else { return }
+            _ = await sharing.shareForInvitation(tripIDs: tripIDs)
+            self.syncSharedChapterIDs()
+        }
+    }
 
     private static func makeDailyStore(
         container: ModelContainer, shelf: ChapterShelf, status: PhoneStatus, sharing: SharingController?,
@@ -348,6 +393,8 @@ final class PhoneSession {
         let dailySendPendingURL = DailySendQueue.pendingStoreURL(
             accountFolder: library.folder.appending(path: "Sync", directoryHint: .isDirectory)
         )
+        let resolvedVoiceAudioStore: VoiceAudioStore = library.folder.standardizedFileURL == MomentsPersistence.defaultStoreFolder().standardizedFileURL
+            ? .shared : VoiceAudioStore(storeFolder: library.folder, platform: .iOS)
         #if DEBUG
         let session = PhoneSession(
             container: container,
@@ -365,6 +412,7 @@ final class PhoneSession {
             dailyCirclesEnabled: resolvedDailyCirclesEnabled,
             translationSessionHost: translationSessionHost,
             translationCoordinator: translationCoordinator,
+            voiceAudioStore: resolvedVoiceAudioStore,
             demo: nil
         )
         #else
@@ -383,7 +431,8 @@ final class PhoneSession {
             dailyDefaults: defaults,
             dailyCirclesEnabled: resolvedDailyCirclesEnabled,
             translationSessionHost: translationSessionHost,
-            translationCoordinator: translationCoordinator
+            translationCoordinator: translationCoordinator,
+            voiceAudioStore: resolvedVoiceAudioStore
         )
         #endif
         session.library = library
@@ -663,8 +712,8 @@ final class PhoneSession {
     /// keep the "Shared" glass mark. Demo sessions (`sharing == nil`) keep
     /// `sharedChapterIDs == nil` so every demo chapter shows as shared.
     func syncSharedChapterIDs() {
-        guard let sharing else { return }
-        let sharedIDs = sharing.effectiveSharedTripIDs
+        guard sharing != nil else { return }
+        let sharedIDs = status.sharedTripIDs
         if shelf.sharedChapterIDs != sharedIDs {
             shelf.sharedChapterIDs = sharedIDs
         }
@@ -999,10 +1048,12 @@ final class PhoneSession {
         let store = LibraryStore()
         if startsStore { store.start(context: container.mainContext) }
         let facts: SyncStatusFacts = scenario?.facts ?? SyncStatusFacts(account: .unavailableInThisBuild)
-        let initialSync: Bool? = ProcessInfo.processInfo.arguments.contains("-MomentsPhoneDebugInitialSync") ? true : nil
+        let sharingDemoMode: String? = Self.requestedSharingDemoMode(in: arguments)
+        let initialSync: Bool? = arguments.contains("-MomentsPhoneDebugInitialSync") ? true : nil
         let status = PhoneStatus(
             fixed: facts,
             unsentMemoryIDs: Set(demo?.unsentMemoryIDs ?? []),
+            ownZoneActive: sharingDemoMode == "ownerSharing" || sharingDemoMode == "invitedWaiting",
             initialSyncInProgress: initialSync
         )
         let cache = ThumbnailCache(directory: nil, photos: nil)
@@ -1043,6 +1094,18 @@ final class PhoneSession {
         if arguments.contains("-MomentsPhoneUITestPersonBindings") {
             try Self.seedPersonBindingSamples(context: container.mainContext, includeDailyBindings: isDailyEnabled())
         }
+        let voiceTempDir = FileManager.default.temporaryDirectory.appending(path: "MomentsPhone-UITest-Voice", directoryHint: .isDirectory)
+        let uiVoiceStore = VoiceAudioStore(storeFolder: voiceTempDir, platform: .iOS)
+        let uiVoiceRecorder = VoiceRecorder(
+            backend: PhoneUITestVoiceRecordingBackend(),
+            stagingDirectory: voiceTempDir.appending(path: "Staging", directoryHint: .isDirectory),
+            meterIntervalSeconds: 0.1, observeSystemInterruptions: false
+        )
+        let uiVoicePlayer = VoicePlayer(backend: PhoneUITestVoicePlaybackBackend())
+        let uiVoiceTranscriber = VoiceTranscriber(backend: PhoneUITestVoiceTranscriptionBackend())
+        if VoiceMemoriesFlag.isEnabled && arguments.contains("-MomentsUITestVoiceSeed") {
+            try Self.seedVoiceMemorySamples(context: container.mainContext, voiceRoot: uiVoiceStore.rootFolder)
+        }
         let session = PhoneSession(
             container: container,
             store: store,
@@ -1057,8 +1120,16 @@ final class PhoneSession {
             dailyCirclesEnabled: isDailyEnabled,
             translationSessionHost: translationSessionHost,
             translationCoordinator: translationCoordinator,
+            voiceAudioStore: uiVoiceStore,
+            voiceRecorder: uiVoiceRecorder,
+            voicePlayer: uiVoicePlayer,
+            voiceTranscriber: uiVoiceTranscriber,
+            voiceMicPermission: .alwaysGranted,
             demo: demo
         )
+        if let sharingDemoMode {
+            Self.configureSharingDemo(mode: sharingDemoMode, session: session, chapterIDs: demo?.chapterIDs ?? [])
+        }
         if startsStore {
             if arguments.contains("-MomentsPhoneUITestPersonBindings") {
                 session.people.refresh()
@@ -1066,6 +1137,54 @@ final class PhoneSession {
             session.daily.refresh()
         }
         return session
+    }
+
+    static let sharingDemoLaunchArgument = "-MomentsPhoneSharingDemo"
+
+    static func requestedSharingDemoMode(in arguments: [String]) -> String? {
+        guard let i = arguments.firstIndex(of: sharingDemoLaunchArgument), i + 1 < arguments.count else { return nil }
+        return arguments[i + 1]
+    }
+
+    static func configureSharingDemo(mode: String, session: PhoneSession, chapterIDs: [String]) {
+        let status = session.status
+        let allIDs = Set(chapterIDs)
+        let config: (SyncStatusFacts, PhoneSharingManageModel.Role, Date?, Set<String>)? = switch mode {
+        case "ownerSharing": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), allIDs)
+        case "invitedWaiting": (SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true), .owner, nil, Set(chapterIDs.prefix(2)))
+        case "partnerOfflineUnsent": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: false, unsent: 3), .partner, nil, allIDs)
+        case "partnerUnsent": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true, unsent: 3), .partner, nil, allIDs)
+        case "partnerClean": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true, unsent: 0), .partner, nil, allIDs)
+        default: nil
+        }
+        guard let (facts, role, joinedAt, ids) = config else { return }
+        status.updateFixedSharing(facts: facts, role: role, partnerJoinedAt: .some(joinedAt), sharedTripIDs: ids)
+        session.shelf.sharedChapterIDs = ids
+        status.onUnsentChanges = { [weak status] in status?.facts.unsent ?? 0 }
+        status.onSetTripShared = { [weak session, weak status] tripID, shared in
+            guard let session, let status else { return }
+            var updated = status.sharedTripIDs
+            if shared { updated.insert(tripID) } else { updated.remove(tripID) }
+            status.updateFixedSharing(sharedTripIDs: updated)
+            session.shelf.sharedChapterIDs = updated
+            Task { @MainActor in await session.shelf.refresh() }
+        }
+        let exitHandler: @MainActor (String) async -> Void = { [weak session, weak status] offlineMessage in
+            guard let session, let status else { return }
+            guard status.facts.isOnline else {
+                status.updateFixedSharing(exitProblem: .some(.offline), lastSharingError: .some(offlineMessage))
+                return
+            }
+            status.updateFixedSharing(
+                facts: SyncStatusFacts(account: .signedIn, sharing: .none, isOnline: true),
+                role: PhoneSharingManageModel.Role.none, partnerJoinedAt: .some(nil), sharedTripIDs: [],
+                exitProblem: .some(nil), lastSharingError: .some(nil)
+            )
+            session.shelf.sharedChapterIDs = []
+            await session.shelf.refresh()
+        }
+        status.onStopSharing = { await exitHandler(String(localized: "You need to be online to stop sharing")) }
+        status.onLeave = { _ in await exitHandler(String(localized: "You need to be online to leave the share")) }
     }
 
     private static func seedPersonBindingSamples(context: ModelContext, includeDailyBindings: Bool) throws {
@@ -1102,6 +1221,34 @@ final class PhoneSession {
         }
         try context.save()
         LibraryDecisions.shared.applyPersistedValue(relationMap, forKey: PeopleDecisionKeys.relations, container: context.container)
+    }
+
+    private static func seedVoiceMemorySamples(context: ModelContext, voiceRoot: URL) throws {
+        TestDataIsolationGuard.assertSafeFileURL(voiceRoot, purpose: "PhoneSession.seedVoice")
+        let tempM4A = FileManager.default.temporaryDirectory.appending(path: "MomentsPhone-UITest-Voice-Seed.m4a")
+        let data = try PhoneUITestVoiceRecordingBackend.writeSyntheticM4A(to: tempM4A)
+        defer { try? FileManager.default.removeItem(at: tempM4A) }
+        let sha = VoiceMemoryRules.sha256Hex(of: data)
+        let bins = WaveformBins.normalize(samples: (0..<48).map { Float(0.25 + 0.65 * abs(sin(Double($0) * 0.45))) })
+        let now = Date()
+        let samples: [(String, String, Bool, Double, String?, String?, TimeInterval)] = [
+            ("demo-voice-D0017-partner", "D0017", false, 27, "Evening breeze by the river and warm lights along the bridge.", "en-US", -720),
+            ("demo-voice-D0017-me", "D0017", true, 38, "Sweet roasted chestnuts in the evening air.", "en-US", -360),
+            ("demo-voice-D0029-me", "D0029", true, 38, "Golden light across the old bridge.", "en-US", -540),
+            ("demo-voice-D0029-partner", "D0029", false, 27, "We stayed until the lanterns came on.", "en-US", -300),
+            ("demo-voice-D0032-partner", "D0032", false, 21, "Secret partner voice note under blind box.", "en-US", -180),
+        ]
+        for (id, mediaID, isOwn, dur, text, loc, offset) in samples {
+            _ = try VoiceAudioStore.storeSyncedAudio(from: tempM4A, voiceID: id, bucket: isOwn ? .own : .cache, durationSeconds: dur, expectedSHA256: sha, in: voiceRoot, platform: .iOS)
+            let created = now.addingTimeInterval(offset)
+            context.insert(VoiceMemory(
+                id: id, mediaID: mediaID, authorAccountID: isOwn ? MomentsAccount.localID : DemoSeeder.demoPartnerAccountID,
+                durationSeconds: dur, byteCount: data.count, audioSHA256: sha, waveformBins: bins,
+                transcript: text, transcriptLocale: loc, transcriptStatusRaw: VoiceTranscriptState.ready.rawValue,
+                createdAt: created, updatedAt: created
+            ))
+        }
+        try context.save()
     }
 
     private static func seedTranslationSamples(context: ModelContext) throws {
@@ -1423,6 +1570,48 @@ private final class SyntheticUITestOrganizer: NoteOrganizing, @unchecked Sendabl
         memory: "",
         memoryScope: "photo"
     )
+}
+
+/// Synthetic zero-microphone voice backends for DEBUG in-memory sessions & UI tests.
+@MainActor
+private final class PhoneUITestVoiceRecordingBackend: VoiceRecordingBackend {
+    private var outputURL: URL?; private var startedAt: Date?; private var tick = 0
+    func prepareAndStart(outputURL: URL, settings: [String: Any]) throws { self.outputURL = outputURL; startedAt = Date(); tick = 0 }
+    func currentTime() -> TimeInterval { startedAt.map { max(0.05, Date().timeIntervalSince($0)) } ?? 0 }
+    func sampleNormalizedPeak() -> Float { tick += 1; return Float(0.25 + 0.65 * abs(sin(Double(tick) * 0.5))) }
+    func finishRecording() -> TimeInterval {
+        let elapsed = max(1.2, currentTime())
+        if let url = outputURL { _ = try? Self.writeSyntheticM4A(to: url) }
+        outputURL = nil; startedAt = nil; return elapsed
+    }
+    func cancelRecording() { if let url = outputURL { try? FileManager.default.removeItem(at: url) }; outputURL = nil; startedAt = nil }
+    static func writeSyntheticM4A(to url: URL) throws -> Data {
+        TestDataIsolationGuard.assertSafeFileURL(url, purpose: "PhoneUITestVoice.m4a")
+        let sr = VoiceMemoryRules.sampleRateHz, frames = AVAudioFrameCount(sr * 0.6)
+        let format = AVAudioFormat(standardFormatWithSampleRate: sr, channels: 1)!
+        let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!; buf.frameLength = frames
+        if let ch = buf.floatChannelData?[0] { for i in 0..<Int(frames) { ch[i] = Float(sin(2 * .pi * 440 * Double(i) / sr) * 0.15) } }
+        do {
+            let file = try AVAudioFile(forWriting: url, settings: VoiceRecorder.encodingSettings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            try file.write(from: buf)
+        }
+        return try Data(contentsOf: url)
+    }
+}
+
+@MainActor
+private final class PhoneUITestVoicePlaybackBackend: VoicePlaybackBackend {
+    private var pos: TimeInterval = 0
+    func loadAndPlay(fileURL: URL, rate: Float, onDidFinish: @escaping @MainActor () -> Void) throws -> TimeInterval { pos = 0; return 38 }
+    func pause() {}; func resume() -> Bool { true }; func seek(to time: TimeInterval) { pos = time }
+    func setRate(_ rate: Float) {}; func currentTime() -> TimeInterval { pos }; func stop() { pos = 0 }
+}
+
+private struct PhoneUITestVoiceTranscriptionBackend: VoiceTranscriptionBackend {
+    let isPlatformSupported = true
+    func modelStatus(for locale: Locale) async -> VoiceTranscriptionModelStatus { .installed }
+    func downloadModel(for locale: Locale, onProgress: (@Sendable (Double) -> Void)?) async throws -> Bool { true }
+    func transcribeAudioFile(at fileURL: URL, locale: Locale) async throws -> String? { "Synthetic recorded voice memory." }
 }
 #endif
 

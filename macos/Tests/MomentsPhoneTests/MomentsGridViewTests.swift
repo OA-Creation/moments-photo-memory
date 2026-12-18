@@ -541,6 +541,196 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertEqual(settledY, movedFingers.y, accuracy: 1.0)
     }
 
+    func testEffectiveScalePreservesSpanAcrossHysteresisAndSettlesFiveToThreeWithoutOvershoot() throws {
+        // Spreading 50 -> 100 pt preserves the true 2.0x ratio even when UIKit's
+        // hysteresis or coalesced `.began` reports scale = 1.0 or 1.67.
+        XCTAssertEqual(
+            MomentsGridPinchRecognizer.effectiveScale(recognizerScale: 1.0, initialSpan: 50, currentSpan: 100),
+            2.0,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            MomentsGridPinchRecognizer.effectiveScale(recognizerScale: 1.16, initialSpan: 50, currentSpan: 70),
+            1.4,
+            accuracy: 0.0001
+        )
+        // Closing 90 -> 54 pt preserves the true 0.6x ratio symmetrically.
+        XCTAssertEqual(
+            MomentsGridPinchRecognizer.effectiveScale(recognizerScale: 0.66, initialSpan: 90, currentSpan: 54),
+            0.6,
+            accuracy: 0.0001
+        )
+        // Too-close initial fingers (< minimumSpanForRatio) or missing spans fall back to UIKit's scale.
+        XCTAssertEqual(
+            MomentsGridPinchRecognizer.effectiveScale(recognizerScale: 1.35, initialSpan: 10, currentSpan: 30),
+            1.35,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            MomentsGridPinchRecognizer.effectiveScale(recognizerScale: 1.25, initialSpan: nil, currentSpan: 80),
+            1.25,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            MomentsGridPinchRecognizer.effectiveScale(recognizerScale: 0, initialSpan: nil, currentSpan: nil),
+            1.0,
+            accuracy: 0.0001
+        )
+
+        // Scale-invariant release velocity normalizes UIKit's `d(scale)/dt` by
+        // `scale`, drops stale velocity after a >= 45 ms held pause, and bounds
+        // wall-clock coalescing spikes by the real touch-timestamp log-span rate.
+        XCTAssertEqual(
+            MomentsGridPinchRecognizer.effectiveReleaseVelocity(
+                read: 1.54,
+                scale: 2.0,
+                stillBeforeLift: 0.02,
+                spanLogVelocity: 1.0
+            ),
+            1.54 / 2.0,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            MomentsGridPinchRecognizer.effectiveReleaseVelocity(
+                read: 10.0,
+                scale: 2.0,
+                stillBeforeLift: 0.02,
+                spanLogVelocity: 0.95
+            ),
+            0.95,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            MomentsGridPinchRecognizer.effectiveReleaseVelocity(
+                read: 1.54,
+                scale: 2.0,
+                stillBeforeLift: 0.05,
+                spanLogVelocity: 1.0
+            ),
+            0,
+            accuracy: 0.0001
+        )
+
+        // Drive a 5 -> 3 spread through the controller: even with a coalesced
+        // `.began` scale and residual positive velocity, the grid settles on 3
+        // columns (neither stuck at 5 nor overshooting to 1).
+        let controller = try makeGrid(sectionSizes: [200], tier: .fiveColumns, reduceMotion: true)
+        let collectionView: UICollectionView = controller.collectionView
+        let fingers = CGPoint(x: collectionView.bounds.midX, y: collectionView.bounds.midY)
+        let contentPoint = CGPoint(x: fingers.x, y: fingers.y + collectionView.contentOffset.y)
+        let scale: Double = MomentsGridPinchRecognizer.effectiveScale(
+            recognizerScale: 1.0,
+            initialSpan: 50,
+            currentSpan: 100
+        )
+        let releaseVel: Double = MomentsGridPinchRecognizer.effectiveReleaseVelocity(
+            read: 1.54,
+            scale: max(1.67, scale),
+            stillBeforeLift: 0.02,
+            spanLogVelocity: 1.0
+        )
+        controller.pinch.pinchBegan(at: contentPoint, fingers: fingers, initialScale: scale)
+        controller.pinch.pinchEnded(velocity: releaseVel)
+        XCTAssertEqual(controller.tier, .threeColumns)
+        XCTAssertEqual(collectionView.accessibilityValue, "3")
+    }
+
+    func testClosingReleaseVelocityDoesNotAmplifySlowPinchesAndKeepsFastFlicks() throws {
+        // Closing (`scale < 1`) must not divide by `scale` and amplify slow
+        // pinches past `MomentsGridPinchPolicy.flickVelocity`, while still
+        // bounding wall-clock coalescing spikes by `spanLogVelocity`.
+        XCTAssertEqual(
+            MomentsGridPinchRecognizer.effectiveReleaseVelocity(
+                read: -0.53,
+                scale: 0.60,
+                stillBeforeLift: 0.02,
+                spanLogVelocity: -0.83
+            ),
+            -0.53,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            MomentsGridPinchRecognizer.effectiveReleaseVelocity(
+                read: -0.46,
+                scale: 0.35,
+                stillBeforeLift: 0.02,
+                spanLogVelocity: -1.24
+            ),
+            -0.46,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            MomentsGridPinchRecognizer.effectiveReleaseVelocity(
+                read: -0.48,
+                scale: 0.56,
+                stillBeforeLift: 0.02,
+                spanLogVelocity: -0.86
+            ),
+            -0.48,
+            accuracy: 0.0001
+        )
+        XCTAssertEqual(
+            MomentsGridPinchRecognizer.effectiveReleaseVelocity(
+                read: -10.2,
+                scale: 0.60,
+                stillBeforeLift: 0.02,
+                spanLogVelocity: -1.33
+            ),
+            -1.33,
+            accuracy: 0.0001
+        )
+
+        func driveClosingPinch(
+            from startTier: MomentsGridZoomTier,
+            scale: Double,
+            readVelocity: Double,
+            spanLogVelocity: Double
+        ) throws -> MomentsGridZoomTier {
+            let controller = try makeGrid(sectionSizes: [200], tier: startTier, reduceMotion: true)
+            let collectionView: UICollectionView = controller.collectionView
+            let fingers = CGPoint(x: collectionView.bounds.midX, y: collectionView.bounds.midY)
+            let contentPoint = CGPoint(x: fingers.x, y: fingers.y + collectionView.contentOffset.y)
+            let releaseVel: Double = MomentsGridPinchRecognizer.effectiveReleaseVelocity(
+                read: readVelocity,
+                scale: scale,
+                stillBeforeLift: 0.02,
+                spanLogVelocity: spanLogVelocity
+            )
+            controller.pinch.pinchBegan(at: contentPoint, fingers: fingers, initialScale: scale)
+            controller.pinch.pinchEnded(velocity: releaseVel)
+            return controller.tier
+        }
+
+        // Slow closes must settle on the single adjacent tier rather than
+        // overshooting two tiers (`1 -> 5` or `3 -> 9`).
+        XCTAssertEqual(
+            try driveClosingPinch(from: .oneColumn, scale: 0.35, readVelocity: -0.46, spanLogVelocity: -1.24),
+            .threeColumns
+        )
+        XCTAssertEqual(
+            try driveClosingPinch(from: .threeColumns, scale: 0.60, readVelocity: -0.53, spanLogVelocity: -0.83),
+            .fiveColumns
+        )
+        XCTAssertEqual(
+            try driveClosingPinch(from: .fiveColumns, scale: 0.56, readVelocity: -0.48, spanLogVelocity: -0.86),
+            .nineColumns
+        )
+
+        // Fast closing flicks before the midpoint must still step one tier.
+        XCTAssertEqual(
+            try driveClosingPinch(from: .oneColumn, scale: 0.70, readVelocity: -1.75, spanLogVelocity: -2.20),
+            .threeColumns
+        )
+        XCTAssertEqual(
+            try driveClosingPinch(from: .threeColumns, scale: 0.85, readVelocity: -1.21, spanLogVelocity: -1.40),
+            .fiveColumns
+        )
+        XCTAssertEqual(
+            try driveClosingPinch(from: .fiveColumns, scale: 0.85, readVelocity: -1.20, spanLogVelocity: -1.40),
+            .nineColumns
+        )
+    }
+
     /// Item #12: pressing a Moments photo tile keeps its transform at identity
     /// (no 0.965 press-shrink), matching Apple Photos.
     func testPressingATileDoesNotShrinkIt() throws {

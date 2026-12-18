@@ -57,13 +57,13 @@ struct VoiceTranscriptEditSession: Equatable, Sendable {
 }
 
 struct VoiceStripDisplayModel: Equatable, Sendable {
-    let isOwn, isPlaying, isPaused, isPlayDimmed: Bool
+    let isOwn, isPlaying, isPaused, isPlayDimmed, isCompact: Bool
     let progress: Double
     let durationLabel: String
     let speedLabel: String?
     let transcriptDisplay: VoiceStripTranscriptDisplay
     var isActive: Bool { isPlaying || isPaused }
-    var showsMoreMenu: Bool { isOwn }
+    var showsMoreMenu: Bool { isOwn && !isCompact }
 
     static func speedDisplayText(_ rate: VoicePlaybackRate) -> String {
         rate == .normal ? "1×" : (rate == .fast ? "1.5×" : "2×")
@@ -72,7 +72,8 @@ struct VoiceStripDisplayModel: Equatable, Sendable {
     static func make(
         item: VoiceStripItem, playbackState: VoicePlaybackState, activePlaybackTime: TimeInterval? = nil,
         audioAvailability: VoiceStripAudioAvailability, modelDownloadLocale: String? = nil,
-        modelDownloadProgress: Double? = nil, transcriptionFailed: Bool = false, isOSUnsupported: Bool = false
+        modelDownloadProgress: Double? = nil, transcriptionFailed: Bool = false, isOSUnsupported: Bool = false,
+        compact: Bool = false
     ) -> VoiceStripDisplayModel {
         var isPlaying = false, isPaused = false, current: TimeInterval = 0
         var dur = max(0, item.durationSeconds), rate: VoicePlaybackRate?
@@ -97,7 +98,7 @@ struct VoiceStripDisplayModel: Equatable, Sendable {
         else { tx = .ambient }
         return VoiceStripDisplayModel(
             isOwn: item.isOwn, isPlaying: isPlaying, isPaused: isPaused,
-            isPlayDimmed: audioAvailability == .offlineUnavailable,
+            isPlayDimmed: audioAvailability == .offlineUnavailable, isCompact: compact,
             progress: active && dur > 0 ? min(1, max(0, current / dur)) : 0,
             durationLabel: label, speedLabel: rate.map(Self.speedDisplayText), transcriptDisplay: tx
         )
@@ -150,7 +151,7 @@ struct VoiceMemoryStrip: View {
             item: item, playbackState: playbackState, activePlaybackTime: activePlaybackTime,
             audioAvailability: audioAvailability, modelDownloadLocale: modelDownloadLocale,
             modelDownloadProgress: modelDownloadProgress, transcriptionFailed: transcriptionFailed,
-            isOSUnsupported: isOSUnsupported
+            isOSUnsupported: isOSUnsupported, compact: compact
         )
         let layoutMode = VoiceStripLayoutMode.resolve(for: dynamicTypeSize)
         VStack(alignment: .leading, spacing: 8) {

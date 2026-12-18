@@ -197,4 +197,53 @@ final class MacWishlistTests: XCTestCase {
         XCTAssertNil(MacWishlistBridge.normalizedReason(" \n\t "))
         XCTAssertEqual(MacWishlistBridge.normalizedReason("  Hot springs  "), "Hot springs")
     }
+
+    @MainActor
+    func testSyntheticWishlistSeedFramesAllActivePinsWithinGlobeHorizon() throws {
+        let container = try makeInMemoryContainer()
+        let context = container.mainContext
+        let sampleURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("demo/sample-data.json")
+        try DemoSeeder.seedIfNeeded(context: context, data: Data(contentsOf: sampleURL))
+        try DemoSeeder.addSyntheticPlaceSamples(context: context, includeWishlistSamples: true, markKyotoTogether: false)
+
+        let items = try context.fetch(FetchDescriptor<MediaItem>())
+        let places = try context.fetch(FetchDescriptor<WishlistPlace>())
+        let snapshot = FootprintsCalculator.snapshot(
+            for: FootprintsCalculator.input(from: items, visibleItemIDs: nil)
+        )
+        let center = snapshot.cameraTarget.center
+        let earthRadiusMetres = 6_371_000.0
+        let horizonDegrees = acos(earthRadiusMetres / (earthRadiusMetres + snapshot.cameraTarget.distanceMetres)) * 180 / .pi
+
+        let activePins = WishlistMatcher.visibleMapPins(from: MacWishlistBridge.entries(from: places), userShowsPins: true)
+        XCTAssertEqual(Set(activePins.map(\.id)), ["demo-wish-kyoto", "demo-wish-lisbon", "demo-wish-chiangmai"])
+        for pin in activePins {
+            let point = try XCTUnwrap(pin.coordinate, "Active wish \(pin.id) missing coordinates")
+            let angularDegrees = (center.distance(to: point) / earthRadiusMetres) * 180 / .pi
+            XCTAssertLessThan(
+                angularDegrees,
+                horizonDegrees - 15,
+                "Wish \(pin.id) is \(angularDegrees)° from globe centre \(center) (horizon \(horizonDegrees)°) and would be culled off the visible globe"
+            )
+        }
+
+        // Only Kyoto should match as an arrival; the European framing stops must not falsely match Lisbon.
+        let ordered = MapPhotoStops.ordered(items.map(MapPhotoFacts.init(item:)), visibleIDs: nil)
+        let factsByID = Dictionary(ordered.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let mapContext = MapTogetherContext(
+            signalsByID: [:], factsByID: factsByID,
+            mePersonID: nil, partnerPersonID: nil, myFacePhotoIDs: [], partnerFacePhotoIDs: [],
+            sharedTripIDs: [], hasPartnerOrSharing: false, isTopLevelFootprints: true
+        )
+        let matchResult = MacWishlistBridge.evaluate(
+            places: places, snapshot: snapshot, geocoding: [:], offline: [:],
+            context: mapContext, manualCoordinates: [:], dismissalState: .empty
+        )
+        XCTAssertEqual(matchResult.pendingPrompts.map(\.wishID), ["demo-wish-kyoto"])
+    }
 }
