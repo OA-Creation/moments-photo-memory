@@ -1819,21 +1819,26 @@ enum LibrarySearchIndex {
         // background warmUp (`!exact`) with bulk or full-table reads, run the
         // SwiftData fetch off the main thread so `after import` never stalls.
         let voiceEnabled = VoiceMemoriesFlag.isEnabled
+        let mark: LibraryStore.SearchSourceMark = store.searchSourceMark
         if state.voiceMemoriesEnabled != voiceEnabled {
             state.voiceMemoriesEnabled = voiceEnabled
             state.cancelWrittenRead()
-            var voiceRecords: [String: WrittenTextIndex.Book.Record?] = [:], dirtyVoiceMedia = Set<String>()
-            if voiceEnabled {
-                state.sourceRevisions[voiceMemoryEntity] = store.searchSourceRevision(of: voiceMemoryEntity)
-                readAll(voiceMemoryEntity, state: state, context: context, dirtyBlindBoxMediaIDs: &dirtyVoiceMedia, into: &voiceRecords)
+            if voiceEnabled && state.writtenMark != mark {
+                state.writtenMark = nil
+                state.sourceRevisions[voiceMemoryEntity] = nil
             } else {
-                for row in state.rowsByEntity[voiceMemoryEntity] ?? [] { forget(row, in: state, dirtyBlindBoxMediaIDs: &dirtyVoiceMedia, into: &voiceRecords) }
+                var voiceRecords: [String: WrittenTextIndex.Book.Record?] = [:], dirtyVoiceMedia = Set<String>()
+                if voiceEnabled {
+                    state.sourceRevisions[voiceMemoryEntity] = store.searchSourceRevision(of: voiceMemoryEntity)
+                    readAll(voiceMemoryEntity, state: state, context: context, dirtyBlindBoxMediaIDs: &dirtyVoiceMedia, into: &voiceRecords)
+                } else {
+                    for row in state.rowsByEntity[voiceMemoryEntity] ?? [] { forget(row, in: state, dirtyBlindBoxMediaIDs: &dirtyVoiceMedia, into: &voiceRecords) }
+                }
+                state.memoryTracker.flush(dirtyMediaIDs: dirtyVoiceMedia, into: &voiceRecords, voiceMemoriesEnabled: voiceEnabled)
+                let voiceChanges = state.book.set(voiceRecords)
+                if !voiceChanges.isEmpty { touched.formUnion(state.photos(reachedBy: voiceChanges)) }
             }
-            state.memoryTracker.flush(dirtyMediaIDs: dirtyVoiceMedia, into: &voiceRecords, voiceMemoriesEnabled: voiceEnabled)
-            let voiceChanges = state.book.set(voiceRecords)
-            if !voiceChanges.isEmpty { touched.formUnion(state.photos(reachedBy: voiceChanges)) }
         }
-        let mark: LibraryStore.SearchSourceMark = store.searchSourceMark
         if state.writtenMark != mark {
             let incremental = state.writtenMark.flatMap { store.searchSourceChanges(of: writtenEntitySet, since: $0) }
             let smallIncremental: Bool = incremental.map { $0.saved.count + $0.deleted.count <= 32 } ?? false
@@ -2489,8 +2494,8 @@ enum LibrarySearchIndex {
     }
 
     nonisolated private static func voiceMemoryBlindBoxEntry(of voice: VoiceMemory) -> VoiceMemoryBlindBoxEntry? {
-        guard let trimmed = voice.transcript?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
-        return VoiceMemoryBlindBoxEntry(id: voice.id, mediaID: voice.mediaID, text: trimmed, isOwn: AuthorNames.isLocal(voice.authorAccountID))
+        guard let raw = voice.transcript, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return VoiceMemoryBlindBoxEntry(id: voice.id, mediaID: voice.mediaID, text: raw, isOwn: AuthorNames.isLocal(voice.authorAccountID))
     }
 
     /// The records one non-`Memory`/`PhotoNote` row gives, by key: a day or trip

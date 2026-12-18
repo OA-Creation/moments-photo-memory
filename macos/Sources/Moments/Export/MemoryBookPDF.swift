@@ -198,7 +198,7 @@ enum MemoryBookPDF {
             case let .text(text):
                 let rect = cgRect(piece.frame)
                 if text.style == .voiceQuote {
-                    drawVoiceQuoteRule(for: text, beside: rect, contentX: CGFloat(content.contentX), context: context)
+                    drawVoiceQuoteRule(beside: rect, contentX: CGFloat(content.contentX), context: context)
                 }
                 drawText(text, in: rect, context: context)
             case let .photo(_, fills):
@@ -230,11 +230,10 @@ enum MemoryBookPDF {
         drawText(MemoryBookText([.plain(content.footer.right)], style: .footer), in: box, alignment: .right, context: context)
     }
 
-    private static func drawVoiceQuoteRule(for text: MemoryBookText, beside rect: CGRect, contentX: CGFloat, context: CGContext) {
+    private static func drawVoiceQuoteRule(beside rect: CGRect, contentX: CGFloat, context: CGContext) {
         guard rect.minX >= contentX + 2, rect.height > 4 else { return }
-        let accent: CGColor = text.runs.compactMap { if case let .author(_, isOwn) = $0 { Paper.cgColor(isOwn ? Paper.accent : Paper.partner, opacity: 0.38) } else { nil } }.last ?? rule
         context.saveGState()
-        context.setStrokeColor(accent); context.setLineWidth(1.5); context.setLineCap(.round)
+        context.setStrokeColor(Paper.cgColor(Paper.muted, opacity: 0.40)); context.setLineWidth(1.5); context.setLineCap(.round)
         context.move(to: CGPoint(x: rect.minX - 5, y: rect.minY + 1.5))
         context.addLine(to: CGPoint(x: rect.minX - 5, y: rect.maxY - 1.5))
         context.strokePath()

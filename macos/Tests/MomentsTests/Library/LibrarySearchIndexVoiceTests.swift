@@ -138,17 +138,19 @@ final class LibrarySearchIndexVoiceTests: XCTestCase {
         let cache = TranslationCache(directoryURL: tempRoot.appendingPathComponent("cache", isDirectory: true))
         TranslationSearchFeeder.shared.attach(cache: cache, loadSynchronously: true)
 
-        let original = "Frische Brezeln am Bodensee."
+        let original = "  Frische Brezeln am Bodensee.  "
         let edited = "Goldener Sonnenuntergang am Hafen."
         let voice = makeVoice(id: "v-edit", mediaID: "voice-p2", authorAccountID: "partner-1", transcript: nil)
+        let otherVoice = makeVoice(id: "v-other", mediaID: "voice-p1", transcript: "Unrelated steady transcript.")
         fixture.context.insert(voice)
+        fixture.context.insert(otherVoice)
         try fixture.context.save()
 
         // Pending (nil) transcript indexes nothing yet.
         XCTAssertEqual(found("Brezeln", in: fixture), [])
         LibrarySearchIndex.finishReading()
 
-        // Populate transcript + store translation in cache.
+        // Populate transcript with leading/trailing whitespace + store translation under raw text.
         voice.transcript = original
         try fixture.context.save()
         cache.store(
@@ -163,11 +165,14 @@ final class LibrarySearchIndexVoiceTests: XCTestCase {
         XCTAssertEqual(found("Brezeln", in: fixture), ["voice-p2"])
         XCTAssertEqual(found("扭结面包", in: fixture), ["voice-p2"])
 
-        // Edit transcript -> re-indexes new words, drops old words AND old cached translation.
+        // Edit transcript -> incremental single-row re-index (no full-table re-read),
+        // drops old words AND old cached translation.
+        let rowsBeforeEdit = LibrarySearchIndex.writtenRowsRead
         voice.transcript = edited
         try fixture.context.save()
 
         XCTAssertEqual(found("Brezeln", in: fixture), [])
+        XCTAssertEqual(LibrarySearchIndex.writtenRowsRead - rowsBeforeEdit, 1, "Single transcript edit must incrementally re-read only 1 written row")
         XCTAssertEqual(found("扭结面包", in: fixture), [], "Old cached translation must no longer match after transcript edit")
         XCTAssertEqual(found("Sonnenuntergang", in: fixture), ["voice-p2"])
         XCTAssertNil(cache.bestEntry(sourceText: edited, targetLanguage: .chineseSimplified), "Edited transcript must miss old translation cache key")
@@ -191,10 +196,12 @@ final class LibrarySearchIndexVoiceTests: XCTestCase {
         XCTAssertEqual(found("金色日落", in: fixture), [])
     }
 
-    func testSealedPartnerVoiceTranscriptIsMaskedInSearchUntilViewerWritesOrPartnerUnseals() throws {
+    func testSealedPartnerVoiceTranscriptIsMaskedInSearchUntilViewerWritesOrPartnerUnseals() async throws {
         VoiceMemoriesFlag.setEnabled(true)
         CoupleRitualsFlag.setEnabled(true)
         let fixture = try makeFixture()
+        let cache = TranslationCache(directoryURL: tempRoot.appendingPathComponent("sealed-cache", isDirectory: true))
+        TranslationSearchFeeder.shared.attach(cache: cache, loadSynchronously: true)
         let photo = try XCTUnwrap(fixture.store.liveItem(id: "voice-p1"))
 
         let sealedPartnerMemory = Memory(
@@ -209,27 +216,42 @@ final class LibrarySearchIndexVoiceTests: XCTestCase {
         fixture.context.insert(ownVoice)
         try fixture.context.save()
 
-        // Sealed partner voice transcript must never leak; own voice transcript remains searchable.
+        cache.store(
+            result: TranslationResult(
+                id: "tr-sealed-voice", translatedText: "未拆盲盒语音秘密译文",
+                sourceLanguage: .english, targetLanguage: .chineseSimplified,
+                engineTier: .appleHighFidelity, providerDisplayName: "Apple"
+            ),
+            sourceText: "SecretPartnerVoiceProposal"
+        )
+
+        // Off-main warmUp path must also mask sealed partner voice transcript and its cached translation.
+        await LibrarySearchIndex.warmUpNowForTests(store: fixture.store, people: [], context: fixture.context, calendar: utcCalendar())
         XCTAssertEqual(found("SecretPartnerVoiceProposal", in: fixture), [])
+        XCTAssertEqual(found("未拆盲盒语音秘密译文", in: fixture), [])
         XCTAssertEqual(found("MyOwnVisibleVoiceNote", in: fixture), ["voice-p1"])
         LibrarySearchIndex.finishReading()
         XCTAssertEqual(found("SecretPartnerVoiceProposal", in: fixture), [])
+        XCTAssertEqual(found("未拆盲盒语音秘密译文", in: fixture), [])
         XCTAssertEqual(found("MyOwnVisibleVoiceNote", in: fixture), ["voice-p1"])
 
-        // Viewer saves own written memory -> partner voice transcript unlocks immediately.
+        // Viewer saves own written memory -> partner voice transcript and cached translation unlock immediately.
         let ownMemory = Memory(id: "m-own-unlock", text: "MyOwnUnlockingText", author: .me, authorAccountID: MomentsAccount.localID, mediaItem: photo)
         fixture.context.insert(ownMemory)
         try fixture.context.save()
         XCTAssertEqual(found("SecretPartnerVoiceProposal", in: fixture), ["voice-p1"])
+        XCTAssertEqual(found("未拆盲盒语音秘密译文", in: fixture), ["voice-p1"])
 
-        // Deleting viewer's own memory immediately re-masks the partner voice transcript.
+        // Deleting viewer's own memory immediately re-masks the partner voice transcript and its translation.
         fixture.context.delete(ownMemory)
         try fixture.context.save()
         XCTAssertEqual(found("SecretPartnerVoiceProposal", in: fixture), [])
+        XCTAssertEqual(found("未拆盲盒语音秘密译文", in: fixture), [])
 
-        // Partner unsealing their memory makes their voice transcript searchable again.
+        // Partner unsealing their memory makes their voice transcript and translation searchable again.
         sealedPartnerMemory.sealedUntilBothWritten = false
         try fixture.context.save()
         XCTAssertEqual(found("SecretPartnerVoiceProposal", in: fixture), ["voice-p1"])
+        XCTAssertEqual(found("未拆盲盒语音秘密译文", in: fixture), ["voice-p1"])
     }
 }

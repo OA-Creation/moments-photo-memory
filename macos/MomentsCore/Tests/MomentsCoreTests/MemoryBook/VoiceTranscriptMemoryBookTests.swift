@@ -170,5 +170,16 @@ final class VoiceTranscriptMemoryBookTests: XCTestCase {
         XCTAssertFalse(ownOnly.contains("Partner chapter note."))
         XCTAssertFalse(ownOnly.contains("Partner day note."))
         XCTAssertFalse(ownOnly.contains("Partner place note."))
+
+        let ownOnlyByDate = MemoryArchive.markdown(input, order: .byDate, options: MemoryBookOptions(includesPartnerWriting: false), strings: archiveStrings)
+        XCTAssertTrue(ownOnlyByDate.contains("- Ada: “Own spoken line.”"))
+        XCTAssertTrue(ownOnlyByDate.contains("Own chapter note."))
+        XCTAssertTrue(ownOnlyByDate.contains("Own day note."))
+        XCTAssertTrue(ownOnlyByDate.contains("Own place note."))
+        XCTAssertFalse(ownOnlyByDate.contains("Partner spoken line."))
+        XCTAssertFalse(ownOnlyByDate.contains("Partner only spoken line."))
+        XCTAssertFalse(ownOnlyByDate.contains("Partner chapter note."))
+        XCTAssertFalse(ownOnlyByDate.contains("Partner day note."))
+        XCTAssertFalse(ownOnlyByDate.contains("Partner place note."))
     }
 }

@@ -12,6 +12,7 @@ import XCTest
 @MainActor
 final class MemoryBookVoiceTranscriptTests: XCTestCase {
     private var folder: URL!
+    private var previousVoiceOverride: Any?
     private let baseDate = Date(timeIntervalSince1970: 1_781_517_600) // 2026-06-15 12:00 UTC
 
     private var utcCalendar: Calendar {
@@ -21,12 +22,18 @@ final class MemoryBookVoiceTranscriptTests: XCTestCase {
     }
 
     override func setUpWithError() throws {
+        previousVoiceOverride = UserDefaults.standard.object(forKey: VoiceMemoriesFlag.defaultsKey)
         folder = FileManager.default.temporaryDirectory
             .appending(path: "MemoryBookVoiceTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
     override func tearDownWithError() throws {
+        if let previousVoiceOverride {
+            UserDefaults.standard.set(previousVoiceOverride, forKey: VoiceMemoriesFlag.defaultsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: VoiceMemoriesFlag.defaultsKey)
+        }
         if let folder { try? FileManager.default.removeItem(at: folder) }
     }
 
@@ -120,6 +127,11 @@ final class MemoryBookVoiceTranscriptTests: XCTestCase {
             metrics: MemoryBookPDF.metrics, measure: MemoryBookPDF.measure
         )
         XCTAssertEqual(flagOffPages, baselinePages, "Flag off must produce identical PDF layout pages")
+        XCTAssertEqual(
+            MemoryBookMarkdown.book(flagOffPrepared, strings: strings).text,
+            MemoryBookMarkdown.book(baselinePrepared, strings: strings).text,
+            "Flag off must produce byte-identical chapter Markdown"
+        )
 
         // 2. Flag on + partner writing on: includes own + unmasked partner transcripts with voiceQuote style, excludes sealed & ambient.
         let flagOnBook = try MemoryBookCollector.book(
@@ -163,7 +175,9 @@ final class MemoryBookVoiceTranscriptTests: XCTestCase {
         XCTAssertFalse(ownOnlyPDFText.contains("SealedPartnerVoiceSecret"))
         XCTAssertFalse(preparedOwnOnly.photos.contains { $0.id == "vb-partner-only" })
 
-        // 4. FilmPackager must never include voice transcripts in chapter-film packages.
+        // 4. FilmPackager must never include voice transcripts in chapter-film packages
+        //    EVEN when VoiceMemoriesFlag.isEnabled is true (fails on reverting FilmPackager.swift:65).
+        VoiceMemoriesFlag.setEnabled(true)
         let film = try FilmPackager.prepare(
             withVoices.trip, title: "Harbor Days", kind: "trip", isRelayOwner: true,
             character: nil, container: withVoices.container, ritualsEnabled: true
@@ -176,6 +190,99 @@ final class MemoryBookVoiceTranscriptTests: XCTestCase {
 
         withExtendedLifetime(baseline.container) {}
         withExtendedLifetime(withVoices.container) {}
+    }
+
+    func testDefaultArgumentVoiceFlagWiringOnMemoryBookCollector() async throws {
+        let withVoices = try seedChapter(includeVoices: true)
+
+        // Flag OFF via UserDefaults (no explicit voiceMemoriesEnabled argument).
+        VoiceMemoriesFlag.setEnabled(false)
+        let bookOff = try MemoryBookCollector.book(
+            withVoices.trip, title: "Harbor Days", startDate: baseDate, endDate: baseDate,
+            container: withVoices.container, collapseBursts: false, ritualsEnabled: true
+        )
+        let bookOffMemories: [MemoryBookMemory] = bookOff.document.photos.flatMap(\.memories)
+        XCTAssertFalse(bookOffMemories.contains { $0.isVoiceTranscript })
+        let archiveOff = try MemoryBookCollector.archive(container: withVoices.container, ritualsEnabled: true)
+        let archiveOffMemories: [MemoryBookMemory] = archiveOff.photos.flatMap { $0.photo.memories }
+        XCTAssertFalse(archiveOffMemories.contains { $0.isVoiceTranscript })
+        let yearOffLoaded = await MemoryBookCollector.collectYearRecapData(
+            year: 2026, container: withVoices.container, calendar: utcCalendar, ritualsEnabled: true
+        )
+        let yearOff = try XCTUnwrap(yearOffLoaded)
+        let yearOffMemories: [MemoryBookMemory] = yearOff.photosByID.values.flatMap(\.memories)
+        XCTAssertFalse(yearOffMemories.contains { $0.isVoiceTranscript })
+
+        // Flag ON via UserDefaults (no explicit voiceMemoriesEnabled argument).
+        VoiceMemoriesFlag.setEnabled(true)
+        let bookOn = try MemoryBookCollector.book(
+            withVoices.trip, title: "Harbor Days", startDate: baseDate, endDate: baseDate,
+            container: withVoices.container, collapseBursts: false, ritualsEnabled: true
+        )
+        let bookOnMemories: [MemoryBookMemory] = bookOn.document.photos.flatMap(\.memories)
+        let bookOnTexts = bookOnMemories.map(\.text)
+        XCTAssertTrue(bookOnTexts.contains("Own spoken pier memory."))
+        XCTAssertTrue(bookOnTexts.contains("Unmasked partner ferry voice."))
+        XCTAssertFalse(bookOnTexts.contains("SealedPartnerVoiceSecret"))
+
+        let archiveOn = try MemoryBookCollector.archive(container: withVoices.container, ritualsEnabled: true)
+        let archiveOnMemories: [MemoryBookMemory] = archiveOn.photos.flatMap { $0.photo.memories }
+        let archiveOnTexts = archiveOnMemories.map(\.text)
+        XCTAssertTrue(archiveOnTexts.contains("Own spoken pier memory."))
+        XCTAssertFalse(archiveOnTexts.contains("SealedPartnerVoiceSecret"))
+
+        let yearOnLoaded = await MemoryBookCollector.collectYearRecapData(
+            year: 2026, container: withVoices.container, calendar: utcCalendar, ritualsEnabled: true
+        )
+        let yearOn = try XCTUnwrap(yearOnLoaded)
+        let yearOnMemories: [MemoryBookMemory] = yearOn.photosByID.values.flatMap(\.memories)
+        let yearOnTexts = yearOnMemories.map(\.text)
+        XCTAssertTrue(yearOnTexts.contains("Own spoken pier memory."))
+        XCTAssertFalse(yearOnTexts.contains("SealedPartnerVoiceSecret"))
+
+        withExtendedLifetime(withVoices.container) {}
+    }
+
+    func testBurstCollapsingPreservesUnmaskedVoiceTranscriptFrameAndDropsSealedPartnerVoiceOnlyFrame() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let trip = Trip(id: "trip-burst", name: "Burst Pier", startDate: baseDate, endDate: baseDate)
+        context.insert(trip)
+
+        let burstHash = "00000000000000ff"
+        let b0 = MediaItem(id: "vb-burst-0", captureDate: baseDate, width: 1600, height: 1200, tripID: trip.id, trip: trip)
+        let b1 = MediaItem(id: "vb-burst-1", captureDate: baseDate.addingTimeInterval(1), width: 1600, height: 1200, tripID: trip.id, trip: trip)
+        let b2 = MediaItem(id: "vb-burst-2", captureDate: baseDate.addingTimeInterval(2), width: 1600, height: 1200, tripID: trip.id, trip: trip)
+        for item in [b0, b1, b2] { item.perceptualHash = burstHash; item.localDayKey = "2026-06-15"; context.insert(item) }
+
+        // b1 has ONLY an unmasked own voice transcript; b2 has ONLY a sealed partner memory + sealed partner voice.
+        context.insert(makeVoice(id: "v-burst-own", mediaID: b1.id, isOwn: true, transcript: "Keep this burst frame."))
+        context.insert(Memory(id: "m-burst-sealed", text: "SealedBurstSecret", author: .partner, authorAccountID: "partner-account", createdAt: baseDate, mediaItem: b2, sealedUntilBothWritten: true))
+        context.insert(makeVoice(id: "v-burst-sealed", mediaID: b2.id, isOwn: false, transcript: "SealedBurstVoiceSecret"))
+        try context.save()
+
+        let snapshots = [b0, b1, b2].map { TimelineItemSnapshot(item: $0) }
+        let source = TimelineSourceTrip(id: trip.id, name: trip.effectiveName, itemIDs: snapshots.map(\.id))
+        let built = try XCTUnwrap(TimelineBuilder(calendar: utcCalendar).build(items: snapshots, trips: [source]).trips.first)
+
+        // Flag off: burst collapses to a single cover frame (b1 not preserved without voice support).
+        let offBook = try MemoryBookCollector.book(
+            built, title: trip.effectiveName, startDate: baseDate, endDate: baseDate,
+            container: container, collapseBursts: true, ritualsEnabled: true, voiceMemoriesEnabled: false
+        )
+        XCTAssertEqual(offBook.document.photos.count, 1)
+
+        // Flag on: b1 is preserved because of its unmasked voice transcript, while b2 (sealed partner only) is NOT preserved.
+        let onBook = try MemoryBookCollector.book(
+            built, title: trip.effectiveName, startDate: baseDate, endDate: baseDate,
+            container: container, collapseBursts: true, ritualsEnabled: true, voiceMemoriesEnabled: true
+        )
+        let keptIDs = Set(onBook.document.photos.map(\.id))
+        XCTAssertTrue(keptIDs.contains("vb-burst-1"), "Unmasked voice-transcript frame must survive burst collapsing")
+        XCTAssertFalse(keptIDs.contains("vb-burst-2"), "Sealed partner-only frame must not be preserved by burst collapsing")
+        XCTAssertFalse(onBook.document.photos.flatMap(\.memories).map(\.text).contains("SealedBurstVoiceSecret"))
+
+        withExtendedLifetime(container) {}
     }
 
     func testSaveMemoriesAsTextArchiveIncludesVoiceTranscriptsAndRespectsFlagPartnerToggleAndBlindBox() throws {
