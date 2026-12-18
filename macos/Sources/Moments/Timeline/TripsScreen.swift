@@ -3621,6 +3621,16 @@ private struct TripCoverCard: View {
         .accessibilityAction { onOpen() }
         .accessibilityIdentifier("trips.card.\(trip.id)")
         .contextMenu {
+            if !trip.isUnsorted,
+               PrivateChapterNamePolicy.canShowMenuItem(for: trip.id, sharing: sharing),
+               let renameForMe = actions.renameForMe {
+                Button {
+                    renameForMe(trip.id, TripText.name(trip))
+                } label: {
+                    Label(String(localized: "Rename for me…", table: "MainWindow"), systemImage: "pencil")
+                }
+                .accessibilityIdentifier("trips.card.renameForMe.\(trip.id)")
+            }
             if !trip.isUnsorted, let organize = actions.organizeChapterWithAI {
                 Button {
                     organize(trip, target?.trip)
@@ -4392,6 +4402,9 @@ private struct TripDetailView: View {
                     trip: trip,
                     displayTitle: displayedName,
                     ownerGreyLine: ownerGreyLine,
+                    onRenameForMe: PrivateChapterNamePolicy.canShowMenuItem(for: trip.id, sharing: sharing)
+                        ? actions.renameForMe.map { openSheet in { openSheet(trip.id, TripText.name(trip)) } }
+                        : nil,
                     isPartnerNamedTitle: isPartnerNamedTitle,
                     summary: TripText.summaryLine(trip, visits: frequent?.visitDays),
                     glossary: chapterGlossary,
@@ -4699,6 +4712,17 @@ private struct TripDetailView: View {
                         help: String(localized: "Merge, make a book or delete"),
                         style: .toolbar
                     ) {
+                        if PrivateChapterNamePolicy.canShowMenuItem(for: trip.id, sharing: sharing),
+                           let renameForMe = actions.renameForMe {
+                            TrailingMenuItem.action(
+                                title: String(localized: "Rename for me…", table: "MainWindow"),
+                                systemImage: "pencil",
+                                identifier: "trips.more.renameForMe"
+                            ) {
+                                renameForMe(trip.id, TripText.name(trip))
+                            }
+                            TrailingMenuItem.divider
+                        }
                         if !trip.orderedItems.isEmpty {
                             TrailingMenuItem.action(
                                 title: String(localized: "Play Slideshow", table: "Review"),

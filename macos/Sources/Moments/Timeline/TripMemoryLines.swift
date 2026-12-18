@@ -410,6 +410,7 @@ struct TranslatedChapterCover<DateLine: View>: View {
     let trip: TimelineTrip
     var displayTitle: String? = nil
     var ownerGreyLine: String? = nil
+    var onRenameForMe: (() -> Void)? = nil
     let isPartnerNamedTitle: Bool
     let summary: String?
     let glossary: TranslationGlossary
@@ -444,6 +445,7 @@ struct TranslatedChapterCover<DateLine: View>: View {
             item: item,
             name: coverTitle.name,
             ownerGreyLine: ownerGreyLine,
+            onRenameForMe: onRenameForMe,
             detail: ChapterTranslationSupport.coverDetail(
                 originalPrefix: coverTitle.originalPrefix,
                 summary: summary

@@ -39,6 +39,7 @@ struct PhotoInfoPanel: View {
     /// SwiftData `@Query`s on Frame 0.
     @State private var trips: [Trip] = []
     @State private var people: [Person] = []
+    @State private var renameForMeRequest: PrivateChapterNamePolicy.SheetRequest?
 
     private var protectedPersonNames: [String] {
         people.filter { !$0.hidden }.compactMap(\.name)
@@ -571,9 +572,16 @@ struct PhotoInfoPanel: View {
                 if let trip = item.trip {
                     Divider()
                     Button(String(localized: "Open Chapter")) { selection.showTrip(trip.id) }
-                    Button(String(localized: "Rename “\(tripDisplayTitle(trip))”…")) {
-                        tripNameText = tripDisplayTitle(trip)
-                        isRenamingTrip = true
+                    if PrivateChapterNamePolicy.canShowMenuItem(for: trip.id, sharing: sharing) {
+                        Button(String(localized: "Rename for me…", table: "MainWindow")) {
+                            renameForMeRequest = PrivateChapterNamePolicy.SheetRequest(id: trip.id, realTitle: trip.effectiveName)
+                        }
+                        .accessibilityIdentifier("viewer.trip.renameForMe")
+                    } else {
+                        Button(String(localized: "Rename “\(tripDisplayTitle(trip))”…")) {
+                            tripNameText = tripDisplayTitle(trip)
+                            isRenamingTrip = true
+                        }
                     }
                 }
             } label: {
@@ -581,6 +589,9 @@ struct PhotoInfoPanel: View {
             }
             .inlineMenuStyle()
             .accessibilityIdentifier("viewer.trip")
+            .sheet(item: $renameForMeRequest) { request in
+                PrivateChapterNameSheet(tripID: request.id, realTitle: request.realTitle)
+            }
         }
     }
 

@@ -2798,6 +2798,7 @@ private struct LibrarySectionView: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(SharingController.self) private var sharing: SharingController?
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
+    @State private var renameForMeRequest: PrivateChapterNamePolicy.SheetRequest?
 
     private var sectionTripID: String? {
         section.id.hasPrefix("trip:") ? String(section.id.dropFirst("trip:".count)) : nil
@@ -2855,7 +2856,17 @@ private struct LibrarySectionView: View {
                     Button(String(localized: "Select these photos")) { selectSection() }
                     if let tripID = sectionTripID, section.id != "trip:unassigned" {
                         Button(String(localized: "Open Chapter")) { selection.showTrip(tripID) }
+                        if let realTitle = sectionRealTitle,
+                           PrivateChapterNamePolicy.canShowMenuItem(for: tripID, sharing: sharing) {
+                            Button(String(localized: "Rename for me…", table: "MainWindow")) {
+                                renameForMeRequest = PrivateChapterNamePolicy.SheetRequest(id: tripID, realTitle: realTitle)
+                            }
+                            .accessibilityIdentifier("library.section.renameForMe.\(tripID)")
+                        }
                     }
+                }
+                .sheet(item: $renameForMeRequest) { request in
+                    PrivateChapterNameSheet(tripID: request.id, realTitle: request.realTitle)
                 }
                 Text(dateSpan)
                     .font(.caption)
