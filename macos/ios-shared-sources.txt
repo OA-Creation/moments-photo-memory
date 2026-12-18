@@ -200,6 +200,12 @@ Translation/TranslationSessionHost.swift
 Translation/TranslationSettings.swift
 Translation/TranslationSyncBridge.swift
 
+# Voice
+Voice/VoiceAudioStore.swift
+Voice/VoicePlayer.swift
+Voice/VoiceRecorder.swift
+Voice/VoiceTranscriber.swift
+
 # Weather
 Weather/WeatherBadge.swift
 Weather/WeatherCache.swift
