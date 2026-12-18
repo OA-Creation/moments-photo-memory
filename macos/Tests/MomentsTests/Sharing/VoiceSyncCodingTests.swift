@@ -261,6 +261,13 @@ final class VoiceSyncCodingTests: XCTestCase {
         let missingPath = tempFolder.appendingPathComponent("does-not-exist.m4a")
         let emptyFile = tempFolder.appendingPathComponent("empty.m4a")
         try Data().write(to: emptyFile)
+        let truncatedFile = tempFolder.appendingPathComponent("truncated.m4a")
+        try Data("short".utf8).write(to: truncatedFile)
+        let corruptedSameLengthBytes = Data(repeating: 0x42, count: validBytes.count)
+        XCTAssertEqual(corruptedSameLengthBytes.count, validBytes.count)
+        XCTAssertNotEqual(corruptedSameLengthBytes, validBytes)
+        let corruptedSameLengthFile = tempFolder.appendingPathComponent("corrupted-same-len.m4a")
+        try corruptedSameLengthBytes.write(to: corruptedSameLengthFile)
         let oversizedFile = tempFolder.appendingPathComponent("oversized.m4a")
         try Data(repeating: 0x55, count: VoiceMemoryRules.maximumByteCount + 1).write(to: oversizedFile)
 
@@ -284,6 +291,16 @@ final class VoiceSyncCodingTests: XCTestCase {
             XCTAssertNil(
                 CloudKitRecordCoding.ckRecord(from: record, space: space, recordName: name, zoneID: zoneID, systemFields: nil, assetFileByField: { _, _ in emptyFile }),
                 "new VoiceMemory with empty .m4a file must be refused outbound in \(space)"
+            )
+            // (c2) truncated non-empty file (byteCount mismatch)
+            XCTAssertNil(
+                CloudKitRecordCoding.ckRecord(from: record, space: space, recordName: name, zoneID: zoneID, systemFields: nil, assetFileByField: { _, _ in truncatedFile }),
+                "new VoiceMemory with truncated .m4a (size != SyncAssetRef.byteCount) must be refused outbound in \(space)"
+            )
+            // (c3) same-length corrupted file (SHA-256 mismatch)
+            XCTAssertNil(
+                CloudKitRecordCoding.ckRecord(from: record, space: space, recordName: name, zoneID: zoneID, systemFields: nil, assetFileByField: { _, _ in corruptedSameLengthFile }),
+                "new VoiceMemory with corrupted same-size .m4a (SHA-256 != SyncAssetRef.sha256) must be refused outbound in \(space)"
             )
             // (d) oversized (> 2 MiB) file
             XCTAssertNil(
@@ -481,6 +498,398 @@ final class VoiceSyncCodingTests: XCTestCase {
         XCTAssertTrue(ownKeys.contains(SyncRecordKey(.voiceMemory, "v-shared-mine")))
         XCTAssertTrue(ownKeys.contains(SyncRecordKey(.voiceMemory, "v-private-mine")))
         XCTAssertFalse(ownKeys.contains(SyncRecordKey(.voiceMemory, "v-mine-on-partner")), "my voice on partner's photo must never go to .own")
+    }
+
+    // MARK: - 5. End-to-end conflict-merge (`saveConflicted` + `fetched`) after `.m4a` eviction never wipes server `CKAsset`
+
+    func testConflictMergeAfterEvictionNeverPutsAudioInChangedKeysAndKeepsServerAsset() throws {
+        for space in [SyncSpace.shared, SyncSpace.own] {
+            let zoneID = (space == .shared) ? sharedZoneID : ownZoneID
+            let stateDir = tempFolder.appendingPathComponent("conflict-\(space.rawValue)", isDirectory: true)
+            TestDataIsolationGuard.assertSafeFileURL(stateDir, purpose: "VoiceSyncCodingTests.conflict")
+
+            let localAudio = try writeSyntheticAudio(
+                name: "conflict-local-\(space.rawValue).m4a",
+                bytes: Data("conflict-protected-aac-\(space.rawValue)-payload".utf8)
+            )
+            let serverAudio = try writeSyntheticAudio(
+                name: "conflict-server-\(space.rawValue).m4a",
+                bytes: localAudio.data
+            )
+
+            let context = try makeContext()
+            let store = makeStore(context)
+            let trip = Trip(id: "t1", name: "Trip", updatedAt: t0)
+            let photo = MediaItem(id: "m1", captureDate: t0, trip: trip, updatedAt: t0)
+            photo.ownerAccountID = SyncAccountMap.localAlias
+            let voice = makeVoiceModel(
+                id: "v-conflict-\(space.rawValue)",
+                mediaID: "m1",
+                audioData: localAudio.data,
+                transcript: "Initial transcript",
+                at: t0
+            )
+            context.insert(trip)
+            context.insert(photo)
+            context.insert(voice)
+            try context.save()
+
+            let coordinator = SyncCoordinator(
+                accounts: store.accounts,
+                state: try SyncStateStore(folder: stateDir),
+                database: .privateDatabase,
+                space: space,
+                local: store,
+                recordNameBuilder: space == .own
+                    ? { type, wireID in OwnZoneRecordName.make(type: type, wireID: wireID, key: self.ownKey) }
+                    : nil
+            )
+            coordinator.voiceMemoriesEnabled = { true }
+
+            // 1. Initial upload establishes server CKRecord + archived systemFields in SyncStateStore.
+            coordinator.reconcile(localRecords: try store.allRecords())
+            let initialBatch = coordinator.outgoingBatch(limit: 20)
+            var serverVoiceCK: CKRecord?
+            for item in initialBatch {
+                guard case .save(let rec, let name, let sysFields, let change) = item else { continue }
+                let ck = try XCTUnwrap(
+                    CloudKitRecordCoding.ckRecord(
+                        from: rec, space: space, recordName: name, zoneID: zoneID, systemFields: sysFields,
+                        assetFileByField: { _, _ in localAudio.url }
+                    )
+                )
+                if rec.type == .voiceMemory {
+                    serverVoiceCK = try XCTUnwrap(
+                        CloudKitRecordCoding.ckRecord(
+                            from: rec, space: space, recordName: name, zoneID: zoneID, systemFields: nil,
+                            assetFileByField: { _, _ in serverAudio.url }
+                        )
+                    )
+                }
+                var echoed = try XCTUnwrap(
+                    CloudKitRecordCoding.syncRecord(from: ck, expectedSpace: space) { _, _, _ in nil }
+                )
+                if let localRec = store.record(for: change.key) {
+                    for field in echoed.type.spec.fields where field.kind == .asset {
+                        if let localAsset = localRec.fields[field.name] { echoed.fields[field.name] = localAsset }
+                    }
+                }
+                coordinator.didSave(change, serverRecord: echoed, recordName: name, systemFields: CloudKitRecordCoding.encodeSystemFields(ck))
+            }
+            let liveServerCK = try XCTUnwrap(serverVoiceCK)
+            let wireName = liveServerCK.recordID.recordName
+
+            // 2. Evict local `.m4a` file from disk.
+            try FileManager.default.removeItem(at: localAudio.url)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: localAudio.url.path))
+
+            // 3. Path A (`saveConflicted`): local edits transcript (t0 + 120s), while another device wrote (t0 + 60s).
+            //    Test both server conflict record WITH downloaded CKAsset and WITHOUT re-downloaded CKAsset.
+            for (round, serverProvidesAsset) in [true, false].enumerated() {
+                let serverTranscript = "Other device edit #\(round)"
+                let localTranscript = "Mac winning edit #\(round)"
+                let serverEditTime = t0.addingTimeInterval(Double(60 + round * 100))
+                let localEditTime = t0.addingTimeInterval(Double(120 + round * 100))
+
+                // Advance simulated server record (with its original CKAsset still intact).
+                if space == .shared {
+                    liveServerCK["transcript"] = serverTranscript as NSString
+                    liveServerCK["updatedAt"] = serverEditTime as NSDate
+                } else {
+                    liveServerCK.encryptedValues["transcript"] = serverTranscript as NSString
+                    liveServerCK.encryptedValues["updatedAt"] = serverEditTime as NSDate
+                }
+                let serverSysFields = CloudKitRecordCoding.encodeSystemFields(liveServerCK)
+                let serverDecoded = try XCTUnwrap(
+                    CloudKitRecordCoding.syncRecord(from: liveServerCK, expectedSpace: space) { url, _, _ in
+                        guard serverProvidesAsset, let data = try? Data(contentsOf: url) else { return nil }
+                        return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
+                    }
+                )
+
+                // Local edit after eviction -> outgoingBatch -> server rejects with conflict.
+                voice.transcript = localTranscript
+                voice.updatedAt = localEditTime
+                try context.save()
+                store.noteLocalChanges(.unknown)
+                coordinator.localRecordChanged(SyncRecordKey(.voiceMemory, voice.id))
+
+                let firstAttempt = coordinator.outgoingBatch(limit: 10)
+                guard case .save(_, _, _, let conflictChange)? = firstAttempt.first(where: {
+                    if case .save(_, _, _, let ch) = $0 { return ch.key == SyncRecordKey(.voiceMemory, voice.id) }
+                    return false
+                }) else {
+                    return XCTFail("Expected queued save before conflict in \(space) round \(round)")
+                }
+
+                let mergeResult = coordinator.saveConflicted(
+                    conflictChange,
+                    serverRecord: serverDecoded,
+                    recordName: wireName,
+                    systemFields: serverSysFields
+                )
+                try store.save()
+                XCTAssertEqual(mergeResult?.needsUpload, true)
+
+                // Merged save leaves with updated server systemFields; assetFileByField returns nil (evicted) and must NOT be called.
+                let retryBatch = coordinator.outgoingBatch(limit: 10)
+                guard case .save(let mergedWire, let retryName, let retrySysFields, let retryChange)? = retryBatch.first(where: {
+                    if case .save(_, _, _, let ch) = $0 { return ch.key == SyncRecordKey(.voiceMemory, voice.id) }
+                    return false
+                }) else {
+                    return XCTFail("Expected merged retry save after saveConflicted in \(space) round \(round)")
+                }
+                XCTAssertNotNil(retrySysFields)
+                var queriedFields: [String] = []
+                let mergedCK = try XCTUnwrap(
+                    CloudKitRecordCoding.ckRecord(
+                        from: mergedWire, space: space, recordName: retryName, zoneID: zoneID, systemFields: retrySysFields,
+                        assetFileByField: { field, _ in queriedFields.append(field); return nil }
+                    ),
+                    "conflict-merged CKRecord must encode after .m4a eviction in \(space) round \(round)"
+                )
+                XCTAssertTrue(queriedFields.isEmpty)
+                XCTAssertFalse(Set(mergedCK.changedKeys()).contains("audio"))
+                XCTAssertFalse(Set(mergedCK.encryptedValues.changedKeys()).contains("audio"))
+
+                applyChangedKeys(from: mergedCK, onto: liveServerCK)
+                let survivingAsset = try XCTUnwrap(liveServerCK["audio"] as? CKAsset)
+                XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(survivingAsset.fileURL)), localAudio.data)
+                if space == .shared {
+                    XCTAssertEqual(liveServerCK["transcript"] as? String, localTranscript)
+                } else {
+                    XCTAssertEqual(liveServerCK.encryptedValues["transcript"] as? String, localTranscript)
+                }
+
+                var savedEcho = mergedWire
+                savedEcho.fields[SyncSchema.idField] = nil
+                coordinator.didSave(retryChange, serverRecord: savedEcho, recordName: retryName, systemFields: CloudKitRecordCoding.encodeSystemFields(liveServerCK))
+            }
+
+            // 4. Path B (`fetched` concurrent edit): local edits transcript while evicted, then `fetched` delivers older concurrent server update.
+            voice.transcript = "Local edit before concurrent fetch"
+            voice.updatedAt = t0.addingTimeInterval(500)
+            try context.save()
+            store.noteLocalChanges(.unknown)
+
+            if space == .shared {
+                liveServerCK["transcript"] = "Older server edit during fetch" as NSString
+                liveServerCK["updatedAt"] = t0.addingTimeInterval(450) as NSDate
+            } else {
+                liveServerCK.encryptedValues["transcript"] = "Older server edit during fetch" as NSString
+                liveServerCK.encryptedValues["updatedAt"] = t0.addingTimeInterval(450) as NSDate
+            }
+            let fetchSysFields = CloudKitRecordCoding.encodeSystemFields(liveServerCK)
+            let fetchedWire = try XCTUnwrap(
+                CloudKitRecordCoding.syncRecord(from: liveServerCK, expectedSpace: space) { url, _, _ in
+                    guard let data = try? Data(contentsOf: url) else { return nil }
+                    return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
+                }
+            )
+            let fetchMerge = coordinator.fetched(fetchedWire, recordName: wireName, systemFields: fetchSysFields)
+            try store.save()
+            XCTAssertEqual(fetchMerge?.needsUpload, true)
+
+            let postFetchBatch = coordinator.outgoingBatch(limit: 10)
+            guard case .save(let postFetchWire, let postFetchName, let postFetchSysFields, _)? = postFetchBatch.first(where: {
+                if case .save(_, _, _, let ch) = $0 { return ch.key == SyncRecordKey(.voiceMemory, voice.id) }
+                return false
+            }) else {
+                return XCTFail("Expected merged save after concurrent fetched in \(space)")
+            }
+            var fetchQueriedFields: [String] = []
+            let postFetchCK = try XCTUnwrap(
+                CloudKitRecordCoding.ckRecord(
+                    from: postFetchWire, space: space, recordName: postFetchName, zoneID: zoneID, systemFields: postFetchSysFields,
+                    assetFileByField: { field, _ in fetchQueriedFields.append(field); return nil }
+                )
+            )
+            XCTAssertTrue(fetchQueriedFields.isEmpty)
+            XCTAssertFalse(Set(postFetchCK.changedKeys()).contains("audio"))
+            XCTAssertFalse(Set(postFetchCK.encryptedValues.changedKeys()).contains("audio"))
+
+            applyChangedKeys(from: postFetchCK, onto: liveServerCK)
+            let postFetchAsset = try XCTUnwrap(liveServerCK["audio"] as? CKAsset)
+            XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(postFetchAsset.fileURL)), localAudio.data)
+            if space == .shared {
+                XCTAssertEqual(liveServerCK["transcript"] as? String, "Local edit before concurrent fetch")
+            } else {
+                XCTAssertEqual(liveServerCK.encryptedValues["transcript"] as? String, "Local edit before concurrent fetch")
+            }
+        }
+    }
+
+    // MARK: - 6. End-to-end `sendRefused` for missing `.m4a` does not loop, does not block siblings, and recovers when file arrives
+
+    func testSendRefusedForMissingAudioDoesNotLoopDoesNotBlockSiblingsAndRecoversOnceFileArrives() throws {
+        for space in [SyncSpace.shared, SyncSpace.own] {
+            let zoneID = (space == .shared) ? sharedZoneID : ownZoneID
+            let stateDir = tempFolder.appendingPathComponent("refused-\(space.rawValue)", isDirectory: true)
+            TestDataIsolationGuard.assertSafeFileURL(stateDir, purpose: "VoiceSyncCodingTests.refused")
+
+            let audioBytes = Data("delayed-voice-audio-\(space.rawValue)-bytes".utf8)
+            let delayedAudioURL = tempFolder.appendingPathComponent("delayed-\(space.rawValue).m4a")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: delayedAudioURL.path))
+
+            let context = try makeContext()
+            let store = makeStore(context)
+            let trip = Trip(id: "t1", name: "Trip", updatedAt: t0)
+            let photo = MediaItem(id: "m1", captureDate: t0, trip: trip, updatedAt: t0)
+            photo.ownerAccountID = SyncAccountMap.localAlias
+            let voice = makeVoiceModel(id: "v-missing-\(space.rawValue)", mediaID: "m1", audioData: audioBytes, at: t0)
+            let siblingMemory = Memory(id: "mem-sibling", text: "Sibling words", authorAccountID: SyncAccountMap.localAlias, createdAt: t0, updatedAt: t0, mediaItem: photo)
+            let siblingComment = Comment(id: "c-sibling", memoryID: "mem-sibling", text: "Sibling comment", createdAt: t0, updatedAt: t0)
+            context.insert(trip)
+            context.insert(photo)
+            context.insert(voice)
+            context.insert(siblingMemory)
+            context.insert(siblingComment)
+            try context.save()
+
+            let state = try SyncStateStore(folder: stateDir)
+            let coordinator = SyncCoordinator(
+                accounts: store.accounts,
+                state: state,
+                database: .privateDatabase,
+                space: space,
+                local: store,
+                recordNameBuilder: space == .own
+                    ? { type, wireID in OwnZoneRecordName.make(type: type, wireID: wireID, key: self.ownKey) }
+                    : nil
+            )
+            coordinator.voiceMemoriesEnabled = { true }
+
+            let voiceKey = SyncRecordKey(.voiceMemory, voice.id)
+            let memoryKey = SyncRecordKey(.memory, siblingMemory.id)
+            let commentKey = SyncRecordKey(.comment, siblingComment.id)
+
+            // Queue Trip, MediaItem, VoiceMemory (missing .m4a), Memory (rank 3), and Comment (rank 4) in one pass.
+            coordinator.reconcile(localRecords: try store.allRecords())
+            let batch1 = coordinator.outgoingBatch(limit: 20)
+            var refusedKeys: [SyncRecordKey] = []
+            var savedKeys: [SyncRecordKey] = []
+
+            for item in batch1 {
+                guard case .save(let rec, let name, let sysFields, let change) = item else { continue }
+                guard let ck = CloudKitRecordCoding.ckRecord(
+                    from: rec, space: space, recordName: name, zoneID: zoneID, systemFields: sysFields,
+                    assetFileByField: { _, _ in
+                        FileManager.default.fileExists(atPath: delayedAudioURL.path) ? delayedAudioURL : nil
+                    }
+                ) else {
+                    coordinator.sendRefused(change)
+                    refusedKeys.append(change.key)
+                    continue
+                }
+                savedKeys.append(change.key)
+                let echoed = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: ck, expectedSpace: space) { _, _, _ in nil })
+                coordinator.didSave(change, serverRecord: echoed, recordName: name, systemFields: CloudKitRecordCoding.encodeSystemFields(ck))
+            }
+
+            // Missing-file voice refused, sibling Memory + Comment still sent in the SAME pass!
+            XCTAssertEqual(refusedKeys, [voiceKey])
+            XCTAssertTrue(savedKeys.contains(memoryKey), "sibling Memory must not be blocked by refused VoiceMemory in \(space)")
+            XCTAssertTrue(savedKeys.contains(commentKey), "rank-4 sibling Comment must not be blocked by refused VoiceMemory in \(space)")
+            XCTAssertFalse(coordinator.isInZone(voiceKey))
+            XCTAssertTrue(coordinator.isInZone(memoryKey))
+            XCTAssertTrue(coordinator.isInZone(commentKey))
+
+            // Must NOT tight-loop on the next outgoingBatch.
+            XCTAssertTrue(coordinator.pending.isEmpty, "sendRefused must clear pending so missing-file voice does not loop in \(space)")
+            XCTAssertTrue(coordinator.outgoingBatch(limit: 20).isEmpty)
+
+            // Once the `.m4a` file lands on disk, Mac reconcile re-queues and uploads it cleanly.
+            try audioBytes.write(to: delayedAudioURL, options: .atomic)
+            coordinator.reconcile(localRecords: try store.allRecords())
+            let batch2 = coordinator.outgoingBatch(limit: 20)
+            guard case .save(let recoveredWire, let recoveredName, let recoveredSysFields, let recoveredChange)? = batch2.first else {
+                return XCTFail("Expected reconcile to re-enqueue voice once .m4a file arrived in \(space)")
+            }
+            XCTAssertEqual(recoveredChange.key, voiceKey)
+            let recoveredCK = try XCTUnwrap(
+                CloudKitRecordCoding.ckRecord(
+                    from: recoveredWire, space: space, recordName: recoveredName, zoneID: zoneID, systemFields: recoveredSysFields,
+                    assetFileByField: { _, _ in delayedAudioURL }
+                )
+            )
+            let uploadedAsset = try XCTUnwrap(recoveredCK["audio"] as? CKAsset)
+            XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(uploadedAsset.fileURL)), audioBytes)
+            coordinator.didSave(recoveredChange, serverRecord: recoveredWire, recordName: recoveredName, systemFields: CloudKitRecordCoding.encodeSystemFields(recoveredCK))
+            XCTAssertTrue(coordinator.isInZone(voiceKey))
+        }
+
+        // Also verify iPhone PhoneSyncWriter catchUp recovers after sendRefused once the .m4a file arrives.
+        let phoneDir = tempFolder.appendingPathComponent("refused-phone", isDirectory: true)
+        TestDataIsolationGuard.assertSafeFileURL(phoneDir, purpose: "VoiceSyncCodingTests.refusedPhone")
+        let phoneAudioBytes = Data("phone-delayed-voice-bytes".utf8)
+        let phoneAudioURL = tempFolder.appendingPathComponent("phone-delayed.m4a")
+
+        let phoneCtx = try makeContext()
+        let phoneStore = makeStore(phoneCtx)
+        let trip = Trip(id: "t-phone", name: "Phone Trip", updatedAt: t0)
+        let photo = MediaItem(id: "m-phone", captureDate: t0, trip: trip, updatedAt: t0)
+        photo.ownerAccountID = SyncAccountMap.localAlias
+        let phoneVoice = makeVoiceModel(id: "v-phone-missing", mediaID: "m-phone", audioData: phoneAudioBytes, at: t0)
+        let phoneMemory = Memory(id: "mem-phone-sibling", text: "Phone sibling", authorAccountID: SyncAccountMap.localAlias, createdAt: t0, updatedAt: t0, mediaItem: photo)
+        phoneCtx.insert(trip)
+        phoneCtx.insert(photo)
+        phoneCtx.insert(phoneVoice)
+        phoneCtx.insert(phoneMemory)
+        try phoneCtx.save()
+
+        let phoneState = try SyncStateStore(folder: phoneDir)
+        let photoRecord = try XCTUnwrap(phoneStore.record(for: SyncRecordKey(.mediaItem, "m-phone")))
+        phoneState.setBase(photoRecord, recordName: SyncRecordName.make(type: .mediaItem, id: "m-phone"), systemFields: nil)
+        let phoneCoord = SyncCoordinator(
+            accounts: phoneStore.accounts,
+            state: phoneState,
+            database: .privateDatabase,
+            space: .shared,
+            local: phoneStore
+        )
+        let writer = PhoneSyncWriter(
+            coordinator: phoneCoord,
+            zone: .shared,
+            coupleRitualsEnabled: { false },
+            voiceMemoriesEnabled: { true }
+        )
+        let phoneVoiceKey = SyncRecordKey(.voiceMemory, phoneVoice.id)
+        let phoneMemKey = SyncRecordKey(.memory, phoneMemory.id)
+
+        writer.saved([phoneVoiceKey, phoneMemKey], deleted: [])
+        let phoneBatch1 = phoneCoord.outgoingBatch(limit: 20)
+        var phoneSaved: [SyncRecordKey] = []
+        for item in phoneBatch1 {
+            guard case .save(let rec, let name, let sysFields, let change) = item else { continue }
+            guard let ck = CloudKitRecordCoding.ckRecord(
+                from: rec, space: .shared, recordName: name, zoneID: sharedZoneID, systemFields: sysFields,
+                assetFileByField: { _, _ in FileManager.default.fileExists(atPath: phoneAudioURL.path) ? phoneAudioURL : nil }
+            ) else {
+                phoneCoord.sendRefused(change)
+                continue
+            }
+            phoneSaved.append(change.key)
+            let echoed = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: ck, expectedSpace: .shared) { _, _, _ in nil })
+            phoneCoord.didSave(change, serverRecord: echoed, recordName: name, systemFields: CloudKitRecordCoding.encodeSystemFields(ck))
+        }
+        XCTAssertEqual(phoneSaved, [phoneMemKey])
+        XCTAssertFalse(phoneCoord.isInZone(phoneVoiceKey))
+        XCTAssertTrue(phoneCoord.outgoingBatch(limit: 20).isEmpty, "phone sendRefused must not tight-loop")
+
+        try phoneAudioBytes.write(to: phoneAudioURL, options: .atomic)
+        writer.catchUp(localRecords: try phoneStore.allRecordsWithoutPreviews())
+        let phoneBatch2 = phoneCoord.outgoingBatch(limit: 20)
+        guard case .save(let phoneWire, let phoneName, let phoneSysFields, let phoneChange)? = phoneBatch2.first else {
+            return XCTFail("Expected PhoneSyncWriter.catchUp to recover missing-file voice once .m4a arrived")
+        }
+        XCTAssertEqual(phoneChange.key, phoneVoiceKey)
+        let phoneCK = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: phoneWire, space: .shared, recordName: phoneName, zoneID: sharedZoneID, systemFields: phoneSysFields,
+                assetFileByField: { _, _ in phoneAudioURL }
+            )
+        )
+        XCTAssertNotNil(phoneCK["audio"] as? CKAsset)
     }
 
     private func captureDidSave(_ context: ModelContext, _ mutate: () -> Void) throws -> [AnyHashable: Any]? {

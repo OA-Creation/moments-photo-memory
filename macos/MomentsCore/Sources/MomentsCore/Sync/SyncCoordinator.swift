@@ -1277,7 +1277,8 @@ public final class SyncCoordinator {
         return SharingScopeResolver.includedKeys(
             scope: .selectedTrips(trips),
             records: records,
-            coupleRitualsEnabled: coupleRitualsEnabled()
+            coupleRitualsEnabled: coupleRitualsEnabled(),
+            voiceMemoriesEnabled: voiceMemoriesEnabled()
         )
     }
 

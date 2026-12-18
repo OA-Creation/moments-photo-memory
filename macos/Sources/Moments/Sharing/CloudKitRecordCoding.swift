@@ -119,7 +119,7 @@ enum CloudKitRecordCoding {
                 }
                 guard case .asset(let ref)? = record.fields[field.name],
                       let url = assetFileByField(field.name, ref),
-                      isUploadableImmutableAssetFile(url, for: record.type) else {
+                      isUploadableImmutableAssetFile(url, expectedRef: ref, for: record.type) else {
                     return nil
                 }
                 write(CKAsset(fileURL: url), forKey: field.name, encrypted: encrypted.contains(field.name), to: ckRecord)
@@ -214,7 +214,11 @@ enum CloudKitRecordCoding {
         return (ckRecord.recordID.recordName, fields, encodeSystemFields(ckRecord), ckRecord.modificationDate)
     }
 
-    private static func isUploadableImmutableAssetFile(_ url: URL, for type: SyncRecordType) -> Bool {
+    private static func isUploadableImmutableAssetFile(
+        _ url: URL,
+        expectedRef: SyncAssetRef,
+        for type: SyncRecordType
+    ) -> Bool {
         guard url.isFileURL else { return false }
         let resolved = url.resolvingSymlinksInPath()
         var isDirectory: ObjCBool = false
@@ -223,11 +227,18 @@ enum CloudKitRecordCoding {
               let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
               values.isRegularFile == true,
               let size = values.fileSize,
-              size > 0 else {
+              size > 0,
+              size == expectedRef.byteCount else {
             return false
         }
         if type == .voiceMemory {
-            return VoiceMemoryRules.isValidByteCount(size)
+            guard VoiceMemoryRules.isValidByteCount(size),
+                  VoiceMemoryRules.isValidSHA256Hex(expectedRef.sha256),
+                  let data = try? Data(contentsOf: resolved, options: [.mappedIfSafe]),
+                  data.count == expectedRef.byteCount,
+                  SharedPreview.sha256(data) == expectedRef.sha256 else {
+                return false
+            }
         }
         return true
     }
