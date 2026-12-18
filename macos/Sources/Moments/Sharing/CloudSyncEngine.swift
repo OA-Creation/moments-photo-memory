@@ -3365,7 +3365,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    private func fetchFinished(for slot: ZoneSlot) {
+    private func fetchFinished(for slot: ZoneSlot, markFetchedSinceStart: Bool = true) {
         // Settle records dropped by this zone while another zone held them.
         if slot.kind == .partnerShared && !slot.phonePushOnly {
             slot.coordinator.settleDroppedAfterFetch { record in
@@ -3383,10 +3383,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if slot.phoneWriter != nil {
             phoneCatchUp(for: slot)
         }
-        if !slot.fetchedSinceStart || slot.fetchBroughtDeletions || slot.coordinator.waitedForWholeZone {
-            slot.fetchedSinceStart = true
+        let shouldSettle = (markFetchedSinceStart && (!slot.fetchedSinceStart || slot.coordinator.waitedForWholeZone))
+            || slot.fetchBroughtDeletions
+        if shouldSettle {
+            if markFetchedSinceStart {
+                slot.fetchedSinceStart = true
+                slot.coordinator.waitedForWholeZone = false
+            }
             slot.fetchBroughtDeletions = false
-            slot.coordinator.waitedForWholeZone = false
             onFetchSettled?()
         }
         if slot.kind == .partnerShared {
@@ -3907,8 +3911,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             publish(slot: slot)
         }
         if (didApplyChanges || (zoneListingComplete && !slot.fetchedSinceStart)),
+           !libraryOwesASave,
            slot.formats?.needsUpdate != true {
-            fetchFinished(for: slot)
+            fetchFinished(for: slot, markFetchedSinceStart: zoneListingComplete)
         }
         return zoneListingComplete
     }

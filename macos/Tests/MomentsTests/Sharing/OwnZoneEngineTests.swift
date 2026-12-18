@@ -1120,7 +1120,7 @@ final class OwnZoneEngineTests: XCTestCase {
         let afterAcctChange = await acctEngine.testCanTakeDirectReadToken(for: .own)
         XCTAssertFalse(afterAcctChange, "stopForAccountChange() must reset zoneSavedByEngine")
 
-        // 6. stopAndForget() (via letGoOfEngine) resets zoneSavedByEngine.
+        // 7. stopAndForget() (via letGoOfEngine) resets zoneSavedByEngine.
         let forgetEngine = try makeOwnEngine("forget")
         await forgetEngine.testNoteSavedZones([ownZoneID])
         try await forgetEngine.stopAndForget()
@@ -1182,40 +1182,59 @@ final class OwnZoneEngineTests: XCTestCase {
         )
         XCTAssertEqual(libraryMissing, 3)
 
-        // 1. libraryMissing > 0 (even with formatMissing == 0): zoneIsComplete, isInitialFetch,
-        //    token persistence gate, and allowStrayPreviewCleanup must all remain guarded.
+        // On a fresh slot (startedFromSavedState == false, zoneSavedByEngine == false, directReadToken not expired),
+        // testCanTakeDirectReadToken(for: .own) directly reflects slot.fetchedSinceStart.
+        let fetchedBefore = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertFalse(fetchedBefore)
+
+        // 1. libraryMissing > 0 with didApplyChanges == true (partial fetch where some records
+        //    succeeded and others failed): zoneIsComplete, isInitialFetch, fetchedSinceStart,
+        //    waitedForWholeZone, token persistence gate, and allowStrayPreviewCleanup must all remain guarded.
+        coordinator.waitedForWholeZone = true
         let libMissingComplete = await engine.testCompleteDirectReadTokenListing(
             for: .own,
             missing: formatMissing,
             libraryMissing: libraryMissing,
             drainedAllPages: true,
-            didApplyChanges: false
+            didApplyChanges: true
         )
         XCTAssertFalse(libMissingComplete, "incomplete library listing must not allow saving the direct-read token")
         let completeAfterLibMissing = await engine.testIsZoneComplete(for: .own)
         XCTAssertFalse(completeAfterLibMissing, "failed or unlisted library records must keep zoneIsComplete false")
         let initialAfterLibMissing = await engine.testStatus(for: .own)?.isInitialFetch
         XCTAssertEqual(initialAfterLibMissing, true, "failed or unlisted library records must keep isInitialFetch true")
-        XCTAssertEqual(settledCount.withLock { $0 }, 0)
+        let fetchedAfterLibMissing = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertFalse(fetchedAfterLibMissing, "partial listing with applied changes must not flip fetchedSinceStart")
+        XCTAssertTrue(coordinator.waitedForWholeZone, "partial listing must not clear waitedForWholeZone")
+        XCTAssertEqual(settledCount.withLock { $0 }, 0, "partial listing with applied changes must not fire onFetchSettled")
         let reconcileAfterLibMissing = await engine.reconcile(sharingScope: nil)
         XCTAssertFalse(reconcileAfterLibMissing.allowStrayPreviewCleanup, "must never prune own cloud previews after an incomplete listing")
 
-        // 2. drainedAllPages == false: must not mark zone complete, save token, or clear isInitialFetch.
+        // 2. drainedAllPages == false with didApplyChanges == true: must not mark zone complete,
+        //    flip fetchedSinceStart, save token, or clear isInitialFetch.
         let partialPagesComplete = await engine.testCompleteDirectReadTokenListing(
             for: .own,
             missing: 0,
             libraryMissing: 0,
             drainedAllPages: false,
-            didApplyChanges: false
+            didApplyChanges: true
         )
         XCTAssertFalse(partialPagesComplete, "undrained pages must not allow saving the direct-read token")
         let completeAfterPartialPages = await engine.testIsZoneComplete(for: .own)
         XCTAssertFalse(completeAfterPartialPages, "undrained pages must keep zoneIsComplete false")
         let initialAfterPartialPages = await engine.testStatus(for: .own)?.isInitialFetch
         XCTAssertEqual(initialAfterPartialPages, true)
+        let fetchedAfterPartialPages = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertFalse(fetchedAfterPartialPages, "undrained pages with applied changes must not flip fetchedSinceStart")
+        XCTAssertEqual(settledCount.withLock { $0 }, 0)
 
-        // 3. libraryOwesASave == true (failed saveLocal during applyFetched): must keep zone incomplete.
-        await engine.testSetInjectSaveError { NSError(domain: "TestSave", code: 1) }
+        // 3. libraryOwesASave == true (failed saveLocal during applyFetched) with didApplyChanges == true:
+        //    must keep zone incomplete and skip fetchFinished completely.
+        let saveErrorCalls = OSAllocatedUnfairLock(initialState: 0)
+        await engine.testSetInjectSaveError {
+            saveErrorCalls.withLock { $0 += 1 }
+            return NSError(domain: "TestSave", code: 1)
+        }
         var validTrip = SyncRecord(type: .trip, id: "t-save-fail")
         validTrip["name"] = .string("Unsaved Trip")
         validTrip["updatedAt"] = .date(t0)
@@ -1232,21 +1251,30 @@ final class OwnZoneEngineTests: XCTestCase {
             )
         )
         await engine.testApplyFetched(modifications: [validCK], finishFetch: false)
+        let saveCallsAfterApply = saveErrorCalls.withLock { $0 }
+        XCTAssertEqual(saveCallsAfterApply, 1)
         let owesSaveComplete = await engine.testCompleteDirectReadTokenListing(
             for: .own,
             missing: 0,
             libraryMissing: 0,
             drainedAllPages: true,
-            didApplyChanges: false
+            didApplyChanges: true
         )
         XCTAssertFalse(owesSaveComplete, "libraryOwesASave must not allow saving the direct-read token")
+        XCTAssertEqual(saveErrorCalls.withLock { $0 }, saveCallsAfterApply, "libraryOwesASave must skip both zoneReadToTheEnd and fetchFinished")
         let completeWhileOwesSave = await engine.testIsZoneComplete(for: .own)
         XCTAssertFalse(completeWhileOwesSave, "libraryOwesASave must keep zoneIsComplete false")
         let initialWhileOwesSave = await engine.testStatus(for: .own)?.isInitialFetch
         XCTAssertEqual(initialWhileOwesSave, true)
+        let fetchedWhileOwesSave = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertFalse(fetchedWhileOwesSave, "libraryOwesASave with applied changes must not flip fetchedSinceStart")
+        XCTAssertEqual(settledCount.withLock { $0 }, 0, "libraryOwesASave must skip fetchFinished and not fire onFetchSettled")
+        let reconcileWhileOwesSave = await engine.reconcile(sharingScope: nil)
+        XCTAssertFalse(reconcileWhileOwesSave.allowStrayPreviewCleanup)
 
         // 4. Once save succeeds and listing is complete with 0 missing and all pages drained,
-        //    zoneIsComplete flips true, isInitialFetch flips false (and publishes), token may save, and stray cleanup is allowed.
+        //    zoneIsComplete flips true, isInitialFetch flips false (and publishes), fetchedSinceStart
+        //    flips true, waitedForWholeZone clears, token may save, and stray cleanup is allowed.
         let publishedWithFormats = OSAllocatedUnfairLock<[Bool]>(initialState: [])
         await engine.setSpaceStatusHandler { space, status in
             if space == .own { publishedWithFormats.withLock { $0.append(status.isInitialFetch) } }
@@ -1265,6 +1293,9 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertTrue(completeAfterFull)
         let initialAfterFull = await engine.testStatus(for: .own)?.isInitialFetch
         XCTAssertEqual(initialAfterFull, false)
+        let fetchedAfterFull = await engine.testCanTakeDirectReadToken(for: .own)
+        XCTAssertTrue(fetchedAfterFull, "complete listing must promote fetchedSinceStart")
+        XCTAssertFalse(coordinator.waitedForWholeZone, "complete listing must clear waitedForWholeZone")
         XCTAssertEqual(publishedWithFormats.withLock { $0.last }, false, "clearing isInitialFetch must publish when slot.formats is present too")
         XCTAssertEqual(settledCount.withLock { $0 }, 1, "unified fetchFinished must fire exactly once")
         let reconcileAfterFull = await engine.reconcile(sharingScope: nil)
