@@ -242,6 +242,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         /// False while this zone is downloaded for the first time, so joining
         /// a share does not announce everything already in it.
         var announcesArrivals = false
+        /// True while leaving/dissolving a circle so in-flight fetches never announce.
+        var arrivalsSuppressed = false
         var fetchBroughtShare = false
         var fetchedSinceStart = false
         var fetchBroughtDeletions = false
@@ -860,6 +862,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return true
     }
 
+    /// Suppresses or restores arrival notifications for a `.circle` slot while
+    /// leaving or dissolving the circle (closing the network-await race window).
+    func setCircleArrivalsSuppressed(_ suppressed: Bool, zoneID: CKRecordZone.ID) {
+        guard let slot = slotsByZoneID[zoneID], slot.space == .circle else { return }
+        slot.arrivalsSuppressed = suppressed
+    }
+
     /// Unregisters a `.circle(id:)` slot by `zoneID` without affecting
     /// `moments-shared`, `moments-own`, `moments-own-previews`, or other circles.
     @discardableResult
@@ -1304,7 +1313,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             let slotHadState = slot.state.engineState(for: scope) != nil
             slot.status.catchingUp = slot.state.isCatchingUpAfterRestore
             slot.status.isInitialFetch = !slotHadState
-            slot.announcesArrivals = slot.kind == .partnerShared && slotHadState && !slot.status.catchingUp
+            slot.announcesArrivals = canAnnounceSlot(slot) && slotHadState && !slot.status.catchingUp
             slot.coordinator.zoneIsComplete = false
             slot.fetchedSinceStart = false
         }
@@ -2412,6 +2421,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             onPartnerTripsChanged?()
         }
         slot.status.catchingUp = false
+        slot.announcesArrivals = false
+        slot.arrivalsSuppressed = false
         slot.troubles.reset()
         try slot.state.reset()
     }
@@ -2467,6 +2478,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 let data = try JSONEncoder().encode(update.stateSerialization)
                 for slot in slots {
+                    if slot.space == .circle, slot.status.isInitialFetch { continue }
                     try slot.state.saveEngineState(data, for: scope)
                     slot.troubles.savedHere(applied: false)
                 }
@@ -2713,7 +2725,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 if zoneFetched, slot.directReadToken.load() == nil {
                     startTakingDirectReadToken(for: slot)
                 }
-                if zoneFetched, slot.kind == .partnerShared {
+                if zoneFetched, canAnnounceSlot(slot) {
                     slot.announcesArrivals = true
                 }
                 slot.troubles.ended(.fetch)
@@ -3092,15 +3104,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                 ) else { continue }
                 guard inboundRecordMatchesSlot(record, slot: slot) else { continue }
-                if slot.announcesArrivals {
+                if slot.announcesArrivals, !slot.arrivalsSuppressed {
                     let isDailyRecord = record.type == .dailyMoment || record.type == .dailyReply
                     let allowsDaily = isDailyCirclesEnabled
-                    let circleName: String? = {
-                        guard case .circle(let id) = slot.kind else { return nil }
-                        return slot.coordinator.localCircleName(id: id)
-                    }()
+                    var circleName: String? = nil
+                    var circleStillExists = true
+                    if case .circle(let id) = slot.kind {
+                        circleStillExists = slot.coordinator.hasLocalCircle(id: id)
+                        circleName = circleStillExists ? slot.coordinator.localCircleName(id: id) : nil
+                    }
                     let canAnnounce = (slot.kind == .partnerShared && (!isDailyRecord || allowsDaily))
-                        || (allowsDaily && isDailyRecord && slot.space == .circle)
+                        || (allowsDaily && isDailyRecord && slot.space == .circle && circleStillExists)
                     if canAnnounce, let arrival = slot.coordinator.arrival(of: record, circleName: circleName) {
                         arrivals.append(arrival)
                     }
@@ -4110,6 +4124,38 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot.formats?.fetchFromStartCompleted()
     }
 
+    /// Test-only helper: simulates `.didFetchChanges` completing for `zoneID`,
+    /// flipping `isInitialFetch` off and enabling `announcesArrivals` for eligible slots.
+    func testCompleteFetchPass(forZoneID zoneID: CKRecordZone.ID) {
+        guard let slot = slotsByZoneID[zoneID] else { return }
+        slot.status.isInitialFetch = false
+        slot.coordinator.zoneIsComplete = true
+        slot.formats?.fetchFromStartCompleted()
+        if canAnnounceSlot(slot) {
+            slot.announcesArrivals = true
+        }
+    }
+
+    /// Test-only helper: simulates `.stateUpdate` persistence across slots.
+    func testPersistEngineState(_ data: Data) throws {
+        for slot in slots {
+            if slot.space == .circle, slot.status.isInitialFetch { continue }
+            try slot.state.saveEngineState(data, for: scope)
+        }
+    }
+
+    /// Test-only helper: triggers `circleZoneEnded(slot:)` without awaiting async unregistration.
+    func testSimulateCircleZoneEnded(forZoneID zoneID: CKRecordZone.ID) {
+        guard let slot = slotsByZoneID[zoneID] else { return }
+        circleZoneEnded(slot: slot)
+    }
+
+    /// Test-only helper: reports whether `zoneID` is currently allowed to announce arrivals.
+    func testIsAnnouncingArrivals(forZoneID zoneID: CKRecordZone.ID) -> Bool {
+        guard let slot = slotsByZoneID[zoneID] else { return false }
+        return slot.announcesArrivals && !slot.arrivalsSuppressed
+    }
+
     /// Test-only helper: marks `space` as having completed a full initial fetch
     /// (enabling partner deletion checks and `SyncDeviceRegistry.maySend`).
     func testMarkZoneComplete(for space: SyncSpace) {
@@ -4396,6 +4442,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         case .sharedDatabase:
             return slot.fetchedSinceStart || slot.directReadToken.load() != nil || slot.directReadToken.expired
         }
+    }
+
+    private func canAnnounceSlot(_ slot: ZoneSlot) -> Bool {
+        slot.kind == .partnerShared || (isDailyCirclesEnabled && slot.space == .circle)
     }
 
     private func circleZoneEnded(slot: ZoneSlot) {

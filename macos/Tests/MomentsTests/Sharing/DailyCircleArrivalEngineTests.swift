@@ -1,0 +1,262 @@
+import CloudKit
+import Foundation
+import MomentsCore
+import os
+import SwiftData
+import XCTest
+@testable import Moments
+
+/// Tests PR #729 Must-Fix #1 (`.circle` `announcesArrivals` lifecycle, initial-fetch
+/// silence without state contamination, and race-window suppression when a circle is
+/// left, deleted locally, or remotely ended).
+final class DailyCircleArrivalEngineTests: XCTestCase {
+    private var folder: URL!
+    private var defaultsSuiteName: String!
+    private var defaults: UserDefaults!
+    private var containers: [ModelContainer] = []
+    private let t0 = Date(timeIntervalSince1970: 1_770_600_000)
+    private let accounts = SyncAccountMap(currentAccountID: "_owner", partnerAccountID: "_partner")
+    private let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_partner")
+
+    override func setUpWithError() throws {
+        folder = FileManager.default.temporaryDirectory
+            .appending(path: "DailyCircleArrivalEngineTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defaultsSuiteName = "com.moments.tests.daily-arrivals.\(UUID().uuidString)"
+        defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuiteName))
+        DailyCirclesFlag.setEnabled(true, in: defaults)
+    }
+
+    override func tearDown() {
+        containers.removeAll()
+        if let defaultsSuiteName { UserDefaults().removePersistentDomain(forName: defaultsSuiteName) }
+        try? FileManager.default.removeItem(at: folder)
+        super.tearDown()
+    }
+
+    private func dir(_ name: String) -> URL { folder.appending(path: name, directoryHint: .isDirectory) }
+
+    private func circleZoneID(_ id: String, ownerName: String = "_friendOwner") -> CKRecordZone.ID {
+        CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: id), ownerName: ownerName)
+    }
+
+    private func makeCircleMomentCK(
+        id: String, authorID: String, authorName: String, remark: String, zoneID: CKRecordZone.ID
+    ) throws -> CKRecord {
+        try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .dailyMoment, id: id, fields: [
+                "authorAccountID": .string(authorID), "authorDisplayName": .string(authorName),
+                "captureDate": .date(t0), "createdAt": .date(t0), "updatedAt": .date(t0),
+                "mediaKindRaw": .string("photo"), "remarkText": .string(remark),
+                SyncSchema.idField: .string(id), SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle,
+            recordName: SyncRecordName.make(type: .dailyMoment, id: id),
+            zoneID: zoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+    }
+
+    private func makeCircleReplyCK(
+        id: String, momentID: String, authorID: String, authorName: String, text: String, zoneID: CKRecordZone.ID
+    ) throws -> CKRecord {
+        try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: SyncRecord(type: .dailyReply, id: id, fields: [
+                "dailyMomentID": .string(momentID),
+                "authorAccountID": .string(authorID), "authorDisplayName": .string(authorName),
+                "text": .string(text), "createdAt": .date(t0), "updatedAt": .date(t0),
+                SyncSchema.idField: .string(id), SyncSchema.formatField: .int(1)
+            ]),
+            space: .circle,
+            recordName: SyncRecordName.make(type: .dailyReply, id: id),
+            zoneID: zoneID, systemFields: nil, assetFile: { _ in nil }
+        ))
+    }
+
+    @MainActor
+    func testCircleSlotSilentOnInitialFetchSkipsStateContaminationThenAnnounces() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let circleID = "c-friends"
+        let zoneID = circleZoneID(circleID)
+        let circleFolder = dir("circle-init")
+
+        container.mainContext.insert(DailyCircle(
+            id: circleID, zoneName: zoneID.zoneName, zoneOwnerName: zoneID.ownerName,
+            isSharedDatabase: true, name: "Good Friends", kind: .group,
+            ownerAccountID: "_friendOwner", createdAt: t0, updatedAt: t0
+        ))
+        try container.mainContext.save()
+
+        let flagProvider: @Sendable () -> Bool = { [defaults = self.defaults!] in
+            DailyCirclesFlag.isEnabled(in: defaults)
+        }
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [.init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("shared-init"))],
+            accounts: accounts, previews: SharedPreviewFiles(folder: dir("previews-init")),
+            dailyCirclesEnabled: flagProvider
+        )
+        let received = OSAllocatedUnfairLock<[[SyncArrival]]>(initialState: [])
+        await engine.setArrivalsHandler { batch in received.withLock { $0.append(batch) } }
+
+        let registered = try await engine.registerCircleSlot(
+            .init(kind: .circle(id: circleID), zoneID: zoneID, stateFolder: circleFolder)
+        )
+        XCTAssertTrue(registered)
+
+        // 1. Newly joined circle must stay silent during initial fetch and must NOT persist engine state yet.
+        try await engine.testPersistEngineState(Data("dummy-state".utf8))
+        let stateStore = try SyncStateStore(folder: circleFolder)
+        XCTAssertNil(stateStore.engineState(for: .sharedDatabase), "initial-fetch circle slot must not persist engine state")
+
+        let initialMoment = try makeCircleMomentCK(id: "dm-old", authorID: "_friend1", authorName: "Ajie", remark: "Old post", zoneID: zoneID)
+        await engine.testApplyFetched(modifications: [initialMoment])
+        XCTAssertTrue(received.withLock { $0.isEmpty }, "initial fetch of newly joined circle must not announce backlog")
+
+        // 2. After initial fetch finishes, new friend share and reply announce with circleName.
+        await engine.testCompleteFetchPass(forZoneID: zoneID)
+        let isAnnouncing = await engine.testIsAnnouncingArrivals(forZoneID: zoneID)
+        XCTAssertTrue(isAnnouncing)
+
+        let freshMoment = try makeCircleMomentCK(id: "dm-new", authorID: "_friend1", authorName: "Ajie", remark: "Orange cat", zoneID: zoneID)
+        let freshReply = try makeCircleReplyCK(id: "dr-new", momentID: "dm-new", authorID: "_friend2", authorName: "Mia", text: "So cute!", zoneID: zoneID)
+        await engine.testApplyFetched(modifications: [freshMoment, freshReply])
+
+        let batches = received.withLock { $0 }
+        XCTAssertEqual(batches.count, 1)
+        XCTAssertEqual(batches[0].map(\.kind), [.dailyMoment, .dailyReply])
+        XCTAssertEqual(batches[0][0].circleName, "Good Friends")
+        XCTAssertEqual(batches[0][0].authorName, "Ajie")
+        XCTAssertEqual(batches[0][1].circleName, "Good Friends")
+        XCTAssertEqual(batches[0][1].dailyMomentID, "dm-new")
+
+        // 3. Turning DailyCirclesFlag off suppresses daily/circle arrivals completely.
+        DailyCirclesFlag.setEnabled(false, in: defaults)
+        let flagOffMoment = try makeCircleMomentCK(id: "dm-flag-off", authorID: "_friend1", authorName: "Ajie", remark: "Muted", zoneID: zoneID)
+        await engine.testApplyFetched(modifications: [flagOffMoment])
+        XCTAssertEqual(received.withLock { $0.count }, 1, "flag-off must emit zero daily/circle arrivals")
+    }
+
+    @MainActor
+    func testEndedSuppressedAndLocallyDeletedCirclesNeverAnnounce() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let circleID = "c-leave"
+        let zoneID = circleZoneID(circleID)
+        let circle = DailyCircle(
+            id: circleID, zoneName: zoneID.zoneName, zoneOwnerName: zoneID.ownerName,
+            isSharedDatabase: true, name: "Weekend Crew", kind: .group,
+            ownerAccountID: "_friendOwner", createdAt: t0, updatedAt: t0
+        )
+        container.mainContext.insert(circle)
+        try container.mainContext.save()
+
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [.init(kind: .circle(id: circleID), zoneID: zoneID, stateFolder: dir("circle-leave"))],
+            accounts: accounts, previews: SharedPreviewFiles(folder: dir("previews-leave")),
+            dailyCirclesEnabled: { true }
+        )
+        let received = OSAllocatedUnfairLock<[[SyncArrival]]>(initialState: [])
+        await engine.setArrivalsHandler { batch in received.withLock { $0.append(batch) } }
+        await engine.testCompleteFetchPass(forZoneID: zoneID)
+
+        // 1. Suppressing arrivals during leave network await silences late fetches immediately.
+        await engine.setCircleArrivalsSuppressed(true, zoneID: zoneID)
+        let duringLeave = try makeCircleMomentCK(id: "dm-during-leave", authorID: "_friend1", authorName: "Ajie", remark: "Late", zoneID: zoneID)
+        await engine.testApplyFetched(modifications: [duringLeave])
+        XCTAssertTrue(received.withLock { $0.isEmpty })
+
+        // Restoring after a failed leave re-enables announcements while circle still exists locally.
+        await engine.setCircleArrivalsSuppressed(false, zoneID: zoneID)
+        let afterRetry = try makeCircleMomentCK(id: "dm-after-retry", authorID: "_friend1", authorName: "Ajie", remark: "Still here", zoneID: zoneID)
+        await engine.testApplyFetched(modifications: [afterRetry])
+        XCTAssertEqual(received.withLock { $0.count }, 1)
+
+        // 2. Deleting DailyCircle locally stops arrivals even before unregisterCircleSlot completes.
+        container.mainContext.delete(circle)
+        try container.mainContext.save()
+        let afterLocalDelete = try makeCircleMomentCK(id: "dm-after-delete", authorID: "_friend1", authorName: "Ajie", remark: "Ghost", zoneID: zoneID)
+        await engine.testApplyFetched(modifications: [afterLocalDelete])
+        XCTAssertEqual(received.withLock { $0.count }, 1, "locally deleted circle must never announce")
+
+        // 3. Re-insert circle and trigger remote circleZoneEnded -> clearSlotRuntimeAndState immediately resets announcesArrivals.
+        container.mainContext.insert(DailyCircle(
+            id: circleID, zoneName: zoneID.zoneName, zoneOwnerName: zoneID.ownerName,
+            isSharedDatabase: true, name: "Weekend Crew", kind: .group,
+            ownerAccountID: "_friendOwner", createdAt: t0, updatedAt: t0
+        ))
+        try container.mainContext.save()
+        await engine.testSimulateCircleZoneEnded(forZoneID: zoneID)
+        let announcingAfterEnd = await engine.testIsAnnouncingArrivals(forZoneID: zoneID)
+        XCTAssertFalse(announcingAfterEnd)
+        let afterEnded = try makeCircleMomentCK(id: "dm-after-ended", authorID: "_friend1", authorName: "Ajie", remark: "After end", zoneID: zoneID)
+        await engine.testApplyFetched(modifications: [afterEnded])
+        XCTAssertEqual(received.withLock { $0.count }, 1, "ended circle must never announce even before unregisterCircleSlot")
+    }
+
+    @MainActor
+    func testLeaveCircleSilencesSlotBeforeCloudCallAndRestoresOnFailure() async throws {
+        @MainActor
+        final class SpyCloud: CircleSharingCloud {
+            var leaveShouldFail = false
+            var onLeaveCalled: (() -> Void)?
+            func createCircleZoneAndShare(zoneID: CKRecordZone.ID, title: String) async throws -> CircleShareRecord { .init(zoneID: zoneID, share: nil, participantAccountIDs: []) }
+            func fetchOrCreateShare(zoneID: CKRecordZone.ID, title: String) async throws -> CircleShareRecord { .init(zoneID: zoneID, share: nil, participantAccountIDs: []) }
+            func acceptInvitation(_ metadata: CKShare.Metadata?) async throws {}
+            func removeParticipant(accountID: String, from zoneID: CKRecordZone.ID) async throws -> [String] { [] }
+            func leaveSharedCircle(zoneID: CKRecordZone.ID) async throws {
+                onLeaveCalled?()
+                if leaveShouldFail { throw CKError(.networkUnavailable) }
+            }
+            func deleteOwnedCircleZone(zoneID: CKRecordZone.ID) async throws {}
+            func invitationItemProvider(for share: CKShare) -> NSItemProvider? { nil }
+        }
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let accountFolder = dir("account-leave")
+        let circleID = "c-spy"
+        let zoneID = circleZoneID(circleID)
+        container.mainContext.insert(DailyCircle(
+            id: circleID, zoneName: zoneID.zoneName, zoneOwnerName: zoneID.ownerName,
+            isSharedDatabase: true, name: "Spy Circle", kind: .group,
+            ownerAccountID: "_friendOwner", createdAt: t0, updatedAt: t0
+        ))
+        try container.mainContext.save()
+        var index = CircleAccountIndex()
+        index.entries[circleID] = .init(isSharedDatabase: true, zoneOwnerName: zoneID.ownerName)
+        try index.save(accountFolder: accountFolder)
+
+        var events: [String] = []
+        let cloud = SpyCloud()
+        cloud.leaveShouldFail = true
+        cloud.onLeaveCalled = { events.append("cloud.leave") }
+
+        let manager = CircleSharingManager(
+            contextProvider: {
+                CircleSharingContext(
+                    modelContainer: container, accountFolder: accountFolder, currentAccountID: "_owner",
+                    phonePushOnly: false, cloud: cloud,
+                    registerSlot: { _, _ in 1 },
+                    unregisterSlot: { _, _, _ in events.append("unregister"); return true },
+                    setZonePendingDeletion: { _, _ in },
+                    setCircleArrivalsSuppressed: { suppressed, _, _ in events.append("suppress:\(suppressed)") },
+                    scheduleSync: { _ in }
+                )
+            },
+            isDailyCirclesEnabled: { true }
+        )
+
+        do {
+            try await manager.leaveCircle(circleID: circleID)
+            XCTFail("expected networkUnavailable")
+        } catch {}
+        XCTAssertEqual(events, ["suppress:true", "cloud.leave", "suppress:false"])
+
+        events.removeAll()
+        cloud.leaveShouldFail = false
+        try await manager.leaveCircle(circleID: circleID)
+        XCTAssertEqual(events, ["suppress:true", "cloud.leave", "unregister"])
+    }
+}

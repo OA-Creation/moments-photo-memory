@@ -1898,6 +1898,12 @@ public final class SyncCoordinator {
         return (trimmed?.isEmpty == false) ? trimmed : nil
     }
 
+    /// True when the local store still has a `CircleMeta` record for `circleID`
+    /// (left or dissolved circles must never announce late arrivals).
+    public func hasLocalCircle(id circleID: String) -> Bool {
+        local.record(for: SyncRecordKey(.circleMeta, circleID)) != nil
+    }
+
     /// A record changed on the server (sent by the other person or by this
     /// person's other device).
     @discardableResult
