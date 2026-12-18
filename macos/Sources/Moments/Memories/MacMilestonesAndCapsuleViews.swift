@@ -4,6 +4,60 @@ import SwiftData
 import SwiftUI
 import UserNotifications
 
+struct PlannedMilestoneReminder: Equatable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let occurrenceDay: CalendarDay
+    let triggerDay: CalendarDay
+    let triggerDate: Date
+}
+
+protocol MilestoneNotificationScheduling: Sendable {
+    func requestAuthorization() async -> Bool
+    func clearMilestoneReminders(prefix: String) async
+    func scheduleMilestoneReminders(_ reminders: [PlannedMilestoneReminder], prefix: String, body: String) async
+}
+
+struct SystemMilestoneNotificationScheduler: MilestoneNotificationScheduling {
+    static let shared = SystemMilestoneNotificationScheduler()
+
+    private var isTestEnvironment: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") || UnitTestHostDelegate.isUnitTestHost
+        #else
+        false
+        #endif
+    }
+
+    func requestAuthorization() async -> Bool {
+        if isTestEnvironment { return true }
+        return (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+    }
+
+    func clearMilestoneReminders(prefix: String) async {
+        if isTestEnvironment { return }
+        let center = UNUserNotificationCenter.current()
+        let old = (await center.pendingNotificationRequests()).map(\.identifier).filter { $0.hasPrefix(prefix) }
+        if !old.isEmpty { center.removePendingNotificationRequests(withIdentifiers: old) }
+    }
+
+    func scheduleMilestoneReminders(_ reminders: [PlannedMilestoneReminder], prefix: String, body: String) async {
+        if isTestEnvironment || reminders.isEmpty { return }
+        let center = UNUserNotificationCenter.current()
+        for item in reminders {
+            let content = UNMutableNotificationContent()
+            content.title = item.title
+            content.body = body
+            content.sound = .default
+            let trigger = UNCalendarNotificationTrigger(
+                dateMatching: DateComponents(year: item.triggerDay.year, month: item.triggerDay.month, day: item.triggerDay.day, hour: 9),
+                repeats: false
+            )
+            try? await center.add(UNNotificationRequest(identifier: prefix + item.id, content: content, trigger: trigger))
+        }
+    }
+}
+
 enum MacRecentRitualSheet: Identifiable {
     case importantDays
     case sealCapsule(TimeCapsule?)
@@ -206,33 +260,115 @@ enum MacCoupleRitualsStore {
         return true
     }
 
-    @MainActor
-    static func syncLocalReminders(in context: ModelContext, enabled: Bool, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) {
-        syncLocalReminders(milestones: fetchMilestones(in: context), enabled: enabled, now: now, calendar: calendar)
+    static func anniversaryStatusText(for snapshot: DaysTogetherSnapshot) -> String {
+        snapshot.isAnniversaryToday
+            ? String(localized: "Year \(snapshot.nextAnniversaryNumber) today", table: "Recent")
+            : String(localized: "\(snapshot.daysUntilNextAnniversary) days to year \(snapshot.nextAnniversaryNumber)", table: "Recent")
     }
 
-    static func syncLocalReminders(milestones: [MilestoneDate], enabled: Bool, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) {
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") || UnitTestHostDelegate.isUnitTestHost { return }
-        #endif
-        let upcoming: [(String, String, CalendarDay)] = milestones.compactMap { m in
-            guard let day = parseDayKey(m.dayKey),
-                  let next = DaysTogetherCounter.countdown(for: MilestoneItem(id: m.id, day: day, repeatsYearly: m.repeatsYearly), now: now, calendar: calendar).nextOccurrence else { return nil }
-            let name = m.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (m.id, name.isEmpty ? String(localized: "Anniversary", table: "Recent") : name, next)
-        }
-        Task {
-            let center = UNUserNotificationCenter.current()
-            let old = (await center.pendingNotificationRequests()).map(\.identifier).filter { $0.hasPrefix(reminderPrefix) }
-            if !old.isEmpty { center.removePendingNotificationRequests(withIdentifiers: old) }
-            guard enabled, !upcoming.isEmpty, (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
-            for (id, title, day) in upcoming {
-                let prev = day.addingDays(-1)
-                let content = UNMutableNotificationContent()
-                content.title = title; content.body = String(localized: "Tomorrow is a day you marked together.", table: "Recent"); content.sound = .default
-                let trigger = UNCalendarNotificationTrigger(dateMatching: DateComponents(year: prev.year, month: prev.month, day: prev.day, hour: 9), repeats: false)
-                try? await center.add(UNNotificationRequest(identifier: reminderPrefix + id, content: content, trigger: trigger))
+    static func plannedReminders(
+        for milestones: [MilestoneDate],
+        now: Date = .now,
+        calendar: Calendar = .autoupdatingCurrent
+    ) -> [PlannedMilestoneReminder] {
+        let gregorian = CalendarDay.gregorianCalendar(timeZone: calendar.timeZone)
+        let today = CalendarDay(date: now, in: calendar)
+
+        func triggerFor(_ occurrence: CalendarDay) -> (day: CalendarDay, date: Date)? {
+            let prev = occurrence.addingDays(-1)
+            guard let date = gregorian.date(from: DateComponents(year: prev.year, month: prev.month, day: prev.day, hour: 9)) else {
+                return nil
             }
+            return (prev, date)
+        }
+
+        return milestones.compactMap { m in
+            guard let origin = parseDayKey(m.dayKey) else { return nil }
+            let isTogetherStart = m.id == MilestoneDate.togetherStartID || m.kind == .togetherStart
+            let resolvedOccurrence: CalendarDay
+            let resolvedTrigger: (day: CalendarDay, date: Date)
+
+            if isTogetherStart || m.repeatsYearly {
+                var year = max(today.year, isTogetherStart ? origin.year + 1 : origin.year)
+                var occ = CalendarDay.clamped(year: year, month: origin.month, day: origin.day)
+                guard var trigger = triggerFor(occ) else { return nil }
+                if !(now < trigger.date) {
+                    year += 1
+                    occ = CalendarDay.clamped(year: year, month: origin.month, day: origin.day)
+                    guard let nextTrigger = triggerFor(occ), now < nextTrigger.date else { return nil }
+                    trigger = nextTrigger
+                }
+                resolvedOccurrence = occ
+                resolvedTrigger = trigger
+            } else {
+                guard let trigger = triggerFor(origin), now < trigger.date else { return nil }
+                resolvedOccurrence = origin
+                resolvedTrigger = trigger
+            }
+
+            let name = m.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = name.isEmpty ? String(localized: "Anniversary", table: "Recent") : name
+            return PlannedMilestoneReminder(
+                id: m.id,
+                title: label,
+                occurrenceDay: resolvedOccurrence,
+                triggerDay: resolvedTrigger.day,
+                triggerDate: resolvedTrigger.date
+            )
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    static func applyRemindersToggle(
+        _ enabled: Bool,
+        in context: ModelContext,
+        defaults: UserDefaults = .standard,
+        scheduler: any MilestoneNotificationScheduling = SystemMilestoneNotificationScheduler.shared,
+        now: Date = .now,
+        calendar: Calendar = .autoupdatingCurrent
+    ) async -> Bool {
+        await scheduler.clearMilestoneReminders(prefix: reminderPrefix)
+        guard enabled else {
+            setRemindersEnabled(false, defaults: defaults)
+            return false
+        }
+        let granted = await scheduler.requestAuthorization()
+        guard granted else {
+            setRemindersEnabled(false, defaults: defaults)
+            return false
+        }
+        setRemindersEnabled(true, defaults: defaults)
+        let reminders = plannedReminders(for: fetchMilestones(in: context), now: now, calendar: calendar)
+        await scheduler.scheduleMilestoneReminders(
+            reminders,
+            prefix: reminderPrefix,
+            body: String(localized: "Tomorrow is a day you marked together.", table: "Recent")
+        )
+        return true
+    }
+
+    @MainActor
+    static func syncLocalReminders(
+        in context: ModelContext,
+        enabled: Bool,
+        defaults: UserDefaults = .standard,
+        scheduler: any MilestoneNotificationScheduling = SystemMilestoneNotificationScheduler.shared,
+        now: Date = .now,
+        calendar: Calendar = .autoupdatingCurrent
+    ) {
+        let milestones = fetchMilestones(in: context)
+        let reminders = enabled ? plannedReminders(for: milestones, now: now, calendar: calendar) : []
+        let body = String(localized: "Tomorrow is a day you marked together.", table: "Recent")
+        Task {
+            await scheduler.clearMilestoneReminders(prefix: reminderPrefix)
+            guard enabled else { return }
+            let granted = await scheduler.requestAuthorization()
+            guard granted else {
+                setRemindersEnabled(false, defaults: defaults)
+                return
+            }
+            await scheduler.scheduleMilestoneReminders(reminders, prefix: reminderPrefix, body: body)
         }
     }
 
@@ -267,9 +403,7 @@ struct MacDaysTogetherCapsule: View {
                 if let snapshot {
                     Text(String(localized: "Day \(snapshot.daysTogether) together", table: "Recent")).font(.callout.weight(.medium).monospacedDigit()).foregroundStyle(Paper.ink)
                     Text("·").font(.callout).foregroundStyle(Paper.muted)
-                    Text(snapshot.isAnniversaryToday
-                         ? String(localized: "Year \(snapshot.nextAnniversaryNumber) today", table: "Recent")
-                         : String(localized: "\(snapshot.daysUntilNextAnniversary) days to year \(snapshot.nextAnniversaryNumber)", table: "Recent"))
+                    Text(MacCoupleRitualsStore.anniversaryStatusText(for: snapshot))
                         .font(.callout.weight(snapshot.isAnniversaryApproaching ? .medium : .regular).monospacedDigit())
                         .foregroundStyle(snapshot.isAnniversaryApproaching ? Paper.accent : Paper.muted)
                 } else {
@@ -436,7 +570,7 @@ struct MacImportantDaysSheet: View {
                     Text(String(localized: "days", table: "Recent")).font(.callout).foregroundStyle(Paper.muted)
                 }
                 HStack(spacing: 6) {
-                    Text(String(localized: "\(snapshot.daysUntilNextAnniversary) days to year \(snapshot.nextAnniversaryNumber)", table: "Recent"))
+                    Text(MacCoupleRitualsStore.anniversaryStatusText(for: snapshot))
                     if let round = snapshot.nextRoundDayMilestone {
                         Text("·"); Text(String(localized: "\(round.targetDay) days on \(MacCoupleRitualsStore.displayDate(round.day, locale: locale, includeYear: false))", table: "Recent"))
                     }
@@ -525,7 +659,12 @@ struct MacImportantDaysSheet: View {
                 Toggle("", isOn: $remindersEnabled).labelsHidden().toggleStyle(.switch)
                     .accessibilityLabel(String(localized: "Gentle reminder the day before", table: "Recent")).accessibilityIdentifier("milestones.reminder.toggle")
                     .onChange(of: remindersEnabled) { _, next in
-                        MacCoupleRitualsStore.setRemindersEnabled(next); MacCoupleRitualsStore.syncLocalReminders(in: context, enabled: next)
+                        Task { @MainActor in
+                            let effective = await MacCoupleRitualsStore.applyRemindersToggle(next, in: context)
+                            if remindersEnabled != effective {
+                                remindersEnabled = effective
+                            }
+                        }
                     }
             }.paperWell(padding: 12)
         }

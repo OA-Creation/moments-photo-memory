@@ -433,4 +433,115 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
             MacCoupleRitualsStore.deleteRetractableCapsule(own, in: context, now: withinWindow, calendar: utcCalendar)
         )
     }
+
+    // MARK: - PR #717 Review Round B Regression Tests
+
+    private actor MockMilestoneScheduler: MilestoneNotificationScheduling {
+        let granted: Bool
+        private(set) var authRequests = 0
+        private(set) var clearCount = 0
+        private(set) var scheduled: [PlannedMilestoneReminder] = []
+
+        init(granted: Bool) {
+            self.granted = granted
+        }
+
+        func requestAuthorization() async -> Bool {
+            authRequests += 1
+            return granted
+        }
+
+        func clearMilestoneReminders(prefix: String) async {
+            clearCount += 1
+            scheduled = []
+        }
+
+        func scheduleMilestoneReminders(_ reminders: [PlannedMilestoneReminder], prefix: String, body: String) async {
+            scheduled = reminders
+        }
+    }
+
+    func testAnniversaryStatusTextShowsYearTodayInsteadOfZeroDays() throws {
+        let now = try isoDate("2026-12-28T10:00:00Z")
+        let start = CalendarDay(year: 2023, month: 12, day: 28)
+        let snapshot = try XCTUnwrap(
+            DaysTogetherCounter.snapshot(startDay: start, now: now, calendar: utcCalendar)
+        )
+        XCTAssertTrue(snapshot.isAnniversaryToday)
+        XCTAssertEqual(snapshot.daysUntilNextAnniversary, 0)
+        XCTAssertEqual(snapshot.nextAnniversaryNumber, 3)
+
+        let label = MacCoupleRitualsStore.anniversaryStatusText(for: snapshot)
+        XCTAssertFalse(label.contains("0"), "Anniversary today label must not show 0 days remaining: \(label)")
+        XCTAssertTrue(label.contains("3"), "Anniversary today label must show the anniversary year number: \(label)")
+    }
+
+    func testPlannedRemindersNeverScheduleYesterdayAndAdvanceTodayMilestonesToNextYear() throws {
+        let now = try isoDate("2026-12-17T10:00:00Z")
+
+        // 1. Together-start set to TODAY (2026-12-17) -> must schedule first anniversary in 2027 (2027-12-16 09:00), never yesterday.
+        let startToday = MilestoneDate(id: MilestoneDate.togetherStartID, title: "", kind: .togetherStart, dayKey: "2026-12-17", repeatsYearly: true)
+        // 2. Repeating birthday occurring TODAY (1995-12-17) -> day-before was yesterday, must advance to 2027-12-16 09:00.
+        let birthdayToday = MilestoneDate(id: "bday-today", title: "Birthday", kind: .birthday, dayKey: "1995-12-17", repeatsYearly: true)
+        // 3. One-time milestone occurring TODAY -> day-before is in the past, must be skipped (not scheduled for yesterday).
+        let oneTimeToday = MilestoneDate(id: "onetime-today", title: "Today Event", kind: .custom, dayKey: "2026-12-17", repeatsYearly: false)
+        // 4. Repeating milestone occurring TOMORROW (2026-12-18) when now is already 10:00 (> 09:00 today) -> must advance to 2027-12-17 09:00.
+        let tomorrowPastNine = MilestoneDate(id: "tomorrow-past9", title: "Tomorrow", kind: .custom, dayKey: "2024-12-18", repeatsYearly: true)
+        // 5. Future milestone 5 days ahead (2026-12-22) -> schedules 2026-12-21 09:00.
+        let futureMilestone = MilestoneDate(id: "future-5d", title: "Winter Trip", kind: .custom, dayKey: "2026-12-22", repeatsYearly: false)
+
+        let planned = MacCoupleRitualsStore.plannedReminders(
+            for: [startToday, birthdayToday, oneTimeToday, tomorrowPastNine, futureMilestone],
+            now: now,
+            calendar: utcCalendar
+        )
+        let byID = Dictionary(uniqueKeysWithValues: planned.map { ($0.id, $0) })
+
+        for item in planned {
+            XCTAssertLessThan(now, item.triggerDate, "Every planned reminder must trigger strictly in the future: \(item)")
+        }
+
+        XCTAssertEqual(byID[MilestoneDate.togetherStartID]?.occurrenceDay, CalendarDay(year: 2027, month: 12, day: 17))
+        XCTAssertEqual(byID[MilestoneDate.togetherStartID]?.triggerDay, CalendarDay(year: 2027, month: 12, day: 16))
+        XCTAssertEqual(byID["bday-today"]?.occurrenceDay, CalendarDay(year: 2027, month: 12, day: 17))
+        XCTAssertEqual(byID["bday-today"]?.triggerDay, CalendarDay(year: 2027, month: 12, day: 16))
+        XCTAssertNil(byID["onetime-today"], "One-time milestone occurring today must not schedule a yesterday reminder")
+        XCTAssertEqual(byID["tomorrow-past9"]?.occurrenceDay, CalendarDay(year: 2027, month: 12, day: 18))
+        XCTAssertEqual(byID["future-5d"]?.triggerDay, CalendarDay(year: 2026, month: 12, day: 21))
+    }
+
+    func testRemindersToggleRevertsToOffWhenNotificationPermissionIsDenied() async throws {
+        let context = try makeInMemoryContext()
+        let defaults = makeSuite()
+        let now = try isoDate("2026-12-17T10:00:00Z")
+
+        MacCoupleRitualsStore.addMilestone(
+            title: "Anniversary Dinner", kind: .anniversary,
+            day: CalendarDay(year: 2026, month: 12, day: 25),
+            repeatsYearly: true, note: nil, in: context, now: now
+        )
+
+        // Denied permission -> toggle must revert to false, persist false, and schedule nothing.
+        let deniedScheduler = MockMilestoneScheduler(granted: false)
+        let effectiveDenied = await MacCoupleRitualsStore.applyRemindersToggle(
+            true, in: context, defaults: defaults, scheduler: deniedScheduler, now: now, calendar: utcCalendar
+        )
+        XCTAssertFalse(effectiveDenied, "Toggle must turn back off when permission is denied")
+        XCTAssertFalse(MacCoupleRitualsStore.remindersEnabled(defaults: defaults), "UserDefaults must revert to false on denial")
+        let deniedAuthCount = await deniedScheduler.authRequests
+        let deniedScheduled = await deniedScheduler.scheduled
+        XCTAssertEqual(deniedAuthCount, 1)
+        XCTAssertTrue(deniedScheduled.isEmpty)
+
+        // Granted permission -> toggle stays true and schedules the post-mutation milestone.
+        let grantedScheduler = MockMilestoneScheduler(granted: true)
+        let effectiveGranted = await MacCoupleRitualsStore.applyRemindersToggle(
+            true, in: context, defaults: defaults, scheduler: grantedScheduler, now: now, calendar: utcCalendar
+        )
+        XCTAssertTrue(effectiveGranted)
+        XCTAssertTrue(MacCoupleRitualsStore.remindersEnabled(defaults: defaults))
+        let grantedScheduled = await grantedScheduler.scheduled
+        XCTAssertEqual(grantedScheduled.count, 1)
+        XCTAssertEqual(grantedScheduled[0].triggerDay, CalendarDay(year: 2026, month: 12, day: 24))
+    }
 }
