@@ -53,6 +53,7 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        PhoneChapterSearchTranslationCache.shared.resetForTests()
         TranslationSearchFeeder.shared.resetForTests()
         defaults.removePersistentDomain(forName: suiteName)
         if let tempRoot {
@@ -89,9 +90,16 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         let input = TranslationItemInput(id: "mem-partner-1", text: germanText, author: .partner)
         _ = await coordinator.translate(input)
 
-        let terms = PhoneChapterSearchTranslation.termsBySourceHash(coordinator: coordinator)
+        let cacheHolder = PhoneChapterSearchTranslationCache()
+        let terms = await cacheHolder.loadOnceIfNeeded(coordinator: coordinator)
+        XCTAssertEqual(cacheHolder.snapshotLoadCount, 1, "First load should scan TranslationCache once off-main")
         let cachedTranslations = PhoneChapterSearchTranslation.translations(for: germanText, in: terms)
         XCTAssertTrue(cachedTranslations.contains("晚上在先斗町吃了热腾腾的拉面。"))
+
+        // Second lookup on the same session cache must not trigger another SQLite snapshot scan.
+        let secondTerms = await cacheHolder.loadOnceIfNeeded(coordinator: coordinator)
+        XCTAssertEqual(cacheHolder.snapshotLoadCount, 1, "Cached session terms must not rescan SQLite on repeat calls")
+        XCTAssertEqual(secondTerms, terms)
 
         let session = try PhoneSession.openInMemory(scenario: .threeChapters)
         let photoDate = Date(timeIntervalSince1970: 1_762_257_600)
@@ -126,7 +134,7 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
         )
         XCTAssertTrue(doc.matches(query: "拉面"), "Chapters search document should match cached translated memory text")
 
-        let result = PhoneChapterSearchBuilder.match(
+        let result = await PhoneChapterSearchBuilder.matchAsync(
             chapter: customChapter,
             query: "拉面",
             actions: session.actions,
@@ -134,9 +142,11 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
             placeNameByPhotoID: ["P-DE-1": "Pontocho"],
             translationCoordinator: coordinator,
             glossary: .empty,
-            calendar: Calendar(identifier: .gregorian)
+            calendar: Calendar(identifier: .gregorian),
+            translationCache: cacheHolder
         )
 
+        XCTAssertEqual(cacheHolder.snapshotLoadCount, 1, "ChapterRead matchAsync must reuse the session translation cache")
         XCTAssertEqual(result.count, 1)
         XCTAssertEqual(result.hits.first?.photoID, "P-DE-1")
         XCTAssertEqual(result.hits.first?.snippet?.isTranslated, true)
@@ -145,6 +155,67 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
             result.hits.first?.snippet?.segments.filter(\.isHighlighted).map(\.text),
             ["拉面"]
         )
+    }
+
+    func testChaptersSearchControllerDebouncesRapidKeystrokesAndClearsImmediately() async throws {
+        let controller = ChaptersSearchController()
+        let delay: Duration = .milliseconds(80)
+
+        controller.updateQuery("r", delay: delay)
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(controller.debouncedQuery, "", "Debounce must not fire before delay elapses")
+
+        controller.updateQuery("ra", delay: delay)
+        try await Task.sleep(for: .milliseconds(25))
+        XCTAssertEqual(controller.debouncedQuery, "", "Rapid keystrokes must cancel the previous debounce")
+
+        controller.updateQuery("ramen", delay: delay)
+        try await Task.sleep(for: .milliseconds(130))
+        XCTAssertEqual(controller.debouncedQuery, "ramen", "Final settled query should publish after debounce")
+
+        // Clearing to empty bypasses debounce immediately.
+        controller.updateQuery("   ", delay: delay)
+        XCTAssertEqual(controller.debouncedQuery, "")
+        XCTAssertNil(controller.matchingChapterIDs)
+    }
+
+    func testChaptersSearchControllerMatchesOffMainAndCancelsStaleSearch() async throws {
+        let controller = ChaptersSearchController()
+        let docA = ChapterSearchDocument(
+            chapterID: "cA", title: "Kyoto", placeNames: [], peopleNames: [],
+            relationExactWords: [], memoryTexts: ["ramen"], dayKeys: [], startDate: nil, endDate: nil
+        )
+        let docB = ChapterSearchDocument(
+            chapterID: "cB", title: "Osaka", placeNames: [], peopleNames: [],
+            relationExactWords: [], memoryTexts: ["coffee"], dayKeys: [], startDate: nil, endDate: nil
+        )
+
+        final class FlagBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _ranOffMain = false
+            var ranOffMain: Bool { lock.withLock { _ranOffMain } }
+            func recordOffMain(_ value: Bool) { lock.withLock { _ranOffMain = value } }
+        }
+        let flag = FlagBox()
+
+        await controller.evaluate(documents: [docA, docB], query: "ramen", calendar: .autoupdatingCurrent) { docs, q, cal in
+            flag.recordOffMain(!Thread.isMainThread)
+            return ChaptersSearchController.defaultMatch(documents: docs, query: q, calendar: cal)
+        }
+        XCTAssertTrue(flag.ranOffMain, "Chapter search matching must execute off the main thread")
+        XCTAssertEqual(controller.matchingChapterIDs, ["cA"])
+
+        // Start a slow stale search, then immediately supersede it with a fast newer query.
+        let slowTask = Task { @MainActor in
+            await controller.evaluate(documents: [docA, docB], query: "ramen", calendar: .autoupdatingCurrent) { docs, q, cal in
+                Thread.sleep(forTimeInterval: 0.12)
+                return ChaptersSearchController.defaultMatch(documents: docs, query: q, calendar: cal)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        await controller.evaluate(documents: [docA, docB], query: "coffee", calendar: .autoupdatingCurrent)
+        await slowTask.value
+        XCTAssertEqual(controller.matchingChapterIDs, ["cB"], "Cancelled stale search must not overwrite newer results")
     }
 
     func testSearchLocateCopyFormatsSingularAndPlural() {
