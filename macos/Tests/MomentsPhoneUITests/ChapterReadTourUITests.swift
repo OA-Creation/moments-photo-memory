@@ -59,6 +59,18 @@ final class ChapterReadTourUITests: PhoneTourCase {
             missing("06", "篇章回忆放映", "篇章封面右上没有放映按钮")
         }
 
+        // Batch 5 CA3: five memory stamps, partner stamp badge, and blind-box veil in Chapter Read.
+        relaunch(open: "chapter/journeyC", more: ["-MomentsCoupleRituals", "YES", "-MomentsUITestBlindBoxSeed", "-MomentsUITestCoupleStamps"])
+        let chapterScroll: XCUIElement = app.scrollViews.firstMatch
+        if chapterScroll.waitForExistence(timeout: 5) {
+            for _ in 0..<6 {
+                if let opened = find("memory.blindbox.opened.D0029", timeout: 0.8), opened.isHittable { break }
+                chapterScroll.swipeUp()
+                settle(0.3)
+            }
+        }
+        shot("07", "篇章阅读心意小印与已一起拆开", when: "memory.blindbox.opened.D0029", else: "篇章阅读页没看到已一起拆开与心意小印")
+
         finish()
     }
 }

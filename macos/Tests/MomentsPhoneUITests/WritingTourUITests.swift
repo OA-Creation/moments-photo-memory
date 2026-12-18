@@ -91,6 +91,28 @@ final class WritingTourUITests: PhoneTourCase {
 
         relaunch(open: "photo/D0028")
         shot("11", "底部缩略图条 · 未写干净浏览", when: "writing.filmstrip", else: "未写回忆干净浏览态没显示底部缩略图条")
+        // Batch 5 CA3: five memory stamps, frosted blind-box veil, and opt-in Reveal together toggle.
+        relaunch(open: "photo/D0017", more: ["-MomentsCoupleRituals", "YES", "-MomentsUITestBlindBoxSeed", "-MomentsUITestCoupleStamps"])
+        if let trigger = find("memory.stamps.trigger.demo-memory-D0017-partner") {
+            trigger.tap()
+            shot("12", "心意小印托盘与对方暖梅小印", when: "memory.stamps.tray.demo-memory-D0017-partner", else: "点开小印入口后没看到 5 枚心意小印托盘")
+        } else {
+            missing("12", "心意小印托盘与对方暖梅小印", "对方回忆下方没看到心意小印入口")
+        }
+
+        relaunch(open: "photo/D0032", more: ["-MomentsCoupleRituals", "YES", "-MomentsUITestBlindBoxSeed", "-MomentsUITestCoupleStamps"])
+        shot("13", "写完一起拆磨砂轻遮罩", when: "writing.memory.masked", else: "对方封存回忆上没看到暖纸磨砂轻遮罩")
+
+        relaunch(open: "photo/D0028", more: ["-MomentsCoupleRituals", "YES"])
+        if let prompt = find("writing.prompt") {
+            prompt.tap()
+        }
+        if let toggle = find("memory.blindbox.toggle.D0028") {
+            toggle.tap()
+            shot("14", "新回忆写完一起拆开关", when: "memory.blindbox.hint.D0028", else: "开启写完一起拆后没看到温和提示文案")
+        } else {
+            missing("14", "新回忆写完一起拆开关", "写新回忆时没看到写完一起拆开关胶囊")
+        }
         finish()
     }
 }
