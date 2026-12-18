@@ -1,6 +1,7 @@
 import Foundation
 import MomentsCore
 import SwiftUI
+import UIKit
 import XCTest
 @testable import MomentsPhone
 
@@ -57,6 +58,116 @@ final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
         let childTypes = Mirror(reflecting: flagOffView).children.map { String(describing: type(of: $0.value)) }
         XCTAssertFalse(childTypes.contains { $0.contains("PhoneRecentRitualsHost") || $0.contains("CoupleRituals") })
         XCTAssertFalse(CoupleRitualsFlag.defaultEnabled)
+
+        func activeBranchTypeName(of view: RecentPage) -> String {
+            let storage = Mirror(reflecting: view.body).children.first { $0.label == "storage" }?.value ?? view.body
+            let payload = Mirror(reflecting: storage).children.first?.value ?? storage
+            return String(describing: type(of: payload))
+        }
+
+        // Falsifiable body-branch assertions: mutating `if ritualsEnabled` in RecentPage.body fails immediately.
+        let offBranch = activeBranchTypeName(of: flagOffView)
+        XCTAssertTrue(offBranch.contains("RecentPageContent"), "Flag-off RecentPage.body must mount RecentPageContent directly, got: \(offBranch)")
+        XCTAssertFalse(offBranch.contains("PhoneRecentRitualsHost"), "Flag-off RecentPage.body must not instantiate PhoneRecentRitualsHost, got: \(offBranch)")
+
+        let onBranch = activeBranchTypeName(of: RecentPage(ritualsEnabled: true))
+        XCTAssertTrue(onBranch.contains("PhoneRecentRitualsHost"), "Flag-on RecentPage.body must mount PhoneRecentRitualsHost, got: \(onBranch)")
+    }
+
+    func testTodayRitualCardDismissButtonMeetsMinimumTapTarget() {
+        XCTAssertGreaterThanOrEqual(
+            PhoneRecentTodayRitualCard.dismissButtonMinHeight,
+            PhoneMetrics.control,
+            "Today ritual card dismiss button must meet the 44 pt PhoneMetrics.control tap target"
+        )
+    }
+
+    func testRitualsHostRefreshesAcrossMidnightDayChangeAndForegroundResume() throws {
+        let day1 = try isoDate("2026-12-17T23:55:00Z")
+        let day2 = try isoDate("2026-12-18T00:05:00Z")
+        let day3 = try isoDate("2026-12-19T00:05:00Z")
+        let day4 = try isoDate("2026-12-20T09:00:00Z")
+
+        let store = LocalDecisionCoupleRitualsStore(
+            store: InMemoryDecisionStore(),
+            seedMilestones: [
+                .init(id: PhoneMilestoneItem.togetherStartID, title: "", kindRaw: MilestoneDate.Kind.togetherStart.rawValue, dayKey: "2023-12-28", repeatsYearly: true, note: nil, createdAt: day1, updatedAt: day1, updatedBy: nil),
+            ],
+            seedCapsules: [
+                .init(id: "cap-day2", groupID: nil, mediaID: nil, tripID: nil, authorAccountID: "partner-1", title: "Midnight Letter", text: "Hello tomorrow", unlockDayKey: "2026-12-18", sealedAt: day1.addingTimeInterval(-86_400 * 30), createdAt: day1, updatedAt: day1),
+            ]
+        )
+
+        final class ClockDriver: ObservableObject {
+            @Published var phase: ScenePhase = .active
+            var now: Date
+            var latestOverlay: PhoneRecentRitualOverlay?
+            init(now: Date) { self.now = now }
+        }
+
+        struct HostHarness: View {
+            @ObservedObject var driver: ClockDriver
+            let store: any PhoneCoupleRitualsStoring
+            let calendar: Calendar
+            var body: some View {
+                PhoneRecentRitualsHost(store: store, nowProvider: { driver.now }, onOpenChapter: { _ in }) { overlay in
+                    let _ = { driver.latestOverlay = overlay }()
+                    Color.clear
+                }
+                .environment(\.scenePhase, driver.phase)
+                .environment(\.calendar, calendar)
+            }
+        }
+
+        let driver = ClockDriver(now: day1)
+        let host = UIHostingController(rootView: HostHarness(driver: driver, store: store, calendar: utcCalendar))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
+
+        func pump() { RunLoop.main.run(until: Date().addingTimeInterval(0.15)) }
+
+        pump()
+        XCTAssertEqual(driver.latestOverlay?.daysTogetherSnapshot?.daysTogether, 1086)
+        XCTAssertNil(driver.latestOverlay?.dueCapsule, "Capsule unlocking tomorrow must not be due on day 1")
+
+        // Dismiss Today card on day 1.
+        driver.latestOverlay?.onDismissRitualCard(.anniversaryToday)
+        pump()
+        XCTAssertTrue(driver.latestOverlay?.dismissedRitualKinds.contains(.anniversaryToday) == true)
+
+        // 1. Cross midnight via NSCalendarDayChanged: days increment, newly due capsule unlocks, yesterday's dismissal expires.
+        driver.now = day2
+        NotificationCenter.default.post(name: .NSCalendarDayChanged, object: nil)
+        pump()
+        XCTAssertEqual(driver.latestOverlay?.daysTogetherSnapshot?.daysTogether, 1087, "NSCalendarDayChanged must refresh days-together count")
+        XCTAssertEqual(driver.latestOverlay?.dueCapsule?.id, "cap-day2", "NSCalendarDayChanged must surface newly due capsule")
+        XCTAssertEqual(driver.latestOverlay?.dismissedRitualKinds, [], "NSCalendarDayChanged must clear yesterday's Today-card dismissal")
+
+        // 2. Dismiss on day 2, then cross midnight via UIApplication.significantTimeChangeNotification.
+        driver.latestOverlay?.onDismissRitualCard(.dueCapsule)
+        pump()
+        XCTAssertEqual(driver.latestOverlay?.dismissedRitualKinds, [.dueCapsule])
+
+        driver.now = day3
+        NotificationCenter.default.post(name: UIApplication.significantTimeChangeNotification, object: nil)
+        pump()
+        XCTAssertEqual(driver.latestOverlay?.daysTogetherSnapshot?.daysTogether, 1088, "significantTimeChangeNotification must refresh days-together count")
+        XCTAssertEqual(driver.latestOverlay?.dismissedRitualKinds, [], "significantTimeChangeNotification must clear yesterday's dismissal")
+
+        // 3. Dismiss on day 3, suspend overnight, then return to foreground (.background -> .active).
+        driver.latestOverlay?.onDismissRitualCard(.dueCapsule)
+        pump()
+        XCTAssertEqual(driver.latestOverlay?.dismissedRitualKinds, [.dueCapsule])
+
+        driver.phase = .background
+        pump()
+        driver.now = day4
+        driver.phase = .active
+        pump()
+        XCTAssertEqual(driver.latestOverlay?.daysTogetherSnapshot?.daysTogether, 1089, "Foreground resume (.active) must refresh days-together count")
+        XCTAssertEqual(driver.latestOverlay?.dismissedRitualKinds, [], "Foreground resume (.active) must clear yesterday's dismissal")
     }
 
     func testUpsertTogetherStartSingletonAndSnapshotWithApproachingHighlight() throws {

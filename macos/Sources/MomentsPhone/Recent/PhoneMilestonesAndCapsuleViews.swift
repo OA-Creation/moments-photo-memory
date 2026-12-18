@@ -262,6 +262,7 @@ enum PhoneRecentRitualSheet: Identifiable {
 }
 
 struct PhoneRecentRitualOverlay {
+    let referenceDate: Date
     let daysTogetherSnapshot: DaysTogetherSnapshot?; let dueCapsule: PhoneTimeCapsuleItem?; let anniversaryToday: (title: String, yearCount: Int?)?
     let timeCapsules: [PhoneTimeCapsuleItem]; let openedCapsuleIDs: Set<String>; let dismissedRitualKinds: Set<TodayCardKind>
     let onOpenImportantDays, onComposeCapsule: () -> Void; let onRetractCapsule, onOpenCapsule: (PhoneTimeCapsuleItem) -> Void
@@ -281,33 +282,38 @@ struct PhoneRecentRitualOverlay {
         }
     }
     @ViewBuilder func capsulesSectionView() -> some View {
-        PhoneTimeCapsulesSection(capsules: timeCapsules, openedIDs: openedCapsuleIDs, onCompose: onComposeCapsule, onRetract: onRetractCapsule, onOpen: onOpenCapsule)
+        PhoneTimeCapsulesSection(capsules: timeCapsules, openedIDs: openedCapsuleIDs, now: referenceDate, onCompose: onComposeCapsule, onRetract: onRetractCapsule, onOpen: onOpenCapsule)
     }
 }
 
 struct PhoneRecentRitualsHost<Content: View>: View {
-    let onOpenChapter: (String) -> Void; let content: (PhoneRecentRitualOverlay) -> Content
+    let onOpenChapter: (String) -> Void; let nowProvider: () -> Date; let content: (PhoneRecentRitualOverlay) -> Content
     @AppStorage(AuthorNames.myNameKey) private var storedMyName = ""; @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
-    @Environment(\.calendar) private var calendar
+    @Environment(\.calendar) private var calendar; @Environment(\.scenePhase) private var scenePhase
     @State private var store: any PhoneCoupleRitualsStoring
     @State private var milestones: [PhoneMilestoneItem] = []; @State private var capsules: [PhoneTimeCapsuleItem] = []
     @State private var openedIDs: Set<String> = []; @State private var dismissedKinds: Set<TodayCardKind> = []
-    @State private var activeSheet: PhoneRecentRitualSheet?; @State private var hasLoaded = false
+    @State private var activeSheet: PhoneRecentRitualSheet?; @State private var hasLoaded = false; @State private var clockTick = 0
 
-    init(store: (any PhoneCoupleRitualsStoring)? = nil, onOpenChapter: @escaping (String) -> Void, @ViewBuilder content: @escaping (PhoneRecentRitualOverlay) -> Content) {
-        self.onOpenChapter = onOpenChapter; self.content = content
+    init(store: (any PhoneCoupleRitualsStoring)? = nil, nowProvider: @escaping () -> Date = { .now }, onOpenChapter: @escaping (String) -> Void, @ViewBuilder content: @escaping (PhoneRecentRitualOverlay) -> Content) {
+        self.onOpenChapter = onOpenChapter; self.nowProvider = nowProvider; self.content = content
         _store = State(initialValue: store ?? PhoneCoupleRitualsStore.makeStore())
     }
     var body: some View {
-        let snapshot = PhoneCoupleRitualsStore.daysTogetherSnapshot(in: milestones, calendar: calendar)
+        let _ = clockTick; let now = nowProvider()
+        let snapshot = PhoneCoupleRitualsStore.daysTogetherSnapshot(in: milestones, now: now, calendar: calendar)
         let overlay = PhoneRecentRitualOverlay(
-            daysTogetherSnapshot: snapshot, dueCapsule: PhoneCoupleRitualsStore.dueCapsules(in: capsules, openedIDs: openedIDs, calendar: calendar).first,
-            anniversaryToday: PhoneCoupleRitualsStore.anniversaryToday(in: milestones, calendar: calendar), timeCapsules: capsules, openedCapsuleIDs: openedIDs, dismissedRitualKinds: dismissedKinds,
+            referenceDate: now,
+            daysTogetherSnapshot: snapshot, dueCapsule: PhoneCoupleRitualsStore.dueCapsules(in: capsules, openedIDs: openedIDs, now: now, calendar: calendar).first,
+            anniversaryToday: PhoneCoupleRitualsStore.anniversaryToday(in: milestones, now: now, calendar: calendar), timeCapsules: capsules, openedCapsuleIDs: openedIDs, dismissedRitualKinds: dismissedKinds,
             onOpenImportantDays: { activeSheet = .importantDays }, onComposeCapsule: { activeSheet = .sealCapsule(nil) }, onRetractCapsule: { activeSheet = .sealCapsule($0) },
-            onOpenCapsule: { openCapsule($0) }, onDismissRitualCard: { k in store.dismissTodayCard(k, now: .now, calendar: calendar); dismissedKinds.insert(k) }
+            onOpenCapsule: { openCapsule($0) }, onDismissRitualCard: { k in store.dismissTodayCard(k, now: nowProvider(), calendar: calendar); dismissedKinds.insert(k) }
         )
         content(overlay)
             .onAppear { if !hasLoaded { hasLoaded = true; reload() } }
+            .onChange(of: scenePhase) { _, phase in if phase == .active, hasLoaded { clockTick &+= 1; reload() } }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in clockTick &+= 1; reload() }
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in clockTick &+= 1; reload() }
             .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { n in if (n.object as? String) == PhoneCoupleRitualsStore.openedCapsulesKey { openedIDs = store.openedCapsuleIDs() } }
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
@@ -317,9 +323,9 @@ struct PhoneRecentRitualsHost<Content: View>: View {
                 }
             }
     }
-    private func reload() { milestones = store.loadMilestones(); capsules = store.loadCapsules(); openedIDs = store.openedCapsuleIDs(); dismissedKinds = store.dismissedTodayRitualKinds(now: .now, calendar: calendar) }
+    private func reload() { let now = nowProvider(); milestones = store.loadMilestones(); capsules = store.loadCapsules(); openedIDs = store.openedCapsuleIDs(); dismissedKinds = store.dismissedTodayRitualKinds(now: now, calendar: calendar) }
     private func openCapsule(_ c: PhoneTimeCapsuleItem) {
-        let letters = PhoneCoupleRitualsStore.unlockedLettersToOpen(for: c, in: capsules, openedIDs: openedIDs, calendar: calendar)
+        let letters = PhoneCoupleRitualsStore.unlockedLettersToOpen(for: c, in: capsules, openedIDs: openedIDs, now: nowProvider(), calendar: calendar)
         guard !letters.isEmpty else { return }; openedIDs = store.markCapsulesOpened(letters.map(\.id)); activeSheet = .readCapsule(letters)
     }
 }
@@ -356,6 +362,7 @@ private func ritualPillButton(_ title: String, prominent: Bool = false, foregrou
 }
 
 struct PhoneRecentTodayRitualCard: View {
+    static let dismissButtonMinHeight: CGFloat = PhoneMetrics.control
     enum Content { case dueCapsule(PhoneTimeCapsuleItem), anniversary(title: String, yearCount: Int?) }
     let content: Content; let onAction, onDismiss: () -> Void
     @Environment(\.locale) private var locale
@@ -383,7 +390,7 @@ struct PhoneRecentTodayRitualCard: View {
             VStack(alignment: .trailing, spacing: 6) {
                 Button(action: onDismiss) {
                     Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(Paper.muted)
-                        .frame(width: 24, height: 24).background(Paper.well, in: Circle()).frame(minWidth: PhoneMetrics.control, minHeight: 28).contentShape(Rectangle())
+                        .frame(width: 24, height: 24).background(Paper.well, in: Circle()).frame(minWidth: PhoneMetrics.control, minHeight: Self.dismissButtonMinHeight).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(String(localized: "Dismiss for today", table: "Recent")).accessibilityIdentifier(dismissID)
                 ritualPillButton(actionTitle, prominent: true, id: actionID, action: onAction)
             }
@@ -392,13 +399,13 @@ struct PhoneRecentTodayRitualCard: View {
 }
 
 struct PhoneTimeCapsulesSection: View {
-    let capsules: [PhoneTimeCapsuleItem]; let openedIDs: Set<String>
+    let capsules: [PhoneTimeCapsuleItem]; let openedIDs: Set<String>; var now: Date = .now
     let onCompose: () -> Void; let onRetract, onOpen: (PhoneTimeCapsuleItem) -> Void
     @Environment(\.locale) private var locale; @Environment(\.calendar) private var calendar
     private var ordered: [PhoneTimeCapsuleItem] {
         capsules.sorted { l, r in
             func rank(_ s: TimeCapsuleState) -> Int { switch s { case .readyToOpen: 0; case .sealed: 1; case .opened: 2; case .notSealed: 3 } }
-            let a = rank(PhoneCoupleRitualsStore.capsuleState(for: l, openedIDs: openedIDs, calendar: calendar)), b = rank(PhoneCoupleRitualsStore.capsuleState(for: r, openedIDs: openedIDs, calendar: calendar))
+            let a = rank(PhoneCoupleRitualsStore.capsuleState(for: l, openedIDs: openedIDs, now: now, calendar: calendar)), b = rank(PhoneCoupleRitualsStore.capsuleState(for: r, openedIDs: openedIDs, now: now, calendar: calendar))
             return a != b ? a < b : l.unlockDayKey < r.unlockDayKey
         }
     }
@@ -428,7 +435,7 @@ struct PhoneTimeCapsulesSection: View {
         }
     }
     @ViewBuilder private func capsuleRow(_ c: PhoneTimeCapsuleItem) -> some View {
-        let state = PhoneCoupleRitualsStore.capsuleState(for: c, openedIDs: openedIDs, calendar: calendar)
+        let state = PhoneCoupleRitualsStore.capsuleState(for: c, openedIDs: openedIDs, now: now, calendar: calendar)
         let raw = c.title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let label = raw?.isEmpty == false ? raw! : String(localized: "Letter to the future", table: "Recent")
         let unlock = PhoneCoupleRitualsStore.parseDayKey(c.unlockDayKey).map { PhoneCoupleRitualsStore.displayDate($0, locale: locale) } ?? c.unlockDayKey
