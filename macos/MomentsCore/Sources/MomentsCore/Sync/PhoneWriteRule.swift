@@ -76,35 +76,43 @@ public struct PhoneWriteRule {
     /// `.shared`) so friend-circle posts can never leak into `moments-shared`.
     public let sharedDailyBelongs: ((SyncRecord) -> Bool)?
     private let coupleRitualsEnabledProvider: () -> Bool
+    private let voiceMemoriesEnabledProvider: () -> Bool
     /// Gates V13 couple-ritual phone writes (`MemoryStamp`, `TimeCapsule`,
     /// `MilestoneDate`, `WishlistPlace`, and `moments.capsule.openedIDs`),
     /// evaluated live so toggling the flag updates push-only rules without
     /// rebuilding the engine.
     public var coupleRitualsEnabled: Bool { coupleRitualsEnabledProvider() }
+    /// Gates V14 voice-memory phone writes (`VoiceMemory`), evaluated live so
+    /// toggling the flag updates push-only rules without rebuilding the engine.
+    public var voiceMemoriesEnabled: Bool { voiceMemoriesEnabledProvider() }
 
     public init(
         accounts: SyncAccountMap,
         zone: Zone,
         sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
-        coupleRitualsEnabled: @escaping () -> Bool
+        coupleRitualsEnabled: @escaping () -> Bool,
+        voiceMemoriesEnabled: @escaping () -> Bool = { false }
     ) {
         self.accounts = accounts
         self.zone = zone
         self.sharedDailyBelongs = sharedDailyBelongs
         self.coupleRitualsEnabledProvider = coupleRitualsEnabled
+        self.voiceMemoriesEnabledProvider = voiceMemoriesEnabled
     }
 
     public init(
         accounts: SyncAccountMap,
         zone: Zone,
         sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
-        coupleRitualsEnabled: Bool = false
+        coupleRitualsEnabled: Bool = false,
+        voiceMemoriesEnabled: Bool = false
     ) {
         self.init(
             accounts: accounts,
             zone: zone,
             sharedDailyBelongs: sharedDailyBelongs,
-            coupleRitualsEnabled: { coupleRitualsEnabled }
+            coupleRitualsEnabled: { coupleRitualsEnabled },
+            voiceMemoriesEnabled: { voiceMemoriesEnabled }
         )
     }
 
@@ -183,6 +191,9 @@ public struct PhoneWriteRule {
                 guard isPhoneCoupleRitualWrite(record) else { return false }
             }
         }
+        if record.type.isVoiceMemoryType {
+            guard voiceMemoriesEnabled else { return false }
+        }
         guard isPhoneEditable(record) else { return false }
         if case .own(let belongs) = zone, requiresOwnZoneBelongsWhenHeld(record) {
             guard belongs(record) else { return false }
@@ -241,6 +252,7 @@ public struct PhoneWriteRule {
             if depth < 8,
                key.type.spaces.contains(zone.syncSpace),
                (!SyncCoordinator.isCoupleRitualKey(key) || coupleRitualsEnabled),
+               (!key.type.isVoiceMemoryType || voiceMemoriesEnabled),
                let base = zoneCopy.zoneRecord(for: key),
                isPhoneEditable(base),
                ownZoneAllowsHeld(base) {
@@ -383,18 +395,21 @@ public final class PhoneSyncWriter {
         coordinator: SyncCoordinator,
         zone: PhoneWriteRule.Zone,
         sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
-        coupleRitualsEnabled: @escaping () -> Bool
+        coupleRitualsEnabled: @escaping () -> Bool,
+        voiceMemoriesEnabled: @escaping () -> Bool = { false }
     ) {
         let rule = PhoneWriteRule(
             accounts: coordinator.accounts,
             zone: zone,
             sharedDailyBelongs: sharedDailyBelongs,
-            coupleRitualsEnabled: coupleRitualsEnabled
+            coupleRitualsEnabled: coupleRitualsEnabled,
+            voiceMemoriesEnabled: voiceMemoriesEnabled
         )
         self.rule = rule
         self.coordinator = coordinator
         coordinator.isPhoneMode = true
         coordinator.coupleRitualsEnabled = coupleRitualsEnabled
+        coordinator.voiceMemoriesEnabled = voiceMemoriesEnabled
         coordinator.pushOnly = { [unowned coordinator, weak self] (record: SyncRecord) -> Bool in
             rule.maySend(record, in: self?.pass ?? coordinator)
         }
@@ -404,13 +419,15 @@ public final class PhoneSyncWriter {
         coordinator: SyncCoordinator,
         zone: PhoneWriteRule.Zone,
         sharedDailyBelongs: ((SyncRecord) -> Bool)? = nil,
-        coupleRitualsEnabled: Bool = false
+        coupleRitualsEnabled: Bool = false,
+        voiceMemoriesEnabled: Bool = false
     ) {
         self.init(
             coordinator: coordinator,
             zone: zone,
             sharedDailyBelongs: sharedDailyBelongs,
-            coupleRitualsEnabled: { coupleRitualsEnabled }
+            coupleRitualsEnabled: { coupleRitualsEnabled },
+            voiceMemoriesEnabled: { voiceMemoriesEnabled }
         )
     }
 
@@ -430,6 +447,8 @@ public final class PhoneSyncWriter {
                 guard depth < 8 else { return false }
                 if sent.contains(key) { return true }
                 guard let inFlight = coordinator.inFlightSaveRecord(for: key),
+                      (!SyncCoordinator.isCoupleRitualKey(key) || rule.coupleRitualsEnabled),
+                      (!key.type.isVoiceMemoryType || rule.voiceMemoriesEnabled),
                       (rule.isOwnWords(inFlight) || rule.isPhoneCoupleRitualWrite(inFlight)) else { return false }
                 return rule.restsOn(inFlight).allSatisfy { (anchor: SyncRecordKey) -> Bool in
                     !deleted.contains(anchor) || sendsInFlight(anchor, depth: depth + 1)
@@ -467,7 +486,9 @@ public final class PhoneSyncWriter {
             let ordered = localRecords.sorted { (a: SyncRecord, b: SyncRecord) -> Bool in
                 PhoneWriteRule.wordsFirst(a.key, b.key)
             }
-            for record in ordered where (rule.isOwnWords(record) || rule.isPhoneCoupleRitualWrite(record)) && (!SyncCoordinator.isCoupleRitualKey(record.key) || rule.coupleRitualsEnabled) {
+            for record in ordered where (rule.isOwnWords(record) || rule.isPhoneCoupleRitualWrite(record))
+                && (!SyncCoordinator.isCoupleRitualKey(record.key) || rule.coupleRitualsEnabled)
+                && (!record.type.isVoiceMemoryType || rule.voiceMemoriesEnabled) {
                 guard coordinator.pending.pending(record.key) == nil else { continue }
                 if let base = coordinator.state.base(for: record.key) {
                     if SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest { continue }

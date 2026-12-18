@@ -32,6 +32,7 @@ final class CircleLeakGuardTests: XCTestCase {
     private static let dailyTypes: Set<SyncRecordType> = [.circleMeta, .dailyMoment, .dailyReply, .dailyReaction]
     private static let sharedDailyTypes: [SyncRecordType] = [.dailyMoment, .dailyReply, .dailyReaction]
     private static let coupleRitualTypes: [SyncRecordType] = [.memoryStamp, .timeCapsule, .milestoneDate, .wishlistPlace]
+    private static let voiceMemoryTypes: [SyncRecordType] = [.voiceMemory]
     private static let legacySharedTypes: [SyncRecordType] = [
         .place, .tag, .trip, .mediaItem, .previewAsset, .memory, .memoryRevision,
         .mediaTag, .favorite, .placeOverride, .userGroup, .userGroupItem,
@@ -116,7 +117,7 @@ final class CircleLeakGuardTests: XCTestCase {
 
     func testEveryNonDailyTypeIsBlockedOutboundInCircleSpace() throws {
         let nonDaily = SyncRecordType.allCases.filter { !Self.dailyTypes.contains($0) }
-        XCTAssertEqual(nonDaily.count, 24)
+        XCTAssertEqual(nonDaily.count, 25)
         XCTAssertEqual(CloudKitRecordCoding.circleAllowedTypes, Self.dailyTypes)
         XCTAssertEqual(SyncWireNames.circleAllowedTypes, Self.dailyTypes)
 
@@ -146,7 +147,7 @@ final class CircleLeakGuardTests: XCTestCase {
 
     func testEveryNonDailyTypeIsBlockedInboundInCircleSpace() {
         let nonDaily = SyncRecordType.allCases.filter { !Self.dailyTypes.contains($0) }
-        XCTAssertEqual(nonDaily.count, 24)
+        XCTAssertEqual(nonDaily.count, 25)
 
         for type in nonDaily {
             let id = "blocked-in-\(type.rawValue.lowercased())"
@@ -522,7 +523,15 @@ final class CircleLeakGuardTests: XCTestCase {
     // MARK: - 7. `.shared`, `.own`, and `.ownPreviews` encoding matches `main` byte-for-byte
 
     func testSharedOwnAndOwnPreviewsEncodingMatchesMainByteForByte() throws {
-        let allSharedTypes = Self.legacySharedTypes + Self.sharedDailyTypes + Self.coupleRitualTypes
+        let preV14Types = SyncRecordType.allCases.filter { $0 != .voiceMemory }
+        XCTAssertEqual(preV14Types.count, 28)
+        for type in preV14Types {
+            XCTAssertFalse(
+                type.spec.fields.contains { $0.kind == .asset && $0.merge == .immutable },
+                "\(type.rawValue) has no immutable asset field, so mainReferenceCKRecord's immutable-asset update skip is a no-op for all 28 pre-V14 types"
+            )
+        }
+        let allSharedTypes = Self.legacySharedTypes + Self.sharedDailyTypes + Self.coupleRitualTypes + Self.voiceMemoryTypes
         XCTAssertEqual(
             Set(allSharedTypes),
             Set(SyncRecordType.allCases.filter { $0.spaces.contains(.shared) }),
@@ -532,7 +541,7 @@ final class CircleLeakGuardTests: XCTestCase {
             try assertEncodingMatchesMain(type: type, space: .shared, zone: sharedZoneID, checkConvenience: true)
             try assertEncodingMatchesMain(type: type, space: .shared, zone: participantSharedZoneID, checkConvenience: true)
         }
-        for type in Self.legacyOwnTypes + Self.coupleRitualTypes {
+        for type in Self.legacyOwnTypes + Self.coupleRitualTypes + Self.voiceMemoryTypes {
             try assertEncodingMatchesMain(type: type, space: .own, zone: ownZoneID, checkConvenience: false)
         }
         try assertEncodingMatchesMain(type: .previewAsset, space: .ownPreviews, zone: ownPreviewsZoneID, checkConvenience: false)
@@ -629,10 +638,13 @@ final class CircleLeakGuardTests: XCTestCase {
         }
 
         let ckRecord: CKRecord
+        let reusedSystemFields: Bool
         if let decoded = systemFields.flatMap(CloudKitRecordCoding.decodeSystemFields), decoded.recordType == wireType {
             ckRecord = decoded
+            reusedSystemFields = true
         } else {
             ckRecord = CKRecord(recordType: wireType, recordID: CKRecord.ID(recordName: recordName, zoneID: zoneID))
+            reusedSystemFields = false
         }
 
         func mainValue(_ value: SyncValue?) -> CKRecordValue? {
@@ -650,7 +662,10 @@ final class CircleLeakGuardTests: XCTestCase {
         func write(_ value: CKRecordValue?, forKey key: String) {
             if encrypted.contains(key) { ckRecord.encryptedValues[key] = value } else { ckRecord[key] = value }
         }
-        for field in record.type.spec.fields { write(mainValue(record.fields[field.name]), forKey: field.name) }
+        for field in record.type.spec.fields {
+            if reusedSystemFields && field.kind == .asset && field.merge == .immutable { continue }
+            write(mainValue(record.fields[field.name]), forKey: field.name)
+        }
         write(record.fields[SyncSchema.idField]?.stringValue as NSString?, forKey: SyncSchema.idField)
         if let format = record.fields[SyncSchema.formatField]?.intValue {
             write(NSNumber(value: Int64(format)), forKey: SyncSchema.formatField)

@@ -263,6 +263,8 @@ if [[ $dry_run -eq 0 ]]; then
     || { echo "release: the app does not name the App Group $app_group" >&2; exit 1; }
   [[ -n "$(value NSPhotoLibraryUsageDescription)" ]] \
     || { echo "release: no NSPhotoLibraryUsageDescription" >&2; exit 1; }
+  [[ -n "$(value NSMicrophoneUsageDescription)" ]] \
+    || { echo "release: no NSMicrophoneUsageDescription" >&2; exit 1; }
   codesign --verify --deep --strict --verbose=2 "$app"
   signature="$(codesign -dvv "$app" 2>&1)"
   grep -q '^Authority=Apple Distribution' <<<"$signature" \

@@ -156,17 +156,108 @@ final class SettingsUITests: PhoneUITestCase {
         XCTAssertEqual(killedSwitch.value as? String, "0", "Weather kill switch -MomentsWeather NO must force OFF")
     }
 
+    func testSettingsPersonBindingsHiddenWhenDailyCirclesFlagIsOff() {
+        launch(more: ["-MomentsPhoneUITestPersonBindings"])
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+
+        let list: XCUIElement = app.collectionViews["settings"].firstMatch
+        let scrollTarget: XCUIElement = list.exists ? list : app
+        for _ in 0..<4 {
+            XCTAssertNil(
+                find("settings.personBindings", timeout: 0.5),
+                "Memories & Daily › Who photos auto-send to must stay hidden while DailyCirclesFlag is off"
+            )
+            scrollTarget.swipeUp()
+        }
+        XCTAssertNil(
+            find("settings.personBindings", timeout: 0.5),
+            "Memories & Daily › Who photos auto-send to must stay hidden while DailyCirclesFlag is off"
+        )
+    }
+
+    func testSettingsPersonBindingsGroupsAutoSendAddAndSwipeUnbind() {
+        launch(more: ["-MomentsDailyCircles", "YES", "-MomentsPhoneUITestPersonBindings"])
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+
+        let entryRow: XCUIElement = scrollToElement(
+            "settings.personBindings",
+            message: "Memories & Daily › Who photos auto-send to row is missing"
+        )
+        entryRow.tap()
+
+        _ = expect("settings.personBindings.page", "person bindings settings page did not push")
+
+        // Partner group: auto-send switch starts ON and toggles OFF.
+        let partnerRow: XCUIElement = expect("settings.personBindings.row.demo-person-alex", "partner binding row is missing")
+        XCTAssertTrue(partnerRow.exists)
+        let autoSendElement: XCUIElement = expect("settings.personBindings.autoSend.demo-person-alex", "partner auto-send switch is missing")
+        let autoSendSwitch: XCUIElement = autoSendElement.switches.firstMatch.exists ? autoSendElement.switches.firstMatch : autoSendElement
+        XCTAssertEqual(autoSendSwitch.value as? String, "1", "seeded partner binding should start with auto-send ON")
+        autoSendSwitch.tap()
+        let turnedOff = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "value == '0'"),
+            object: autoSendSwitch
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [turnedOff], timeout: 5), .completed, "partner auto-send switch did not turn OFF")
+
+        // Other people group: full-width left drag must reveal Unbind without triggering full-swipe deletion.
+        let friendRow: XCUIElement = expect("settings.personBindings.row.demo-person-sam", "other-person binding row is missing")
+        let dragStart = friendRow.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+        let dragEnd = friendRow.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5))
+        dragStart.press(forDuration: 0.05, thenDragTo: dragEnd)
+        let unbindButton: XCUIElement = expect(
+            "settings.personBindings.unbind.demo-person-sam",
+            "full-width left drag must reveal the explicit Unbind confirmation button without deleting on full swipe"
+        )
+        XCTAssertTrue(friendRow.exists, "full-width left drag must not delete Sam's binding before tapping Unbind")
+        unbindButton.tap()
+        XCTAssertTrue(
+            friendRow.waitForNonExistence(timeout: timeout),
+            "tapping Unbind did not remove Sam's binding row"
+        )
+
+        // Local-only privacy note is present.
+        let privacyNote: XCUIElement = scrollToElement(
+            "settings.personBindings.privacyNote",
+            message: "local-only privacy note is missing",
+            listIdentifier: "settings.personBindings.page"
+        )
+        XCTAssertTrue(privacyNote.exists)
+
+        // Add a new binding for Robin -> Family (and ensure Me is never offered).
+        let addRow: XCUIElement = expect("settings.personBindings.add", "Add person binding row is missing")
+        addRow.tap()
+        _ = expect("settings.personBindings.editor", "binding editor did not push")
+        XCTAssertNil(
+            find("settings.personBindings.pickPerson.demo-person-me", timeout: 0.5),
+            "Me must never be offered in the person binding picker"
+        )
+        expect("settings.personBindings.pickPerson.demo-person-robin", "Robin missing from picker").tap()
+        expect("settings.personBindings.pickTarget.circle:demo-circle-family", "Family circle missing from target picker").tap()
+        let saveButton: XCUIElement = scrollToElement(
+            "settings.personBindings.editor.save",
+            message: "Save binding button missing",
+            listIdentifier: "settings.personBindings.editor"
+        )
+        saveButton.tap()
+
+        _ = expect("settings.personBindings.row.demo-person-robin", "newly bound Robin row did not appear")
+    }
+
     /// Native `List(.insetGrouped)` lazily materializes off-screen cells, so
     /// scroll the list down until `identifier` appears and is hittable.
     private func scrollToElement(
         _ identifier: String,
         message: String,
-        maxSwipes: Int = 5
+        maxSwipes: Int = 5,
+        listIdentifier: String = "settings"
     ) -> XCUIElement {
         if let found = find(identifier, timeout: 1.5), found.isHittable {
             return found
         }
-        let list: XCUIElement = app.collectionViews["settings"].firstMatch
+        let list: XCUIElement = app.collectionViews[listIdentifier].firstMatch
         let scrollTarget: XCUIElement = list.exists ? list : app
         for _ in 0..<maxSwipes {
             scrollTarget.swipeUp()

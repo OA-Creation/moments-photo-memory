@@ -85,6 +85,21 @@ final class RecentTourUITests: PhoneTourCase {
             missing("08", "日常（圈子筛选与译文）", "「最近」顶部缺少日常分享预览卡的「全部 ›」入口")
             missing("09", "日常（收进篇章）", "「最近」顶部缺少日常分享预览卡的「全部 ›」入口")
         }
+
+        // S6-iOS: long-press bind menu on Recent people avatars.
+        relaunchWithArgs(scenario: "threeChapters", more: ["-MomentsDailyCircles", "YES", "-MomentsPhoneUITestPersonBindings"])
+        if openTab("tab.recent"),
+           let avatar = find("recent.people.avatar.demo-person-alex", timeout: 8) {
+            avatar.press(forDuration: 1.2)
+            if app.buttons["Friends"].firstMatch.waitForExistence(timeout: timeout) {
+                shot("10", "最近（长按人物绑定菜单）")
+                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)).tap()
+            } else {
+                missing("10", "最近（长按人物绑定菜单）", "长按人物头像没弹出绑定菜单")
+            }
+        } else {
+            missing("10", "最近（长按人物绑定菜单）", "「最近」顶部缺少人物头像条")
+        }
         finish()
     }
 

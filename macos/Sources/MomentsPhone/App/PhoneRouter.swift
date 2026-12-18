@@ -18,8 +18,9 @@ enum PhoneRoute: Hashable {
     case dailyFeed(momentID: String? = nil)
     /// A full-screen recent local photo deck entry from Recent's day-grouped
     /// collage (Product #19), paging across local-only and library-backed
-    /// recent photos inside `WritingPage`.
-    case recentLocalPhoto(String)
+    /// recent photos inside `WritingPage`. `opensForWriting` opens directly
+    /// in typing mode (used when restoring a quick-sent local photo via 5 s undo).
+    case recentLocalPhoto(String, opensForWriting: Bool = false)
 }
 
 /// Which tab shows, each tab's independent navigation stack inside the native
@@ -35,6 +36,11 @@ final class PhoneRouter {
     /// specific subpage (Product #35, Question 4 option A).
     enum MomentsFilterSheetRequest: Equatable, Hashable, Sendable {
         case people
+    }
+
+    /// One-shot request for Settings to push a specific subpage on open.
+    enum SettingsSubpageRequest: Equatable, Hashable, Sendable {
+        case personBindings
     }
 
     var tab: PhoneTab = .recent
@@ -67,8 +73,15 @@ final class PhoneRouter {
     /// Active ordered recent-photos deck passed from `RecentPage` when opening
     /// a `.recentLocalPhoto` route inside full-screen `WritingPage`.
     @ObservationIgnored var recentLocalDeck: PhoneRecentPhotoDeck?
+    /// Source recent-photos deck retained solely across an active 5-second daily
+    /// undo window so tapping "Undo Send" after `dismiss()` can restore the draft
+    /// and reopen full-screen `WritingPage` in typing mode even though `recentLocalDeck`
+    /// was released when `.recentLocalPhoto` popped.
+    @ObservationIgnored private(set) var undoRecentLocalDeck: (draftID: String, deck: PhoneRecentPhotoDeck)?
     /// Pending filter sheet subpage request consumed by `MomentsPage`.
     private(set) var pendingMomentsFilterRequest: MomentsFilterSheetRequest?
+    /// Pending Settings subpage request consumed by `SettingsPage`.
+    private(set) var pendingSettingsSubpageRequest: SettingsSubpageRequest?
     /// A link that could not be placed yet.
     private(set) var pending: PageLink?
     @ObservationIgnored private var pendingSince: Date?
@@ -173,14 +186,58 @@ final class PhoneRouter {
 
     func showSettings() {
         yearRecapPDFRequest = nil
+        pendingSettingsSubpageRequest = nil
         isShowingSettings = true
+    }
+
+    func showPersonBindingsSettings() {
+        yearRecapPDFRequest = nil
+        pendingSettingsSubpageRequest = .personBindings
+        isShowingSettings = true
+    }
+
+    @discardableResult
+    func consumePendingSettingsSubpageRequest() -> SettingsSubpageRequest? {
+        defer { pendingSettingsSubpageRequest = nil }
+        return pendingSettingsSubpageRequest
     }
 
     /// Pushes a full-screen `WritingPage` backed by `deck` on the Recent tab's
     /// navigation stack (Product #19).
-    func openRecentLocalPhoto(_ photoID: String, deck: PhoneRecentPhotoDeck) {
+    func openRecentLocalPhoto(
+        _ photoID: String,
+        deck: PhoneRecentPhotoDeck,
+        opensForWriting: Bool = false
+    ) {
         recentLocalDeck = deck
-        recentPath.append(.recentLocalPhoto(photoID))
+        tab = .recent
+        recentPath.append(.recentLocalPhoto(photoID, opensForWriting: opensForWriting))
+    }
+
+    /// Retains `deck` while `draftID` is inside its 5-second daily undo window.
+    func retainRecentLocalDeckForUndo(_ deck: PhoneRecentPhotoDeck, draftID: String) {
+        undoRecentLocalDeck = (draftID: draftID, deck: deck)
+    }
+
+    /// Consumes and returns the retained deck when undoing `draftID`.
+    func consumeRecentLocalDeckForUndo(draftID: String) -> PhoneRecentPhotoDeck? {
+        guard let retained = undoRecentLocalDeck, retained.draftID == draftID else {
+            return nil
+        }
+        undoRecentLocalDeck = nil
+        return retained.deck
+    }
+
+    /// Releases any retained undo deck once the undo window commits, expires,
+    /// dismisses, or clears on account switch.
+    func clearUndoRecentLocalDeck(ifDraftIDMatches draftID: String? = nil) {
+        if let draftID {
+            if undoRecentLocalDeck?.draftID == draftID {
+                undoRecentLocalDeck = nil
+            }
+        } else {
+            undoRecentLocalDeck = nil
+        }
     }
 
     /// True when `tab` has no pushed destinations on its `NavigationStack`.

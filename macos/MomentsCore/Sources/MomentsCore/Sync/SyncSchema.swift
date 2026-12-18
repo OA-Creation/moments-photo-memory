@@ -118,6 +118,7 @@ public enum SyncRecordType: String, CaseIterable, Sendable, Codable {
     case timeCapsule = "TimeCapsule"
     case milestoneDate = "MilestoneDate"
     case wishlistPlace = "WishlistPlace"
+    case voiceMemory = "VoiceMemory"
 
     /// Whether this record type belongs to V13 couple rituals gated by ``CoupleRitualsFlag``.
     public var isCoupleRitualType: Bool {
@@ -125,6 +126,11 @@ public enum SyncRecordType: String, CaseIterable, Sendable, Codable {
         case .memoryStamp, .timeCapsule, .milestoneDate, .wishlistPlace: return true
         default: return false
         }
+    }
+
+    /// Whether this record type belongs to V14 voice memories gated by ``VoiceMemoriesFlag``.
+    public var isVoiceMemoryType: Bool {
+        self == .voiceMemory
     }
 
     /// Parents go up before children so a partner never receives a child
@@ -135,7 +141,7 @@ public enum SyncRecordType: String, CaseIterable, Sendable, Codable {
         case .trip, .peopleGroup: return 1
         case .mediaItem, .dailyMoment, .milestoneDate, .wishlistPlace: return 2
         case .previewAsset, .memory, .mediaTag, .favorite, .placeOverride, .userGroupItem, .photoNote, .faceObservation,
-             .dailyReply, .dailyReaction, .timeCapsule: return 3
+             .dailyReply, .dailyReaction, .timeCapsule, .voiceMemory: return 3
         case .memoryRevision, .placeNote, .collectionMemory, .comment, .memoryStamp: return 4
         }
     }
@@ -563,6 +569,28 @@ public enum SyncSchema {
                 SyncFieldSpec("updatedBy", .string, .latestWins, account: true)
             ],
             ownership: .shared, stampField: "updatedAt", editorField: "updatedBy"
+        ),
+        // Voice memory attached to a photo (`mediaID`). Synced only in
+        // `[.shared, .own]`; never enters `.circle`. `audio` is an immutable
+        // `CKAsset` guarded by `CloudKitRecordCoding` so transcript edits never
+        // wipe or re-upload server audio after local cache eviction.
+        // `transcriptStatusRaw` stays local-only.
+        .voiceMemory: SyncTypeSpec(
+            fields: [
+                SyncFieldSpec("mediaID", .reference, .immutable, target: .mediaItem),
+                SyncFieldSpec("authorAccountID", .string, .immutable, account: true, nilMeansLocal: true),
+                SyncFieldSpec("durationSeconds", .double, .immutable),
+                SyncFieldSpec("codecRaw", .string, .immutable),
+                SyncFieldSpec("byteCount", .int, .immutable),
+                SyncFieldSpec("audioSHA256", .string, .immutable),
+                SyncFieldSpec("waveformBins", .data, .immutable),
+                SyncFieldSpec("audio", .asset, .immutable),
+                SyncFieldSpec("transcript", .string, .latestWins, text: false),
+                SyncFieldSpec("transcriptLocale", .string, .latestWins),
+                SyncFieldSpec("createdAt", .date, .immutable),
+                SyncFieldSpec("updatedAt", .date, .stamp)
+            ],
+            ownership: .authored(field: "authorAccountID"), stampField: "updatedAt", editorField: "authorAccountID"
         )
     ]
 

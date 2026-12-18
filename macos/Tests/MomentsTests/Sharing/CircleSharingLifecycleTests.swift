@@ -1392,6 +1392,120 @@ final class CircleSharingLifecycleTests: XCTestCase {
         XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyCircle>()).map(\.id)), ["weekend", "coffee"])
         XCTAssertEqual(Set(try verify.fetch(FetchDescriptor<DailyMoment>()).map(\.id)), ["dm-wk", "dm-cf"])
     }
+
+    func testCircleExitPathsClearBindingsAndRouteMacAndPhonePushOnlySync() async throws {
+        let bindingKey = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.personRecipientBindingsRecordID)
+
+        // 1. phonePushOnly: leaveCircle (partial delete -> saved key), dissolveCircle (last delete -> deleted key),
+        //    and handleRemoteCircleDissolved (last delete -> deleted key).
+        let phoneContainer = try makeContainer()
+        let phoneAccount = dir("acct-circle-phone-bindings")
+        let phoneCloud = FakeCircleCloud()
+        var phoneSaved: [Set<SyncRecordKey>] = []
+        var phoneDeleted: [Set<SyncRecordKey>] = []
+        var phoneScheduled = 0
+        let phoneManager = CircleSharingManager(
+            contextProvider: {
+                CircleSharingContext(
+                    modelContainer: phoneContainer,
+                    accountFolder: phoneAccount,
+                    currentAccountID: "_mePhone",
+                    phonePushOnly: true,
+                    cloud: phoneCloud,
+                    registerSlot: { _, _ in 1 },
+                    unregisterSlot: { _, _, _ in true },
+                    setZonePendingDeletion: { _, _ in },
+                    scheduleSync: { _ in phoneScheduled += 1 },
+                    notePhoneSave: { saved, deleted in
+                        phoneSaved.append(saved)
+                        phoneDeleted.append(deleted)
+                    }
+                )
+            },
+            isDailyCirclesEnabled: { true }
+        )
+
+        _ = try await phoneManager.acceptCircleInvitation(.init(zoneName: "moments-circle-joined", zoneOwnerName: "_owner1", ownerAccountID: "_owner1", shareTitle: "Joined"))
+        _ = try await phoneManager.createCircle(id: "owned", name: "Owned")
+        _ = try await phoneManager.acceptCircleInvitation(.init(zoneName: "moments-circle-remote", zoneOwnerName: "_owner2", ownerAccountID: "_owner2", shareTitle: "Remote"))
+
+        let phoneCtx = ModelContext(phoneContainer)
+        var seeded = try PersonRecipientBindings().setting(.circle("joined"), autoSend: false, for: "p-1", relation: .kind(.friend), updatedAt: t0)
+        seeded = try seeded.setting(.circle("owned"), autoSend: false, for: "p-2", relation: .kind(.friend), updatedAt: t0)
+        PersonBindingStore.write(seeded, in: phoneCtx, now: t0)
+        try phoneCtx.save()
+
+        // Leave "joined": "owned" binding still remains -> queues saved key on phonePushOnly.
+        let scheduledBeforeLeave = phoneScheduled
+        _ = try await phoneManager.leaveCircle(circleID: "joined")
+        XCTAssertNil(PersonBindingStore.bindings(in: ModelContext(phoneContainer)).binding(for: "p-1"))
+        XCTAssertEqual(PersonBindingStore.bindings(in: ModelContext(phoneContainer)).binding(for: "p-2")?.target, .circle("owned"))
+        XCTAssertEqual(phoneSaved.last, [bindingKey])
+        XCTAssertEqual(phoneDeleted.last, [])
+        XCTAssertEqual(phoneScheduled, scheduledBeforeLeave, "phonePushOnly must route binding sync via notePhoneSave, not bare scheduleSync")
+
+        // Dissolve "owned": last binding removed -> queues deleted key on phonePushOnly.
+        _ = try await phoneManager.dissolveCircle(circleID: "owned")
+        XCTAssertTrue(PersonBindingStore.bindings(in: ModelContext(phoneContainer)).isEmpty)
+        XCTAssertEqual(phoneSaved.last, [])
+        XCTAssertEqual(phoneDeleted.last, [bindingKey])
+
+        // Re-seed binding on "remote" and trigger remote dissolution -> clears binding and queues deleted key.
+        let remoteSeed = try PersonRecipientBindings().setting(.circle("remote"), autoSend: false, for: "p-3", relation: .kind(.friend), updatedAt: t0)
+        PersonBindingStore.write(remoteSeed, in: phoneCtx, now: t0)
+        try phoneCtx.save()
+        let countBeforeRemote = phoneDeleted.count
+        _ = await phoneManager.handleRemoteCircleDissolved(
+            circleID: "remote",
+            zoneID: CKRecordZone.ID(zoneName: "moments-circle-remote", ownerName: "_owner2"),
+            isSharedDatabase: true
+        )
+        XCTAssertTrue(PersonBindingStore.bindings(in: ModelContext(phoneContainer)).isEmpty)
+        XCTAssertEqual(phoneDeleted.count, countBeforeRemote + 1)
+        XCTAssertEqual(phoneDeleted.last, [bindingKey])
+
+        // 2. Mac (phonePushOnly: false): schedules sync ONLY when bindings were removed.
+        let macContainer = try makeContainer()
+        let macAccount = dir("acct-circle-mac-bindings")
+        let macCloud = FakeCircleCloud()
+        var macScheduleCount = 0
+        var macPhoneSaveCount = 0
+        let macManager = CircleSharingManager(
+            contextProvider: {
+                CircleSharingContext(
+                    modelContainer: macContainer,
+                    accountFolder: macAccount,
+                    currentAccountID: "_meMac",
+                    phonePushOnly: false,
+                    cloud: macCloud,
+                    registerSlot: { _, _ in 1 },
+                    unregisterSlot: { _, _, _ in true },
+                    setZonePendingDeletion: { _, _ in },
+                    scheduleSync: { _ in macScheduleCount += 1 },
+                    notePhoneSave: { _, _ in macPhoneSaveCount += 1 }
+                )
+            },
+            isDailyCirclesEnabled: { true }
+        )
+        _ = try await macManager.createCircle(id: "unbound-c", name: "Unbound")
+        _ = try await macManager.createCircle(id: "bound-c", name: "Bound")
+        let macCtx = ModelContext(macContainer)
+        PersonBindingStore.write(
+            try PersonRecipientBindings().setting(.circle("bound-c"), autoSend: false, for: "p-mac", relation: .kind(.friend), updatedAt: t0),
+            in: macCtx,
+            now: t0
+        )
+        try macCtx.save()
+
+        let scheduleBeforeUnbound = macScheduleCount
+        _ = try await macManager.dissolveCircle(circleID: "unbound-c")
+        XCTAssertEqual(macScheduleCount, scheduleBeforeUnbound, "dissolving a circle with no bindings must not trigger extra binding sync")
+
+        _ = try await macManager.dissolveCircle(circleID: "bound-c")
+        XCTAssertTrue(PersonBindingStore.bindings(in: ModelContext(macContainer)).isEmpty)
+        XCTAssertEqual(macScheduleCount, scheduleBeforeUnbound + 1, "Mac circle exit must schedule sync when bindings changed")
+        XCTAssertEqual(macPhoneSaveCount, 0)
+    }
 }
 
 private func XCTAssertThrowsErrorAsync<T>(

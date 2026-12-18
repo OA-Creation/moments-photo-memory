@@ -49,6 +49,34 @@
         }
       }
     },
+    "NSMicrophoneUsageDescription" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments nutzt das Mikrofon, damit du Spracherinnerungen und die Geräusche des Augenblicks zu deinen Fotos aufnehmen kannst. Aufnahmen bleiben in deiner Mediathek und in den Kapiteln, die du teilst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments uses the microphone so you can record voice memories and the sounds around a photo. Recordings stay in your library and the chapters you choose to share."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments usa el micrófono para que puedas grabar recuerdos de voz y el sonido del momento junto a tus fotos. Las grabaciones se quedan en tu biblioteca y en los capítulos que elijas compartir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments 需要使用麦克风，帮你把此刻的声音和想说的话留成照片下的语音回忆。录音只保存在你的资料库和你选择共享的篇章里。"
+          }
+        }
+      }
+    },
     "NSPhotoLibraryUsageDescription" : {
       "localizations" : {
         "de" : {
