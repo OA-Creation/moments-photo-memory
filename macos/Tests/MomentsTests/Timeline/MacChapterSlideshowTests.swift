@@ -241,6 +241,52 @@ final class MacChapterSlideshowTests: XCTestCase {
         XCTAssertTrue(model.controlsVisible, "Paused slideshow must never auto-hide controls")
     }
 
+    func testImmersionHidesCursorOnlyWhilePlayingAndKeyAndBlocksWhileAirPlayOpen() {
+        let (candidates, entries) = makeCandidates(count: 3)
+        let (player, _) = makeSilentPlayer()
+        let model = MacChapterSlideshowModel(
+            chapterTitle: "AirPlay Immersion",
+            dateSpan: nil,
+            dayCount: 1,
+            isTogether: false,
+            myName: "Me",
+            partnerName: "Partner",
+            candidates: candidates,
+            entriesByID: entries,
+            memoryCount: 0,
+            endQuote: nil,
+            endPreviewIDs: ["photo-0"],
+            reduceMotion: false,
+            audioPlayer: player
+        )
+
+        XCTAssertFalse(model.shouldHideCursor)
+        model.hideControlsIfIdle()
+        XCTAssertFalse(model.controlsVisible)
+        XCTAssertTrue(model.shouldHideCursor, "Cursor must hide during active playback immersion when window is key")
+
+        model.setWindowKey(false)
+        XCTAssertFalse(model.shouldHideCursor, "Cursor must not stay hidden after resigning key")
+        XCTAssertTrue(model.controlsVisible)
+
+        model.setWindowKey(true)
+        model.setAirPlayPickerPresented(true)
+        XCTAssertFalse(model.canHideControls, "Controls must not hide while AirPlay route picker is open")
+        model.hideControlsIfIdle()
+        XCTAssertTrue(model.controlsVisible)
+        XCTAssertFalse(model.shouldHideCursor)
+
+        model.setAirPlayPickerPresented(false)
+        XCTAssertTrue(model.canHideControls)
+        model.hideControlsIfIdle()
+        XCTAssertFalse(model.controlsVisible)
+        XCTAssertTrue(model.shouldHideCursor)
+
+        model.togglePlayPause()
+        XCTAssertTrue(model.controlsVisible)
+        XCTAssertFalse(model.shouldHideCursor, "Paused slideshow must keep cursor visible")
+    }
+
     func testBuildInputsPrioritizesCoverTripQuoteAndOurPeople() {
         let baseDate = Date(timeIntervalSince1970: 1_760_400_000)
         let itemA = MediaItem(id: "a", captureDate: baseDate, isScreenshot: false, title: "A")

@@ -67,6 +67,8 @@ final class MacChapterSlideshowModel {
     private(set) var lightsOut: Bool
     private(set) var controlsVisible = true
     private(set) var idleTick = 0
+    private(set) var isAirPlayPickerPresented = false
+    private(set) var isWindowKey = true
     var isNativeFullScreen = false
 
     @ObservationIgnored private var slideStartTime: Date
@@ -80,7 +82,8 @@ final class MacChapterSlideshowModel {
     var currentSlide: SlideshowSlide? { !isAtEnd && slides.indices.contains(currentIndex) ? slides[currentIndex] : nil }
     var currentEntry: MacSlideshowEntry? { currentSlide.flatMap { entriesByID[$0.id] } }
     var nextEntry: MacSlideshowEntry? { slides.indices.contains(currentIndex + 1) ? entriesByID[slides[currentIndex + 1].id] : nil }
-    var canHideControls: Bool { isPlaying && !isAtEnd && !slides.isEmpty }
+    var canHideControls: Bool { isPlaying && !isAtEnd && !slides.isEmpty && !isAirPlayPickerPresented }
+    var shouldHideCursor: Bool { !controlsVisible && canHideControls && isWindowKey }
     var glossary: TranslationGlossary { TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName) }
 
     init(
@@ -162,6 +165,15 @@ final class MacChapterSlideshowModel {
     func stopAudio() { audioPlayer.stop() }
     func noteActivity() { controlsVisible = true; idleTick &+= 1 }
     func hideControlsIfIdle() { if canHideControls { controlsVisible = false } }
+    func setAirPlayPickerPresented(_ presented: Bool) {
+        guard isAirPlayPickerPresented != presented else { return }
+        isAirPlayPickerPresented = presented
+        noteActivity()
+    }
+    func setWindowKey(_ isKey: Bool) {
+        isWindowKey = isKey
+        if !isKey { controlsVisible = true }
+    }
     func selectTrack(_ track: SlideshowTrack) { audioPlayer.selectTrack(track); noteActivity() }
     func toggleMute() { audioPlayer.toggleMute(); noteActivity() }
     func toggleLightsOut() { guard policy.macSupportsLightsOutToggle else { return }; lightsOut.toggle(); noteActivity() }
@@ -258,6 +270,7 @@ private struct SlideshowPalette {
 struct MacChapterSlideshowView: View {
     @Bindable var model: MacChapterSlideshowModel
     let onClose: () -> Void
+    var onCursorHiddenChanged: (Bool) -> Void = { NSCursor.setHiddenUntilMouseMoves($0) }
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var palette: SlideshowPalette { SlideshowPalette(lightsOut: model.lightsOut) }
@@ -295,7 +308,8 @@ struct MacChapterSlideshowView: View {
         .frame(minWidth: ChapterSlideshowMacPolicy.minimumWindowSize.width, minHeight: ChapterSlideshowMacPolicy.minimumWindowSize.height)
         .accessibilityElement(children: .contain).accessibilityIdentifier("slideshow.root")
         .onAppear { model.startAudio(); model.noteActivity() }
-        .onDisappear { model.stopAudio() }
+        .onDisappear { onCursorHiddenChanged(false); model.stopAudio() }
+        .onChange(of: model.shouldHideCursor) { _, hide in onCursorHiddenChanged(hide) }
         .task(id: "\(model.isPlaying)-\(model.currentIndex)-\(model.isAtEnd)-\(model.scope.rawValue)") {
             guard model.isPlaying, !model.isAtEnd, let slide = model.currentSlide else { return }
             try? await Task.sleep(for: .seconds(max(0.05, slide.dwellDuration - model.elapsedOnCurrentSlide(at: .now))))
@@ -477,7 +491,10 @@ struct MacChapterSlideshowView: View {
             }
 
             HStack(spacing: 4) {
-                AirPlayRoutePickerRepresentable(tintColor: NSColor(palette.accent)).frame(width: 20, height: 20)
+                AirPlayRoutePickerRepresentable(tintColor: NSColor(palette.accent)) { presented in
+                    model.setAirPlayPickerPresented(presented)
+                }
+                .frame(width: 20, height: 20)
                 Text("AirPlay", tableName: "Review").font(.callout.weight(.medium)).foregroundStyle(palette.accent)
             }
             .padding(.horizontal, 10).padding(.vertical, 4).background(palette.accent.opacity(0.14), in: Capsule())
@@ -604,14 +621,34 @@ private struct SlideshowPhotoView: View {
 
 private struct AirPlayRoutePickerRepresentable: NSViewRepresentable {
     let tintColor: NSColor
+    let onPickerPresentedChanged: @MainActor (Bool) -> Void
+
+    @MainActor
+    final class Coordinator: NSObject, AVRoutePickerViewDelegate {
+        var onPickerPresentedChanged: @MainActor (Bool) -> Void
+        init(onPickerPresentedChanged: @MainActor @escaping (Bool) -> Void) {
+            self.onPickerPresentedChanged = onPickerPresentedChanged
+        }
+        nonisolated func routePickerViewWillBeginPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            Task { @MainActor [weak self] in self?.onPickerPresentedChanged(true) }
+        }
+        nonisolated func routePickerViewDidEndPresentingRoutes(_ routePickerView: AVRoutePickerView) {
+            Task { @MainActor [weak self] in self?.onPickerPresentedChanged(false) }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPickerPresentedChanged: onPickerPresentedChanged) }
+
     func makeNSView(context: Context) -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.isRoutePickerButtonBordered = false
+        picker.delegate = context.coordinator
         picker.setRoutePickerButtonColor(tintColor, for: .normal)
         picker.setRoutePickerButtonColor(tintColor, for: .active)
         return picker
     }
     func updateNSView(_ nsView: AVRoutePickerView, context: Context) {
+        context.coordinator.onPickerPresentedChanged = onPickerPresentedChanged
         nsView.setRoutePickerButtonColor(tintColor, for: .normal)
         nsView.setRoutePickerButtonColor(tintColor, for: .active)
     }
@@ -682,7 +719,7 @@ private final class ChapterSlideshowWindowController: NSObject, NSWindowDelegate
 
         let panel = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         panel.title = model.chapterTitle; panel.titleVisibility = .hidden; panel.titlebarAppearsTransparent = true
-        panel.isReleasedWhenClosed = false; panel.minSize = minSize; panel.collectionBehavior = [.fullScreenPrimary]
+        panel.isReleasedWhenClosed = false; panel.acceptsMouseMovedEvents = true; panel.minSize = minSize; panel.collectionBehavior = [.fullScreenPrimary]
         panel.identifier = NSUserInterfaceItemIdentifier("slideshow.window"); panel.delegate = self
 
         let root = MacChapterSlideshowView(model: model) { [weak self] in self?.dismiss() }
@@ -707,6 +744,8 @@ private final class ChapterSlideshowWindowController: NSObject, NSWindowDelegate
     }
 
     func windowWillClose(_ notification: Notification) { window = nil; finishDismiss() }
+    func windowDidBecomeKey(_ notification: Notification) { model?.setWindowKey(true) }
+    func windowDidResignKey(_ notification: Notification) { model?.setWindowKey(false); NSCursor.setHiddenUntilMouseMoves(false) }
     func windowDidEnterFullScreen(_ notification: Notification) { model?.isNativeFullScreen = true }
     func windowDidExitFullScreen(_ notification: Notification) { model?.isNativeFullScreen = false }
 
@@ -727,6 +766,7 @@ private final class ChapterSlideshowWindowController: NSObject, NSWindowDelegate
     }
 
     private func finishDismiss() {
+        NSCursor.setHiddenUntilMouseMoves(false)
         if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
         eventMonitor = nil; model?.stopAudio(); model?.isNativeFullScreen = false; model = nil
         hostWindow?.makeKeyAndOrderFront(nil); hostWindow = nil
