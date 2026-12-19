@@ -2111,8 +2111,8 @@ class HelperTests(unittest.TestCase):
         clauses = paths.strip('()').split(' OR ')
         self.assertEqual(len(clauses), 2, partner[-1])
         self.assertTrue(clauses[0].startswith('processImagePath BEGINSWITH "/'), clauses[0])
-        self.assertTrue(clauses[0].endswith('/labowner/Applications/Moments.app/"'), clauses[0])
-        self.assertTrue(clauses[1].endswith('/labpartner/Applications/Moments.app/"'), clauses[1])
+        self.assertTrue(clauses[0].endswith('/labowner/MomentsLab.noindex/Moments.app/"'), clauses[0])
+        self.assertTrue(clauses[1].endswith('/labpartner/MomentsLab.noindex/Moments.app/"'), clauses[1])
         text = (folder / 'partner-system.log').read_text()
         self.assertTrue(text.startswith("# This app's process ID is not known"), text)
         self.assertIn('Moments[4242] restoring windows', text)
@@ -2324,6 +2324,13 @@ class SetupTests(unittest.TestCase):
     def mode(self, path):
         return oct(path.stat().st_mode & 0o777)
 
+    def test_deploy_stages_the_app_outside_spotlight(self):
+        self.lab.app.mkdir(parents=True)
+        self.lab.deploy()
+        folder = self.shared / 'build.noindex'
+        self.assertEqual(self.mode(folder), '0o755')
+        self.assertIn(['ditto', str(self.lab.app), str(folder / 'Moments.app')], self.commands)
+
     def test_a_missing_test_user_is_named_or_refused(self):
         self.assertEqual(self.lab.setup_shared(strict=False), ['labpartner'])
         with self.assertRaises(lab.LabError) as caught:
@@ -2413,7 +2420,7 @@ STUBS = {
     'stat': '\n'.join([
         'case "$2" in',
         '  %Su) case "$3" in */helper.sh) echo "${STUB_HELPER_OWNER:-$STUB_SHARED_OWNER}" ;; *) echo "$STUB_SHARED_OWNER" ;; esac ;;',
-        '  %Lp) case "$3" in */build|*/build/*) echo "${STUB_BUILD_MODE:-${STUB_MODE:-755}}" ;;'
+        '  %Lp) case "$3" in */build.noindex|*/build.noindex/*) echo "${STUB_BUILD_MODE:-${STUB_MODE:-755}}" ;;'
         ' *) echo "${STUB_MODE:-755}" ;; esac ;;',
         'esac']),
     'id': '[ "$1" = "-Gn" ] && { echo "${STUB_GROUPS:-staff everyone}"; exit 0; }; exec "$REAL_ID" "$@"',
@@ -2444,9 +2451,9 @@ class HelperScriptTests(unittest.TestCase):
             path = bin_dir / name
             path.write_text('#!/bin/bash\n' + body + '\n')
             path.chmod(0o755)
-        for sub in ('owner/control', 'owner/logs', 'build/Moments.app/Contents'):
+        for sub in ('owner/control', 'owner/logs', 'build.noindex/Moments.app/Contents'):
             (self.shared / sub).mkdir(parents=True)
-        (self.shared / 'build/Moments.app/Contents/Info.plist').write_text('synthetic')
+        (self.shared / 'build.noindex/Moments.app/Contents/Info.plist').write_text('synthetic')
         (self.shared / 'helper.sh').write_text((ROOT / 'scripts' / 'sharing_lab_helper.sh').read_text())
         self.home.mkdir()
         self.env = {'PATH': f"{bin_dir}:/usr/bin:/bin", 'HOME': str(self.home), 'STUB': str(self.stub),
@@ -2529,6 +2536,8 @@ class HelperScriptTests(unittest.TestCase):
         library = self.home / 'Library/Application Support/Moments'
         library.mkdir(parents=True)
         (library / 'Moments.store').write_text('old run')
+        old_app = self.home / 'Applications/Moments.app'
+        old_app.mkdir(parents=True)
         self.mark.parent.mkdir(parents=True)
         self.mark.write_text('owner\n')
         self.serve()
@@ -2537,9 +2546,10 @@ class HelperScriptTests(unittest.TestCase):
         self.assertFalse(library.exists())
         # The last run's library is kept aside, not deleted.
         self.assertEqual((self.mark.parent / 'previous-library/Moments.store').read_text(), 'old run')
-        self.assertTrue((self.home / 'Applications/Moments.app/Contents/Info.plist').exists())
+        self.assertFalse(old_app.exists())
+        self.assertTrue((self.home / 'MomentsLab.noindex/Moments.app/Contents/Info.plist').exists())
         calls = (self.stub / 'calls').read_text()
-        self.assertIn(f"open -n -g {self.home}/Applications/Moments.app --args -MomentsSharingLab {self.shared}/owner "
+        self.assertIn(f"open -n -g {self.home}/MomentsLab.noindex/Moments.app --args -MomentsSharingLab {self.shared}/owner "
                       f"-MomentsUITestStuckLog {self.shared}/owner/logs/stuck.log", calls)
         self.assertEqual(self.beat()['role'], 'owner')
         self.assertEqual(self.ask('logs', '12'), 'ok')
@@ -2644,7 +2654,7 @@ class HelperScriptTests(unittest.TestCase):
                  ({'STUB_GROUPS': 'staff admin'}, 'is an administrator'),
                  ({'STUB_MODE': '777'}, 'may be changed by someone other than labrunner'),
                  ({'STUB_HELPER_OWNER': 'someoneelse'}, 'may be changed by someone other than labrunner'),
-                 ({'STUB_BUILD_MODE': '757'}, 'build may be changed by someone other than labrunner'),
+                 ({'STUB_BUILD_MODE': '757'}, 'build.noindex may be changed by someone other than labrunner'),
                  ({'STUB_ACL': ' 0: group:everyone allow add_file,delete_child'}, 'may be changed'),
                  ({'STUB_SHARED_OWNER': subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()},
                   'must belong to the user that runs the lab')]
