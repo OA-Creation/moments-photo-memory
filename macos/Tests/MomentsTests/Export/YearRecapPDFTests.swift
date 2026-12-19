@@ -60,6 +60,27 @@ final class YearRecapPDFTests: XCTestCase {
         )
     }
 
+    func testRejectedPhotosStayOutOfAutomaticCoverCollectionsAndFallbackOnly() throws {
+        let moments = (1...8).map { i in
+            RecapMomentInput(id: String(i), captureDate: fixedDate(2026, 3, i),
+                             isOwnFavorite: true, isPartnerFavorite: true, hasOwnMemory: true)
+        }
+        let photos = moments.map {
+            MemoryBookPhoto(id: $0.id, date: $0.captureDate, memories: [.init(text: "Story", isOwn: true)])
+        }
+        var data = try makeData(moments: moments, photosByID: Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0) }),
+                                sources: Dictionary(uniqueKeysWithValues: moments.map { ($0.id, syntheticSource(id: $0.id)) }))
+        let looks = Dictionary(uniqueKeysWithValues: moments.map { ($0.id, CoverLook(isUtility: true)) })
+        data.selection = AnnualAlbumSelection(moments, looks: looks, calendar: utcCalendar)
+        let automatic = MemoryBookPDF.yearRecapPlan(data: data, calendar: utcCalendar)
+        XCTAssertTrue(automatic.pages.flatMap(\.photoIDs).isEmpty)
+        XCTAssertTrue(automatic.document.photos.isEmpty)
+        var options = YearRecapPDFOptions()
+        options.scope = .allWithMemories
+        let explicit = MemoryBookPDF.yearRecapPlan(data: data, options: options, calendar: utcCalendar)
+        XCTAssertEqual(explicit.document.photos.map(\.id), moments.map(\.id))
+    }
+
     func testPagePlanSkipsEmptyMonthsAndRespectsScopePartnerAndFootprintsToggles() throws {
         let feb = fixedDate(2026, 2, 14)
         let oct = fixedDate(2026, 10, 18)
@@ -142,7 +163,9 @@ final class YearRecapPDFTests: XCTestCase {
                     featuredMemoryText: hasMem ? story : nil,
                     countryKey: "DE", cityName: "City\(month)",
                     personIDs: isBoth ? ["me", "partner"] : ["me"],
-                    isPortrait: day.isMultiple(of: 3)
+                    // Keep the long sixth story exclusive to the uncapped
+                    // plan even when the picker spreads equal ranks out.
+                    isChapterCover: day <= 5, isPortrait: day.isMultiple(of: 3)
                 )
                 moments.append(m)
                 photos[id] = MemoryBookPhoto(
@@ -159,6 +182,7 @@ final class YearRecapPDFTests: XCTestCase {
         let monthSections = curatedA5.document.days.filter { $0.id.hasPrefix("month-") }
         XCTAssertEqual(monthSections.count, 12)
         XCTAssertTrue(monthSections.allSatisfy { $0.photos.count == 5 })
+        XCTAssertFalse(monthSections.flatMap(\.photos).contains { $0.id.hasSuffix("-d6") })
         XCTAssertGreaterThan(curatedA5.pageCount, 12)
         assertPagesWithinBounds(curatedA5.pages, metrics: curatedA5.metrics)
 
