@@ -32,19 +32,24 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
         return try XCTUnwrap(formatter.date(from: iso))
     }
 
-    func testCoupleRitualsFlagDefaultsOffAndSupportsOverride() {
+    func testCoupleRitualsFlagDefaultsOnAndSupportsOverride() {
         let defaults = makeSuite()
-        XCTAssertFalse(CoupleRitualsFlag.defaultEnabled)
-        XCTAssertFalse(CoupleRitualsFlag.isEnabled(in: defaults))
-
-        CoupleRitualsFlag.setEnabled(true, in: defaults)
+        XCTAssertTrue(CoupleRitualsFlag.defaultEnabled)
         XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
 
         CoupleRitualsFlag.setEnabled(false, in: defaults)
         XCTAssertFalse(CoupleRitualsFlag.isEnabled(in: defaults))
 
-        CoupleRitualsFlag.setEnabled(nil, in: defaults)
+        CoupleRitualsFlag.setEnabled(true, in: defaults)
+        XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
+
+        defaults.set("NO", forKey: CoupleRitualsFlag.defaultsKey)
         XCTAssertFalse(CoupleRitualsFlag.isEnabled(in: defaults))
+        defaults.set("YES", forKey: CoupleRitualsFlag.defaultsKey)
+        XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
+
+        CoupleRitualsFlag.setEnabled(nil, in: defaults)
+        XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
     }
 
     func testDayKeyFormatAndStrictParseRejectInvalidCalendarDates() {

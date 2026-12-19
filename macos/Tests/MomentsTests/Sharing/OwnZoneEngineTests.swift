@@ -1883,6 +1883,62 @@ final class OwnZoneEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// Sharing lab 12-19: after `moments-own` was deleted remotely, a Mac send
+    /// failed with `.zoneNotFound` and queued `.saveZone(moments-own)`, but the
+    /// next pass's fetch (which listed no zone, since a deleted zone has no
+    /// changes) dropped that save because the slot had fetched once since start.
+    /// The send failed the same way on every pass, and the circle zone's records
+    /// behind it never left the Mac.
+    @MainActor
+    func testFetchThatReadNoZoneKeepsSaveZoneQueuedAfterSendZoneNotFound() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+
+        let key = Data(repeating: 0x7A, count: 32)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let fake = FakeCloudSyncBackend()
+        fake.seedZone(ownZoneID)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(
+                    space: .own,
+                    zoneID: ownZoneID,
+                    stateFolder: folder.appending(path: "dclab-own", directoryHint: .isDirectory),
+                    recordNameKey: key
+                )
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "dclab-previews", directoryHint: .isDirectory)),
+            deviceID: "dev-mac-dclab"
+        )
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+
+        // The engine reads moments-own once, so the slot has fetched since start.
+        await engine.testSimulateEngineFetchedZone(forZoneID: ownZoneID)
+        XCTAssertTrue(fake.pendingZoneSaves.isEmpty, "test precondition: a zone the engine read needs no .saveZone")
+
+        // moments-own is deleted remotely; the next send fails with .zoneNotFound.
+        fake.removeZone(ownZoneID)
+        await engine.testSimulateZoneNotFound(.zoneNotFound, forZoneID: ownZoneID)
+        XCTAssertEqual(fake.pendingZoneSaves, [ownZoneID], "test precondition: the failed send queues .saveZone(moments-own)")
+
+        // The next pass fetches first; CKSyncEngine lists no zone, so nothing proves moments-own exists.
+        await engine.testSimulateEngineFetchReadingNoZone()
+        XCTAssertEqual(
+            fake.pendingZoneSaves,
+            [ownZoneID],
+            "a fetch that did not read moments-own must keep the .saveZone the failed send queued"
+        )
+
+        _ = await engine.syncNow(readZone: false)
+        XCTAssertTrue(fake.hasZone(ownZoneID), "the next send must recreate moments-own")
+        XCTAssertEqual(fake.zoneSaveCount(for: ownZoneID), 1)
+        await engine.stop()
+    }
+
     // MARK: - Round D: Owner-Mac detects Owner-iPhone stopped sharing (refreshOwnerShare + directReadFailed)
 
     @MainActor

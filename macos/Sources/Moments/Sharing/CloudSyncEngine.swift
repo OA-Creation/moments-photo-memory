@@ -3064,8 +3064,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             let zoneFetched = !slot.zoneFetchFailed && (slot.engineReadTheZone || slot.fetchedSinceStart)
             slot.coordinator.zoneIsComplete = zoneFetched
             if zoneFetched {
-                slot.ownZoneMissingRemotely = false
-                removePendingZoneSaves(for: slot.zoneID)
+                // Only a zone the engine read in this fetch is known to exist.
+                // `fetchedSinceStart` alone says nothing about now: the zone
+                // may have been deleted since, and the `.saveZone` a send's
+                // `.zoneNotFound` queued must survive until the next send, or
+                // every pass fetches, drops it, and fails the send again.
+                if slot.engineReadTheZone {
+                    slot.ownZoneMissingRemotely = false
+                    removePendingZoneSaves(for: slot.zoneID)
+                }
                 finishInitialFetchIfNeeded(for: slot)
                 engineFetchedTheZone(for: slot)
                 fetchFinished(for: slot)
@@ -3110,6 +3117,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if !savedRecords.isEmpty, !failedRecordSaves.contains(where: { $0.error.code == .quotaExceeded }) {
             clearStorageHold()
         }
+        Self.logFailedRecords(
+            saves: failedRecordSaves.map { ($0.record.recordType, $0.error.code) },
+            deletes: failedRecordDeletes.map { failure in
+                let type = slotsByZoneID[failure.recordID.zoneID]?.inFlight[failure.recordID.recordName]?.key.type
+                return (type?.rawValue ?? "unknown", failure.error.code)
+            }
+        )
         for ckRecord in savedRecords {
             guard let slot = slotsByZoneID[ckRecord.recordID.zoneID] else { continue }
             if ckRecord.recordType == SyncSchema.deviceRecordType {
@@ -3229,6 +3243,32 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         stopIfUpdateNeeded()
         mirrorPendingIntoEngine()
+    }
+
+    /// Logs each kind of failed record in a send once, by record type and
+    /// CloudKit error code only (never a record name or field), so a send
+    /// that keeps failing says which records fail and why.
+    static func logFailedRecords(
+        saves: [(recordType: String, code: CKError.Code)],
+        deletes: [(recordType: String, code: CKError.Code)]
+    ) {
+        for (failures, deleting) in [(saves, false), (deletes, true)] {
+            var counts: [String: Int] = [:]
+            var kinds: [(recordType: String, code: CKError.Code)] = []
+            for failure in failures {
+                let key = "\(failure.recordType)/\(failure.code.rawValue)"
+                if counts[key] == nil { kinds.append(failure) }
+                counts[key, default: 0] += 1
+            }
+            for kind in kinds {
+                let count = counts["\(kind.recordType)/\(kind.code.rawValue)"] ?? 1
+                if deleting {
+                    MomentsLog.error(.sharing, "send-delete-failed", error: CKError(kind.code), id: kind.recordType, count: count)
+                } else {
+                    MomentsLog.error(.sharing, "send-save-failed", error: CKError(kind.code), id: kind.recordType, count: count)
+                }
+            }
+        }
     }
 
     func nextRecordZoneChangeBatch(
@@ -5607,6 +5647,22 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         )
         slot.formats = replacement
         slot.coordinator.formats = replacement
+    }
+
+    /// Test-only helper: simulates `.willFetchChanges` -> `.didFetchChanges` with
+    /// no `.didFetchRecordZoneChanges` in between, as when `CKSyncEngine` finds
+    /// "no zone IDs needing to be fetched" (a zone deleted remotely is never listed).
+    func testSimulateEngineFetchReadingNoZone() {
+        engineFetching = true
+        engineFetchBatchOpen = true
+        ownZoneDeletedInCurrentFetch = false
+        for s in slots {
+            s.coordinator.zoneIsComplete = false
+            s.zoneFetchFailed = false
+            s.engineReadTheZone = false
+            s.troubles.began(.fetch)
+        }
+        completeDidFetchChanges()
     }
 
     /// Test-only helper: simulates `.willFetchChanges` -> `.didFetchRecordZoneChanges`

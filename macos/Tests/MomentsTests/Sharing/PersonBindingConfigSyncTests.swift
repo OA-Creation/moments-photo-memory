@@ -6,7 +6,7 @@ import XCTest
 @testable import Moments
 
 /// S2-6 tests: cross-device own-zone sync of `PersonRecipientBindings` behind
-/// `DailyCirclesFlag` (default off).
+/// `DailyCirclesFlag` (default on, with explicit kill switch).
 ///
 /// Covers:
 /// - Flag-off equivalence with `main` (zero outbound records, zero inbound
@@ -172,8 +172,8 @@ final class PersonBindingConfigSyncTests: XCTestCase {
     // MARK: - 1. Flag-off equivalence with main (zero sync, zero reads/writes)
 
     func testFlagOffIsEquivalentToMainZeroSyncZeroReadsAndZeroWrites() async throws {
-        XCTAssertFalse(DailyCirclesFlag.isEnabled, "DailyCirclesFlag must default off")
-        XCTAssertFalse(CrossDeviceSyncKeys.isSyncedDecisionKey(PeopleDecisionKeys.recipientBindings))
+        XCTAssertTrue(DailyCirclesFlag.isEnabled, "DailyCirclesFlag must default on")
+        XCTAssertTrue(CrossDeviceSyncKeys.isSyncedDecisionKey(PeopleDecisionKeys.recipientBindings))
         XCTAssertFalse(CrossDeviceSyncKeys.isSyncedDecisionKey(PeopleDecisionKeys.recipientBindings, dailyCirclesEnabled: false))
         XCTAssertTrue(CrossDeviceSyncKeys.isSyncedDecisionKey(PeopleDecisionKeys.recipientBindings, dailyCirclesEnabled: true))
 

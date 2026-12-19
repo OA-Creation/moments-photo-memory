@@ -5,7 +5,7 @@ import XCTest
 /// sheet, and the long-press menu on a photo.
 final class ChapterReadTourUITests: PhoneTourCase {
     func test04ChapterRead() {
-        begin("04", "读篇章", open: "chapter/journeyB", more: ["-MomentsCoupleRituals", "NO", "-MomentsDailyCircles", "NO"])
+        begin("04", "读篇章", open: "chapter/journeyB")
         shot("01", "打开一个篇章", when: "chapter.cover", else: "打开篇章后没有封面")
 
         if let expandRoute = find("chapter.route.expand", timeout: 5) {
@@ -74,6 +74,30 @@ final class ChapterReadTourUITests: PhoneTourCase {
             }
         }
         shot("08", "篇章阅读紧凑语音波形条", when: "voice.strip.demo-voice-D0029-me.play", else: "篇章阅读页没看到紧凑语音波形条")
+        // PS-6: Partner reading a received shared chapter with private alias & ⋯ menu "Rename for me…".
+        relaunch(
+            open: "chapter/journeyB",
+            more: [
+                "-MomentsCoupleRituals", "NO",
+                "-MomentsDailyCircles", "NO",
+                "-MomentsPhoneUITestPartnerAlias",
+                "-moments.people.partnerName", "小林",
+                "-MomentsPhoneUITestPartnerAliasSeed", "journeyB", "和阿川的第一次秋游",
+            ]
+        )
+        if let moreBtn = find("chapter.more", timeout: 5) {
+            moreBtn.tap()
+            let menuLabel = language.hasPrefix("zh") ? "只给自己改名…" : "Rename for me…"
+            if app.buttons[menuLabel].firstMatch.waitForExistence(timeout: 5)
+                || app.buttons.matching(identifier: "chapter.more.renameForMe").firstMatch.exists {
+                shot("09", "对方阅读页备注名与只给自己改名菜单")
+            } else {
+                missing("09", "对方阅读页备注名与只给自己改名菜单", "对方阅读页 ⋯ 菜单里没有「只给自己改名…」")
+            }
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.16)).tap()
+        } else {
+            missing("09", "对方阅读页备注名与只给自己改名菜单", "对方阅读页顶栏没有更多菜单按钮")
+        }
 
         finish()
     }

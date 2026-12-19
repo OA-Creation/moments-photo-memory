@@ -57,7 +57,7 @@ final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
         let flagOffView = RecentPage(ritualsEnabled: false)
         let childTypes = Mirror(reflecting: flagOffView).children.map { String(describing: type(of: $0.value)) }
         XCTAssertFalse(childTypes.contains { $0.contains("PhoneRecentRitualsHost") || $0.contains("CoupleRituals") })
-        XCTAssertFalse(CoupleRitualsFlag.defaultEnabled)
+        XCTAssertTrue(CoupleRitualsFlag.defaultEnabled)
 
         func activeBranchTypeName(of view: RecentPage) -> String {
             let storage = Mirror(reflecting: view.body).children.first { $0.label == "storage" }?.value ?? view.body

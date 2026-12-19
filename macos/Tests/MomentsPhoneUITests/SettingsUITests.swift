@@ -177,7 +177,7 @@ final class SettingsUITests: PhoneUITestCase {
     }
 
     func testSettingsPersonBindingsGroupsAutoSendAddAndSwipeUnbind() {
-        launch(more: ["-MomentsDailyCircles", "YES", "-MomentsPhoneUITestPersonBindings"])
+        launch(more: ["-MomentsPhoneUITestPersonBindings"])
         expect("settings.open", "the settings button is missing").tap()
         _ = expect("settings", "settings did not open")
 

@@ -28,7 +28,7 @@ final class PersonBindingCacheTests: XCTestCase {
     @MainActor
     func testPersonBindingStoreRespectsDailyCirclesFlagAndPersistsUnderAgreedKey() async throws {
         XCTAssertEqual(PersonBindingStore.key, "moments.people.recipientBindings")
-        XCTAssertFalse(DailyCirclesFlag.isEnabled, "DailyCirclesFlag must default off")
+        XCTAssertTrue(DailyCirclesFlag.isEnabled, "DailyCirclesFlag must default on")
 
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let decisions = LibraryDecisions()
@@ -43,11 +43,11 @@ final class PersonBindingCacheTests: XCTestCase {
         try PersonBindingStore.setBinding(for: "p-friend", target: .circle("c-coffee"), autoSend: true, relations: rels, defaults: decisions, now: t0)
         await decisions.flush()
 
-        // Default flag off -> activeBindings stays empty.
-        XCTAssertTrue(PersonBindingStore.activeBindings(decisions).isEmpty)
+        // Explicit flag off -> activeBindings stays empty.
+        XCTAssertTrue(PersonBindingStore.activeBindings(decisions, dailyCirclesEnabled: false).isEmpty)
 
-        // Flag on -> exposes stored bindings with partner-only autoSend enforced.
-        let active = PersonBindingStore.activeBindings(decisions, dailyCirclesEnabled: true)
+        // Default flag on -> exposes stored bindings with partner-only autoSend enforced.
+        let active = PersonBindingStore.activeBindings(decisions)
         XCTAssertEqual(active.binding(for: "p-partner")?.autoSend, true)
         XCTAssertEqual(active.binding(for: "p-friend")?.autoSend, false)
 
@@ -89,8 +89,8 @@ final class PersonBindingCacheTests: XCTestCase {
             "p-friend": BoundPersonSampleSource(personID: "p-friend", confirmedSamples: [], avatarFileURL: avatarURL),
         ]
 
-        // Default DailyCirclesFlag off -> no-op, writes no file.
-        let disabled = await cache.refresh(boundPersonIDs: ["p-partner", "p-friend"], sources: sources)
+        // Explicit flag off -> no-op, writes no file.
+        let disabled = await cache.refresh(boundPersonIDs: ["p-partner", "p-friend"], sources: sources, dailyCirclesEnabled: false)
         XCTAssertTrue(disabled.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: cacheFile.path))
 
@@ -138,9 +138,9 @@ final class PersonBindingCacheTests: XCTestCase {
             return container
         }
 
-        let disabledSources = await BoundPersonPrototypeCache.collectSources(for: ["p-partner"], in: container, avatars: nil)
+        let disabledSources = await BoundPersonPrototypeCache.collectSources(for: ["p-partner"], in: container, avatars: nil, dailyCirclesEnabled: false)
         XCTAssertTrue(disabledSources.isEmpty)
-        let sources = await BoundPersonPrototypeCache.collectSources(for: ["p-partner"], in: container, avatars: nil, dailyCirclesEnabled: true)
+        let sources = await BoundPersonPrototypeCache.collectSources(for: ["p-partner"], in: container, avatars: nil)
         XCTAssertEqual(Set(sources.keys), ["p-partner"])
         XCTAssertEqual(sources["p-partner"]?.confirmedSamples.map(\.observationID), ["o-high", "o-low"])
     }
@@ -307,13 +307,13 @@ final class PersonBindingCacheTests: XCTestCase {
         let originalBytes = try Data(contentsOf: cacheFile)
         let originalMtime = try FileManager.default.attributesOfItem(atPath: cacheFile.path)[.modificationDate] as? Date
 
-        // Fresh cache with default DailyCirclesFlag off: every read/refresh/invalidate is a zero-I/O no-op.
+        // Fresh cache with explicit flag off: every read/refresh/invalidate is a zero-I/O no-op.
         let cache = BoundPersonPrototypeCache(fileURL: cacheFile, embedder: ConstantEmbedder(vector: Self.unitVector(0.0)))
-        XCTAssertFalse(DailyCirclesFlag.isEnabled)
-        let singleOff = await cache.prototype(for: "p-partner")
-        let listOff = await cache.prototypes(for: ["p-partner"])
-        let refreshOff = await cache.refresh(boundPersonIDs: [], sources: [:])
-        await cache.invalidate(personID: "p-partner")
+        XCTAssertTrue(DailyCirclesFlag.isEnabled)
+        let singleOff = await cache.prototype(for: "p-partner", dailyCirclesEnabled: false)
+        let listOff = await cache.prototypes(for: ["p-partner"], dailyCirclesEnabled: false)
+        let refreshOff = await cache.refresh(boundPersonIDs: [], sources: [:], dailyCirclesEnabled: false)
+        await cache.invalidate(personID: "p-partner", dailyCirclesEnabled: false)
 
         XCTAssertNil(singleOff)
         XCTAssertTrue(listOff.isEmpty)

@@ -9,12 +9,11 @@ import Foundation
 /// argument (or set ``defaultsKey`` in `UserDefaults`) to override
 /// ``defaultEnabled``.
 public enum CoupleRitualsFlag {
-    /// `UserDefaults` key and launch-argument name (`-MomentsCoupleRituals YES`).
+    /// `UserDefaults` key and launch-argument name (`-MomentsCoupleRituals NO` kill switch).
     public static let defaultsKey = "MomentsCoupleRituals"
 
     /// Default state when no explicit `UserDefaults` override is present.
-    /// Stays `false` until V13-5 lab verification completes.
-    public static let defaultEnabled = false
+    public static let defaultEnabled = true
 
     /// Whether V13 couple rituals sync is enabled in `UserDefaults.standard`.
     public static var isEnabled: Bool {

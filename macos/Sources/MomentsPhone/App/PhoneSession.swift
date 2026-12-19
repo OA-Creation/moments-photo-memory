@@ -109,6 +109,7 @@ final class PhoneSession {
         self.translationCoordinator = translationCoordinator
         self.demo = demo
         shelf = ChapterShelf(store: store)
+        shelf.privateChapterNames = sharing.map(ChapterShelf.PrivateChapterNameBridge.live)
         people = PhonePeople(
             store: store,
             context: container.mainContext,
@@ -180,6 +181,7 @@ final class PhoneSession {
         self.translationSessionHost = translationSessionHost
         self.translationCoordinator = translationCoordinator
         shelf = ChapterShelf(store: store)
+        shelf.privateChapterNames = sharing.map(ChapterShelf.PrivateChapterNameBridge.live)
         people = PhonePeople(
             store: store,
             context: container.mainContext,
@@ -220,6 +222,7 @@ final class PhoneSession {
         wireSharingStatus()
     }
     #endif
+
 
     private func wireSharingStatus() {
         status.onRetryJoining = { [weak self] in await self?.retryJoining() }
@@ -723,6 +726,8 @@ final class PhoneSession {
         let sharedIDs = status.sharedTripIDs
         if shelf.sharedChapterIDs != sharedIDs {
             shelf.sharedChapterIDs = sharedIDs
+        } else {
+            shelf.reapplyPrivateChapterNames()
         }
     }
 
@@ -1145,6 +1150,39 @@ final class PhoneSession {
             voiceMicPermission: .alwaysGranted,
             demo: demo
         )
+        if arguments.contains("-MomentsPhoneUITestPartnerAlias") {
+            let receivedTripIDs = Set(demo?.chapterIDs ?? [])
+            if let aliasIdx = arguments.firstIndex(of: "-MomentsPhoneUITestPartnerAliasSeed"),
+               arguments.indices.contains(aliasIdx + 2) {
+                let tripID = arguments[aliasIdx + 1]
+                let seededAlias = arguments[aliasIdx + 2]
+                if let encoded = try? CrossDeviceSyncKeys.setPrivateChapterName(
+                    seededAlias, for: tripID, viewerIsOwner: false, in: container.mainContext
+                ) {
+                    _ = container.mainContext.saveOrReport()
+                    LibraryDecisions.shared.applyPersistedValue(
+                        encoded, forKey: CrossDeviceSyncKeys.privateChapterNamesKey,
+                        container: container, postNotification: false
+                    )
+                }
+            }
+            session.shelf.privateChapterNames = ChapterShelf.PrivateChapterNameBridge(
+                canSetAlias: { tripID in receivedTripIDs.contains(tripID) },
+                ledger: { CrossDeviceSyncKeys.loadPrivateChapterNames(in: ModelContext(container)) },
+                setAlias: { alias, tripID, realName in
+                    guard receivedTripIDs.contains(tripID) else { return false }
+                    let ctx = ModelContext(container)
+                    guard let encoded = try? CrossDeviceSyncKeys.setPrivateChapterName(
+                        alias, for: tripID, realName: realName, viewerIsOwner: false, in: ctx
+                    ), ctx.saveOrReport() else { return false }
+                    LibraryDecisions.shared.applyPersistedValue(
+                        encoded, forKey: CrossDeviceSyncKeys.privateChapterNamesKey,
+                        container: container, postNotification: true
+                    )
+                    return true
+                }
+            )
+        }
         if let sharingDemoMode {
             Self.configureSharingDemo(mode: sharingDemoMode, session: session, chapterIDs: demo?.chapterIDs ?? [])
         }

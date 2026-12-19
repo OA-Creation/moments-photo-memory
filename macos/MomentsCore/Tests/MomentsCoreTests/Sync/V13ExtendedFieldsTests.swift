@@ -3,7 +3,7 @@ import XCTest
 @testable import MomentsCore
 
 /// Tests for V13-2 MomentsCore primitives:
-/// - `CoupleRitualsFlag` default-off gate & override behavior
+/// - `CoupleRitualsFlag` default-on gate & override behavior
 /// - `CalendarDay` strict `YYYY-MM-DD` ISO encoding/parsing
 /// - `PromotedDailySource` coding, earliest-first reply normalization, privacy scrubbing & byte budget
 /// - `SyncArrival` / `SyncArrivalNotices` blind-box anti-spoiler guarantees
@@ -11,23 +11,29 @@ final class V13ExtendedFieldsTests: XCTestCase {
 
     // MARK: - CoupleRitualsFlag
 
-    func testCoupleRitualsFlagDefaultsOffAndSupportsOverrides() {
+    func testCoupleRitualsFlagDefaultsOnAndSupportsOverrides() {
         let suiteName = "com.moments.tests.couple-rituals-flag.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         XCTAssertEqual(CoupleRitualsFlag.defaultsKey, "MomentsCoupleRituals")
-        XCTAssertFalse(CoupleRitualsFlag.defaultEnabled)
-        XCTAssertFalse(CoupleRitualsFlag.isEnabled(in: defaults))
-
-        CoupleRitualsFlag.setEnabled(true, in: defaults)
+        XCTAssertTrue(CoupleRitualsFlag.defaultEnabled)
         XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
 
         CoupleRitualsFlag.setEnabled(false, in: defaults)
         XCTAssertFalse(CoupleRitualsFlag.isEnabled(in: defaults))
 
-        CoupleRitualsFlag.setEnabled(nil, in: defaults)
+        CoupleRitualsFlag.setEnabled(true, in: defaults)
+        XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
+
+        // Simulate `-MomentsCoupleRituals NO` / `-MomentsCoupleRituals YES` launch argument strings.
+        defaults.set("NO", forKey: CoupleRitualsFlag.defaultsKey)
         XCTAssertFalse(CoupleRitualsFlag.isEnabled(in: defaults))
+        defaults.set("YES", forKey: CoupleRitualsFlag.defaultsKey)
+        XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
+
+        CoupleRitualsFlag.setEnabled(nil, in: defaults)
+        XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
     }
 
     // MARK: - CalendarDay ISO YYYY-MM-DD

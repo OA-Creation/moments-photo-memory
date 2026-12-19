@@ -7,8 +7,8 @@ import XCTest
 final class PersonBindingMatcherTests: XCTestCase {
     private let t0 = Date(timeIntervalSinceReferenceDate: 200_000)
 
-    func testFeatureDisabledByDefaultSkipsSlowPathWithoutReadingCacheBuildingEmbedderOrRunningVision() async throws {
-        XCTAssertFalse(DailyCirclesFlag.isEnabled)
+    func testFeatureDisabledOverrideSkipsSlowPathWithoutReadingCacheBuildingEmbedderOrRunningVision() async throws {
+        XCTAssertTrue(DailyCirclesFlag.isEnabled)
         let (tempFile, cleanup) = try await makePersistedCacheFile(vectors: ["p-partner": Self.unitVector(0.0)])
         defer { cleanup() }
 
@@ -35,12 +35,13 @@ final class PersonBindingMatcherTests: XCTestCase {
         let bindings = try PersonRecipientBindings()
             .setting(.partner, autoSend: true, for: "p-partner", relation: .kind(.partner), updatedAt: t0)
 
-        // Slow path (knownPersonIDs empty): must not read cache, build embedder, load image, or run Vision.
+        // Slow path (knownPersonIDs empty) with flag off: must not read cache, build embedder, load image, or run Vision.
         let slowOutcome = await matcher.matchPhoto(
             knownPersonIDs: [],
             loadImage: { imageLoaded.set(); return nil },
             bindings: bindings,
             relations: rels,
+            dailyCirclesEnabled: false,
             isManualSelectionActive: { false }
         )
         XCTAssertEqual(slowOutcome.source, .skippedFeatureDisabled)
@@ -56,6 +57,7 @@ final class PersonBindingMatcherTests: XCTestCase {
             loadImage: { imageLoaded.set(); return nil },
             bindings: bindings,
             relations: rels,
+            dailyCirclesEnabled: false,
             isManualSelectionActive: { false }
         )
         XCTAssertEqual(fastOutcome.source, .skippedFeatureDisabled)

@@ -576,6 +576,7 @@ struct ChapterReadTopBar: View {
     let onFilter: () -> Void
     var onSlideshow: (() -> Void)? = nil
     var onRename: (() -> Void)? = nil
+    var onRenameForMe: (() -> Void)? = nil
     var onWriteTripMemory: (() -> Void)? = nil
     var hasManualCover: Bool = false
     var onUseAutomaticCover: (() -> Void)? = nil
@@ -588,7 +589,7 @@ struct ChapterReadTopBar: View {
     @State private var trailingWidth: CGFloat = PhoneMetrics.control
 
     var body: some View {
-        let hasMoreMenu: Bool = onRename != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil) || onMakeStoryCard != nil || onMakeMemoryBook != nil
+        let hasMoreMenu: Bool = onRename != nil || onRenameForMe != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil) || onMakeStoryCard != nil || onMakeMemoryBook != nil
         let titlePlacement: ChapterReadTopBarLayout.TitlePlacement = ChapterReadTopBarLayout.collapsedTitlePlacement(
             containerWidth: barWidth,
             leadingWidth: leadingWidth,
@@ -744,6 +745,14 @@ struct ChapterReadTopBar: View {
     private var moreMenuButton: some View {
         let glass: PhoneGlass = isCollapsed ? .regular : .onPhoto
         return Menu {
+            if let onRenameForMe {
+                Button {
+                    onRenameForMe()
+                } label: {
+                    Label { Text("Rename for me…", tableName: "MainWindow") } icon: { Image(systemName: "pencil") }
+                }
+                .accessibilityIdentifier("chapter.more.renameForMe")
+            }
             if let onRename {
                 Button {
                     onRename()
