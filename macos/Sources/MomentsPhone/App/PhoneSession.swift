@@ -51,6 +51,8 @@ final class PhoneSession {
     private var library: PhoneLibrary?
     private var defaults: UserDefaults = .standard
     private var shareInbox: ShareExtensionInbox?
+    private var inboxLibraryGeneration: String?
+    private var inboxNeedsAccountConfirmation = false
     private var sharePreviews: SharedPreviewFiles?
     private var network: NetworkWatch?
     private var accountObserver: NSObjectProtocol?
@@ -348,6 +350,8 @@ final class PhoneSession {
         widgetSnapshotCoordinator: WidgetSnapshotCoordinator? = nil
     ) async throws -> PhoneSession {
         let widgetCoordinator = widgetSnapshotCoordinator ?? .shared
+        let inbox = shareInbox ?? ShareExtensionInbox.live()
+        inbox?.queue.invalidateContext()
         try library.prepare()
         let ask: @MainActor () async -> PhoneAccount.Check = lookUp ?? { await PhoneAccount.lookUp(defaults: defaults) }
         let lookup: Task<PhoneAccount.Check, Never> = Task { @MainActor in await ask() }
@@ -447,7 +451,18 @@ final class PhoneSession {
         #endif
         session.library = library
         session.defaults = defaults
-        session.shareInbox = shareInbox ?? ShareExtensionInbox.live()
+        session.shareInbox = inbox
+        if inbox != nil {
+            sharing.onInboxVerification = { [weak session] token in
+                guard let session else { return }
+                session.publishShareInboxContext()
+                guard let identity = session.inboxIdentity, identity.share == "local" || token != nil else { return }
+                Task { @MainActor [weak session] in
+                    guard let session, session.inboxIdentity == identity else { return }
+                    await session.drainVerifiedInbox()
+                }
+            }
+        }
         session.sharePreviews = sharePreviews ?? SharedPreviewFiles.standard
         session.network = network
         session.lookUp = ask
@@ -489,6 +504,9 @@ final class PhoneSession {
     /// mid-session Apple Account switch immediately locks sync and freezes
     /// the open library at `.otherAccount`.
     func accountDidChange() {
+        sharing?.invalidateInboxVerification()
+        inboxNeedsAccountConfirmation = true
+        shareInbox?.queue.invalidateContext()
         guard sharing != nil else { return }
         if status.connection != .connected {
             askAgain()
@@ -551,6 +569,10 @@ final class PhoneSession {
     /// front, where a sign-in made in Settings meanwhile may not have
     /// reached it as `CKAccountChanged`.
     func askAgain() {
+        if status.connection == .connected, inboxNeedsAccountConfirmation {
+            accountDidChange()
+            return
+        }
         guard sharing != nil, status.connection != .connected else { return }
         guard !isAsking else {
             asksOnceMore = true
@@ -584,6 +606,7 @@ final class PhoneSession {
     private func recheckConnectedAccount(_ check: PhoneAccount.Check) {
         switch check {
         case .signedIn(let mark):
+            status.accountHint = .signedIn
             defaults.set(mark, forKey: PhoneAccount.lastSeenKey)
             if let library, !LibraryOwnership.maySync(owner: library.owner, account: mark) {
                 handleForeignAccountDetected(mark: mark)
@@ -592,8 +615,13 @@ final class PhoneSession {
                         await sharing.lockForForeignAccountSwitch()
                     }
                 }
+            } else {
+                inboxNeedsAccountConfirmation = false
+                publishShareInboxContext()
+                Task { @MainActor [weak self] in await self?.drainShareInbox() }
             }
         case .signedOut:
+            shareInbox?.queue.invalidateContext()
             status.accountHint = .signedOut
         case .noICloudInThisBuild, .unknown:
             break
@@ -608,6 +636,7 @@ final class PhoneSession {
         guard let library else { return }
         if !LibraryOwnership.maySync(owner: library.owner, account: mark) {
             if status.connection != .otherAccount {
+                shareInbox?.queue.invalidateContext()
                 status.connection = .otherAccount
                 daily.lockForForeignAccountSwitch()
                 if status.invitationState == .pending { status.invitationState = .idle }
@@ -635,10 +664,14 @@ final class PhoneSession {
             return
         }
         // An answer that says nothing keeps what the last one said.
-        if check != .unknown { status.accountHint = Self.hint(check) }
+        if check != .unknown {
+            status.accountHint = Self.hint(check)
+            inboxNeedsAccountConfirmation = false
+        }
         switch check {
         case .noICloudInThisBuild:
             // Nothing can sync: sharing only says so.
+            inboxLibraryGeneration = library.inboxGeneration(defaults: defaults)
             status.connection = .connected
             sharing.configure(container: container)
             drainPendingInvitation()
@@ -657,6 +690,7 @@ final class PhoneSession {
                 }
             }
             if LibraryOwnership.maySync(owner: library.owner, account: mark) {
+                inboxLibraryGeneration = library.inboxGeneration(defaults: defaults)
                 status.connection = .connected
                 sharing.configure(container: container, expectedAccountMark: library.owner)
                 drainPendingInvitation()
@@ -666,6 +700,7 @@ final class PhoneSession {
                 }
             } else {
                 if status.connection != .otherAccount {
+                    shareInbox?.queue.invalidateContext()
                     status.connection = .otherAccount
                     daily.lockForForeignAccountSwitch()
                     if status.invitationState == .pending { status.invitationState = .idle }
@@ -745,17 +780,32 @@ final class PhoneSession {
     /// True when this session owns the open library and is allowed to drain
     /// staged Share Extension batches into SwiftData.
     var canDrainShareInbox: Bool {
-        guard status.connection != .otherAccount else { return false }
+        guard !inboxNeedsAccountConfirmation, !isAsking, status.accountHint != .signedOut, status.connection != .otherAccount else { return false }
         if let sharing {
-            guard !sharing.lockedForAccountSwitch, status.connection == .connected else { return false }
+            guard !sharing.isExiting, !sharing.lockedForAccountSwitch, status.connection == .connected else { return false }
         }
         return true
+    }
+
+    private var inboxIdentity: ShareExtensionIdentity? {
+        guard canDrainShareInbox, let generation = inboxLibraryGeneration else { return nil }
+        let local = sharing?.phase == .notShared || sharing?.phase == .unavailable
+        return ShareExtensionIdentity(library: generation, share: local ? "local" : sharing?.inboxShareGeneration)
     }
 
     /// Drains any pending batches staged by the iOS Share Extension into
     /// SwiftData, scrubbed previews and daily sync.
     @discardableResult
     func drainShareInbox() async -> ShareExtensionDrainResult {
+        guard canDrainShareInbox, shareInbox != nil else { return ShareExtensionDrainResult() }
+        sharing?.requestInboxVerification()
+        // A private save needs only a verified library. Partner-bound work
+        // resumes from the verification callback, even without a mounted view.
+        return await drainVerifiedInbox(privateOnly: true)
+    }
+
+    @discardableResult
+    private func drainVerifiedInbox(privateOnly: Bool = false) async -> ShareExtensionDrainResult {
         guard canDrainShareInbox, let shareInbox, let previews = sharePreviews else {
             return ShareExtensionDrainResult()
         }
@@ -765,6 +815,10 @@ final class PhoneSession {
             partnerName: ""
         )
         let result = await shareInbox.drain(
+            currentIdentity: {
+                guard let identity = self.inboxIdentity else { return nil }
+                return privateOnly && identity.share != "local" ? .init(library: identity.library, share: nil) : identity
+            },
             container: container,
             previews: previews,
             sharing: sharing,
@@ -780,9 +834,9 @@ final class PhoneSession {
     /// Publishes lightweight chapter summaries into the App Group inbox so the
     /// Share Extension can show chapters without opening SwiftData.
     func publishShareInboxContext() {
-        guard canDrainShareInbox else { return }
+        guard let identity = inboxIdentity else { return }
         let partnerName = defaults.string(forKey: AuthorNames.partnerNameKey) ?? ""
-        shareInbox?.publishContextSnapshot(chapters: shelf.cards, partnerDisplayName: partnerName)
+        shareInbox?.publishContextSnapshot(identity: identity, chapters: shelf.cards, partnerDisplayName: partnerName)
     }
 
     private func drainPendingInvitation() {
