@@ -729,6 +729,9 @@ private struct SharingLibrarySections: View {
         let pending = sharing.consumePreselectedTripIDs()
         if !pending.isEmpty {
             chosen = pending
+            if ShareableChapterRule.applicablePreselection(pending, shareableIDs: ownTripIDs).count < pending.count {
+                MomentsLog.notice(.sharing, "share-preselection-not-shareable")
+            }
         }
     }
 
@@ -960,9 +963,9 @@ private struct SharingLibrarySections: View {
     // MARK: Data
 
     /// Trips holding this person's own photos (a partner-only trip cannot be
-    /// shared onward).
+    /// shared onward), by the rule the iPhone uses too.
     private var ownTrips: [Trip] {
-        trips.filter { trip in !trip.isSuggestion && !trip.items.isEmpty && trip.items.contains(where: SyncModelCoding.isOwnPhoto) }
+        SharingChapterSelectionPresentation.shareableTrips(trips)
     }
 
     private var ownTripIDs: [String] {
@@ -1160,6 +1163,15 @@ enum SharingChaptersCollapsePolicy {
 /// Select All / Clear enablement, direct single-chapter invite detection
 /// when collapsed, and live partner display-name resolution.
 enum SharingChapterSelectionPresentation {
+    /// The trips this person may offer to share: the shared
+    /// `ShareableChapterRule`, fed with which of each trip's photos are theirs.
+    static func shareableTrips(_ trips: [Trip]) -> [Trip] {
+        let ids = Set(ShareableChapterRule.shareableIDs(trips, id: \.id) { trip in
+            trip.items.map(SyncModelCoding.isOwnPhoto)
+        })
+        return trips.filter { ids.contains($0.id) }
+    }
+
     static func chosenOwnIDs(ownTripIDs: [String], chosen: Set<String>) -> Set<String> {
         chosen.intersection(ownTripIDs)
     }
