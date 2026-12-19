@@ -559,6 +559,9 @@ public final class PhoneSyncWriter {
     private var removedTrips = Set<String>()
     private var removalEpoch: Int64 = 0
     private var needsCompleteRead = false
+    // A server base still permits edits while removal waits for a full read.
+    // Keep those edits queued so a move or re-share can release them.
+    private(set) var heldRemovalSaves = Set<SyncRecordKey>()
     private var inputsChanged = false
     private(set) var removalGraphBuilds = 0
 
@@ -702,6 +705,7 @@ public final class PhoneSyncWriter {
               coordinator.database == .privateDatabase, coordinator.space == .shared else { return [] }
         let targetTrips = tripIDs.intersection(rule.libraryWritePolicy.ownerSharedTripIDs)
         guard !targetTrips.isEmpty else { return [] }
+        if !heldRemovalSaves.isEmpty { inputsChanged = true }
         removedTrips.subtract(targetTrips)
         let eligible = localRecords.filter {
             if $0.type == .mediaItem { return rule.isOwnMediaItem($0) }
@@ -761,6 +765,7 @@ public final class PhoneSyncWriter {
         removedTrips = ids
         if ids.isEmpty {
             needsCompleteRead = false
+            heldRemovalSaves.removeAll()
             if ownerRemovalScope != nil {
                 coordinator.cancelZoneRemovals(except: [])
                 coordinator.updateRemovalLinks(.init(epoch: removalEpoch, byTrip: [:]))
@@ -881,6 +886,7 @@ public final class PhoneSyncWriter {
             dropAll.formUnion(retained)
         }
         coordinator.updateRemovalLinks(.init(epoch: removalEpoch, byTrip: links))
+        heldRemovalSaves = needsCompleteRead ? dropAll.intersection(pendingSaveKeys) : []
         for key in pendingSaveKeys where dropAll.contains(key) {
             coordinator.discardUnsentSave(key)
         }

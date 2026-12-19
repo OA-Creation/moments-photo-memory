@@ -552,6 +552,55 @@ final class PhoneWriteRuleStage3Tests: XCTestCase {
         return writer
     }
 
+    func testIncompleteReadHoldsUnsharedEditsButPreservesMoveToKeptTrip() throws {
+        let folder = reviewFolder()
+        for editFirst in [true, false] {
+            let server = InMemorySyncServer()
+            var edit = SyncFixtures.media("edit", trip: "A")
+            var move = SyncFixtures.media("move", trip: "A")
+            let records = [SyncFixtures.trip("A"), SyncFixtures.trip("B"), edit, move]
+            let local = InMemorySyncLocalStore(records)
+            var ids = Set<String>()
+            let writer = try removalWriter(folder.appendingPathComponent(String(editFirst)), local: local) { ids }
+            let coord = writer.coordinator
+            writer.shareTrips(["A", "B"], localRecords: records)
+            InMemorySyncDriver(coordinator: coord, server: server).send()
+            try coord.flush(force: true)
+            XCTAssertEqual(server.recordCount, 4)
+
+            coord.zoneIsComplete = false
+            func deselect() {
+                ids = ["A"]
+                writer.refreshRemovals(force: false)
+            }
+            if !editFirst { deselect() }
+            edit["width"] = .int(5000)
+            edit["updatedAt"] = .date(SyncFixtures.t0.addingTimeInterval(10))
+            move["tripID"] = .reference("B")
+            let added = SyncFixtures.media("new", trip: "A")
+            for row in [edit, move, added] { local.write(row) }
+            writer.saved([edit.key, move.key, added.key], deleted: [])
+            XCTAssertTrue(coord.isQueuedToSave(edit.key))
+            if editFirst { deselect() }
+            try coord.flush()
+            let moveName = try XCTUnwrap(coord.state.baseRecordName(for: move.key))
+            XCTAssertEqual(coord.pendingRecordNames(), [.save(recordName: moveName)])
+            XCTAssertEqual(coord.outgoingBatch(markInFlight: false).map(\.change.key), [move.key])
+            XCTAssertTrue(coord.isQueuedToSave(edit.key))
+
+            let driver = InMemorySyncDriver(coordinator: coord, server: server, token: server.latestToken)
+            driver.send()
+            XCTAssertEqual(server.records(of: .mediaItem).count, 2)
+            XCTAssertFalse(server.records(of: .mediaItem).contains { $0["width"] == .int(5000) })
+            driver.fetch()
+            try coord.flush()
+            driver.send()
+            XCTAssertEqual(server.records(of: .mediaItem).map(\.id), [move.id])
+            XCTAssertEqual(server.records(of: .mediaItem).first?.string("tripID"), "B")
+            XCTAssertEqual(local.record(for: edit.key)?["width"], .int(5000))
+        }
+    }
+
     func testInterruptedRemovalRetainsExclusivePlaceAfterThreeHundredPhotoDeletes() throws {
         let folder = reviewFolder()
         let server = InMemorySyncServer()

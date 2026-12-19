@@ -1671,12 +1671,19 @@ public final class SyncCoordinator {
 
     // MARK: Sending
 
+    private func sendableChanges(limit: Int, deletesOnly: Bool) -> [SyncPendingChange] {
+        let held = removalWriter?.heldRemovalSaves
+        return pending.nextBatch(limit: limit, holding: {
+            deletesOnly || waitsForCatchUp($0) || held?.contains($0) == true
+        })
+    }
+
     /// Pending record names for `CKSyncEngine` registration without touching
     /// `local.record(for:)` or wire encoding.
     public func pendingRecordNames(limit: Int = 500, now: Date = Date(), deletesOnly: Bool = false) -> [PendingRecordRegistration] {
         if let formats, formats.writeFormat(now: now) == nil { return [] }
         _ = discardIgnoredPending()
-        var queued = pending.nextBatch(limit: limit, holding: { deletesOnly || waitsForCatchUp($0) })
+        var queued = sendableChanges(limit: limit, deletesOnly: deletesOnly)
         if isPhoneMode {
             let saves = queued.filter { $0.operation == .save }.sorted { PhoneWriteRule.wordsFirst($0.key, $1.key) }
             queued = saves + queued.filter { $0.operation == .delete }
@@ -1716,7 +1723,7 @@ public final class SyncCoordinator {
         // and earlier versions so re-checking the rule drops children whose
         // parent is no longer allowed either.
         _ = discardIgnoredPending()
-        var queued = pending.nextBatch(limit: limit, holding: { deletesOnly || waitsForCatchUp($0) })
+        var queued = sendableChanges(limit: limit, deletesOnly: deletesOnly)
         if isPhoneMode {
             let saves = queued.filter { $0.operation == .save }.sorted { PhoneWriteRule.wordsFirst($0.key, $1.key) }
             let deletes = queued.filter { $0.operation == .delete }
