@@ -851,37 +851,17 @@ final class MomentsVisualTourUITests: XCTestCase {
     func test09Settings() {
         begin("09", "设置", arguments: [])
         guard let settings = openSettings() else { return finish() }
+        // Settings opens on General; each of its four tabs holds only its
+        // own rows, so every stop first shows the tab its row is on.
         settle(1.0)
-        shot("01", "设置（上）", base: settings)
+        shot("01", "设置·通用（上）", base: settings)
         let page = find("settings.page", timeout: 2)
-        page?.scroll(byDeltaX: 0, deltaY: -420)
-        settle(0.8)
-        shot("02", "设置（中）", base: settings)
         for _ in 0..<4 { page?.scroll(byDeltaX: 0, deltaY: -420) }
         settle(0.8)
-        shot("03", "设置（下）", base: settings)
+        shot("02", "设置·通用（下）", base: settings)
 
-        // "Restore from Backup…" is in group 12: the in-memory library here
-        // has no backup folder, so the button is off.
-
-        if let export = find("settings.export-memories", timeout: 4) {
-            export.click()
-            if find("memoryArchive.sheet") != nil {
-                settle(0.8)
-                shot("04", "把回忆存成文字", base: settings)
-            } else {
-                missing("04", "把回忆存成文字", "没有打开「把回忆存成文字」")
-            }
-            if let cancel = find("memoryArchive.cancel", timeout: 3) { cancel.click() } else { escape() }
-            waitForNoSheet()
-        } else {
-            missing("04", "把回忆存成文字", "设置里没有「把回忆存成文字」")
-        }
-
-        for _ in 0..<6 { page?.scroll(byDeltaX: 0, deltaY: 420) }
-        settle(0.6)
         if let add = find("settings.places.add", timeout: 4) {
-            add.click()
+            press(add)
             if find("settings.places.add.search") != nil || app.sheets.firstMatch.waitForExistence(timeout: 2) {
                 settle(0.8)
                 shot("05", "添加我的地方", base: settings)
@@ -891,7 +871,31 @@ final class MomentsVisualTourUITests: XCTestCase {
             escape()
             waitForNoSheet()
         } else {
-            missing("05", "添加我的地方", "设置里没有「添加地方」")
+            missing("05", "添加我的地方", "设置「通用」里没有「添加地方」")
+        }
+
+        showSettingsTab(.sharing)
+        shot("03", "设置·共享与云端", base: settings)
+        showSettingsTab(.aiFilms)
+        shot("06", "设置·AI 与电影", base: settings)
+        showSettingsTab(.backupAbout)
+        shot("07", "设置·备份与关于", base: settings)
+
+        // "Restore from Backup…" is in group 12: the in-memory library here
+        // has no backup folder, so the button is off.
+
+        if let export = find("settings.export-memories", timeout: 4) {
+            press(export)
+            if find("memoryArchive.sheet") != nil {
+                settle(0.8)
+                shot("04", "把回忆存成文字", base: settings)
+            } else {
+                missing("04", "把回忆存成文字", "没有打开「把回忆存成文字」")
+            }
+            if let cancel = find("memoryArchive.cancel", timeout: 3) { cancel.click() } else { escape() }
+            waitForNoSheet()
+        } else {
+            missing("04", "把回忆存成文字", "设置「备份与关于」里没有「把回忆存成文字」")
         }
         finish()
     }
@@ -901,11 +905,20 @@ final class MomentsVisualTourUITests: XCTestCase {
     func test09bFilmSettings() {
         begin("09b", "做动画设置", arguments: ["-MomentsUITestFilm", "owner"])
         guard let settings = openSettings() else { return finish() }
+        showSettingsTab(.aiFilms)
         let page = find("settings.page", timeout: 2)
+        // The relay, the Macs on it, invite and disconnect sit under
+        // Advanced, which starts folded (#550).
+        let advanced = app.descendants(matching: .any).matching(identifier: "settings.film.advanced-toggle").firstMatch
+        for _ in 0..<10 where !(advanced.exists && advanced.isHittable) { page?.scroll(byDeltaX: 0, deltaY: -300) }
         let status = app.descendants(matching: .any).matching(identifier: "settings.film.relay").firstMatch
+        if !status.exists, advanced.waitForExistence(timeout: timeout) {
+            press(advanced)
+            settle(0.6)
+        }
         for _ in 0..<10 where !(status.exists && status.isHittable) { page?.scroll(byDeltaX: 0, deltaY: -300) }
         guard status.waitForExistence(timeout: timeout) else {
-            missing("01", "做动画：已连上", "设置里没有「做动画」")
+            missing("01", "做动画：已连上", "设置「AI 与电影」里展开「高级」后没有中转站")
             return finish()
         }
         settle(1.0)
@@ -978,6 +991,7 @@ final class MomentsVisualTourUITests: XCTestCase {
             }
         }
         guard let settings = openSettings() else { return finish() }
+        showSettingsTab(.aiFilms)
         let page = find("settings.page", timeout: 2)
         let status = app.descendants(matching: .any).matching(identifier: "settings.film.relay").firstMatch
         for _ in 0..<10 where !(status.exists && status.isHittable) { page?.scroll(byDeltaX: 0, deltaY: -300) }
@@ -985,7 +999,7 @@ final class MomentsVisualTourUITests: XCTestCase {
             settle(0.6)
             shot("02", "做动画：中转站停住了（只有你看得到）", base: settings)
         } else {
-            missing("02", "做动画：中转站停住了（只有你看得到）", "设置里没有「继续」")
+            missing("02", "做动画：中转站停住了（只有你看得到）", "设置「AI 与电影」里没有「继续」")
         }
         finish()
     }
@@ -1218,6 +1232,7 @@ final class MomentsVisualTourUITests: XCTestCase {
     func test10SendDiagnostics() {
         begin("10", "发送诊断", arguments: ["-MomentsFeedbackHostForTesting", "diagnostics.invalid", "-MomentsUITestOpensSendDiagnostics", "YES"])
         guard let settings = openSettings() else { return finish() }
+        showSettingsTab(.backupAbout)
         let page = find("settings.page", timeout: 2)
         let send = app.descendants(matching: .any).matching(identifier: "settings.about-send-diagnostics").firstMatch
         for _ in 0..<8 where !send.exists { page?.scroll(byDeltaX: 0, deltaY: -400) }
@@ -1236,7 +1251,8 @@ final class MomentsVisualTourUITests: XCTestCase {
     func test11Notices() {
         begin("11", "提示", arguments: ["-MomentsUITestStorageFull"])
         if let settings = openSettings() {
-            settle(1.5)
+            showSettingsTab(.sharing)
+            settle(0.7)
             shot("01", "设置：iCloud 空间已满", base: settings)
             app.typeKey("w", modifierFlags: .command)
             settle(0.5)
@@ -1268,7 +1284,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         // The partner's page with 3 changes not sent yet, and no connection.
         launch(["-MomentsUITestLeaveOffline"])
         app.typeKey(",", modifierFlags: .command)
-        if find("settings.page", timeout: 20) != nil, let leave = find("sharing.leave", timeout: 6) {
+        if find("settings.page", timeout: 20) != nil, showSettingsTab(.sharing), let leave = find("sharing.leave", timeout: 6) {
             let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
             press(leave)
             let alertTypes: [UInt] = [XCUIElement.ElementType.dialog.rawValue, XCUIElement.ElementType.sheet.rawValue]
@@ -1297,7 +1313,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         // The Sharing section when the zone holds a newer sync format.
         launch(["-MomentsUITestNeedsUpdate"])
         app.openSettings()
-        if find("settings.page", timeout: 20) != nil, find("sharing.needs-update", timeout: 6) != nil {
+        if find("settings.page", timeout: 20) != nil, showSettingsTab(.sharing), find("sharing.needs-update", timeout: 6) != nil {
             let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
             settle(0.6)
             shot("05", "设置：要更新才能同步", base: settings)
@@ -1364,7 +1380,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         launch(["-MomentsUITestAccountProblem", problem])
         guard find("sidebar.library", timeout: 20) != nil else { return nil }
         app.openSettings()
-        guard find("settings.page", timeout: 20) != nil, find("settings.sharing-account", timeout: 10) != nil else { return nil }
+        guard find("settings.page", timeout: 20) != nil, showSettingsTab(.sharing), find("settings.sharing-account", timeout: 10) != nil else { return nil }
         settle(1.5)
         return app.windows.containing(.any, identifier: "settings.page").firstMatch
     }
@@ -1376,7 +1392,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         launch(["-MomentsUITestSyncTrouble", trouble])
         guard find("sidebar.library", timeout: 20) != nil else { return nil }
         app.openSettings()
-        guard find("settings.page", timeout: 20) != nil, find("sharing.sync-trouble", timeout: 10) != nil else { return nil }
+        guard find("settings.page", timeout: 20) != nil, showSettingsTab(.sharing), find("sharing.sync-trouble", timeout: 10) != nil else { return nil }
         settle(1.5)
         return app.windows.containing(.any, identifier: "settings.page").firstMatch
     }
@@ -1407,7 +1423,7 @@ final class MomentsVisualTourUITests: XCTestCase {
         // A library kept in a folder has a backup folder too, so "Restore
         // from Backup…" opens here; there is no backup yet.
         app.typeKey(",", modifierFlags: .command)
-        if find("settings.page", timeout: 20) != nil, let restore = find("settings.backup-restore", timeout: 6), restore.isEnabled {
+        if find("settings.page", timeout: 20) != nil, showSettingsTab(.backupAbout), let restore = find("settings.backup-restore", timeout: 6), restore.isEnabled {
             let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
             restore.click()
             if find("backup.restore-sheet") != nil {
@@ -1472,7 +1488,7 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("02", "打不开：从备份恢复", "「从备份恢复」按不了")
         }
         app.typeKey(",", modifierFlags: .command)
-        if find("settings.page", timeout: 20) != nil, find("settings.sharing-no-library", timeout: 6) != nil {
+        if find("settings.page", timeout: 20) != nil, showSettingsTab(.sharing), find("settings.sharing-no-library", timeout: 6) != nil {
             let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
             settle(0.8)
             shot("03", "设置：资料库没打开", base: settings)
@@ -1934,6 +1950,17 @@ final class MomentsVisualTourUITests: XCTestCase {
             return nil
         }
         return app.windows.containing(.any, identifier: "settings.page").firstMatch
+    }
+
+    /// Shows one of the Settings window's four tabs (`SettingsTab`): a row
+    /// on a tab that is not shown is not there at all. Always true, so it
+    /// can sit in a condition before the row is looked for.
+    @discardableResult
+    private func showSettingsTab(_ tab: XCUIApplication.SettingsTabName) -> Bool {
+        app.assertForeground()
+        app.showSettingsTab(tab)
+        settle(0.8)
+        return true
     }
 
     private func back() {
