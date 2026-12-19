@@ -484,14 +484,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 phoneWriter = nil
             }
 
-            // Check the local receipt during catch-up and again when building
-            // outgoing records, including previously queued saves with a base.
+            // Only the importing phone has the recipient receipt. A Mac may
+            // edit an inbox post fetched in this share, never seed a new share
+            // from a retained copy. Owner teardown clears the slot's bases.
+            // Recheck at send time too, including saves queued by older builds.
             inboxGate = registration.inboxGate
-            if kind == .partnerShared, registration.phonePushOnly {
+            if kind == .partnerShared {
+                let phonePushOnly = registration.phonePushOnly
                 let gate = registration.inboxGate
                 let previews = store.previews
                 coordinator.holdLocalSave = { key in
                     guard key.type == .dailyMoment, key.id.hasPrefix("share-") else { return false }
+                    if !phonePushOnly { return !state.hasBase(for: key) }
                     return previews?.permitsInboxDaily(key.id, generation: gate?.generation) != true
                 }
             }
@@ -2297,7 +2301,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func sharedKeys(for slot: ZoneSlot, sharingScope: SharingScope?, records: [SyncRecord]) throws -> Set<SyncRecordKey> {
-        let coupleDailyIDs = try sharedDailyMomentIDs()
+        // Scope additions queue saves directly. Exclude held posts here
+        // along with any replies and reactions that depend on them.
+        let coupleDailyIDs = try sharedDailyMomentIDs().filter {
+            slot.coordinator.holdLocalSave?(SyncRecordKey(.dailyMoment, $0)) != true
+        }
         let coupleRituals = isCoupleRitualsEnabled
         let voiceMemories = isVoiceMemoriesEnabled
         if let sharingScope {
