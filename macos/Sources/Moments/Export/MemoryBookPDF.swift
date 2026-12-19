@@ -679,6 +679,19 @@ extension MemoryBookPDF {
         return names
     }()
 
+    /// Only disambiguate matching town names. A nearby town with a
+    /// different name must never replace a person's own place label.
+    static func annualPlace(_ name: String?, country: String?, latitude: Double?, longitude: Double?) -> String? {
+        guard let name, let country = country?.uppercased(),
+              albumTownNames[country + ":" + name] == "",
+              let latitude, let longitude,
+              let town = OfflinePlaces.shipped?.towns.nearest(
+                  to: GeoPoint(latitude: latitude, longitude: longitude), within: OfflinePlaces.nearbyMeters
+              )?.town, town.countryCode == country,
+              town.englishName == name || town.germanName == name else { return name }
+        return AnnualAlbum.place(name, alternative: town.chineseName)
+    }
+
     /// Plans a year memory book using `MemoryBookLayout` so cover, footprints frontispiece,
     /// non-empty months, optional smart collections, and mirrored pagination share one PDF engine.
     static func yearRecapPlan(
@@ -777,6 +790,8 @@ extension MemoryBookPDF {
             }
             summary = YearRecapBuilder.build(year: year, from: ownMoments, couple: RecapCouplePeople(), calendar: gregorian)?.summary ?? data.recap.summary
         }
+        var metrics = options.pageSize.metrics
+        if options.pageSize == .a5 { metrics.horizontalMargin = 36 }
         var chapterMemories: [MemoryBookNote] = []
         if options.includesFootprintsSummary {
             var lines = [
@@ -785,7 +800,10 @@ extension MemoryBookPDF {
             ]
             if !summary.cities.isEmpty {
                 let places = summary.cities.prefix(12).joined(separator: ", ")
-                lines.append(String(localized: LocalizedStringResource("Places visited: \(places)", table: "Review", locale: locale)))
+                let list = String(localized: LocalizedStringResource("Places visited: \(places)", table: "Review", locale: locale))
+                if measure(MemoryBookText([.plain(list)], style: .body), metrics.usableContentWidth) <= metrics.contentHeight {
+                    lines.append(list)
+                }
             }
             chapterMemories.append(MemoryBookNote(text: lines.joined(separator: "\n\n"), isOwn: true, showsAuthor: false))
         }
@@ -831,8 +849,6 @@ extension MemoryBookPDF {
                 return Self.formattedYearBookPhotoCaption(date: date, timeZone: zone, placeName: place, locale: locale)
             }
         }
-        var metrics = options.pageSize.metrics
-        if options.pageSize == .a5 { metrics.horizontalMargin = 36 }
         let pages = MemoryBookLayout.annualPages(
             MemoryBookLayout.Input(
                 document: document, strings: strings, aspectRatios: data.sources.compactMapValues(\.aspectRatio),
@@ -891,7 +907,7 @@ extension MemoryBookPDF {
             try Task.checkCancellation()
         }
         var counted: Set<String> = []
-        var thumbnails = 0
+        var lowQualityIDs: Set<String> = []
         // With no loader given, photos are fetched at print size (some from
         // iCloud Photos), so progress counts photos instead of pages.
         let photoTotal = imageLoader == nil ? Set(plan.pages.flatMap(\.photoIDs)).count : 0
@@ -915,8 +931,8 @@ extension MemoryBookPDF {
                     image = loaded.image
                     lowerQuality = loaded.quality == .thumbnail || loaded.quality == .missing
                 }
+                if lowerQuality { lowQualityIDs.insert(id) }
                 if counted.insert(id).inserted {
-                    if lowerQuality { thumbnails += 1 }
                     if photoTotal > 0 {
                         progress(MemoryBookProgress(done: min(counted.count, photoTotal), total: photoTotal, dayLabel: plan.title, isFetchingPhotos: true))
                     }
@@ -933,7 +949,7 @@ extension MemoryBookPDF {
         try Task.checkCancellation()
         if fm.fileExists(atPath: destination.path) { _ = try fm.replaceItemAt(destination, withItemAt: work) }
         else { try fm.moveItem(at: work, to: destination) }
-        return MemoryBookExporter.Result(url: destination, thumbnailsUsed: thumbnails)
+        return MemoryBookExporter.Result(url: destination, thumbnailsUsed: lowQualityIDs.count)
     }
 
     static func yearRecapSummarySentence(_ summary: YearRecapSummary, locale: Locale = .current) -> String {

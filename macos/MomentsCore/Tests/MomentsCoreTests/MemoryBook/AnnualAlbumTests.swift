@@ -40,11 +40,65 @@ final class AnnualAlbumTests: XCTestCase {
 
     func testLightMonthsFaceOneAnotherAfterCoverAndAfterLargerMonth() {
         for prefix in [[], [[1.5, 1.5, 1.5]], [[1.5, 0.72, 1.5]], [[0.7, 0.7, 1.5, 0.7]], [[0.7, 1.5, 0.7, 0.7]]] as [[[Double]]] {
-            let book = pages(prefix + [[0.6, 1.6], [1.4]])
+            let book = pages(prefix + [[0.6, 0.8], [1.4]])
             XCTAssertFalse(book.count.isMultiple(of: 2))
             XCTAssertEqual(book.suffix(2).map { $0.photoIDs.count }, [2, 1])
             XCTAssertTrue(book[book.count - 2].text.contains("Day \(prefix.count)"))
             XCTAssertTrue(book.last!.text.contains("Day \(prefix.count + 1)"))
+        }
+    }
+
+    func testFivePortraitsDoNotEndWithRepeatedPairs() {
+        let album = pages([Array(repeating: 0.72, count: 5)])
+        XCTAssertEqual(album.dropFirst(3).map { $0.photoIDs.count }, [1, 2, 1])
+    }
+
+    func testMixedPairsAlwaysUseSeparateSingles() {
+        for months in [[[1.5, 0.75]], [[0.75, 1.5], [1.5]]] {
+            XCTAssertEqual(pages(months).dropFirst().prefix(2).map(\.photoIDs), [["0-0"], ["0-1"]])
+        }
+    }
+
+    private func a5(_ months: [[MemoryBookPhoto]], summary: String = "") -> [MemoryBookPage] {
+        var m = MemoryBookLayoutMetrics()
+        m.pageWidth = 419.53; m.pageHeight = 595.28; m.horizontalMargin = 36; m.margin = 40
+        m.mirrorGutter = 8; m.footerHeight = 20; m.blockSpacing = 11; m.innerSpacing = 5
+        let days = months.enumerated().map { MemoryBookDay(id: "month-\($0.offset)", number: $0.offset, photos: $0.element) }
+        let book = MemoryBookDocument(title: "Test", chapterMemories: summary.isEmpty ? [] : [.init(text: summary, isOwn: true)], days: days)
+        let input = MemoryBookLayout.Input(document: book, strings: MemoryBookTests.strings,
+                                           aspectRatios: Dictionary(uniqueKeysWithValues: book.photos.map { ($0.id, 1.5) }),
+                                           coverPhotoID: "cover", madeWith: "")
+        return MemoryBookLayout.annualPages(input, metrics: m) { text, width in
+            let size: Double = text.style == .coverTitle ? 30 : 11
+            return ceil(Double(text.string.count) / floor(width / size)) * (size + 4)
+        }
+    }
+
+    func testLongPlacesKeepPictureAndEntireCaptionInBounds() {
+        for length in [750, 2000] {
+            let name = String(repeating: "城", count: length)
+            let album = a5([[.init(id: "one", placeName: name)]]).dropFirst()
+            XCTAssertEqual(album.flatMap(\.photoIDs), ["one"])
+            let captions = album.flatMap(\.pieces).compactMap { piece -> String? in
+                if case let .text(text) = piece.content, text.style == .albumCaption { return text.string }
+                return nil
+            }
+            XCTAssertEqual(captions.joined(), name)
+            for page in album {
+                let bounds = MemoryBookRect(x: page.contentX, y: 40, width: page.contentWidth, height: 495.28)
+                for piece in page.pieces { XCTAssertTrue(bounds.contains(piece.frame), "\(piece.frame)") }
+            }
+        }
+    }
+
+    func testLightSpreadAccountsForWritingAndMaplessFrontMatter() throws {
+        let a = MemoryBookPhoto(id: "a", memories: [.init(text: String(repeating: "忆", count: 150), isOwn: true)])
+        let b = MemoryBookPhoto(id: "b"), c = MemoryBookPhoto(id: "c")
+        for album in [a5([[a, b], [c]]), a5([[b], [c]], summary: String(repeating: "迹", count: 472))] {
+            let left = try XCTUnwrap(album.firstIndex { $0.text.contains("Day 0") })
+            XCTAssertFalse(left.isMultiple(of: 2))
+            XCTAssertTrue(album[left + 1].text.contains("Day 1"))
+            XCTAssertEqual(album[left + 1].photoIDs, ["c"])
         }
     }
 
