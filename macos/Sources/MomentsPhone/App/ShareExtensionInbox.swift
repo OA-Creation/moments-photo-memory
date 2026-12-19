@@ -60,7 +60,7 @@ final class ShareExtensionInbox {
     }
 
     func publishContextSnapshot(
-        chapters: [ChapterCard], partnerDisplayName: String,
+        identity: ShareExtensionIdentity, chapters: [ChapterCard], partnerDisplayName: String,
         locale: Locale = .current, calendar: Calendar = .current, now: Date = .now
     ) {
         let summaries = chapters.prefix(ShareExtensionQueue.maxPublishedChapters).map { card in
@@ -70,7 +70,7 @@ final class ShareExtensionInbox {
             return ShareExtensionChapterSummary(id: card.id, name: card.name, isSharedWithPartner: card.isShared, dateRangeText: range)
         }
         do {
-            try queue.writeContextSnapshot(ShareExtensionContextSnapshot(updatedAt: now, partnerDisplayName: partnerDisplayName, chapters: summaries))
+            try queue.writeContextSnapshot(ShareExtensionContextSnapshot(identity: identity, updatedAt: now, partnerDisplayName: partnerDisplayName, chapters: summaries))
         } catch {
             MomentsLog.error(.sharing, "share-inbox-publish-context-failed", error: error)
         }
@@ -78,6 +78,7 @@ final class ShareExtensionInbox {
 
     @discardableResult
     func drain(
+        currentIdentity: @MainActor () -> ShareExtensionIdentity?,
         container: ModelContainer, previews: SharedPreviewFiles, sharing: SharingController?,
         authorDisplayName: String, dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
         calendar: Calendar = .current, now: Date = .now,
@@ -103,12 +104,22 @@ final class ShareExtensionInbox {
         guard !pending.isEmpty else { return ShareExtensionDrainResult() }
         var result = ShareExtensionDrainResult()
         for batch in pending {
+            // Check after waiting for other drains, and again after every batch.
+            // Leave foreign and pre-upgrade manifests intact for recovery.
+            guard let identity = batch.identity,
+                  identity.permits(batch.destination, current: currentIdentity()) else { continue }
+            if batch.destination == .dailyCouple, dailyCirclesEnabled, enqueueDailyMoments == nil {
+                guard let sharing, await sharing.hasDailySyncSlot(for: .couple, dailyCirclesEnabled: true),
+                      identity.permits(batch.destination, current: currentIdentity()) else { continue }
+            }
             do {
                 let outcome = try await importBatch(
-                    batch, container: container, previews: previews, sharing: sharing,
+                    batch, stillCurrent: { identity.permits(batch.destination, current: currentIdentity()) },
+                    container: container, previews: previews, sharing: sharing,
                     authorDisplayName: authorDisplayName, dailyCirclesEnabled: dailyCirclesEnabled,
                     calendar: calendar, now: now, enqueueDailyMoments: enqueueDailyMoments
                 )
+                guard outcome.complete else { continue }
                 try queue.removeBatch(id: batch.id)
                 result.importedBatches += 1
                 result.importedImages += outcome.imported
@@ -127,11 +138,11 @@ final class ShareExtensionInbox {
     }
 
     private func importBatch(
-        _ batch: ShareExtensionBatch, container: ModelContainer, previews: SharedPreviewFiles,
+        _ batch: ShareExtensionBatch, stillCurrent: @MainActor () -> Bool, container: ModelContainer, previews: SharedPreviewFiles,
         sharing: SharingController?, authorDisplayName: String, dailyCirclesEnabled: Bool,
         calendar: Calendar, now: Date,
         enqueueDailyMoments: (@MainActor ([String], Bool) async -> Void)?
-    ) async throws -> (imported: Int, skipped: Int) {
+    ) async throws -> (imported: Int, skipped: Int, complete: Bool) {
         let context = ModelContext(container)
         context.autosaveEnabled = false
         var writtenPreviewKeys: [String] = [], savedKeys: Set<SyncRecordKey> = [], dailyIDs: [String] = []
@@ -149,6 +160,9 @@ final class ShareExtensionInbox {
             let itemID = batch.deterministicItemID(at: index)
             if usesDaily {
                 if (try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == itemID }, in: context)) != nil {
+                    guard previews.permitsInboxDaily(itemID, generation: batch.identity?.share) else {
+                        return (0, 0, false)
+                    }
                     dailyIDs.append(itemID)
                     skipped += 1
                     continue
@@ -175,6 +189,8 @@ final class ShareExtensionInbox {
                 let previewKey = SharedPreview.dailyMomentPreviewKey(momentID: itemID)
                 _ = try previews.write(rendered.data, mediaID: previewKey)
                 writtenPreviewKeys.append(previewKey)
+                guard let recipient = batch.identity?.share else { return (0, 0, false) }
+                try previews.bindInboxDaily(itemID, to: recipient)
                 context.insert(DailyMoment(
                     id: itemID, circleID: SyncModelCoding.coupleCircleID, authorAccountID: MomentsAccount.localID,
                     authorDisplayName: authorDisplayName, captureDate: captureDate, createdAt: batch.createdAt,
@@ -235,14 +251,18 @@ final class ShareExtensionInbox {
         if !dailyIDs.isEmpty {
             if let enqueueDailyMoments {
                 await enqueueDailyMoments(dailyIDs, dailyCirclesEnabled)
-            } else if let sharing, await sharing.hasDailySyncSlot(for: .couple, dailyCirclesEnabled: dailyCirclesEnabled) {
-                var any = false
+            } else if let sharing {
                 for id in dailyIDs {
-                    if (try? await sharing.enqueueDailyMoment(id: id, target: .couple, scheduleSync: false, dailyCirclesEnabled: dailyCirclesEnabled)) == true { any = true }
+                    guard stillCurrent(),
+                          try await sharing.enqueueDailyMoment(
+                            id: id, target: .couple, scheduleSync: false,
+                            dailyCirclesEnabled: dailyCirclesEnabled, stillCurrent: stillCurrent
+                          ) else { return (imported, skipped, false) }
                 }
-                if any { _ = sharing.scheduleSync(after: 0, readZone: false) }
+                guard stillCurrent() else { return (imported, skipped, false) }
+                _ = sharing.scheduleSync(after: 0, readZone: false)
             }
         }
-        return (imported, skipped)
+        return (imported, skipped, true)
     }
 }

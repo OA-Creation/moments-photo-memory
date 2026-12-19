@@ -67,7 +67,7 @@ enum ZoneDirectRead {
     }
 
     /// What a failed read means.
-    enum Failure: Equatable, Sendable {
+    enum Failure: Hashable, Sendable {
         /// The zone is gone: on the partner's Mac, the owner stopped sharing
         /// or took her out.
         case zoneGone
@@ -78,7 +78,7 @@ enum ZoneDirectRead {
         case other
     }
 
-    static func failure(of error: Error) -> Failure {
+    static func failure(of error: Error, in zoneID: CKRecordZone.ID? = nil) -> Failure {
         guard let error = error as? CKError else { return .other }
         switch error.code {
         case .zoneNotFound, .userDeletedZone:
@@ -88,9 +88,17 @@ enum ZoneDirectRead {
         case .requestRateLimited, .zoneBusy, .serviceUnavailable, .networkFailure, .networkUnavailable:
             return .wait(seconds: finitePositive(error.retryAfterSeconds) ?? 0)
         case .partialFailure:
-            // A read of one zone reports its zone's error inside.
-            let inner = error.partialErrorsByItemID?.values.first
-            return inner.map(failure(of:)) ?? .other
+            // A partial failure is unordered and may itself contain partials.
+            // Only unanimous loss of the requested zone can end a share.
+            guard let errors = error.partialErrorsByItemID, !errors.isEmpty else { return .other }
+            var results = Set<Failure>()
+            for (key, child) in errors {
+                let target = (key as? CKRecordZone.ID) ?? (key as? CKRecord.ID)?.zoneID
+                let result = failure(of: child, in: zoneID)
+                if result == .zoneGone, let zoneID, target != zoneID { return .other }
+                results.insert(result)
+            }
+            return results.count == 1 ? results.first ?? .other : .other
         default:
             return .other
         }
