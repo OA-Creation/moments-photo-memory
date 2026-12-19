@@ -254,6 +254,7 @@ final class ChaptersUITests: PhoneUITestCase {
 
         let rename: XCUIElement = app.buttons["Rename"].firstMatch
         XCTAssertTrue(rename.waitForExistence(timeout: timeout), "a long press on a card did not open its menu")
+        XCTAssertFalse(app.buttons["Rename for me…"].firstMatch.exists, "The owner's card menu must never offer Rename for me…")
         expect("chapters.card.preview", "the chapter was not lifted above its menu")
         rename.tap()
         let renameAlert: XCUIElement = app.alerts.firstMatch
@@ -618,5 +619,125 @@ final class ChaptersUITests: PhoneUITestCase {
         recapPicker.buttons.element(boundBy: 1).tap()
         expect("recap.page", "Recap must remain permanently accessible outside Dec–Jan")
         expect("recap.heading", "Missing Year Recap heading")
+    }
+
+    /// PS-6: Partner on a received shared chapter sees "Rename for me…" (never real Rename / Use automatic cover),
+    /// saves a private name with the owner grey line visible on the card, searches by both alias and real name,
+    /// verifies the reading page menu, and restores the original name.
+    func testPartnerPrivateChapterAliasRenameSearchGreyLineAndRestore() {
+        let shouldCapture = ProcessInfo.processInfo.environment["PS6_CAPTURE_SHOTS"] == "1"
+        func attachShot(_ name: String) {
+            guard shouldCapture else { return }
+            settle(0.6)
+            let att = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            att.name = name
+            att.lifetime = .keepAlways
+            add(att)
+        }
+        launch(
+            more: [
+                "-MomentsPhoneUITestPartnerAlias",
+                "-moments.people.partnerName", "Lin",
+            ]
+        )
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        let card: XCUIElement = expect("chapters.card", "Chapters did not show any chapter card")
+        let initialCardLabel = card.label
+
+        // Long-press shows "Rename for me…" and hides "Rename" & "Use automatic cover".
+        card.press(forDuration: 1.2)
+        let renameForMe: XCUIElement = app.buttons["Rename for me…"].firstMatch
+        XCTAssertTrue(renameForMe.waitForExistence(timeout: timeout), "Partner card menu must offer Rename for me…")
+        XCTAssertFalse(app.buttons["Rename"].firstMatch.exists, "Partner card menu must hide Rename")
+        XCTAssertFalse(app.buttons["Use automatic cover"].firstMatch.exists, "Partner card menu must hide Use automatic cover")
+        attachShot("ps6-chapters-longpress-menu")
+        renameForMe.tap()
+
+        // Sheet opens prefilled with the current display name, grey real-name line, and no Restore button yet.
+        expect("chapter.alias.sheet", "Rename for me sheet did not open")
+        let field: XCUIElement = expect("chapter.alias.field", "Alias text field missing")
+        let originalRealName = (field.value as? String) ?? ""
+        XCTAssertFalse(originalRealName.isEmpty, "Alias field must be prefilled with current chapter title (card: \(initialCardLabel))")
+        let greyLine = expect("chapter.alias.greyLine", "Grey owner-name line missing in alias sheet")
+        XCTAssertTrue(greyLine.label.contains("Named by Lin:"), "Unexpected sheet grey line: \(greyLine.label)")
+        XCTAssertNil(find("chapter.alias.restore", timeout: 0.5), "Restore original name must stay hidden before an alias exists")
+
+        // Enter private alias and save.
+        expect("chapter.alias.clear", "Clear button missing in alias field").tap()
+        field.typeText("Autumn Walk")
+        expect("chapter.alias.save", "Save button missing in alias sheet").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chapter.alias.sheet"].waitForNonExistence(timeout: timeout),
+            "Alias sheet did not dismiss after Save"
+        )
+
+        // Card displays private alias and grey line underneath (NQ1 A).
+        XCTAssertTrue(
+            app.staticTexts["Autumn Walk"].firstMatch.waitForExistence(timeout: timeout),
+            "Private alias did not appear on the chapter card"
+        )
+        let aliasedCard = expect("chapters.card", "Aliased chapter card disappeared")
+        XCTAssertTrue(aliasedCard.label.contains("Named by Lin:"), "Card must announce owner grey line: \(aliasedCard.label)")
+        attachShot("ps6-chapters-aliased-card")
+
+        // Search matches both private alias and original real name.
+        let searchField = app.searchFields.firstMatch
+        XCTAssertTrue(searchField.waitForExistence(timeout: timeout), "Search field missing")
+        func clearSearchField() {
+            let clearBtn = searchField.buttons["Clear text"].firstMatch
+            if clearBtn.exists {
+                clearBtn.tap()
+            } else if let text = searchField.value as? String, !text.isEmpty, text != "Search" {
+                searchField.tap()
+                searchField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count))
+            }
+            settle(0.4)
+        }
+        searchField.tap()
+        searchField.typeText("Autumn Walk")
+        settle(0.6)
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "chapters.card").count, 1, "Search must match private alias")
+
+        clearSearchField()
+        searchField.tap()
+        searchField.typeText(originalRealName)
+        settle(0.6)
+        let realNameHit = app.descendants(matching: .any).matching(identifier: "chapters.card")
+            .matching(NSPredicate(format: "label CONTAINS %@", "Autumn Walk")).firstMatch
+        XCTAssertTrue(realNameHit.waitForExistence(timeout: timeout), "Search by the real name must find the aliased chapter")
+        clearSearchField()
+        let cancelSearch = app.buttons["Cancel"].firstMatch
+        if cancelSearch.exists { cancelSearch.tap() }
+        let dismissKeyboard = app.keyboards.buttons["Search"].firstMatch
+        if dismissKeyboard.exists { dismissKeyboard.tap() }
+        settle(0.4)
+
+        // Open chapter reading page, verify alias on cover and ⋯ menu, then restore original name.
+        let cardToOpen = app.descendants(matching: .any).matching(identifier: "chapters.card")
+            .matching(NSPredicate(format: "label CONTAINS %@", "Autumn Walk")).firstMatch
+        XCTAssertTrue(cardToOpen.waitForExistence(timeout: timeout), "Could not locate aliased card after clearing search")
+        cardToOpen.tap()
+        let coverTitle = expect("chapter.cover.title", "Chapter cover title missing")
+        XCTAssertEqual(coverTitle.label, "Autumn Walk", "Chapter reading cover must display private alias")
+        settle(0.6)
+
+        let moreButton = expect("chapter.more", "More menu button missing on ChapterReadPage")
+        moreButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let readRenameForMe = expect("chapter.more.renameForMe", "Partner reading ⋯ menu must offer Rename for me…")
+        XCTAssertFalse(app.buttons["Rename"].firstMatch.exists, "Partner reading ⋯ menu must hide Rename")
+        // Tap lower band of Row 0 so the iOS 27 Liquid Glass menu top-cap does not swallow XCTest's hit point.
+        readRenameForMe.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.88)).tap()
+
+        expect("chapter.alias.sheet", "Rename for me sheet did not open from ChapterReadPage")
+        expect("chapter.alias.restore", "Restore original name button missing when alias exists").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chapter.alias.sheet"].waitForNonExistence(timeout: timeout),
+            "Alias sheet did not dismiss after Restore"
+        )
+        settle(0.4)
+        let restoredCoverTitle = app.staticTexts["chapter.cover.title.text"].firstMatch.exists
+            ? app.staticTexts["chapter.cover.title.text"].firstMatch
+            : expect("chapter.cover.title", "Cover title missing after restore")
+        XCTAssertEqual(restoredCoverTitle.label, originalRealName)
     }
 }

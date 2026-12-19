@@ -16,6 +16,7 @@ struct ChaptersPage: View {
     @Environment(\.translationCoordinator) private var translationCoordinator
     @Environment(\.calendar) private var calendar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
 
     @State private var mode: PhoneChaptersMode = .shelf
     @State private var selectedRecapYear: Int?
@@ -28,6 +29,7 @@ struct ChaptersPage: View {
     @State private var searchText = ""
     @State private var searchController = ChaptersSearchController()
     @State private var renamingTarget: ChapterRenameTarget?
+    @State private var aliasTarget: PhoneChapterAliasTarget?
 
     private var trimmedSearchText: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -103,6 +105,14 @@ struct ChaptersPage: View {
         }
         .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
             _ = shelf.renameChapter(id: target.id, to: updatedName)
+        }
+        .sheet(item: $aliasTarget) { (target: PhoneChapterAliasTarget) in
+            PhoneChapterAliasSheet(
+                target: target,
+                ownerDisplayName: PhoneChapterAliasOwnerName.resolve(partnerName: partnerName, people: people?.people)
+            ) { (updatedAlias: String?) in
+                _ = shelf.setPrivateChapterName(updatedAlias, forChapter: target.id)
+            }
         }
         .task(id: footprintsTaskKey) {
             let input = PhoneFootprintsBuilder.collectInput(shelf: shelf, status: status, people: people)
@@ -252,12 +262,28 @@ struct ChaptersPage: View {
                                 }
                                 .buttonStyle(ChapterCardButtonStyle())
                                 .chapterCardContextMenu(card: card) {
-                                    Button {
-                                        renamingTarget = ChapterRenameTarget(id: card.id, currentName: card.name)
-                                    } label: {
-                                        Label("Rename", systemImage: "pencil")
+                                    let menuPolicy = PhoneChapterMenuPolicy.availability(
+                                        canSetPrivateAlias: shelf.canSetPrivateChapterName(for: card.id),
+                                        isReceivedByPartner: shelf.isReceivedByPartner(card.id)
+                                    )
+                                    if menuPolicy.showsRenameForMe {
+                                        Button {
+                                            aliasTarget = PhoneChapterAliasTarget(
+                                                id: card.id, currentDisplayName: card.name, realName: card.realName, hasAlias: card.isAliased
+                                            )
+                                        } label: {
+                                            Label { Text("Rename for me…", tableName: "MainWindow") } icon: { Image(systemName: "pencil") }
+                                        }
+                                        .accessibilityIdentifier("chapters.card.menu.renameForMe")
                                     }
-                                    if shelf.hasManualCover(for: card.id) {
+                                    if menuPolicy.showsRename {
+                                        Button {
+                                            renamingTarget = ChapterRenameTarget(id: card.id, currentName: card.name)
+                                        } label: {
+                                            Label("Rename", systemImage: "pencil")
+                                        }
+                                    }
+                                    if menuPolicy.showsCoverControls && shelf.hasManualCover(for: card.id) {
                                         Button {
                                             shelf.setChapterCover(nil, forChapter: card.id)
                                         } label: {
@@ -448,6 +474,7 @@ struct ChaptersPage: View {
         return ChapterSearchDocument(
             chapterID: card.id,
             title: card.name,
+            alternateTitles: card.isAliased ? [card.realName] : [],
             placeNames: places,
             peopleNames: peopleNames,
             relationExactWords: relationWords,

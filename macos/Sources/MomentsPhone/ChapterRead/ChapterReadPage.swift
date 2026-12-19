@@ -141,6 +141,7 @@ struct ChapterReadPage: View {
     @State private var expandedStackIDs: Set<String> = []
     @State private var editingCollectionMemory: ChapterCollectionMemoryTarget?
     @State private var renamingTarget: ChapterRenameTarget?
+    @State private var aliasTarget: PhoneChapterAliasTarget?
     @State private var isLoadingFilm = false
     @State private var playingFilm: ChapterFilmPlaybackItem?
     @State private var filmLoadFailed = false
@@ -207,7 +208,7 @@ struct ChapterReadPage: View {
         let _ = shelf.collectionMemoriesRevision
         let card: ChapterCard? = shelf.cards.first { (entry: ChapterCard) -> Bool in entry.id == chapterID }
         let isShared: Bool = card?.isShared ?? false
-        let isPartnerNamedTitle: Bool = actions.isChapterNamedByPartner(
+        let isPartnerNamedTitle: Bool = !(card?.isAliased ?? false) && actions.isChapterNamedByPartner(
             chapter.id,
             isShared: isShared,
             isShareOwner: status?.isShareOwner ?? true
@@ -216,7 +217,9 @@ struct ChapterReadPage: View {
             myName: myName,
             partnerName: partnerName
         ) ?? PhoneTranslationGlossary.make(people: [], myName: myName, partnerName: partnerName)
-        let chapterPlaceName: String? = chapter.cityNames.first ?? (chapter.name.isEmpty ? nil : chapter.name)
+        // The real name, never her private one, stands in for a place (it can reach translation).
+        let placeFallbackName: String = card?.realName ?? chapter.name
+        let chapterPlaceName: String? = chapter.cityNames.first ?? (placeFallbackName.isEmpty ? nil : placeFallbackName)
         let openAISettings: (@MainActor () -> Void)? = router.map { activeRouter in
             { activeRouter.showSettings() }
         }
@@ -271,18 +274,30 @@ struct ChapterReadPage: View {
                 calendar: calendar, locale: locale, reduceMotion: reduceMotion
             )
         }
+        let menuPolicy = PhoneChapterMenuPolicy.availability(
+            canSetPrivateAlias: shelf.canSetPrivateChapterName(for: chapter.id), isReceivedByPartner: shelf.isReceivedByPartner(chapter.id)
+        )
         let makeTopBar: (Bool) -> ChapterReadScrollAwareTopBar = { forceCollapsed in
             ChapterReadScrollAwareTopBar(
                 tracker: scrollTracker, forceCollapsed: forceCollapsed, chapterID: chapter.id,
                 title: chapter.name, isPartnerNamedTitle: isPartnerNamedTitle, translationGlossary: translationGlossary,
                 activeFilterCount: filter.activeCount, onBack: { dismiss() }, onFilter: { isShowingFilter = true },
                 onSlideshow: startSlideshow,
-                onRename: { renamingTarget = ChapterRenameTarget(id: chapter.id, currentName: chapter.name) },
+                onRename: menuPolicy.showsRename ? { renamingTarget = ChapterRenameTarget(id: chapter.id, currentName: chapter.name) } : nil,
+                onRenameForMe: menuPolicy.showsRenameForMe ? {
+                    aliasTarget = PhoneChapterAliasTarget(
+                        id: chapter.id,
+                        currentDisplayName: chapter.name,
+                        realName: card?.realName ?? shelf.realChapterName(for: chapter.id) ?? chapter.name,
+                        hasAlias: card?.isAliased ?? false
+                    )
+                } : nil,
                 onWriteTripMemory: {
                     let existing = tripMemories.first(where: \.isOwn)?.text ?? ""
                     editingCollectionMemory = ChapterCollectionMemoryTarget(scope: .trip, scopeKey: chapter.id, title: chapter.name, initialText: existing)
                 },
-                hasManualCover: hasManualCover, onUseAutomaticCover: { shelf.setChapterCover(nil, forChapter: chapter.id) },
+                hasManualCover: menuPolicy.showsCoverControls && hasManualCover,
+                onUseAutomaticCover: menuPolicy.showsCoverControls ? { shelf.setChapterCover(nil, forChapter: chapter.id) } : nil,
                 onMakeStoryCard: { isShowingStoryCard = true },
                 onMakeMemoryBook: { isShowingMemoryBook = true }
             )
@@ -448,7 +463,7 @@ struct ChapterReadPage: View {
                                         slotsByPhotoID: slotsByPhotoID,
                                         collapseStackIDByLeaderPhotoID: collapseLeaders,
                                         currentCoverPhotoID: resolvedCoverID,
-                                        hasManualCover: hasManualCover,
+                                        hasManualCover: menuPolicy.showsCoverControls && hasManualCover,
                                         translationGlossary: translationGlossary,
                                         chapterPlaceName: chapterPlaceName,
                                         chapterPartnerItems: chapterPartnerItems,
@@ -468,12 +483,12 @@ struct ChapterReadPage: View {
                                                 initialText: memory.text
                                             )
                                         },
-                                        onSetAsCover: { (photoID: String) in
+                                        onSetAsCover: menuPolicy.showsCoverControls ? { (photoID: String) in
                                             shelf.setChapterCover(photoID, forChapter: chapter.id)
-                                        },
-                                        onUseAutomaticCover: {
+                                        } : nil,
+                                        onUseAutomaticCover: menuPolicy.showsCoverControls ? {
                                             shelf.setChapterCover(nil, forChapter: chapter.id)
-                                        }
+                                        } : nil
                                     ) { (minY: Double) in
                                         scrollTracker.updateDayPosition(dayID: day.id, minY: minY)
                                     }
@@ -602,6 +617,14 @@ struct ChapterReadPage: View {
                 coverFocus: resolvedCoverFocus
             )
             .presentationDetents([.fraction(0.75), .large])
+        }
+        .sheet(item: $aliasTarget) { (target: PhoneChapterAliasTarget) in
+            PhoneChapterAliasSheet(
+                target: target,
+                ownerDisplayName: PhoneChapterAliasOwnerName.resolve(partnerName: partnerName, people: people?.people)
+            ) { (updatedAlias: String?) in
+                _ = shelf.setPrivateChapterName(updatedAlias, forChapter: target.id)
+            }
         }
         .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
             _ = shelf.renameChapter(id: target.id, to: updatedName)
@@ -828,6 +851,7 @@ private struct ChapterReadScrollAwareTopBar: View {
     let onFilter: () -> Void
     var onSlideshow: (() -> Void)? = nil
     var onRename: (() -> Void)? = nil
+    var onRenameForMe: (() -> Void)? = nil
     var onWriteTripMemory: (() -> Void)? = nil
     var hasManualCover: Bool = false
     var onUseAutomaticCover: (() -> Void)? = nil
@@ -846,6 +870,7 @@ private struct ChapterReadScrollAwareTopBar: View {
             onFilter: onFilter,
             onSlideshow: onSlideshow,
             onRename: onRename,
+            onRenameForMe: onRenameForMe,
             onWriteTripMemory: onWriteTripMemory,
             hasManualCover: hasManualCover,
             onUseAutomaticCover: onUseAutomaticCover,
