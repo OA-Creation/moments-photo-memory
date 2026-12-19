@@ -79,7 +79,7 @@ final class FilmRaceTests: XCTestCase {
         let other = makeStore()
         await other.configure(sharedBackend: shared,
                               sharedZoneID: .init(zoneName: "shared", ownerName: CKCurrentUserDefaultName),
-                              filmScope: "another-relationship")
+                              filmScope: .init(id: "another-relationship"))
         _ = await other.uploadUnsyncedFilms(in: folder, authorization: authorize)
         let wrongScope = await shared.deleted
         XCTAssertTrue(wrongScope.isEmpty)
@@ -498,4 +498,126 @@ private struct DelayedStore: FilmLinkStore {
     func saveSelectedModel(_ id: String?) { base.saveSelectedModel(id) }
     func privateKey() -> Data? { base.privateKey() }
     func setPrivateKey(_ key: Data?) -> Bool { base.setPrivateKey(key) }
+}
+
+extension FilmRaceTests {
+    func testAcceptingSameInvitationDoesNotStrandRevokedFilm() async throws {
+        try await invitationTransition(restart: true)
+    }
+
+    func testAcceptingInvitationKeepsLiveAuthorizationAndAllowsNewFilm() async throws {
+        try await invitationTransition(restart: false)
+    }
+
+    func testAcceptedCleanupCannotFollowAReplacementPartnerAfterAnotherFailure() async throws {
+        try await invitationTransition(restart: true, replacePartner: true)
+    }
+
+    private func invitationTransition(restart: Bool, replacePartner: Bool = false) async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = FilmFolder(root: root)
+        _ = try folder.addVersion(.init(id: "render", style: "ink", madeAt: .now),
+                                  files: ["film.mp4": Data([1])],
+                                  to: FilmChapterRecord(chapterID: "a", title: "A", style: "ink"))
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let settings = try SyncStateStore(folder: root.appendingPathComponent("sync"))
+        let controller = SharingController()
+        let previous = SharingController.current
+        SharingController.current = controller
+        defer { SharingController.current = previous }
+        let shareDate = Date(timeIntervalSince1970: 100)
+        func apply(partner: String?, ids: Set<String>) {
+            let state = SyncStateStore.Settings(scope: .selectedTrips(ids), partnerAccountID: partner,
+                                                role: .owner, zoneOwnerName: "owner", sharingSince: shareDate)
+            controller.testConfigureAccountSwitchState(container: container, accountID: "owner", settingsStore: settings, settings: state)
+            if partner == nil {
+                controller.testConfigureLifecycleState(container: container, settingsStore: settings, settings: state, phase: .invited)
+            }
+        }
+        apply(partner: nil, ids: ["a", "b"])
+        let zone = CKRecordZone.ID(zoneName: "moments-shared", ownerName: CKCurrentUserDefaultName)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let shared = RecordingZone {
+            await MainActor.run { controller.setTrip("a", shared: false) }
+        }
+        await shared.failNextDelete(lostReply: false, onDelete: {})
+        let first = OnDemandCloudMediaStore(cacheFolder: root, thumbnailCacheFolder: nil, defaults: defaults)
+        func configure(_ store: OnDemandCloudMediaStore) async {
+            let scope = controller.testFilmScope
+            await store.configure(sharedBackend: shared, sharedZoneID: zone, filmScope: scope,
+                                  filmScopeIsCurrent: { @MainActor in controller.testFilmScope == scope })
+        }
+        await configure(first)
+        let invited = try XCTUnwrap(SharingController.filmAuthorization())
+        _ = await first.uploadUnsyncedFilms(in: folder, authorization: invited)
+        let saved = await shared.saved
+        XCTAssertEqual(saved.count, 1)
+        let before = await shared.deleted
+        XCTAssertTrue(before.isEmpty)
+        folder.removeChapter("a")
+        apply(partner: "partner", ids: ["b"])
+        let accepted = try XCTUnwrap(SharingController.filmAuthorization())
+        let access = await invited("b")
+        XCTAssertEqual(access, .shared)
+        let next = restart ? OnDemandCloudMediaStore(cacheFolder: root, thumbnailCacheFolder: nil, defaults: defaults) : first
+        await configure(next)
+        if replacePartner { await shared.failNextDelete(lostReply: false, onDelete: {}) }
+        _ = await next.uploadUnsyncedFilms(in: folder, authorization: restart ? accepted : invited)
+        if replacePartner {
+            apply(partner: "replacement", ids: ["b"])
+            let replacement = OnDemandCloudMediaStore(cacheFolder: root, thumbnailCacheFolder: nil, defaults: defaults)
+            await configure(replacement)
+            _ = await replacement.uploadUnsyncedFilms(in: folder, authorization: try XCTUnwrap(SharingController.filmAuthorization()))
+            let wrongDeletes = await shared.deleted
+            XCTAssertTrue(wrongDeletes.isEmpty)
+            let oldAccess = await accepted("b")
+            let originalAccess = await invited("b")
+            XCTAssertEqual(oldAccess, .own)
+            XCTAssertEqual(originalAccess, .own)
+            apply(partner: "partner", ids: ["b"])
+            await configure(next)
+            _ = await next.uploadUnsyncedFilms(in: folder, authorization: accepted)
+        }
+        let after = await shared.deleted
+        XCTAssertEqual(after, saved, "Same owner, zone and server creation date. Only the invited partner became known.")
+        _ = try folder.addVersion(.init(id: "new", style: "ink", madeAt: .now),
+                                  files: ["film.mp4": Data([2])],
+                                  to: FilmChapterRecord(chapterID: "b", title: "B", style: "ink"))
+        _ = await next.uploadUnsyncedFilms(in: folder, authorization: accepted)
+        let writes = await shared.saved
+        XCTAssertEqual(writes.count, 2)
+        XCTAssertNotEqual(writes.first, writes.last)
+    }
+
+    func testInvitationRequiresTheSameConfirmedOwnerZoneAndCreationTime() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let store = try SyncStateStore(folder: root)
+        let controller = SharingController()
+        let previous = SharingController.current
+        SharingController.current = controller
+        defer { SharingController.current = previous }
+        func scope(_ partner: String?, owner: String = "owner", zone: String = SyncStateStore.defaultZoneName,
+                   epoch: TimeInterval? = 100) -> OnDemandCloudMediaStore.FilmScope {
+            controller.testConfigureAccountSwitchState(
+                container: container, accountID: owner, settingsStore: store,
+                settings: .init(scope: .selectedTrips(["a"]), partnerAccountID: partner, zoneName: zone, role: .owner,
+                                zoneOwnerName: owner, sharingSince: epoch.map(Date.init(timeIntervalSince1970:)))
+            )
+            return controller.testFilmScope
+        }
+        let invitation = scope(nil)
+        let accepted = scope("partner")
+        XCTAssertTrue(accepted.includes(invitation.id))
+        XCTAssertFalse(invitation.includes(accepted.id))
+        XCTAssertFalse(scope("partner", owner: "other").includes(invitation.id))
+        XCTAssertFalse(scope("partner", zone: "other").includes(invitation.id))
+        XCTAssertFalse(scope("partner", epoch: 101).includes(invitation.id))
+        let unknown = scope(nil, epoch: nil)
+        XCTAssertFalse(scope("partner", epoch: nil).includes(unknown.id))
+    }
 }

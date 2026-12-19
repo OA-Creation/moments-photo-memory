@@ -78,10 +78,26 @@ final class SharingController {
         #endif
     }
 
-    private var filmScope: String {
-        let fields = [accounts?.currentAccountID, settings.role?.rawValue, settings.zoneOwnerName,
-                      settings.partnerAccountID, settings.sharingSince.map { String($0.timeIntervalSince1970) }]
-        return Self.accountMark(of: fields.map { $0 ?? "" }.joined(separator: "\u{0}"))
+    @ObservationIgnored private var acceptedFilmInvitations: [String: String] = [:]
+
+    private var filmScope: OnDemandCloudMediaStore.FilmScope {
+        filmScope(for: accounts?.currentAccountID)
+    }
+
+    private func filmScope(for account: String?) -> OnDemandCloudMediaStore.FilmScope {
+        func mark(partner: String?) -> String {
+            // Keep the existing on-disk fingerprint for both states.
+            let fields = [account, settings.role?.rawValue, settings.zoneOwnerName,
+                          partner, settings.sharingSince.map { String($0.timeIntervalSince1970) }]
+            return Self.accountMark(of: fields.map { $0 ?? "" }.joined(separator: "\u{0}"))
+        }
+        let id = mark(partner: settings.partnerAccountID)
+        guard settings.role == .owner, let account, settings.zoneOwnerName == account,
+              settings.zoneName == Self.zoneName, settings.sharingSince != nil,
+              let partner = settings.partnerAccountID, !partner.isEmpty else { return .init(id: id) }
+        let invitation = mark(partner: nil)
+        if let first = acceptedFilmInvitations[invitation], first != id { return .init(id: id) }
+        return .init(id: id, acceptedInvitation: invitation)
     }
 
     /// All chapter IDs currently shared with the partner (never includes
@@ -184,7 +200,14 @@ final class SharingController {
     private var cloud: CKContainer?
     private var accounts: SyncAccountMap?
     private var settingsStore: SyncStateStore?
-    private var settings = SyncStateStore.Settings()
+    private var settings = SyncStateStore.Settings() {
+        didSet {
+            // Settings can load before the account map on a cold start.
+            guard settings.role == .owner, settings.partnerAccountID != nil else { return }
+            let scope = filmScope(for: settings.zoneOwnerName)
+            if let invitation = scope.acceptedInvitation { acceptedFilmInvitations[invitation] = scope.id }
+        }
+    }
     /// Single engine for `privateCloudDatabase` (hosts `moments-own`, plus
     /// `moments-shared` when this account is the share owner).
     private var privateEngine: CloudSyncEngine?
@@ -1541,14 +1564,12 @@ final class SharingController {
         guard let controller = current, let account = controller.accounts?.currentAccountID else {
             return nil
         }
-        let original = controller.settings
+        let original = controller.filmScope.id
         return { @MainActor [weak controller] chapter in
             guard let controller, controller === current,
                   controller.accounts?.currentAccountID == account else { return .unavailable }
             let live = controller.settings
-            guard original.role == live.role, original.zoneOwnerName == live.zoneOwnerName,
-                  original.partnerAccountID == live.partnerAccountID,
-                  original.sharingSince == live.sharingSince else { return .own }
+            guard controller.filmScope.includes(original) else { return .own }
             switch (controller.phase, live.role) {
             case (.shared(isOwner: true), .owner), (.invited, .owner):
                 return live.scope.contains(tripID: chapter) ? .shared : .own
@@ -1974,8 +1995,12 @@ final class SharingController {
     /// or leave only at the next launch.
     private func fetchCompleted(broughtShare: Bool) async {
         guard settings.role == .owner, broughtShare || phase == .invited else { return }
+        let previous = filmScope
         do {
             try await refreshOwnerShare()
+            if settings.role == .owner, previous != filmScope, let cloud {
+                await syncOnDemandMediaStoreConfiguration(cloud: cloud)
+            }
         } catch {
             exitProblem = nil
             lastError = error.localizedDescription
@@ -4192,6 +4217,7 @@ extension SharingController {
     var testSettingsSnapshot: SyncStateStore.Settings { settings }
     var testHasOwnPreviewSyncTask: Bool { ownPreviewSyncTask != nil }
     var testBoundAccountID: String? { boundAccountID }
+    var testFilmScope: OnDemandCloudMediaStore.FilmScope { filmScope }
     var testCurrentAccountID: String? { accounts?.currentAccountID }
     var testHasSettingsStore: Bool { settingsStore != nil }
     var testHasOwnZoneKey: Bool { ownZoneKey != nil }

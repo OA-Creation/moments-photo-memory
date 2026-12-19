@@ -204,7 +204,7 @@ actor OnDemandCloudMediaStore {
     private var ownZoneEnsured = false
     private var configurationGeneration: UInt64 = 0
     private var pendingFilms: Set<String> = []
-    private var filmScope = ""
+    private var filmScope = FilmScope(id: "")
     private var filmScopeIsCurrent: @Sendable () async -> Bool = { true }
     private var filmRetry: Task<Void, Never>?
     private let initialFilmRetry: Duration
@@ -251,7 +251,7 @@ actor OnDemandCloudMediaStore {
         ownNameKey: Data? = nil,
         sharedBackend: (any OnDemandCloudMediaBackend)? = nil,
         sharedZoneID: CKRecordZone.ID? = nil,
-        filmScope: String = "",
+        filmScope: FilmScope = FilmScope(id: ""),
         filmScopeIsCurrent: @escaping @Sendable () async -> Bool = { true }
     ) {
         filmRetry?.cancel()
@@ -483,6 +483,17 @@ actor OnDemandCloudMediaStore {
 
     // MARK: - C-19: Chapter Film Cloud Persistence & On-Demand Pull
 
+    /// Only a confirmed owner share may also recognize the fingerprint
+    /// written before its invited partner was known. Never match in reverse.
+    struct FilmScope: Equatable, Sendable {
+        let id: String
+        var acceptedInvitation: String?
+
+        func includes(_ prior: String) -> Bool {
+            prior == id || prior == acceptedInvitation
+        }
+    }
+
     enum FilmAccess { case unavailable, pending, own, shared }
     typealias FilmAuthorization = @Sendable (String) async -> FilmAccess
 
@@ -491,7 +502,7 @@ actor OnDemandCloudMediaStore {
     private struct FilmWrite: Codable {
         let chapter: String
         let version: String
-        let scope: String
+        var scope: String
         let zone: String
         let owner: String
         let milliseconds: Int64
@@ -513,7 +524,7 @@ actor OnDemandCloudMediaStore {
     private func settleFilm(_ write: FilmWrite, file: URL, generation: UInt64,
                             confirmed: Bool, authorization: FilmAuthorization) async throws {
         guard let backend = sharedBackend, let zone = sharedZoneID,
-              write.scope == filmScope, zone.zoneName == write.zone, zone.ownerName == write.owner,
+              write.scope == filmScope.id, zone.zoneName == write.zone, zone.ownerName == write.owner,
               await filmScopeIsCurrent(), generation == configurationGeneration else { return }
         let id = CKRecord.ID(recordName: OnDemandCloudMediaKey.sharedRecordName(logicalKey: write.key), zoneID: zone)
         var access = await authorization(write.chapter)
@@ -545,11 +556,18 @@ actor OnDemandCloudMediaStore {
         let generation = configurationGeneration
         let files = (try? FileManager.default.contentsOfDirectory(at: journal(root), includingPropertiesForKeys: nil)) ?? []
         for file in files where file.pathExtension == "plist" {
-            guard let write = try? PropertyListDecoder().decode(FilmWrite.self, from: Data(contentsOf: file)),
-                  write.scope == filmScope, write.zone == zone.zoneName, write.owner == zone.ownerName,
+            guard var write = try? PropertyListDecoder().decode(FilmWrite.self, from: Data(contentsOf: file)),
+                  filmScope.includes(write.scope), write.zone == zone.zoneName, write.owner == zone.ownerName,
                   generation == configurationGeneration, pendingFilms.insert(write.key).inserted else { continue }
             defer { pendingFilms.remove(write.key) }
             do {
+                if write.scope != filmScope.id {
+                    // Pin the first accepted partner before doing any network work.
+                    // Even a second offline failure must not leave a reusable invitation.
+                    guard await filmScopeIsCurrent(), generation == configurationGeneration else { continue }
+                    write.scope = filmScope.id
+                    try PropertyListEncoder().encode(write).write(to: file, options: .atomic)
+                }
                 try await settleFilm(write, file: file, generation: generation, confirmed: false, authorization: authorization)
             } catch {
                 MomentsLog.error(.sharing, "film.cleanup", error: error)
@@ -616,7 +634,7 @@ actor OnDemandCloudMediaStore {
               !FileManager.default.fileExists(atPath: file.path),
               await filmScopeIsCurrent(), await authorization(chapterID) == .shared,
               generation == configurationGeneration, !Task.isCancelled else { return }
-        let write = FilmWrite(chapter: chapterID, version: version, scope: filmScope,
+        let write = FilmWrite(chapter: chapterID, version: version, scope: filmScope.id,
                               zone: sharedZoneID.zoneName, owner: sharedZoneID.ownerName,
                               milliseconds: Int64((now().timeIntervalSince1970 * 1000).rounded()))
         try FileManager.default.createDirectory(at: journal(filmRoot), withIntermediateDirectories: true)
