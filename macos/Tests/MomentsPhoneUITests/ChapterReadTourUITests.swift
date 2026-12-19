@@ -5,7 +5,7 @@ import XCTest
 /// sheet, and the long-press menu on a photo.
 final class ChapterReadTourUITests: PhoneTourCase {
     func test04ChapterRead() {
-        begin("04", "读篇章", open: "chapter/journeyB", more: ["-MomentsDailyCircles", "NO"])
+        begin("04", "读篇章", open: "chapter/journeyB")
         shot("01", "打开一个篇章", when: "chapter.cover", else: "打开篇章后没有封面")
 
         if let expandRoute = find("chapter.route.expand", timeout: 5) {

@@ -6,7 +6,7 @@ import XCTest
 
 /// S2 step 1 high-risk isolation tests for ``DailyCirclesFlag`` and
 /// ``SharingController/routeAndAccept(_:metadata:dailyCirclesEnabled:acceptCloudShare:refreshAccountAfterAccept:rebuildAndSync:)``:
-/// - `DailyCirclesFlag` defaults to off and supports isolated overrides.
+/// - `DailyCirclesFlag` defaults to on (`defaultEnabled == true`) and supports isolated overrides.
 /// - `moments-shared` follows the existing two-person couple share path.
 /// - `moments-circle-*` is refused with a gentle prompt when the flag is off,
 ///   and routed only to the no-op circle hook when the flag is on — never
@@ -33,28 +33,29 @@ final class AcceptPrefixIsolationTests: XCTestCase {
 
     // MARK: - DailyCirclesFlag
 
-    func testDailyCirclesFlagDefaultsOffAndSupportsIsolatedOverrides() throws {
+    func testDailyCirclesFlagDefaultsOnAndSupportsIsolatedOverrides() throws {
         let suiteName = "AcceptPrefixIsolationTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        XCTAssertFalse(DailyCirclesFlag.isEnabled, "dailyCircles must default off")
-        XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults), "unset key must default off")
-
-        DailyCirclesFlag.setEnabled(true, in: defaults)
-        XCTAssertTrue(DailyCirclesFlag.isEnabled(in: defaults))
+        XCTAssertTrue(DailyCirclesFlag.defaultEnabled, "dailyCircles must default on")
+        XCTAssertTrue(DailyCirclesFlag.isEnabled, "dailyCircles must default on")
+        XCTAssertTrue(DailyCirclesFlag.isEnabled(in: defaults), "unset key must default on")
 
         DailyCirclesFlag.setEnabled(false, in: defaults)
         XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults))
 
-        // Launch arguments arrive as string values ("YES"/"NO") in UserDefaults.
-        defaults.set("YES", forKey: DailyCirclesFlag.defaultsKey)
+        DailyCirclesFlag.setEnabled(true, in: defaults)
         XCTAssertTrue(DailyCirclesFlag.isEnabled(in: defaults))
+
+        // Launch arguments arrive as string values ("NO"/"YES") in UserDefaults.
         defaults.set("NO", forKey: DailyCirclesFlag.defaultsKey)
         XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults))
+        defaults.set("YES", forKey: DailyCirclesFlag.defaultsKey)
+        XCTAssertTrue(DailyCirclesFlag.isEnabled(in: defaults))
 
         DailyCirclesFlag.setEnabled(nil, in: defaults)
-        XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults))
+        XCTAssertTrue(DailyCirclesFlag.isEnabled(in: defaults))
     }
 
     // MARK: - Partner share acceptance (moments-shared)
@@ -197,9 +198,10 @@ final class AcceptPrefixIsolationTests: XCTestCase {
             sharingSince: t0.addingTimeInterval(3600)
         )
 
-        // Uses default dailyCirclesEnabled (DailyCirclesFlag.isEnabled == false).
+        // Explicit flag-off override refuses circle invitations with zero side effects.
         let outcome = await controller.routeAndAccept(
             circleInvite,
+            dailyCirclesEnabled: false,
             acceptCloudShare: { cloudAcceptCalls += 1 },
             refreshAccountAfterAccept: { refreshCalls += 1 },
             rebuildAndSync: { _ in rebuildCalls += 1 }

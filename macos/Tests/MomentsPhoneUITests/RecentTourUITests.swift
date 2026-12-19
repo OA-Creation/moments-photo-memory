@@ -4,7 +4,7 @@ import XCTest
 /// (mock-ups A2, N1) and stage 2 (mock-ups A1, B4, C4, C5).
 final class RecentTourUITests: PhoneTourCase {
     func test02Recent() {
-        begin("02", "最近", more: ["-MomentsDailyCircles", "NO"])
+        begin("02", "最近")
         if openTab("tab.recent") {
             shot("01", "最近（三个篇章）", when: "recent.whatsNew.card", else: "「最近」里没有出「新动态」卡片")
         } else {

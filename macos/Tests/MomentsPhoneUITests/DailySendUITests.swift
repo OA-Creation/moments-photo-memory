@@ -2,10 +2,11 @@ import XCTest
 
 /// End-to-end iPhone UI tests for S5a quick-send integration (`WritingPage`
 /// `RecipientSendControl`, `RecipientPickerSheet`, `CircleManageSheet`, and
-/// `PhoneRootView` 5-second `UndoSendBanner`) behind `-MomentsDailyCircles YES`.
+/// `PhoneRootView` 5-second `UndoSendBanner`), on by default via `DailyCirclesFlag`
+/// with `-MomentsDailyCircles NO` kill-switch verification.
 final class DailySendUITests: PhoneUITestCase {
     func testQuickSendRecipientPickerOnlyMeMorphAndUndoBanner() {
-        launch(open: "photo/D0028", more: ["-MomentsDailyCircles", "YES"])
+        launch(open: "photo/D0028")
 
         // Enter typing mode on an unwritten photo.
         if let prompt = find("writing.prompt", timeout: 8) {

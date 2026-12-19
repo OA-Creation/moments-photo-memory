@@ -310,8 +310,8 @@ there, try two accounts in one region before reading it as a bug in Moments.
 
 `scripts/sharing_lab.py run --scenario daily-circle` (and `scenario --scenario daily-circle`) runs the two-account daily-circles verification behind `DailyCirclesFlag` on the two lab test accounts:
 
-1. Both accounts signed in on the development environment with `DailyCirclesFlag` off by default; leftovers wiped across `moments-shared`, `moments-own`, `moments-own-previews` and `moments-circle-*`.
-2. The lab turns `DailyCirclesFlag` on for its two test accounts only and seeds the owner library with trips, photos, a memory, a comment, a person with face observation, a people group, a known place and a `PersonRecipientBinding`.
+1. Both accounts signed in on the development environment with `DailyCirclesFlag` on by default; leftovers wiped across `moments-shared`, `moments-own`, `moments-own-previews` and `moments-circle-*`.
+2. The lab enables `DailyCirclesFlag` on its two test accounts (after the clean reset) and seeds the owner library with trips, photos, a memory, a comment, a person with face observation, a people group, a known place and a `PersonRecipientBinding`.
 3. The owner creates `lab-circle-1` and invites the second account, which accepts via `SharingController.accept(_:)` while staying `notShared` (no partner share created).
 4. The owner enqueues a daily moment (`lab-undo-1`) and undoes it within the 5-second `DailySendQueue` window; both sides sync and verify 0 records persisted or received.
 5. The owner sends `lab-daily-1` with a reply and reaction, and the friend replies and reacts back; snapshots verify zero private or sealed text is exposed and the friend circle member holds 0 `Trip`, `MediaItem`, `Memory`, `Comment`, `Person`, `FaceObservation`, `PeopleGroup`, `KnownPlace` and `PersonRecipientBinding` records.

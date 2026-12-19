@@ -1906,7 +1906,7 @@ class DailyCircleScenario:
 
     def run(self) -> Report:
         steps = [
-            ("ready", "Both accounts ready, DailyCirclesFlag off by default / 两端就绪、开关默认关闭", self.step_ready),
+            ("ready", "Both accounts ready, DailyCirclesFlag on by default / 两端就绪、开关默认开启", self.step_ready),
             ("clean", "Clean cloud state / 清理上次残留", self.step_clean),
             ("enable_and_seed", "Enable DailyCirclesFlag on lab accounts and seed owner library / 开启开关并写入虚拟库",
              self.step_enable_and_seed),
@@ -1956,8 +1956,8 @@ class DailyCircleScenario:
                 raise LabError(f"{dev.name}: expected development, got {snap.get('environment')!r}")
             if snap.get("phase") in {"checking", "unavailable", "signedOut", None}:
                 raise LabError(f"{dev.name}: not ready (phase {snap.get('phase')}, error {snap.get('lastError')})")
-            if snap.get("dailyCirclesEnabled"):
-                raise LabError(f"{dev.name}: DailyCirclesFlag must be off by default before lab enables it")
+            if not snap.get("dailyCirclesEnabled"):
+                raise LabError(f"{dev.name}: DailyCirclesFlag must be on by default")
             out.append(f"{dev.name} {snap.get('phase')}")
         return ", ".join(out)
 

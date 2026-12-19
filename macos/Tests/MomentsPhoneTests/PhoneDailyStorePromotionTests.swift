@@ -64,7 +64,7 @@ final class PhoneDailyStorePromotionTests: XCTestCase {
     // MARK: - Flag Off & Seeding
 
     func testFlagOffSeedsNothingAndBlocksPromotion() throws {
-        XCTAssertFalse(DailyCirclesFlag.isEnabled)
+        XCTAssertTrue(DailyCirclesFlag.isEnabled)
         let previews = try makeTempPreviews()
         _ = try previews.write(try makePreviewJPEG(), mediaID: SharedPreview.dailyMomentPreviewKey(momentID: DemoSeeder.demoOwnDailyMomentID))
 
