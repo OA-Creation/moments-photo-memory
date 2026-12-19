@@ -760,13 +760,13 @@ extension MemoryBookPDF {
         if options.scope == .monthlyAndCollections {
             for collection in data.collections where !collection.photoIDs.isEmpty {
                 let pool = collection.photoIDs.filter { id in
-                    guard selection.survivors.contains(id), !usedPhotoIDs.contains(id), let photo = data.photosByID[id] else { return false }
+                    guard !usedPhotoIDs.contains(id), let photo = data.photosByID[id] else { return false }
                     if collection.kind == .fullOfStories, !options.includesPartnerWriting {
                         return filteredPhoto(photo, includePartner: false).hasMemory
                     }
                     return true
                 }
-                var picked = Array(pool.prefix(policy.maxPhotosPerCollection))
+                var picked = selection.collectionPicks(pool, limit: policy.maxPhotosPerCollection)
                 picked.sort { lhs, rhs in
                     switch (momentByID[lhs], momentByID[rhs]) {
                     case let (lm?, rm?): return chronological(lm, rm)

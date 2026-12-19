@@ -571,37 +571,22 @@ enum MemoryBookCollector {
             }
             let burstIDs = burstAssets.isEmpty ? [:] : PhotoKitAssetSource.shared.burstIdentifiers(for: Array(burstAssets.values))
             let candidates = yearMoments.filter { sources[$0.id] != nil && !screenshots.contains($0.id) }
-            guard let selection = await annualSelection(
+            let policy = YearRecapPDFPolicy.default
+            guard let selection = await AnnualAlbumSelection.inspected(
                 candidates, stacks: stacks, bursts: burstAssets.compactMapValues { burstIDs[$0] },
-                couple: resolvedCouple, calendar: calendar, sources: sources,
-                extras: [recap.coverPhotoID] + collections.flatMap { $0.photoIDs.prefix(YearRecapPDFPolicy.default.maxPhotosPerCollection) }
+                couple: resolvedCouple, calendar: calendar, cover: recap.coverPhotoID,
+                collections: collections.map(\.photoIDs), monthLimit: policy.maxPhotosPerMonth,
+                collectionLimit: policy.maxPhotosPerCollection, inspect: { id in
+                    guard let source = sources[id]?.thumbnail, source.hasOriginal,
+                          let image = await ThumbnailCache.shared.lookImage(
+                            for: source, width: ChapterCoverRunner.lookWidth, height: ChapterCoverRunner.lookHeight
+                          ), !Task.isCancelled else { return nil }
+                    return await VisionLane.run { ChapterCoverLooks.look(at: image) }
+                }
             ) else { return nil }
             return YearRecapPDFData(year: year, recap: recap, moments: yearMoments, collections: collections, photosByID: photosByID, sources: sources, photoTimeZoneOffsets: tzOffsets, routeStops: routeStops, myName: names.myName, partnerName: names.partnerName, selection: selection)
         }
         return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-    }
-
-    /// Only inspect a bounded shortlist, once during collection. Replanning
-    /// the PDF for a different paper size or language never reloads images.
-    private static func annualSelection(
-        _ candidates: [RecapMomentInput], stacks: [StackPhoto], bursts: [String: String],
-        couple: RecapCouplePeople, calendar: Calendar, sources: [String: MemoryBookImages.Source], extras: [String]
-    ) async -> AnnualAlbumSelection? {
-        let initial = AnnualAlbumSelection(candidates, stacks: stacks, bursts: bursts, couple: couple, calendar: calendar)
-        let shortlist = (1...12).flatMap { initial.picks(month: $0, limit: CoverRanking.shortlistSize) }
-        let videos = Set(candidates.filter(\.isVideo).map(\.id))
-        var looks: [String: CoverLook] = [:]
-        for id in Set(shortlist + extras).subtracting(videos).sorted() {
-            guard !Task.isCancelled else { return nil }
-            guard initial.survivors.contains(id), let source = sources[id]?.thumbnail, source.hasOriginal,
-                  let image = await ThumbnailCache.shared.lookImage(
-                    for: source, width: ChapterCoverRunner.lookWidth, height: ChapterCoverRunner.lookHeight
-                  ) else { continue }
-            looks[id] = await VisionLane.run { ChapterCoverLooks.look(at: image) }
-        }
-        guard !Task.isCancelled else { return nil }
-        if looks.isEmpty { return initial }
-        return AnnualAlbumSelection(candidates, stacks: stacks, bursts: bursts, looks: looks, couple: couple, calendar: calendar)
     }
 
     private static func startsBefore(_ lhs: Date?, _ rhs: Date?) -> Bool {

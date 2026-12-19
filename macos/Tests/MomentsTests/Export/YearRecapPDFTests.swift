@@ -60,7 +60,7 @@ final class YearRecapPDFTests: XCTestCase {
         )
     }
 
-    func testRejectedPhotosStayOutOfAutomaticCoverCollectionsAndFallbackOnly() throws {
+    func testOneReserveSuppliesAutomaticMonthAndCoverWithoutRefillingCollections() throws {
         let moments = (1...8).map { i in
             RecapMomentInput(id: String(i), captureDate: fixedDate(2026, 3, i),
                              isOwnFavorite: true, isPartnerFavorite: true, hasOwnMemory: true)
@@ -70,11 +70,14 @@ final class YearRecapPDFTests: XCTestCase {
         }
         var data = try makeData(moments: moments, photosByID: Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0) }),
                                 sources: Dictionary(uniqueKeysWithValues: moments.map { ($0.id, syntheticSource(id: $0.id)) }))
-        let looks = Dictionary(uniqueKeysWithValues: moments.map { ($0.id, CoverLook(isUtility: true)) })
-        data.selection = AnnualAlbumSelection(moments, looks: looks, calendar: utcCalendar)
-        let automatic = MemoryBookPDF.yearRecapPlan(data: data, calendar: utcCalendar)
-        XCTAssertTrue(automatic.pages.flatMap(\.photoIDs).isEmpty)
-        XCTAssertTrue(automatic.document.photos.isEmpty)
+        for look in [CoverLook(isUtility: true), CoverLook(sharpness: 4)] {
+            let looks = Dictionary(uniqueKeysWithValues: moments.map { ($0.id, look) })
+            data.selection = AnnualAlbumSelection(moments, looks: looks, calendar: utcCalendar)
+            let automatic = MemoryBookPDF.yearRecapPlan(data: data, calendar: utcCalendar)
+            XCTAssertEqual(automatic.pages.first?.photoIDs, ["1"])
+            XCTAssertEqual(automatic.document.photos.map(\.id), ["1"])
+            XCTAssertEqual(automatic.document.days.map(\.id), ["month-2026-3"])
+        }
         var options = YearRecapPDFOptions()
         options.scope = .allWithMemories
         let explicit = MemoryBookPDF.yearRecapPlan(data: data, options: options, calendar: utcCalendar)
