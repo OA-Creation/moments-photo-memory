@@ -262,7 +262,10 @@ struct ChaptersPage: View {
                                 }
                                 .buttonStyle(ChapterCardButtonStyle())
                                 .chapterCardContextMenu(card: card) {
-                                    let menuPolicy = PhoneChapterMenuPolicy.availability(canSetPrivateAlias: shelf.canSetPrivateChapterName(for: card.id))
+                                    let menuPolicy = PhoneChapterMenuPolicy.availability(
+                                        canSetPrivateAlias: shelf.canSetPrivateChapterName(for: card.id),
+                                        isReceivedByPartner: shelf.isReceivedByPartner(card.id)
+                                    )
                                     if menuPolicy.showsRenameForMe {
                                         Button {
                                             aliasTarget = PhoneChapterAliasTarget(

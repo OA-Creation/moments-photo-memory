@@ -527,17 +527,20 @@ final class ChapterShelf {
         var canSetAlias: @MainActor (String) -> Bool
         var ledger: @MainActor () -> PrivateChapterNameLedger
         var setAlias: @MainActor (String?, String, String?) -> Bool
+
+        static func live(_ sharing: SharingController) -> PrivateChapterNameBridge {
+            PrivateChapterNameBridge(
+                canSetAlias: { [weak sharing] in sharing?.canSetPrivateChapterName(for: $0) ?? false },
+                ledger: { [weak sharing] in sharing?.privateChapterNameLedger() ?? PrivateChapterNameLedger() },
+                setAlias: { [weak sharing] in sharing?.setPrivateChapterName($0, for: $1, realName: $2) ?? false }
+            )
+        }
     }
     /// Set by the iPhone session and tests; nil falls back to `SharingController.current` (the Mac).
     @ObservationIgnored var privateChapterNames: PrivateChapterNameBridge?
     private var aliasBridge: PrivateChapterNameBridge? {
         if let privateChapterNames { return privateChapterNames }
-        guard let sharing = SharingController.current else { return nil }
-        return PrivateChapterNameBridge(
-            canSetAlias: { [weak sharing] in sharing?.canSetPrivateChapterName(for: $0) ?? false },
-            ledger: { [weak sharing] in sharing?.privateChapterNameLedger() ?? PrivateChapterNameLedger() },
-            setAlias: { [weak sharing] in sharing?.setPrivateChapterName($0, for: $1, realName: $2) ?? false }
-        )
+        return SharingController.current.map(PrivateChapterNameBridge.live)
     }
 
     @ObservationIgnored private let store: LibraryStore
@@ -841,8 +844,23 @@ final class ChapterShelf {
         return aliasBridge?.canSetAlias(chapterID) ?? false
     }
 
+    /// True on the partner's device for a chapter she received, also while the
+    /// share's trip list has not synced yet (cold launch, offline): only the owner
+    /// changes its real name and cover (Q3). Fails closed when the trip is missing.
+    func isReceivedByPartner(_ chapterID: String) -> Bool {
+        _ = decisionRevision
+        guard let bridge = aliasBridge else { return false }
+        if bridge.canSetAlias(chapterID) { return true }
+        guard let context = liveModelContext(preferringChapterID: chapterID) else { return true }
+        let targetID = chapterID
+        var descriptor = FetchDescriptor<Trip>(predicate: #Predicate<Trip> { $0.id == targetID })
+        descriptor.fetchLimit = 1
+        guard let trip = try? context.fetch(descriptor).first else { return true }
+        return TripRegrouping.isPartnerReceivedChapter(trip, context: context)
+    }
+
     func canEditRealChapterMetadata(for chapterID: String) -> Bool {
-        !canSetPrivateChapterName(for: chapterID)
+        !isReceivedByPartner(chapterID)
     }
 
     func realChapterName(for chapterID: String) -> String? {
@@ -868,13 +886,7 @@ final class ChapterShelf {
     }
 
     func reapplyPrivateChapterNames() {
-        let ledger = aliasBridge?.ledger() ?? PrivateChapterNameLedger()
-        var titleChanged = false
-        for (id, raw) in rawChapters {
-            let projected = projectChapter(raw, ledger: ledger)
-            if chapters[id]?.name != projected.name { titleChanged = true }
-            chapters[id] = projected
-        }
+        let titleChanged = projectAllChapters()
         cards = cards.map { card in
             guard let chapter = chapters[card.id] else { return card }
             let realName = rawChapters[card.id]?.name ?? card.realName
@@ -887,6 +899,18 @@ final class ChapterShelf {
         }
         decisionRevision &+= 1
         if titleChanged { revision &+= 1 }
+    }
+
+    /// Re-projects every chapter's title; true when any title changed.
+    private func projectAllChapters() -> Bool {
+        let ledger = aliasBridge?.ledger() ?? PrivateChapterNameLedger()
+        var titleChanged = false
+        for (id, raw) in rawChapters {
+            let projected = projectChapter(raw, ledger: ledger)
+            if chapters[id]?.name != projected.name { titleChanged = true }
+            chapters[id] = projected
+        }
+        return titleChanged
     }
 
     private func projectChapter(_ raw: TimelineTrip, ledger: PrivateChapterNameLedger) -> TimelineTrip {
@@ -1074,13 +1098,7 @@ final class ChapterShelf {
     func reloadDecisionViews() {
         let chosen = decodedManualCovers()
         let book = ChapterCoverStore.book(defaults: decisions)
-        let ledger = aliasBridge?.ledger() ?? PrivateChapterNameLedger()
-        var titleChanged = false
-        for (id, raw) in rawChapters {
-            let projected = projectChapter(raw, ledger: ledger)
-            if chapters[id]?.name != projected.name { titleChanged = true }
-            chapters[id] = projected
-        }
+        let titleChanged = projectAllChapters()
         cards = cards.map { card in
             guard let chapter = chapters[card.id] else { return card }
             let covers = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book, resolution: duplicateResolution)

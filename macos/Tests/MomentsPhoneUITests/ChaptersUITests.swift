@@ -254,6 +254,7 @@ final class ChaptersUITests: PhoneUITestCase {
 
         let rename: XCUIElement = app.buttons["Rename"].firstMatch
         XCTAssertTrue(rename.waitForExistence(timeout: timeout), "a long press on a card did not open its menu")
+        XCTAssertFalse(app.buttons["Rename for me…"].firstMatch.exists, "The owner's card menu must never offer Rename for me…")
         expect("chapters.card.preview", "the chapter was not lifted above its menu")
         rename.tap()
         let renameAlert: XCUIElement = app.alerts.firstMatch
@@ -701,10 +702,9 @@ final class ChaptersUITests: PhoneUITestCase {
         searchField.tap()
         searchField.typeText(originalRealName)
         settle(0.6)
-        XCTAssertGreaterThanOrEqual(
-            app.descendants(matching: .any).matching(identifier: "chapters.card").count, 1,
-            "Search must still match the original shared chapter name"
-        )
+        let realNameHit = app.descendants(matching: .any).matching(identifier: "chapters.card")
+            .matching(NSPredicate(format: "label CONTAINS %@", "Autumn Walk")).firstMatch
+        XCTAssertTrue(realNameHit.waitForExistence(timeout: timeout), "Search by the real name must find the aliased chapter")
         clearSearchField()
         let cancelSearch = app.buttons["Cancel"].firstMatch
         if cancelSearch.exists { cancelSearch.tap() }

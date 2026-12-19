@@ -7,12 +7,17 @@ import XCTest
 final class PhoneChapterAliasTests: XCTestCase {
     @MainActor
     func testMenuVisibilityForPartnerVsOwnerAndUnshared() throws {
-        let partnerOnShared = PhoneChapterMenuPolicy.availability(canSetPrivateAlias: true)
+        let partnerOnShared = PhoneChapterMenuPolicy.availability(canSetPrivateAlias: true, isReceivedByPartner: true)
         XCTAssertTrue(partnerOnShared.showsRenameForMe, "Partner on a received shared chapter must see Rename for me…")
         XCTAssertFalse(partnerOnShared.showsRename, "Partner on a received shared chapter must not see Rename")
         XCTAssertFalse(partnerOnShared.showsCoverControls, "Partner on a received shared chapter must not see cover controls")
 
-        let ownerOrUnshared = PhoneChapterMenuPolicy.availability(canSetPrivateAlias: false)
+        let partnerBeforeSync = PhoneChapterMenuPolicy.availability(canSetPrivateAlias: false, isReceivedByPartner: true)
+        XCTAssertFalse(partnerBeforeSync.showsRenameForMe, "Rename for me… waits until the share's trip list has synced")
+        XCTAssertFalse(partnerBeforeSync.showsRename, "Partner must not see Rename before the share has synced")
+        XCTAssertFalse(partnerBeforeSync.showsCoverControls, "Partner must not see cover controls before the share has synced")
+
+        let ownerOrUnshared = PhoneChapterMenuPolicy.availability(canSetPrivateAlias: false, isReceivedByPartner: false)
         XCTAssertFalse(ownerOrUnshared.showsRenameForMe, "Owner must never see Rename for me…")
         XCTAssertTrue(ownerOrUnshared.showsRename, "Owner keeps real Rename")
         XCTAssertTrue(ownerOrUnshared.showsCoverControls, "Owner keeps cover controls")
@@ -35,7 +40,7 @@ final class PhoneChapterAliasTests: XCTestCase {
         ownerSharing.testSetSyncedSharedTripIDs(["t-shared"])
         XCTAssertFalse(ownerSharing.canSetPrivateChapterName(for: "t-shared"), "Owner role must never satisfy canSetPrivateChapterName")
         XCTAssertFalse(
-            PhoneChapterMenuPolicy.availability(canSetPrivateAlias: ownerSharing.canSetPrivateChapterName(for: "t-shared")).showsRenameForMe,
+            PhoneChapterMenuPolicy.availability(canSetPrivateAlias: ownerSharing.canSetPrivateChapterName(for: "t-shared"), isReceivedByPartner: false).showsRenameForMe,
             "Owner menu must never show Rename for me…"
         )
 
@@ -51,6 +56,55 @@ final class PhoneChapterAliasTests: XCTestCase {
         partnerSharing.testSetSyncedSharedTripIDs(["t-shared"])
         XCTAssertTrue(partnerSharing.canSetPrivateChapterName(for: "t-shared"), "Partner on synced shared trip must satisfy canSetPrivateChapterName")
         XCTAssertFalse(partnerSharing.canSetPrivateChapterName(for: "t-own-private"), "Partner's own unshared chapter must not use private alias flow")
+    }
+
+    /// M2: on the partner's iPhone a received chapter keeps real rename and cover
+    /// locked while the share's trip list has not synced yet (cold launch, offline).
+    @MainActor
+    func testPartnerCannotEditRealNameOrCoverBeforeTheShareHasSynced() async throws {
+        let wasReplica = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasReplica }
+        let previousCurrent = SharingController.current
+        defer { SharingController.current = previousCurrent }
+
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let targetID = try XCTUnwrap(session.demo?.chapterIDs.first)
+        let ctx = ModelContext(session.container)
+        let trip = try XCTUnwrap(try SyncModelCoding.find(Trip.self, #Predicate { $0.id == targetID }, in: ctx))
+        trip.updatedBy = "partner-owner-account"
+        XCTAssertTrue(ctx.saveOrReport())
+
+        let partner = SharingController(phonePushOnly: true)
+        partner.configureForPrivateChapterNameTests(container: session.container, isOwner: false, syncedSharedTripIDs: [])
+        SharingController.current = partner
+        session.shelf.privateChapterNames = .live(partner)
+        let built = await waitForShelf(session.shelf)
+        XCTAssertTrue(built, "ChapterShelf did not build")
+        let card = try XCTUnwrap(session.shelf.cards.first(where: { $0.id == targetID }))
+
+        XCTAssertFalse(session.shelf.canSetPrivateChapterName(for: targetID), "Not synced yet: no private name")
+        XCTAssertTrue(session.shelf.isReceivedByPartner(targetID))
+        XCTAssertFalse(session.shelf.canEditRealChapterMetadata(for: targetID))
+        let policy = PhoneChapterMenuPolicy.availability(
+            canSetPrivateAlias: session.shelf.canSetPrivateChapterName(for: targetID),
+            isReceivedByPartner: session.shelf.isReceivedByPartner(targetID)
+        )
+        XCTAssertFalse(policy.showsRename)
+        XCTAssertFalse(policy.showsCoverControls)
+        session.shelf.setChapterCover(card.coverPhotoIDs.last, forChapter: targetID)
+        XCTAssertFalse(session.shelf.hasManualCover(for: targetID), "Partner must not set the cover before the share has synced")
+        XCTAssertFalse(session.shelf.renameChapter(id: targetID, to: "Not Hers To Rename"))
+        let stored = try XCTUnwrap(try SyncModelCoding.find(Trip.self, #Predicate { $0.id == targetID }, in: ModelContext(session.container)))
+        XCTAssertNil(stored.overrideName)
+
+        // The owner's device keeps both.
+        let owner = SharingController(phonePushOnly: true)
+        owner.configureForPrivateChapterNameTests(container: session.container, isOwner: true, syncedSharedTripIDs: [targetID])
+        SharingController.current = owner
+        session.shelf.privateChapterNames = .live(owner)
+        XCTAssertFalse(session.shelf.isReceivedByPartner(targetID))
+        XCTAssertTrue(session.shelf.canEditRealChapterMetadata(for: targetID))
     }
 
     @MainActor

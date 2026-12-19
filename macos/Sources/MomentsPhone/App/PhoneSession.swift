@@ -109,7 +109,7 @@ final class PhoneSession {
         self.translationCoordinator = translationCoordinator
         self.demo = demo
         shelf = ChapterShelf(store: store)
-        shelf.privateChapterNames = Self.makePrivateChapterNameBridge(sharing: sharing)
+        shelf.privateChapterNames = sharing.map(ChapterShelf.PrivateChapterNameBridge.live)
         people = PhonePeople(
             store: store,
             context: container.mainContext,
@@ -181,7 +181,7 @@ final class PhoneSession {
         self.translationSessionHost = translationSessionHost
         self.translationCoordinator = translationCoordinator
         shelf = ChapterShelf(store: store)
-        shelf.privateChapterNames = Self.makePrivateChapterNameBridge(sharing: sharing)
+        shelf.privateChapterNames = sharing.map(ChapterShelf.PrivateChapterNameBridge.live)
         people = PhonePeople(
             store: store,
             context: container.mainContext,
@@ -223,14 +223,6 @@ final class PhoneSession {
     }
     #endif
 
-    private static func makePrivateChapterNameBridge(sharing: SharingController?) -> ChapterShelf.PrivateChapterNameBridge? {
-        guard let sharing else { return nil }
-        return ChapterShelf.PrivateChapterNameBridge(
-            canSetAlias: { [weak sharing] tripID in sharing?.canSetPrivateChapterName(for: tripID) ?? false },
-            ledger: { [weak sharing] in sharing?.privateChapterNameLedger() ?? PrivateChapterNameLedger() },
-            setAlias: { [weak sharing] alias, tripID, realName in sharing?.setPrivateChapterName(alias, for: tripID, realName: realName) ?? false }
-        )
-    }
 
     private func wireSharingStatus() {
         status.onRetryJoining = { [weak self] in await self?.retryJoining() }

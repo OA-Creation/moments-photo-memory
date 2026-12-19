@@ -217,7 +217,9 @@ struct ChapterReadPage: View {
             myName: myName,
             partnerName: partnerName
         ) ?? PhoneTranslationGlossary.make(people: [], myName: myName, partnerName: partnerName)
-        let chapterPlaceName: String? = chapter.cityNames.first ?? (chapter.name.isEmpty ? nil : chapter.name)
+        // The real name, never her private one, stands in for a place (it can reach translation).
+        let placeFallbackName: String = card?.realName ?? chapter.name
+        let chapterPlaceName: String? = chapter.cityNames.first ?? (placeFallbackName.isEmpty ? nil : placeFallbackName)
         let openAISettings: (@MainActor () -> Void)? = router.map { activeRouter in
             { activeRouter.showSettings() }
         }
@@ -272,7 +274,9 @@ struct ChapterReadPage: View {
                 calendar: calendar, locale: locale, reduceMotion: reduceMotion
             )
         }
-        let menuPolicy = PhoneChapterMenuPolicy.availability(canSetPrivateAlias: shelf.canSetPrivateChapterName(for: chapter.id))
+        let menuPolicy = PhoneChapterMenuPolicy.availability(
+            canSetPrivateAlias: shelf.canSetPrivateChapterName(for: chapter.id), isReceivedByPartner: shelf.isReceivedByPartner(chapter.id)
+        )
         let makeTopBar: (Bool) -> ChapterReadScrollAwareTopBar = { forceCollapsed in
             ChapterReadScrollAwareTopBar(
                 tracker: scrollTracker, forceCollapsed: forceCollapsed, chapterID: chapter.id,
