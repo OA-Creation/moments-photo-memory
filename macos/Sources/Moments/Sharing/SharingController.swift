@@ -919,6 +919,18 @@ final class SharingController {
             case .participant?:
                 phase = .shared(isOwner: false)
                 try await rebuildEngines(folder: folder)
+                #if os(iOS)
+                // Earlier role discovery discarded the creation date. Recover
+                // it for existing participants without delaying engine startup.
+                if settings.sharingSince == nil, let owner = settings.zoneOwnerName, let cloud {
+                    let zoneID = CKRecordZone.ID(zoneName: settings.zoneName, ownerName: owner)
+                    if let share = try? await fetchZoneWideShare(in: cloud.sharedCloudDatabase, zoneID: zoneID),
+                       settingsStore === store, settings.role == .participant, settings.zoneOwnerName == owner,
+                       settings.sharingSince == nil, !lockedForAccountSwitch {
+                        noteSharingSince(share)
+                    }
+                }
+                #endif
             case nil:
                 try await discoverRole(accountID: accountID, store: store, allowWhilePaused: allowWhilePaused)
                 if !allowWhilePaused, accountCheckQueue.isPaused { return }
@@ -1022,9 +1034,14 @@ final class SharingController {
             phase = partnerJoined ? .shared(isOwner: true) : .invited
             MomentsLog.notice(.sharing, partnerJoined ? "share-role-discovered-owner" : "share-role-discovered-invited")
             try await rebuildEngines(folder: store.folder)
-        case .participant:
+        case .participant(let owner, _):
             if let discovered = ShareRoleDiscovery.settings(for: outcome, currentAccountID: accountID, zoneName: Self.zoneName) {
                 settings = discovered
+                #if os(iOS)
+                settings.sharingSince = snapshot.sharedZones.first {
+                    $0.hasShare && $0.zoneName == Self.zoneName && $0.ownerName == owner
+                }?.shareCreatedAt
+                #endif
                 try store.saveSettings(settings)
             }
             accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: settings.partnerAccountID)
@@ -2209,6 +2226,24 @@ final class SharingController {
         return DailySendQueue.pendingStoreURL(accountFolder: folder)
     }
 
+    #if os(iOS)
+    /// Never publish account IDs to the extension. A share can be recreated
+    /// with the same partner, so the server creation date matters too.
+    var inboxShareGeneration: String? {
+        guard !lockedForAccountSwitch, !isExiting, joining != .inProgress else { return nil }
+        switch phase {
+        case .notShared, .unavailable:
+            return settings.role == nil ? "local" : nil
+        case .shared:
+            guard let role = settings.role, let partner = settings.partnerAccountID, !partner.isEmpty,
+                  let since = settings.sharingSince else { return nil }
+            return PhoneAccount.mark(of: "\(role.rawValue)|\(since.timeIntervalSince1970.bitPattern)|\(partner)")
+        case .invited, .checking, .signedOut:
+            return nil
+        }
+    }
+    #endif
+
     /// True when an active sync engine holds a registered slot for `target`
     /// and ``DailyCirclesFlag`` is enabled.
     func hasDailySyncSlot(for target: DailyRecipient, dailyCirclesEnabled: Bool? = nil) async -> Bool {
@@ -2228,16 +2263,19 @@ final class SharingController {
         id momentID: String,
         target: DailyRecipient,
         scheduleSync shouldSchedule: Bool = true,
-        dailyCirclesEnabled: Bool? = nil
+        dailyCirclesEnabled: Bool? = nil,
+        stillCurrent: @MainActor () -> Bool = { true }
     ) async throws -> Bool {
         let enabled = dailyCirclesEnabled ?? effectiveDailyCirclesEnabled
         guard !lockedForAccountSwitch, enabled else { return false }
         if let priv = privateEngine, await priv.hasRegisteredSlot(for: target, dailyCirclesEnabled: enabled) {
+            guard stillCurrent() else { return false }
             let queued = try await priv.enqueueDailyMoment(id: momentID, target: target, dailyCirclesEnabled: enabled)
             if queued, shouldSchedule { _ = scheduleSync(after: 0, readZone: false) }
             return queued
         }
         if let shared = sharedEngine, await shared.hasRegisteredSlot(for: target, dailyCirclesEnabled: enabled) {
+            guard stillCurrent() else { return false }
             let queued = try await shared.enqueueDailyMoment(id: momentID, target: target, dailyCirclesEnabled: enabled)
             if queued, shouldSchedule { _ = scheduleSync(after: 0, readZone: false) }
             return queued

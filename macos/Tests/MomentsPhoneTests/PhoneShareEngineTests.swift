@@ -440,14 +440,15 @@ final class PhoneShareEngineTests: XCTestCase {
 
         // (B) Drain ShareExtensionInbox batch into the SHARED chapter `t-shared`.
         let inbox = ShareExtensionInbox(rootURL: tempDir("t3-inbox"))
-        _ = try inbox.queue.stageBatch(
+        let identity = ShareExtensionIdentity(library: "test-library", share: controller.inboxShareGeneration)
+        _ = try inbox.queue.stageBatch(identity: identity,
             id: "share-ext-batch-1",
             destination: .chapter(id: "t-shared", name: "Shared Chapter"),
             memoryText: "Added from Share Extension",
             images: [ShareExtensionStagedImage(jpegData: jpeg, captureDate: t0.addingTimeInterval(20), placeName: "Cafe")],
             now: t0.addingTimeInterval(20)
         )
-        let drained = await inbox.drain(
+        let drained = await inbox.drain(currentIdentity: { identity },
             container: container, previews: previews, sharing: controller,
             authorDisplayName: "Me", dailyCirclesEnabled: true, now: t0.addingTimeInterval(20)
         )

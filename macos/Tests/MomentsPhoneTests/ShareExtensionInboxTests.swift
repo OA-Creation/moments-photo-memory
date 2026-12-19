@@ -13,6 +13,7 @@ import XCTest
 /// context publishing. Synthetic in-memory stores and temp folders only.
 @MainActor
 final class ShareExtensionInboxTests: XCTestCase {
+    private let identity = ShareExtensionIdentity(library: "test-library", share: "test-share")
     private var tempFolders: [URL] = []
     private var suiteNames: [String] = []
 
@@ -87,6 +88,10 @@ final class ShareExtensionInboxTests: XCTestCase {
     private func makeTempDir(_ label: String) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "ShareExtensionInboxTests-\(label)-\(UUID().uuidString)", directoryHint: .isDirectory)
+        guard dir.resolvingSymlinksInPath().deletingLastPathComponent().path ==
+                FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         tempFolders.append(dir)
         return dir
@@ -125,7 +130,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         let images = (0..<3).map { _ in
             ShareExtensionStagedImage(jpegData: jpeg, captureDate: t0, placeName: "Kyoto")
         }
-        let batch = try inbox.queue.stageBatch(
+        let batch = try inbox.queue.stageBatch(identity: identity,
             id: "daily-batch-1",
             destination: .dailyCouple,
             memoryText: "Sun shower by the coffee shop.",
@@ -133,7 +138,7 @@ final class ShareExtensionInboxTests: XCTestCase {
             now: t0
         )
 
-        let result = await inbox.drain(
+        let result = await inbox.drain(currentIdentity: { self.identity },
             container: container,
             previews: previews,
             sharing: nil,
@@ -169,14 +174,14 @@ final class ShareExtensionInboxTests: XCTestCase {
         let container = try makeContainer()
         let jpeg = try makeJPEG()
 
-        _ = try inbox.queue.stageBatch(
+        _ = try inbox.queue.stageBatch(identity: identity,
             id: "daily-off-1",
             destination: .dailyCouple,
             memoryText: "Saved even with daily circles off.",
             images: [ShareExtensionStagedImage(jpegData: jpeg)]
         )
 
-        let result = await inbox.drain(
+        let result = await inbox.drain(currentIdentity: { self.identity },
             container: container,
             previews: previews,
             sharing: nil,
@@ -206,7 +211,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         seedContext.insert(trip)
         try seedContext.save()
 
-        _ = try inbox.queue.stageBatch(
+        _ = try inbox.queue.stageBatch(identity: identity,
             id: "chapter-batch-1",
             destination: .chapter(id: trip.id, name: trip.name),
             memoryText: "Two photos from the alley.",
@@ -217,7 +222,7 @@ final class ShareExtensionInboxTests: XCTestCase {
             now: t0
         )
 
-        let first = await inbox.drain(
+        let first = await inbox.drain(currentIdentity: { self.identity },
             container: container,
             previews: previews,
             sharing: nil,
@@ -230,7 +235,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         XCTAssertEqual(first.skippedDuplicates, 0)
 
         // Simulate crash before removeBatch: re-stage same batchID and drain again.
-        _ = try inbox.queue.stageBatch(
+        _ = try inbox.queue.stageBatch(identity: identity,
             id: "chapter-batch-1",
             destination: .chapter(id: trip.id, name: trip.name),
             memoryText: "Two photos from the alley.",
@@ -241,7 +246,7 @@ final class ShareExtensionInboxTests: XCTestCase {
             now: t0
         )
 
-        let replay = await inbox.drain(
+        let replay = await inbox.drain(currentIdentity: { self.identity },
             container: container,
             previews: previews,
             sharing: nil,
@@ -255,14 +260,14 @@ final class ShareExtensionInboxTests: XCTestCase {
         XCTAssertTrue(inbox.queue.pendingBatches().isEmpty)
 
         // Also verify .onlyMe destination imports ungrouped media.
-        _ = try inbox.queue.stageBatch(
+        _ = try inbox.queue.stageBatch(identity: identity,
             id: "only-me-1",
             destination: .onlyMe,
             memoryText: "",
             images: [ShareExtensionStagedImage(jpegData: jpeg, captureDate: t0)],
             now: t0
         )
-        let onlyMeResult = await inbox.drain(
+        let onlyMeResult = await inbox.drain(currentIdentity: { self.identity },
             container: container,
             previews: previews,
             sharing: nil,
@@ -290,7 +295,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         let container = try makeContainer()
         let goodJPEG = try makeJPEG()
 
-        let batch = try inbox.queue.stageBatch(
+        let batch = try inbox.queue.stageBatch(identity: identity,
             id: "partial-corrupt",
             destination: .onlyMe,
             memoryText: "Should roll back",
@@ -300,7 +305,7 @@ final class ShareExtensionInboxTests: XCTestCase {
             ]
         )
 
-        let result = await inbox.drain(
+        let result = await inbox.drain(currentIdentity: { self.identity },
             container: container,
             previews: previews,
             sharing: nil,
@@ -330,7 +335,7 @@ final class ShareExtensionInboxTests: XCTestCase {
             plannedEndDate: t0
         )
         let card = ChapterCard(chapter: timelineTrip, isShared: true)
-        inbox.publishContextSnapshot(chapters: [card], partnerDisplayName: "Lina", now: t0)
+        inbox.publishContextSnapshot(identity: identity, chapters: [card], partnerDisplayName: "Lina", now: t0)
 
         let loaded = try XCTUnwrap(inbox.queue.readContextSnapshot())
         XCTAssertEqual(loaded.partnerDisplayName, "Lina")
@@ -403,14 +408,14 @@ final class ShareExtensionInboxTests: XCTestCase {
         XCTAssertNotNil(inputProps[kCGImagePropertyTIFFDictionary], "Fixture must carry TIFF metadata")
         XCTAssertTrue(PersonAvatarFiles.hasSensitiveMetadata(rawWithMetadata))
 
-        let dailyBatch = try inbox.queue.stageBatch(
+        let dailyBatch = try inbox.queue.stageBatch(identity: identity,
             id: "exif-daily",
             destination: .dailyCouple,
             memoryText: "Daily GPS test",
             images: [ShareExtensionStagedImage(jpegData: rawWithMetadata, captureDate: t0, placeName: "Kyoto")],
             now: t0
         )
-        let onlyMeBatch = try inbox.queue.stageBatch(
+        let onlyMeBatch = try inbox.queue.stageBatch(identity: identity,
             id: "exif-onlyme",
             destination: .onlyMe,
             memoryText: "OnlyMe GPS test",
@@ -418,7 +423,7 @@ final class ShareExtensionInboxTests: XCTestCase {
             now: t0.addingTimeInterval(10)
         )
 
-        let result = await inbox.drain(
+        let result = await inbox.drain(currentIdentity: { self.identity },
             container: container,
             previews: previews,
             sharing: nil,
@@ -461,14 +466,14 @@ final class ShareExtensionInboxTests: XCTestCase {
         seedContext.insert(trip)
         try seedContext.save()
 
-        let chapterBatch = try inbox.queue.stageBatch(
+        let chapterBatch = try inbox.queue.stageBatch(identity: identity,
             id: "place-chapter",
             destination: .chapter(id: trip.id, name: trip.name),
             memoryText: "",
             images: [ShareExtensionStagedImage(jpegData: jpeg, captureDate: expandedCapture, placeName: "Kyoto")],
             now: t0
         )
-        let onlyMeBatch = try inbox.queue.stageBatch(
+        let onlyMeBatch = try inbox.queue.stageBatch(identity: identity,
             id: "place-onlyme",
             destination: .onlyMe,
             memoryText: "",
@@ -476,7 +481,7 @@ final class ShareExtensionInboxTests: XCTestCase {
             now: t0.addingTimeInterval(10)
         )
 
-        let result = await inbox.drain(
+        let result = await inbox.drain(currentIdentity: { self.identity },
             container: container,
             previews: previews,
             sharing: nil,
@@ -508,7 +513,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         let jpeg = try makeJPEG()
         let t0 = Date(timeIntervalSince1970: 1_735_000_000)
 
-        _ = try inbox.queue.stageBatch(
+        _ = try inbox.queue.stageBatch(identity: identity,
             id: "serial-1",
             destination: .dailyCouple,
             memoryText: "Serialized drain",
@@ -521,7 +526,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         var releaseFirst: CheckedContinuation<Void, Never>?
 
         let firstTask = Task { @MainActor in
-            await inbox.drain(
+            await inbox.drain(currentIdentity: { self.identity },
                 container: container,
                 previews: previews,
                 sharing: nil,
@@ -544,7 +549,7 @@ final class ShareExtensionInboxTests: XCTestCase {
 
         // Start an overlapping second drain while the first is suspended before removeBatch.
         let secondTask = Task { @MainActor in
-            await inbox.drain(
+            await inbox.drain(currentIdentity: { self.identity },
                 container: container,
                 previews: previews,
                 sharing: nil,
@@ -580,7 +585,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         let jpeg = try makeJPEG()
         let t0 = Date(timeIntervalSince1970: 1_735_000_000)
 
-        let batch = try inbox.queue.stageBatch(
+        let batch = try inbox.queue.stageBatch(identity: identity,
             id: "daily-replay-1",
             destination: .dailyCouple,
             memoryText: "Replay sync check",
@@ -589,7 +594,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         )
 
         // First drain persists DailyMoment into SwiftData (simulating crash before daily enqueue).
-        let first = await inbox.drain(
+        let first = await inbox.drain(currentIdentity: { self.identity },
             container: container,
             previews: previews,
             sharing: nil,
@@ -601,7 +606,7 @@ final class ShareExtensionInboxTests: XCTestCase {
 
         // Re-stage the same batch ID with unreadable image bytes to prove duplicate
         // detection runs BEFORE image decode and STILL re-enqueues daily sync.
-        _ = try inbox.queue.stageBatch(
+        _ = try inbox.queue.stageBatch(identity: identity,
             id: batch.id,
             destination: .dailyCouple,
             memoryText: "Replay sync check",
@@ -610,7 +615,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         )
 
         var replayedIDs: [String] = []
-        let replay = await inbox.drain(
+        let replay = await inbox.drain(currentIdentity: { self.identity },
             container: container,
             previews: previews,
             sharing: nil,
@@ -638,7 +643,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         let container = try makeContainer()
         let t0 = Date(timeIntervalSince1970: 1_735_000_000)
 
-        _ = try inbox.queue.stageBatch(
+        _ = try inbox.queue.stageBatch(identity: identity,
             id: "poison-batch",
             destination: .onlyMe,
             memoryText: "Corrupt",
@@ -647,7 +652,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         )
 
         for attempt in 1..<ShareExtensionQueue.maxCorruptBatchAttempts {
-            let res = await inbox.drain(
+            let res = await inbox.drain(currentIdentity: { self.identity },
                 container: container, previews: previews, sharing: nil,
                 authorDisplayName: "Me", dailyCirclesEnabled: true, now: t0
             )
@@ -656,7 +661,7 @@ final class ShareExtensionInboxTests: XCTestCase {
             XCTAssertEqual(inbox.queue.pendingBatches().count, 1)
         }
 
-        let finalAttempt = await inbox.drain(
+        let finalAttempt = await inbox.drain(currentIdentity: { self.identity },
             container: container, previews: previews, sharing: nil,
             authorDisplayName: "Me", dailyCirclesEnabled: true, now: t0
         )
@@ -666,7 +671,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         XCTAssertEqual(inbox.queue.quarantinedBatchIDs(), ["poison-batch"])
 
         // Subsequent drains do zero work.
-        let subsequent = await inbox.drain(
+        let subsequent = await inbox.drain(currentIdentity: { self.identity },
             container: container, previews: previews, sharing: nil,
             authorDisplayName: "Me", dailyCirclesEnabled: true, now: t0
         )
@@ -678,7 +683,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         let blockedFile = try makeTempDir("blocked-parent").appendingPathComponent("not-a-dir")
         try Data("blocker".utf8).write(to: blockedFile)
         let brokenPreviews = SharedPreviewFiles(folder: blockedFile)
-        _ = try transientInbox.queue.stageBatch(
+        _ = try transientInbox.queue.stageBatch(identity: identity,
             id: "transient-batch",
             destination: .onlyMe,
             memoryText: "Valid photo",
@@ -686,7 +691,7 @@ final class ShareExtensionInboxTests: XCTestCase {
             now: t0
         )
         for _ in 0...(ShareExtensionQueue.maxCorruptBatchAttempts + 1) {
-            let res = await transientInbox.drain(
+            let res = await transientInbox.drain(currentIdentity: { self.identity },
                 container: container, previews: brokenPreviews, sharing: nil,
                 authorDisplayName: "Me", dailyCirclesEnabled: true, now: t0
             )
@@ -695,6 +700,125 @@ final class ShareExtensionInboxTests: XCTestCase {
         }
         XCTAssertEqual(transientInbox.queue.pendingBatches().count, 1, "Valid batch must stay pending on transient I/O errors")
         XCTAssertTrue(transientInbox.queue.quarantinedBatchIDs().isEmpty)
+    }
+
+    func testConnectedNewAccountCannotDrainPreviousLibrary() async throws {
+        let root = try makeTempDir("account-switch")
+        let library = PhoneLibrary(folder: root.appending(path: "library"))
+        try library.prepare()
+        try library.mark(owner: "account-a")
+        let inbox = ShareExtensionInbox(rootURL: root.appending(path: "inbox"))
+        let defaults = try makeDefaults()
+        _ = try library.open(notices: defaults)
+        let previous = ShareExtensionIdentity(library: try XCTUnwrap(library.inboxGeneration(defaults: defaults)), share: "local")
+        inbox.publishContextSnapshot(identity: previous, chapters: [], partnerDisplayName: "Synthetic partner")
+        let displayed = try XCTUnwrap(inbox.queue.readContextSnapshot())
+        for destination in [ShareExtensionDestination.dailyCouple, .onlyMe] {
+            try inbox.queue.stageBatch(identity: displayed.identity, destination: destination, memoryText: "Synthetic A",
+                                       images: [.init(jpegData: try makeJPEG())])
+        }
+        let session = try await PhoneSession.openOwn(
+            library: library, defaults: defaults, lookUp: { .signedIn("account-b") },
+            shareInbox: inbox, sharePreviews: SharedPreviewFiles(folder: root.appending(path: "previews"))
+        )
+        let connected = await waitUntil { session.status.connection == .connected }
+        XCTAssertTrue(connected)
+        XCTAssertEqual(library.owner, "account-b")
+        let current = try XCTUnwrap(inbox.queue.readContextSnapshot())
+        XCTAssertNotEqual(current.identity.library, previous.library)
+        XCTAssertFalse(displayed.identity.permits(.dailyCouple, current: current.identity))
+        await session.drainShareInbox()
+        let context = ModelContext(session.container)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DailyMoment>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<MediaItem>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<Memory>()), 0)
+        XCTAssertEqual(inbox.queue.pendingBatches().count, 2)
+    }
+
+    func testUnknownAccountChangeInvalidatesContextUntilReconfirmed() async throws {
+        let root = try makeTempDir("unknown-change")
+        let inbox = ShareExtensionInbox(rootURL: root.appending(path: "inbox"))
+        var answer = PhoneAccount.Check.signedIn("account-a")
+        let session = try await PhoneSession.openOwn(
+            library: PhoneLibrary(folder: root.appending(path: "library")), defaults: makeDefaults(),
+            lookUp: { answer }, shareInbox: inbox, sharePreviews: SharedPreviewFiles(folder: root.appending(path: "previews"))
+        )
+        let connected = await waitUntil { session.status.connection == .connected }
+        XCTAssertTrue(connected)
+        let displayed = try XCTUnwrap(inbox.queue.readContextSnapshot())
+        answer = .unknown
+        session.accountDidChange()
+        let settled = await waitUntil { !session.isAsking }
+        XCTAssertTrue(settled)
+        session.publishShareInboxContext()
+        XCTAssertNil(inbox.queue.readContextSnapshot())
+        XCTAssertFalse(session.canDrainShareInbox)
+        answer = .signedIn("account-a")
+        session.askAgain()
+        let verified = await waitUntil { !session.isAsking }
+        XCTAssertTrue(verified)
+        XCTAssertEqual(inbox.queue.readContextSnapshot()?.identity, displayed.identity)
+    }
+
+    func testPartnerChangeOrRecreatedShareCannotImportOrEnqueue() async throws {
+        let root = try makeTempDir("partner-change")
+        let inbox = ShareExtensionInbox(rootURL: root.appending(path: "inbox"))
+        let container = try makeContainer()
+        let sharing = SharingController(phonePushOnly: true)
+        let store = try SyncStateStore(folder: root.appending(path: "sync"))
+        func connect(_ partner: String, since: TimeInterval) {
+            sharing.testConfigureAccountSwitchState(
+                container: container, accountID: "synthetic-owner", settingsStore: store,
+                settings: .init(partnerAccountID: partner, role: .owner, sharingSince: Date(timeIntervalSince1970: since))
+            )
+        }
+        func current() -> ShareExtensionIdentity {
+            .init(library: identity.library, share: sharing.inboxShareGeneration)
+        }
+        connect("first", since: 100)
+        let displayed = current()
+        XCTAssertNotNil(displayed.share)
+        for destination in [ShareExtensionDestination.dailyCouple, .chapter(id: "trip", name: "Synthetic")] {
+            try inbox.queue.stageBatch(identity: displayed, destination: destination, memoryText: "Synthetic",
+                                       images: [.init(jpegData: try makeJPEG())])
+        }
+        var sends = 0
+        for (partner, since) in [("second", 100.0), ("first", 200.0)] {
+            connect(partner, since: since)
+            XCTAssertFalse(displayed.permits(.dailyCouple, current: current()))
+            let result = await inbox.drain(
+                currentIdentity: { current() }, container: container,
+                previews: SharedPreviewFiles(folder: root.appending(path: "previews")),
+                sharing: sharing, authorDisplayName: "Synthetic", dailyCirclesEnabled: true,
+                enqueueDailyMoments: { ids, _ in sends += ids.count }
+            )
+            XCTAssertEqual(result, ShareExtensionDrainResult())
+            XCTAssertEqual(sends, 0)
+            XCTAssertEqual(inbox.queue.pendingBatches().count, 2)
+            XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<DailyMoment>()), 0)
+            XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<MediaItem>()), 0)
+        }
+    }
+
+    func testLegacyBatchIsHeldWithoutBlockingBoundBatch() async throws {
+        let root = try makeTempDir("legacy")
+        let inbox = ShareExtensionInbox(rootURL: root.appending(path: "inbox"))
+        let jpeg = try makeJPEG()
+        for id in ["old", "new"] {
+            try inbox.queue.stageBatch(identity: identity, id: id, destination: .onlyMe,
+                                       memoryText: "", images: [.init(jpegData: jpeg)])
+        }
+        let url = inbox.queue.pendingURL.appending(path: "old/manifest.json")
+        var manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        manifest.removeValue(forKey: "identity")
+        try JSONSerialization.data(withJSONObject: manifest).write(to: url)
+        let result = await inbox.drain(
+            currentIdentity: { self.identity }, container: try makeContainer(),
+            previews: SharedPreviewFiles(folder: root.appending(path: "previews")),
+            sharing: nil, authorDisplayName: "Synthetic"
+        )
+        XCTAssertEqual(result.importedImages, 1)
+        XCTAssertEqual(inbox.queue.pendingBatches().map(\.id), ["old"])
     }
 
     func testPhoneSessionRefusesDrainOnForeignAccountAndDrainsOnceSameAccountSettles() async throws {
@@ -712,10 +836,11 @@ final class ShareExtensionInboxTests: XCTestCase {
 
         let foreignInbox = ShareExtensionInbox(rootURL: try makeTempDir("foreign-inbox"))
         let foreignPreviews = SharedPreviewFiles(folder: try makeTempDir("foreign-previews"))
-        _ = try foreignInbox.queue.stageBatch(
+        foreignInbox.publishContextSnapshot(identity: identity, chapters: [], partnerDisplayName: "Previous")
+        _ = try foreignInbox.queue.stageBatch(identity: identity,
             id: "foreign-batch",
             destination: .dailyCouple,
-            memoryText: "Must stay staged for account-b",
+            memoryText: "Must stay staged",
             images: [ShareExtensionStagedImage(jpegData: jpeg, captureDate: t0)],
             now: t0
         )
@@ -733,10 +858,11 @@ final class ShareExtensionInboxTests: XCTestCase {
         let becameForeign = await waitUntil { foreignSession.status.connection == .otherAccount && !foreignSession.isAsking }
         XCTAssertTrue(becameForeign)
         XCTAssertFalse(foreignSession.canDrainShareInbox)
+        XCTAssertNil(foreignInbox.queue.readContextSnapshot())
 
         let blockedDrain = await foreignSession.drainShareInbox()
         XCTAssertEqual(blockedDrain, ShareExtensionDrainResult())
-        XCTAssertEqual(foreignInbox.queue.pendingBatches().count, 1, "Pending batch must remain intact for the new account")
+        XCTAssertEqual(foreignInbox.queue.pendingBatches().count, 1, "Pending batch must remain intact for recovery")
         let foreignDailyCount = try ModelContext(foreignSession.container).fetch(FetchDescriptor<DailyMoment>()).count
         XCTAssertEqual(foreignDailyCount, 0)
 
@@ -751,7 +877,10 @@ final class ShareExtensionInboxTests: XCTestCase {
 
         let sameInbox = ShareExtensionInbox(rootURL: try makeTempDir("same-inbox"))
         let samePreviews = SharedPreviewFiles(folder: try makeTempDir("same-previews"))
+        _ = try sameLibrary.open(notices: sameDefaults)
+        let generation = try XCTUnwrap(sameLibrary.inboxGeneration(defaults: sameDefaults))
         _ = try sameInbox.queue.stageBatch(
+            identity: .init(library: generation, share: "local"),
             id: "same-batch",
             destination: .onlyMe,
             memoryText: "Drained once account confirmed",

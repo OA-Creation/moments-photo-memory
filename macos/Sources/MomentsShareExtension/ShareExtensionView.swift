@@ -9,6 +9,7 @@ import UIKit
 final class ShareExtensionViewModel {
     var destination: ShareExtensionDestination = .default
     var memoryText = ""
+    private var identity: ShareExtensionIdentity?
     var chapters: [ShareExtensionChapterSummary] = []
     var partnerDisplayName = ""
     var stagedImages: [ShareExtensionStagedImage] = []
@@ -28,8 +29,10 @@ final class ShareExtensionViewModel {
     }
 
     func loadContext(from queue: ShareExtensionQueue?) {
-        guard let snapshot = queue?.readContextSnapshot() else { return }
-        chapters = snapshot.chapters; partnerDisplayName = snapshot.partnerDisplayName
+        let snapshot = queue?.readContextSnapshot()
+        identity = snapshot?.identity
+        chapters = snapshot?.chapters ?? []
+        partnerDisplayName = snapshot?.partnerDisplayName ?? ""
     }
 
     func loadImages(from providers: [NSItemProvider]) async {
@@ -76,7 +79,11 @@ final class ShareExtensionViewModel {
         guard canSubmit else { return false }
         isSaving = true; errorKey = nil
         do {
-            _ = try queue.stageBatch(destination: destination, memoryText: memoryText, images: stagedImages)
+            // Bind to what was displayed, even if the app republishes during image loading.
+            guard let identity, identity.permits(destination, current: queue.readContextSnapshot()?.identity) else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            _ = try queue.stageBatch(identity: identity, destination: destination, memoryText: memoryText, images: stagedImages)
             isSaving = false; isConfirmed = true; return true
         } catch {
             isSaving = false; errorKey = "Could not save to Moments. Open Moments and try again."; return false

@@ -147,6 +147,10 @@ private struct PhoneSessionView: View {
                 .onChange(of: session.status.sharedTripIDs) { (_: Set<String>, _: Set<String>) in
                     session.syncSharedChapterIDs()
                 }
+                .onChange(of: session.sharing?.inboxShareGeneration) {
+                    session.publishShareInboxContext()
+                    Task { await session.drainShareInbox() }
+                }
                 .onChange(of: session.sharing?.phase) { (_: SharingController.Phase?, _: SharingController.Phase?) in
                     session.syncSharedChapterIDs()
                 }
