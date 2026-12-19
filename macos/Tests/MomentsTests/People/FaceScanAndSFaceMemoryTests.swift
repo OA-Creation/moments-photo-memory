@@ -40,6 +40,13 @@ private final class WeakSFacePayloadBox: @unchecked Sendable {
     }
 }
 
+private final class LogRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [PeopleScanLogEvent] = []
+    func append(_ event: PeopleScanLogEvent) { lock.withLock { events.append(event) } }
+    var all: [PeopleScanLogEvent] { lock.withLock { events } }
+}
+
 private final class ProgressRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var events: [PeopleScanDisplayProgress] = []
@@ -280,6 +287,7 @@ final class FaceScanAndSFaceMemoryTests: XCTestCase {
         )
         let image = Self.syntheticImage(width: 64, height: 64)
         let recorder = ProgressRecorder()
+        let logs = LogRecorder()
 
         let finalProgress = try await Task.detached(priority: .utility) {
             try await PeopleScanController.runScanLoop(
@@ -289,9 +297,20 @@ final class FaceScanAndSFaceMemoryTests: XCTestCase {
                 saveMaxInterval: 60,
                 loadImage: { _ in image },
                 saveBatch: { _, _, _ in },
-                onProgress: { recorder.append($0) }
+                onProgress: { recorder.append($0) },
+                log: { logs.append($0) }
             )
         }.value
+
+        // The release log says when the scan started, waited, went on and finished, in counts only.
+        let lines = logs.all
+        XCTAssertEqual(lines.first, .scanStarted(pending: 3))
+        XCTAssertEqual(lines.filter { if case .scanPaused = $0 { return true } else { return false } }.count, 1)
+        XCTAssertTrue(lines.contains(.scanResumed(scanned: 0, total: 3)))
+        guard case let .scanFinished(scanned, total, faces, skipped, _)? = lines.last else {
+            return XCTFail("The scan's last line must say it finished: \(lines)")
+        }
+        XCTAssertEqual([scanned, total, faces, skipped], [3, 3, 0, 0])
 
         let events = recorder.all
         XCTAssertTrue(events.contains(where: \.isPaused), "Should emit paused state when pipeline pauses")
@@ -362,6 +381,33 @@ final class FaceScanAndSFaceMemoryTests: XCTestCase {
         XCTAssertEqual(facesByMedia["recovered-id"]?.count, 1)
         XCTAssertNil(facesByMedia["retry-id"], "Faces from a retryable failed pass must not be persisted yet")
         XCTAssertEqual(facesByMedia["dup-face-id"]?.count, 2, "Duplicate rect must be skipped while distinct rect on same photo is inserted")
+    }
+
+    func testGroupingLogLineCountsGroupsTheRowShowsAndNamedPeople() {
+        func face(_ id: String, media: String) -> PeopleFaceSnapshot {
+            PeopleFaceSnapshot(id: id, personID: nil, clusterID: nil, confirmed: false, assignmentSource: "auto", rejectedPersonIDs: "", embedding: Data(), mediaID: media)
+        }
+        // Group "big": 5 faces in 5 photos (shown). Group "small": 3 faces in 2 photos (not shown).
+        // One loose face, and 2 faces of a named person.
+        var snapshots: [PeopleFaceSnapshot] = []
+        var assignments: [PeopleFaceAssignment] = []
+        func add(_ id: String, media: String, person: String? = nil, cluster: String?) {
+            snapshots.append(face(id, media: media))
+            assignments.append(PeopleFaceAssignment(id: id, personID: person, clusterID: cluster, confirmed: false, assignmentSource: "auto"))
+        }
+        for index in 0..<5 { add("big-\(index)", media: "photo-\(index)", cluster: "big") }
+        for index in 0..<3 { add("small-\(index)", media: "photo-\(index % 2)", cluster: "small") }
+        add("loose", media: "photo-9", cluster: "loose-1")
+        add("named-0", media: "photo-7", person: "p1", cluster: nil)
+        add("named-1", media: "photo-8", person: "p1", cluster: nil)
+        let snapshot = PeopleStoreAssignmentSnapshot(faces: snapshots, people: [
+            PeoplePersonSnapshot(id: "p1", isNamedAndShown: true),
+            PeoplePersonSnapshot(id: "p2", isNamedAndShown: false)
+        ])
+
+        let event = PeopleScanController.groupingFinishedEvent(assignments, snapshot: snapshot, minimumUnnamedPhotos: 5, startedAt: Date())
+
+        XCTAssertEqual(event, .groupingFinished(faces: 11, groups: 2, shownGroups: 1, namedPeople: 1, seconds: 0))
     }
 
     func testFaceScanSkipsEmptySavesWhenNoImagesAreLocal() async throws {
