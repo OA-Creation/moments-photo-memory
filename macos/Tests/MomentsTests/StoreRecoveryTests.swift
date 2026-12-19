@@ -91,6 +91,7 @@ final class StoreRecoveryTests: XCTestCase {
         let index = CircleAccountIndex(entries: [
             "owned": .init(isSharedDatabase: false, zoneOwnerName: CKCurrentUserDefaultName),
             "joined": .init(isSharedDatabase: true, zoneOwnerName: "_friend"),
+            "self": .init(isSharedDatabase: true, zoneOwnerName: "_me"),
             "invalid": .init(isSharedDatabase: false, zoneOwnerName: "_stranger")
         ])
         try index.save(accountFolder: account)
@@ -152,12 +153,19 @@ final class StoreRecoveryTests: XCTestCase {
                 return try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: value, space: .circle,
                     recordName: SyncRecordName.make(type: record.type, id: record.id), zoneID: zone, systemFields: nil, assetFile: { _ in nil }))
             }
-            await engine.testApplyFetched(modifications: [wire[0]])
+            await engine.testApplyFetched(modifications: [wire[0]], finishFetch: false)
+            await engine.stop()
             XCTAssertEqual(controller.testPersistedCircleRegistrations(folder: account).sharedZoneIDs, regs.sharedZoneIDs)
-            await engine.testApplyFetched(modifications: Array(wire.dropFirst()))
-            await engine.testCompleteFetchPass(forZoneID: zone)
-            _ = await engine.reconcile(sharingScope: nil)
-            let pending = await engine.testPendingKeys(for: zone)
+            let restarted = try CloudSyncEngine.makeForTesting(
+                container: MomentsPersistence.openWithRecovery(url: url, notices: notices).container,
+                scope: scope, zones: [.init(kind: .circle(id: id), zoneID: zone, stateFolder: path)],
+                accounts: SyncAccountMap(currentAccountID: "_me", partnerAccountID: nil),
+                previews: SharedPreviewFiles(folder: folder.appending(path: "previews")), dailyCirclesEnabled: { true }
+            )
+            await restarted.testApplyFetched(modifications: Array(wire.dropFirst()))
+            await restarted.testCompleteFetchPass(forZoneID: zone)
+            _ = await restarted.reconcile(sharingScope: nil)
+            let pending = await restarted.testPendingKeys(for: zone)
             XCTAssertTrue(pending.deletes.isEmpty)
             XCTAssertFalse(try SyncStateStore(folder: path).isCatchingUpAfterRestore)
         }
@@ -166,6 +174,145 @@ final class StoreRecoveryTests: XCTestCase {
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<DailyReply>()), 2)
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<DailyReaction>()), 2)
         XCTAssertEqual(controller.testPersistedCircleRegistrations(folder: account).sharedZoneIDs, regs.sharedZoneIDs)
+    }
+
+    func testParticipantProbeRequiresDefiniteCurrentZoneLoss() async throws {
+        let zone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_owner")
+        let other = CKRecordZone.ID(zoneName: zone.zoneName, ownerName: "_other")
+        func partial(_ errors: [AnyHashable: Error]) -> CKError {
+            CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: errors])
+        }
+        let gone = CKError(.zoneNotFound)
+        let first = CKRecord.ID(recordName: "first", zoneID: zone)
+        let second = CKRecord.ID(recordName: "second", zoneID: zone)
+        let mixed = partial([first: gone, second: CKError(.networkFailure)])
+        let nested = partial([zone: mixed])
+        let allGone = partial([zone: partial([first: gone, second: CKError(.userDeletedZone)])])
+        let share = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zone)
+        XCTAssertTrue(SharingController.meansShareIsGone(partial([share: CKError(.unknownItem)]), in: zone))
+        XCTAssertFalse(SharingController.meansShareIsGone(partial([other: gone]), in: zone))
+        XCTAssertFalse(SharingController.meansShareIsGone(partial([zone: partial([share: gone, zone: CKError(.networkFailure)])]), in: zone))
+        for (name, error, overlap, shouldEnd) in [
+            ("mixed", mixed, false, false), ("nested", nested, false, false),
+            ("lateMixed", mixed, true, false), ("lateGone", gone, true, false),
+            ("wrongOwner", partial([other: gone]), false, false),
+            ("empty", partial([:]), false, false), ("allGone", allGone, false, true)
+        ] {
+            let root = folder.appending(path: name)
+            let account = SyncStateStore.accountFolder(root: root, accountID: "_me")
+            let path = SyncStateStore.engineFolder(accountFolder: account, role: .participant)
+            let settings = SyncStateStore.Settings(partnerAccountID: "_owner", role: .participant, zoneOwnerName: "_owner")
+            try SyncStateStore(folder: account).saveSettings(settings)
+            try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: .now, rebuildingEmptyLibrary: true)
+            let container = try MomentsPersistence.makeContainer(inMemory: true)
+            let engine = try CloudSyncEngine.makeForTesting(container: container, scope: .sharedDatabase,
+                zones: [.init(space: .shared, zoneID: zone, stateFolder: path, isPartner: true)],
+                accounts: SyncAccountMap(currentAccountID: "_me", partnerAccountID: "_owner"),
+                previews: SharedPreviewFiles(folder: root.appending(path: "previews")))
+            let record = SyncRecord(type: .trip, id: "partner", fields: [
+                SyncSchema.idField: .string("partner"), SyncSchema.formatField: .int(1), "name": .string("Partner")
+            ])
+            let wire = try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: record, space: .shared,
+                recordName: SyncRecordName.make(type: .trip, id: record.id), zoneID: zone, systemFields: nil, assetFile: { _ in nil }))
+            await engine.testApplyFetched(modifications: [wire], finishFetch: false)
+            let ended = OSAllocatedUnfairLock(initialState: 0)
+            await engine.setShareEndedHandler { ended.withLock { $0 += 1 } }
+            let probed = OSAllocatedUnfairLock(initialState: false)
+            await engine.testConfigureTokenTake(active: true) { [weak engine] id in
+                probed.withLock { $0 = true }
+                if overlap { await engine?.testSimulateEngineFetchedZone(forZoneID: id) }
+                return error
+            }
+            await engine.testSimulateEngineFetchReadingNoZone()
+            while await engine.testIsDirectReading() { await Task.yield() }
+            XCTAssertTrue(probed.withLock { $0 }, name)
+            XCTAssertEqual(ended.withLock { $0 }, shouldEnd ? 1 : 0, name)
+            if !shouldEnd {
+                XCTAssertEqual(try SyncStateStore(folder: account).loadSettings(), settings, name)
+                XCTAssertTrue(try SyncStateStore(folder: path).hasBase(for: record.key), name)
+                XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<Trip>()), 1, name)
+            }
+        }
+    }
+
+    func testDissolvedCirclesCannotBeRecreatedByRecovery() async throws {
+        for pending in [true, false] {
+            let id = pending ? "lost-response" : "remote-dissolution"
+            let root = folder.appending(path: id)
+            let account = SyncStateStore.accountFolder(root: root, accountID: "_me")
+            let path = SyncStateStore.circleEngineFolder(accountFolder: account, circleID: id)
+            try CircleAccountIndex(entries: [id: .init(isSharedDatabase: false, zoneOwnerName: CKCurrentUserDefaultName)])
+                .save(accountFolder: account)
+            try SyncStateStore(folder: path).setZonePendingDeletion(pending)
+            try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: .now, rebuildingEmptyLibrary: true)
+            XCTAssertEqual(try SyncStateStore(folder: path).isZonePendingDeletion, pending)
+            let container = try MomentsPersistence.makeContainer(inMemory: true)
+            let controller = SharingController(phonePushOnly: false)
+            controller.testDailyCirclesEnabled = true
+            controller.testConfigureAccountSwitchState(container: container, accountID: "_me", settingsStore: try SyncStateStore(folder: account))
+            let zone = try XCTUnwrap(controller.testPersistedCircleRegistrations(folder: account).privateZoneIDs.first)
+            let engine = try CloudSyncEngine.makeForTesting(container: container, scope: .privateDatabase,
+                zones: [.init(kind: .circle(id: id), zoneID: zone, stateFolder: path)],
+                accounts: SyncAccountMap(currentAccountID: "_me", partnerAccountID: nil),
+                previews: SharedPreviewFiles(folder: root.appending(path: "previews")), dailyCirclesEnabled: { true })
+            let backend = FakeCloudSyncBackend()
+            await engine.testAttachFakeSyncBackend(backend)
+            controller.testCircleCloud = CircleSharingLifecycleTests.FakeCircleCloud()
+            let ended = OSAllocatedUnfairLock(initialState: 0)
+            await engine.setCircleZoneEndedHandler { circle, target in
+                XCTAssertEqual(circle, id)
+                XCTAssertEqual(target, zone)
+                ended.withLock { $0 += 1 }
+            }
+            await engine.start()
+            XCTAssertTrue(backend.pendingZoneSaves.isEmpty)
+            _ = await engine.syncNow(readZone: true)
+            XCTAssertEqual(backend.zoneSaveCount(for: zone), 0)
+            XCTAssertFalse(backend.hasZone(zone))
+            XCTAssertEqual(backend.directReadAttemptCount(for: zone), 1)
+            XCTAssertEqual(ended.withLock { $0 }, 1)
+            if ended.withLock({ $0 }) == 1 {
+                _ = await controller.handleRemoteCircleZoneEnded(circleID: id, zoneID: zone, isSharedDatabase: false)
+                XCTAssertNil(CircleAccountIndex.load(accountFolder: account).entries[id])
+            }
+        }
+    }
+
+    func testCircleRecoveryRetriesAnIncompleteListingWithoutCreatingTheZone() async throws {
+        let root = folder.appending(path: "Sync")
+        let account = SyncStateStore.accountFolder(root: root, accountID: "_me")
+        let path = SyncStateStore.circleEngineFolder(accountFolder: account, circleID: "live")
+        let zone = CKRecordZone.ID(zoneName: "moments-circle-live", ownerName: CKCurrentUserDefaultName)
+        _ = try SyncStateStore(folder: path)
+        try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: .now, rebuildingEmptyLibrary: true)
+        let record = SyncRecord(type: .circleMeta, id: "live", fields: [
+            SyncSchema.idField: .string("live"), SyncSchema.formatField: .int(1),
+            "ownerAccountID": .string("_me"), "name": .string("Live")
+        ])
+        let wire = try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: record, space: .circle,
+            recordName: SyncRecordName.make(type: .circleMeta, id: "live"), zoneID: zone, systemFields: nil, assetFile: { _ in nil }))
+        let backend = FakeCloudSyncBackend(initialZones: [zone], initialRecords: [wire])
+        backend.nextRecordError.withLock { $0 = CKError(.networkFailure) }
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let engine = try CloudSyncEngine.makeForTesting(container: container, scope: .privateDatabase,
+            zones: [.init(kind: .circle(id: "live"), zoneID: zone, stateFolder: path)],
+            accounts: SyncAccountMap(currentAccountID: "_me", partnerAccountID: nil),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")), dailyCirclesEnabled: { true })
+        await engine.testAttachFakeSyncBackend(backend)
+        await engine.start()
+        _ = await engine.syncNow()
+        let status = await engine.status(for: zone)
+        XCTAssertEqual(status.trouble, .offline)
+        XCTAssertTrue(try SyncStateStore(folder: path).isRebuildingEmptyLibrary)
+        XCTAssertTrue(backend.pendingRecordSaves.isEmpty)
+        XCTAssertTrue(backend.pendingRecordDeletes.isEmpty)
+        let later = Date.now.addingTimeInterval(60)
+        await engine.testConfigureDirectRead(now: { later }, handler: nil)
+        _ = await engine.syncNow()
+        _ = await engine.reconcile(sharingScope: nil)
+        XCTAssertEqual(backend.directReadAttemptCount(for: zone), 2)
+        XCTAssertEqual(backend.zoneSaveCount(for: zone), 0)
+        XCTAssertFalse(try SyncStateStore(folder: path).isRebuildingEmptyLibrary)
     }
 
     func testOmittedParticipantZoneRetriesBeforeReleasingPrivateChanges() async throws {

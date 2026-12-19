@@ -362,7 +362,8 @@ public final class SyncStateStore {
         "bases", "names", "names.json", "pending.json", "devices.json", "orphans.json",
         "engine-private.state", "engine-shared.state", "direct-read-private.token", "direct-read-shared.token",
         "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
-        takenOutFileName, deletedHereFileName, zonePendingDeletionFileName, heldBackFileName, authorizedZoneRemovalsFileName
+        // A pending zone deletion is durable user intent, not a cursor.
+        takenOutFileName, deletedHereFileName, heldBackFileName, authorizedZoneRemovalsFileName
     ]
 
     /// Removes stale progress in an engine's folder but keeps the unfinished restore
