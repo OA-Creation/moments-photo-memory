@@ -592,6 +592,23 @@ public final class SyncStateStore {
         else { try save(keys.sorted(), to: Self.authorizedZoneRemovalsFileName) }
     }
 
+    // Account and zone are scoped by the engine folder. Keep only record
+    // keys, never the photos or coordinates giving rise to a removal.
+    struct PhoneRemovalLinks: Codable, Equatable {
+        var epoch: Int64
+        var byTrip: [String: Set<SyncRecordKey>]
+    }
+
+    func loadPhoneRemovalLinks() -> PhoneRemovalLinks? {
+        load(PhoneRemovalLinks.self, from: "phone-removal-links.json")
+    }
+
+    func savePhoneRemovalLinks(_ links: PhoneRemovalLinks) throws {
+        let name = "phone-removal-links.json"
+        if links.byTrip.isEmpty { try removeIfPresent(folder.appendingPathComponent(name)) }
+        else { try save(links, to: name) }
+    }
+
     public func loadSettings() -> Settings {
         load(Settings.self, from: "settings.json") ?? Settings()
     }
