@@ -229,6 +229,17 @@ enum TripEdits {
             if added { TripAssignmentLocks.setLocked(locked, defaults: defaults) }
         }
 
+        /// Marks photos as placed by hand where they are, so no later
+        /// regrouping moves them; Undo takes the new marks back.
+        func lock(_ itemIDs: Set<String>) {
+            var locked = TripAssignmentLocks.lockedIDs(defaults: defaults)
+            let added = itemIDs.subtracting(locked)
+            guard !added.isEmpty else { return }
+            locked.formUnion(added)
+            undo.newLocks.formUnion(added)
+            TripAssignmentLocks.setLocked(locked, defaults: defaults)
+        }
+
         func rekey(_ memory: CollectionMemory, to key: String) {
             if undo.memoryKeys[memory.id] == nil { undo.memoryKeys[memory.id] = memory.scopeKey }
             memory.scopeKey = key

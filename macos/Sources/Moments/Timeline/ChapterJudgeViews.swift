@@ -14,6 +14,15 @@ enum ChapterJudgeText {
         }
     }
 
+    /// What the notice adds once "Other…" remembered the chapter's place.
+    static func rememberedPlace(_ name: String, as role: PlaceRole) -> String {
+        switch role {
+        case .work: String(localized: "\(name) is now your work site.", table: "MainWindow")
+        case .home: String(localized: "\(name) is now your home.", table: "MainWindow")
+        default: String(localized: "Visits to \(name) are no trip from now on.")
+        }
+    }
+
     static func reason(_ reason: JudgeReason) -> String {
         switch reason {
         case .allWorkdays: String(localized: "Only workdays")
@@ -198,6 +207,8 @@ struct ChapterAskProgress: Equatable {
     var isTyping = false
     var typed = ""
     var typedFailed = false
+    /// Under "Other…": the usual place the chapter's place was said to be.
+    var usualRole: PlaceRole?
 }
 
 /// The page's copy of the progress. A plain box, not observed: keeping it
@@ -213,6 +224,9 @@ struct ChapterAskSheet: View {
     let questions: [ChapterQuestion]
     /// The answer; false when a typed kind could not be kept.
     let onAnswer: (ChapterQuestion, ChapterKind) -> Bool
+    /// "Other…" › the place is one of the person's usual places, with the
+    /// role chosen (owner, 2026-12-19, option A).
+    let onUsualPlace: (ChapterQuestion, PlaceRole) -> Bool
     let onLater: (ChapterQuestion) -> Void
     /// Opens a photo of the question in the large view.
     let onOpenPhoto: (ChapterQuestion, String) -> Void
@@ -228,12 +242,14 @@ struct ChapterAskSheet: View {
         questions: [ChapterQuestion],
         progress: ChapterAskProgress,
         onAnswer: @escaping (ChapterQuestion, ChapterKind) -> Bool,
+        onUsualPlace: @escaping (ChapterQuestion, PlaceRole) -> Bool,
         onLater: @escaping (ChapterQuestion) -> Void,
         onOpenPhoto: @escaping (ChapterQuestion, String) -> Void,
         onProgress: @escaping (ChapterAskProgress) -> Void
     ) {
         self.questions = questions
         self.onAnswer = onAnswer
+        self.onUsualPlace = onUsualPlace
         self.onLater = onLater
         self.onOpenPhoto = onOpenPhoto
         self.onProgress = onProgress
@@ -256,7 +272,7 @@ struct ChapterAskSheet: View {
                             ChapterAskPhoto(item: item, position: position) { onOpenPhoto(question, item.id) }
                         }
                     }
-                    if progress.isTyping { typing(question) } else { choices(question) }
+                    if progress.isTyping { other(question) } else { choices(question) }
                     Button(String(localized: "Why ask")) { isShowingWhy = true }
                         .buttonStyle(.link)
                         .foregroundStyle(Paper.accent)
@@ -273,11 +289,20 @@ struct ChapterAskSheet: View {
                     .foregroundStyle(Paper.muted)
                     .rollingDigits(progress.index + 1)
                     .accessibilityIdentifier("chapters.ask.counter")
-                Button(String(localized: "Not now")) {
-                    onLater(question)
-                    next()
+                if progress.isTyping {
+                    Button(String(localized: "Back")) { progress.isTyping = false }
+                        .accessibilityIdentifier("chapters.ask.back")
+                    Button(String(localized: "Save")) { saveOther(question) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(progress.usualRole == nil && ChapterKind.cleanLabel(progress.typed) == nil)
+                        .accessibilityIdentifier("chapters.ask.save")
+                } else {
+                    Button(String(localized: "Not now")) {
+                        onLater(question)
+                        next()
+                    }
+                    .accessibilityIdentifier("chapters.ask.later")
                 }
-                .accessibilityIdentifier("chapters.ask.later")
             }
         }
         .frame(width: 440)
@@ -303,9 +328,7 @@ struct ChapterAskSheet: View {
     private func choices(_ question: ChapterQuestion) -> some View {
         // The guess, the next likeliest kinds and ordinary days: three
         // answers and "Other…" in a 2 × 2 grid.
-        let guess = question.options.first ?? .trip
-        let others = question.options.dropFirst().filter { $0 != .daily && $0 != guess }
-        let kinds = guess == .daily ? [guess] + Array(others.prefix(2)) : [guess] + Array(others.prefix(1)) + [.daily]
+        let kinds = shownKinds(question)
         return LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
             ForEach(Array(kinds.enumerated()), id: \.element) { position, kind in
                 choice(kind.label, isGuess: position == 0, id: kind.key) { answer(question, kind) }
@@ -313,9 +336,17 @@ struct ChapterAskSheet: View {
             choice(String(localized: "Other…"), isGuess: false, id: "other") {
                 progress.typed = ""
                 progress.typedFailed = false
+                progress.usualRole = nil
                 progress.isTyping = true
             }
         }
+    }
+
+    /// The guess, the next likeliest kinds and ordinary days.
+    private func shownKinds(_ question: ChapterQuestion) -> [ChapterKind] {
+        let guess = question.options.first ?? .trip
+        let others = question.options.dropFirst().filter { $0 != .daily && $0 != guess }
+        return guess == .daily ? [guess] + Array(others.prefix(2)) : [guess] + Array(others.prefix(1)) + [.daily]
     }
 
     private func choice(_ title: String, isGuess: Bool, id: String, action: @escaping () -> Void) -> some View {
@@ -333,28 +364,109 @@ struct ChapterAskSheet: View {
         .accessibilityIdentifier("chapters.ask.choice.\(id)")
     }
 
-    private func typing(_ question: ChapterQuestion) -> some View {
+    /// "Other…": first whether the place is one of the person's usual
+    /// places, then every other kind and a field for one of their own.
+    private func other(_ question: ChapterQuestion) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                TextField(String(localized: "A kind, like Project visit"), text: $progress.typed)
-                    .textFieldStyle(.paper)
-                    .onSubmit { saveTyped(question) }
-                    .accessibilityIdentifier("chapters.ask.typed")
-                Button(String(localized: "Save")) { saveTyped(question) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(ChapterKind.cleanLabel(progress.typed) == nil)
-                Button(String(localized: "Back")) { progress.isTyping = false }
-                    .accessibilityIdentifier("chapters.ask.back")
+            if let place = question.place {
+                Text(String(localized: "\(place) is one of your usual places", table: "MainWindow"))
+                    .fontWeight(.semibold)
+                ForEach(UsualPlaceAnswer.roles, id: \.self) { role in usualPlace(role) }
+                Rectangle().fill(Paper.line).frame(height: 1).padding(.vertical, 8)
+                Text(String(localized: "Or, these days were", table: "MainWindow"))
+                    .fontWeight(.semibold)
             }
+            let more = moreKinds(question)
+            if !more.isEmpty {
+                ChapterChipRow {
+                    ForEach(more, id: \.self) { kind in
+                        Button { answer(question, kind) } label: {
+                            Label {
+                                Text(kind.label)
+                            } icon: {
+                                if kind.customLabel != nil { Image(systemName: "tag") }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                            .foregroundStyle(Paper.ink)
+                            .background(Paper.well, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("chapters.ask.more.\(kind.key)")
+                    }
+                }
+            }
+            TextField(String(localized: "A kind, like Project visit"), text: $progress.typed)
+                .textFieldStyle(.paper)
+                .onSubmit { saveOther(question) }
+                .onChange(of: progress.typed) { _, typed in
+                    if !typed.isEmpty { progress.usualRole = nil }
+                }
+                .accessibilityIdentifier("chapters.ask.typed")
             if progress.typedFailed {
                 Text(String(localized: "That can't be a kind. Try a few words."))
                     .font(.callout)
                     .foregroundStyle(Paper.accent)
             }
+            if question.place != nil {
+                Text(verbatim: String(localized: "Listed in Settings › Your places, where you can remove it.")
+                    + " " + String(localized: "Earlier chapters stay as they are.", table: "MainWindow"))
+                    .font(.callout)
+                    .foregroundStyle(Paper.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
-    private func saveTyped(_ question: ChapterQuestion) {
+    /// One role the place can have, as Settings › Your places says it.
+    private func usualPlace(_ role: PlaceRole) -> some View {
+        let isOn = progress.usualRole == role
+        return Button {
+            progress.usualRole = role
+            progress.typed = ""
+            progress.typedFailed = false
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Image(systemName: isOn ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(isOn ? Paper.accent : Paper.muted)
+                Image(systemName: role.symbol)
+                    .foregroundStyle(Paper.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(role.label).foregroundStyle(Paper.ink)
+                    Text(role.meaning).font(.callout).foregroundStyle(Paper.muted)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
+                    .strokeBorder(isOn ? Paper.accent : Color.clear, lineWidth: 1.5)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+        .accessibilityIdentifier("chapters.ask.usual.\(role.rawValue)")
+    }
+
+    /// The kinds the four choices left out: the built-in ones and the
+    /// person's own, never ordinary days (a choice of its own).
+    private func moreKinds(_ question: ChapterQuestion) -> [ChapterKind] {
+        let shown = Set(shownKinds(question))
+        var kinds: [ChapterKind] = []
+        for kind in ChapterKind.builtIn + question.options where kind != .daily && !shown.contains(kind) && !kinds.contains(kind) {
+            kinds.append(kind)
+        }
+        return kinds
+    }
+
+    private func saveOther(_ question: ChapterQuestion) {
+        if let role = progress.usualRole {
+            guard onUsualPlace(question, role) else { progress.typedFailed = true; return }
+            return next()
+        }
         guard let label = ChapterKind.cleanLabel(progress.typed) else { progress.typedFailed = true; return }
         answer(question, .custom(label))
     }
@@ -367,6 +479,7 @@ struct ChapterAskSheet: View {
     private func next() {
         progress.isTyping = false
         progress.typedFailed = false
+        progress.usualRole = nil
         if progress.index + 1 < questions.count { progress.index += 1 } else { dismiss() }
     }
 }
