@@ -62,6 +62,11 @@ final class AnnualAlbumSelectionTests: XCTestCase {
         XCTAssertEqual(result.picks(month: 1), ["best"])
         XCTAssertEqual(result.picks(month: 2), ["paper"])
         XCTAssertEqual(result.picks(month: 3), ["clear"])
+        XCTAssertEqual(result.automaticCover(recap: "paper", selected: ["best", "paper", "clear"]), "clear")
+        XCTAssertEqual(result.automaticCover(recap: nil, selected: ["best", "clear"]), "clear")
+        let reserves = AnnualAlbumSelection(Array(photos.prefix(3)), looks: looks, calendar: calendar)
+        XCTAssertEqual(reserves.automaticCover(recap: "paper", selected: ["best", "paper"]), "paper")
+        XCTAssertEqual(reserves.automaticCover(recap: nil, selected: ["best", "paper"]), "best")
         XCTAssertEqual(AnnualAlbumSelection(Array(photos.prefix(2)), looks: looks, calendar: calendar).survivors, ["best"])
     }
 

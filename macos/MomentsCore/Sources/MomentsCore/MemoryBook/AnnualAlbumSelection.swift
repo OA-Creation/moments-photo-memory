@@ -2,6 +2,7 @@ import Foundation
 
 public struct AnnualAlbumSelection: Sendable {
     public let survivors: Set<String>
+    private let reserveIDs: Set<String>
     private let months: [Int: [Candidate]]
     private let inspectedIDs: Set<String>
 
@@ -72,13 +73,24 @@ public struct AnnualAlbumSelection: Sendable {
             represented.insert(candidate.month)
         }
         for candidate in eligible.sorted(by: Candidate.better) { admit(candidate) }
+        let ordinaryCount = winners.count
         // Rescue only empty months and never print a second frame from
         // a burst already represented elsewhere in the year.
         for candidate in reserve.sorted(by: Candidate.better) where !represented.contains(candidate.month) {
             admit(candidate)
         }
+        reserveIDs = Set(winners.dropFirst(ordinaryCount).map(\.id))
         survivors = Set(winners.map(\.id))
         months = Dictionary(grouping: winners, by: \.month)
+    }
+
+    /// A month can need a reserve even when the year has a better cover.
+    public func automaticCover(recap: String?, selected: [String]) -> String? {
+        let onlyReserves = reserveIDs.count == survivors.count
+        if let recap, survivors.contains(recap), onlyReserves || !reserveIDs.contains(recap) {
+            return recap
+        }
+        return selected.first { survivors.contains($0) && (onlyReserves || !reserveIDs.contains($0)) }
     }
 
     /// Break equal ranks by maximizing distance to the nearest chosen day.

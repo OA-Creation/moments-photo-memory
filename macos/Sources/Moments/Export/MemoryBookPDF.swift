@@ -844,9 +844,10 @@ extension MemoryBookPDF {
             Self.formattedYearBookPhotoCaption(date: date, timeZone: modeZone, placeName: place, locale: locale)
         }
 
-        let recapCover = data.recap.coverPhotoID
-        let canUseCover = options.scope == .allWithMemories || selection.survivors.contains(recapCover)
-        let coverID = canUseCover && data.sources[recapCover] != nil ? recapCover : document.photos.first?.id
+        let recapCover = data.sources[data.recap.coverPhotoID] == nil ? nil : data.recap.coverPhotoID
+        let coverID = options.scope == .allWithMemories
+            ? recapCover ?? document.photos.first?.id
+            : selection.automaticCover(recap: recapCover, selected: document.photos.map(\.id))
         let includesRouteMap = options.includesFootprintsSummary && MemoryBookCollector.hasDistinctRoute(data.routeStops)
         let captionInZone: (@Sendable (Date?, Int?, String?) -> String)?
         if data.photoTimeZoneOffsets.isEmpty {

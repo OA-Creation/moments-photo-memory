@@ -60,6 +60,34 @@ final class YearRecapPDFTests: XCTestCase {
         )
     }
 
+    func testAutomaticCoverSkipsMonthlyReserveInEitherMonthOrder() throws {
+        for reserveMonth in [1, 2] {
+            let reserve = RecapMomentInput(id: "reserve", captureDate: fixedDate(2026, reserveMonth, 1), hasOwnMemory: true)
+            let clean = RecapMomentInput(id: "clean", captureDate: fixedDate(2026, 3 - reserveMonth, 1))
+            let moments = [reserve, clean]
+            var data = try makeData(moments: moments, photosByID: [
+                reserve.id: MemoryBookPhoto(id: reserve.id, date: reserve.captureDate, memories: [.init(text: "Story", isOwn: true)]),
+                clean.id: MemoryBookPhoto(id: clean.id, date: clean.captureDate)
+            ], sources: [reserve.id: syntheticSource(id: reserve.id), clean.id: syntheticSource(id: clean.id)])
+            XCTAssertEqual(data.recap.coverPhotoID, reserve.id)
+            for look in [CoverLook(isUtility: true), CoverLook(sharpness: 4)] {
+                data.selection = AnnualAlbumSelection(moments, looks: [reserve.id: look, clean.id: CoverLook(sharpness: 200)],
+                                                      calendar: utcCalendar)
+                for scope in YearRecapPDFContentScope.allCases {
+                    var options = YearRecapPDFOptions()
+                    options.scope = scope
+                    let plan = MemoryBookPDF.yearRecapPlan(data: data, options: options, calendar: utcCalendar)
+                    if scope == .allWithMemories {
+                        XCTAssertEqual(plan.pages.first?.photoIDs, [reserve.id])
+                    } else {
+                        XCTAssertEqual(plan.pages.first?.photoIDs, [clean.id], "Reserve month \(reserveMonth), \(scope)")
+                        XCTAssertEqual(plan.document.photos.map(\.id), reserveMonth == 1 ? ["reserve", "clean"] : ["clean", "reserve"])
+                    }
+                }
+            }
+        }
+    }
+
     func testOneReserveSuppliesAutomaticMonthAndCoverWithoutRefillingCollections() throws {
         let moments = (1...8).map { i in
             RecapMomentInput(id: String(i), captureDate: fixedDate(2026, 3, i),
