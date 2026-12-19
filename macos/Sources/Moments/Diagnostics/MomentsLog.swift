@@ -61,6 +61,13 @@ enum MomentsLog {
         record(event, level: .default)
     }
 
+    /// A face scan or grouping line (`PeopleScanLogEvent`), at notice level so
+    /// release builds keep it. Public: the line holds only counts, seconds and
+    /// fixed reasons. System log only, so a long scan does not crowd the journal.
+    static func people(_ event: PeopleScanLogEvent) {
+        logger(.people).notice("\(event.line, privacy: .public)")
+    }
+
     /// Writes an event that was already made (the save guard makes its own).
     static func record(_ event: DiagnosticEvent, level: OSLogType) {
         journal.record(event)

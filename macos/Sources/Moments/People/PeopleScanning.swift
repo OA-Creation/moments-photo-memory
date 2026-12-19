@@ -40,6 +40,8 @@ struct PeopleFaceSnapshot: Sendable {
 
 struct PeoplePersonSnapshot: Sendable {
     let id: String
+    /// Has a name and is not hidden: counted for the grouping's log line only.
+    var isNamedAndShown: Bool = false
 }
 
 struct PeopleFaceAssignment: Sendable {
@@ -295,7 +297,14 @@ final class PeopleScanController {
     private final class PauseFlagBox: @unchecked Sendable {
         private let lock = NSLock()
         private var sawPause = false
-        func markPaused() { lock.withLock { sawPause = true } }
+        /// True when this call starts the pause.
+        @discardableResult
+        func markPaused() -> Bool {
+            lock.withLock {
+                defer { sawPause = true }
+                return !sawPause
+            }
+        }
         func consumePaused() -> Bool {
             lock.withLock {
                 let current = sawPause
@@ -322,9 +331,14 @@ final class PeopleScanController {
             await PeopleImageLoader.load($0, allowDownload: false)
         },
         saveBatch: @escaping @Sendable (_ results: [PeopleScanResult], _ scannedIDs: [String], _ failedIDs: [String]) async throws -> Void,
-        onProgress: @escaping @Sendable (PeopleScanDisplayProgress) -> Void = { _ in }
+        onProgress: @escaping @Sendable (PeopleScanDisplayProgress) -> Void = { _ in },
+        log: @escaping @Sendable (PeopleScanLogEvent) -> Void = { MomentsLog.people($0) }
     ) async throws -> PeopleScanDisplayProgress {
         let total = descriptors.count
+        let startedAt = Date()
+        var facesFound = 0
+        var logThrottle = PeopleScanLogThrottle(start: startedAt)
+        log(.scanStarted(pending: total))
         let effectiveBatchSize = max(1, saveBatchSize)
         var batchResults: [PeopleScanResult] = []
         var batchScannedIDs: [String] = []
@@ -365,7 +379,13 @@ final class PeopleScanController {
                 let skippedBefore = skippedUnavailable
                 let results = await pipeline.scanDetailed([PeopleScanItem(id: descriptor.id, image: image)]) { scanProgress in
                     if scanProgress.isPaused {
-                        pauseFlag.markPaused()
+                        if pauseFlag.markPaused() {
+                            let reason = PeopleScanLogEvent.pauseReason(
+                                lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                                hotMac: FaceClustering.powerPauses(lowPowerMode: false, thermalState: ProcessInfo.processInfo.thermalState)
+                            )
+                            log(.scanPaused(reason: reason, scanned: completedBefore, total: total))
+                        }
                         onProgress(PeopleScanDisplayProgress(
                             completed: completedBefore + scanProgress.completed,
                             total: total,
@@ -375,11 +395,13 @@ final class PeopleScanController {
                     }
                 }
                 if pauseFlag.consumePaused() {
+                    log(.scanResumed(scanned: completedBefore, total: total))
                     lastPaused = true
                     lastProgressAt = Date()
                 }
                 guard let result = results.first else { break }
                 batchResults.append(result)
+                facesFound += result.faces.count
                 if result.failed {
                     batchFailedIDs.append(descriptor.id)
                 } else {
@@ -389,6 +411,9 @@ final class PeopleScanController {
                 skippedUnavailable += 1
             }
             completed += 1
+            if completed < total, logThrottle.shouldLog(scanned: completed) {
+                log(.scanProgress(scanned: completed, total: total, faces: facesFound, skipped: skippedUnavailable))
+            }
             let pendingCount = batchScannedIDs.count + batchFailedIDs.count
             let shouldFlush = pendingCount >= effectiveBatchSize
                 || (pendingCount > 0 && Date().timeIntervalSince(lastSaveAt) >= saveMaxInterval)
@@ -400,8 +425,14 @@ final class PeopleScanController {
                 publishProgress(completed: completed, skipped: skippedUnavailable, isPaused: false, force: false)
             }
         }
+        let stopped = Task.isCancelled || completed < total
+        if stopped { log(.scanStopped(scanned: completed, total: total)) }
         try Task.checkCancellation()
         try await flushPending()
+        if !stopped { log(.scanFinished(
+            scanned: completed, total: total, faces: facesFound, skipped: skippedUnavailable,
+            seconds: Int(Date().timeIntervalSince(startedAt))
+        )) }
         let finalProgress = PeopleScanDisplayProgress(completed: completed, total: total, skippedUnavailable: skippedUnavailable, isPaused: false)
         publishProgress(completed: completed, skipped: skippedUnavailable, isPaused: false, force: true)
         return finalProgress
@@ -452,6 +483,7 @@ final class PeopleScanController {
             }
             var snapshot: PeopleStoreAssignmentSnapshot
             var assignments: PeopleAssignmentResult
+            var groupingStarted: Date = Date()
             #if DEBUG
             PageProbe.event("faces: grouping starts")
             #endif
@@ -459,17 +491,22 @@ final class PeopleScanController {
                 // In Low Power Mode or on a hot Mac the grouping waits, checking
                 // every 30 seconds like the face scan, and then runs, instead of
                 // giving up until the next launch or import.
+                if FaceClustering.isPowerPaused {
+                    MomentsLog.people(.groupingWaits(reason: PeopleScanLogEvent.pauseReason(
+                        lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                        hotMac: FaceClustering.powerPauses(lowPowerMode: false, thermalState: ProcessInfo.processInfo.thermalState)
+                    )))
+                }
                 while FaceClustering.isPowerPaused {
                     #if DEBUG
                     PageProbe.event("faces: grouping waits (Low Power Mode or a hot Mac)")
                     #endif
                     try await Task.sleep(nanoseconds: 30_000_000_000)
                 }
-                #if DEBUG
-                let groupingStarted: Date = Date()
-                #endif
+                groupingStarted = Date()
                 let current = try await Self.assignmentSnapshot(container: container)
                 snapshot = current
+                MomentsLog.people(.groupingStarted(faces: current.faces.count))
                 let assignmentTask = Task.detached(priority: .utility) {
                     guard !Task.isCancelled else { return PeopleAssignmentResult(assignments: [], clusteringStopped: true) }
                     return PeopleScanController.makeAssignmentsResult(
@@ -497,6 +534,13 @@ final class PeopleScanController {
                 return
             }
             try await Self.apply(container: container, assignments: assignments.assignments, snapshots: snapshot.faces)
+            let written = assignments.assignments
+            let grouped = snapshot
+            let minimumPhotos: Int = PeopleStrip.minimumUnnamedPhotos
+            let finished = await Task.detached(priority: .utility) {
+                Self.groupingFinishedEvent(written, snapshot: grouped, minimumUnnamedPhotos: minimumPhotos, startedAt: groupingStarted)
+            }.value
+            MomentsLog.people(finished)
             #if DEBUG
             PageProbe.event("faces: grouping written")
             #endif
@@ -520,6 +564,33 @@ final class PeopleScanController {
             activePipeline = nil
             state = .failed
         }
+    }
+
+    /// The grouping's log line: counts only, worked out with the row of
+    /// faces' own rule (`PeopleFaceIndex`).
+    nonisolated static func groupingFinishedEvent(
+        _ assignments: [PeopleFaceAssignment],
+        snapshot: PeopleStoreAssignmentSnapshot,
+        minimumUnnamedPhotos: Int,
+        startedAt: Date
+    ) -> PeopleScanLogEvent {
+        var mediaByFace: [String: String] = [:]
+        for face in snapshot.faces { mediaByFace[face.id] = face.mediaID }
+        let facts: [FaceFacts] = assignments.map { (assignment: PeopleFaceAssignment) -> FaceFacts in
+            FaceFacts(id: assignment.id, mediaID: mediaByFace[assignment.id] ?? "", personID: assignment.personID, clusterID: assignment.clusterID)
+        }
+        let index = PeopleFaceIndex(faces: facts, shownPhotoIDs: Set(mediaByFace.values))
+        let counts = index.unnamedGroupCounts(
+            minimumGroupFaces: PeopleStoreActions.minimumCardFaces,
+            minimumUnnamedPhotos: minimumUnnamedPhotos
+        )
+        return .groupingFinished(
+            faces: assignments.count,
+            groups: counts.groups,
+            shownGroups: counts.shown,
+            namedPeople: snapshot.people.filter(\.isNamedAndShown).count,
+            seconds: Int(Date().timeIntervalSince(startedAt))
+        )
     }
 
     func cancel() {
@@ -825,8 +896,11 @@ actor PeopleScanStore {
                 )
             }
         var peopleDescriptor = FetchDescriptor<Person>()
-        peopleDescriptor.propertiesToFetch = [\.id]
-        let people = try modelContext.fetch(peopleDescriptor).map { PeoplePersonSnapshot(id: $0.id) }
+        peopleDescriptor.propertiesToFetch = [\.id, \.name, \.hidden]
+        let people = try modelContext.fetch(peopleDescriptor).map { (person: Person) -> PeoplePersonSnapshot in
+            let named: Bool = !(person.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return PeoplePersonSnapshot(id: person.id, isNamedAndShown: named && !person.hidden)
+        }
         return PeopleStoreAssignmentSnapshot(faces: faces, people: people)
     }
 
