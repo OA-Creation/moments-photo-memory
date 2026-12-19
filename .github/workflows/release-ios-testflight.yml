@@ -433,6 +433,9 @@ jobs:
               || { echo "::error::$appex_name CFBundleIdentifier '$appex_id' must start with '${bundle_id}.'."; exit 1; }
             [[ "$appex_ver" == "$VERSION" && "$appex_bld" == "$BUILD_NUMBER" ]] \
               || { echo "::error::$appex_name version is $appex_ver ($appex_bld), expected $VERSION ($BUILD_NUMBER)."; exit 1; }
+            appex_display="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$appex_info" 2>/dev/null || true)"
+            [[ -n "$appex_display" ]] \
+              || { echo "::error::$appex_name has no CFBundleDisplayName; App Store Connect rejects the upload (90360)."; exit 1; }
             [[ "$appex_group" == "$app_group" ]] \
               || { echo "::error::$appex_name MomentsAppGroupIdentifier is '$appex_group', expected '$app_group'."; exit 1; }
             test -f "$appex/embedded.mobileprovision" \
