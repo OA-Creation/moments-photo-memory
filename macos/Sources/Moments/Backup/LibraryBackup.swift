@@ -2,6 +2,7 @@
 #if canImport(Darwin)
 import Darwin
 #endif
+import CoreData
 import Foundation
 import MomentsCore
 import os
@@ -445,6 +446,9 @@ enum LibraryBackup {
         let notice: BackupRestoreNotice
         do {
             let manifest = try validate(backupFolder, schemaVersion: schemaVersion)
+            let staging = location.folder.appending(path: ".restore-staging-\(UUID().uuidString)")
+            defer { try? fileManager.removeItem(at: staging) }
+            try stageBackup(backupFolder, in: staging, location: location)
             if fileManager.fileExists(atPath: location.storeURL.path) {
                 try makeBackup(.beforeRestore, location: location, defaults: defaults, now: now, schemaVersion: lastOpenedSchema(location) ?? schemaVersion, protecting: protected)
             }
@@ -476,7 +480,7 @@ enum LibraryBackup {
                 LibraryDecisionKeys.apply(values, to: defaults, keys: keys)
             }
             do {
-                try swapIn(backupFolder: backupFolder, location: location)
+                try swapIn(staging: staging, location: location)
             } catch {
                 if let previous { LibraryDecisionKeys.apply(previous, to: defaults, keys: keys) }
                 throw error
@@ -509,28 +513,66 @@ enum LibraryBackup {
         return notice
     }
 
-    /// Copies the backup's files next to the store first, then moves the
-    /// current store (and `VoiceMemories/Own/` when the backup carries one)
-    /// aside and moves the staged copies into place, with `Moments.store` last.
-    /// If any staging or move step fails, everything moved so far goes back
-    /// and `VoiceMemories/Cache/` is never touched.
-    private static func swapIn(backupFolder: URL, location: LibraryLocation) throws {
-        let fileManager = FileManager.default
-        let token = UUID().uuidString
-        let staging = location.folder.appending(path: ".restore-staging-\(token)", directoryHint: .isDirectory)
-        let aside = location.folder.appending(path: ".restore-old-\(token)", directoryHint: .isDirectory)
-        try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
-        defer { try? fileManager.removeItem(at: staging) }
-        try fileManager.copyItem(at: backupFolder.appending(path: "Moments.store"), to: staging.appending(path: location.storeName))
-        let backupSupport = backupFolder.appending(path: ".Moments_SUPPORT", directoryHint: .isDirectory)
-        if fileManager.fileExists(atPath: backupSupport.path) {
-            try fileManager.copyItem(at: backupSupport, to: staging.appending(path: location.supportName, directoryHint: .isDirectory))
+    /// Validate a separate copy: opening SwiftData can migrate the database,
+    /// checkpoint its WAL and keep files open beyond the container's lifetime.
+    /// The bytes installed below come from the unchanged staging directory.
+    private static func validateStore(in staging: URL, location: LibraryLocation) throws {
+        let fm = FileManager.default
+        let probe = location.folder.appending(path: ".restore-staging-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: probe) }
+        try fm.copyItem(at: staging, to: probe)
+        let url = probe.appending(path: location.storeName)
+        try checkIntegrity(at: url)
+        let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(
+            ofType: NSSQLiteStoreType, at: url, options: nil
+        )
+        // V2 is the first migratable library. In particular, don't let the
+        // legacy demo path turn a V1 store into an empty successful restore.
+        guard let hashes = metadata[NSStoreModelVersionHashesKey] as? [String: Data],
+              ["MediaItem", "Memory", "Favorite", "Trip"].allSatisfy({ hashes[$0] != nil }) else {
+            throw LibraryBackupError.notABackup
         }
+        _ = try MomentsPersistence.makeContainer(url: url)
+    }
+
+    private static func checkIntegrity(at url: URL) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else {
+            throw LibraryBackupError.notABackup
+        }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(db, "PRAGMA integrity_check", -1, &statement, nil) == SQLITE_OK,
+              sqlite3_step(statement) == SQLITE_ROW, let result = sqlite3_column_text(statement, 0),
+              String(cString: result) == "ok", sqlite3_step(statement) == SQLITE_DONE,
+              sqlite3_exec(db, "SELECT 1 FROM ZMEDIAITEM, ZFAVORITE, ZMEMORY, ZTRIP LIMIT 0", nil, nil, nil) == SQLITE_OK else {
+            throw LibraryBackupError.notABackup
+        }
+    }
+
+    private static func stageBackup(_ backupFolder: URL, in staging: URL, location: LibraryLocation) throws {
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
+        // SHM is a transient index and is rebuilt from the WAL.
+        for suffix in ["", "-wal", "-journal"] {
+            let source = backupFolder.appending(path: "Moments.store" + suffix)
+            if suffix != "", pathStat(at: source) == nil { continue }
+            guard isRegularFileNotSymlink(at: source) else { throw LibraryBackupError.notABackup }
+            try fileManager.copyItem(at: source, to: staging.appending(path: location.storeName + suffix))
+        }
+        let backupSupport = backupFolder.appending(path: ".Moments_SUPPORT", directoryHint: .isDirectory)
+        if pathStat(at: backupSupport) != nil {
+            guard isDirectoryNotSymlink(at: backupSupport) else { throw LibraryBackupError.notABackup }
+            let support = staging.appending(path: location.supportName, directoryHint: .isDirectory)
+            try fileManager.copyItem(at: backupSupport, to: support)
+            try rejectLinks(in: support)
+        }
+        try validateStore(in: staging, location: location)
 
         // Stage own voice recordings (`VoiceMemories/Own/`) into the same
         // volume's staging folder before touching the live library, validating
         // containment and refusing any symlink on either source or destination.
-        var hasStagedOwnVoice = false
         let stagedOwnVoice = staging.appending(path: restoreOwnVoiceEntryName, directoryHint: .isDirectory)
         if VoiceCachePolicy.shouldIncludeInLibraryBackup(bucket: .own) {
             let backupOwnVoice = ownVoiceMemoriesFolder(in: backupFolder)
@@ -567,144 +609,170 @@ enum LibraryBackup {
                     ignoreVanishedSource: false,
                     rejectSourceSymlinks: true
                 )
-                hasStagedOwnVoice = true
             }
         }
+    }
 
-        try fileManager.createDirectory(at: aside, withIntermediateDirectories: true)
-        let current = try fileManager.contentsOfDirectory(atPath: location.folder.path).filter { name in
-            name == location.storeName || name.hasPrefix(location.storeName + "-") || name == location.supportName
+    private static func rejectLinks(in folder: URL) throws {
+        for item in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+            if isDirectoryNotSymlink(at: item) {
+                try rejectLinks(in: item)
+            } else if !isRegularFileNotSymlink(at: item) {
+                throw LibraryBackupError.notABackup
+            }
         }
-        var movedAside: [(live: URL, aside: URL)] = []
-        var movedIn: [URL] = []
+    }
+
+    /// The difference between these sets records absences too: e.g. the
+    /// incoming support folder must disappear if the old library had none.
+    private struct RestoreJournal: Codable {
+        let original: Set<String>
+        let incoming: Set<String>
+    }
+
+    private static let journalName = "restore.json"
+
+    private static func storeEntry(_ name: String, location: LibraryLocation) -> Bool {
+        name == location.storeName || name.hasPrefix(location.storeName + "-") || name == location.supportName
+    }
+
+    private static func liveEntry(_ name: String, location: LibraryLocation) throws -> URL {
+        if name == restoreOwnVoiceEntryName {
+            try validateContainedPath(location.ownVoiceMemoriesFolder, within: location.folder)
+            return location.ownVoiceMemoriesFolder
+        }
+        guard storeEntry(name, location: location), !name.contains("/"), !name.contains("\0") else {
+            throw LibraryBackupError.notABackup
+        }
+        return location.folder.appending(path: name)
+    }
+
+    /// Move the database first on the way out and last on the way in.
+    /// All renames stay on the library volume. Tests snapshot each boundary.
+    static func swapIn(
+        staging: URL, location: LibraryLocation,
+        move: (URL, URL) throws -> Void = FileManager.default.moveItem(at:to:)
+    ) throws {
+        let fm = FileManager.default
+        let aside = location.folder.appending(path: ".restore-old-\(UUID().uuidString)")
+        let incoming = Set(try fm.contentsOfDirectory(atPath: staging.path))
+        var original = Set(try fm.contentsOfDirectory(atPath: location.folder.path).filter {
+            storeEntry($0, location: location)
+        })
+        if incoming.contains(restoreOwnVoiceEntryName), isDirectoryNotSymlink(at: location.ownVoiceMemoriesFolder) {
+            original.insert(restoreOwnVoiceEntryName)
+        }
+        let journal = RestoreJournal(original: original, incoming: incoming)
+        // Publish the journal together with the aside. If writing it fails
+        // or is interrupted, only disposable staging files are left behind.
+        let prepared = staging.appending(path: "aside")
+        try fm.createDirectory(at: prepared, withIntermediateDirectories: false)
+        try JSONEncoder().encode(journal).write(to: prepared.appending(path: journalName), options: .atomic)
+        try fm.moveItem(at: prepared, to: aside)
+        let store = location.storeName
         do {
-            for name in current {
-                let live = location.folder.appending(path: name)
-                let backupAside = aside.appending(path: name)
-                try fileManager.moveItem(at: live, to: backupAside)
-                movedAside.append((live: live, aside: backupAside))
+            if original.contains(store) {
+                try move(location.storeURL, aside.appending(path: store))
             }
-            if hasStagedOwnVoice, isDirectoryNotSymlink(at: location.ownVoiceMemoriesFolder) {
-                let asideOwnVoice = aside.appending(path: restoreOwnVoiceEntryName, directoryHint: .isDirectory)
-                try fileManager.moveItem(at: location.ownVoiceMemoriesFolder, to: asideOwnVoice)
-                movedAside.append((live: location.ownVoiceMemoriesFolder, aside: asideOwnVoice))
+            for name in original.sorted() where name != store {
+                try move(liveEntry(name, location: location), aside.appending(path: name))
             }
-            if hasStagedOwnVoice {
-                try validateContainedPath(location.ownVoiceMemoriesFolder, within: location.folder)
-                if pathStat(at: location.voiceMemoriesFolder) == nil {
-                    try fileManager.createDirectory(at: location.voiceMemoriesFolder, withIntermediateDirectories: false)
+            for name in incoming.sorted() where name != store {
+                let target = try liveEntry(name, location: location)
+                if name == restoreOwnVoiceEntryName {
+                    try fm.createDirectory(at: location.voiceMemoriesFolder, withIntermediateDirectories: true)
                 }
-                try fileManager.moveItem(at: stagedOwnVoice, to: location.ownVoiceMemoriesFolder)
-                movedIn.append(location.ownVoiceMemoriesFolder)
+                try move(staging.appending(path: name), target)
             }
-            // The store goes in last: once it is in place the swap is done,
-            // which is what `cleanUpLeftovers` relies on after a crash.
-            let staged = try fileManager.contentsOfDirectory(atPath: staging.path)
-                .filter { $0 != restoreOwnVoiceEntryName }
-                .sorted { lhs, rhs in
-                    (lhs == location.storeName ? 1 : 0, lhs) < (rhs == location.storeName ? 1 : 0, rhs)
-                }
-            for name in staged {
-                let target = location.folder.appending(path: name)
-                try fileManager.moveItem(at: staging.appending(path: name), to: target)
-                movedIn.append(target)
-            }
+            try move(staging.appending(path: store), location.storeURL)
         } catch {
-            for target in movedIn.reversed() { try? fileManager.removeItem(at: target) }
-            for item in movedAside.reversed() {
-                if item.live == location.ownVoiceMemoriesFolder, pathStat(at: location.voiceMemoriesFolder) == nil {
-                    try? fileManager.createDirectory(at: location.voiceMemoriesFolder, withIntermediateDirectories: false)
-                }
-                try? fileManager.moveItem(at: item.aside, to: item.live)
-            }
-            if (try? fileManager.contentsOfDirectory(atPath: aside.path))?.isEmpty == true { try? fileManager.removeItem(at: aside) }
+            try recover(aside: aside, location: location)
             throw error
         }
-        // The old library is already saved as the "before restore" backup.
-        try? fileManager.removeItem(at: aside)
+        try? retire(aside)
+    }
+
+    /// Never let a partial recursive deletion resemble an interrupted swap.
+    private static func retire(_ aside: URL) throws {
+        let retired = aside.deletingLastPathComponent().appending(path: ".restore-staging-\(UUID().uuidString)")
+        try FileManager.default.moveItem(at: aside, to: retired)
+        try? FileManager.default.removeItem(at: retired)
     }
 
     // MARK: Leftovers
 
-    /// Runs at launch, before a restore and before the store opens. Removes
-    /// unfinished copies a quit or crash left behind (`.incoming-*`,
-    /// `.restore-staging-*`). If a crash came in the middle of a restore,
-    /// after the current store was moved aside but before the backup was in
-    /// place, the store (and `VoiceMemories/Own/`, if moved aside) is moved
-    /// back without touching `VoiceMemories/Cache/`; otherwise it is removed,
-    /// as its "before restore" backup was made first.
-    static func cleanUpLeftovers(location: LibraryLocation) {
-        let fileManager = FileManager.default
-        if let names = try? fileManager.contentsOfDirectory(atPath: location.backupsFolder.path) {
+    /// A failure must reach the launch gate before SwiftData can create a
+    /// new store or open one with only some of its original companions.
+    static func cleanUpLeftovers(location: LibraryLocation) throws {
+        let fm = FileManager.default
+        if let names = try? fm.contentsOfDirectory(atPath: location.backupsFolder.path) {
             for name in names where name.hasPrefix(".incoming-") {
-                try? fileManager.removeItem(at: location.backupsFolder.appending(path: name, directoryHint: .isDirectory))
+                try? fm.removeItem(at: location.backupsFolder.appending(path: name))
             }
         }
-        guard let names = try? fileManager.contentsOfDirectory(atPath: location.folder.path) else { return }
+        let names = try fm.contentsOfDirectory(atPath: location.folder.path)
         for name in names where name.hasPrefix(".restore-staging-") {
-            try? fileManager.removeItem(at: location.folder.appending(path: name, directoryHint: .isDirectory))
+            try? fm.removeItem(at: location.folder.appending(path: name))
         }
         for name in names.sorted() where name.hasPrefix(".restore-old-") {
-            let aside = location.folder.appending(path: name, directoryHint: .isDirectory)
-            let asideStore = aside.appending(path: location.storeName)
-            let storeExistedBeforeRollback = fileManager.fileExists(atPath: location.storeURL.path)
-            let asideHasStore = fileManager.fileExists(atPath: asideStore.path)
-
-            if !storeExistedBeforeRollback, asideHasStore {
-                for item in (try? fileManager.contentsOfDirectory(atPath: aside.path)) ?? [] {
-                    if item == restoreOwnVoiceEntryName {
-                        restoreOwnVoiceFromAside(aside.appending(path: item), to: location, replaceExisting: true)
-                        continue
-                    }
-                    // Anything already in its place came from the backup (the
-                    // store goes in last), and the backup still has it.
-                    let target = location.folder.appending(path: item)
-                    if fileManager.fileExists(atPath: target.path) { try? fileManager.removeItem(at: target) }
-                    try? fileManager.moveItem(at: aside.appending(path: item), to: target)
-                }
-                MomentsLog.notice(.backup, "restore-rolled-back")
-            } else if storeExistedBeforeRollback, !asideHasStore {
-                let asideOwnVoice = aside.appending(path: restoreOwnVoiceEntryName, directoryHint: .isDirectory)
-                if pathStat(at: asideOwnVoice) != nil, pathStat(at: location.ownVoiceMemoriesFolder) == nil {
-                    restoreOwnVoiceFromAside(asideOwnVoice, to: location, replaceExisting: false)
-                }
-            }
-
-            let asideIsEmpty = (try? fileManager.contentsOfDirectory(atPath: aside.path))?.isEmpty == true
-            // Only remove a non-empty aside when the swap had already committed
-            // (both live store and aside store existed before cleanup); never
-            // discard un-restored items left by a partial or blocked rollback.
-            let committedLeftover = storeExistedBeforeRollback && asideHasStore
-            if asideIsEmpty || committedLeftover {
-                try? fileManager.removeItem(at: aside)
-            } else {
-                MomentsLog.notice(.backup, "restore-aside-retained")
-            }
+            try recover(aside: location.folder.appending(path: name), location: location)
         }
     }
 
-    private static func restoreOwnVoiceFromAside(
-        _ asideOwnVoice: URL,
-        to location: LibraryLocation,
-        replaceExisting: Bool
-    ) {
-        let fileManager = FileManager.default
-        do {
-            try validateContainedPath(location.ownVoiceMemoriesFolder, within: location.folder)
-            if pathStat(at: location.voiceMemoriesFolder) != nil, !isDirectoryNotSymlink(at: location.voiceMemoriesFolder) {
-                throw LibraryBackupError.copyFailed("library VoiceMemories path is not a directory")
-            }
-            if pathStat(at: location.ownVoiceMemoriesFolder) != nil {
-                guard replaceExisting else { return }
-                try fileManager.removeItem(at: location.ownVoiceMemoriesFolder)
-            }
-            if pathStat(at: location.voiceMemoriesFolder) == nil {
-                try fileManager.createDirectory(at: location.voiceMemoriesFolder, withIntermediateDirectories: false)
-            }
-            try fileManager.moveItem(at: asideOwnVoice, to: location.ownVoiceMemoriesFolder)
-        } catch {
-            MomentsLog.error(.backup, "restore-own-voice-rollback-failed", error: error)
+    private static func recover(aside: URL, location: LibraryLocation) throws {
+        let fm = FileManager.default
+        guard isDirectoryNotSymlink(at: aside) else { throw LibraryBackupError.notABackup }
+        let entries = Set(try fm.contentsOfDirectory(atPath: aside.path))
+        let store = location.storeName
+        let live = pathStat(at: location.storeURL) != nil
+        if live && !isRegularFileNotSymlink(at: location.storeURL) { throw LibraryBackupError.notABackup }
+        let journal: RestoreJournal
+        if entries.contains(journalName) {
+            let url = aside.appending(path: journalName)
+            guard isRegularFileNotSymlink(at: url) else { throw LibraryBackupError.notABackup }
+            journal = try JSONDecoder().decode(RestoreJournal.self, from: Data(contentsOf: url))
+            guard entries.subtracting([journalName]).isSubset(of: journal.original),
+                  journal.incoming.contains(store) else { throw LibraryBackupError.notABackup }
+        } else {
+            // Older releases moved files in directory order. A live database
+            // alone does not mean that its WAL or external files stayed put.
+            guard live || entries.contains(store) || entries.isEmpty else { throw LibraryBackupError.noStore }
+            journal = RestoreJournal(original: entries, incoming: [])
         }
+        if live && (entries.contains(store) || (entries.contains(journalName) && !journal.original.contains(store))) {
+            try retire(aside)
+            return
+        }
+        let names = journal.original.union(journal.incoming).subtracting([store])
+        for name in names.sorted() {
+            let target = try liveEntry(name, location: location)
+            if entries.contains(name) {
+                guard !isSymbolicLink(at: aside.appending(path: name)) else { throw LibraryBackupError.notABackup }
+                if pathStat(at: target) != nil {
+                    // Legacy partial rollback with two competing copies:
+                    // neither is safe to discard while the old DB is live.
+                    guard !live else { throw LibraryBackupError.copyFailed("ambiguous restore companion") }
+                    try fm.removeItem(at: target)
+                }
+                if name == restoreOwnVoiceEntryName {
+                    try fm.createDirectory(at: location.voiceMemoriesFolder, withIntermediateDirectories: true)
+                }
+                try fm.moveItem(at: aside.appending(path: name), to: target)
+            } else if journal.original.contains(name) {
+                guard pathStat(at: target) != nil, !isSymbolicLink(at: target) else {
+                    throw LibraryBackupError.copyFailed("missing restore companion")
+                }
+            } else if pathStat(at: target) != nil {
+                try fm.removeItem(at: target)
+            }
+        }
+        if entries.contains(store) {
+            guard isRegularFileNotSymlink(at: aside.appending(path: store)) else { throw LibraryBackupError.notABackup }
+            try fm.moveItem(at: aside.appending(path: store), to: location.storeURL)
+        } else if journal.original.contains(store) && !live {
+            throw LibraryBackupError.noStore
+        }
+        try retire(aside)
     }
 
     // MARK: Files
