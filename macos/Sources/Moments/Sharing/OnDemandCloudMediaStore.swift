@@ -14,9 +14,16 @@ protocol OnDemandCloudMediaBackend: Sendable {
     func fetchRecord(with id: CKRecord.ID) async throws -> CKRecord?
     func deleteRecord(with id: CKRecord.ID) async throws
     func filmMetadata(with id: CKRecord.ID) async throws -> CKRecord?
+    func repairMetadata(for ids: [CKRecord.ID]) async throws -> [CKRecord.ID: CKRecord]
 }
 
 extension OnDemandCloudMediaBackend {
+    func repairMetadata(for ids: [CKRecord.ID]) async throws -> [CKRecord.ID: CKRecord] {
+        var records: [CKRecord.ID: CKRecord] = [:]
+        for id in ids { records[id] = try await filmMetadata(with: id) }
+        return records
+    }
+
     func filmMetadata(with id: CKRecord.ID) async throws -> CKRecord? {
         try await fetchRecord(with: id)
     }
@@ -82,6 +89,24 @@ struct CloudKitOnDemandMediaBackend: OnDemandCloudMediaBackend {
 
     func filmMetadata(with id: CKRecord.ID) async throws -> CKRecord? {
         try await fetchRecord(with: id, keys: ["updatedAt"])
+    }
+
+    /// Unlike downloads, only an explicit unknown item means a repairable
+    /// absence. A lost zone, incomplete response or network error fails closed.
+    func repairMetadata(for ids: [CKRecord.ID]) async throws -> [CKRecord.ID: CKRecord] {
+        let results = try await database.records(for: ids, desiredKeys: [SyncSchema.idField])
+        return try Self.repairRecords(ids, results: results)
+    }
+
+    static func repairRecords(_ ids: [CKRecord.ID], results: [CKRecord.ID: Result<CKRecord, Error>]) throws
+        -> [CKRecord.ID: CKRecord] {
+        var records: [CKRecord.ID: CKRecord] = [:]
+        for id in ids {
+            guard let result = results[id] else { throw OnDemandCloudMediaError.backendUnavailable }
+            do { records[id] = try result.get() }
+            catch let error as CKError where error.code == .unknownItem { continue }
+        }
+        return records
     }
 
     private func fetchRecord(with id: CKRecord.ID, keys: [String]?) async throws -> CKRecord? {
@@ -520,7 +545,7 @@ actor OnDemandCloudMediaStore {
     }
 
     /// A lost acknowledgement requires a metadata lookup. On revocation read
-    /// only the timestamp so a later device's replacement is left untouched.
+    /// only the timestamp to spare replacements already visible at lookup.
     private func settleFilm(_ write: FilmWrite, file: URL, generation: UInt64,
                             confirmed: Bool, authorization: FilmAuthorization) async throws {
         guard let backend = sharedBackend, let zone = sharedZoneID,
@@ -596,22 +621,25 @@ actor OnDemandCloudMediaStore {
         await reconcileFilms(root: root, authorization: authorization)
     }
 
+    @discardableResult
     func uploadChapterFilm(
         chapterID: String,
         version: String,
         filmURL: URL,
         filmRoot: URL,
+        markedAtStart: Bool = false,
         authorization: @escaping FilmAuthorization
-    ) async throws {
+    ) async throws -> Bool {
         guard !chapterID.isEmpty, !version.isEmpty else { throw OnDemandCloudMediaError.emptyKey }
         guard Self.isNonEmptyFile(at: filmURL) else { throw OnDemandCloudMediaError.missingSourceFile }
         let key = OnDemandCloudMediaKey.filmKey(chapterID: chapterID, version: version)
-        guard pendingFilms.insert(key).inserted else { return }
+        guard pendingFilms.insert(key).inserted else { return false }
         defer { pendingFilms.remove(key) }
         let generation = configurationGeneration
         guard await authorization(chapterID) != .unavailable, generation == configurationGeneration,
               !Task.isCancelled else { throw CancellationError() }
 
+        var uploadedOwn = false
         let ownMarker = syncMarkerKey(logicalKey: key, shared: false)
         if let ownBackend, let ownZoneID, let ownNameKey, !wasFilmUploaded(ownMarker) {
             if !ownZoneEnsured {
@@ -626,29 +654,42 @@ actor OnDemandCloudMediaStore {
             )
             guard generation == configurationGeneration else { throw CancellationError() }
             markFilmUploaded(ownMarker)
+            uploadedOwn = true
         }
 
         let marker = syncMarkerKey(logicalKey: key, shared: true)
         let file = journalFile(filmRoot, key: key)
-        guard let sharedBackend, let sharedZoneID, !wasFilmUploaded(marker),
+        guard let sharedBackend, let sharedZoneID,
               !FileManager.default.fileExists(atPath: file.path),
               await filmScopeIsCurrent(), await authorization(chapterID) == .shared,
-              generation == configurationGeneration, !Task.isCancelled else { return }
+              generation == configurationGeneration, !Task.isCancelled else { return uploadedOwn }
+        let name = OnDemandCloudMediaKey.sharedRecordName(logicalKey: key)
+        if markedAtStart || wasFilmUploaded(marker) {
+            // A cold owner's local scope may predate another device's unshare.
+            // Check the Trip in this exact zone, and recheck the missing film
+            // alongside it in case another writer has already repaired it.
+            let id = CKRecord.ID(recordName: name, zoneID: sharedZoneID)
+            let tripID = CKRecord.ID(recordName: SyncRecordName.make(type: .trip, id: chapterID), zoneID: sharedZoneID)
+            let records = try await sharedBackend.repairMetadata(for: [id, tripID])
+            guard records[id] == nil, let trip = records[tripID],
+                  trip.recordType == SyncRecordType.trip.rawValue, SharingController.tripID(from: trip) == chapterID,
+                  await filmScopeIsCurrent(), await authorization(chapterID) == .shared,
+                  generation == configurationGeneration, !Task.isCancelled else { return uploadedOwn }
+        }
         let write = FilmWrite(chapter: chapterID, version: version, scope: filmScope.id,
                               zone: sharedZoneID.zoneName, owner: sharedZoneID.ownerName,
                               milliseconds: Int64((now().timeIntervalSince1970 * 1000).rounded()))
         try FileManager.default.createDirectory(at: journal(filmRoot), withIntermediateDirectories: true)
         try PropertyListEncoder().encode(write).write(to: file, options: .atomic)
         defer { scheduleFilmRetryIfNeeded(root: filmRoot, authorization: authorization) }
-        let name = OnDemandCloudMediaKey.sharedRecordName(logicalKey: key)
         try await uploadAsset(at: filmURL, logicalKey: key, space: .shared, backend: sharedBackend,
                               zoneID: sharedZoneID, recordName: name, updatedAt: write.date)
         try await settleFilm(write, file: file, generation: generation, confirmed: true, authorization: authorization)
+        return true
     }
 
-    /// Scans `folder` for local Chapter Film `.mp4` artifacts not yet marked as
-    /// uploaded and uploads each to iCloud in the background. Returns the count
-    /// of newly uploaded artifacts.
+    /// Upload missing destinations for local films, including shared copies
+    /// removed since a successful upload. Count each uploaded artifact once.
     @discardableResult
     func uploadUnsyncedFilms(
         in folder: FilmFolder,
@@ -659,29 +700,58 @@ actor OnDemandCloudMediaStore {
         let generation = configurationGeneration
         await reconcileFilms(root: folder.root, authorization: authorization)
         let artifacts = folder.localFilmArtifacts()
+        // Snapshot markers before any writes can evict one during this scan.
+        let markers = Set(defaults.stringArray(forKey: Self.uploadedFilmKeysDefaultsKey) ?? [])
+        var marked: [(FilmFolder.LocalFilmArtifact, CKRecord.ID)] = []
         var uploaded = 0
-        for artifact in artifacts {
-            if Task.isCancelled { break }
-            let logicalKey = OnDemandCloudMediaKey.filmKey(chapterID: artifact.chapterID, version: artifact.versionID)
+        func upload(_ artifact: FilmFolder.LocalFilmArtifact, markedAtStart: Bool) async {
             let check = versions[artifact.versionID] ?? authorization
-            let access = await check(artifact.chapterID)
-            guard generation == configurationGeneration else { break }
-            guard access != .unavailable else { continue }
-            let shared = access == .shared
-            let needsOwn = isOwnBackendConfigured && !wasFilmUploaded(syncMarkerKey(logicalKey: logicalKey, shared: false))
-            let needsShared = shared && isSharedBackendConfigured && !wasFilmUploaded(syncMarkerKey(logicalKey: logicalKey, shared: true))
-            guard needsOwn || needsShared else { continue }
             do {
-                try await uploadChapterFilm(
+                let didUpload = try await uploadChapterFilm(
                     chapterID: artifact.chapterID,
                     version: artifact.versionID,
                     filmURL: artifact.filmURL,
                     filmRoot: folder.root,
+                    markedAtStart: markedAtStart,
                     authorization: check
                 )
-                uploaded += 1
+                if didUpload { uploaded += 1 }
             } catch {
                 MomentsLog.error(.sharing, "ondemand-film-upload-failed", error: error)
+            }
+        }
+        for artifact in artifacts {
+            let key = OnDemandCloudMediaKey.filmKey(chapterID: artifact.chapterID, version: artifact.versionID)
+            let check = versions[artifact.versionID] ?? authorization
+            let access = await check(artifact.chapterID)
+            guard generation == configurationGeneration, !Task.isCancelled else { return uploaded }
+            guard access != .unavailable else { continue }
+            let needsOwn = isOwnBackendConfigured && !markers.contains(syncMarkerKey(logicalKey: key, shared: false))
+            let shared = access == .shared && isSharedBackendConfigured
+            let wasShared = markers.contains(syncMarkerKey(logicalKey: key, shared: true))
+            if shared, wasShared, !needsOwn, let zone = sharedZoneID {
+                let name = OnDemandCloudMediaKey.sharedRecordName(logicalKey: key)
+                marked.append((artifact, CKRecord.ID(recordName: name, zoneID: zone)))
+            } else if needsOwn || shared {
+                await upload(artifact, markedAtStart: wasShared)
+            }
+        }
+
+        // Prioritize new uploads. Batch the common case of intact shared copies
+        // and stop probing on a failed batch, including CloudKit throttling.
+        guard let backend = sharedBackend else { return uploaded }
+        for start in stride(from: 0, to: marked.count, by: 200) {
+            let batch = marked[start..<min(start + 200, marked.count)]
+            guard await filmScopeIsCurrent(), generation == configurationGeneration, !Task.isCancelled else { break }
+            do {
+                let existing = try await backend.repairMetadata(for: batch.map { $0.1 })
+                for (artifact, id) in batch where existing[id] == nil {
+                    guard generation == configurationGeneration, !Task.isCancelled else { return uploaded }
+                    await upload(artifact, markedAtStart: true)
+                }
+            } catch {
+                MomentsLog.error(.sharing, "film.repair", error: error)
+                break
             }
         }
         return uploaded
