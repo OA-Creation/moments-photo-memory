@@ -46,7 +46,9 @@ final class FilmDirector {
     /// The script bytes sent with each in-flight draw/revise job, so collecting
     /// the finished film persists the exact script alongside that version.
     private var runningScripts: [String: Data] = [:]
-    private var launchSweepPending = true
+    private var sweepTask: Task<Void, Never>?
+    private var sweepRequested = false
+    private var filmMembershipObserver: NSObjectProtocol?
     private var filmAuthorizations: [String: OnDemandCloudMediaStore.FilmAuthorization] = [:]
     private var checking: [String: UUID] = [:]
     private var answered: Set<String> = []
@@ -79,10 +81,7 @@ final class FilmDirector {
         self.cloudMediaStore = cloudMediaStore
         FilmStyle.folder = folder
         self.characters = folder.characters
-        for record in folder.records() {
-            records[record.chapterID] = record
-            if let id = record.jobID { filmAuthorizations[id] = SharingController.filmAuthorization() }
-        }
+        for record in folder.records() { records[record.chapterID] = record }
         studio.onConnectionChanged = { [weak self] link in
             guard let self else { return }
             if link == nil {
@@ -107,6 +106,8 @@ final class FilmDirector {
         watchPartner()
         Task { @MainActor [weak self] in
             await self?.scheduleUnsyncedFilmUploads()
+        }
+        Task { @MainActor [weak self] in
             await self?.studio.syncPartnerPairingIfNeeded()
         }
     }
@@ -121,26 +122,6 @@ final class FilmDirector {
     }
 
     #endif
-
-    /// Queues a single newly rendered Chapter Film `.mp4` for asynchronous
-    /// background `CKAsset` upload to iCloud.
-    private func scheduleFilmCloudUpload(chapterID: String, versionID: String, isShared: Bool) {
-        guard let authorization = filmAuthorizations[versionID] else { return }
-        let filmURL = folder.filmURL(chapterID, version: versionID)
-        let store = cloudMediaStore
-        Task.detached(priority: .utility) {
-            do {
-                try await store.uploadChapterFilm(chapterID: chapterID, version: versionID, filmURL: filmURL) { chapter in
-                    let access = await authorization(chapter)
-                    return !isShared && access == .shared ? .own : access
-                }
-            } catch is CancellationError {
-                // The account or backend changed.
-            } catch {
-                MomentsLog.error(.trips, "film.cloud-upload", error: error)
-            }
-        }
-    }
 
     /// Resolves a chapter's film `.mp4` on demand: returns the local copy when
     /// already present on this Mac, otherwise fetches it from iCloud into the
@@ -160,27 +141,38 @@ final class FilmDirector {
         )
     }
 
-    /// The account check and engine setup can finish after launch. Wait for
-    /// a configured backend before binding restored jobs and the one launch sweep.
-    private func scheduleUnsyncedFilmUploads() async {
+    /// Membership and the two backends can arrive separately. Coalesce events
+    /// during a sweep into another pass, including backend replacement mid-save.
+    func scheduleUnsyncedFilmUploads() async {
         #if DEBUG
-        if TestDataIsolationGuard.isTestProcess {
-            return
-        }
+        if TestDataIsolationGuard.isTestProcess && cloudMediaStore === OnDemandCloudMediaStore.shared { return }
         #endif
-        guard launchSweepPending else { return }
-        let store = cloudMediaStore
-        let own = await store.isOwnBackendConfigured
-        let shared = await store.isSharedBackendConfigured
-        guard launchSweepPending, own || shared, let authorization = SharingController.filmAuthorization() else { return }
-        launchSweepPending = false
-        for record in records.values {
-            if let id = record.jobID, filmAuthorizations[id] == nil { filmAuthorizations[id] = authorization }
+        if filmMembershipObserver == nil {
+            filmMembershipObserver = NotificationCenter.default.addObserver(
+                forName: .momentsFilmMembershipChanged, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in await self?.scheduleUnsyncedFilmUploads() }
+            }
         }
-        let folder = self.folder
-        Task.detached(priority: .utility) {
-            _ = await store.uploadUnsyncedFilms(in: folder, authorization: authorization)
+        sweepRequested = true
+        if let sweepTask { return await sweepTask.value }
+        let task = Task { @MainActor in
+            defer { sweepTask = nil }
+            while sweepRequested {
+                sweepRequested = false
+                let own = await cloudMediaStore.isOwnBackendConfigured
+                let shared = await cloudMediaStore.isSharedBackendConfigured
+                guard own || shared, let authorization = SharingController.filmAuthorization() else { continue }
+                // Bind restored versions once per launch, after account discovery.
+                let retained = Set(records.values.flatMap { $0.versions.map(\.id) + [$0.jobID].compactMap { $0 } })
+                filmAuthorizations = filmAuthorizations.filter { retained.contains($0.key) }
+                for id in retained where filmAuthorizations[id] == nil { filmAuthorizations[id] = authorization }
+                _ = await cloudMediaStore.uploadUnsyncedFilms(in: folder, versions: filmAuthorizations,
+                                                              authorization: authorization)
+            }
         }
+        sweepTask = task
+        await task.value
     }
 
     /// Removes film folders on disk whose chapter was permanently deleted,
@@ -230,7 +222,6 @@ final class FilmDirector {
         packed = [:]
         runningScripts = [:]
         checking = [:]
-        filmAuthorizations = [:]
         answered = []
         if characters.jobID != nil {
             var updated = characters
@@ -944,16 +935,24 @@ final class FilmDirector {
                 let fallbackSeconds: Double? = files["script.json"]
                     .flatMap { try? FilmScript(data: $0).seconds }
                     ?? folder.script(chapterID)?.seconds
-                let version = FilmChapterRecord.Version(id: job.id, style: record.style, madeAt: job.finishedAt ?? .now,
+                let historical = Self.isEarlierPartnerFilm(job, than: record)
+                let version = FilmChapterRecord.Version(id: job.id, style: historical ? (job.style ?? record.style) : record.style, madeAt: job.finishedAt ?? .now,
                                                         seconds: fallbackSeconds,
                                                         model: resolvedModel, modelLabel: resolvedLabel)
-                record.model = resolvedModel
-                record.modelLabel = resolvedLabel
+                if !historical {
+                    record.model = resolvedModel
+                    record.modelLabel = resolvedLabel
+                }
+                let shown = record.shown
                 record.jobID = nil
                 record = try folder.addVersion(version, files: files, to: record)
+                if historical {
+                    record.versions.sort { $0.madeAt > $1.madeAt }
+                    record.shown = shown
+                    try folder.save(record)
+                }
                 records[chapterID] = record
-                scheduleFilmCloudUpload(chapterID: chapterID, versionID: version.id, isShared: job.share)
-                filmAuthorizations[job.id] = nil
+                Task { @MainActor [weak self] in await self?.scheduleUnsyncedFilmUploads() }
                 // Commit the version and retire the job without suspending. Duration
                 // is optional metadata and must never restore an older chapter record.
                 Task { @MainActor [weak self] in
@@ -1106,6 +1105,8 @@ final class FilmDirector {
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     await self?.scheduleUnsyncedFilmUploads()
+                }
+                Task { @MainActor [weak self] in
                     await self?.studio.syncPartnerPairingIfNeeded()
                 }
             }
@@ -1176,31 +1177,43 @@ final class FilmDirector {
         if all.contains(where: { $0.status == .queued }) { await studio.refresh() }
     }
 
+    private static func isEarlierPartnerFilm(_ job: FilmJob, than record: FilmChapterRecord) -> Bool {
+        guard !job.mine, let finished = job.finishedAt, let latest = record.versions.first else { return false }
+        return finished < latest.madeAt
+    }
+
     /// A shared chapter's run from the other Mac: this Mac follows it too,
     /// so both see the progress, both can read the script, and both keep
     /// the film. Only the Mac that started a run answers its requests for
     /// clearer photos; a run of this Mac's own for the chapter comes first.
     private func adoptSharedRuns(_ all: [FilmJob]) {
         var adopted = false
-        for job in all.sorted(by: { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }) {
+        // Leave the active download alone. Remaining jobs stay on the relay
+        // until a later list can adopt them, one per free chapter.
+        for job in all.sorted(by: { ($0.createdAt ?? .distantPast, $0.id) > ($1.createdAt ?? .distantPast, $1.id) }) {
             guard !job.mine, job.share, let chapter = job.chapter, let kind = job.kind, kind != .character,
                   job.status != .waiting, job.status != .new, job.status != .failed,
                   !Self.wasCollected(job.id) else { continue }
             var record = records[chapter] ?? FilmChapterRecord(chapterID: chapter, title: Self.nonEmptyTitle(job.title), style: job.style ?? FilmStyle.defaultID)
-            if let running = record.jobID, running != job.id, !record.byPartner { continue }
-            guard record.jobID != job.id else { continue }
-            if let title = job.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { record.title = title }
-            if let style = job.style { record.style = style }
-            if let model = job.model {
-                record.model = model
-                record.modelLabel = studio.modelLabel(for: model)
+            guard record.jobID == nil, !packing.contains(chapter) else { continue }
+            let historical = Self.isEarlierPartnerFilm(job, than: record)
+            if historical {
+                // Backfill an older movie without replacing a newer script or the chosen film.
+                guard kind == .draw || kind == .revise, record.versions.count < folder.keptVersions else { continue }
+            } else {
+                if let title = job.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { record.title = title }
+                if let style = job.style { record.style = style }
+                if let model = job.model {
+                    record.model = model
+                    record.modelLabel = studio.modelLabel(for: model)
+                }
+                record.scriptReady = false
             }
             filmAuthorizations[job.id] = SharingController.filmAuthorization()
             record.jobID = job.id
             record.jobKind = kind
             record.byPartner = true
             record.failed = nil
-            record.scriptReady = false
             keep(record)
             adopted = true
         }
@@ -1417,6 +1430,7 @@ final class MacNotificationRouter {
 }
 
 extension Notification.Name {
+    static let momentsFilmMembershipChanged = Notification.Name("moments.filmMembershipChanged")
     static let momentsOpenPageLink = Notification.Name("moments.openPageLink")
 }
 

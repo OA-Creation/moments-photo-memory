@@ -59,11 +59,31 @@ final class SharingController {
     private(set) var preselectedTripIDs: Set<String> = []
     private(set) var preselectionRevision: Int = 0
     private(set) var sharedTripIDs: Set<String> = [] {
-        didSet { let ids = sharedTripIDs; ownerSharedTripIDsLock.withLock { $0 = ids } }
+        didSet {
+            let ids = sharedTripIDs
+            ownerSharedTripIDsLock.withLock { $0 = ids }
+            if oldValue != ids { filmMembershipChanged() }
+        }
     }
     /// Trips currently present in `moments-shared`, observed from the active
     /// shared-zone engine (covers both the owner's and the partner's devices).
-    private(set) var syncedSharedTripIDs: Set<String> = []
+    private(set) var syncedSharedTripIDs: Set<String> = [] {
+        didSet { if oldValue != syncedSharedTripIDs { filmMembershipChanged() } }
+    }
+    @ObservationIgnored private var filmMembershipReady = false
+
+    private func filmMembershipChanged() {
+        #if os(macOS)
+        NotificationCenter.default.post(name: .momentsFilmMembershipChanged, object: self)
+        #endif
+    }
+
+    private var filmScope: String {
+        let fields = [accounts?.currentAccountID, settings.role?.rawValue, settings.zoneOwnerName,
+                      settings.partnerAccountID, settings.sharingSince.map { String($0.timeIntervalSince1970) }]
+        return Self.accountMark(of: fields.map { $0 ?? "" }.joined(separator: "\u{0}"))
+    }
+
     /// All chapter IDs currently shared with the partner (never includes
     /// private own-zone chapters).
     var effectiveSharedTripIDs: Set<String> {
@@ -1533,6 +1553,7 @@ final class SharingController {
             case (.shared(isOwner: true), .owner), (.invited, .owner):
                 return live.scope.contains(tripID: chapter) ? .shared : .own
             case (.shared(isOwner: false), .participant):
+                guard controller.filmMembershipReady else { return .pending }
                 return controller.syncedSharedTripIDs.contains(chapter) ? .shared : .own
             default:
                 return .own
@@ -3179,6 +3200,7 @@ final class SharingController {
         self.privateEngine = newPrivate
         self.sharedEngine = newShared
         self.engineContextIDs = Set([newPrivate?.contextID, newShared?.contextID].compactMap { $0 })
+        if settings.role == .participant { filmMembershipReady = false }
         await syncOnDemandMediaStoreConfiguration(cloud: cloud)
 
         let enginesToStart = [newShared, newPrivate].compactMap { $0 }
@@ -3207,14 +3229,23 @@ final class SharingController {
             }
         }
         let sharedReadyLock = self.partnerSharedZoneReadyLock
-        let membershipUpdate: @Sendable (SyncSpace, Set<SyncRecordKey>) -> Void = { [weak self] space, keys in
+        let membershipUpdate: @Sendable (SyncSpace, Set<SyncRecordKey>) -> Void = { [weak self, weak eng] space, keys in
             membership.withLock { $0[space] = keys }
             if space == .shared {
                 if !keys.isEmpty { sharedReadyLock.withLock { $0 = true } }
                 let tripIDs = Set(keys.lazy.filter { $0.type == .trip }.map(\.id))
-                Task { @MainActor [weak self] in
-                    guard let self, self.syncedSharedTripIDs != tripIDs else { return }
-                    self.syncedSharedTripIDs = tripIDs
+                Task { @MainActor [weak self, weak eng] in
+                    guard let self, let eng, self.sharedEngine === eng || self.privateEngine === eng else { return }
+                    if self.syncedSharedTripIDs != tripIDs { self.syncedSharedTripIDs = tripIDs }
+                    #if os(macOS)
+                    // Initial callbacks can contain a partial or empty base. An
+                    // absent trip is not a revocation until the first fetch ends.
+                    if !self.filmMembershipReady, self.sharedEngine === eng,
+                       await eng.isZoneComplete(space: .shared), self.sharedEngine === eng {
+                        self.filmMembershipReady = true
+                        self.filmMembershipChanged()
+                    }
+                    #endif
                 }
             }
         }
@@ -3328,12 +3359,18 @@ final class SharingController {
             sharedDatabase = nil
             sharedZoneID = nil
         }
+        let scope = filmScope
         await OnDemandCloudMediaStore.shared.configure(
             ownBackend: ownZoneKey != nil ? CloudKitOnDemandMediaBackend(database: cloud.privateCloudDatabase) : nil,
             ownZoneID: ownZoneKey != nil ? ownPreviewsZoneID : nil,
             ownNameKey: ownZoneKey,
             sharedBackend: sharedDatabase.map { CloudKitOnDemandMediaBackend(database: $0) },
-            sharedZoneID: sharedZoneID
+            sharedZoneID: sharedZoneID,
+            filmScope: scope,
+            filmScopeIsCurrent: { @MainActor [weak self] in
+                guard let self else { return false }
+                return Self.current === self && self.filmScope == scope
+            }
         )
         await VoiceAudioStore.shared.configure(
             ownBackend: ownZoneKey != nil ? CloudKitVoiceAudioBackend(database: cloud.privateCloudDatabase) : nil,
@@ -4167,7 +4204,10 @@ extension SharingController {
     var testPrivateEngine: CloudSyncEngine? { privateEngine }
     var testSharedEngine: CloudSyncEngine? { sharedEngine }
 
-    func testSetSyncedSharedTripIDs(_ ids: Set<String>) { syncedSharedTripIDs = ids }
+    func testSetSyncedSharedTripIDs(_ ids: Set<String>) {
+        filmMembershipReady = true
+        syncedSharedTripIDs = ids
+    }
     func testWirePartnerSharedHandlers() async {
         guard let shared = sharedEngine else { return }
         await shared.setZoneMembershipHandler { [weak self] space, keys in

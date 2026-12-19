@@ -17,6 +17,192 @@ final class FilmRaceTests: XCTestCase {
         return root
     }
 
+    func testFailedCompensationSurvivesStoreRestart() async throws {
+        try await restartAfterRevocation(lostReply: false)
+    }
+
+    func testLostSaveReplySurvivesStoreRestart() async throws {
+        try await restartAfterRevocation(lostReply: true)
+    }
+
+    func testRevokedWriteCannotDeleteANewerCopy() async throws {
+        try await restartAfterRevocation(lostReply: false, newerCopy: true)
+    }
+
+    func testFailedDeleteRetriesWhileAppStaysOpen() async throws {
+        try await restartAfterRevocation(lostReply: false, stayOpen: true)
+    }
+
+    private func restartAfterRevocation(lostReply: Bool, newerCopy: Bool = false, stayOpen: Bool = false) async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FilmFolder(root: root)
+        _ = try folder.addVersion(.init(id: "render", style: "ink", madeAt: .now),
+                                  files: ["film.mp4": Data([1])],
+                                  to: FilmChapterRecord(chapterID: "a", title: "A", style: "ink"))
+        let membership = OSAllocatedUnfairLock(initialState: Set(["a", "b"]))
+        let own = RecordingZone()
+        let shared = RecordingZone {
+            membership.withLock { _ = $0.remove("a") }
+        }
+        let retried = XCTestExpectation(description: "failed deletion retried")
+        await shared.failNextDelete(lostReply: lostReply, onDelete: { retried.fulfill() })
+        func makeStore() -> OnDemandCloudMediaStore {
+            OnDemandCloudMediaStore(
+                cacheFolder: root, thumbnailCacheFolder: nil, defaults: defaults,
+                ownBackend: own, ownZoneID: .init(zoneName: "own", ownerName: CKCurrentUserDefaultName),
+                ownNameKey: Data(repeating: 1, count: 32), sharedBackend: shared,
+                sharedZoneID: .init(zoneName: "shared", ownerName: CKCurrentUserDefaultName),
+                initialFilmRetry: stayOpen ? .milliseconds(40) : .seconds(15)
+            )
+        }
+        let authorize: OnDemandCloudMediaStore.FilmAuthorization = { chapter in
+            membership.withLock { $0.contains(chapter) } ? .shared : .own
+        }
+        var original: OnDemandCloudMediaStore? = makeStore()
+        _ = await original?.uploadUnsyncedFilms(in: folder, authorization: authorize)
+        let saved = await shared.saved
+        XCTAssertEqual(saved.count, 1)
+        // Cleanup must run without a local movie or a missing private marker.
+        folder.removeChapter("a")
+        if stayOpen {
+            await fulfillment(of: [retried], timeout: 5)
+            let deleted = await shared.deleted
+            XCTAssertEqual(deleted, saved)
+            withExtendedLifetime(original) {}
+            return
+        }
+        original = nil
+        let other = makeStore()
+        await other.configure(sharedBackend: shared,
+                              sharedZoneID: .init(zoneName: "shared", ownerName: CKCurrentUserDefaultName),
+                              filmScope: "another-relationship")
+        _ = await other.uploadUnsyncedFilms(in: folder, authorization: authorize)
+        let wrongScope = await shared.deleted
+        XCTAssertTrue(wrongScope.isEmpty)
+        if newerCopy { await shared.replaceWithNewerCopy() }
+        _ = await makeStore().uploadUnsyncedFilms(in: folder, authorization: authorize)
+        _ = await makeStore().uploadUnsyncedFilms(in: folder, authorization: authorize)
+        let deleted = await shared.deleted
+        XCTAssertEqual(deleted, newerCopy ? [] : saved)
+    }
+
+    func testLateMembershipFillsOnlyMissingDestination() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FilmFolder(root: root)
+        _ = try folder.addVersion(.init(id: "render", style: "ink", madeAt: .now),
+                                  files: ["film.mp4": Data([1])],
+                                  to: FilmChapterRecord(chapterID: "a", title: "A", style: "ink"))
+        let member = OSAllocatedUnfairLock(initialState: false)
+        let own = RecordingZone { member.withLock { $0 = true } }
+        let shared = RecordingZone()
+        let store = OnDemandCloudMediaStore(
+            cacheFolder: root, thumbnailCacheFolder: nil, defaults: defaults,
+            ownBackend: own, ownZoneID: .init(zoneName: "own", ownerName: CKCurrentUserDefaultName),
+            ownNameKey: Data(repeating: 1, count: 32), sharedBackend: shared,
+            sharedZoneID: .init(zoneName: "shared", ownerName: CKCurrentUserDefaultName)
+        )
+        let authorize: OnDemandCloudMediaStore.FilmAuthorization = { _ in member.withLock { $0 } ? .shared : .own }
+        _ = await store.uploadUnsyncedFilms(in: folder, authorization: authorize)
+        let sharedAfterGrant = await shared.saved
+        XCTAssertEqual(sharedAfterGrant.count, 1)
+        _ = await store.uploadUnsyncedFilms(in: folder, authorization: authorize)
+        let privateIDs = await own.saved
+        XCTAssertEqual(privateIDs.count, 1)
+    }
+
+    func testParticipantMembershipAfterLaunchAndPrivateKeyAfterSharedBackend() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FilmFolder(root: root)
+        _ = try folder.addVersion(.init(id: "render", style: "ink", madeAt: .now),
+                                  files: ["film.mp4": Data([1])],
+                                  to: FilmChapterRecord(chapterID: "a", title: "A", style: "ink"))
+        let controller = SharingController()
+        let previous = SharingController.current
+        SharingController.current = controller
+        defer { SharingController.current = previous }
+        controller.testConfigureAccountSwitchState(
+            container: try MomentsPersistence.makeContainer(inMemory: true), accountID: "participant",
+            settingsStore: try SyncStateStore(folder: root.appendingPathComponent("sync")),
+            settings: .init(partnerAccountID: "owner", role: .participant, zoneOwnerName: "owner")
+        )
+        let written = expectation(description: "late membership wakes the film sweep")
+        let shared = RecordingZone { written.fulfill() }
+        let sharedID = CKRecordZone.ID(zoneName: "shared", ownerName: "owner")
+        let store = OnDemandCloudMediaStore(cacheFolder: root, thumbnailCacheFolder: nil, defaults: defaults,
+                                            sharedBackend: shared, sharedZoneID: sharedID)
+        let director = FilmDirector(studio: FilmStudio(store: FilmStandInStore(relay: FilmRelayStandIn())),
+                                    folder: folder, cloudMediaStore: store)
+        await director.scheduleUnsyncedFilmUploads()
+        let before = await shared.saved
+        XCTAssertTrue(before.isEmpty)
+        controller.testSetSyncedSharedTripIDs(["a"])
+        await fulfillment(of: [written], timeout: 5)
+        let own = RecordingZone()
+        await store.configure(
+            ownBackend: own, ownZoneID: .init(zoneName: "own", ownerName: CKCurrentUserDefaultName),
+            ownNameKey: Data(repeating: 1, count: 32), sharedBackend: shared, sharedZoneID: sharedID
+        )
+        await director.scheduleUnsyncedFilmUploads()
+        await director.scheduleUnsyncedFilmUploads()
+        let ownIDs = await own.saved
+        let sharedIDs = await shared.saved
+        XCTAssertEqual(ownIDs.count, 1)
+        XCTAssertEqual(sharedIDs.count, 1)
+    }
+
+    func testRepeatedListsKeepCurrentPartnerDownload() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = FilmFolder(root: root)
+        let relay = FilmRelayStandIn()
+        relay.outputs = [.draw: ["film.mp4": Data([2])]]
+        let gate = ResponseGate(component: "film.mp4")
+        let studio = FilmStudio(store: DelayedStore(base: FilmStandInStore(relay: relay), gate: gate))
+        try await studio.join(relay.invite(owner: false))
+        let owner = FilmStudio(store: FilmStandInStore(relay: relay))
+        try await owner.join(relay.invite(owner: true))
+        let client = try XCTUnwrap(owner.client())
+        func render() async throws -> String {
+            let job = try await client.createJob(.init(kind: .draw, chapter: "a", share: true))
+            _ = try await client.uploadPackage(job: job.id, package: Data([1]))
+            for _ in 0..<6 { _ = try await client.job(job.id) }
+            return job.id
+        }
+        let older = try await render()
+        let newest = try await render()
+        var active = FilmChapterRecord(chapterID: "a", title: "A", style: "ink", jobID: newest, jobKind: .draw)
+        active.byPartner = true
+        try folder.save(active)
+        let director = FilmDirector(studio: studio, folder: folder, pollInterval: .seconds(60))
+        defer { director.handleDisconnect() }
+        let download = Task { await director.check() }
+        await fulfillment(of: [gate.entered], timeout: 5)
+        await director.lookForPartnersFilms()
+        await director.lookForPartnersFilms()
+        await director.check()
+        await gate.release.signal()
+        await download.value
+        XCTAssertEqual(gate.requests.withLock { $0 }, 1)
+        XCTAssertEqual(director.records["a"]?.versions.map(\.id), [newest])
+        XCTAssertEqual(director.revision, 1)
+        await director.lookForPartnersFilms()
+        await director.check()
+        XCTAssertEqual(director.records["a"]?.versions.map(\.id), [newest, older])
+        XCTAssertEqual(folder.record("a")?.shownVersion?.id, newest)
+    }
+
     func testUnsharingDuringPrivateUploadPreventsSharedWrite() async throws {
         try await revokeDuringUpload(sharedSave: false)
     }
@@ -80,7 +266,7 @@ final class FilmRaceTests: XCTestCase {
             ownNameKey: Data(repeating: 1, count: 32), sharedBackend: old, sharedZoneID: sharedID
         )
         do {
-            try await cloud.uploadChapterFilm(chapterID: "a", version: "render", filmURL: file) { _ in .shared }
+            try await cloud.uploadChapterFilm(chapterID: "a", version: "render", filmURL: file, filmRoot: root) { _ in .shared }
             XCTFail("Reconfiguration should cancel the old upload")
         } catch is CancellationError {}
         let oldWrites = await old.saved
@@ -118,6 +304,14 @@ final class FilmRaceTests: XCTestCase {
     }
 
     func testUnsharedBeforeRenderReturnsKeepsOnlyPrivateCopy() async throws {
+        try await changeScopeWhileRendering(shareOnReturn: false)
+    }
+
+    func testSharingBeforePrivateRenderReturnsUploadsBothCopies() async throws {
+        try await changeScopeWhileRendering(shareOnReturn: true)
+    }
+
+    private func changeScopeWhileRendering(shareOnReturn: Bool) async throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let container = try MomentsPersistence.makeContainer(inMemory: true)
@@ -132,19 +326,18 @@ final class FilmRaceTests: XCTestCase {
                 settings: .init(scope: .selectedTrips(ids), partnerAccountID: "partner", role: .owner)
             )
         }
-        select(["a", "b"])
+        select(shareOnReturn ? ["b"] : ["a", "b"])
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let saved = expectation(description: "private copy saved")
-        let leaked = expectation(description: "no shared copy")
-        leaked.isInverted = true
+        let shared = RecordingZone()
         let cloud = OnDemandCloudMediaStore(
             cacheFolder: root, thumbnailCacheFolder: nil, defaults: defaults,
             ownBackend: RecordingZone { saved.fulfill() },
             ownZoneID: .init(zoneName: "own", ownerName: CKCurrentUserDefaultName),
             ownNameKey: Data(repeating: 1, count: 32),
-            sharedBackend: RecordingZone { leaked.fulfill() },
+            sharedBackend: shared,
             sharedZoneID: .init(zoneName: "shared", ownerName: CKCurrentUserDefaultName)
         )
         let folder = FilmFolder(root: root)
@@ -154,18 +347,20 @@ final class FilmRaceTests: XCTestCase {
         let studio = FilmStudio(store: DelayedStore(base: FilmStandInStore(relay: relay), gate: gate))
         try await studio.join(relay.invite(owner: true))
         let client = try XCTUnwrap(studio.client())
-        let job = try await client.createJob(.init(kind: .draw, chapter: "a", share: true))
+        let job = try await client.createJob(.init(kind: .draw, chapter: "a", share: !shareOnReturn))
         _ = try await client.uploadPackage(job: job.id, package: Data([1]))
         for _ in 0..<6 { _ = try await client.job(job.id) }
         try folder.save(FilmChapterRecord(chapterID: "a", title: "A", style: "ink", jobID: job.id, jobKind: .draw))
         let director = FilmDirector(studio: studio, folder: folder, cloudMediaStore: cloud)
         let check = Task { await director.check() }
         await fulfillment(of: [gate.entered], timeout: 5)
-        select(["b"])
+        select(shareOnReturn ? ["a", "b"] : ["b"])
         await gate.release.signal()
         await check.value
         await fulfillment(of: [saved], timeout: 5)
-        await fulfillment(of: [leaked], timeout: 0.2)
+        await director.scheduleUnsyncedFilmUploads()
+        let sharedIDs = await shared.saved
+        XCTAssertEqual(sharedIDs.count, shareOnReturn ? 1 : 0)
     }
 
     func testLate404DoesNotRetireReplacement() async throws {
@@ -223,15 +418,37 @@ final class FilmRaceTests: XCTestCase {
 private actor RecordingZone: OnDemandCloudMediaBackend {
     private(set) var saved: [CKRecord.ID] = []
     private(set) var deleted: [CKRecord.ID] = []
-    func deleteRecord(with id: CKRecord.ID) { deleted.append(id) }
+    private var records: [CKRecord.ID: CKRecord] = [:]
+    private var failDelete = false
+    private var loseReply = false
+    func replaceWithNewerCopy() {
+        for record in records.values { record["updatedAt"] = Date.distantFuture as NSDate }
+    }
+    private var onDelete: (@Sendable () -> Void)?
+    func failNextDelete(lostReply: Bool, onDelete: @escaping @Sendable () -> Void) {
+        self.onDelete = onDelete
+        failDelete = true
+        loseReply = lostReply
+    }
+    func deleteRecord(with id: CKRecord.ID) throws {
+        if failDelete {
+            failDelete = false
+            throw URLError(.notConnectedToInternet)
+        }
+        records[id] = nil
+        deleted.append(id)
+        onDelete?()
+    }
     let onSave: @Sendable () async -> Void
     init(onSave: @escaping @Sendable () async -> Void = {}) { self.onSave = onSave }
     func ensureZone(_ zoneID: CKRecordZone.ID) {}
-    func saveRecord(_ record: CKRecord) async {
+    func saveRecord(_ record: CKRecord) async throws {
+        records[record.recordID] = record
         saved.append(record.recordID)
         await onSave()
+        if loseReply { throw URLError(.networkConnectionLost) }
     }
-    func fetchRecord(with id: CKRecord.ID) -> CKRecord? { nil }
+    func fetchRecord(with id: CKRecord.ID) -> CKRecord? { records[id] }
 }
 
 private actor Signal {
