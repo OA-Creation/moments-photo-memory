@@ -720,14 +720,14 @@ private struct MacRecentContentView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("recent.unwritten.heading")
 
-            ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(unwrittenChapters) { chapter in
-                        unwrittenCard(chapter)
-                    }
+            // A vertical grid of 3–4 columns (maple, 2026-12-19, option B), so
+            // every card is reached by scrolling the page down; the iPhone keeps
+            // its horizontal row.
+            RecentUnwrittenGridLayout {
+                ForEach(unwrittenChapters) { chapter in
+                    unwrittenCard(chapter)
                 }
             }
-            .scrollIndicators(.never)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("recent.unwritten")
@@ -746,7 +746,7 @@ private struct MacRecentContentView: View {
                         Rectangle().fill(Paper.well)
                     }
                 }
-                .frame(width: 220, height: 165)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 LinearGradient(
                     colors: [.clear, Paper.shadow.opacity(0.68)],
@@ -761,7 +761,7 @@ private struct MacRecentContentView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
             }
-            .frame(width: 220, height: 165)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipShape(shape)
             .contentShape(shape)
         }
@@ -979,5 +979,28 @@ private struct MacRecentContentView: View {
         }
         let unwritten = RecentFeed.build(activities: [], chapters: chapterInputs).unwritten
         return MacRecentSectionBuilder.Output(onThisDayEntries: onThisDayEntries, unwrittenChapters: unwritten)
+    }
+}
+
+/// Places the Recent page's "Not written yet" cards in a vertical grid whose
+/// column count and card size come from `RecentUnwrittenGrid`, measured from
+/// the width the page offers, so the first frame already has its final layout.
+struct RecentUnwrittenGridLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? CGFloat(RecentUnwrittenGrid.maxColumns) * 220
+        let grid = RecentUnwrittenGrid(availableWidth: Double(width))
+        return CGSize(width: width, height: CGFloat(grid.height(for: subviews.count)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let grid = RecentUnwrittenGrid(availableWidth: Double(bounds.width))
+        let size = ProposedViewSize(width: CGFloat(grid.cardWidth), height: CGFloat(grid.cardHeight))
+        for index in subviews.indices {
+            let origin = grid.origin(at: index)
+            subviews[index].place(
+                at: CGPoint(x: bounds.minX + CGFloat(origin.x), y: bounds.minY + CGFloat(origin.y)),
+                proposal: size
+            )
+        }
     }
 }
