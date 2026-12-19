@@ -157,6 +157,10 @@ public final class SyncCoordinator {
 
     private func forgetRemovalLink(_ key: SyncRecordKey) {
         guard removalWriter != nil else { return }
+        if key.type == .mediaItem, removalLinks.moveSources?.removeValue(forKey: key.id) != nil {
+            if removalLinks.moveSources?.isEmpty == true { removalLinks.moveSources = nil }
+            removalLinksDirty = true
+        }
         for trip in Array(removalLinks.byTrip.keys) where removalLinks.byTrip[trip]?.remove(key) != nil {
             if removalLinks.byTrip[trip]?.isEmpty == true { removalLinks.byTrip[trip] = nil }
             removalLinksDirty = true
@@ -2048,6 +2052,14 @@ public final class SyncCoordinator {
             return nil
         }
         if landsOnOwnUnsharedPhoto(server) { return nil }
+        // A zone-only removal is not a local deletion. Let a remote move
+        // update an unchanged phone copy through the normal fetch path.
+        // The writer rechecks the new membership before the next send.
+        if removalWriter != nil, key.type == .mediaItem, authorizedZoneRemovals.contains(key),
+           let base, base.string("tripID") != server.string("tripID"),
+           let mine = local.record(for: key), Self.comparable(mine) == Self.comparable(base) {
+            discardPending(key)
+        }
         let catchingUp = state.isCatchingUpAfterRestore
         let mine: SyncRecord? = catchingUp ? local.record(for: key) : nil
         // Gone from here with something the zone took out while catching

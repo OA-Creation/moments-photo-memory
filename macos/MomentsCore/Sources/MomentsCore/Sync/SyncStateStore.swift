@@ -643,10 +643,13 @@ public final class SyncStateStore {
     }
 
     // Account and zone are scoped by the engine folder. Keep only record
-    // keys, never the photos or coordinates giving rise to a removal.
+    // keys and version digests, never the photos or coordinates giving rise to a removal.
     struct PhoneRemovalLinks: Codable, Equatable {
         var epoch: Int64
         var byTrip: [String: Set<SyncRecordKey>]
+        // Optional for queues written before converted moves were tracked.
+        // Photo ID -> server version the pending local move was based on.
+        var moveSources: [String: UInt64]? = nil
     }
 
     func loadPhoneRemovalLinks() -> PhoneRemovalLinks? {

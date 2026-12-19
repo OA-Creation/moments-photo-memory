@@ -563,6 +563,10 @@ public final class PhoneSyncWriter {
     // Keep those edits queued so a move or re-share can release them.
     private(set) var heldRemovalSaves = Set<SyncRecordKey>()
     private var inputsChanged = false
+    // A restarted queue cannot distinguish a dispatched first save from
+    // an unsent one. Only indirect dependencies lose their chapter anchor
+    // when the pending photos and joins are discarded.
+    private var restoredDependencies = Set<SyncPendingChange>()
     private(set) var removalGraphBuilds = 0
 
     public init(
@@ -593,6 +597,13 @@ public final class PhoneSyncWriter {
         if case .shared = zone, libraryWritePolicy.isOwner, libraryWritePolicy.isEnabled,
            coordinator.database == .privateDatabase, coordinator.space == .shared {
             coordinator.removalWriter = self
+            for key in coordinator.pending.keys(for: .save) {
+                switch key.type {
+                case .place, .tag, .userGroup:
+                    if let change = coordinator.pending.pending(key) { restoredDependencies.insert(change) }
+                default: break
+                }
+            }
         }
     }
 
@@ -705,8 +716,8 @@ public final class PhoneSyncWriter {
               coordinator.database == .privateDatabase, coordinator.space == .shared else { return [] }
         let targetTrips = tripIDs.intersection(rule.libraryWritePolicy.ownerSharedTripIDs)
         guard !targetTrips.isEmpty else { return [] }
-        if !heldRemovalSaves.isEmpty { inputsChanged = true }
-        removedTrips.subtract(targetTrips)
+        let restoring = !removedTrips.isDisjoint(with: targetTrips)
+        if ownerRemovalScope == nil { removedTrips.subtract(targetTrips) }
         let eligible = localRecords.filter {
             if $0.type == .mediaItem { return rule.isOwnMediaItem($0) }
             if $0.type == .previewAsset { return rule.hasValidPreviewAsset($0) }
@@ -723,6 +734,15 @@ public final class PhoneSyncWriter {
                 coordinator.localRecordChanged(key)
                 if coordinator.isQueuedToSave(key) { queued.insert(key) }
             }
+        }
+        // Revoke even records absent from this snapshot. With a provider,
+        // leave the cached IDs intact until refresh compares the live scope.
+        if restoring || !heldRemovalSaves.isEmpty || !coordinator.authorizedZoneRemovals.isEmpty {
+            if ownerRemovalScope == nil && removedTrips.isEmpty && restoring {
+                coordinator.cancelZoneRemovals(except: [])
+                coordinator.updateRemovalLinks(.init(epoch: removalEpoch, byTrip: [:]))
+            }
+            refreshRemovals()
         }
         return queued
     }
@@ -751,6 +771,19 @@ public final class PhoneSyncWriter {
                   let row = record ?? coordinator.local.record(for: key),
                   let id = row.string(key.type == .mediaItem ? "tripID" : "scopeKey") {
             inputsChanged = removedTrips.contains(id)
+        } else if let record {
+            // A late preview, memory or reply may be the only server row
+            // left. Follow the same missing parents as applyRemovals.
+            var frontier = record.anchorKeys()
+            var seen = Set<SyncRecordKey>()
+            while let parent = frontier.popLast() {
+                guard seen.insert(parent).inserted, parent.type != .dailyMoment else { continue }
+                if parent.type == .trip {
+                    if removedTrips.contains(parent.id) { inputsChanged = true; return }
+                } else if let row = coordinator.state.base(for: parent) ?? coordinator.local.record(for: parent) {
+                    frontier.append(contentsOf: row.anchorKeys())
+                }
+            }
         }
     }
 
@@ -816,6 +849,7 @@ public final class PhoneSyncWriter {
         for (trip, keys) in links {
             for key in keys where key.type == .mediaItem && coordinator.authorizedZoneRemovals.contains(key) {
                 guard let base = baseByKey[key], base.string("tripID") != trip,
+                      let source = old.moveSources?[key.id], source == SyncCoordinator.comparableDigest(base),
                       let local = coordinator.local.record(for: key), local.string("tripID") == trip,
                       rule.isOwnMediaItem(local) else { continue }
                 graph[key] = local
@@ -873,7 +907,11 @@ public final class PhoneSyncWriter {
                 return !isProtected(record)
             }
             dropAll.formUnion(candidates)
-            let known = candidates.filter { baseByKey[$0] != nil || sent.contains($0) }
+            let known = candidates.filter { key in
+                if baseByKey[key] != nil || sent.contains(key) { return true }
+                guard let change = coordinator.pending.pending(key) else { return false }
+                return restoredDependencies.contains(change)
+            }
             if !known.isEmpty { links[id, default: []].formUnion(known) }
         }
         for id in Array(links.keys) {
@@ -885,7 +923,17 @@ public final class PhoneSyncWriter {
             links[id] = retained.isEmpty ? nil : retained
             dropAll.formUnion(retained)
         }
-        coordinator.updateRemovalLinks(.init(epoch: removalEpoch, byTrip: links))
+        // Only an actual save converted to a delete can override a kept
+        // server parent. A stale phone copy alone is never evidence of a move.
+        var moveSources = [String: UInt64]()
+        for key in dropAll where key.type == .mediaItem {
+            guard let base = baseByKey[key], let row = graph[key],
+                  let trip = row.string("tripID"), links[trip]?.contains(key) == true,
+                  base.string("tripID") != trip, rule.isOwnMediaItem(row) else { continue }
+            moveSources[key.id] = SyncCoordinator.comparableDigest(base)
+        }
+        coordinator.updateRemovalLinks(.init(epoch: removalEpoch, byTrip: links,
+                                             moveSources: moveSources.isEmpty ? nil : moveSources))
         heldRemovalSaves = needsCompleteRead ? dropAll.intersection(pendingSaveKeys) : []
         for key in pendingSaveKeys where dropAll.contains(key) {
             coordinator.discardUnsentSave(key)
