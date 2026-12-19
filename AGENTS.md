@@ -242,7 +242,7 @@ Do not state why something is slow or failing until the cause is checked.
   Observation notes and screenshots of the owner's library stay outside the repository.
 - Original photos are downloaded from iCloud only when the owner opens a large view or plays a video.
   One exception (owner, 2026-12-05): while packing a chapter film, a clear copy that is not on the Mac may be fetched from iCloud once at 2048 px, never the original.
-  A second exception (2026-12-19, the annual album PDF bug; owner's confirmation pending): while saving a memory book PDF the person started, each placed photo may be fetched from iCloud Photos at its frame's size at 300 dpi (at most 4096 px, `MemoryBookPrintSize`), only through PhotoKit, with progress and a stop button; nothing is uploaded.
+  A second exception (owner, 2026-12-19, via cola: the annual album PDF bug): while saving a memory book PDF the person started, each placed photo may be fetched from iCloud Photos at its frame's size at 300 dpi (at most 4096 px, `MemoryBookPrintSize`), only through PhotoKit, with progress and a stop button; nothing is uploaded.
   Face scanning, burst detection and every other background job use only images already on the device.
   Missing a very small face is an accepted cost.
 - Face-scanning changes live in one task at a time; two implementers never edit them concurrently.
