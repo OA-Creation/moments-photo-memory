@@ -12,9 +12,11 @@ struct ChapterCardRow: View {
     /// Non-trip chapter kind label (e.g. Celebration / Daily life), if any.
     var kindLabel: String? = nil
 
+    @Environment(PhonePeople.self) private var people: PhonePeople?
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
 
     var body: some View {
         let stackedVertically: Bool = dynamicTypeSize >= .xxLarge
@@ -49,6 +51,16 @@ struct ChapterCardRow: View {
                 .foregroundStyle(Paper.ink)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if let greyLine = ownerGreyLine {
+                Text(verbatim: greyLine)
+                    .font(.caption2)
+                    .foregroundStyle(Paper.muted)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: dynamicTypeSize.isAccessibilitySize)
+                    .accessibilityIdentifier("chapters.card.ownerName")
+            }
 
             ChapterDashedRule()
                 .padding(.vertical, 2)
@@ -182,8 +194,17 @@ struct ChapterCardRow: View {
         return parts.joined(separator: " · ")
     }
 
+    private var ownerGreyLine: String? {
+        guard card.isAliased else { return nil }
+        let ownerName = PhoneChapterAliasOwnerName.resolve(partnerName: partnerName, people: people?.people)
+        return ChapterDisplayTitleResolver.localizedOwnerGreyLine(real: card.realName, ownerDisplayName: ownerName)
+    }
+
     private var accessibilitySummary: String {
         var parts: [String] = [card.name]
+        if let greyLine = ownerGreyLine {
+            parts.append(greyLine)
+        }
         if let dateLine = formattedDateLine {
             parts.append(dateLine)
         }

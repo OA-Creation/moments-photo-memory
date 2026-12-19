@@ -90,6 +90,32 @@ final class ChaptersTourUITests: PhoneTourCase {
             missing("09", "篇章 · 年度回顾与三组自动专题", "「篇章」顶部没有「书架 | 回顾」切换")
             missing("10", "自动专题 · 两人都收藏", "「篇章」顶部没有「书架 | 回顾」切换")
         }
+        if app.state != .notRunning { app.terminate() }
+        launch(
+            language: language,
+            more: [
+                "-MomentsCoupleRituals", "NO",
+                "-MomentsPhoneUITestPartnerAlias",
+                "-moments.people.partnerName", "小林",
+                "-MomentsPhoneUITestPartnerAliasSeed", "journeyC", "和阿川的第一次秋游",
+            ]
+        )
+        if openTab("tab.chapters"), let card = find("chapters.card", timeout: 5) {
+            card.press(forDuration: 1.2)
+            let menuLabel = language.hasPrefix("zh") ? "只给自己改名…" : "Rename for me…"
+            let renameForMe = app.buttons[menuLabel].firstMatch.waitForExistence(timeout: 5)
+                ? app.buttons[menuLabel].firstMatch
+                : app.buttons.matching(identifier: "chapters.card.menu.renameForMe").firstMatch
+            if renameForMe.exists {
+                renameForMe.tap()
+                shot("11", "对方只给自己改名面板与备注名卡片", when: "chapter.alias.sheet", else: "点「只给自己改名…」后没有弹出改名面板")
+                if let closeBtn = find("chapter.alias.close", timeout: 3) { closeBtn.tap() }
+            } else {
+                missing("11", "对方只给自己改名面板与备注名卡片", "对方长按收到的共享篇章没有看到「只给自己改名…」")
+            }
+        } else {
+            missing("11", "对方只给自己改名面板与备注名卡片", "对方模式下未能打开篇章列表")
+        }
         finish()
     }
 }
