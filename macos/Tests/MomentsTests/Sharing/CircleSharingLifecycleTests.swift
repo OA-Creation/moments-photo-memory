@@ -28,7 +28,7 @@ final class CircleSharingLifecycleTests: XCTestCase {
     // MARK: - Fake CloudKit Transport
 
     @MainActor
-    private final class FakeCircleCloud: CircleSharingCloud {
+    final class FakeCircleCloud: CircleSharingCloud {
         var createdZones: [(zoneID: CKRecordZone.ID, title: String)] = []
         var fetchedShares: [(zoneID: CKRecordZone.ID, title: String)] = []
         var acceptedCount = 0
