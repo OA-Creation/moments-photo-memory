@@ -448,7 +448,7 @@ enum LibraryBackup {
             let manifest = try validate(backupFolder, schemaVersion: schemaVersion)
             let staging = location.folder.appending(path: ".restore-staging-\(UUID().uuidString)")
             defer { try? fileManager.removeItem(at: staging) }
-            try stageBackup(backupFolder, in: staging, location: location)
+            try stageBackup(backupFolder, manifest: manifest, in: staging, location: location)
             if fileManager.fileExists(atPath: location.storeURL.path) {
                 try makeBackup(.beforeRestore, location: location, defaults: defaults, now: now, schemaVersion: lastOpenedSchema(location) ?? schemaVersion, protecting: protected)
             }
@@ -516,13 +516,28 @@ enum LibraryBackup {
     /// Validate a separate copy: opening SwiftData can migrate the database,
     /// checkpoint its WAL and keep files open beyond the container's lifetime.
     /// The bytes installed below come from the unchanged staging directory.
-    private static func validateStore(in staging: URL, location: LibraryLocation) throws {
+    private static func validateStore(in staging: URL, manifest: BackupManifest, location: LibraryLocation) throws {
         let fm = FileManager.default
         let probe = location.folder.appending(path: ".restore-staging-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: probe) }
         try fm.copyItem(at: staging, to: probe)
         let url = probe.appending(path: location.storeName)
+        // copyDatabase makes self-contained DELETE-mode archives. With a
+        // WAL-mode checkpoint alone even matching counts cannot prove that
+        // the latest edits survived. Check before SQLite creates sidecars.
+        if !isRegularFileNotSymlink(at: URL(fileURLWithPath: url.path + "-wal")) {
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            guard let header = try file.read(upToCount: 20), header.count == 20, header.suffix(2) == Data([1, 1]) else {
+                throw LibraryBackupError.notABackup
+            }
+        }
         try checkIntegrity(at: url)
+        let counts = countRows(in: url)
+        guard manifest.photoCount == nil || manifest.photoCount == counts.photos,
+              manifest.memoryCount == nil || manifest.memoryCount == counts.memories else {
+            throw LibraryBackupError.notABackup
+        }
         let metadata = try NSPersistentStoreCoordinator.metadataForPersistentStore(
             ofType: NSSQLiteStoreType, at: url, options: nil
         )
@@ -532,7 +547,47 @@ enum LibraryBackup {
               ["MediaItem", "Memory", "Favorite", "Trip"].allSatisfy({ hashes[$0] != nil }) else {
             throw LibraryBackupError.notABackup
         }
-        _ = try MomentsPersistence.makeContainer(url: url)
+        let container = try MomentsPersistence.makeContainer(url: url)
+        try withExtendedLifetime(container) {
+            try checkExternalData(at: url, support: probe.appending(path: location.supportName))
+        }
+    }
+
+    /// Opening a container doesn't fault in external fields. Read the two
+    /// external attributes from the migrated snapshot without materializing
+    /// faces. Core Data stores a file reference as 0x02, UUID, NUL. Inline
+    /// values need no support directory. Never use an unchecked path from SQL.
+    private static func checkExternalData(at url: URL, support: URL) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            throw LibraryBackupError.notABackup
+        }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        let sql = "SELECT ZEMBEDDING, ZCROPDATA FROM ZFACEOBSERVATION"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            throw LibraryBackupError.notABackup
+        }
+        let directory = support.appending(path: "_EXTERNAL_DATA")
+        while true {
+            let step = sqlite3_step(statement)
+            if step == SQLITE_DONE { return }
+            guard step == SQLITE_ROW else { throw LibraryBackupError.notABackup }
+            for column: Int32 in 0...1 {
+                guard let bytes = sqlite3_column_blob(statement, column) else { continue }
+                let value = UnsafeRawBufferPointer(start: bytes, count: Int(sqlite3_column_bytes(statement, column)))
+                guard value.first == 2 else { continue }
+                guard value.count == 38, value.last == 0 else {
+                    throw LibraryBackupError.notABackup
+                }
+                let name = String(decoding: value.dropFirst().dropLast(), as: UTF8.self)
+                guard UUID(uuidString: name) != nil,
+                      isRegularFileNotSymlink(at: directory.appending(path: name)) else {
+                    throw LibraryBackupError.notABackup
+                }
+            }
+        }
     }
 
     private static func checkIntegrity(at url: URL) throws {
@@ -551,7 +606,7 @@ enum LibraryBackup {
         }
     }
 
-    private static func stageBackup(_ backupFolder: URL, in staging: URL, location: LibraryLocation) throws {
+    private static func stageBackup(_ backupFolder: URL, manifest: BackupManifest, in staging: URL, location: LibraryLocation) throws {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
         // SHM is a transient index and is rebuilt from the WAL.
@@ -568,7 +623,7 @@ enum LibraryBackup {
             try fileManager.copyItem(at: backupSupport, to: support)
             try rejectLinks(in: support)
         }
-        try validateStore(in: staging, location: location)
+        try validateStore(in: staging, manifest: manifest, location: location)
 
         // Stage own voice recordings (`VoiceMemories/Own/`) into the same
         // volume's staging folder before touching the live library, validating
@@ -628,6 +683,7 @@ enum LibraryBackup {
     private struct RestoreJournal: Codable {
         let original: Set<String>
         let incoming: Set<String>
+        var installing = false
     }
 
     private static let journalName = "restore.json"
@@ -662,7 +718,7 @@ enum LibraryBackup {
         if incoming.contains(restoreOwnVoiceEntryName), isDirectoryNotSymlink(at: location.ownVoiceMemoriesFolder) {
             original.insert(restoreOwnVoiceEntryName)
         }
-        let journal = RestoreJournal(original: original, incoming: incoming)
+        var journal = RestoreJournal(original: original, incoming: incoming)
         // Publish the journal together with the aside. If writing it fails
         // or is interrupted, only disposable staging files are left behind.
         let prepared = staging.appending(path: "aside")
@@ -677,6 +733,10 @@ enum LibraryBackup {
             for name in original.sorted() where name != store {
                 try move(liveEntry(name, location: location), aside.appending(path: name))
             }
+            // Until this phase ends every original must be in the aside.
+            // A live WAL during installation can only be the incoming one.
+            journal.installing = true
+            try JSONEncoder().encode(journal).write(to: aside.appending(path: journalName), options: .atomic)
             for name in incoming.sorted() where name != store {
                 let target = try liveEntry(name, location: location)
                 if name == restoreOwnVoiceEntryName {
@@ -726,7 +786,7 @@ enum LibraryBackup {
         let store = location.storeName
         let live = pathStat(at: location.storeURL) != nil
         if live && !isRegularFileNotSymlink(at: location.storeURL) { throw LibraryBackupError.notABackup }
-        let journal: RestoreJournal
+        var journal: RestoreJournal
         if entries.contains(journalName) {
             let url = aside.appending(path: journalName)
             guard isRegularFileNotSymlink(at: url) else { throw LibraryBackupError.notABackup }
@@ -743,8 +803,20 @@ enum LibraryBackup {
             try retire(aside)
             return
         }
-        let names = journal.original.union(journal.incoming).subtracting([store])
-        for name in names.sorted() {
+        if journal.installing {
+            guard journal.original.isSubset(of: entries) else {
+                throw LibraryBackupError.copyFailed("missing original during restore")
+            }
+            // Remove *all* incoming companions before returning any originals.
+            // A restart repeats this loop or sees only original files live.
+            for name in journal.incoming.sorted() where name != store {
+                let target = try liveEntry(name, location: location)
+                if pathStat(at: target) != nil { try fm.removeItem(at: target) }
+            }
+            journal.installing = false
+            try JSONEncoder().encode(journal).write(to: aside.appending(path: journalName), options: .atomic)
+        }
+        for name in journal.original.sorted() where name != store {
             let target = try liveEntry(name, location: location)
             if entries.contains(name) {
                 guard !isSymbolicLink(at: aside.appending(path: name)) else { throw LibraryBackupError.notABackup }
@@ -758,12 +830,10 @@ enum LibraryBackup {
                     try fm.createDirectory(at: location.voiceMemoriesFolder, withIntermediateDirectories: true)
                 }
                 try fm.moveItem(at: aside.appending(path: name), to: target)
-            } else if journal.original.contains(name) {
+            } else {
                 guard pathStat(at: target) != nil, !isSymbolicLink(at: target) else {
                     throw LibraryBackupError.copyFailed("missing restore companion")
                 }
-            } else if pathStat(at: target) != nil {
-                try fm.removeItem(at: target)
             }
         }
         if entries.contains(store) {

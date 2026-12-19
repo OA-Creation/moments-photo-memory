@@ -195,6 +195,153 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(faces.first?.cropData, crop)
     }
 
+    private func currentWALSnapshot(_ id: String, in directory: URL) throws {
+        let fm = FileManager.default
+        let source = folder.appending(path: UUID().uuidString).appending(path: "Moments.store")
+        let container = try MomentsPersistence.makeContainer(url: source)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(source.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil), SQLITE_OK)
+        container.mainContext.insert(MediaItem(id: id))
+        try container.mainContext.save()
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        for suffix in ["", "-wal"] {
+            let target = directory.appending(path: "Moments.store" + suffix)
+            if fm.fileExists(atPath: target.path) { try fm.removeItem(at: target) }
+            try fm.copyItem(at: URL(fileURLWithPath: source.path + suffix), to: target)
+        }
+    }
+
+    func testIncomingWALCannotStandInForLostOriginalDuringRollback() throws {
+        let fm = FileManager.default
+        let staging = folder.appending(path: ".restore-staging-new")
+        try currentWALSnapshot("old", in: folder)
+        try currentWALSnapshot("new", in: staging)
+        try fm.createDirectory(at: location.ownVoiceMemoriesFolder, withIntermediateDirectories: true)
+        try fm.createDirectory(at: staging.appending(path: LibraryBackup.restoreOwnVoiceEntryName), withIntermediateDirectories: false)
+        let parked = folder.appending(path: "parked")
+        var originalWAL: URL?
+        XCTAssertThrowsError(try LibraryBackup.swapIn(staging: staging, location: location) { from, to in
+            if to.path == location.storeURL.path {
+                try fm.moveItem(at: XCTUnwrap(originalWAL), to: parked)
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try fm.moveItem(at: from, to: to)
+            if from.path == location.storeURL.path + "-wal" { originalWAL = to }
+        })
+        XCTAssertTrue(fm.fileExists(atPath: parked.path))
+        for _ in 0..<2 {
+            XCTAssertThrowsError(try LibraryBackup.cleanUpLeftovers(location: location))
+            XCTAssertFalse(fm.fileExists(atPath: location.storeURL.path))
+        }
+        let wal = try XCTUnwrap(originalWAL)
+        try fm.moveItem(at: parked, to: wal)
+        // Interrupt again after the original WAL returns but before the
+        // database does. The next launch must keep that WAL this time.
+        let voice = wal.deletingLastPathComponent().appending(path: LibraryBackup.restoreOwnVoiceEntryName)
+        try fm.moveItem(at: voice, to: parked)
+        try fm.createSymbolicLink(at: voice, withDestinationURL: parked)
+        XCTAssertThrowsError(try LibraryBackup.cleanUpLeftovers(location: location))
+        XCTAssertFalse(fm.fileExists(atPath: wal.path))
+        XCTAssertTrue(fm.fileExists(atPath: location.storeURL.path + "-wal"))
+        XCTAssertFalse(fm.fileExists(atPath: location.storeURL.path))
+        try fm.removeItem(at: voice)
+        try fm.moveItem(at: parked, to: voice)
+        try LibraryBackup.cleanUpLeftovers(location: location)
+        XCTAssertEqual(try storedIDs(at: location.storeURL), ["old"])
+    }
+
+    private func assertRestoreRejected(_ backup: URL) throws {
+        let original = try Data(contentsOf: location.storeURL)
+        let (_, engine, _) = try makeSharingState(accountID: "synthetic")
+        defaults.set("live", forKey: TripCorrectionLog.editorKey)
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults))
+        XCTAssertNotNil(notice.failure)
+        XCTAssertEqual(try Data(contentsOf: location.storeURL), original)
+        XCTAssertEqual(defaults.string(forKey: TripCorrectionLog.editorKey), "live")
+        XCTAssertEqual(try SyncStateStore(folder: engine).engineState(for: .privateDatabase), Data("synthetic engine state".utf8))
+        XCTAssertEqual(LibraryBackup.list(location: location).count, 1)
+    }
+
+    func testMissingBackupWALCannotRestoreEmptyCheckpoint() throws {
+        try placeDetachedStore(["live"])
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
+        try currentWALSnapshot("new", in: backup)
+        try FileManager.default.removeItem(at: backup.appending(path: "Moments.store-wal"))
+        try assertRestoreRejected(backup)
+    }
+
+    func testBackupWithItsWALRestoresCommittedPhoto() throws {
+        try placeDetachedStore(["live"])
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
+        try currentWALSnapshot("new", in: backup)
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults))
+        XCTAssertNil(notice.failure)
+        XCTAssertEqual(try storedIDs(at: location.storeURL), ["new"])
+    }
+
+    func testMismatchInEitherManifestCountRejectsValidDatabase() throws {
+        try placeDetachedStore(["live"])
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
+        let manifest = try XCTUnwrap(LibraryBackup.readManifest(in: backup))
+        for key in [\BackupManifest.photoCount, \BackupManifest.memoryCount] {
+            var changed = manifest
+            changed[keyPath: key] = 2
+            try changed.encoded().write(to: backup.appending(path: BackupManifest.fileName))
+            try assertRestoreRejected(backup)
+        }
+    }
+
+    private func faceBackup(inline: Bool = false) throws -> URL {
+        let source = folder.appending(path: "faces/Moments.store")
+        let container = try MomentsPersistence.makeContainer(url: source)
+        container.mainContext.insert(MediaItem(id: "new"))
+        container.mainContext.insert(FaceObservation(
+            id: "face", mediaID: "new", rect: (0.1, 0.1, 0.2, 0.2),
+            embedding: Data(repeating: 2, count: inline ? 10 : 300_000),
+            cropData: Data(repeating: 8, count: inline ? 20 : 400_000), quality: 0.9
+        ))
+        try container.mainContext.save()
+        let backup = try LibraryBackup.makeBackup(.daily, location: LibraryLocation(
+            storeURL: source, correctionLogURL: location.correctionLogURL
+        ), defaults: defaults)
+        try placeDetachedStore(["live"])
+        let target = location.backupsFolder.appending(path: backup.lastPathComponent)
+        try FileManager.default.createDirectory(at: location.backupsFolder, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: backup, to: target)
+        return target
+    }
+
+    func testInlineFaceValuesDoNotRequireExternalFiles() throws {
+        let backup = try faceBackup(inline: true)
+        let support = backup.appending(path: location.supportName)
+        if FileManager.default.fileExists(atPath: support.path) { try FileManager.default.removeItem(at: support) }
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults))
+        XCTAssertNil(notice.failure)
+        let container = try MomentsPersistence.makeContainer(url: location.storeURL)
+        let face = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<FaceObservation>()).first)
+        XCTAssertEqual(face.embedding, Data(repeating: 2, count: 10))
+    }
+
+    func testMissingExternalStorageFolderRejectsRestore() throws {
+        let backup = try faceBackup()
+        try FileManager.default.removeItem(at: backup.appending(path: location.supportName))
+        try assertRestoreRejected(backup)
+    }
+
+    func testMissingSingleExternalBlobRejectsRestore() throws {
+        let backup = try faceBackup()
+        let data = backup.appending(path: ".Moments_SUPPORT/_EXTERNAL_DATA")
+        let files = try FileManager.default.contentsOfDirectory(at: data, includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.count, 2)
+        try FileManager.default.removeItem(at: XCTUnwrap(files.first))
+        try assertRestoreRejected(backup)
+    }
+
     private func seedUncheckpointedRow(in root: URL) throws {
         let fm = FileManager.default
         let source = folder.appending(path: UUID().uuidString)
@@ -328,16 +475,7 @@ final class LibraryBackupTests: XCTestCase {
         let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: origin)
         let candidate = backup.appending(path: "Moments.store")
         try Data(contentsOf: candidate).prefix(128).write(to: candidate)
-        let original = try Data(contentsOf: location.storeURL)
-        let (_, engine, _) = try makeSharingState(accountID: "synthetic")
-        defaults.set("live", forKey: TripCorrectionLog.editorKey)
-        try LibraryBackup.scheduleRestore(from: backup, location: location)
-        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults))
-        XCTAssertNotNil(notice.failure)
-        XCTAssertEqual(try Data(contentsOf: location.storeURL), original)
-        XCTAssertEqual(defaults.string(forKey: TripCorrectionLog.editorKey), "live")
-        XCTAssertEqual(try SyncStateStore(folder: engine).engineState(for: .privateDatabase), Data("synthetic engine state".utf8))
-        XCTAssertEqual(LibraryBackup.list(location: location).count, 1)
+        try assertRestoreRejected(backup)
     }
 
     func testAnUnreadableRestoreRequestIsReported() throws {
