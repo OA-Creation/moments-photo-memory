@@ -3,11 +3,17 @@ import Foundation
 import XCTest
 
 final class ShareExtensionPayloadTests: XCTestCase {
+    private let identity = ShareExtensionIdentity(library: "synthetic-library", share: "synthetic-share")
     private var tempRoot: URL!
 
     override func setUpWithError() throws {
-        tempRoot = FileManager.default.temporaryDirectory
+        let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("moments-se-queue-\(UUID().uuidString)", isDirectory: true)
+        guard root.resolvingSymlinksInPath().deletingLastPathComponent().path ==
+                FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        tempRoot = root
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
     }
 
@@ -45,12 +51,12 @@ final class ShareExtensionPayloadTests: XCTestCase {
 
     func testStageAndReadRoundTripRespects1To9ImageCap() throws {
         let queue = ShareExtensionQueue(rootURL: tempRoot)
-        XCTAssertThrowsError(try queue.stageBatch(memoryText: "Empty", images: [])) { error in
+        XCTAssertThrowsError(try queue.stageBatch(identity: identity, memoryText: "Empty", images: [])) { error in
             XCTAssertEqual(error as? ShareExtensionQueueError, .emptyImages)
         }
 
         let ten = (0..<10).map { _ in ShareExtensionStagedImage(jpegData: Data([0xFF, 0xD8, 0xFF, 0xD9])) }
-        XCTAssertThrowsError(try queue.stageBatch(memoryText: "Too many", images: ten)) { error in
+        XCTAssertThrowsError(try queue.stageBatch(identity: identity, memoryText: "Too many", images: ten)) { error in
             XCTAssertEqual(error as? ShareExtensionQueueError, .tooManyImages(count: 10, max: 9))
         }
 
@@ -59,7 +65,7 @@ final class ShareExtensionPayloadTests: XCTestCase {
         XCTAssertEqual(clamped.droppedCount, 1)
 
         let t0 = Date(timeIntervalSince1970: 1_735_000_000)
-        let batch = try queue.stageBatch(
+        let batch = try queue.stageBatch(identity: identity,
             id: "batch-nine",
             destination: .dailyCouple,
             memoryText: "  Warm rain by the cafe  ",
@@ -111,7 +117,7 @@ final class ShareExtensionPayloadTests: XCTestCase {
         XCTAssertNil(queue.imageFileURL(batchID: "../escape", fileName: "img-0.jpg"))
         XCTAssertNil(queue.imageFileURL(batchID: "ok", fileName: "../secret.json"))
         XCTAssertNil(queue.imageFileURL(batchID: ".staging-x", fileName: "img-0.jpg"))
-        XCTAssertThrowsError(try queue.stageBatch(
+        XCTAssertThrowsError(try queue.stageBatch(identity: identity,
             id: "../bad",
             memoryText: "",
             images: [ShareExtensionStagedImage(jpegData: Data([0x01]))]
@@ -124,15 +130,40 @@ final class ShareExtensionPayloadTests: XCTestCase {
             ShareExtensionChapterSummary(id: "c-\($0)", name: "Trip \($0)", isSharedWithPartner: $0 % 2 == 0, dateRangeText: "May \($0)")
         }
         let snapshot = ShareExtensionContextSnapshot(
+            identity: identity,
             updatedAt: Date(timeIntervalSince1970: 1_735_000_000),
             partnerDisplayName: "Lina",
             chapters: chapters
         )
         try queue.writeContextSnapshot(snapshot)
         let loaded = try XCTUnwrap(queue.readContextSnapshot())
+        XCTAssertEqual(loaded.identity, identity)
         XCTAssertEqual(loaded.partnerDisplayName, "Lina")
         XCTAssertEqual(loaded.chapters.count, ShareExtensionQueue.maxPublishedChapters)
         XCTAssertEqual(loaded.chapters.first?.id, "c-0")
+    }
+
+    func testDestinationMustStillBelongToTheDisplayedLibraryAndShare() throws {
+        let queue = ShareExtensionQueue(rootURL: tempRoot)
+        try queue.writeContextSnapshot(.init(identity: identity))
+        let displayed = try XCTUnwrap(queue.readContextSnapshot()).identity
+        let differentLibrary = ShareExtensionIdentity(library: "replacement", share: identity.share)
+        let unresolved = ShareExtensionIdentity(library: identity.library, share: nil)
+        for destination in [ShareExtensionDestination.dailyCouple, .chapter(id: "1", name: "Test"), .onlyMe] {
+            XCTAssertTrue(displayed.permits(destination, current: identity))
+            XCTAssertFalse(displayed.permits(destination, current: differentLibrary))
+            XCTAssertFalse(displayed.permits(destination, current: nil))
+            XCTAssertEqual(displayed.permits(destination, current: unresolved), destination == .onlyMe)
+            XCTAssertEqual(unresolved.permits(destination, current: unresolved), destination == .onlyMe)
+        }
+        let unpaired = ShareExtensionIdentity(library: identity.library, share: "local")
+        XCTAssertFalse(unpaired.permits(.dailyCouple, current: unpaired))
+        XCTAssertTrue(unpaired.permits(.onlyMe, current: unpaired))
+        queue.invalidateContext()
+        XCTAssertNil(queue.readContextSnapshot())
+        try Data(#"{"updatedAt":"2026-01-01T00:00:00Z","partnerDisplayName":"Old","chapters":[]}"#.utf8)
+            .write(to: queue.contextSnapshotURL)
+        XCTAssertNil(queue.readContextSnapshot())
     }
 
     func testStageBatchRefusesToOverwriteExistingBatchID() throws {
@@ -141,7 +172,7 @@ final class ShareExtensionPayloadTests: XCTestCase {
         let collidingBytes = Data([0xFF, 0xD8, 0xBB, 0xFF, 0xD9])
         let t0 = Date(timeIntervalSince1970: 1_735_000_000)
 
-        let original = try queue.stageBatch(
+        let original = try queue.stageBatch(identity: identity,
             id: "collision-1",
             destination: .dailyCouple,
             memoryText: "Original memory",
@@ -149,7 +180,7 @@ final class ShareExtensionPayloadTests: XCTestCase {
             now: t0
         )
 
-        XCTAssertThrowsError(try queue.stageBatch(
+        XCTAssertThrowsError(try queue.stageBatch(identity: identity,
             id: "collision-1",
             destination: .onlyMe,
             memoryText: "Overwriting memory",
@@ -167,13 +198,37 @@ final class ShareExtensionPayloadTests: XCTestCase {
         XCTAssertTrue(stagingLeftovers.isEmpty)
     }
 
+    func testHeldPhotosAndNotesSurviveCleanupEvenWhenIdentityCannotBeDecoded() throws {
+        let queue = ShareExtensionQueue(rootURL: tempRoot)
+        let photo = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        for id in ["foreign", "legacy", "unknown"] {
+            try queue.stageBatch(identity: identity, id: id, memoryText: "Note-\(id)", images: [.init(jpegData: photo)])
+            let manifest = queue.pendingURL.appendingPathComponent("\(id)/manifest.json")
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+            if id == "legacy" { json["identity"] = nil }
+            if id == "unknown" { json["identity"] = ["library": 42] }
+            try JSONSerialization.data(withJSONObject: json).write(to: manifest)
+        }
+        for days in [10, 365] {
+            XCTAssertEqual(queue.sweepOrphanedStaging(now: Date().addingTimeInterval(Double(days * 86400))), 0)
+        }
+        XCTAssertEqual(Set(queue.pendingBatches().map(\.id)), ["foreign", "legacy"])
+        for id in ["foreign", "legacy", "unknown"] {
+            let dir = queue.pendingURL.appendingPathComponent(id)
+            XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("img-0.jpg")), photo)
+            let data = try Data(contentsOf: dir.appendingPathComponent("manifest.json"))
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(json["memoryText"] as? String, "Note-\(id)")
+        }
+    }
+
     func testSweepOrphanedStagingRemovesOldCorruptManifestDirectoriesButKeepsValidPendingBatches() throws {
         let queue = ShareExtensionQueue(rootURL: tempRoot)
         let fm = FileManager.default
         let oldDate = Date(timeIntervalSince1970: 1_700_000_000)
         let now = Date(timeIntervalSince1970: 1_700_001_000)
 
-        let valid = try queue.stageBatch(
+        let valid = try queue.stageBatch(identity: identity,
             id: "valid-old",
             destination: .dailyCouple,
             memoryText: "Keep me",
@@ -200,7 +255,7 @@ final class ShareExtensionPayloadTests: XCTestCase {
         let t0 = Date(timeIntervalSince1970: 1_735_000_000)
         let bytes = Data([0xFF, 0xD8, 0xFF, 0xD9])
 
-        _ = try queue.stageBatch(id: "poison-1", memoryText: "", images: [ShareExtensionStagedImage(jpegData: bytes)], now: t0)
+        _ = try queue.stageBatch(identity: identity, id: "poison-1", memoryText: "", images: [ShareExtensionStagedImage(jpegData: bytes)], now: t0)
         for attempt in 1..<ShareExtensionQueue.maxCorruptBatchAttempts {
             XCTAssertFalse(queue.recordCorruptAttempt(batchID: "poison-1", now: t0), "Attempt \(attempt) should stay pending")
             XCTAssertEqual(queue.pendingBatches().count, 1)
@@ -212,7 +267,7 @@ final class ShareExtensionPayloadTests: XCTestCase {
         // Quarantine folder must stay bounded to maxQuarantinedBatches.
         for i in 0..<(ShareExtensionQueue.maxQuarantinedBatches + 3) {
             let id = String(format: "extra-%02d", i)
-            _ = try queue.stageBatch(id: id, memoryText: "", images: [ShareExtensionStagedImage(jpegData: bytes)], now: t0)
+            _ = try queue.stageBatch(identity: identity, id: id, memoryText: "", images: [ShareExtensionStagedImage(jpegData: bytes)], now: t0)
             XCTAssertTrue(queue.quarantineBatch(id: id, now: t0.addingTimeInterval(TimeInterval(i + 1))))
         }
         XCTAssertEqual(queue.quarantinedBatchIDs().count, ShareExtensionQueue.maxQuarantinedBatches)
@@ -228,7 +283,7 @@ final class ShareExtensionPayloadTests: XCTestCase {
             failures.append(message)
         }) {
             // Each call triggers the guard before touching the filesystem.
-            _ = try? queue.stageBatch(id: "guard-check", memoryText: "", images: [])
+            _ = try? queue.stageBatch(identity: identity, id: "guard-check", memoryText: "", images: [])
             try? queue.removeBatch(id: "../noop")
             _ = queue.recordCorruptAttempt(batchID: "../noop")
         }
