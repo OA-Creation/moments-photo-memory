@@ -402,6 +402,7 @@ def mac_checks(
     when installed. Never opens a window or steals foreground focus."""
     py = python or sys.executable or "python3"
     loc_dir = out / "localizations"
+    derived = "macos/.derivedData/Preflight.noindex"
     checks: list[tuple[str, list[list[str]] | None, str]] = []
 
     if have("swift"):
@@ -439,11 +440,11 @@ def mac_checks(
                 "-project", "macos/Moments.xcodeproj",
                 "-scheme", "Moments",
                 "-destination", "platform=macOS",
-                "-derivedDataPath", "macos/.derivedData",
+                "-derivedDataPath", derived,
                 "CODE_SIGNING_ALLOWED=NO",
                 "build", "test",
             ], have),
-            ["bash", "scripts/check_date_symbols.sh", "macos/.derivedData/Build/Products/Debug/Moments.app"],
+            ["bash", "scripts/check_date_symbols.sh", f"{derived}/Build/Products/Debug/Moments.app"],
         ],
         "",
     ))
@@ -456,12 +457,12 @@ def mac_checks(
                 "-scheme", "Moments",
                 "-configuration", "Release",
                 "-destination", "generic/platform=macOS",
-                "-derivedDataPath", "macos/.derivedData",
+                "-derivedDataPath", derived,
                 "CODE_SIGNING_ALLOWED=NO",
                 "build",
             ], have),
-            ["bash", "scripts/check_app_archs.sh", "macos/.derivedData/Build/Products/Release/Moments.app"],
-            ["bash", "scripts/check_date_symbols.sh", "macos/.derivedData/Build/Products/Release/Moments.app"],
+            ["bash", "scripts/check_app_archs.sh", f"{derived}/Build/Products/Release/Moments.app"],
+            ["bash", "scripts/check_date_symbols.sh", f"{derived}/Build/Products/Release/Moments.app"],
         ],
         "",
     ))
@@ -473,7 +474,7 @@ def mac_checks(
                 "-project", "macos/Moments.xcodeproj",
                 "-scheme", "MomentsUITests",
                 "-destination", "platform=macOS",
-                "-derivedDataPath", "macos/.derivedData",
+                "-derivedDataPath", derived,
                 "CODE_SIGNING_ALLOWED=NO",
                 "build-for-testing",
             ], have),
