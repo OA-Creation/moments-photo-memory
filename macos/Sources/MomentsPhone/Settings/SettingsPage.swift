@@ -91,7 +91,7 @@ enum PhoneSettingsCachePolicy {
 /// presentation rules live in `PhoneSettingsRule`.
 struct SettingsPage: View {
     private enum Subpage: Hashable {
-        case sharingManage
+        case sharingManage(preselectedTripID: String? = nil)
         case aiModel
         case personBindings
         case diagnostics(ShownDiagnosticsReport)
@@ -302,8 +302,9 @@ struct SettingsPage: View {
             .accessibilityIdentifier("settings")
         } destination: { (subpage: Subpage) in
             switch subpage {
-            case .sharingManage:
+            case .sharingManage(let preselectedTripID):
                 PhoneSharingManageView(
+                    preselectedTripID: preselectedTripID,
                     partnerFace: effectivePartnerFace,
                     lastSync: effectiveLastSync,
                     storageFull: effectiveStorageFull,
@@ -338,10 +339,17 @@ struct SettingsPage: View {
             }
             weatherEnabled = WeatherSettings.isEnabled(in: weatherDefaults, arguments: weatherArguments)
             alwaysHideWidgetLockScreenText = widgetWriter.alwaysHideTextOnLockScreen
-            if router?.consumePendingSettingsSubpageRequest() == .personBindings,
-               daily?.isBindingsAvailable == true,
-               path.last != .personBindings {
-                path.append(.personBindings)
+            switch router?.consumePendingSettingsSubpageRequest() {
+            case .personBindings:
+                if daily?.isBindingsAvailable == true, path.last != .personBindings {
+                    path.append(.personBindings)
+                }
+            case .sharingManage(let preselectedTripID):
+                if status.facts.account == .signedIn {
+                    path.append(.sharingManage(preselectedTripID: preselectedTripID))
+                }
+            case nil:
+                break
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .weatherSettingsDidChange)) { (_: Notification) in
@@ -393,7 +401,7 @@ struct SettingsPage: View {
     private func sharingSection(_ model: PhoneSettingsRule.Presentation) -> some View {
         Section {
             if status.facts.account == .signedIn {
-                NavigationLink(value: Subpage.sharingManage) {
+                NavigationLink(value: Subpage.sharingManage(preselectedTripID: nil)) {
                     partnerRow(model)
                 }
                 .accessibilityElement(children: .combine)
@@ -527,7 +535,7 @@ struct SettingsPage: View {
                 .foregroundStyle(Paper.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if let subtitle = partnerSubtitleText(model.partnerSubtitle) {
+            if let subtitle = partnerSubtitleText(model) {
                 Text(subtitle)
                     .font(.footnote)
                     .foregroundStyle(Paper.muted)
@@ -1377,7 +1385,7 @@ struct SettingsPage: View {
         case .invitationSent:
             String(localized: "Invitation sent")
         case .noSharedChapters:
-            String(localized: "No shared chapters yet")
+            String(localized: "Record together")
         case .signInToICloud:
             String(localized: "Sign in to iCloud first")
         case .unavailableInThisBuild:
@@ -1387,15 +1395,18 @@ struct SettingsPage: View {
         }
     }
 
-    private func partnerSubtitleText(_ subtitle: PhoneSettingsRule.PartnerSubtitle) -> String? {
-        switch subtitle {
+    private func partnerSubtitleText(_ model: PhoneSettingsRule.Presentation) -> String? {
+        switch model.partnerSubtitle {
         case .sharedChapters(let count):
             // Counts go through String(localized:) so the catalog's "%lld" entry matches.
-            String(localized: "Shares \(count) chapters")
+            return String(localized: "Shares \(count) chapters")
         case .joining:
-            String(localized: "Joining the shared chapters. The photos appear here in a moment.")
+            return String(localized: "Joining the shared chapters. The photos appear here in a moment.")
         case .none:
-            nil
+            if model.partnerHeading == .noSharedChapters {
+                return String(localized: "Choose chapters to invite your partner on this iPhone", table: "Settings")
+            }
+            return nil
         }
     }
 

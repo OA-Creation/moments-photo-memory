@@ -44,7 +44,14 @@ final class SettingsTourUITests: PhoneTourCase {
             missing("04", "人物自动发给谁", "工具栏没有设置按钮")
         }
 
-        // PS-4: Sharing management subpages (08-06 invited, 08-07 owner, 08-08 partner).
+        // PS-4 & PS-5: Sharing management subpages (08-05 not-shared, 08-06 invited, 08-07 owner, 08-08 partner, 08-09 picker).
+        openSharingManageInTour(mode: "notSharedOwnChapters") {
+            find("sharing.not-shared.chapter.journeyC", timeout: 5)?.tap()
+            find("sharing.not-shared.chapter.journeyB", timeout: 5)?.tap()
+            shot("05", "共享 · 未共享发起", when: "settings.sharing.page", else: "点结伴的人没打开未共享发起页")
+        } onMissing: {
+            missing("05", "共享 · 未共享发起", $0)
+        }
         openSharingManageInTour(mode: "invitedWaiting") {
             shot("06", "共享 · 等待接受", when: "settings.sharing.page", else: "点结伴的人没打开共享管理页")
         } onMissing: {
@@ -59,6 +66,17 @@ final class SettingsTourUITests: PhoneTourCase {
             shot("08", "共享 · 对方", when: "settings.sharing.page", else: "点结伴的人没打开共享管理页")
         } onMissing: {
             missing("08", "共享 · 对方", $0)
+        }
+        openSharingManageInTour(mode: "ownerPartialSharing") {
+            if let add = find("sharing.chapters.add", timeout: 5) {
+                add.tap()
+                shot("09", "共享 · 选择结伴的篇章", when: "sharing.picker.sheet", else: "点添加篇章没打开多选面板")
+                find("sharing.picker.close", timeout: 5)?.tap()
+            } else {
+                missing("09", "共享 · 选择结伴的篇章", "共享管理页没有添加篇章按钮")
+            }
+        } onMissing: {
+            missing("09", "共享 · 选择结伴的篇章", $0)
         }
         finish()
     }

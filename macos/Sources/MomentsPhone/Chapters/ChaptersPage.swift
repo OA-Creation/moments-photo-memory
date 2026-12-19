@@ -29,6 +29,7 @@ struct ChaptersPage: View {
     @State private var searchText = ""
     @State private var searchController = ChaptersSearchController()
     @State private var renamingTarget: ChapterRenameTarget?
+    @State private var chapterToUnshare: ChapterCard?
     @State private var aliasTarget: PhoneChapterAliasTarget?
 
     private var trimmedSearchText: String {
@@ -105,6 +106,9 @@ struct ChaptersPage: View {
         }
         .chapterRenameAlert(target: $renamingTarget) { (target: ChapterRenameTarget, updatedName: String) in
             _ = shelf.renameChapter(id: target.id, to: updatedName)
+        }
+        .chapterUnshareConfirmationDialog(chapter: $chapterToUnshare) { card in
+            status.setTrip(card.id, shared: false)
         }
         .sheet(item: $aliasTarget) { (target: PhoneChapterAliasTarget) in
             PhoneChapterAliasSheet(
@@ -288,6 +292,27 @@ struct ChaptersPage: View {
                                             shelf.setChapterCover(nil, forChapter: card.id)
                                         } label: {
                                             Label("Use automatic cover", systemImage: "sparkles")
+                                        }
+                                    }
+                                    // A chapter received from the partner never offers sharing (PS-6 menu policy).
+                                    if menuPolicy.showsRename && (status.isShareOwner || status.canStartSharing) && PhoneShareChapterOwnership.isOwnChapter(card, shelf: shelf, actions: actions) {
+                                        Divider()
+                                        if status.isShareOwner && status.sharedTripIDs.contains(card.id) {
+                                            Button(role: .destructive) {
+                                                chapterToUnshare = card
+                                            } label: {
+                                                Label(String(localized: "Stop sharing this chapter…", table: "Settings"), systemImage: "person.badge.minus")
+                                            }
+                                        } else {
+                                            Button {
+                                                if status.isShareOwner {
+                                                    status.setTrip(card.id, shared: true)
+                                                } else {
+                                                    router?.showSharingSettings(preselectedTripID: card.id)
+                                                }
+                                            } label: {
+                                                Label(String(localized: "Share this chapter", table: "Settings"), systemImage: "person.badge.plus")
+                                            }
                                         }
                                     }
                                 }

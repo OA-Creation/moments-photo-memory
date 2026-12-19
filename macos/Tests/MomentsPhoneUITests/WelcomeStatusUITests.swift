@@ -101,4 +101,19 @@ final class WelcomeStatusUITests: PhoneUITestCase {
         XCTAssertTrue(expect("settings.open", "settings button should remain available").isHittable, "update card should not cover the navigation bar")
         XCTAssertNil(find("status.syncing", timeout: 1), "updateNeeded should stop the syncing notice")
     }
+
+    func testNoSharedEmptyStateOffersGoToSharingSettings() {
+        launch(scenario: "notShared", language: "zh-Hans")
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        _ = expect("chapters.noShared", "notShared scenario should show NoSharedChaptersView")
+
+        let updatedGuide = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '这台 iPhone'")).firstMatch
+        XCTAssertTrue(updatedGuide.waitForExistence(timeout: timeout), "NoSharedChaptersView should show updated Mac-or-iPhone guidance copy")
+
+        let goButton = expect("chapters.noShared.openSharingSettings", "Go to sharing settings button is missing")
+        XCTAssertTrue(goButton.label.contains("前往共享设置"), "expected zh-Hans button title, got: \(goButton.label)")
+        goButton.tap()
+
+        _ = expect("settings.sharing.page", "tapping Go to sharing settings did not open Settings › Sharing subpage")
+    }
 }

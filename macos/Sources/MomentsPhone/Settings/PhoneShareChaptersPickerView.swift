@@ -1,0 +1,208 @@
+import MomentsCore
+import SwiftUI
+
+/// Determines whether a chapter contains the owner's own photos (matching Mac's
+/// `SharingSettingsPage.ownTrips`), so partner-only chapters are never offered
+/// for onward sharing in Settings or the Chapters card menu.
+@MainActor
+enum PhoneShareChapterOwnership {
+    static func isOwnChapter(_ card: ChapterCard, shelf: ChapterShelf, actions: PhoneActions?) -> Bool {
+        guard let actions else { return false }
+        guard let chapter = shelf.chapter(id: card.id) else { return false }
+        return chapter.orderedItems.contains { actions.mediaPlaybackInfo(for: $0.id)?.isOwnPhoto == true }
+    }
+}
+
+extension View {
+    /// Shared single-chapter unshare confirmation dialog (Q6 A wording) with optional re-entrancy guard.
+    func chapterUnshareConfirmationDialog(
+        chapter: Binding<ChapterCard?>,
+        isDisabled: @escaping (ChapterCard) -> Bool = { _ in false },
+        onConfirm: @escaping (ChapterCard) -> Void
+    ) -> some View {
+        confirmationDialog(
+            String(localized: "Stop sharing “\(chapter.wrappedValue?.name ?? "")” with your partner?"),
+            isPresented: Binding(get: { chapter.wrappedValue != nil }, set: { if !$0 { chapter.wrappedValue = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(String(localized: "Stop sharing this chapter"), role: .destructive) {
+                guard let c = chapter.wrappedValue, !isDisabled(c) else { return }
+                chapter.wrappedValue = nil
+                onConfirm(c)
+            }
+            .disabled(chapter.wrappedValue.map(isDisabled) ?? false)
+            Button(String(localized: "Cancel"), role: .cancel) { chapter.wrappedValue = nil }
+        } message: {
+            Text("Your partner will no longer see this chapter’s photos and memories. What your partner wrote stays on this iPhone, and nothing of yours is deleted. You can share it again later.", tableName: "Settings")
+        }
+    }
+}
+
+struct PhoneShareChapterThumb: View {
+    let card: ChapterCard
+    @Environment(PhoneThumbnails.self) private var thumbnails: PhoneThumbnails?
+    var body: some View {
+        Group {
+            if thumbnails != nil, let photoID = card.coverPhotoIDs.first {
+                RecentThumbnailView(photoID: photoID, size: CGSize(width: 36, height: 36), cornerRadius: PaperRadius.photo)
+            } else {
+                RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous).fill(Paper.well).frame(width: 36, height: 36)
+                    .overlay { Image(systemName: "book.pages").font(.caption).foregroundStyle(Paper.muted) }
+            }
+        }
+        .padding(2).background(Paper.printPaper, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
+        .shadow(color: Paper.shadow.opacity(0.10), radius: 2, y: 1).accessibilityHidden(true)
+    }
+}
+
+struct PhoneShareSelectionHeader: View {
+    let title: String
+    let titleID: String?
+    let canSelectAll, canClear: Bool
+    let selectAllID, clearID: String
+    let onSelectAll, onClear: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let label = Text(title).font(.footnote.weight(.medium)).foregroundStyle(Paper.muted).monospacedDigit().fixedSize(horizontal: false, vertical: true).accessibilityIdentifier(titleID ?? "")
+        let controls = HStack(spacing: 12) {
+            Button(String(localized: "Select All"), action: onSelectAll).font(.subheadline.weight(.medium)).foregroundStyle(Paper.accent).fixedSize(horizontal: false, vertical: true).padding(.vertical, 4).disabled(!canSelectAll).accessibilityIdentifier(selectAllID)
+            Button(String(localized: "Clear"), action: onClear).font(.subheadline.weight(.medium)).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true).padding(.vertical, 4).disabled(!canClear).accessibilityIdentifier(clearID)
+        }
+        Group {
+            if dynamicTypeSize.isAccessibilitySize { VStack(alignment: .leading, spacing: 6) { label; controls } }
+            else { ViewThatFits(in: .horizontal) { HStack(spacing: 8) { label; Spacer(minLength: 8); controls }; VStack(alignment: .leading, spacing: 6) { label; controls } } }
+        }.textCase(nil)
+    }
+}
+
+struct PhoneShareSelectableChapterRow: View {
+    let card: ChapterCard
+    let subtitle: String
+    let isSelected: Bool
+    let pill: (text: String, positive: Bool)?
+    let identifier: String
+    let onToggle: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let check = Image(systemName: isSelected ? "checkmark.circle.fill" : "circle").font(.headline).imageScale(.large).foregroundStyle(isSelected ? Paper.accent : Paper.muted.opacity(0.45)).accessibilityHidden(true)
+        let meta = VStack(alignment: .leading, spacing: 2) {
+            Text(card.name).font(.body.weight(.medium)).foregroundStyle(Paper.ink).fixedSize(horizontal: false, vertical: true)
+            Text(subtitle).font(.footnote).foregroundStyle(Paper.muted).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        }
+        let badge = pill.map { p in
+            Text(p.text).font(.caption.weight(.medium)).foregroundStyle(p.positive ? Paper.positive : Paper.muted)
+                .padding(.horizontal, 8).padding(.vertical, 3).background((p.positive ? Paper.positive : Paper.muted).opacity(0.13), in: Capsule()).fixedSize()
+        }
+        Button(action: onToggle) {
+            Group {
+                if dynamicTypeSize.isAccessibilitySize, let badge { VStack(alignment: .leading, spacing: 6) { HStack(spacing: 10) { check; PhoneShareChapterThumb(card: card); meta }; badge } }
+                else { HStack(spacing: 10) { check; PhoneShareChapterThumb(card: card); meta; Spacer(minLength: 8); if let badge { badge } } }
+            }.padding(.vertical, 2).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityElement(children: .combine)
+        .accessibilityValue(Text(verbatim: isSelected ? "selected" : "unselected")).accessibilityIdentifier(identifier)
+    }
+}
+
+/// Multi-select sheet for choosing which of the owner's own chapters to share
+/// (P-PhoneShare PS-5, mockup 3B / tour stop 08-09). Additions are saved when Done
+/// is tapped; unchecking any already-shared chapter asks for confirmation first.
+struct PhoneShareChaptersPickerView: View {
+    let ownChapters: [ChapterCard]
+    let initialSharedIDs: Set<String>
+    let onCommit: (_ toShare: Set<String>, _ toUnshare: Set<String>) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+    @Environment(\.calendar) private var calendar
+    @State private var draftSelection: Set<String>
+    @State private var pendingUnshare: [ChapterCard] = []
+
+    static let sheetAccessibilityIdentifier = "sharing.picker.sheet"
+
+    init(ownChapters: [ChapterCard], initialSharedIDs: Set<String>, onCommit: @escaping (_ toShare: Set<String>, _ toUnshare: Set<String>) -> Void) {
+        self.ownChapters = ownChapters; self.initialSharedIDs = initialSharedIDs; self.onCommit = onCommit
+        _draftSelection = State(initialValue: initialSharedIDs.intersection(ownChapters.map(\.id)))
+    }
+
+    private var ownIDs: Set<String> { Set(ownChapters.map(\.id)) }
+    private var delta: PhoneSharingManageModel.SelectionDelta {
+        PhoneSharingManageModel.selectionDelta(initialShared: initialSharedIDs, draftSelection: draftSelection, ownChapterIDs: ownIDs)
+    }
+
+    var body: some View {
+        PhoneNavigationSheet {
+            List {
+                Section {
+                    if ownChapters.isEmpty {
+                        Text("No chapters to share yet.", tableName: "Settings").font(.subheadline).foregroundStyle(Paper.muted)
+                            .fixedSize(horizontal: false, vertical: true).listRowBackground(Paper.well).listRowSeparatorTint(Paper.line)
+                    } else {
+                        ForEach(ownChapters) { card in
+                            let shared = initialSharedIDs.contains(card.id)
+                            PhoneShareSelectableChapterRow(
+                                card: card, subtitle: chapterSubtitle(card), isSelected: draftSelection.contains(card.id),
+                                pill: (shared ? String(localized: "Shared") : String(localized: "Only you", table: "Settings"), shared),
+                                identifier: "sharing.picker.row.\(card.id)"
+                            ) { if draftSelection.contains(card.id) { draftSelection.remove(card.id) } else { draftSelection.insert(card.id) } }
+                                .listRowBackground(Paper.well).listRowSeparatorTint(Paper.line)
+                        }
+                    }
+                } header: {
+                    PhoneShareSelectionHeader(
+                        title: String(localized: "\(draftSelection.count) chosen (\(ownChapters.count) own chapters)", table: "Settings"),
+                        titleID: "sharing.picker.count",
+                        canSelectAll: draftSelection.count < ownChapters.count && !ownChapters.isEmpty, canClear: !draftSelection.isEmpty,
+                        selectAllID: "sharing.picker.selectAll", clearID: "sharing.picker.clear",
+                        onSelectAll: { draftSelection = ownIDs }, onClear: { draftSelection = [] }
+                    )
+                } footer: {
+                    Text("Only your own chapters are listed here.", tableName: "Settings").font(.footnote).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true).textCase(nil)
+                }
+                if delta.requiresUnshareConfirmation {
+                    Section {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label { Text("Unchecking a shared chapter asks to confirm", tableName: "Settings").font(.subheadline.weight(.semibold)).foregroundStyle(Paper.accent).fixedSize(horizontal: false, vertical: true) }
+                                icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Paper.accent).accessibilityHidden(true) }
+                            Text("After tapping Done, Moments will ask to confirm before removing any unchecked shared chapters.", tableName: "Settings").font(.footnote).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 4).accessibilityElement(children: .combine).accessibilityIdentifier("sharing.picker.unshare-hint")
+                        .listRowBackground(Paper.accent.opacity(0.09)).listRowSeparatorTint(Paper.line)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped).scrollContentBackground(.hidden).background(Paper.raised.ignoresSafeArea())
+            .navigationTitle(Text("Choose chapters to share", tableName: "Settings")).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button(role: .close) { dismiss() }.accessibilityIdentifier("sharing.picker.close") }
+                ToolbarItem(placement: .topBarTrailing) { Button(String(localized: "Done")) { handleDone() }.fontWeight(.semibold).accessibilityIdentifier("sharing.picker.done") }
+            }
+            .accessibilityIdentifier(Self.sheetAccessibilityIdentifier)
+            .confirmationDialog(
+                pendingUnshare.count == 1 ? String(localized: "Stop sharing “\(pendingUnshare[0].name)” with your partner?") : String(localized: "Stop sharing \(pendingUnshare.count) chapters with your partner?", table: "Settings"),
+                isPresented: Binding(get: { !pendingUnshare.isEmpty }, set: { if !$0 { pendingUnshare = [] } }), titleVisibility: .visible
+            ) {
+                Button(pendingUnshare.count == 1 ? String(localized: "Stop sharing this chapter") : String(localized: "Stop sharing these chapters", table: "Settings"), role: .destructive) { onCommit(delta.toShare, delta.toUnshare); pendingUnshare = []; dismiss() }
+                Button(String(localized: "Cancel"), role: .cancel) { pendingUnshare = [] }
+            } message: {
+                if pendingUnshare.count == 1 {
+                    Text("Your partner will no longer see this chapter’s photos and memories. What your partner wrote stays on this iPhone, and nothing of yours is deleted. You can share it again later.", tableName: "Settings")
+                } else {
+                    Text("Your partner will no longer see these chapters’ photos and memories. What your partner wrote stays on this iPhone, and nothing of yours is deleted. You can share them again later.", tableName: "Settings")
+                }
+            }
+        }
+        .phoneSheetFillsScreen()
+    }
+
+    private func handleDone() {
+        if delta.isEmpty { dismiss(); return }
+        if delta.toUnshare.isEmpty { onCommit(delta.toShare, []); dismiss(); return }
+        pendingUnshare = ownChapters.filter { delta.toUnshare.contains($0.id) }
+    }
+    private func chapterSubtitle(_ card: ChapterCard) -> String {
+        let countText = String(localized: "\(card.photoCount) photos")
+        return card.startDate.map { "\(ChapterDateRange.text(from: $0, to: card.endDate ?? $0, locale: locale, calendar: calendar)) · \(countText)" } ?? countText
+    }
+}

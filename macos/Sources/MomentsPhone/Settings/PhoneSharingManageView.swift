@@ -7,11 +7,13 @@ import SwiftUI
 struct PhoneSharingManageView: View {
     @Environment(PhoneStatus.self) private var status
     @Environment(ChapterShelf.self) private var shelf
+    @Environment(PhoneActions.self) private var actions: PhoneActions?
     @Environment(PhoneThumbnails.self) private var thumbnails: PhoneThumbnails?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
     @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
+    var preselectedTripID: String? = nil
     var partnerFace: Image? = nil
     var lastSync: Date? = nil
     var storageFull = false
@@ -26,15 +28,22 @@ struct PhoneSharingManageView: View {
     @State private var countingUnsent = false
     @State private var isTriggeringExit = false
     @State private var isChapterListExpanded = false
+    @State private var selectedTripIDs: Set<String> = []
+    @State private var didSeedPreselection = false
+    @State private var isShowingChapterPicker = false
     static let pageAccessibilityIdentifier = "settings.sharing.page"
 
     private var isExitBusy: Bool { status.isExiting || isTriggeringExit }
+    private var isInviting: Bool { status.isPreparingInvitation }
+    private var ownChapters: [ChapterCard] {
+        shelf.cards.filter { PhoneShareChapterOwnership.isOwnChapter($0, shelf: shelf, actions: actions) }
+    }
 
     static func resolvedDisplayTripIDs(status: PhoneStatus, shelfCards: [ChapterCard]) -> Set<String> {
         status.hasExplicitSharedTripIDs ? status.sharedTripIDs : Set(shelfCards.filter(\.isShared).map(\.id))
     }
     private var effectiveSharedTripIDs: Set<String> {
-        Self.resolvedDisplayTripIDs(status: status, shelfCards: shelf.cards)
+        status.facts.sharing == .none ? [] : Self.resolvedDisplayTripIDs(status: status, shelfCards: shelf.cards)
     }
     private var sharedChapters: [ChapterCard] { shelf.cards.filter { effectiveSharedTripIDs.contains($0.id) } }
     private var partnerDisplayName: String {
@@ -44,9 +53,9 @@ struct PhoneSharingManageView: View {
     private var manageState: PhoneSharingManageModel.State {
         PhoneSharingManageModel.evaluate(.init(
             account: status.facts.account, phase: status.facts.sharing, role: status.sharingRole,
-            ownChapterIDs: shelf.cards.map(\.id), sharedTripIDs: effectiveSharedTripIDs,
+            ownChapterIDs: ownChapters.map(\.id), sharedTripIDs: effectiveSharedTripIDs, selectedTripIDs: selectedTripIDs,
             unsentCount: status.facts.unsent, isOffline: !status.facts.isOnline,
-            isBusy: isExitBusy || countingUnsent, isChapterListExpanded: isChapterListExpanded
+            isBusy: isExitBusy || countingUnsent || isInviting, isChapterListExpanded: isChapterListExpanded
         ))
     }
     private var syncPresentation: PhoneSettingsRule.Presentation {
@@ -67,7 +76,7 @@ struct PhoneSharingManageView: View {
             case .invited: invitedSections(state)
             case .owner: ownerSections(state)
             case .partner: partnerSections(state)
-            case .notShared: notSharedSections
+            case .notShared: notSharedSections(state)
             case .unavailable: unavailableSection
             }
         }
@@ -75,20 +84,26 @@ struct PhoneSharingManageView: View {
         .background(Paper.raised.ignoresSafeArea())
         .navigationTitle("Sharing").navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier(Self.pageAccessibilityIdentifier)
-        .confirmationDialog(
-            String(localized: "Stop sharing “\(chapterToUnshare?.name ?? "")” with your partner?"),
-            isPresented: Binding(get: { chapterToUnshare != nil }, set: { if !$0 { chapterToUnshare = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button(String(localized: "Stop sharing this chapter"), role: .destructive) {
-                guard let card = chapterToUnshare, !isExitBusy, !status.isUnsharingTrip(card.id) else { return }
-                chapterToUnshare = nil
-                status.setTrip(card.id, shared: false)
+        .onAppear { seedPreselection() }
+        .onChange(of: shelf.cards.map(\.id)) { seedPreselection() }
+        .sheet(isPresented: $isShowingChapterPicker) {
+            PhoneShareChaptersPickerView(ownChapters: ownChapters, initialSharedIDs: effectiveSharedTripIDs) { toShare, toUnshare in
+                toShare.forEach { status.setTrip($0, shared: true) }; toUnshare.forEach { status.setTrip($0, shared: false) }
             }
-            .disabled(isExitBusy || (chapterToUnshare.map { status.isUnsharingTrip($0.id) } ?? false))
-            Button(String(localized: "Cancel"), role: .cancel) { chapterToUnshare = nil }
-        } message: {
-            Text("Your partner will no longer see this chapter’s photos and memories. What your partner wrote stays on this iPhone, and nothing of yours is deleted. You can share it again later.", tableName: "Settings")
+        }
+        .sheet(item: Binding(get: { status.pendingInvitation }, set: { status.pendingInvitation = $0 })) { payload in
+            if let provider = payload.itemProvider { PhoneCloudShareSheet(itemProvider: provider) { _ in status.pendingInvitation = nil } }
+        }
+        .overlay(alignment: .bottom) {
+            if status.simulatedInvitationCount > 0 {
+                Color.clear.frame(width: 1, height: 1).allowsHitTesting(false).accessibilityElement()
+                    .accessibilityLabel(Text(verbatim: "sharing.invite.hook"))
+                    .accessibilityValue(Text(verbatim: "\(status.simulatedInvitationCount):\(status.simulatedInvitationTripIDs.sorted().joined(separator: ","))"))
+                    .accessibilityIdentifier("sharing.invite.hook")
+            }
+        }
+        .chapterUnshareConfirmationDialog(chapter: $chapterToUnshare, isDisabled: { isExitBusy || status.isUnsharingTrip($0.id) }) {
+            status.setTrip($0.id, shared: false)
         }
         .confirmationDialog(String(localized: "Stop sharing with your partner?"), isPresented: $confirmStop, titleVisibility: .visible) {
             Button(state.mode == .invited ? String(localized: "Withdraw invitation") : String(localized: "Stop sharing"), role: .destructive) {
@@ -149,10 +164,14 @@ struct PhoneSharingManageView: View {
     private func invitedSections(_ state: PhoneSharingManageModel.State) -> some View {
         Section {
             row(statusHeaderRow(avatarSymbol: "questionmark", title: String(localized: "Invitation sent"), subtitle: String(localized: "Your partner joins by opening the link in Moments on their Mac or iPhone."), pill: (String(localized: "Waiting"), false)))
+            row(Button { startInvitation(tripIDs: effectiveSharedTripIDs) } label: {
+                Label { Text("Send the invitation again…").font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "paperplane").accessibilityHidden(true) }
+                    .foregroundStyle(Paper.accent).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2)
+            }.disabled(!state.canResendInvitation || isInviting).accessibilityIdentifier("sharing.resend"))
             row(Button(role: .destructive) { confirmStop = true } label: {
                 Label { Text("Withdraw invitation").font(.body).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "xmark.circle").accessibilityHidden(true) }
                     .foregroundStyle(Paper.accent).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2)
-            }.disabled(isExitBusy).accessibilityIdentifier("sharing.withdraw"))
+            }.disabled(isExitBusy || isInviting).accessibilityIdentifier("sharing.withdraw"))
         } header: { sectionHeader(String(localized: "Recording together with")) }
         chaptersSection(state: state, showsUnshare: true, title: String(localized: "Shared chapters"), emptyText: String(localized: "No chapters shared right now.", table: "Settings"),
                         footer: String(localized: "Before your partner accepts, you can still add or remove chapters without changing the invitation link.", table: "Settings"))
@@ -200,14 +219,53 @@ struct PhoneSharingManageView: View {
     }
 
     @ViewBuilder
-    private var notSharedSections: some View {
+    private func notSharedSections(_ state: PhoneSharingManageModel.State) -> some View {
+        let own = ownChapters
+        let chosenCount = state.selectedOwnTripIDs.count
         Section {
-            row(VStack(alignment: .leading, spacing: 6) {
-                Text("No shared chapters yet").font(.body.weight(.medium)).foregroundStyle(Paper.ink).fixedSize(horizontal: false, vertical: true)
-                Text("Choose the chapters to share, then invite your partner. Once they join, they can see these chapters' photos and memories and keep writing. Chapters you don't choose stay private to your own devices. Originals are never uploaded, only a smaller preview.")
-                    .font(.footnote).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
-            }.padding(.vertical, 4).accessibilityElement(children: .combine).accessibilityIdentifier("sharing.not-shared"))
+            row(Text("Choose the chapters to share, then invite your partner. Once they join, they can see these chapters' photos and memories and keep writing. Chapters you don't choose stay private to your own devices. Originals are never uploaded, only a smaller preview.")
+                .font(.footnote).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 4).accessibilityIdentifier("sharing.not-shared"))
         } header: { sectionHeader(String(localized: "Record together")) }
+        Section {
+            if own.isEmpty {
+                row(Text("No chapters to share yet.", tableName: "Settings").font(.subheadline).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true))
+            } else {
+                ForEach(Self.notSharedVisibleChapters(own, selected: selectedTripIDs, state: state)) { card in
+                    row(PhoneShareSelectableChapterRow(
+                        card: card, subtitle: chapterSubtitle(card, isReceived: false),
+                        isSelected: selectedTripIDs.contains(card.id), pill: nil,
+                        identifier: "sharing.not-shared.chapter.\(card.id)"
+                    ) { if selectedTripIDs.contains(card.id) { selectedTripIDs.remove(card.id) } else { selectedTripIDs.insert(card.id) } })
+                }
+                if state.showsExpandToggle(total: own.count) || (isChapterListExpanded && own.count > state.collapseThreshold) {
+                    row(Button { isChapterListExpanded.toggle() } label: {
+                        Text(isChapterListExpanded ? String(localized: "Show fewer", table: "Settings") : String(localized: "Show all \(own.count) chapters", table: "Settings"))
+                            .font(.subheadline.weight(.medium)).foregroundStyle(Paper.accent).fixedSize(horizontal: false, vertical: true)
+                    }.accessibilityIdentifier("sharing.not-shared.toggle-expand"))
+                }
+            }
+        } header: {
+            if own.isEmpty {
+                sectionHeader("\(String(localized: "Chapters to share")) · \(String(localized: "\(chosenCount) chosen"))")
+            } else {
+                PhoneShareSelectionHeader(
+                    title: "\(String(localized: "Chapters to share")) · \(String(localized: "\(chosenCount) chosen"))",
+                    titleID: nil, canSelectAll: chosenCount < own.count, canClear: chosenCount > 0,
+                    selectAllID: "sharing.not-shared.selectAll", clearID: "sharing.not-shared.clear",
+                    onSelectAll: { selectedTripIDs = Set(own.map(\.id)) }, onClear: { selectedTripIDs = [] }
+                )
+            }
+        } footer: {
+            sectionFooter(String(localized: "You can add more anytime from Chapters. Chapters you don’t choose stay private to your own devices and sync quietly with your iCloud.", table: "Settings"))
+        }
+        Section {
+            PhoneActionButton(inviteButtonTitle(chosenCount: chosenCount), kind: .prominent, size: .large) {
+                startInvitation(tripIDs: state.selectedOwnTripIDs)
+            }
+            .disabled(!state.canInvite || !status.canStartSharing).accessibilityIdentifier("sharing.invite")
+            .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)).listRowBackground(Color.clear)
+        }
         if status.ownZoneActive { Section { row(syncRow) } }
     }
 
@@ -238,7 +296,43 @@ struct PhoneSharingManageView: View {
                     }.accessibilityIdentifier("sharing.chapters.toggle-expand"))
                 }
             }
-        } header: { sectionHeader("\(title) · \(chapters.count)") } footer: { sectionFooter(footer) }
+        } header: {
+            chaptersSectionHeader(title: "\(title) · \(chapters.count)", showsAdd: showsUnshare && !ownChapters.isEmpty)
+        } footer: { sectionFooter(footer) }
+    }
+
+    private func chaptersSectionHeader(title: String, showsAdd: Bool) -> some View {
+        let label = sectionHeader(title)
+        let addBtn = Button(String(localized: "Add chapters…")) { isShowingChapterPicker = true }
+            .font(.subheadline.weight(.medium)).foregroundStyle(Paper.accent).fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 4).disabled(isExitBusy || isInviting).accessibilityIdentifier("sharing.chapters.add")
+        return Group {
+            if !showsAdd { label }
+            else if dynamicTypeSize.isAccessibilitySize { VStack(alignment: .leading, spacing: 4) { label; addBtn } }
+            else { ViewThatFits(in: .horizontal) { HStack(spacing: 8) { label; Spacer(minLength: 8); addBtn }; VStack(alignment: .leading, spacing: 4) { label; addBtn } } }
+        }.textCase(nil)
+    }
+
+    private func inviteButtonTitle(chosenCount: Int) -> String {
+        chosenCount > 0 ? String(localized: "Invite your partner… (\(chosenCount) chapters)", table: "Settings") : String(localized: "Invite your partner…")
+    }
+
+    private func startInvitation(tripIDs: Set<String>) {
+        guard !isInviting, !isExitBusy else { return }
+        Task { await status.startShareInvitation(tripIDs: tripIDs) }
+    }
+
+    private func seedPreselection() {
+        guard !didSeedPreselection, let preselectedTripID, ownChapters.contains(where: { $0.id == preselectedTripID }) else { return }
+        didSeedPreselection = true
+        selectedTripIDs.insert(preselectedTripID)
+    }
+
+    /// The not-shared checklist collapses like the shared list so Invite stays
+    /// in reach; a chosen chapter past the fold stays visible.
+    static func notSharedVisibleChapters<C: Identifiable>(_ own: [C], selected: Set<String>, state: PhoneSharingManageModel.State) -> [C] where C.ID == String {
+        let limit = state.visibleChapterCount(total: own.count)
+        return own.enumerated().filter { $0.offset < limit || selected.contains($0.element.id) }.map(\.element)
     }
 
     private func statusHeaderRow(avatarSymbol: String?, title: String, subtitle: String?, pill: (text: String, positive: Bool)) -> some View {
@@ -270,15 +364,7 @@ struct PhoneSharingManageView: View {
     }
 
     private func chapterRow(card: ChapterCard, showsUnshare: Bool) -> some View {
-        let thumb = Group {
-            if thumbnails != nil, let photoID = card.coverPhotoIDs.first {
-                RecentThumbnailView(photoID: photoID, size: CGSize(width: 36, height: 36), cornerRadius: PaperRadius.photo)
-            } else {
-                RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous).fill(Paper.well).frame(width: 36, height: 36)
-                    .overlay { Image(systemName: "book.pages").font(.caption).foregroundStyle(Paper.muted) }
-            }
-        }.padding(2).background(Paper.printPaper, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
-            .shadow(color: Paper.shadow.opacity(0.10), radius: 2, y: 1).accessibilityHidden(true)
+        let thumb = PhoneShareChapterThumb(card: card)
         let meta = VStack(alignment: .leading, spacing: 2) {
             Text(card.name).font(.body.weight(.medium)).foregroundStyle(Paper.ink).fixedSize(horizontal: false, vertical: true)
             Text(chapterSubtitle(card, isReceived: !showsUnshare)).font(.footnote).foregroundStyle(Paper.muted).monospacedDigit().fixedSize(horizontal: false, vertical: true)

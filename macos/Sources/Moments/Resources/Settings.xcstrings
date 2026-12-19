@@ -1,6 +1,28 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%lld chosen (%lld own chapters)" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld ausgewählt (%lld eigene Kapitel)"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld chosen (%lld own chapters)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已选 %lld 个（共 %lld 个自有篇章）"
+          }
+        }
+      }
+    },
     "Add person binding…" : {
       "localizations" : {
         "de" : {
@@ -19,6 +41,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加人物绑定…"
+          }
+        }
+      }
+    },
+    "After tapping Done, Moments will ask to confirm before removing any unchecked shared chapters." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nach dem Tippen auf „Fertig“ fragt Moments vor dem Entfernen abgewählter geteilter Kapitel noch einmal nach."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "After tapping Done, Moments will ask to confirm before removing any unchecked shared chapters."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点「完成」后，对取消勾选的已共享篇章会弹出确认，避免误点移出。"
           }
         }
       }
@@ -195,6 +239,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请检查网络连接后重试。"
+          }
+        }
+      }
+    },
+    "Choose chapters and invite your partner on your Mac or this iPhone to view photos and write memories together." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähle auf deinem Mac oder diesem iPhone Kapitel aus und lade deinen Partner ein, um gemeinsam Fotos anzusehen und Erinnerungen zu schreiben."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose chapters and invite your partner on your Mac or this iPhone to view photos and write memories together."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Mac 或这台 iPhone 上选好篇章、邀请对方，就能一起看照片、写回忆。"
+          }
+        }
+      }
+    },
+    "Choose chapters to invite your partner on this iPhone" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wähle Kapitel aus, um deinen Partner auf diesem iPhone einzuladen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose chapters to invite your partner on this iPhone"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选好篇章，就能在这台 iPhone 上邀请对方"
+          }
+        }
+      }
+    },
+    "Choose chapters to share" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kapitel zum Teilen wählen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose chapters to share"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择结伴的篇章"
           }
         }
       }
@@ -441,6 +551,80 @@
         }
       }
     },
+    "Go to sharing settings" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zu den Teilen-Einstellungen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Go to sharing settings"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前往共享设置"
+          }
+        }
+      }
+    },
+    "Invite your partner… (%lld chapters)" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Partner einladen … (%lld Kapitel)"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Partner einladen … (%lld Kapitel)"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Invite your partner… (%lld chapter)"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Invite your partner… (%lld chapters)"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "邀请对方…（%lld 个篇章）"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "Joined %@" : {
       "localizations" : {
         "de" : {
@@ -639,6 +823,28 @@
         }
       }
     },
+    "No chapters to share yet." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Noch keine Kapitel zum Teilen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No chapters to share yet."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没有可以共享的篇章。"
+          }
+        }
+      }
+    },
     "No matching cities" : {
       "localizations" : {
         "de" : {
@@ -771,6 +977,50 @@
         }
       }
     },
+    "Only you" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur für dich"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only you"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅自己"
+          }
+        }
+      }
+    },
+    "Only your own chapters are listed here." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hier werden nur deine eigenen Kapitel angezeigt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only your own chapters are listed here."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这里只列出你自己的篇章。"
+          }
+        }
+      }
+    },
     "Only your sweetheart can turn on auto-send. Group photos with other people always ask you to confirm." : {
       "localizations" : {
         "de" : {
@@ -789,6 +1039,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只有恋人可开启自动发。合照里还有其他人时，一律需要点发送确认。"
+          }
+        }
+      }
+    },
+    "Open Moments on your Mac with the same iCloud account to sync your library automatically, or start sharing here to invite your partner." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne Moments auf deinem Mac mit demselben iCloud-Account, um deine Mediathek automatisch zu synchronisieren, oder starte das Teilen gleich hier und lade deinen Partner ein."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Moments on your Mac with the same iCloud account to sync your library automatically, or start sharing here to invite your partner."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 Mac 上用同一个 iCloud 账号打开 Moments 会自动同步个人资料库；也可以先在这里发起共享，邀请对方一起记录。"
           }
         }
       }
@@ -1101,6 +1373,28 @@
         }
       }
     },
+    "Share this chapter" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Kapitel teilen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Share this chapter"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共享此篇章"
+          }
+        }
+      }
+    },
     "Sharing sends clear previews and manages cache automatically so it stays light on storage. Turn on auto-save to keep your partner’s shared photos in Apple Photos too. Invite your partner and choose chapters to share on your Mac." : {
       "localizations" : {
         "de" : {
@@ -1307,6 +1601,102 @@
         }
       }
     },
+    "Stop sharing %lld chapters with your partner?" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Dieses %lld Kapitel nicht mehr mit deinem Partner teilen?"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Diese %lld Kapitel nicht mehr mit deinem Partner teilen?"
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Stop sharing %lld chapter with your partner?"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Stop sharing %lld chapters with your partner?"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "不再和对方共享这 %lld 个篇章？"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Stop sharing these chapters" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Kapitel nicht mehr teilen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop sharing these chapters"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不再共享"
+          }
+        }
+      }
+    },
+    "Stop sharing this chapter…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Kapitel nicht mehr teilen …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop sharing this chapter…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不再共享此篇章…"
+          }
+        }
+      }
+    },
     "Stopping doesn’t delete any photos or memories from this iPhone or your iCloud library." : {
       "localizations" : {
         "de" : {
@@ -1483,6 +1873,28 @@
         }
       }
     },
+    "Unchecking a shared chapter asks to confirm" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Abwählen eines geteilten Kapitels wird nachgefragt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unchecking a shared chapter asks to confirm"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消已共享篇章时将先弹出确认"
+          }
+        }
+      }
+    },
     "Us two" : {
       "localizations" : {
         "de" : {
@@ -1615,6 +2027,28 @@
         }
       }
     },
+    "You can add more anytime from Chapters. Chapters you don’t choose stay private to your own devices and sync quietly with your iCloud." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du kannst später jederzeit in „Kapitel“ weitere hinzufügen. Nicht gewählte Kapitel bleiben privat auf deinen eigenen Geräten und synchronisieren still über dein iCloud."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can add more anytime from Chapters. Chapters you don’t choose stay private to your own devices and sync quietly with your iCloud."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以后在篇章页上也能随时加。未选中的篇章默认仅自己可见，也会通过你的 iCloud 在自己的设备间静默同步。"
+          }
+        }
+      }
+    },
     "You can look at the photos, write your own memories, keep favorites, rename places, add your own photos to shared chapters, and give a chapter a name only you see. Your partner’s memories are read-only, and your partner manages the real chapter title and cover." : {
       "localizations" : {
         "de" : {
@@ -1699,6 +2133,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iCloud 同步缓存：%@ · 自动管理，高清原图保留在「照片」App 中。"
+          }
+        }
+      }
+    },
+    "Your partner will no longer see these chapters’ photos and memories. What your partner wrote stays on this iPhone, and nothing of yours is deleted. You can share them again later." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Partner sieht die Fotos und Erinnerungen dieser Kapitel nicht mehr. Was dein Partner geschrieben hat, bleibt auf diesem iPhone, und von dir wird nichts gelöscht. Du kannst sie später wieder teilen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your partner will no longer see these chapters’ photos and memories. What your partner wrote stays on this iPhone, and nothing of yours is deleted. You can share them again later."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方那边会看不到这些篇章的照片和回忆。对方写在这里的回忆会留在这台 iPhone 上，你的东西都不会被删。以后可以再共享。"
           }
         }
       }

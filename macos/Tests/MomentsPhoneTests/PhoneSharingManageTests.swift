@@ -395,4 +395,111 @@ final class PhoneSharingManageTests: XCTestCase {
         await controller.testWaitForPendingSync()
         await engine.stop()
     }
+
+    func testPhoneCloudShareSheetFactoryAndRouterSharingRequest() async throws {
+        let provider = NSItemProvider(object: "https://example.invalid/share" as NSString)
+        let controller = PhoneCloudShareSheet.makeActivityViewController(itemProvider: provider)
+        XCTAssertNotNil(controller)
+
+        let router = PhoneRouter()
+        router.showSharingSettings(preselectedTripID: "journeyB")
+        XCTAssertTrue(router.isShowingSettings)
+        XCTAssertEqual(router.consumePendingSettingsSubpageRequest(), .sharingManage(preselectedTripID: "journeyB"))
+        XCTAssertNil(router.consumePendingSettingsSubpageRequest())
+
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let chapterIDs = try XCTUnwrap(session.demo?.chapterIDs)
+        PhoneSession.configureSharingDemo(mode: "notSharedOwnChapters", session: session, chapterIDs: chapterIDs)
+        XCTAssertEqual(session.status.facts.sharing, .none)
+        XCTAssertTrue(session.status.canOfferSharing)
+
+        let picked: Set<String> = [chapterIDs[0], chapterIDs[1]]
+        let payload = await session.status.prepareShareInvitationPayload(tripIDs: picked)
+        XCTAssertEqual(payload?.isSimulatedForTesting, true)
+        XCTAssertEqual(payload?.tripIDs, picked)
+        XCTAssertEqual(session.status.facts.sharing, .invited)
+        XCTAssertEqual(session.status.sharedTripIDs, picked)
+
+        // The demo stub reports what it was handed; in production `SharingController.makeShare`
+        // keeps the owner's scope when the share already exists.
+        let resendPayload = await session.status.prepareShareInvitationPayload(tripIDs: picked)
+        XCTAssertEqual(resendPayload?.tripIDs, picked)
+        XCTAssertEqual(session.status.sharedTripIDs, picked, "resending must not reset the shared chapters")
+
+        let built = await waitForShelf(session.shelf)
+        XCTAssertTrue(built, "threeChapters shelf did not build")
+        let card = try XCTUnwrap(session.shelf.cards.first)
+        XCTAssertFalse(PhoneShareChapterOwnership.isOwnChapter(card, shelf: session.shelf, actions: nil), "without PhoneActions the sharing filter must fail closed")
+    }
+
+    func testCanStartSharingOnlyInASettledNotSharedState() {
+        let notShared = SyncStatusFacts(account: .signedIn, sharing: .none, isOnline: true)
+        func live(
+            facts: SyncStatusFacts = notShared, role: PhoneSharingManageModel.Role = .none, phase: SharingController.Phase = .notShared,
+            joining: SharingController.Joining? = nil, connection: PhoneStatus.Connection = .connected,
+            invitation: PhoneStatus.InvitationState = .idle, preparing: Bool = false
+        ) -> Bool {
+            PhoneStatus.canStartSharing(facts: facts, role: role, livePhase: phase, liveJoining: joining, connection: connection, invitationState: invitation, isPreparingInvitation: preparing)
+        }
+        XCTAssertTrue(live())
+        XCTAssertFalse(live(invitation: .pending), "a pending invitation link must block starting a share")
+        XCTAssertFalse(live(invitation: .inProgress), "accepting an invitation must block starting a share")
+        XCTAssertFalse(live(invitation: .failed(nil)), "a failed join can still be retried, so it blocks too")
+        XCTAssertFalse(live(joining: .inProgress), "the engine joining must block starting a share")
+        XCTAssertFalse(live(phase: .checking), "the launch check must block starting a share")
+        XCTAssertFalse(live(connection: .unknown), "an unknown connection must block starting a share")
+        XCTAssertFalse(live(facts: SyncStatusFacts(account: .signedIn, sharing: .joining, isOnline: true)))
+        XCTAssertFalse(live(role: .owner), "an owner resends rather than starts")
+        XCTAssertFalse(live(preparing: true), "a second share must not start while one is being prepared")
+
+        let joining = PhoneStatus(fixed: SyncStatusFacts(account: .signedIn, sharing: .joining, isOnline: true), invitationState: .inProgress)
+        joining.updateFixedSharing(role: PhoneSharingManageModel.Role.none, sharedTripIDs: [])
+        XCTAssertTrue(joining.canOfferSharing, "the joining phone has no role yet")
+        XCTAssertFalse(joining.canStartSharing)
+    }
+
+    func testJoiningPhoneNeverPreparesAnInvitation() async {
+        let status = PhoneStatus(fixed: SyncStatusFacts(account: .signedIn, sharing: .joining, isOnline: true), invitationState: .inProgress)
+        status.updateFixedSharing(role: PhoneSharingManageModel.Role.none, sharedTripIDs: [])
+        var calls = 0
+        status.onPrepareShareInvitationItem = { _ in calls += 1; return nil }
+        let payload = await status.prepareShareInvitationPayload(tripIDs: ["t1"])
+        XCTAssertNil(payload)
+        XCTAssertEqual(calls, 0, "a joining phone must never create a share of its own")
+    }
+
+    func testInvitationGuardAgainstConcurrentTapsLivesOnStatusAndKeepsThePayload() async {
+        let status = PhoneStatus(fixed: SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true))
+        status.updateFixedSharing(role: .owner, sharedTripIDs: ["t1", "t2"])
+        var calls = 0
+        var resume: CheckedContinuation<Void, Never>?
+        status.onPrepareShareInvitationItem = { tripIDs in
+            calls += 1
+            await withCheckedContinuation { resume = $0 }
+            return PhoneShareInvitationPayload(itemProvider: NSItemProvider(object: "https://example.invalid/share" as NSString), tripIDs: tripIDs)
+        }
+
+        let first = Task { await status.startShareInvitation(tripIDs: ["t1", "t2"]) }
+        while resume == nil { await Task.yield() }
+        XCTAssertTrue(status.isPreparingInvitation, "the in-flight flag must live on PhoneStatus, not the page")
+        await status.startShareInvitation(tripIDs: ["t1", "t2"])
+        XCTAssertEqual(calls, 1, "a second tap (or a re-entered page) must not start a concurrent share")
+
+        resume?.resume()
+        await first.value
+        XCTAssertFalse(status.isPreparingInvitation)
+        XCTAssertEqual(status.pendingInvitation?.tripIDs, ["t1", "t2"], "the prepared invitation waits on PhoneStatus for the page to present it")
+        XCTAssertNotNil(status.pendingInvitation?.itemProvider)
+    }
+
+    func testNotSharedChecklistCollapsesButKeepsChosenChaptersVisible() {
+        struct Item: Identifiable { let id: String }
+        let own = (0..<10).map { Item(id: "c\($0)") }
+        let collapsed = PhoneSharingManageModel.evaluate(.init(ownChapterIDs: own.map(\.id)))
+        let visible = PhoneSharingManageView.notSharedVisibleChapters(own, selected: ["c8"], state: collapsed)
+        XCTAssertEqual(visible.map(\.id), ["c0", "c1", "c2", "c3", "c4", "c5", "c8"], "the list must collapse so Invite stays in reach, keeping a chosen chapter")
+        XCTAssertTrue(collapsed.showsExpandToggle(total: own.count))
+        let expanded = PhoneSharingManageModel.evaluate(.init(ownChapterIDs: own.map(\.id), isChapterListExpanded: true))
+        XCTAssertEqual(PhoneSharingManageView.notSharedVisibleChapters(own, selected: [], state: expanded).count, 10)
+    }
 }
