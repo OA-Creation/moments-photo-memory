@@ -13,6 +13,9 @@ struct MemoryBookProgress: Equatable, Sendable {
     var total: Int
     /// The day being laid out, as the book names it.
     var dayLabel: String
+    /// `done` and `total` count photos being fetched at print quality
+    /// (some from iCloud Photos) rather than pages.
+    var isFetchingPhotos = false
 }
 
 /// Writes a memory book in the background: photos are read and re-encoded
@@ -175,12 +178,26 @@ enum MemoryBookExporter {
                 coverFocus: resolvedCoverFocus,
                 routeStops: includesRouteMap ? routeStops : [],
                 image: { id, frame, fills in
-                let loaded = await loadImage(id)
+                let image: CGImage?
+                let lowerQuality: Bool
+                if imageLoader == nil, let source = sources[id] {
+                    // At print size, from iCloud Photos when only an optimized copy is here.
+                    let pixels = MemoryBookPrintSize.targetPixels(
+                        frameWidth: frame.width, frameHeight: frame.height, aspectRatio: source.aspectRatio, fills: fills
+                    )
+                    let loaded = await MemoryBookImages.loadForPrint(source, pixels: pixels)
+                    image = loaded.image
+                    lowerQuality = MemoryBookPrintSize.isLowerQuality(loaded.outcome)
+                } else {
+                    let loaded = await loadImage(id)
+                    image = loaded.image
+                    lowerQuality = loaded.quality == .thumbnail || loaded.quality == .missing
+                }
                 if counted.insert(id).inserted {
-                    if loaded.quality == .thumbnail || loaded.quality == .missing { thumbnails += 1 }
+                    if lowerQuality { thumbnails += 1 }
                     report(id)
                 }
-                return loaded.image.flatMap { MemoryBookImages.forPDF($0, frame: frame, fills: fills) }
+                return image.flatMap { MemoryBookImages.forPDF($0, frame: frame, fills: fills) }
             }, page: { _ in
                 try Task.checkCancellation()
             })
