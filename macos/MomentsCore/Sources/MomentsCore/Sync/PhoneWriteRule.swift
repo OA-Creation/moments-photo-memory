@@ -546,8 +546,21 @@ public final class PhoneSyncWriter {
     private var pass: PassZoneView?
     // The controller supplies only explicit, current-generation tombstones.
     // Never infer a removal from an empty selection or a missing local record.
-    public var ownerRemovalIDs: (() -> Set<String>)?
+    public struct RemovalScope: Equatable, Sendable {
+        public let epoch: Int64
+        public let ids: Set<String>
+
+        public init(epoch: Int64 = 0, ids: Set<String> = []) {
+            self.epoch = epoch
+            self.ids = ids
+        }
+    }
+    public var ownerRemovalScope: (() -> RemovalScope)?
     private var removedTrips = Set<String>()
+    private var removalEpoch: Int64 = 0
+    private var needsCompleteRead = false
+    private var inputsChanged = false
+    private(set) var removalGraphBuilds = 0
 
     public init(
         coordinator: SyncCoordinator,
@@ -576,9 +589,7 @@ public final class PhoneSyncWriter {
         coordinator.pushOnlyDelete = { rule.mayDeleteLocally($0) }
         if case .shared = zone, libraryWritePolicy.isOwner, libraryWritePolicy.isEnabled,
            coordinator.database == .privateDatabase, coordinator.space == .shared {
-            coordinator.refreshPhoneRemovals = { [weak self] changed in
-                self?.refreshRemovals(force: changed)
-            }
+            coordinator.removalWriter = self
         }
     }
 
@@ -724,25 +735,52 @@ public final class PhoneSyncWriter {
         return applyRemovals(removedTrips, remainingSharedTripIDs: remainingSharedTripIDs, sharedDailyMomentIDs: sharedDailyMomentIDs)
     }
 
+    // Once a removal drains, unrelated edits must not rescan the zone.
+    // A later upload or fetch of a removed chapter can reopen the work.
+    func noteRemovalInput(_ key: SyncRecordKey, record: SyncRecord? = nil) {
+        guard !inputsChanged, !removedTrips.isEmpty else { return }
+        if !coordinator.authorizedZoneRemovals.isEmpty || !coordinator.removalLinks.byTrip.isEmpty {
+            inputsChanged = true
+        } else if key.type == .trip {
+            inputsChanged = removedTrips.contains(key.id)
+        } else if key.type == .mediaItem || key.type == .collectionMemory,
+                  let row = record ?? coordinator.local.record(for: key),
+                  let id = row.string(key.type == .mediaItem ? "tripID" : "scopeKey") {
+            inputsChanged = removedTrips.contains(id)
+        }
+    }
+
     public func refreshRemovals(force: Bool = true) {
         guard case .shared = rule.zone, rule.libraryWritePolicy.isEnabled, rule.libraryWritePolicy.isOwner,
               coordinator.database == .privateDatabase, coordinator.space == .shared else { return }
-        let ids = ownerRemovalIDs?() ?? removedTrips
-        guard force || ids != removedTrips else { return }
+        let scope = ownerRemovalScope?() ?? RemovalScope(epoch: removalEpoch, ids: removedTrips)
+        let ids = scope.ids
+        guard force || inputsChanged || ids != removedTrips || scope.epoch != removalEpoch || (needsCompleteRead && coordinator.zoneIsComplete) else { return }
+        inputsChanged = false
+        removalEpoch = scope.epoch
         removedTrips = ids
         if ids.isEmpty {
-            if ownerRemovalIDs != nil { coordinator.cancelZoneRemovals(except: []) }
+            needsCompleteRead = false
+            if ownerRemovalScope != nil {
+                coordinator.cancelZoneRemovals(except: [])
+                coordinator.updateRemovalLinks(.init(epoch: removalEpoch, byTrip: [:]))
+            }
             return
         }
         _ = applyRemovals(ids, remainingSharedTripIDs: rule.libraryWritePolicy.ownerSharedTripIDs, sharedDailyMomentIDs: [])
     }
 
     private func applyRemovals(_ tripIDs: Set<String>, remainingSharedTripIDs: Set<String>, sharedDailyMomentIDs: Set<String>) -> Set<SyncRecordKey> {
-        let baseRecords = coordinator.orderedBaseKeys().compactMap { coordinator.state.base(for: $0) }
-        let baseByKey = Dictionary(baseRecords.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        inputsChanged = false
+        needsCompleteRead = !coordinator.zoneIsComplete
+        if needsCompleteRead { coordinator.waitedForWholeZone = true }
+        removalGraphBuilds += 1
+        let bases = coordinator.orderedBaseKeys().compactMap { coordinator.state.base(for: $0) }
+        let baseByKey = Dictionary(uniqueKeysWithValues: bases.map { ($0.key, $0) })
         let pendingSaveKeys = coordinator.pending.keys(for: .save)
+        let flying = coordinator.inFlightSaveRecords
         var graph = baseByKey
-        for record in coordinator.inFlightSaveRecords where graph[record.key] == nil { graph[record.key] = record }
+        for record in flying where graph[record.key] == nil { graph[record.key] = record }
         for key in pendingSaveKeys where graph[key] == nil { graph[key] = coordinator.local.record(for: key) }
 
         // A child can arrive after its parent was removed. Restore missing
@@ -761,12 +799,33 @@ public final class PhoneSyncWriter {
         for id in tripIDs where graph[SyncRecordKey(.trip, id)] == nil {
             graph[SyncRecordKey(.trip, id)] = SyncRecord(type: .trip, id: id)
         }
+        // Follow the desired move for positive references, but also retain
+        // the old edges for cleanup. A pending move out of A keeps its
+        // preview and place. A move into A must never upload to that trip.
+        let server = Array(graph.values)
+        let old = coordinator.removalLinks
+        var links = old.epoch == removalEpoch ? old.byTrip.filter { tripIDs.contains($0.key) } : [:]
+        // Turning a move into a zone-only delete replaces its pending save.
+        // Preserve that move on subsequent passes while the server still
+        // has the old parent and the owner still has the new one.
+        for (trip, keys) in links {
+            for key in keys where key.type == .mediaItem && coordinator.authorizedZoneRemovals.contains(key) {
+                guard let base = baseByKey[key], base.string("tripID") != trip,
+                      let local = coordinator.local.record(for: key), local.string("tripID") == trip,
+                      rule.isOwnMediaItem(local) else { continue }
+                graph[key] = local
+            }
+        }
+        for record in flying { graph[record.key] = record }
+        for key in pendingSaveKeys {
+            if let local = coordinator.local.record(for: key) { graph[key] = local }
+        }
         let combined = Array(graph.values)
-        let effectiveRemaining = remainingSharedTripIDs.union(Set(combined.filter { $0.type == .trip }.map(\.id))).subtracting(tripIDs)
-        func scopeKeys(_ trips: Set<String>, in records: [SyncRecord], daily: Set<String>) -> Set<SyncRecordKey> {
+        let effectiveRemaining = remainingSharedTripIDs.union(combined.filter { $0.type == .trip }.map(\.id)).subtracting(tripIDs)
+        func scopeKeys(_ trips: Set<String>, in records: [SyncRecord], daily: Set<String> = []) -> Set<SyncRecordKey> {
             SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: records, sharedDailyMomentIDs: daily, coupleRitualsEnabled: true, voiceMemoriesEnabled: true)
         }
-        let partnerPhotos = Set(combined.compactMap { (r: SyncRecord) -> String? in
+        let partnerPhotos = Set((bases + combined).compactMap { (r: SyncRecord) -> String? in
             r.type == .mediaItem && coordinator.accounts.role(of: r.fields["ownerAccountID"]?.stringValue) != .me ? r.id : nil
         })
         let partnerPhotoMems = Set(combined.compactMap { (r: SyncRecord) -> String? in
@@ -783,13 +842,50 @@ public final class PhoneSyncWriter {
                     || (r.fields["memoryID"]?.stringValue.map { partnerPhotoMems.contains($0) } ?? false)
             }
         }
-        let dropAll = scopeKeys(tripIDs, in: combined, daily: []).subtracting(scopeKeys(effectiveRemaining, in: combined, daily: sharedDailyMomentIDs))
+        var keep = scopeKeys(effectiveRemaining, in: combined, daily: sharedDailyMomentIDs)
+        if !partnerPhotos.isEmpty {
+            // A partner photo stays even if its parent chapter leaves. Keep
+            // the place chain, tags and groups that photo still references.
+            let partnerGraph = combined.filter { $0.type != .mediaItem || partnerPhotos.contains($0.id) }
+            keep.formUnion(scopeKeys(tripIDs, in: partnerGraph).filter { $0.type != .trip && $0.type != .collectionMemory })
+        }
+        let sent = Set(flying.map(\.key))
+        let relevant = Set((server + combined).compactMap { record -> String? in
+            switch record.type {
+            case .trip: return baseByKey[record.key] == nil && !sent.contains(record.key) ? nil : record.id
+            case .mediaItem: return record.string("tripID")
+            case .collectionMemory where record.string("scopeRaw") == "trip": return record.string("scopeKey")
+            default: return nil
+            }
+        }).union(pendingSaveKeys.filter { $0.type == .trip }.map(\.id))
+        var dropAll = Set<SyncRecordKey>()
+        for id in tripIDs.intersection(relevant) {
+            var candidates = scopeKeys([id], in: combined)
+            if !flying.isEmpty || !pendingSaveKeys.isEmpty { candidates.formUnion(scopeKeys([id], in: server)) }
+            candidates.subtract(keep)
+            candidates = candidates.filter { key in
+                guard let record = baseByKey[key] ?? graph[key] else { return false }
+                return !isProtected(record)
+            }
+            dropAll.formUnion(candidates)
+            let known = candidates.filter { baseByKey[$0] != nil || sent.contains($0) }
+            if !known.isEmpty { links[id, default: []].formUnion(known) }
+        }
+        for id in Array(links.keys) {
+            let retained = links[id, default: []].filter { key in
+                if keep.contains(key) { return false }
+                if let record = baseByKey[key] { return !isProtected(record) }
+                return true // The first upload can still be acknowledged after restart.
+            }
+            links[id] = retained.isEmpty ? nil : retained
+            dropAll.formUnion(retained)
+        }
+        coordinator.updateRemovalLinks(.init(epoch: removalEpoch, byTrip: links))
         for key in pendingSaveKeys where dropAll.contains(key) {
-            if coordinator.local.record(for: key).map(isProtected) == true { continue }
             coordinator.discardUnsentSave(key)
         }
         guard coordinator.zoneIsComplete else { return [] }
-        let dropBase = dropAll.filter { baseByKey[$0].map { !isProtected($0) } ?? false }
+        let dropBase = dropAll.filter { baseByKey[$0] != nil }
         coordinator.cancelZoneRemovals(except: dropBase)
         return coordinator.removeFromSharedZoneOnly(dropBase)
     }

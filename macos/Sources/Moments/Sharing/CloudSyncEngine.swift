@@ -1851,7 +1851,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                 }
             }
-            sharedSlot?.phoneWriter?.refreshRemovals()
+            sharedSlot?.phoneWriter?.refreshRemovals(force: false)
             try saveLibrary()
             for slot in phoneSlots {
                 try slot.coordinator.flush()
@@ -1930,13 +1930,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    func setPhoneRemovalIDs(_ provider: @escaping @Sendable () -> Set<String>) {
+    func setPhoneRemovalIDs(_ provider: @escaping @Sendable () -> PhoneSyncWriter.RemovalScope) {
         guard !forgotten, scope == .privateDatabase, let sharedSlot, let writer = sharedSlot.phoneWriter,
               writer.rule.libraryWritePolicy.isOwner else { return }
         // A private database normally starts complete. The phone must first
         // see the other chapters before deciding which references can go.
         sharedSlot.coordinator.zoneIsComplete = false
-        writer.ownerRemovalIDs = provider
+        writer.ownerRemovalScope = provider
         writer.refreshRemovals()
     }
 
@@ -1980,7 +1980,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if !suppressSharedTrips {
                 slot.didPhoneLaunchCatchUp = true
             }
-            phoneWriter.refreshRemovals()
+            phoneWriter.refreshRemovals(force: false)
             try saveLibrary()
             try slot.coordinator.flush()
             slot.troubles.savedHere(applied: false)
@@ -4321,6 +4321,19 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
+    private func finishIncrementalRead(for slot: ZoneSlot, applied: Bool, pages: Int) {
+        slot.coordinator.zoneIsComplete = true
+        zoneReadToTheEnd(for: slot, fromStart: false)
+        slot.troubles.ended(.fetch)
+        if applied || slot.coordinator.waitedForWholeZone {
+            if applied { MomentsLog.notice(.sharing, "direct-read-applied", count: pages) }
+            fetchFinished(for: slot)
+            slot.status.lastSync = .now
+            publish(slot: slot)
+        }
+        publishIfTroubleChanged()
+    }
+
     private func readSlotPagesCore(_ slot: ZoneSlot, startToken: CKServerChangeToken) async -> Error? {
         guard let database else { return nil }
         slot.troubles.began(.fetch)
@@ -4366,17 +4379,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 try slot.directReadToken.save(page.token)
                 token = page.token
                 if !page.moreComing {
-                    slot.coordinator.zoneIsComplete = true
-                    zoneReadToTheEnd(for: slot, fromStart: false)
-                    slot.troubles.ended(.fetch)
+                    finishIncrementalRead(for: slot, applied: applied, pages: pages)
                     fetchEnded = true
-                    if applied || slot.coordinator.waitedForWholeZone {
-                        if applied { MomentsLog.notice(.sharing, "direct-read-applied", count: pages) }
-                        fetchFinished(for: slot)
-                        slot.status.lastSync = .now
-                        publish(slot: slot)
-                    }
-                    publishIfTroubleChanged()
                     return nil
                 }
             }
@@ -5179,6 +5183,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
         }
         return (built.toSave, built.toDelete, refusedNames)
+    }
+
+    func testFinishEmptyIncrementalRead() {
+        if let sharedSlot { finishIncrementalRead(for: sharedSlot, applied: false, pages: 0) }
     }
 
     func testAcknowledgePhoneSaves(_ records: [CKRecord]) async {

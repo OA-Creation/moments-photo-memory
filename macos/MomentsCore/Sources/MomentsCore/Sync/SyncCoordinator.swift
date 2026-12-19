@@ -141,12 +141,23 @@ public final class SyncCoordinator {
     /// local deletes of library records blocked even when Stage-3 saves are allowed.
     public var pushOnlyDelete: ((SyncRecord) -> Bool)?
     // Re-evaluate once per server batch, after installing all returned bases.
-    var refreshPhoneRemovals: ((_ basesChanged: Bool) -> Void)?
-    private var phoneSavesAnswered = false
+    weak var removalWriter: PhoneSyncWriter?
+    private var removalLinksDirty = false
+    private(set) lazy var removalLinks = state.loadPhoneRemovalLinks()
+        ?? SyncStateStore.PhoneRemovalLinks(epoch: 0, byTrip: [:])
 
-    private func refreshRemovalQueue() {
-        refreshPhoneRemovals?(phoneSavesAnswered)
-        phoneSavesAnswered = false
+    func updateRemovalLinks(_ links: SyncStateStore.PhoneRemovalLinks) {
+        guard links != removalLinks else { return }
+        removalLinks = links
+        removalLinksDirty = true
+    }
+
+    private func forgetRemovalLink(_ key: SyncRecordKey) {
+        guard removalWriter != nil else { return }
+        for trip in Array(removalLinks.byTrip.keys) where removalLinks.byTrip[trip]?.remove(key) != nil {
+            if removalLinks.byTrip[trip]?.isEmpty == true { removalLinks.byTrip[trip] = nil }
+            removalLinksDirty = true
+        }
     }
 
     func cancelZoneRemovals(except keys: Set<SyncRecordKey>) {
@@ -233,6 +244,7 @@ public final class SyncCoordinator {
 
     private func enqueuePendingSave(_ key: SyncRecordKey) {
         if authorizedZoneRemovals.remove(key) != nil { authorizedZoneRemovalsDirty = true }
+        removalWriter?.noteRemovalInput(key)
         pending.enqueueSave(key)
         pendingDirty = true
         pendingMustFlushImmediately = true
@@ -266,6 +278,7 @@ public final class SyncCoordinator {
     }
 
     func removeAllPending() {
+        if removalWriter != nil { updateRemovalLinks(.init(epoch: 0, byTrip: [:])) }
         if !authorizedZoneRemovals.isEmpty {
             authorizedZoneRemovals.removeAll()
             authorizedZoneRemovalsDirty = true
@@ -1687,7 +1700,7 @@ public final class SyncCoordinator {
         markInFlight: Bool = true,
         deletesOnly: Bool = false
     ) -> [SyncOutgoing] {
-        refreshRemovalQueue()
+        removalWriter?.refreshRemovals(force: false)
         // Nothing leaves before the zone's formats are known, or once this
         // device met one it cannot read: what waits stays queued.
         var format: Int?
@@ -1798,7 +1811,7 @@ public final class SyncCoordinator {
         if savesInFlight[change.key]?.sequence == change.sequence {
             savesInFlight.removeValue(forKey: change.key)
         }
-        phoneSavesAnswered = true
+        removalWriter?.noteRemovalInput(change.key, record: serverRecord)
         markPendingSent(change, allowThrottle: true)
         state.setBase(accounts.fromWire(decodeID(serverRecord)), recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
     }
@@ -1807,6 +1820,7 @@ public final class SyncCoordinator {
         savesInFlight.removeValue(forKey: change.key)
         markPendingSent(change, allowThrottle: false)
         state.removeBase(change.key)
+        forgetRemovalLink(change.key)
     }
 
     /// Records this device has a server version of, i.e. what is in the zone
@@ -1819,7 +1833,7 @@ public final class SyncCoordinator {
     /// Merge, keep the losing words, and queue the result again.
     @discardableResult
     public func saveConflicted(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) -> SyncMergeResult? {
-        phoneSavesAnswered = true
+        removalWriter?.noteRemovalInput(change.key, record: serverRecord)
         if isIgnored(change.key) {
             if savesInFlight[change.key]?.sequence == change.sequence {
                 savesInFlight.removeValue(forKey: change.key)
@@ -2003,6 +2017,7 @@ public final class SyncCoordinator {
         if let formats, !formats.admits(serverRecord) { return nil }
         let server = accounts.fromWire(decodeID(serverRecord))
         let key = server.key
+        removalWriter?.noteRemovalInput(key, record: server)
         if isIgnored(key) { return nil }
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }
         let base = state.base(for: key)
@@ -2128,6 +2143,7 @@ public final class SyncCoordinator {
         guard let key = localKey(type: type, recordName: recordName),
               !isIgnored(key),
               state.hasBase(for: key) else { return }
+        forgetRemovalLink(key)
         let base = state.base(for: key)
         let rescuedEdits: [SyncRecord]
         if pending.hasPendingSave(key) || base != nil {
@@ -2214,7 +2230,7 @@ public final class SyncCoordinator {
     /// Persist the queue and merge bases. Call after saving the library,
     /// before saving engine state.
     public func flush(force: Bool = false) throws {
-        refreshRemovalQueue()
+        removalWriter?.refreshRemovals(force: false)
         try formats?.flush()
         // Before the server versions: after a crash between the two, what
         // left with what the zone took out never reads as deleted here.
@@ -2225,6 +2241,12 @@ public final class SyncCoordinator {
         if deletedHereDirty, let deletedHere {
             try state.saveDeletedHereSinceRestore(deletedHere)
             deletedHereDirty = false
+        }
+        // Save the provenance before a queue or base write can lose the
+        // last photo linking its place, tag or group to the removed chapter.
+        if removalLinksDirty {
+            try state.savePhoneRemovalLinks(removalLinks)
+            removalLinksDirty = false
         }
         try state.flushBases()
         if authorizedZoneRemovalsDirty {
