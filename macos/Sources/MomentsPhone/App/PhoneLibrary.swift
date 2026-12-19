@@ -46,6 +46,15 @@ struct PhoneLibrary {
         return text
     }
 
+    /// Same store-replacement boundary as the translation cache. Capture once
+    /// after opening and marking the store so an old session cannot follow a
+    /// replacement library at the same path.
+    func inboxGeneration(defaults: UserDefaults) -> String? {
+        let identity = TranslationLibraryIdentity.capture(storeFolder: folder, defaults: defaults)
+        guard identity.storeFileNumber != nil, identity.storeCreationTimestamp != nil else { return nil }
+        return PhoneAccount.mark(of: identity.stableSerialized)
+    }
+
     func mark(owner: String) throws {
         try Data(owner.utf8).write(to: ownerURL, options: .atomic)
     }

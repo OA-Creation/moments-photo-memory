@@ -287,6 +287,22 @@ struct SharedPreviewFiles {
         return folder.standardizedFileURL == standardFolder.standardizedFileURL
     }
 
+    // Local receipt only. The name is derived from the deterministic item ID.
+    // Only the JPEG, never this receipt, is attached to the CloudKit record.
+    private func inboxReceipt(_ id: String) -> URL {
+        url(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: id)).appendingPathExtension("recipient")
+    }
+
+    func bindInboxDaily(_ id: String, to generation: String) throws {
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SharedPreviewFiles.bindInboxDaily")
+        try Data(generation.utf8).write(to: inboxReceipt(id), options: .atomic)
+    }
+
+    func permitsInboxDaily(_ id: String, generation: String?) -> Bool {
+        guard let generation, !generation.isEmpty, generation != "local" else { return false }
+        return (try? Data(contentsOf: inboxReceipt(id))) == Data(generation.utf8)
+    }
+
     func write(_ data: Data, mediaID: String) throws -> URL {
         TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SharedPreviewFiles")
         if SharedPreview.isOnDemandMediaKey(mediaID) {
@@ -321,6 +337,9 @@ struct SharedPreviewFiles {
         }
         let fileURL = url(mediaID: mediaID)
         try? FileManager.default.removeItem(at: fileURL)
+        if mediaID.hasPrefix("daily-moment:share-") {
+            try? FileManager.default.removeItem(at: fileURL.appendingPathExtension("recipient"))
+        }
         Self.presence.forget(mediaID: mediaID)
         SharedPreviewProducer.forgetDegradedCache(at: fileURL)
     }
@@ -335,6 +354,9 @@ struct SharedPreviewFiles {
             }
             let fileURL = url(mediaID: mediaID)
             try? FileManager.default.removeItem(at: fileURL)
+            if mediaID.hasPrefix("daily-moment:share-") {
+                try? FileManager.default.removeItem(at: fileURL.appendingPathExtension("recipient"))
+            }
             Self.presence.forget(mediaID: mediaID)
             SharedPreviewProducer.forgetDegradedCache(at: fileURL)
         }

@@ -39,9 +39,30 @@ public struct ShareExtensionChapterSummary: Codable, Equatable, Hashable, Identi
     }
 }
 
+/// Opaque local identifiers. A missing share means its destination is still
+/// unresolved. Only private saves are safe in that state.
+public struct ShareExtensionIdentity: Codable, Equatable, Sendable {
+    public let library: String
+    public let share: String?
+
+    public init(library: String, share: String?) {
+        self.library = library
+        self.share = share
+    }
+
+    public func permits(_ destination: ShareExtensionDestination, current: Self?) -> Bool {
+        guard !library.isEmpty, let current, library == current.library else { return false }
+        if destination == .dailyCouple && share == "local" { return false }
+        // Even a currently private chapter may have become shared while queued.
+        return destination == .onlyMe || (share?.isEmpty == false && share == current.share)
+    }
+}
+
 public struct ShareExtensionContextSnapshot: Codable, Equatable, Sendable {
     public let updatedAt: Date, partnerDisplayName: String, chapters: [ShareExtensionChapterSummary]
-    public init(updatedAt: Date = .now, partnerDisplayName: String = "", chapters: [ShareExtensionChapterSummary] = []) {
+    public let identity: ShareExtensionIdentity
+    public init(identity: ShareExtensionIdentity, updatedAt: Date = .now, partnerDisplayName: String = "", chapters: [ShareExtensionChapterSummary] = []) {
+        self.identity = identity
         self.updatedAt = updatedAt; self.partnerDisplayName = partnerDisplayName; self.chapters = chapters
     }
 }
@@ -64,7 +85,10 @@ public struct ShareExtensionStagedImage: Equatable, Sendable {
 
 public struct ShareExtensionBatch: Codable, Equatable, Identifiable, Sendable {
     public let id: String, createdAt: Date, destination: ShareExtensionDestination, memoryText: String, images: [ShareExtensionImageEntry]
-    public init(id: String, createdAt: Date, destination: ShareExtensionDestination, memoryText: String, images: [ShareExtensionImageEntry]) {
+    // Missing on old manifests. Keep them readable for recovery, never adopt them.
+    public let identity: ShareExtensionIdentity?
+    public init(identity: ShareExtensionIdentity, id: String, createdAt: Date, destination: ShareExtensionDestination, memoryText: String, images: [ShareExtensionImageEntry]) {
+        self.identity = identity
         self.id = id; self.createdAt = createdAt; self.destination = destination; self.memoryText = memoryText; self.images = images
     }
     public func deterministicItemID(at index: Int) -> String { "share-\(id)-\(index)" }
@@ -103,6 +127,7 @@ public struct ShareExtensionQueue: Sendable {
 
     @discardableResult
     public func stageBatch(
+        identity: ShareExtensionIdentity,
         id: String = UUID().uuidString, destination: ShareExtensionDestination = .default,
         memoryText: String, images: [ShareExtensionStagedImage], now: Date = .now
     ) throws -> ShareExtensionBatch {
@@ -134,7 +159,7 @@ public struct ShareExtensionQueue: Sendable {
                 ))
             }
             let batch = ShareExtensionBatch(
-                id: id, createdAt: now, destination: destination,
+                identity: identity, id: id, createdAt: now, destination: destination,
                 memoryText: memoryText.trimmingCharacters(in: .whitespacesAndNewlines), images: entries
             )
             let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
@@ -253,28 +278,28 @@ public struct ShareExtensionQueue: Sendable {
         }
     }
 
-    /// Sweeps abandoned `.staging-*` folders, stale unreadable/corrupt
-    /// `pending/<id>` folders older than `lifetime`, and expired `quarantine/`
-    /// folders older than `quarantineRetention`.
+    /// Sweeps abandoned staging, stale invalid manifest-only debris and
+    /// expired quarantine. Held photos and notes do not expire.
     @discardableResult
     public func sweepOrphanedStaging(olderThan lifetime: TimeInterval = staleStagingLifetime, now: Date = .now) -> Int {
         TestDataIsolationGuard.assertSafeFileURL(rootURL, purpose: "ShareExtensionQueue.sweepOrphanedStaging")
         let fm = FileManager.default
         let cutoff = now.addingTimeInterval(-lifetime)
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         var removed = 0
         if let children = try? fm.contentsOfDirectory(at: pendingURL, includingPropertiesForKeys: [.contentModificationDateKey]) {
             for dir in children {
                 let name = dir.lastPathComponent
                 let modified = (try? dir.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
                 guard modified < cutoff else { continue }
-                let shouldSweep: Bool
-                if name.hasPrefix(".staging-") {
-                    shouldSweep = true
-                } else {
-                    shouldSweep = decodeValidBatch(in: dir, decoder: decoder) == nil
+                if !name.hasPrefix(".staging-") {
+                    // An unreadable or newer manifest does not imply abandonment.
+                    // Keep any payload files and any potentially recoverable note.
+                    guard (try? fm.contentsOfDirectory(atPath: dir.path)) == ["manifest.json"],
+                          let data = try? Data(contentsOf: dir.appendingPathComponent("manifest.json")),
+                          (try? JSONSerialization.jsonObject(with: data)) == nil,
+                          !data.contains(UInt8(ascii: "{")) else { continue }
                 }
-                if shouldSweep, (try? fm.removeItem(at: dir)) != nil { removed += 1 }
+                if (try? fm.removeItem(at: dir)) != nil { removed += 1 }
             }
         }
         let quarantineCutoff = now.addingTimeInterval(-Self.quarantineRetention)
@@ -293,11 +318,16 @@ public struct ShareExtensionQueue: Sendable {
         TestDataIsolationGuard.assertSafeFileURL(rootURL, purpose: "ShareExtensionQueue.writeContextSnapshot")
         try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
         let trimmed = ShareExtensionContextSnapshot(
-            updatedAt: snapshot.updatedAt, partnerDisplayName: snapshot.partnerDisplayName,
+            identity: snapshot.identity, updatedAt: snapshot.updatedAt, partnerDisplayName: snapshot.partnerDisplayName,
             chapters: Array(snapshot.chapters.prefix(Self.maxPublishedChapters))
         )
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
         try encoder.encode(trimmed).write(to: contextSnapshotURL, options: .atomic)
+    }
+
+    public func invalidateContext() {
+        TestDataIsolationGuard.assertSafeFileURL(rootURL, purpose: "ShareExtensionQueue.invalidateContext")
+        try? FileManager.default.removeItem(at: contextSnapshotURL)
     }
 
     public func readContextSnapshot() -> ShareExtensionContextSnapshot? {

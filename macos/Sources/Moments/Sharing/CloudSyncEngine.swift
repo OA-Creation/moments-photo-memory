@@ -5,6 +5,34 @@ import MomentsCore
 import os
 import SwiftData
 
+/// A share record can arrive on the engine actor before the main actor hears
+/// about it. Revoke permission there, including any verification still in flight.
+final class InboxShareGate: Sendable {
+    private struct State: Sendable {
+        var revision = 0
+        var generation: String?
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    var generation: String? { state.withLock { $0.generation } }
+
+    @discardableResult
+    func invalidate() -> Int {
+        state.withLock {
+            $0.generation = nil
+            $0.revision += 1
+            return $0.revision
+        }
+    }
+
+    func confirm(_ generation: String, revision: Int) -> Bool {
+        state.withLock {
+            guard $0.revision == revision else { return false }
+            $0.generation = generation
+            return true
+        }
+    }
+}
+
 enum CloudSyncEngineError: Error, Equatable, Sendable {
     case emptyZones
     case duplicateZoneOrSpace
@@ -154,6 +182,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let isOwner: Bool
         let ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)?
         let dailyBelongs: (@Sendable (SyncRecord) -> Bool)?
+        let inboxGate: InboxShareGate?
         let othersTripsProvider: (@Sendable () -> Set<String>)?
         let sharedZoneReadyProvider: (@Sendable () -> Bool)?
         let ownerSharedTripIDsProvider: (@Sendable () -> Set<String>)?
@@ -168,6 +197,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             isOwner: Bool = false,
             ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             dailyBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
+            inboxGate: InboxShareGate? = nil,
             othersTripsProvider: (@Sendable () -> Set<String>)? = nil,
             sharedZoneReadyProvider: (@Sendable () -> Bool)? = nil,
             ownerSharedTripIDsProvider: (@Sendable () -> Set<String>)? = nil,
@@ -182,6 +212,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.isOwner = isOwner
             self.ownZoneBelongs = ownZoneBelongs
             self.dailyBelongs = dailyBelongs
+            self.inboxGate = inboxGate
             self.othersTripsProvider = othersTripsProvider
             self.sharedZoneReadyProvider = sharedZoneReadyProvider
             self.ownerSharedTripIDsProvider = ownerSharedTripIDsProvider
@@ -197,6 +228,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             isOwner: Bool = false,
             ownZoneBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
             dailyBelongs: (@Sendable (SyncRecord) -> Bool)? = nil,
+            inboxGate: InboxShareGate? = nil,
             othersTripsProvider: (@Sendable () -> Set<String>)? = nil,
             sharedZoneReadyProvider: (@Sendable () -> Bool)? = nil,
             ownerSharedTripIDsProvider: (@Sendable () -> Set<String>)? = nil,
@@ -211,6 +243,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.isOwner = isOwner
             self.ownZoneBelongs = ownZoneBelongs
             self.dailyBelongs = dailyBelongs
+            self.inboxGate = inboxGate
             self.othersTripsProvider = othersTripsProvider
             self.sharedZoneReadyProvider = sharedZoneReadyProvider
             self.ownerSharedTripIDsProvider = ownerSharedTripIDsProvider
@@ -293,7 +326,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var announcesArrivals = false
         /// True while leaving/dissolving a circle so in-flight fetches never announce.
         var arrivalsSuppressed = false
-        var fetchBroughtShare = false
+        let inboxGate: InboxShareGate?
+        var fetchBroughtShare = false {
+            didSet { if fetchBroughtShare { inboxGate?.invalidate() } }
+        }
         var fetchedSinceStart = false
         var fetchBroughtDeletions = false
         var zoneFetchFailed = false
@@ -437,6 +473,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     throw CloudSyncEngineError.previewZoneNotAllowedInSyncEngine
                 }
                 phoneWriter = nil
+            }
+
+            // Check the local receipt during catch-up and again when building
+            // outgoing records, including previously queued saves with a base.
+            inboxGate = registration.inboxGate
+            if kind == .partnerShared, registration.phonePushOnly {
+                let gate = registration.inboxGate
+                let previews = store.previews
+                coordinator.holdLocalSave = { key in
+                    guard key.type == .dailyMoment, key.id.hasPrefix("share-") else { return false }
+                    return previews?.permitsInboxDaily(key.id, generation: gate?.generation) != true
+                }
             }
 
             self.kind = kind
@@ -1090,6 +1138,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         store.snapshot.invalidate()
         let key = SyncRecordKey(.dailyMoment, momentID)
+        guard slot.coordinator.holdLocalSave?(key) != true else { return false }
+        // A previous attempt may have delivered the first items before the
+        // batch was interrupted. Never issue another save for those items.
+        if momentID.hasPrefix("share-"), slot.state.hasBase(for: key) { return true }
         if let phoneWriter = slot.phoneWriter {
             store.withApplyCircleID(expectedCircleID) {
                 phoneWriter.saved([key], deleted: [])
@@ -4888,6 +4940,37 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     // MARK: Helpers
+
+    #if os(iOS)
+    // A successful import may already have retired its manifest before the
+    // engine started. Resume those saves without fetching and verifying again.
+    private var sendingVerifiedInbox = false
+    func resumeVerifiedInboxSaves(generation: String) async {
+        guard !forgotten, !sendingVerifiedInbox, let slot = sharedSlot,
+              slot.inboxGate?.generation == generation, slot.formats?.needsUpdate != true,
+              !storageHold.holds(now: .now),
+              slot.coordinator.pending.keys(for: .save).contains(where: {
+                  $0.type == .dailyMoment && $0.id.hasPrefix("share-") && slot.coordinator.holdLocalSave?($0) == false
+              }) else { return }
+        sendingVerifiedInbox = true
+        defer { sendingVerifiedInbox = false }
+        mirrorPendingIntoEngine(for: slot)
+        #if DEBUG
+        if testFakeEngineActive, let backend = testFakeSyncBackend {
+            await runFakeSendPass(on: backend, generationAtStart: engineGeneration)
+            return
+        }
+        #endif
+        guard let engine else { return }
+        do {
+            try await Self.outsideDelegateCallbacks { try await engine.sendChanges() }
+        } catch {
+            guard self.engine === engine else { return }
+            noteFailure(error, during: .send)
+            if (error as? CKError)?.code == .quotaExceeded { storageIsFull() }
+        }
+    }
+    #endif
 
     private func mirrorPendingIntoEngine() {
         if slots.allSatisfy({ $0.coordinator.pending.isEmpty }) {

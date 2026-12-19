@@ -137,6 +137,9 @@ public final class SyncCoordinator {
     /// ``updateSharedKeys(_:)``. Nil, as on the Mac: whatever the person may
     /// edit is sent.
     public var pushOnly: ((SyncRecord) -> Bool)?
+    /// An unverified destination must neither collect local saves during
+    /// catch-up nor consume a previously queued save while offline.
+    public var holdLocalSave: ((SyncRecordKey) -> Bool)?
     /// Delete-specific guard for push-only devices (`PhoneSyncWriter`), keeping
     /// local deletes of library records blocked even when Stage-3 saves are allowed.
     public var pushOnlyDelete: ((SyncRecord) -> Bool)?
@@ -322,7 +325,7 @@ public final class SyncCoordinator {
 
     private func consider(_ record: SyncRecord) {
         guard record.type.spaces.contains(space), !heldBackKeys.contains(record.key), !isIgnored(record.key) else { return }
-        guard accounts.canEdit(record), pushOnly?(record) ?? true else { return }
+        guard holdLocalSave?(record.key) != true, accounts.canEdit(record), pushOnly?(record) ?? true else { return }
         guard !waitsForCatchUp(record.key) else { return }
         guard let record = keepingOwnersChoices(record) else { return }
         guard joinSharedSet(record) else {
@@ -1649,7 +1652,9 @@ public final class SyncCoordinator {
     public func pendingRecordNames(limit: Int = 500, now: Date = Date(), deletesOnly: Bool = false) -> [PendingRecordRegistration] {
         if let formats, formats.writeFormat(now: now) == nil { return [] }
         _ = discardIgnoredPending()
-        var queued = pending.nextBatch(limit: limit, holding: { deletesOnly || waitsForCatchUp($0) })
+        var queued = pending.nextBatch(limit: limit, holding: {
+            deletesOnly || waitsForCatchUp($0) || holdLocalSave?($0) == true
+        })
         if isPhoneMode {
             let saves = queued.filter { $0.operation == .save }.sorted { PhoneWriteRule.wordsFirst($0.key, $1.key) }
             queued = saves + queued.filter { $0.operation == .delete }
@@ -1688,7 +1693,9 @@ public final class SyncCoordinator {
         // and earlier versions so re-checking the rule drops children whose
         // parent is no longer allowed either.
         _ = discardIgnoredPending()
-        var queued = pending.nextBatch(limit: limit, holding: { deletesOnly || waitsForCatchUp($0) })
+        var queued = pending.nextBatch(limit: limit, holding: {
+            deletesOnly || waitsForCatchUp($0) || holdLocalSave?($0) == true
+        })
         if isPhoneMode {
             let saves = queued.filter { $0.operation == .save }.sorted { PhoneWriteRule.wordsFirst($0.key, $1.key) }
             let deletes = queued.filter { $0.operation == .delete }
@@ -1732,6 +1739,7 @@ public final class SyncCoordinator {
                     discardPending(change.key)
                     continue
                 }
+                guard holdLocalSave?(change.key) != true else { continue }
                 let wire = accounts.toWire(record)
                 var named = wire
                 named.fields[SyncSchema.idField] = .string(wire.id)
