@@ -20,7 +20,7 @@ final class MomentsTourUITests: PhoneTourCase {
             if let photo = find("moments.photo", timeout: 5) {
                 photo.press(forDuration: 1.2)
                 shot("04", "长按照片", when: "moments.photo.favorite", else: "长按照片后没有浮起预览和菜单")
-                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
+                closePhotoMenu()
             } else {
                 missing("04", "长按照片", "「时刻」里没有照片网格")
             }
@@ -76,5 +76,20 @@ final class MomentsTourUITests: PhoneTourCase {
             missing("02", "时刻（空的）", "底栏没有「时刻」")
         }
         finish()
+    }
+
+    /// Closes the long-press menu by tapping the dimmed backdrop. On recent
+    /// iPhones a tap at the very top lands in the status bar and leaves the
+    /// menu open, which made every later stop miss (Select had no hit point
+    /// and the next tap opened a photo), so tap the empty strip between the
+    /// account button and the Select/Filter capsule, and check it closed.
+    private func closePhotoMenu() {
+        let window: XCUIElement = app.windows.firstMatch
+        let favorite: XCUIElement = app.descendants(matching: .any).matching(identifier: "moments.photo.favorite").firstMatch
+        for dy in [0.15, 0.06] {
+            guard favorite.exists else { return }
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: dy)).tap()
+            if favorite.waitForNonExistence(timeout: 3) { return }
+        }
     }
 }
