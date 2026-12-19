@@ -47,7 +47,10 @@ final class DailyCircleSharingLabTests: XCTestCase {
     func testDailyCircleCommandsRequireFlagAndDevelopmentEnvironment() async throws {
         let (remote, _, _, _) = try makeRemote(environment: "development")
         let initial = try await run(remote, "ping")
-        XCTAssertEqual(initial["dailyCirclesEnabled"], .bool(false))
+        XCTAssertEqual(initial["dailyCirclesEnabled"], .bool(true))
+
+        let disabled = try await run(remote, "setDailyCircles", ["enabled": "false"])
+        XCTAssertEqual(disabled["dailyCirclesEnabled"], .bool(false))
 
         let flagGatedCalls: [(String, [String: String])] = [
             ("createCircle", ["id": "c1", "name": "Friends"]),

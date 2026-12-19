@@ -95,6 +95,7 @@ final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
 
     @MainActor
     func testDailyCirclesFlagOffRegistersZeroCircleSlotsAndLeavesDirectReadUnchanged() async throws {
+        DailyCirclesFlag.setEnabled(false, in: defaults)
         XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults))
         let flagProvider: @Sendable () -> Bool = { [defaults = self.defaults!] in
             DailyCirclesFlag.isEnabled(in: defaults)
@@ -664,7 +665,8 @@ final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
         let partnerAccounts = SyncAccountMap(currentAccountID: "_partner", partnerAccountID: "_owner")
         let partnerSharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_owner")
 
-        // 1. Flag OFF (main parity): overlapping engineFetching during direct read must NOT swallow partnerShared zoneGone.
+        // 1. Flag OFF (kill switch): overlapping engineFetching during direct read must NOT swallow partnerShared zoneGone.
+        DailyCirclesFlag.setEnabled(false, in: defaults)
         XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults))
         let flagProvider: @Sendable () -> Bool = { [defaults = self.defaults!] in
             DailyCirclesFlag.isEnabled(in: defaults)
@@ -1239,6 +1241,7 @@ final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
 
         // 5. CloudSyncEngine flag OFF: directReadFailed .wait preserves valid 600s wait verbatim,
         //    does not pierce on small NTP rollback, and never traps on .infinity / 1e20.
+        DailyCirclesFlag.setEnabled(false, in: defaults)
         XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults))
         let flagProvider: @Sendable () -> Bool = { [suite = self.defaultsSuiteName!] in
             guard let ud = UserDefaults(suiteName: suite) else { return false }

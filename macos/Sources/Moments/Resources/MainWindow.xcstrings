@@ -901,6 +901,28 @@
         }
       }
     },
+    "Display name just for you" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anzeigename nur für dich"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Display name just for you"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有你看到的名字"
+          }
+        }
+      }
+    },
     "Expand" : {
       "localizations" : {
         "de" : {
@@ -987,6 +1009,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "雾"
+          }
+        }
+      }
+    },
+    "Follows your account to your own other devices. Never changes the real chapter title and never sent to the owner." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Folgt deinem Account auf deine anderen eigenen Geräte. Ändert nie den echten Kapitelnamen und wird nie an die andere Person gesendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Follows your account to your own other devices. Never changes the real chapter title and never sent to the owner."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名字会跟着你的账号同步到你自己的其他设备；不会改写篇章原名，也不会发给对方，拥有者永远看不到。"
           }
         }
       }
@@ -1785,6 +1829,28 @@
         }
       }
     },
+    "Only you see this name. The chapter’s real name stays “%@”." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur du siehst diesen Namen. Der echte Kapitelname bleibt „%@“."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only you see this name. The chapter’s real name stays “%@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有你自己看得到这个名字。这个篇章原本叫「%@」。"
+          }
+        }
+      }
+    },
     "Open “%@”" : {
       "localizations" : {
         "de" : {
@@ -2091,6 +2157,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消小印"
+          }
+        }
+      }
+    },
+    "Removes your private name and returns to “%@”." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Entfernt deinen privaten Namen und kehrt zu „%@“ zurück."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Removes your private name and returns to “%@”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除你起的名字，回到对方整理的「%@」。"
           }
         }
       }
@@ -2576,6 +2664,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已盖印"
+          }
+        }
+      }
+    },
+    "Stored only in your private iCloud zone" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur in deinem privaten iCloud-Bereich gespeichert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stored only in your private iCloud zone"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存在你自己的 iCloud 私人区"
           }
         }
       }

@@ -142,8 +142,12 @@ private struct PhoneSessionView: View {
                 .onChange(of: session.shelf.revision) { (_: Int, _: Int) in
                     checkForNewPartnerActivity()
                     session.daily.refresh()
+                    session.publishShareInboxContext()
                 }
                 .onChange(of: session.status.sharedTripIDs) { (_: Set<String>, _: Set<String>) in
+                    session.syncSharedChapterIDs()
+                }
+                .onChange(of: session.sharing?.phase) { (_: SharingController.Phase?, _: SharingController.Phase?) in
                     session.syncSharedChapterIDs()
                 }
                 .onChange(of: session.sharing?.isOwnZoneActive) { (_: Bool?, active: Bool?) in

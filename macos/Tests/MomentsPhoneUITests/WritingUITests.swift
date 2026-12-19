@@ -7,7 +7,7 @@ import XCTest
 /// unsent cloud indicator.
 final class WritingUITests: PhoneUITestCase {
     func testTypingAutosavesDraftSwitchesAwayWithoutLossAndFinishes() {
-        launch(open: "photo/D0028", more: ["-MomentsDailyCircles", "NO"])
+        launch(open: "photo/D0028")
 
         _ = expect("writing.panel.reading", "opening an unwritten photo from a browse route should land in clean reading mode")
         XCTAssertFalse(
@@ -25,7 +25,8 @@ final class WritingUITests: PhoneUITestCase {
             app.descendants(matching: .any).matching(identifier: "writing.done").firstMatch.exists,
             "typing mode must not show a Done button"
         )
-        _ = expect("writing.favorite", "top-right should keep the Favorite button in typing mode")
+        _ = expect("writing.recipient.pill", "top-right should show the quick-send recipient pill in typing mode when DailyCirclesFlag defaults on")
+        _ = expect("writing.recipient.send", "top-right should show the quick-send button in typing mode when DailyCirclesFlag defaults on")
 
         editor.tap()
         editor.typeText("Synthetic evening walk.")
@@ -1173,7 +1174,7 @@ final class WritingUITests: PhoneUITestCase {
         let suffix: String = XCUIDevice.shared.appearance == .dark ? "dark" : "light"
 
         // 1. Explicit write entry from Recent's "Not written yet" strip -> opens typing with keyboard up.
-        launch(more: ["-MomentsDailyCircles", "NO"])
+        launch()
         let unwrittenCard: XCUIElement = expect("recent.unwritten.card", "Recent should show Not written yet card")
         unwrittenCard.tap()
         _ = expect("writing.panel.typing", "tapping Not written yet card should open directly in typing mode")
@@ -1182,7 +1183,7 @@ final class WritingUITests: PhoneUITestCase {
             app.keyboards.firstMatch.waitForExistence(timeout: 5),
             "explicit write entry from Not written yet card must raise keyboard immediately"
         )
-        _ = expect("writing.favorite", "top-right should still show Favorite")
+        _ = expect("writing.recipient.pill", "top-right should show the quick-send recipient pill in typing mode when DailyCirclesFlag defaults on")
 
         // Review #3 regression: dismissing keyboard, paging to a neighbor photo, and paging back
         // to the initially opened photo must stay in clean browse mode and NEVER pop the keyboard again.

@@ -488,8 +488,8 @@ final class DailyPromotionServiceTests: XCTestCase {
         context.insert(existingTrip); context.insert(unrelatedTrip); context.insert(moment); context.insert(deletedMoment)
         try context.save()
 
-        // Default flag is off; flag off refuses cleanly.
-        XCTAssertFalse(DailyCirclesFlag.isEnabled)
+        // Default flag is on; explicit flag-off override refuses cleanly.
+        XCTAssertTrue(DailyCirclesFlag.isEnabled)
         XCTAssertTrue(try DailyPromotionService.recommendedChapters(for: moment, sharingScope: .selectedTrips([]), in: context, dailyCirclesEnabled: false).isEmpty)
         XCTAssertThrowsError(try DailyPromotionService.promote(
             momentID: moment.id, to: .existingChapter(tripID: existingTrip.id), in: context, previews: previews, dailyCirclesEnabled: false
