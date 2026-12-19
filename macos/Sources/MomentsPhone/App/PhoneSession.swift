@@ -456,11 +456,10 @@ final class PhoneSession {
             sharing.onInboxVerification = { [weak session] token in
                 guard let session else { return }
                 session.publishShareInboxContext()
-                if let token {
-                    Task { @MainActor [weak session] in
-                        guard let session, session.sharing?.inboxShareGeneration == token else { return }
-                        await session.drainVerifiedInbox()
-                    }
+                guard let identity = session.inboxIdentity, identity.share == "local" || token != nil else { return }
+                Task { @MainActor [weak session] in
+                    guard let session, session.inboxIdentity == identity else { return }
+                    await session.drainVerifiedInbox()
                 }
             }
         }
@@ -783,7 +782,7 @@ final class PhoneSession {
     var canDrainShareInbox: Bool {
         guard !inboxNeedsAccountConfirmation, !isAsking, status.accountHint != .signedOut, status.connection != .otherAccount else { return false }
         if let sharing {
-            guard !sharing.lockedForAccountSwitch, status.connection == .connected else { return false }
+            guard !sharing.isExiting, !sharing.lockedForAccountSwitch, status.connection == .connected else { return false }
         }
         return true
     }

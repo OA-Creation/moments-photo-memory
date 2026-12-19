@@ -4941,6 +4941,37 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     // MARK: Helpers
 
+    #if os(iOS)
+    // A successful import may already have retired its manifest before the
+    // engine started. Resume those saves without fetching and verifying again.
+    private var sendingVerifiedInbox = false
+    func resumeVerifiedInboxSaves(generation: String) async {
+        guard !forgotten, !sendingVerifiedInbox, let slot = sharedSlot,
+              slot.inboxGate?.generation == generation, slot.formats?.needsUpdate != true,
+              !storageHold.holds(now: .now),
+              slot.coordinator.pending.keys(for: .save).contains(where: {
+                  $0.type == .dailyMoment && $0.id.hasPrefix("share-") && slot.coordinator.holdLocalSave?($0) == false
+              }) else { return }
+        sendingVerifiedInbox = true
+        defer { sendingVerifiedInbox = false }
+        mirrorPendingIntoEngine(for: slot)
+        #if DEBUG
+        if testFakeEngineActive, let backend = testFakeSyncBackend {
+            await runFakeSendPass(on: backend, generationAtStart: engineGeneration)
+            return
+        }
+        #endif
+        guard let engine else { return }
+        do {
+            try await Self.outsideDelegateCallbacks { try await engine.sendChanges() }
+        } catch {
+            guard self.engine === engine else { return }
+            noteFailure(error, during: .send)
+            if (error as? CKError)?.code == .quotaExceeded { storageIsFull() }
+        }
+    }
+    #endif
+
     private func mirrorPendingIntoEngine() {
         if slots.allSatisfy({ $0.coordinator.pending.isEmpty }) {
             clearStorageHold()

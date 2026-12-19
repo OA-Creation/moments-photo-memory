@@ -2298,17 +2298,18 @@ final class SharingController {
 
     // Do not wait on CloudKit from the serialized account-check queue.
     func requestInboxVerification() {
-        guard onInboxVerification != nil, inboxVerification == nil else { return }
+        guard !isExiting, onInboxVerification != nil, inboxVerification == nil else { return }
         inboxGate.invalidate()
         Task { @MainActor [weak self] in await self?.verifyInboxShare() }
     }
 
-    func verifyInboxShare() async {
+    func verifyInboxShare(forLeaveFlush: Bool = false) async {
+        guard isExiting == forLeaveFlush else { return }
         if let pending = inboxVerification {
             await pending.value
             return
         }
-        guard !lockedForAccountSwitch, !isExiting, joining != .inProgress,
+        guard !lockedForAccountSwitch, joining != .inProgress,
               case .shared(let isOwner) = phase, let role = settings.role, isOwner == (role == .owner),
               let account = accounts?.currentAccountID, !isForeignAccount(account),
               let partner = settings.partnerAccountID, !partner.isEmpty, partner != account,
@@ -2323,14 +2324,16 @@ final class SharingController {
             self.inboxVerification = nil
             guard let (current, recipient, created) = answer, current == account, recipient == partner,
                   expectedDate == nil || expectedDate == created else {
-                self.onInboxVerification?(nil)
+                if !forLeaveFlush { self.onInboxVerification?(nil) }
                 return
             }
             // A missing participant date is resolved only for the inbox. Never
             // rewrite lifecycle history or skip a future invitation reset.
             let token = Self.accountMark(of: "\(role.rawValue)|\(created.timeIntervalSince1970.bitPattern)|\(partner)")
             guard self.inboxGate.confirm(token, revision: revision) else { return }
+            if forLeaveFlush { return }
             self.onInboxVerification?(token)
+            await self.activeShareEngine?.resumeVerifiedInboxSaves(generation: token)
         }
         inboxVerification = task
         await task.value
@@ -2593,6 +2596,12 @@ final class SharingController {
         var refusal: (any Error)?
         let outcome: ShareExit.Outcome = await ShareExit.run(sendingFirst: sendingFirst, ShareExit.Steps(
             sendQueued: { () async -> Int in
+                #if os(iOS)
+                // Imports stay frozen. Only the engine may use this fresh answer,
+                // and only until the requested flush ends or the share changes.
+                defer { self.invalidateInboxVerification() }
+                await self.verifyInboxShare(forLeaveFlush: true)
+                #endif
                 // She asked to send now: also past a full iCloud's wait.
                 await self.sharedEngine?.tryNow()
                 await self.syncAndWait()

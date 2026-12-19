@@ -1319,3 +1319,184 @@ final class PhoneShareEngineTests: XCTestCase {
         }
     }
 }
+
+extension PhoneShareEngineTests {
+    private func inboxTestRoot() throws -> URL {
+        let root = tempDir("inbox-resume")
+        guard root.resolvingSymlinksInPath().deletingLastPathComponent().path ==
+                FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        return root
+    }
+
+    private func openInboxSession(at root: URL, inbox: ShareExtensionInbox) async throws -> PhoneSession {
+        let name = "InboxResume-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: name) }
+        let session = try await PhoneSession.openOwn(
+            library: PhoneLibrary(folder: root.appending(path: "library")), defaults: defaults,
+            lookUp: { .signedIn("synthetic") }, shareInbox: inbox,
+            sharePreviews: SharedPreviewFiles(folder: root.appending(path: "previews"))
+        )
+        for _ in 0..<100 where session.isAsking { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(session.canDrainShareInbox)
+        await session.drainShareInbox()
+        return session
+    }
+
+    func testLocalChapterResumesWhenAccountCheckFinishesWithoutReactivation() async throws {
+        let root = try inboxTestRoot()
+        let inbox = ShareExtensionInbox(rootURL: root.appending(path: "inbox"))
+        let session = try await openInboxSession(at: root, inbox: inbox)
+        let controller = try XCTUnwrap(session.sharing)
+        let store = try SyncStateStore(folder: root.appending(path: "sync"))
+        let trip = Trip(id: "local", name: "Synthetic", startDate: t0, endDate: t0, updatedAt: t0)
+        session.container.mainContext.insert(trip)
+        try session.container.mainContext.save()
+        let identity = try XCTUnwrap(inbox.queue.readContextSnapshot()?.identity)
+        XCTAssertEqual(identity.share, "local")
+        controller.testConfigureLifecycleState(container: session.container, settingsStore: store, settings: .init(), phase: .checking)
+        try inbox.queue.stageBatch(
+            identity: identity, destination: .chapter(id: trip.id, name: trip.name),
+            memoryText: "Local note", images: [.init(jpegData: try makeJPEG())]
+        )
+        await session.drainShareInbox()
+        XCTAssertEqual(inbox.queue.pendingBatches().count, 1)
+        controller.testConfigureLifecycleState(container: session.container, settingsStore: store, settings: .init(), phase: .notShared)
+        for _ in 0..<100 where !inbox.queue.pendingBatches().isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(inbox.queue.pendingBatches().isEmpty)
+        XCTAssertEqual(try ModelContext(session.container).fetch(FetchDescriptor<MediaItem>()).map(\.tripID), [trip.id])
+    }
+
+    func testLeaveFlushRechecksRecipientAndSendsOnlyToTheOriginalShare() async throws {
+        try await exercisePendingPost(.leave)
+        try await exercisePendingPost(.switchDuringLeave)
+    }
+
+    func testVerifiedPostResumesAfterManifestRemovalExactlyOnce() async throws {
+        try await exercisePendingPost(.resume)
+    }
+
+    private enum PendingScenario { case leave, switchDuringLeave, resume }
+
+    private func exercisePendingPost(_ scenario: PendingScenario) async throws {
+        let root = try inboxTestRoot()
+        let inbox = ShareExtensionInbox(rootURL: root.appending(path: "inbox"))
+        let session = try await openInboxSession(at: root, inbox: inbox)
+        let controller = try XCTUnwrap(session.sharing)
+        let store = try SyncStateStore(folder: root.appending(path: "settings"))
+        let previews = SharedPreviewFiles(folder: root.appending(path: "previews"))
+        let zone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: partnerAccount)
+        controller.testDailyCirclesEnabled = true
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: session.container, scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: zone, stateFolder: root.appending(path: "zone"),
+                          phonePushOnly: true, isPartner: true, inboxGate: controller.inboxGate)],
+            accounts: .init(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            previews: previews, dailyCirclesEnabled: { true }
+        )
+        let settings = SyncStateStore.Settings(partnerAccountID: partnerAccount, role: .participant,
+                                                zoneOwnerName: partnerAccount, sharingSince: t0)
+        controller.testConfigureAccountSwitchState(
+            container: session.container, accountID: ownerAccount, settingsStore: store,
+            settings: settings, ownZoneKey: ownKey, sharedEngine: engine
+        )
+        let answer = (ownerAccount, partnerAccount, t0)
+        controller.testInboxLookup = { answer }
+        await controller.verifyInboxShare()
+        let identity = try XCTUnwrap(inbox.queue.readContextSnapshot()?.identity)
+        XCTAssertEqual(identity.share, controller.inboxShareGeneration)
+        await Task.yield()
+        let batch = try inbox.queue.stageBatch(
+            identity: identity, destination: .dailyCouple, memoryText: "Synthetic post",
+            images: [.init(jpegData: try makeJPEG())]
+        )
+        await inbox.drain(currentIdentity: { identity }, container: session.container, previews: previews,
+                          sharing: controller, authorDisplayName: "Synthetic", dailyCirclesEnabled: true)
+        await controller.testWaitForPendingSync()
+        XCTAssertTrue(inbox.queue.pendingBatches().isEmpty)
+        if scenario == .resume { controller.invalidateInboxVerification() }
+        let backend = InboxBackend()
+        await engine.testAttachFakeSyncBackend(backend)
+        await engine.start()
+        await engine.testCompleteFetchPass(forZoneID: zone)
+        if scenario == .resume {
+            _ = await engine.syncNow()
+            XCTAssertTrue(backend.saved.isEmpty)
+            XCTAssertTrue(backend.pendingRecordSaves.isEmpty)
+            await controller.verifyInboxShare()
+            for _ in 0..<100 where backend.saved.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(backend.saved.count, 1, "No manual send or fetch should be needed")
+            await controller.verifyInboxShare()
+            await controller.testWaitForPendingSync()
+        } else {
+            let before = await engine.testBuildOutgoingRecords(for: .shared)
+            XCTAssertEqual(before.saves.count, 1)
+            var verifiedWhileLeaving = false
+            controller.testInboxLookup = { [weak controller] in
+                if let controller, controller.isExiting {
+                    verifiedWhileLeaving = true
+                    XCTAssertNil(controller.inboxShareGeneration)
+                    XCTAssertFalse(session.canDrainShareInbox)
+                    if scenario == .switchDuringLeave {
+                        // A replacement with the same partner arrives before
+                        // the original lookup returns its stale answer.
+                        var replacement = settings
+                        replacement.sharingSince = answer.2.addingTimeInterval(1)
+                        controller.testConfigureLifecycleState(
+                            container: session.container, settingsStore: store,
+                            settings: replacement, phase: .shared(isOwner: false)
+                        )
+                    }
+                }
+                return answer
+            }
+            await controller.leave(sendingFirst: true)
+            XCTAssertTrue(verifiedWhileLeaving)
+            controller.testInboxLookup = nil
+        }
+        let pending = await engine.testPendingKeys(for: zone)
+        if scenario == .switchDuringLeave {
+            XCTAssertTrue(backend.saved.isEmpty)
+            XCTAssertEqual(pending.saves.count, 1)
+        } else {
+            XCTAssertEqual(backend.saved.map { $0[SyncSchema.idField] as? String }, [batch.deterministicItemID(at: 0)])
+            XCTAssertTrue(backend.saved.first?["preview"] is CKAsset)
+            XCTAssertTrue(pending.saves.isEmpty)
+        }
+        await engine.stop()
+    }
+}
+
+/// A single existing shared zone, no remote records or account access.
+private final class InboxBackend: TestFakeCloudSyncBackend, Sendable {
+    private let registrations = OSAllocatedUnfairLock(initialState: Set<CKRecord.ID>())
+    private let deliveries = OSAllocatedUnfairLock(initialState: [CKRecord]())
+    var saved: [CKRecord] { deliveries.withLock { $0 } }
+    var pendingZoneSaves: [CKRecordZone.ID] { [] }
+    var pendingRecordDeletes: [CKRecord.ID] { [] }
+    var pendingRecordSaves: [CKRecord.ID] { registrations.withLock { Array($0) } }
+    func addPendingZoneSave(_ zoneID: CKRecordZone.ID) { XCTFail("Participant cannot create a zone") }
+    func removePendingZoneSaves(for zoneID: CKRecordZone.ID) {}
+    func addPendingRecordChanges(saves: [CKRecord.ID], deletes: [CKRecord.ID]) {
+        XCTAssertTrue(deletes.isEmpty)
+        registrations.withLock { $0.formUnion(saves) }
+    }
+    func removePendingRecordChanges(for zoneID: CKRecordZone.ID) {
+        registrations.withLock { $0 = $0.filter { $0.zoneID != zoneID } }
+    }
+    func removePendingRecordChanges(_ ids: [CKRecord.ID]) { registrations.withLock { $0.subtract(ids) } }
+    func directReadPage(zoneID: CKRecordZone.ID, desiredKeys: [CKRecord.FieldKey]?) async throws
+        -> (modifications: [CKRecord], presentIDs: [CKRecord.ID]) { ([], []) }
+    func fetchRecords(ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] { [:] }
+    func saveZones(_ zoneIDs: [CKRecordZone.ID]) async -> (saved: [CKRecordZone.ID], failed: [(CKRecordZone.ID, CKError)]) {
+        ([], [])
+    }
+    func modifyRecords(saving: [CKRecord], deleting: [CKRecord.ID]) async -> (
+        saved: [CKRecord], failedSaves: [(CKRecord, CKError)], deleted: [CKRecord.ID], failedDeletes: [(CKRecord.ID, CKError)]
+    ) {
+        deliveries.withLock { $0.append(contentsOf: saving) }
+        return (saving, [], [], [])
+    }
+}

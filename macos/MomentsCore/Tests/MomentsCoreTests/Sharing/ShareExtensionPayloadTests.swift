@@ -198,6 +198,30 @@ final class ShareExtensionPayloadTests: XCTestCase {
         XCTAssertTrue(stagingLeftovers.isEmpty)
     }
 
+    func testHeldPhotosAndNotesSurviveCleanupEvenWhenIdentityCannotBeDecoded() throws {
+        let queue = ShareExtensionQueue(rootURL: tempRoot)
+        let photo = Data([0xFF, 0xD8, 0xFF, 0xD9])
+        for id in ["foreign", "legacy", "unknown"] {
+            try queue.stageBatch(identity: identity, id: id, memoryText: "Note-\(id)", images: [.init(jpegData: photo)])
+            let manifest = queue.pendingURL.appendingPathComponent("\(id)/manifest.json")
+            var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+            if id == "legacy" { json["identity"] = nil }
+            if id == "unknown" { json["identity"] = ["library": 42] }
+            try JSONSerialization.data(withJSONObject: json).write(to: manifest)
+        }
+        for days in [10, 365] {
+            XCTAssertEqual(queue.sweepOrphanedStaging(now: Date().addingTimeInterval(Double(days * 86400))), 0)
+        }
+        XCTAssertEqual(Set(queue.pendingBatches().map(\.id)), ["foreign", "legacy"])
+        for id in ["foreign", "legacy", "unknown"] {
+            let dir = queue.pendingURL.appendingPathComponent(id)
+            XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("img-0.jpg")), photo)
+            let data = try Data(contentsOf: dir.appendingPathComponent("manifest.json"))
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(json["memoryText"] as? String, "Note-\(id)")
+        }
+    }
+
     func testSweepOrphanedStagingRemovesOldCorruptManifestDirectoriesButKeepsValidPendingBatches() throws {
         let queue = ShareExtensionQueue(rootURL: tempRoot)
         let fm = FileManager.default

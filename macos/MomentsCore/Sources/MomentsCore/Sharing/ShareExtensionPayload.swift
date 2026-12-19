@@ -278,28 +278,28 @@ public struct ShareExtensionQueue: Sendable {
         }
     }
 
-    /// Sweeps abandoned `.staging-*` folders, stale unreadable/corrupt
-    /// `pending/<id>` folders older than `lifetime`, and expired `quarantine/`
-    /// folders older than `quarantineRetention`.
+    /// Sweeps abandoned staging, stale invalid manifest-only debris and
+    /// expired quarantine. Held photos and notes do not expire.
     @discardableResult
     public func sweepOrphanedStaging(olderThan lifetime: TimeInterval = staleStagingLifetime, now: Date = .now) -> Int {
         TestDataIsolationGuard.assertSafeFileURL(rootURL, purpose: "ShareExtensionQueue.sweepOrphanedStaging")
         let fm = FileManager.default
         let cutoff = now.addingTimeInterval(-lifetime)
-        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         var removed = 0
         if let children = try? fm.contentsOfDirectory(at: pendingURL, includingPropertiesForKeys: [.contentModificationDateKey]) {
             for dir in children {
                 let name = dir.lastPathComponent
                 let modified = (try? dir.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
                 guard modified < cutoff else { continue }
-                let shouldSweep: Bool
-                if name.hasPrefix(".staging-") {
-                    shouldSweep = true
-                } else {
-                    shouldSweep = decodeValidBatch(in: dir, decoder: decoder) == nil
+                if !name.hasPrefix(".staging-") {
+                    // An unreadable or newer manifest does not imply abandonment.
+                    // Keep any payload files and any potentially recoverable note.
+                    guard (try? fm.contentsOfDirectory(atPath: dir.path)) == ["manifest.json"],
+                          let data = try? Data(contentsOf: dir.appendingPathComponent("manifest.json")),
+                          (try? JSONSerialization.jsonObject(with: data)) == nil,
+                          !data.contains(UInt8(ascii: "{")) else { continue }
                 }
-                if shouldSweep, (try? fm.removeItem(at: dir)) != nil { removed += 1 }
+                if (try? fm.removeItem(at: dir)) != nil { removed += 1 }
             }
         }
         let quarantineCutoff = now.addingTimeInterval(-Self.quarantineRetention)
