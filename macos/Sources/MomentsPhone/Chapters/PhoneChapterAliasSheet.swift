@@ -2,8 +2,9 @@ import MomentsCore
 import SwiftUI
 
 /// Menu visibility policy for chapter actions on iPhone (PS-6 / Q3):
-/// a partner viewing a received shared chapter sees only "Rename for me…",
-/// never real "Rename" or cover controls; the owner never sees "Rename for me…".
+/// on a chapter she received, the partner never sees real "Rename" or cover
+/// controls, and sees "Rename for me…" once the share's trip list has synced;
+/// the owner never sees "Rename for me…".
 enum PhoneChapterMenuPolicy {
     struct Availability: Equatable, Sendable {
         let showsRenameForMe: Bool
@@ -11,10 +12,9 @@ enum PhoneChapterMenuPolicy {
         let showsCoverControls: Bool
     }
 
-    static func availability(canSetPrivateAlias: Bool) -> Availability {
-        canSetPrivateAlias
-            ? Availability(showsRenameForMe: true, showsRename: false, showsCoverControls: false)
-            : Availability(showsRenameForMe: false, showsRename: true, showsCoverControls: true)
+    static func availability(canSetPrivateAlias: Bool, isReceivedByPartner: Bool) -> Availability {
+        let received = isReceivedByPartner || canSetPrivateAlias
+        return Availability(showsRenameForMe: canSetPrivateAlias, showsRename: !received, showsCoverControls: !received)
     }
 }
 
@@ -70,11 +70,11 @@ struct PhoneChapterAliasSheet: View {
             PhoneSheetPage {
                 VStack(alignment: .leading, spacing: 20) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Name only you see", tableName: "MainWindow")
+                        Text("Display name just for you", tableName: "MainWindow")
                             .font(.footnote.weight(.medium)).foregroundStyle(Paper.muted).padding(.horizontal, 4)
 
                         HStack(spacing: 8) {
-                            TextField(String(localized: "Name only you see", table: "MainWindow"), text: $draft)
+                            TextField(String(localized: "Display name just for you", table: "MainWindow"), text: $draft)
                                 .font(.body).foregroundStyle(Paper.ink).focused($isFieldFocused)
                                 .submitLabel(.done).onSubmit { saveAndDismiss() }
                                 .accessibilityIdentifier("chapter.alias.field")
@@ -101,19 +101,25 @@ struct PhoneChapterAliasSheet: View {
                     }
 
                     if target.hasAlias {
-                        Button { onSave(nil); dismiss() } label: {
-                            Text("Restore original name", tableName: "MainWindow").font(.body.weight(.medium)).foregroundStyle(Paper.accent)
-                                .frame(maxWidth: .infinity, minHeight: PhoneMetrics.control).contentShape(Rectangle())
+                        VStack(spacing: 8) {
+                            Button { onSave(nil); dismiss() } label: {
+                                Text("Restore original name", tableName: "MainWindow").font(.body.weight(.medium)).foregroundStyle(Paper.accent)
+                                    .frame(maxWidth: .infinity, minHeight: PhoneMetrics.control).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).phoneGroup().accessibilityIdentifier("chapter.alias.restore")
+                            Text(String(localized: "Removes your private name and returns to “\(target.realName)”.", table: "MainWindow"))
+                                .font(.footnote).foregroundStyle(Paper.muted).frame(maxWidth: .infinity)
+                                .multilineTextAlignment(.center)
+                                .accessibilityIdentifier("chapter.alias.restoreFoot")
                         }
-                        .buttonStyle(.plain).phoneGroup().accessibilityIdentifier("chapter.alias.restore")
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Label { Text("Stored in your own private iCloud zone", tableName: "MainWindow") } icon: {
+                        Label { Text("Stored only in your private iCloud zone", tableName: "MainWindow") } icon: {
                             Image(systemName: "lock").foregroundStyle(Paper.partner)
                         }
                         .font(.footnote.weight(.medium)).foregroundStyle(Paper.ink)
-                        Text("Syncs to your own devices. Never changes the real name or sends to your partner.", tableName: "MainWindow")
+                        Text("Follows your account to your own other devices. Never changes the real chapter title and never sent to the owner.", tableName: "MainWindow")
                             .font(.caption).foregroundStyle(Paper.muted)
                     }
                     .padding(14).frame(maxWidth: .infinity, alignment: .leading).background(Paper.well, in: shape)
