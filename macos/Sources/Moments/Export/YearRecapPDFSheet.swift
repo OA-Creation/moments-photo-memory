@@ -18,6 +18,7 @@ final class YearRecapPDFModel {
     var phase = Phase.loading
     var data: YearRecapPDFData?
     var plan: YearRecapPDFPlan?
+    var pickerPlan: YearRecapPDFPlan?
     var isPlanning = false
     private(set) var desiredYear: Int?
     private(set) var desiredOptions = YearRecapPDFOptions()
@@ -61,6 +62,7 @@ final class YearRecapPDFModel {
         year: Int, options: YearRecapPDFOptions, locale: Locale,
         loader: @escaping @Sendable () async -> YearRecapPDFData?
     ) async {
+        pickerPlan = nil
         desiredYear = year
         desiredOptions = options
         desiredLocale = locale
@@ -120,6 +122,7 @@ final class YearRecapPDFModel {
                   self.planGeneration == gen,
                   self.desiredYear == snapshotYear,
                   self.desiredOptions == snapshotOptions else { return }
+            self.pickerPlan = built
             self.plan = built
             self.plannedYear = snapshotYear
             self.plannedOptions = snapshotOptions
@@ -197,6 +200,7 @@ struct YearRecapPDFSheet: View {
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
 
+    @State private var picking = true
     @State private var selectedYear: Int
     @State private var options = YearRecapPDFOptions()
     @State private var model = YearRecapPDFModel()
@@ -208,25 +212,41 @@ struct YearRecapPDFSheet: View {
     }
 
     var body: some View {
-        PaperSheet(String(localized: "Save Year as Memory Book PDF", table: "Review"), subtitle: sheetSubtitle) {
-            if model.data == nil, model.phase == .loading {
+        PaperSheet(picking ? String(localized: "Choose photos for your memory book", table: "Review")
+                   : String(localized: "Save Year as Memory Book PDF", table: "Review"), subtitle: sheetSubtitle) {
+            if picking, let data = model.data, data.year == selectedYear, let plan = model.pickerPlan {
+                AnnualAlbumPicker(data: data, plan: plan, options: $options, couple: RecapCouplePeople(
+                    mePersonID: store.relations.personID(for: .me), partnerPersonID: store.relations.personID(for: .partner)
+                )).id(data.year)
+            } else if picking && !isFailed {
                 WaitingIndicator().frame(maxWidth: .infinity, minHeight: 240)
             } else {
                 HStack(alignment: .top, spacing: 20) { spreadPreview; settingsColumn }.disabled(model.isExporting)
             }
         } footer: { footer }
-        .frame(width: 720)
+        .frame(width: picking ? 870 : 720, height: picking ? 520 : nil)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("recapPDF.sheet")
         .task(id: selectedYear) {
+            picking = true
+            options.edits = AnnualAlbumChoices.read(year: selectedYear)
             await model.load(year: selectedYear, options: options, store: store, container: modelContext.container,
                              coverIDs: coverIDs, myName: myName, partnerName: partnerName, locale: locale)
+        }
+        .onChange(of: model.data?.year) { _, year in
+            if year == selectedYear, let data = model.data {
+                options.edits = options.edits.available(in: Set(data.sources.keys))
+            }
         }
         .onChange(of: options) { _, updated in model.updateOptions(updated, locale: locale) }
         .onDisappear { model.cancelAll() }
     }
 
     private var sheetSubtitle: String? {
+        if picking {
+            guard let plan = model.pickerPlan else { return nil }
+            return String(localized: "\(plan.automaticIDs.count) photos chosen for memories, favorites, both of you and sharpness. Click to add or remove photos. You can reset anytime.", table: "Review")
+        }
         guard let pages = model.plan?.pageCount else { return nil }
         return String(localized: LocalizedStringResource("Live print spread preview (\(pages) pages · warm-paper print layout)", table: "Review", locale: locale))
     }
@@ -236,7 +256,7 @@ struct YearRecapPDFSheet: View {
             miniPage {
                 VStack(spacing: 8) {
                     Text(verbatim: "MOMENTS · \(selectedYear)").font(.caption.monospacedDigit()).foregroundStyle(Paper.muted).lineLimit(1)
-                    previewThumbnail(id: model.data?.recap.coverPhotoID)
+                    previewThumbnail(id: model.plan?.pages.first?.photoIDs.first)
                     Spacer(minLength: 4)
                     Text(model.plan?.title ?? String(format: MemoryBookPDF.localizedReview("Our %lld", locale: locale), Int64(selectedYear)))
                         .font(PaperType.heading).foregroundStyle(Paper.ink).lineLimit(1)
@@ -306,12 +326,6 @@ struct YearRecapPDFSheet: View {
                     }.pickerStyle(.menu).labelsHidden().accessibilityIdentifier("recapPDF.year")
                 }
                 rowDivider
-                settingRow(String(localized: "Include", table: "Review")) {
-                    Picker(String(localized: "Include", table: "Review"), selection: $options.scope) {
-                        ForEach(YearRecapPDFContentScope.allCases) { s in Text(L10nTable.review.localized(s.labelKey)).tag(s) }
-                    }.pickerStyle(.menu).labelsHidden().accessibilityIdentifier("recapPDF.scope")
-                }
-                rowDivider
                 settingRow(String(localized: "Include partner’s memories & replies", table: "Review")) {
                     Toggle("", isOn: $options.includesPartnerWriting).labelsHidden().toggleStyle(.switch)
                         .accessibilityLabel(String(localized: "Include partner’s memories & replies", table: "Review"))
@@ -352,9 +366,30 @@ struct YearRecapPDFSheet: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
-            footerContent
+            if picking && !isFailed {
+                pickerFooter
+            } else {
+                footerContent
+            }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var pickerFooter: some View {
+        if let plan = model.pickerPlan {
+            let count = options.edits.added.count + options.edits.removed.count
+            Text(String(localized: "\(plan.uniquePhotoCount) selected · About \(plan.pageCount) pages", table: "Review"))
+            Text(L10nTable.review.localized(options.pageSize.labelKey))
+            if count > 0 { Text(String(localized: "You changed \(count) photos", table: "Review")) }
+        }
+        Spacer(minLength: 0)
+        Button(String(localized: "Cancel", table: "Review")) { dismiss() }
+            .keyboardShortcut(.cancelAction).accessibilityIdentifier("recapPDF.cancel")
+        Button(String(localized: "Next: Preview Layout", table: "Review")) { picking = false }
+            .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            .disabled(!model.canExport || model.plan?.uniquePhotoCount == 0 || model.plannedOptions != options)
+            .accessibilityIdentifier("recapPDF.next")
     }
 
     @ViewBuilder
@@ -380,11 +415,15 @@ struct YearRecapPDFSheet: View {
             Button(String(localized: "Show in Finder", table: "Review")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             Button(String(localized: "Done", table: "Review")) { dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("recapPDF.done")
         default:
+            if model.data != nil {
+                Button(String(localized: "Choose Photos", table: "Review")) { picking = true }
+                    .accessibilityIdentifier("recapPDF.back")
+            }
             footerLeftStatus
             Spacer(minLength: 0)
             Button(String(localized: "Cancel", table: "Review")) { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("recapPDF.cancel")
             Button(isFailed ? String(localized: "Try Again", table: "Review") : String(localized: "Save PDF…", table: "Review")) { chooseDestination() }
-                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!model.canExport).accessibilityIdentifier("recapPDF.export")
+                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!model.canExport || model.plan?.uniquePhotoCount == 0).accessibilityIdentifier("recapPDF.export")
         }
     }
 
