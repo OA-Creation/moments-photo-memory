@@ -478,6 +478,43 @@ extension MemoryBookImages {
         return (nil, .missing)
     }
 
+    /// A placed photo for a printed book: the full-quality copy at `pixels`
+    /// (the frame's size at 300 dpi, see `MemoryBookPrintSize`), downloaded
+    /// from iCloud Photos when only an optimized copy is on this Mac. Only
+    /// PhotoKit is asked; nothing is sent anywhere. When that fails, the best
+    /// copy already here (`load`), and whether it is too small for the frame.
+    static func loadForPrint(
+        _ source: Source,
+        pixels: (width: Int, height: Int),
+        photoSource: any PhotosAssetSource = PhotoKitAssetSource.shared
+    ) async -> (image: CGImage?, outcome: MemoryBookPrintSize.Outcome) {
+        let needed = max(pixels.width, pixels.height)
+        var full: CGImage?
+        if let localIdentifier = source.original.photosLocalIdentifier {
+            full = await photoSource.thumbnailImage(
+                forLocalIdentifier: localIdentifier,
+                targetSize: CGSize(width: pixels.width, height: pixels.height),
+                networkAccessAllowed: true
+            )
+        } else if let bookmark = source.original.bookmarkData,
+                  let resolved = try? OriginalMediaBookmark.resolve(bookmark) {
+            let scoped = resolved.url.startAccessingSecurityScopedResource()
+            defer { if scoped { resolved.url.stopAccessingSecurityScopedResource() } }
+            full = decoded(url: resolved.url, maxPixelSize: needed)
+        }
+        if let full {
+            return (full, .full)
+        }
+        if Task.isCancelled { return (nil, .missing) }
+        let fallback = await load(source).image
+        let outcome = MemoryBookPrintSize.outcome(
+            fullCopyLongEdge: nil,
+            fallbackLongEdge: fallback.map { max($0.width, $0.height) },
+            neededLongEdge: needed
+        )
+        return (fallback, outcome)
+    }
+
     static func decoded(url: URL, maxPixelSize: Int) -> CGImage? {
         ImageDecoding.thumbnail(at: url, maxPixelSize: maxPixelSize)
     }
@@ -829,16 +866,42 @@ extension MemoryBookPDF {
         }
         var counted: Set<String> = []
         var thumbnails = 0
+        // With no loader given, photos are fetched at print size (some from
+        // iCloud Photos), so progress counts photos instead of pages.
+        let photoTotal = imageLoader == nil ? Set(plan.pages.flatMap(\.photoIDs)).count : 0
+        if photoTotal > 0 {
+            progress(MemoryBookProgress(done: 0, total: photoTotal, dayLabel: plan.title, isFetchingPhotos: true))
+        }
         try await write(
             plan.pages, title: plan.title, to: work, metrics: plan.metrics, coverFocus: focus, routeStops: plan.routeStops,
             image: { id, frame, fills in
-                let loaded = await loadImage(id)
-                if counted.insert(id).inserted, loaded.quality == .thumbnail || loaded.quality == .missing { thumbnails += 1 }
-                return loaded.image.flatMap { MemoryBookImages.forPDF($0, frame: frame, fills: fills) }
+                let image: CGImage?
+                let lowerQuality: Bool
+                if imageLoader == nil, let source = sources[id] {
+                    let pixels = MemoryBookPrintSize.targetPixels(
+                        frameWidth: frame.width, frameHeight: frame.height, aspectRatio: source.aspectRatio, fills: fills
+                    )
+                    let loaded = await MemoryBookImages.loadForPrint(source, pixels: pixels)
+                    image = loaded.image
+                    lowerQuality = MemoryBookPrintSize.isLowerQuality(loaded.outcome)
+                } else {
+                    let loaded = await loadImage(id)
+                    image = loaded.image
+                    lowerQuality = loaded.quality == .thumbnail || loaded.quality == .missing
+                }
+                if counted.insert(id).inserted {
+                    if lowerQuality { thumbnails += 1 }
+                    if photoTotal > 0 {
+                        progress(MemoryBookProgress(done: min(counted.count, photoTotal), total: photoTotal, dayLabel: plan.title, isFetchingPhotos: true))
+                    }
+                }
+                return image.flatMap { MemoryBookImages.forPDF($0, frame: frame, fills: fills) }
             },
             page: { pageIndex in
                 try Task.checkCancellation()
-                progress(MemoryBookProgress(done: pageIndex + 1, total: total, dayLabel: plan.title))
+                if photoTotal == 0 {
+                    progress(MemoryBookProgress(done: pageIndex + 1, total: total, dayLabel: plan.title))
+                }
             }
         )
         try Task.checkCancellation()

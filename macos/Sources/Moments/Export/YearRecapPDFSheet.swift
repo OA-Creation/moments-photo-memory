@@ -362,7 +362,9 @@ struct YearRecapPDFSheet: View {
         switch model.phase {
         case let .exporting(progress):
             ProgressView(value: Double(progress.done), total: Double(max(progress.total, 1))).frame(width: 120).accessibilityIdentifier("recapPDF.progressBar")
-            Text(String(localized: "Laying out page \(progress.done) of \(progress.total)…", table: "Review"))
+            Text(progress.isFetchingPhotos
+                 ? String(localized: "Downloading full-quality photos \(progress.done) of \(progress.total)…", table: "Review")
+                 : String(localized: "Laying out page \(progress.done) of \(progress.total)…", table: "Review"))
                 .font(.callout.monospacedDigit()).foregroundStyle(Paper.muted).lineLimit(1).accessibilityIdentifier("recapPDF.progress")
             Spacer(minLength: 0)
             Button(String(localized: "Stop", table: "Review")) { model.stop() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("recapPDF.stop")

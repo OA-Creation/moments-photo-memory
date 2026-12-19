@@ -230,7 +230,7 @@ final class YearRecapPDFTests: XCTestCase {
     }
 
     func testExportYearRecapWritesValidPDFWithExpectedPageCountNoMetadataAndCleanCancel() async throws {
-        let p1URL = try writeSyntheticPhoto(named: "IMG_SYNTH_YEAR_1.jpg", width: 1600, height: 1200)
+        let p1URL = try writeSyntheticPhoto(named: "IMG_SYNTH_YEAR_1.jpg", width: 2000, height: 1500)
         let p2URL = try writeSyntheticPhoto(named: "IMG_SYNTH_YEAR_2.jpg", width: 1200, height: 1600)
         let d1 = fixedDate(2026, 4, 5)
         let d2 = fixedDate(2026, 9, 20)
@@ -252,13 +252,18 @@ final class YearRecapPDFTests: XCTestCase {
         let a5Plan = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(), locale: Locale(identifier: "en_US"), calendar: utcCalendar)
         let a5URL = folder.appending(path: "Our 2026 A5.pdf")
         let progressLock = NSLock()
-        var reportedDone: [Int] = []
+        var reported: [MemoryBookProgress] = []
         let result = try await MemoryBookPDF.exportYearRecap(a5Plan, sources: sources, to: a5URL, coverFocus: CoverFocus(x: 0.5, y: 0.5)) { p in
-            progressLock.withLock { reportedDone.append(p.done) }
+            progressLock.withLock { reported.append(p) }
         }
         XCTAssertEqual(result.url, a5URL)
         XCTAssertEqual(result.thumbnailsUsed, 0)
-        XCTAssertEqual(reportedDone.last, a5Plan.pageCount)
+        // Progress counts the placed photos as they are fetched at print size.
+        let placed = Set(a5Plan.pages.flatMap(\.photoIDs)).count
+        XCTAssertEqual(placed, 2)
+        XCTAssertTrue(reported.dropFirst().allSatisfy(\.isFetchingPhotos), "after the opening line, progress counts photos")
+        XCTAssertEqual(reported.last?.done, placed)
+        XCTAssertEqual(reported.last?.total, placed)
 
         let pdf = try XCTUnwrap(PDFDocument(url: a5URL))
         XCTAssertEqual(pdf.pageCount, a5Plan.pageCount)
