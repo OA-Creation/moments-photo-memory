@@ -41,6 +41,20 @@ extension MemoryBookLayout {
         let gap = m.blockSpacing
         let height = m.contentHeight
 
+        func fitted(_ text: MemoryBookText, limit: Double) -> MemoryBookText {
+            guard measure(text, width) > limit else { return text }
+            let value = text.string
+            func shortened(_ count: Int) -> MemoryBookText {
+                MemoryBookText([.plain(String(value.prefix(count)) + "…")], style: text.style)
+            }
+            var low = 0, high = value.count
+            while low < high {
+                let mid = (low + high + 1) / 2
+                if measure(shortened(mid), width) <= limit { low = mid } else { high = mid - 1 }
+            }
+            return shortened(low)
+        }
+
         // The complete place remains in the caption. Avoid repeating a
         // multi-line essay in the cover details or the month heading.
         func shortList(_ names: [String]) -> Bool {
@@ -208,7 +222,8 @@ extension MemoryBookLayout {
             let month = section.id.hasPrefix("month-")
             let title = input.strings.heading(for: section)
             var header = Stack(x: 0, width: width, spacing: m.innerSpacing)
-            header.text(MemoryBookText([.plain(title)], style: month ? .coverTitle : .dayHeading), measure)
+            let label = MemoryBookText([.plain(title)], style: month ? .coverTitle : .dayHeading)
+            header.text(fitted(label, limit: height / 4), measure)
             if month {
                 var seen = Set<String>()
                 let places = section.photos.compactMap(\.placeName).filter { seen.insert($0).inserted }
@@ -292,6 +307,24 @@ extension MemoryBookLayout {
                 if planned.count >= 2, planned[1].height == m.pageHeight {
                     if let single = row([section.photos[0]], budget: height - header.height - gap) {
                         planned.replaceSubrange(0...1, with: [stack([header, single], spacing: gap)])
+                    } else if section.photos.count == 5, planned.count == 5,
+                              let left = group(Array(section.photos[1...2]), budget: height),
+                              let right = group(Array(section.photos[3...4]), budget: height) {
+                        // Keep a long opening story opposite the bleed. Two
+                        // measured pairs leave the next verso for the spread.
+                        planned.replaceSubrange(2..., with: [left, right])
+                    } else {
+                        // No compact alternative fits. Keep the caption facing
+                        // the bleed and move the writing onto its own page.
+                        let pieces = planned[0].pieces
+                        let notes = pieces.dropFirst(min(header.pieces.count + 1, pieces.count - 1))
+                        if let first = notes.first, let last = notes.last {
+                            planned[0].pieces.removeLast(notes.count)
+                            planned[0].height = planned[0].pieces.last?.frame.maxY ?? header.height
+                            planned.insert(Block(height: last.frame.maxY - first.frame.y, pieces: notes.map {
+                                MemoryBookPiece(content: $0.content, frame: $0.frame.offsetBy(dy: -first.frame.y))
+                            }), at: 2)
+                        }
                     }
                 } else {
                     let dy = header.height + gap
@@ -302,6 +335,37 @@ extension MemoryBookLayout {
                 }
             }
             for page in planned { append(page) }
+        }
+        // Check every page, including the shared cover and front matter.
+        // Only an intentional bleed may leave the column. Reflow an invalid
+        // page in place so subsequent facing pages keep their parity.
+        for index in result.indices {
+            let page = result[index]
+            if page.pieces.count == 1, case .photo(_, true) = page.pieces[0].content,
+               page.pieces[0].frame == MemoryBookRect(x: 0, y: 0, width: m.pageWidth, height: m.pageHeight) { continue }
+            let x = m.pageOriginX(forPageIndex: index)
+            let bounds = MemoryBookRect(x: x, y: m.margin, width: width, height: height)
+            guard page.pieces.contains(where: {
+                !bounds.contains($0.frame) || $0.frame.width <= 0 || $0.frame.height <= 0
+            }) else { continue }
+            let slot = height / Double(page.pieces.count)
+            let limit = slot - min(gap, slot / 4)
+            result[index].pieces = page.pieces.enumerated().map { position, piece in
+                let y = m.margin + Double(position) * slot
+                var frame = MemoryBookRect(x: x, y: y, width: width, height: limit)
+                if case let .text(text) = piece.content {
+                    let label = fitted(text, limit: limit)
+                    frame.height = min(limit, measure(label, width).rounded(.up))
+                    return MemoryBookPiece(content: .text(label), frame: frame)
+                }
+                if case let .photo(id, false) = piece.content {
+                    let ratio = aspect(id, input)
+                    frame.height = min(limit, width / ratio)
+                    frame.width = frame.height * ratio
+                    frame.x += (width - frame.width) / 2
+                }
+                return MemoryBookPiece(content: piece.content, frame: frame)
+            }
         }
         return result
     }

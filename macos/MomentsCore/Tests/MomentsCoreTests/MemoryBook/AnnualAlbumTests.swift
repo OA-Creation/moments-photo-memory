@@ -74,6 +74,27 @@ final class AnnualAlbumTests: XCTestCase {
         }
     }
 
+    func testAnnualBoundsGuardAlsoFitsOversizedCoverAndHeadings() {
+        let huge = String(repeating: "Title ", count: 650)
+        var strings = MemoryBookTests.strings
+        strings.memoriesOf = huge
+        strings.dayHeading = { _, _ in huge }
+        let day = MemoryBookDay(id: "month-4", number: 4, photos: [.init(id: "photo")])
+        let book = MemoryBookDocument(title: huge, chapterMemories: [.init(text: huge, isOwn: true)], days: [day])
+        let input = MemoryBookLayout.Input(document: book, strings: strings, coverPhotoID: "cover", madeWith: "")
+        let album = MemoryBookLayout.annualPages(input, measure: MemoryBookTests.measure)
+        XCTAssertEqual(album.flatMap(\.photoIDs), ["cover", "photo"])
+        XCTAssertTrue(album[0].text.contains("…"))
+        for page in album {
+            let bounds = MemoryBookRect(x: page.contentX, y: 56, width: page.contentWidth, height: MemoryBookLayoutMetrics.a4.contentHeight)
+            for piece in page.pieces {
+                XCTAssertTrue(bounds.contains(piece.frame), "\(piece.frame)")
+                XCTAssertGreaterThan(piece.frame.height, 0)
+                XCTAssertGreaterThan(piece.frame.width, 0)
+            }
+        }
+    }
+
     func testLongPlacesKeepPictureAndEntireCaptionInBounds() {
         for length in [750, 2000] {
             let name = String(repeating: "城", count: length)

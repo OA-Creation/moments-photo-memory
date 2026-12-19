@@ -794,8 +794,12 @@ extension MemoryBookPDF {
         if options.pageSize == .a5 { metrics.horizontalMargin = 36 }
         var chapterMemories: [MemoryBookNote] = []
         if options.includesFootprintsSummary {
+            var sentence = yearRecapSummarySentence(summary, locale: locale)
+            if measure(MemoryBookText([.plain(sentence)], style: .body), metrics.usableContentWidth) > metrics.contentHeight {
+                sentence = yearRecapSummarySentence(summary, locale: locale, includeEndpoints: false)
+            }
             var lines = [
-                yearRecapSummarySentence(summary, locale: locale),
+                sentence,
                 String(localized: LocalizedStringResource("Countries: \(summary.countryCount) · Cities: \(summary.cityCount) · Memories: \(summary.memoryCount) · Replies: \(summary.replyCount)", table: "Review", locale: locale)),
             ]
             if !summary.cities.isEmpty {
@@ -953,10 +957,14 @@ extension MemoryBookPDF {
     }
 
     static func yearRecapSummarySentence(_ summary: YearRecapSummary, locale: Locale = .current) -> String {
+        yearRecapSummarySentence(summary, locale: locale, includeEndpoints: true)
+    }
+
+    private static func yearRecapSummarySentence(_ summary: YearRecapSummary, locale: Locale, includeEndpoints: Bool) -> String {
         let moments = summary.photoCount + summary.videoCount
         let memories = summary.memoryCount
         let cities = summary.cityCount
-        if let first = summary.firstHighlightCity, let last = summary.lastHighlightCity, first != last, cities > 0 {
+        if includeEndpoints, let first = summary.firstHighlightCity, let last = summary.lastHighlightCity, first != last, cities > 0 {
             if memories > 0 {
                 return String(localized: LocalizedStringResource("From \(first) to \(last), \(moments) moments and \(memories) memories across \(cities) cities.", table: "Review", locale: locale))
             }

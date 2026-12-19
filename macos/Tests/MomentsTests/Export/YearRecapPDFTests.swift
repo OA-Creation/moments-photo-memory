@@ -430,6 +430,49 @@ final class YearRecapPDFTests: XCTestCase {
         XCTAssertTrue(model.canExport)
     }
 
+    func testLightSpreadAfterFivePortraitsWithLongOpeningMemory() throws {
+        for length in [400, 450, 500] {
+            let story = String(repeating: "甲", count: length)
+            var moments: [RecapMomentInput] = []
+            var photos: [String: MemoryBookPhoto] = [:]
+            var sources: [String: MemoryBookImages.Source] = [:]
+            for i in 0..<7 {
+                let id = "portrait-\(i)", date = fixedDate(2026, i < 5 ? 4 : i, i + 1)
+                let place = ["Lake", "Hill", "Bay"][max(0, i - 4)]
+                moments.append(.init(id: id, captureDate: date, hasOwnMemory: i == 0, cityName: place))
+                photos[id] = .init(id: id, date: date, placeName: place,
+                                   memories: i == 0 ? [.init(text: story, isOwn: true)] : [])
+                sources[id] = syntheticSource(id: id, ratio: i < 5 ? 0.72 : 1.5)
+            }
+            let data = try makeData(moments: moments, photosByID: photos, sources: sources)
+            let plan = MemoryBookPDF.yearRecapPlan(data: data, locale: Locale(identifier: "en_US"), calendar: utcCalendar)
+            let may = try XCTUnwrap(plan.pages.firstIndex { $0.photoIDs == ["portrait-5"] })
+            XCTAssertFalse(may.isMultiple(of: 2), "May must start on a left page for \(length) characters")
+            XCTAssertEqual(plan.pages[may + 1].photoIDs, ["portrait-6"])
+            XCTAssertEqual(plan.pages.dropFirst().flatMap(\.photoIDs), moments.map(\.id))
+            XCTAssertEqual(plan.pages.map(\.text).joined().filter { $0 == "甲" }.count, length)
+            assertPagesWithinBounds(plan.pages, metrics: plan.metrics)
+        }
+    }
+
+    func testFootprintsWithOversizedEndpointNamesKeepBothCaptions() throws {
+        let places = [String(repeating: "甲", count: 750), String(repeating: "乙", count: 2000)]
+        let moments = places.enumerated().map { i, name in
+            RecapMomentInput(id: "city-\(i)", captureDate: fixedDate(2026, 4 + i, 20), cityName: name)
+        }
+        let photos = moments.map { MemoryBookPhoto(id: $0.id, date: $0.captureDate, placeName: $0.cityName) }
+        let data = try makeData(moments: moments, photosByID: Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0) }),
+                                sources: Dictionary(uniqueKeysWithValues: photos.map { ($0.id, syntheticSource(id: $0.id, ratio: 1.5)) }))
+        let plan = MemoryBookPDF.yearRecapPlan(data: data, locale: Locale(identifier: "en_US"), calendar: utcCalendar)
+        assertPagesWithinBounds(plan.pages, metrics: plan.metrics)
+        XCTAssertTrue(plan.pages.map(\.text).joined().contains("2 moments across 2 cities this year."))
+        let labels = plan.pages.flatMap(\.pieces).compactMap { piece -> String? in
+            if case let .text(text) = piece.content, text.style == .albumCaption { return text.string }
+            return nil
+        }
+        XCTAssertEqual(labels.joined(), "Apr 20 · " + places[0] + "May 20 · " + places[1])
+    }
+
     func testRepeatedCoverCountsFallbackAtLargestPlacementOnce() async throws {
         let small = try writeSyntheticPhoto(named: "cover.jpg", width: 792, height: 1100)
         let large = try writeSyntheticPhoto(named: "other.jpg", width: 1800, height: 1200)
