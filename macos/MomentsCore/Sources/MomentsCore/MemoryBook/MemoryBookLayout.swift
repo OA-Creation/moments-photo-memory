@@ -40,6 +40,7 @@ public enum MemoryBookTextStyle: String, Equatable, Sendable, CaseIterable {
     case sectionLabel
     case dayHeading
     case body
+    case albumCaption
     case caption
     case comment
     case footer
@@ -75,7 +76,7 @@ public struct MemoryBookText: Equatable, Sendable {
 public struct MemoryBookPiece: Equatable, Sendable {
     public enum Content: Equatable, Sendable {
         case text(MemoryBookText)
-        /// `fills`: the photo is cropped to fill its frame (the cover);
+        /// `fills`: the photo is cropped to fill its frame;
         /// otherwise the frame already has the photo's shape.
         case photo(id: String, fills: Bool)
         /// A subtle centered hairline divider when light days share a page.
@@ -138,6 +139,7 @@ public struct MemoryBookLayoutMetrics: Equatable, Sendable {
     public var pageWidth = 595.28
     public var pageHeight = 841.89
     public var margin = 56.0
+    public var horizontalMargin: Double?
     /// Room kept at the bottom for the footer line.
     public var footerHeight = 22.0
     public var blockSpacing = 14.0
@@ -164,7 +166,7 @@ public struct MemoryBookLayoutMetrics: Equatable, Sendable {
 
     public static let a4 = MemoryBookLayoutMetrics()
 
-    public var contentWidth: Double { pageWidth - margin * 2 }
+    public var contentWidth: Double { pageWidth - (horizontalMargin ?? margin) * 2 }
     public var usableContentWidth: Double { max(1, contentWidth - mirrorGutter) }
     public var contentHeight: Double { pageHeight - margin * 2 - footerHeight }
 
@@ -172,7 +174,7 @@ public struct MemoryBookLayoutMetrics: Equatable, Sendable {
     /// Recto (1-based odd page, even index) shifts inward from the left spine;
     /// verso (1-based even page, odd index) starts at `margin`, leaving the spine on the right.
     public func pageOriginX(forPageIndex pageIndex: Int) -> Double {
-        pageIndex.isMultiple(of: 2) ? margin + mirrorGutter : margin
+        (horizontalMargin ?? margin) + (pageIndex.isMultiple(of: 2) ? mirrorGutter : 0)
     }
 }
 
@@ -399,6 +401,12 @@ public enum MemoryBookLayout {
         let captionY = height + metrics.innerSpacing
         pieces.append(MemoryBookPiece(content: .text(captionText), frame: MemoryBookRect(x: captionX, y: captionY, width: captionWidth, height: captionHeight)))
         var blocks = [Block(height: captionY + captionHeight, pieces: pieces, keepsWithNext: !photo.memories.isEmpty)]
+        blocks += photoNotes(photo, input: input, metrics: metrics, width: width, measure: measure)
+        return blocks
+    }
+
+    static func photoNotes(_ photo: MemoryBookPhoto, input: Input, metrics: MemoryBookLayoutMetrics, width: Double, measure: Measure) -> [Block] {
+        var blocks: [Block] = []
         for memory in photo.memories {
             let indent = memory.isVoiceTranscript ? (metrics.commentIndent * 0.75).rounded(.down) : 0
             let style: MemoryBookTextStyle = memory.isVoiceTranscript ? .voiceQuote : .body
