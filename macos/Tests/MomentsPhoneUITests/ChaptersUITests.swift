@@ -325,7 +325,7 @@ final class ChaptersUITests: PhoneUITestCase {
         }
         let suffix = captureAppearance == "dark" ? "dark" : "light"
 
-        launch(language: "zh-Hans", more: ["-MomentsCoupleRituals", "NO", "-MomentsPhoneUITestFootprintsSamples"])
+        launch(language: "zh-Hans", more: ["-MomentsPhoneUITestFootprintsSamples"])
         XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
 
         let bar: XCUIElement = expect("chapters.footprints.bar", "Chapters should show the 42 pt footprints bar")
@@ -382,7 +382,7 @@ final class ChaptersUITests: PhoneUITestCase {
     }
 
     func testFootprintsMapHidesTogetherSwitchWithoutPartnerOrSharing() {
-        launch(language: "zh-Hans", more: ["-MomentsCoupleRituals", "NO", "-MomentsPhoneUITestFootprintsSamples", "-MomentsPhoneUITestFootprintsSolo"])
+        launch(language: "zh-Hans", more: ["-MomentsPhoneUITestFootprintsSamples", "-MomentsPhoneUITestFootprintsSolo"])
         XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
 
         let bar: XCUIElement = expect("chapters.footprints.bar", "Solo user with geotagged chapters should still see footprints bar")

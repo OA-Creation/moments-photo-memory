@@ -129,6 +129,7 @@ final class MomentsMapWishlistUITests: XCTestCase {
         let app = launch(
             language: "zh-Hans",
             extraArguments: [
+                "-MomentsCoupleRituals", "NO",
                 "-MomentsUITestPlacesOffline",
                 "-MomentsUITestPlaceSamples",
                 "-MomentsUITestWishlistSamples"

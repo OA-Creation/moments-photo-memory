@@ -20,7 +20,7 @@ final class MacWishlistTests: XCTestCase {
     }
 
     func testPolicyGatesByFeatureFlagAndScopedMap() {
-        XCTAssertFalse(CoupleRitualsFlag.defaultEnabled)
+        XCTAssertTrue(CoupleRitualsFlag.defaultEnabled)
         let policy = MacWishlistPolicy.current
         XCTAssertFalse(policy.isAvailable(isTopLevelFootprints: true, featureEnabled: false))
         XCTAssertTrue(policy.isAvailable(isTopLevelFootprints: true, featureEnabled: true))
