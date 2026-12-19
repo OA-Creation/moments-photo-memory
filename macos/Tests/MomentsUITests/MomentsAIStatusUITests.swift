@@ -161,6 +161,13 @@ final class MomentsAIStatusUITests: XCTestCase {
     func testProviderCustomSwitchSharedPrefixConfirmAndModelPicker() throws {
         let service = try XCTUnwrap(self.service)
         let port = service.port
+        // The key goes on the pasteboard before Moments starts: on macOS a
+        // `PasteButton` reads what the pasteboard can give when its window
+        // comes forward, not when the pasteboard changes behind an app that
+        // is already frontmost, so a key put there later leaves it disabled
+        // and its click does nothing (seen in the Tart VM on 1.1.0 RC).
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("sk-sp-test123", forType: .string)
         openSettings()
 
         // 1. Switch Provider to a preset, then back to Custom -> must stay on Custom (not snap back).
@@ -181,13 +188,11 @@ final class MomentsAIStatusUITests: XCTestCase {
         XCTAssertEqual(address.value as? String ?? "", "", "Switching back to Custom must clear preset address and not snap back")
 
         // 2. Pasting a shared-prefix key (`sk-sp-`) shows confirmation, does not set a guessed URL, and sends nothing.
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("sk-sp-test123", forType: .string)
-        settle(0.3)
         let pasteButton = try XCTUnwrap(find("settings.ai-paste-key"), "PasteButton is missing")
         reveal(pasteButton)
         let enabledDeadline = Date().addingTimeInterval(5)
         while !pasteButton.isEnabled && Date() < enabledDeadline { settle(0.1) }
+        XCTAssertTrue(pasteButton.isEnabled, "Paste stays disabled with sk-sp-test123 on the pasteboard, so the click below would do nothing")
         pasteButton.click()
         XCTAssertTrue(
             app.descendants(matching: .any).matching(identifier: "settings.ai-shared-prefix-confirm").firstMatch.waitForExistence(timeout: 5),
