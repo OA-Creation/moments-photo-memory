@@ -452,6 +452,18 @@ final class PhoneSession {
         session.library = library
         session.defaults = defaults
         session.shareInbox = inbox
+        if inbox != nil {
+            sharing.onInboxVerification = { [weak session] token in
+                guard let session else { return }
+                session.publishShareInboxContext()
+                if let token {
+                    Task { @MainActor [weak session] in
+                        guard let session, session.sharing?.inboxShareGeneration == token else { return }
+                        await session.drainVerifiedInbox()
+                    }
+                }
+            }
+        }
         session.sharePreviews = sharePreviews ?? SharedPreviewFiles.standard
         session.network = network
         session.lookUp = ask
@@ -493,6 +505,7 @@ final class PhoneSession {
     /// mid-session Apple Account switch immediately locks sync and freezes
     /// the open library at `.otherAccount`.
     func accountDidChange() {
+        sharing?.invalidateInboxVerification()
         inboxNeedsAccountConfirmation = true
         shareInbox?.queue.invalidateContext()
         guard sharing != nil else { return }
@@ -777,13 +790,23 @@ final class PhoneSession {
 
     private var inboxIdentity: ShareExtensionIdentity? {
         guard canDrainShareInbox, let generation = inboxLibraryGeneration else { return nil }
-        return ShareExtensionIdentity(library: generation, share: sharing?.inboxShareGeneration)
+        let local = sharing?.phase == .notShared || sharing?.phase == .unavailable
+        return ShareExtensionIdentity(library: generation, share: local ? "local" : sharing?.inboxShareGeneration)
     }
 
     /// Drains any pending batches staged by the iOS Share Extension into
     /// SwiftData, scrubbed previews and daily sync.
     @discardableResult
     func drainShareInbox() async -> ShareExtensionDrainResult {
+        guard canDrainShareInbox, shareInbox != nil else { return ShareExtensionDrainResult() }
+        sharing?.requestInboxVerification()
+        // A private save needs only a verified library. Partner-bound work
+        // resumes from the verification callback, even without a mounted view.
+        return await drainVerifiedInbox(privateOnly: true)
+    }
+
+    @discardableResult
+    private func drainVerifiedInbox(privateOnly: Bool = false) async -> ShareExtensionDrainResult {
         guard canDrainShareInbox, let shareInbox, let previews = sharePreviews else {
             return ShareExtensionDrainResult()
         }
@@ -793,7 +816,10 @@ final class PhoneSession {
             partnerName: ""
         )
         let result = await shareInbox.drain(
-            currentIdentity: { self.inboxIdentity },
+            currentIdentity: {
+                guard let identity = self.inboxIdentity else { return nil }
+                return privateOnly && identity.share != "local" ? .init(library: identity.library, share: nil) : identity
+            },
             container: container,
             previews: previews,
             sharing: sharing,

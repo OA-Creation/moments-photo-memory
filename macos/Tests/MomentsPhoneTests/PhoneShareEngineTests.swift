@@ -440,6 +440,8 @@ final class PhoneShareEngineTests: XCTestCase {
 
         // (B) Drain ShareExtensionInbox batch into the SHARED chapter `t-shared`.
         let inbox = ShareExtensionInbox(rootURL: tempDir("t3-inbox"))
+        controller.testInboxLookup = { [ownerAccount, partnerAccount, t0] in (ownerAccount, partnerAccount, t0) }
+        await controller.verifyInboxShare()
         let identity = ShareExtensionIdentity(library: "test-library", share: controller.inboxShareGeneration)
         _ = try inbox.queue.stageBatch(identity: identity,
             id: "share-ext-batch-1",
@@ -1155,5 +1157,165 @@ final class PhoneShareEngineTests: XCTestCase {
         let newPhotoOut = await engine.testBuildOutgoingRecords(for: .shared, now: t0.addingTimeInterval(25))
         let savedIDs = Set(newPhotoOut.saves.compactMap { $0[SyncSchema.idField] as? String })
         XCTAssertEqual(savedIDs, ["m2"], "Post-initial-fetch catchUp must push only genuinely new own photo m2 and zero already-shared bases")
+    }
+    func testReplacementShareCannotCatchUpExtensionDailyPosts() async throws {
+        for scenario in ["local", "missing-slot", "recreated", "last-check", "between-items", "delivered"] {
+            let root = tempDir("extension-\(scenario)")
+            guard root.resolvingSymlinksInPath().deletingLastPathComponent().path ==
+                    FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            let container = try makeInMemoryContainer()
+            let previews = SharedPreviewFiles(folder: root.appending(path: "previews"))
+            let inbox = ShareExtensionInbox(rootURL: root.appending(path: "inbox"))
+            let store = try SyncStateStore(folder: root.appending(path: "settings"))
+            let controller = SharingController(phonePushOnly: true)
+            controller.testDailyCirclesEnabled = true
+            func engine(_ label: String, partner: String, for session: SharingController) throws -> CloudSyncEngine {
+                try CloudSyncEngine.makeForTesting(
+                    container: container, scope: .privateDatabase,
+                    zones: [.init(space: .shared, zoneID: sharedZoneID, stateFolder: root.appending(path: label),
+                                  phonePushOnly: true, isOwner: true, inboxGate: session.inboxGate)],
+                    accounts: .init(currentAccountID: ownerAccount, partnerAccountID: partner),
+                    previews: previews, dailyCirclesEnabled: { true }
+                )
+            }
+            let old = ["last-check", "between-items", "delivered"].contains(scenario)
+                ? try engine("old", partner: partnerAccount, for: controller) : nil
+            let settings = SyncStateStore.Settings(partnerAccountID: partnerAccount, role: .owner,
+                                                   zoneOwnerName: ownerAccount, sharingSince: t0)
+            controller.testConfigureAccountSwitchState(
+                container: container, accountID: ownerAccount, settingsStore: store,
+                settings: scenario == "local" ? .init() : settings, ownZoneKey: ownKey, privateEngine: old
+            )
+            controller.testInboxLookup = { [ownerAccount, partnerAccount, t0] in (ownerAccount, partnerAccount, t0) }
+            await controller.verifyInboxShare()
+            if scenario != "local" { XCTAssertNotNil(controller.inboxShareGeneration) }
+            let identity = ShareExtensionIdentity(library: "synthetic", share: controller.inboxShareGeneration ?? "local")
+            let count = scenario == "between-items" ? 2 : 1
+            let batch = try inbox.queue.stageBatch(
+                identity: identity, destination: .dailyCouple, memoryText: "Previous remark",
+                images: Array(repeating: .init(jpegData: try makeJPEG()), count: count)
+            )
+            var checks = 0
+            _ = await inbox.drain(currentIdentity: {
+                checks += 1
+                if (scenario == "last-check" && checks == 4) || (scenario == "between-items" && checks == 5) {
+                    controller.invalidateInboxVerification()
+                    return nil
+                }
+                return identity
+            }, container: container, previews: previews, sharing: controller,
+               authorDisplayName: "Synthetic", dailyCirclesEnabled: true)
+            XCTAssertEqual(inbox.queue.pendingBatches().count, scenario == "delivered" ? 0 : 1, scenario)
+            if let old {
+                let pending = await old.testPendingKeys(for: sharedZoneID)
+                if scenario == "last-check" { XCTAssertTrue(pending.saves.isEmpty) }
+                if scenario == "between-items" { XCTAssertEqual(pending.saves.count, 1) }
+                if scenario != "delivered" {
+                    let blocked = await old.testBuildOutgoingRecords(for: .shared)
+                    XCTAssertTrue(blocked.saves.isEmpty)
+                    await controller.verifyInboxShare()
+                    let retry = await inbox.drain(
+                        currentIdentity: { .init(library: "synthetic", share: controller.inboxShareGeneration) },
+                        container: container, previews: previews, sharing: controller,
+                        authorDisplayName: "Synthetic", dailyCirclesEnabled: true
+                    )
+                    XCTAssertEqual(retry.skippedDuplicates, count)
+                    XCTAssertTrue(inbox.queue.pendingBatches().isEmpty)
+                }
+                let outgoing = await old.testBuildOutgoingRecords(for: .shared)
+                XCTAssertEqual(outgoing.saves.filter { $0["remarkText"] as? String == "Previous remark" }.count, count)
+                XCTAssertEqual(outgoing.saves.filter { $0["preview"] is CKAsset }.count, count)
+                // The share change reaches the engine before its main-actor callback.
+                let share = CKShare(recordZoneID: sharedZoneID)
+                await old.testApplyFetched(modifications: [share], finishFetch: false)
+                XCTAssertNil(controller.inboxShareGeneration)
+                let paused = await old.testBuildOutgoingRecords(for: .shared)
+                XCTAssertTrue(paused.saves.isEmpty)
+                await controller.verifyInboxShare()
+                let sent = await old.testSendAndConfirmNextBatch(for: .shared)
+                XCTAssertEqual(sent.count, count)
+                let duplicate = await old.testSendAndConfirmNextBatch(for: .shared)
+                XCTAssertTrue(duplicate.isEmpty)
+            } else {
+                XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<DailyMoment>()), 0)
+            }
+            if scenario != "local" { await controller.testForgetSyncing(removingReceived: false) }
+            let partner = scenario == "missing-slot" ? "replacement" : partnerAccount
+            let replacement = SharingController(phonePushOnly: true)
+            let fresh = try engine("fresh", partner: partner, for: replacement)
+            replacement.testConfigureAccountSwitchState(
+                container: container, accountID: ownerAccount, settingsStore: store,
+                settings: .init(partnerAccountID: partner, role: .owner, zoneOwnerName: ownerAccount,
+                                sharingSince: t0.addingTimeInterval(0.25)), ownZoneKey: ownKey, privateEngine: fresh
+            )
+            replacement.testInboxLookup = { [ownerAccount, t0] in (ownerAccount, partner, t0.addingTimeInterval(0.25)) }
+            await replacement.verifyInboxShare()
+            XCTAssertNotNil(replacement.inboxShareGeneration)
+            await fresh.testCompleteFetchPass(forZoneID: sharedZoneID)
+            await fresh.testPhoneCatchUp(for: .shared)
+            let records = await fresh.testBuildOutgoingRecords(for: .shared)
+            XCTAssertFalse(records.saves.contains { $0["remarkText"] as? String == "Previous remark" }, scenario)
+            XCTAssertFalse(records.saves.contains { $0["preview"] is CKAsset }, scenario)
+            XCTAssertFalse(records.saves.contains { $0[SyncSchema.idField] as? String == batch.deterministicItemID(at: 0) }, scenario)
+        }
+    }
+
+    func testCachedRoleCannotDrainDuringEngineStartup() async throws {
+        for role in [SyncStateStore.Role.participant, .owner] {
+            let root = tempDir("cached-role")
+            guard root.resolvingSymlinksInPath().deletingLastPathComponent().path ==
+                    FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            let container = try makeInMemoryContainer()
+            let store = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: ownerAccount))
+            let settings = SyncStateStore.Settings(partnerAccountID: partnerAccount, role: role,
+                zoneOwnerName: role == .owner ? ownerAccount : partnerAccount, sharingSince: t0)
+            try store.saveSettings(settings)
+            let inbox = ShareExtensionInbox(rootURL: root.appending(path: "inbox"))
+            let previous = SharingController(phonePushOnly: true)
+            previous.testConfigureAccountSwitchState(container: container, accountID: ownerAccount,
+                                                     settingsStore: store, settings: settings, ownZoneKey: ownKey)
+            previous.testInboxLookup = { [ownerAccount, partnerAccount, t0] in (ownerAccount, partnerAccount, t0) }
+            await previous.verifyInboxShare()
+            XCTAssertNotNil(previous.inboxShareGeneration)
+            let identity = ShareExtensionIdentity(library: "synthetic", share: previous.inboxShareGeneration)
+            try inbox.queue.stageBatch(identity: identity, destination: .dailyCouple, memoryText: "Cached",
+                                       images: [.init(jpegData: try makeJPEG())])
+            let reopened = SharingController(phonePushOnly: true)
+            reopened.testFetchOwnerShareOverride = { _ in throw CKError(.networkUnavailable) }
+            var started = false
+            reopened.testOnRebuildEngines = { _ in
+                started = true
+                let result = await inbox.drain(currentIdentity: {
+                    .init(library: "synthetic", share: reopened.inboxShareGeneration)
+                }, container: container, previews: .init(folder: root.appending(path: "previews")),
+                   sharing: reopened, authorDisplayName: "Synthetic", dailyCirclesEnabled: true)
+                XCTAssertEqual(result.importedImages, 0)
+                XCTAssertEqual(inbox.queue.pendingBatches().count, 1)
+                XCTAssertNil(reopened.inboxShareGeneration)
+            }
+            await reopened.testApplyAccountAnswer(.signedIn(ownerAccount), root: root)
+            XCTAssertTrue(started)
+            reopened.testInboxLookup = { throw CKError(.networkUnavailable) }
+            await reopened.verifyInboxShare()
+            XCTAssertNil(reopened.inboxShareGeneration)
+            reopened.testInboxLookup = { [ownerAccount, partnerAccount, t0] in
+                (ownerAccount, partnerAccount, t0.addingTimeInterval(0.25))
+            }
+            await reopened.verifyInboxShare()
+            XCTAssertNil(reopened.inboxShareGeneration)
+            var sends = 0
+            let result = await inbox.drain(currentIdentity: {
+                .init(library: "synthetic", share: reopened.inboxShareGeneration)
+            }, container: container, previews: .init(folder: root.appending(path: "previews")),
+               sharing: reopened, authorDisplayName: "Synthetic", dailyCirclesEnabled: true,
+               enqueueDailyMoments: { ids, _ in sends += ids.count })
+            XCTAssertEqual(result.importedImages, 0)
+            XCTAssertEqual(sends, 0)
+            XCTAssertEqual(inbox.queue.pendingBatches().count, 1)
+        }
     }
 }

@@ -52,6 +52,7 @@ public struct ShareExtensionIdentity: Codable, Equatable, Sendable {
 
     public func permits(_ destination: ShareExtensionDestination, current: Self?) -> Bool {
         guard !library.isEmpty, let current, library == current.library else { return false }
+        if destination == .dailyCouple && share == "local" { return false }
         // Even a currently private chapter may have become shared while queued.
         return destination == .onlyMe || (share?.isEmpty == false && share == current.share)
     }

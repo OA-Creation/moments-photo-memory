@@ -1,3 +1,4 @@
+import CloudKit
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -144,7 +145,7 @@ final class ShareExtensionInboxTests: XCTestCase {
             sharing: nil,
             authorDisplayName: "Me",
             dailyCirclesEnabled: true,
-            now: t0
+            now: t0, enqueueDailyMoments: { ids, _ in XCTAssertFalse(ids.isEmpty) }
         )
 
         XCTAssertEqual(result, ShareExtensionDrainResult(importedBatches: 1, importedImages: 3, skippedDuplicates: 0, failedBatches: 0))
@@ -429,7 +430,7 @@ final class ShareExtensionInboxTests: XCTestCase {
             sharing: nil,
             authorDisplayName: "Me",
             dailyCirclesEnabled: true,
-            now: t0
+            now: t0, enqueueDailyMoments: { ids, _ in XCTAssertFalse(ids.isEmpty) }
         )
         XCTAssertEqual(result.importedBatches, 2)
         XCTAssertEqual(result.importedImages, 2)
@@ -600,7 +601,7 @@ final class ShareExtensionInboxTests: XCTestCase {
             sharing: nil,
             authorDisplayName: "Me",
             dailyCirclesEnabled: true,
-            now: t0
+            now: t0, enqueueDailyMoments: { ids, _ in XCTAssertFalse(ids.isEmpty) }
         )
         XCTAssertEqual(first.importedImages, 1)
 
@@ -766,16 +767,18 @@ final class ShareExtensionInboxTests: XCTestCase {
         let container = try makeContainer()
         let sharing = SharingController(phonePushOnly: true)
         let store = try SyncStateStore(folder: root.appending(path: "sync"))
-        func connect(_ partner: String, since: TimeInterval) {
+        func connect(_ partner: String, since: TimeInterval) async {
             sharing.testConfigureAccountSwitchState(
                 container: container, accountID: "synthetic-owner", settingsStore: store,
                 settings: .init(partnerAccountID: partner, role: .owner, sharingSince: Date(timeIntervalSince1970: since))
             )
+            sharing.testInboxLookup = { ("synthetic-owner", partner, Date(timeIntervalSince1970: since)) }
+            await sharing.verifyInboxShare()
         }
         func current() -> ShareExtensionIdentity {
             .init(library: identity.library, share: sharing.inboxShareGeneration)
         }
-        connect("first", since: 100)
+        await connect("first", since: 100)
         let displayed = current()
         XCTAssertNotNil(displayed.share)
         for destination in [ShareExtensionDestination.dailyCouple, .chapter(id: "trip", name: "Synthetic")] {
@@ -784,7 +787,7 @@ final class ShareExtensionInboxTests: XCTestCase {
         }
         var sends = 0
         for (partner, since) in [("second", 100.0), ("first", 200.0)] {
-            connect(partner, since: since)
+            await connect(partner, since: since)
             XCTAssertFalse(displayed.permits(.dailyCouple, current: current()))
             let result = await inbox.drain(
                 currentIdentity: { current() }, container: container,
@@ -904,5 +907,51 @@ final class ShareExtensionInboxTests: XCTestCase {
         XCTAssertTrue(drained, "Staged batch should drain automatically once account ownership settles")
         let importedMedia = try ModelContext(sameSession.container).fetch(FetchDescriptor<MediaItem>())
         XCTAssertEqual(importedMedia.count, 1)
+    }
+
+    func testInboxVerificationRetriesCoalescesAndRejectsLateAccountAnswer() async throws {
+        let root = try makeTempDir("verify")
+        let store = try SyncStateStore(folder: root.appending(path: "sync"))
+        let container = try makeContainer()
+        let controller = SharingController(phonePushOnly: true)
+        let settings = SyncStateStore.Settings(partnerAccountID: "owner", role: .participant, zoneOwnerName: "owner")
+        controller.testConfigureAccountSwitchState(
+            container: container, accountID: "first", settingsStore: store, settings: settings
+        )
+        var requests = 0
+        var publications: [String] = []
+        controller.onInboxVerification = { token in
+            if let token { publications.append(token) }
+        }
+        let date = Date(timeIntervalSince1970: 100)
+        controller.testInboxLookup = {
+            requests += 1
+            if requests == 1 { throw CKError(.networkUnavailable) }
+            return ("first", "owner", date)
+        }
+        await controller.verifyInboxShare()
+        XCTAssertNil(controller.inboxShareGeneration)
+        controller.requestInboxVerification()
+        controller.requestInboxVerification()
+        let published = await waitUntil { publications.count == 1 }
+        XCTAssertTrue(published)
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(controller.inboxShareGeneration, publications.first)
+        XCTAssertNil(controller.testSettingsSnapshot.sharingSince, "A lookup must not relabel cached participant state")
+        var delayed: CheckedContinuation<Void, Never>?
+        controller.testInboxLookup = {
+            await withCheckedContinuation { delayed = $0 }
+            return ("first", "owner", date)
+        }
+        let task = Task { await controller.verifyInboxShare() }
+        let waiting = await waitUntil { delayed != nil }
+        XCTAssertTrue(waiting)
+        controller.testConfigureAccountSwitchState(
+            container: container, accountID: "second", settingsStore: store, settings: settings
+        )
+        delayed?.resume()
+        await task.value
+        XCTAssertNil(controller.inboxShareGeneration)
+        XCTAssertEqual(publications.count, 1)
     }
 }

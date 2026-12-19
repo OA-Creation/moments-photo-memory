@@ -156,6 +156,9 @@ final class ShareExtensionPayloadTests: XCTestCase {
             XCTAssertEqual(displayed.permits(destination, current: unresolved), destination == .onlyMe)
             XCTAssertEqual(unresolved.permits(destination, current: unresolved), destination == .onlyMe)
         }
+        let unpaired = ShareExtensionIdentity(library: identity.library, share: "local")
+        XCTAssertFalse(unpaired.permits(.dailyCouple, current: unpaired))
+        XCTAssertTrue(unpaired.permits(.onlyMe, current: unpaired))
         queue.invalidateContext()
         XCTAssertNil(queue.readContextSnapshot())
         try Data(#"{"updatedAt":"2026-01-01T00:00:00Z","partnerDisplayName":"Old","chapters":[]}"#.utf8)
