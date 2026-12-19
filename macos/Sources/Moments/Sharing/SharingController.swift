@@ -2397,6 +2397,26 @@ final class SharingController {
             )
             if circle.isSharedDatabase { shared.append(reg) } else { priv.append(reg) }
         }
+        // Only recovery can lack the local membership row. Never let an
+        // index override a conflicting row or register a different account.
+        if let current = accounts?.currentAccountID,
+           SyncStateStore.accountFolder(root: folder.deletingLastPathComponent(), accountID: current).lastPathComponent == folder.lastPathComponent {
+            let present = Set(circles.map(\.id))
+            for (id, entry) in index.entries where !present.contains(id) {
+                let owner = entry.zoneOwnerName
+                guard (try? CircleSharingManager.validateCircleID(id)) != nil,
+                      !owner.isEmpty, owner == owner.trimmingCharacters(in: .whitespacesAndNewlines),
+                      entry.isSharedDatabase == (owner != CKCurrentUserDefaultName) else { continue }
+                let path = SyncStateStore.circleEngineFolder(accountFolder: folder, circleID: id)
+                guard FileManager.default.fileExists(atPath: path.path),
+                      (try? SyncStateStore(folder: path))?.isRebuildingEmptyLibrary == true else { continue }
+                let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: id), ownerName: owner)
+                let registration = CloudSyncEngine.ZoneRegistration(
+                    kind: .circle(id: id), zoneID: zoneID, stateFolder: path, phonePushOnly: phonePushOnly
+                )
+                if entry.isSharedDatabase { shared.append(registration) } else { priv.append(registration) }
+            }
+        }
         return (priv, shared)
     }
 
@@ -3337,7 +3357,8 @@ final class SharingController {
         let keys = await shared.currentZoneKeys(space: .shared)
         zoneMembership.withLock { $0[.shared] = keys }
         let complete = await shared.isZoneComplete(space: .shared)
-        let ready = complete || !keys.isEmpty
+        let rebuilding = await shared.isRebuildingPartnerLibrary
+        let ready = !rebuilding && (complete || !keys.isEmpty)
         if ready { partnerSharedZoneReadyLock.withLock { $0 = true } }
         return (Set(keys.lazy.filter { $0.type == .trip }.map(\.id)), ready)
     }

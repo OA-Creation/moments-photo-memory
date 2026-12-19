@@ -1201,6 +1201,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot(space: space)?.coordinator.zoneIsComplete ?? false
     }
 
+    var isRebuildingPartnerLibrary: Bool {
+        sharedSlot?.state.isRebuildingEmptyLibrary == true
+    }
+
     var fetchedBatchCount: Int {
         fetchedBatches
     }
@@ -1759,8 +1763,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
             if isDailyCirclesEnabled {
                 for circleSlot in slots where !circleSlot.phonePushOnly {
-                    guard case .circle(let circleID) = circleSlot.kind,
-                          !circleSlot.state.isCatchingUpAfterRestore else { continue }
+                    guard case .circle(let circleID) = circleSlot.kind else { continue }
+                    if circleSlot.state.isCatchingUpAfterRestore {
+                        // Circle membership is local routing data. Require the
+                        // server metadata and a saved library before sending.
+                        guard circleSlot.coordinator.zoneIsComplete,
+                              circleSlot.state.hasBase(for: SyncRecordKey(.circleMeta, circleID)),
+                              circleSlot.coordinator.hasLocalCircle(id: circleID)
+                        else { continue }
+                        try saveLibrary()
+                        try circleSlot.coordinator.flush(force: true)
+                        try circleSlot.state.finishCatchingUpAfterRestore()
+                        circleSlot.status.catchingUp = false
+                        publish(slot: circleSlot)
+                    }
                     let circleKeys = try circleKeys(for: circleID, records: records)
                     circleSlot.coordinator.releaseHolds(outside: circleKeys)
                     circleSlot.coordinator.updateSharedKeys(circleKeys)
@@ -3080,8 +3096,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     onConfirmShare?()
                 }
             }
-            if (zoneFetched || (!slot.zoneFetchFailed && !slot.ownZoneMissingRemotely && canCreatePhoneOwnZoneOnDemand(for: slot))),
-               slot.directReadToken.load() == nil {
+            // A fresh database fetch silently omits a revoked share. Probe
+            // that exact zone from the beginning. Only a complete listing
+            // or definitive zone loss can settle the participant's restore.
+            let omittedShare = !slot.zoneFetchFailed && !zoneFetched && needsParticipantProbe(slot)
+            let probeOwn = !slot.zoneFetchFailed && !slot.ownZoneMissingRemotely && canCreatePhoneOwnZoneOnDemand(for: slot)
+            if omittedShare || ((zoneFetched || probeOwn) && slot.directReadToken.load() == nil) {
                 startTakingDirectReadToken(for: slot)
             }
             if zoneFetched, canAnnounceSlot(slot) {
@@ -3753,6 +3773,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         recordChangeTag: isScaleEnabled ? ckRecord.recordChangeTag : nil
                     )
                 }
+                // Save the local routing fields with the first metadata page.
+                // A restart before the last page must still register a joined
+                // circle in the shared database, never as one we own.
+                if record.type == .circleMeta, slot.state.isRebuildingEmptyLibrary,
+                   case .circle(let id) = slot.kind,
+                   let circle = try? SyncModelCoding.find(DailyCircle.self, #Predicate { $0.id == id }, in: context) {
+                    circle.zoneOwnerName = slot.zoneID.ownerName
+                    circle.isSharedDatabase = scope == .sharedDatabase
+                }
                 if record.type == .mediaItem || record.type == .trip {
                     touchedPartnerTrips = true
                 }
@@ -4055,6 +4084,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return min(seconds, directReadBatchPolicy.effectiveMaxSharedGateBackoff)
     }
 
+    private func needsParticipantProbe(_ slot: ZoneSlot) -> Bool {
+        scope == .sharedDatabase && slot.kind == .partnerShared && !slot.didEndShare
+            && slot.state.isCatchingUpAfterRestore && !slot.fetchedSinceStart
+    }
+
     private func canTakeDirectReadToken(for slot: ZoneSlot) -> Bool {
         // Accepted friend/group circles in sharedCloudDatabase already exist on CloudKit
         // and never queue `.saveZone`; a slot registered dynamically onto an already-running
@@ -4062,6 +4096,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         // Fresh non-partner phonePushOnly `.own` slots with pending saves also probe directly
         // so an existing Mac-created zone is read first and a missing one triggers Q5 A creation.
         slot.fetchedSinceStart
+            || needsParticipantProbe(slot)
             || startedFromSavedState
             || slot.zoneSavedByEngine
             || (scope == .sharedDatabase && slot.space == .circle)
@@ -4498,6 +4533,17 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     @discardableResult
     private func handleDirectReadTokenFailure(_ error: Error, in slot: ZoneSlot) async -> Bool {
         guard !forgotten else { return false }
+        if needsParticipantProbe(slot) {
+            // A partial failure with mixed answers isn't proof of revocation.
+            if let ck = error as? CKError, ck.code == .partialFailure,
+               let errors = ck.partialErrorsByItemID, !errors.values.allSatisfy({ ZoneDirectRead.failure(of: $0) == .zoneGone }) {
+                noteFailure(error, during: .fetch, slot: slot)
+                return false
+            }
+            if ZoneDirectRead.failure(of: error) != .zoneGone {
+                noteFailure(error, during: .fetch, slot: slot)
+            }
+        }
         var wantsZoneSave = false
         switch ZoneDirectRead.failure(of: error) {
         case .wait(let seconds):

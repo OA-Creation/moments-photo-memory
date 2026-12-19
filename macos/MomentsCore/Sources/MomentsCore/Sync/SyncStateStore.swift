@@ -302,7 +302,8 @@ public final class SyncStateStore {
     /// A missing root is a Mac that never shared; anything that cannot be
     /// read or removed throws, and the restore must not go ahead.
     public static func forgetProgressAfterRestore(
-        root: URL, restoredAt: Date, rebuildingEmptyLibrary: Bool = false, fileManager: FileManager = .default
+        root: URL, restoredAt: Date, rebuildingEmptyLibrary: Bool = false, fileManager: FileManager = .default,
+        indexedCircleIDs: (URL) -> [String] = { _ in [] }
     ) throws {
         guard fileManager.fileExists(atPath: root.path) else { return }
         for name in try fileManager.contentsOfDirectory(atPath: root.path).sorted() where name.hasPrefix("account-") {
@@ -321,6 +322,18 @@ public final class SyncStateStore {
                 engines.append(ownEngine)
                 keptFolders.insert(ownEngine.lastPathComponent)
             }
+            if rebuildingEmptyLibrary {
+                // A circle may have an index entry but no engine yet. Conversely,
+                // even an unindexed engine must not retain a stale database cursor.
+                let circles = engineFolder(accountFolder: folder, space: .circle)
+                var names = Set(indexedCircleIDs(folder).map {
+                    circleEngineFolder(accountFolder: folder, circleID: $0).lastPathComponent
+                })
+                if fileManager.fileExists(atPath: circles.path) {
+                    names.formUnion(try fileManager.contentsOfDirectory(atPath: circles.path).filter { $0.hasPrefix("circle-") })
+                }
+                engines += names.sorted().map { circles.appendingPathComponent($0, isDirectory: true) }
+            }
             for engine in engines {
                 try fileManager.createDirectory(at: engine, withIntermediateDirectories: true)
                 try writeMark(RestoreMark(
@@ -329,13 +342,30 @@ public final class SyncStateStore {
             }
             for item in try fileManager.contentsOfDirectory(atPath: folder.path).sorted()
             where !keptFolders.contains(item) {
-                try fileManager.removeItem(at: folder.appendingPathComponent(item))
+                let url = folder.appendingPathComponent(item)
+                if !rebuildingEmptyLibrary || progressFiles.contains(item) {
+                    try fileManager.removeItem(at: url)
+                } else if Role(rawValue: item) != nil || item == "shared" || item == "own-previews" {
+                    // Inactive engines must not resume an old cursor if the
+                    // role changes. Leave membership and unknown files alone.
+                    for file in try fileManager.contentsOfDirectory(atPath: url.path)
+                    where progressFiles.contains(file) || file == restoredFileName {
+                        try fileManager.removeItem(at: url.appendingPathComponent(file))
+                    }
+                }
             }
             for engine in engines { try finishForgetting(in: engine, fileManager: fileManager) }
         }
     }
 
-    /// Removes everything in an engine's folder but an unfinished restore
+    private static let progressFiles: Set<String> = [
+        "bases", "names", "names.json", "pending.json", "devices.json", "orphans.json",
+        "engine-private.state", "engine-shared.state", "direct-read-private.token", "direct-read-shared.token",
+        "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
+        takenOutFileName, deletedHereFileName, zonePendingDeletionFileName, heldBackFileName, authorizedZoneRemovalsFileName
+    ]
+
+    /// Removes stale progress in an engine's folder but keeps the unfinished restore
     /// mark, the engine's state first, so it never starts from where the
     /// replaced library had got to, then marks the forget as done. Nothing
     /// to do without such a mark. A mark that cannot be read counts as
@@ -345,7 +375,9 @@ public final class SyncStateStore {
         guard fileManager.fileExists(atPath: markURL.path) else { return }
         let mark = (try? Data(contentsOf: markURL)).flatMap { try? decoder.decode(RestoreMark.self, from: $0) }
         if mark?.forgotten == true { return }
-        let items = try fileManager.contentsOfDirectory(atPath: folder.path).filter { $0 != restoredFileName }.sorted()
+        let items = try fileManager.contentsOfDirectory(atPath: folder.path).filter {
+            $0 != restoredFileName && (mark?.rebuildingEmptyLibrary == false || progressFiles.contains($0))
+        }.sorted()
         let engineStates = items.filter { $0.hasPrefix("engine-") }
         for item in engineStates + items.filter({ !$0.hasPrefix("engine-") }) {
             try fileManager.removeItem(at: folder.appendingPathComponent(item))
@@ -370,7 +402,7 @@ public final class SyncStateStore {
         stageAfterRestore == .catchingUp || isRebuildingEmptyLibrary
     }
 
-    var isRebuildingEmptyLibrary: Bool { stageAfterRestore == .rebuildingEmptyLibrary }
+    public var isRebuildingEmptyLibrary: Bool { stageAfterRestore == .rebuildingEmptyLibrary }
 
     /// The partner's Mac has caught up after a restore, and has not yet
     /// heard whether the share is still there: an engine that starts from

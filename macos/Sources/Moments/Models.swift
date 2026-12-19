@@ -4994,7 +4994,8 @@ public enum MomentsPersistence {
             // an empty store without ever entering recovery again.
             try SyncStateStore.forgetProgressAfterRestore(
                 root: storeURL.deletingLastPathComponent().appending(path: "Sync", directoryHint: .isDirectory),
-                restoredAt: now, rebuildingEmptyLibrary: true
+                restoredAt: now, rebuildingEmptyLibrary: true,
+                indexedCircleIDs: { Array(CircleAccountIndex.load(accountFolder: $0).entries.keys) }
             )
             #endif
             guard let backupFolder = try? backUpStoreSet(at: storeURL, now: now) else { throw error }
