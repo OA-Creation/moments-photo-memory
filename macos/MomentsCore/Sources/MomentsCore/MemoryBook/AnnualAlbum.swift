@@ -1,0 +1,282 @@
+import Foundation
+
+public enum AnnualAlbum {
+    /// Only use an alternative name for the same place. A nearby town alone is
+    /// not evidence that the photograph was taken there.
+    public static func place(_ original: String?, alternative: String?) -> String? {
+        let name = original?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let other = alternative?.trimmingCharacters(in: .whitespacesAndNewlines)
+        func hasHan(_ text: String?) -> Bool {
+            text?.unicodeScalars.contains { (0x3400...0x9FFF).contains($0.value) } == true
+        }
+        if !hasHan(name), hasHan(other) { return other }
+        return name?.isEmpty == false ? name : other
+    }
+
+    public static func caption(date: Date?, timeZone: TimeZone, placeName: String?, locale: Locale) -> String {
+        let day = date.map { value in
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            if locale.language.languageCode?.identifier == "zh" {
+                return "\(calendar.component(.month, from: value)) 月 \(calendar.component(.day, from: value)) 日"
+            }
+            var style = Date.FormatStyle.dateTime.month(.abbreviated).day()
+            style.calendar = calendar
+            style.timeZone = timeZone
+            style.locale = locale
+            return value.formatted(style)
+        }
+        return [day, placeName?.trimmingCharacters(in: .whitespacesAndNewlines)]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+extension MemoryBookLayout {
+    /// Annual sections are already filtered and ordered. Keep the chapter
+    /// cover and front matter, then lay out whole photo pages in reading order.
+    public static func annualPages(_ input: Input, metrics m: MemoryBookLayoutMetrics = .a4, measure: Measure) -> [MemoryBookPage] {
+        var front = input
+        front.document.days = []
+        var result = pages(front, metrics: m, measure: measure)
+        let width = m.usableContentWidth
+        let gap = m.blockSpacing
+        let height = m.contentHeight
+
+        var planned: [Block] = []
+        func append(_ block: Block) {
+            if block.height == m.pageHeight {
+                result.append(MemoryBookPage(pieces: block.pieces, footer: ("", ""), contentX: 0, contentWidth: m.pageWidth))
+                return
+            }
+            let x = m.pageOriginX(forPageIndex: result.count)
+            let y = m.margin + max(0, height - block.height) * 0.42
+            let number = String(result.count + 1)
+            let title = input.document.title
+            result.append(MemoryBookPage(
+                pieces: block.pieces.map { MemoryBookPiece(content: $0.content, frame: $0.frame.offsetBy(dx: x, dy: y)) },
+                footer: result.count.isMultiple(of: 2) ? (title, number) : (number, title),
+                contentX: x, contentWidth: width
+            ))
+        }
+
+        func stack(_ blocks: [Block], spacing: Double) -> Block {
+            var combined = Block(height: 0, pieces: [])
+            for block in blocks where !block.pieces.isEmpty {
+                if !combined.pieces.isEmpty { combined.height += spacing }
+                for piece in block.pieces {
+                    combined.pieces.append(MemoryBookPiece(content: piece.content, frame: piece.frame.offsetBy(dy: combined.height)))
+                }
+                combined.height += block.height
+            }
+            return combined
+        }
+
+        func portrait(_ photo: MemoryBookPhoto) -> Bool { aspect(photo.id, input) < 1 }
+
+        func writing(_ photo: MemoryBookPhoto, width: Double) -> [Block] {
+            var label = caption(photo, input)
+            label.style = .albumCaption
+            return [textBlock(label, x: 0, width: width, measure: measure)]
+                + photoNotes(photo, input: input, metrics: m, width: width, measure: measure)
+        }
+
+        // A row shares one baseline and two outside edges. In a compact
+        // two-month spread a mixed pair uses proportional widths.
+        func row(_ photos: [MemoryBookPhoto], budget: Double, aligned: Bool = false) -> Block? {
+            let ratios = photos.map { aspect($0.id, input) }
+            let pair = photos.count == 2
+            let available = width - (pair ? m.columnGap : 0)
+            let split = pair && portrait(photos[0]) != portrait(photos[1])
+                ? min(0.7, max(0.3, ratios[0] / (ratios[0] + ratios[1]))) : 0.5
+            let widths = pair ? [available * split, available * (1 - split)] : [width]
+            var notes = photos.indices.map { stack(writing(photos[$0], width: widths[$0]), spacing: m.innerSpacing) }
+            var noteHeight = (notes.map(\.height).max() ?? 0) + m.innerSpacing
+            let ideal = available / ratios.reduce(0, +)
+            var h = min(ideal, budget - noteHeight)
+            var noteX = 0.0
+            if !pair, !aligned, h < ideal, h * ratios[0] >= width * 0.5 {
+                let noteWidth = h * ratios[0]
+                notes[0] = stack(writing(photos[0], width: noteWidth), spacing: m.innerSpacing)
+                noteX = (width - noteWidth) / 2
+                noteHeight = notes[0].height + m.innerSpacing
+                h = min(h, budget - noteHeight)
+            }
+            guard h >= min(ideal * 0.67, height * 0.30) else { return nil }
+            var pieces: [MemoryBookPiece] = []
+            for i in photos.indices {
+                let w = pair || aligned ? widths[i] : min(width, h * ratios[i])
+                let x = pair ? (i == 0 ? 0 : widths[0] + m.columnGap) : (width - w) / 2
+                let frame = MemoryBookRect(x: x, y: 0, width: w, height: h)
+                pieces.append(MemoryBookPiece(content: .photo(id: photos[i].id, fills: pair || aligned), frame: frame))
+                for piece in notes[i].pieces {
+                    pieces.append(MemoryBookPiece(content: piece.content, frame: piece.frame.offsetBy(dx: pair ? x : noteX, dy: h + m.innerSpacing)))
+                }
+            }
+            return Block(height: h + noteHeight, pieces: pieces)
+        }
+
+        func group(_ photos: [MemoryBookPhoto], budget: Double, compact: Bool) -> Block? {
+            if photos.count == 1 { return row(photos, budget: budget) }
+            let a = photos[0], b = photos[1]
+            if photos.count == 2 {
+                if portrait(a) != portrait(b) { return compact ? row(photos, budget: budget) : nil }
+                if portrait(a) { return row(photos, budget: budget) }
+                guard let top = row([a], budget: (budget - gap) / 2, aligned: true),
+                      let bottom = row([b], budget: budget - gap - top.height, aligned: true) else { return nil }
+                return stack([top, bottom], spacing: gap)
+            }
+            guard !portrait(a), portrait(b) == portrait(photos[2]),
+                  let top = row([a], budget: (budget - gap) * 0.59, aligned: true),
+                  let bottom = row([b, photos[2]], budget: budget - gap - top.height) else { return nil }
+            return stack([top, bottom], spacing: gap)
+        }
+
+        // A long memory may need pages of its own. Keep author runs and
+        // comments in order, including when a single paragraph exceeds a page.
+        func continued(_ photo: MemoryBookPhoto, heading: Block) {
+            let ratio = aspect(photo.id, input)
+            let h = min(height * 0.52, width / ratio)
+            let w = h * ratio
+            let frame = MemoryBookRect(x: (width - w) / 2, y: 0, width: w, height: h)
+            let picture = Block(height: h, pieces: [MemoryBookPiece(content: .photo(id: photo.id, fills: false), frame: frame)])
+            var page = stack([heading, picture], spacing: gap)
+            for block in writing(photo, width: width) {
+                guard let piece = block.pieces.first, case let .text(text) = piece.content else { continue }
+                let box = piece.frame
+                func line(_ runs: [MemoryBookRun]) -> Block {
+                    textBlock(MemoryBookText(runs, style: text.style), x: box.x, width: box.width, measure: measure)
+                }
+                var pending = text.runs
+                while !pending.isEmpty {
+                    let whole = line(pending)
+                    if page.height + gap + whole.height <= height {
+                        page = stack([page, whole], spacing: gap)
+                        break
+                    }
+                    if whole.height <= height {
+                        planned.append(page)
+                        page = whole
+                        break
+                    }
+                    // Bisect at Character boundaries and retain the attribution
+                    // on whichever side of the break contains the author's name.
+                    let count = pending.reduce(0) { $0 + $1.string.count }
+                    func split(at limit: Int) -> ([MemoryBookRun], [MemoryBookRun]) {
+                        var left: [MemoryBookRun] = [], right: [MemoryBookRun] = []
+                        var n = limit
+                        for run in pending {
+                            func part(_ s: Substring) -> MemoryBookRun {
+                                switch run {
+                                case .plain: return .plain(String(s))
+                                case .bold: return .bold(String(s))
+                                case let .author(_, own): return .author(String(s), isOwn: own)
+                                }
+                            }
+                            if n > 0 { left.append(part(run.string.prefix(n))) }
+                            if n < run.string.count { right.append(part(run.string.dropFirst(n))) }
+                            n = max(0, n - run.string.count)
+                        }
+                        return (left, right)
+                    }
+                    var low = page.pieces.isEmpty ? 1 : 0, high = count
+                    while low < high {
+                        let mid = (low + high + 1) / 2
+                        if line(split(at: mid).0).height + page.height + gap <= height { low = mid } else { high = mid - 1 }
+                    }
+                    let (prefix, suffix) = split(at: low)
+                    if !prefix.isEmpty { page = stack([page, line(prefix)], spacing: gap) }
+                    planned.append(page)
+                    page = Block(height: 0, pieces: [])
+                    pending = suffix
+                }
+            }
+            if !page.pieces.isEmpty { planned.append(page) }
+        }
+
+        let sections = input.document.days.filter { !$0.photos.isEmpty }
+        func small(_ section: MemoryBookDay) -> Bool {
+            section.id.hasPrefix("month-") && section.photos.count <= 2
+        }
+        // With a map, the route and its summary normally share page two.
+        // Give the summary its own recto when the next spread needs both sides.
+        if result.count == 2, sections.count >= 2, sections.prefix(2).allSatisfy(small),
+           input.includesRouteMap, let map = result[1].pieces.first, case .routeMap = map.content,
+           let first = result[1].pieces.dropFirst().first {
+            let details = result.removeLast().pieces.dropFirst()
+            append(Block(height: map.frame.height, pieces: [
+                MemoryBookPiece(content: .routeMap, frame: map.frame.offsetBy(dx: -map.frame.x, dy: -map.frame.y))
+            ]))
+            append(Block(height: (details.last?.frame.maxY ?? first.frame.maxY) - first.frame.y, pieces: details.map {
+                MemoryBookPiece(content: $0.content, frame: $0.frame.offsetBy(dx: -first.frame.x, dy: -first.frame.y))
+            }))
+        }
+        for (index, section) in sections.enumerated() {
+            let month = section.id.hasPrefix("month-")
+            let compact = small(section)
+            let nextPair = sections.dropFirst(index + 1).prefix(2)
+            let precedesPair = !compact && nextPair.count == 2 && nextPair.allSatisfy(small)
+            let title = input.strings.heading(for: section)
+            var header = Stack(x: 0, width: width, spacing: m.innerSpacing)
+            header.text(MemoryBookText([.plain(title)], style: month ? .coverTitle : .dayHeading), measure)
+            if month {
+                var seen = Set<String>()
+                let places = section.photos.compactMap(\.placeName).filter { seen.insert($0).inserted }
+                if !places.isEmpty {
+                    header.text(MemoryBookText([.plain(places.prefix(5).joined(separator: " · "))], style: .coverDetail), measure)
+                }
+            }
+            planned.removeAll(keepingCapacity: true)
+            var heading = header.block()
+            var photos = section.photos[...]
+            let empty = Block(height: 0, pieces: [])
+            // Verso opener faces a portrait on the recto. No text over the photograph.
+            if month, !compact, !result.count.isMultiple(of: 2), let first = photos.first,
+               (0.55...0.90).contains(aspect(first.id, input)) {
+                let opener = stack([heading] + writing(first, width: width), spacing: gap)
+                if opener.height <= height {
+                    planned.append(opener)
+                    let frame = MemoryBookRect(x: 0, y: 0, width: m.pageWidth, height: m.pageHeight)
+                    planned.append(Block(height: m.pageHeight, pieces: [MemoryBookPiece(content: .photo(id: first.id, fills: true), frame: frame)]))
+                    photos = photos.dropFirst()
+                    heading = empty
+                }
+            }
+            var previous = 0
+            while let first = photos.first {
+                let budget = height - (heading.pieces.isEmpty ? 0 : heading.height + gap)
+                let sizes = (1...min(3, photos.count)).reversed()
+                var placed = 0
+                for size in sizes where size != previous || size == 1 || photos.count == size {
+                    // Leave a left-hand page for the next two small months.
+                    if precedesPair, size == photos.count, size > 1, !(result.count + planned.count).isMultiple(of: 2) { continue }
+                    if let block = group(Array(photos.prefix(size)), budget: budget, compact: compact) {
+                        planned.append(stack([heading, block], spacing: gap))
+                        placed = size
+                        break
+                    }
+                }
+                if placed == 0 { continued(first, heading: heading); placed = 1 }
+                heading = empty
+                photos = photos.dropFirst(placed)
+                previous = placed
+            }
+            // Alternating orientations can leave only singles. Change the
+            // opener instead of inserting a blank or reordering the photos.
+            if precedesPair, (result.count + planned.count).isMultiple(of: 2) {
+                if planned.count >= 2, planned[1].height == m.pageHeight {
+                    if let single = row([section.photos[0]], budget: height - header.height - gap) {
+                        planned.replaceSubrange(0...1, with: [stack([header.block(), single], spacing: gap)])
+                    }
+                } else {
+                    let dy = header.height + gap
+                    planned[0].pieces.removeFirst(header.pieces.count)
+                    planned[0].height -= dy
+                    for i in planned[0].pieces.indices { planned[0].pieces[i].frame.y -= dy }
+                    append(header.block())
+                }
+            }
+            for page in planned { append(page) }
+        }
+        return result
+    }
+}

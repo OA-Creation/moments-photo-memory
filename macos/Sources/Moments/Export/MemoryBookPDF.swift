@@ -37,6 +37,7 @@ enum MemoryBookPDF {
         case .sectionLabel: return .systemFont(ofSize: 9, weight: .semibold)
         case .dayHeading: return serif(18, weight: .medium)
         case .body: return serif(10.5)
+        case .albumCaption: return serif(9)
         case .caption: return .monospacedDigitSystemFont(ofSize: 8, weight: .regular)
         case .comment: return serif(9.5)
         case .footer: return .monospacedDigitSystemFont(ofSize: 7.5, weight: .regular)
@@ -46,7 +47,7 @@ enum MemoryBookPDF {
 
     private static func color(_ style: MemoryBookTextStyle) -> CGColor {
         switch style {
-        case .coverDetail, .sectionLabel, .caption, .footer: return muted
+        case .coverDetail, .sectionLabel, .albumCaption, .caption, .footer: return muted
         case .voiceQuote: return Paper.cgColor(Paper.ink, opacity: 0.84)
         default: return ink
         }
@@ -174,7 +175,7 @@ enum MemoryBookPDF {
                 // Top-left origin, as the layout measures.
                 context.translateBy(x: 0, y: mediaBox.height)
                 context.scaleBy(x: 1, y: -1)
-                draw(content, images: images, metrics: metrics, coverFocus: coverFocus, routeStops: routeStops, in: context)
+                draw(content, images: images, metrics: metrics, coverFocus: index == 0 ? coverFocus : nil, routeStops: routeStops, in: context)
                 context.restoreGState()
                 context.endPDFPage()
             }
@@ -215,6 +216,7 @@ enum MemoryBookPDF {
                 drawRouteMap(stops: routeStops, in: cgRect(piece.frame), context: context)
             }
         }
+        guard !content.footer.left.isEmpty || !content.footer.right.isEmpty else { return }
         // The footer: a thin rule, the chapter's name and the page number, aligned
         // to the page's mirrored binding column.
         let y = metrics.pageHeight - metrics.margin + 6
@@ -619,7 +621,7 @@ struct YearRecapPDFPolicy: Equatable, Sendable {
     var defaultScope: YearRecapPDFContentScope = .monthlyAndCollections
     var defaultIncludesPartnerWriting = true, defaultIncludesFootprintsSummary = true
     var defaultPageSize: MemoryBookPageSize = .a5
-    var maxPhotosPerMonth = 4, maxPhotosPerCollection = 6, maxCoverPlaces = 5
+    var maxPhotosPerMonth = 5, maxPhotosPerCollection = 6, maxCoverPlaces = 5
     var maxTotalPhotos: Int? = nil
 }
 
@@ -663,6 +665,20 @@ struct YearRecapPDFPlan: Sendable {
 }
 
 extension MemoryBookPDF {
+    /// Index only unambiguous translations in the bundled gazetteer.
+    private static let albumTownNames: [String: String] = {
+        var names: [String: String] = [:]
+        for town in OfflinePlaces.shipped?.towns.towns ?? [] {
+            for alias in [town.englishName, town.germanName] where !alias.isEmpty {
+                for key in [alias, town.countryCode + ":" + alias] {
+                    if let previous = names[key], previous != town.chineseName { names[key] = "" }
+                    else { names[key] = town.chineseName }
+                }
+            }
+        }
+        return names
+    }()
+
     /// Plans a year memory book using `MemoryBookLayout` so cover, footprints frontispiece,
     /// non-empty months, optional smart collections, and mirrored pagination share one PDF engine.
     static func yearRecapPlan(
@@ -683,7 +699,17 @@ extension MemoryBookPDF {
         var usedPhotoIDs: Set<String> = []
 
         func addSection(id: String, heading: String, date: Date?, photoIDs: [String]) {
-            let photos = photoIDs.compactMap { data.photosByID[$0].map { filteredPhoto($0, includePartner: options.includesPartnerWriting) } }
+            let photos = photoIDs.compactMap { id -> MemoryBookPhoto? in
+                guard let source = data.photosByID[id] else { return nil }
+                var photo = filteredPhoto(source, includePartner: options.includesPartnerWriting)
+                let moment = momentByID[id]
+                photo.placeName = AnnualAlbum.place(photo.placeName, alternative: moment?.cityName)
+                if let name = photo.placeName {
+                    let key = (moment?.countryKey.map { $0.uppercased() + ":" } ?? "") + name
+                    photo.placeName = AnnualAlbum.place(name, alternative: albumTownNames[key])
+                }
+                return photo
+            }
             guard !photos.isEmpty else { return }
             let index = sectionTitles.count + 1
             sectionTitles[index] = heading
@@ -691,8 +717,7 @@ extension MemoryBookPDF {
         }
         func monthHeading(_ card: YearRecapMonthCard) -> String {
             let s = gregorian.standaloneMonthSymbols
-            let name = (1...s.count).contains(card.month) ? s[card.month - 1] : "\(card.month)"
-            return card.placeName.map { "\(name) · \($0)" } ?? name
+            return (1...s.count).contains(card.month) ? s[card.month - 1] : "\(card.month)"
         }
 
         var omittedPhotoCount = 0
@@ -806,8 +831,9 @@ extension MemoryBookPDF {
                 return Self.formattedYearBookPhotoCaption(date: date, timeZone: zone, placeName: place, locale: locale)
             }
         }
-        let metrics = options.pageSize.metrics
-        let pages = MemoryBookLayout.pages(
+        var metrics = options.pageSize.metrics
+        if options.pageSize == .a5 { metrics.horizontalMargin = 36 }
+        let pages = MemoryBookLayout.annualPages(
             MemoryBookLayout.Input(
                 document: document, strings: strings, aspectRatios: data.sources.compactMapValues(\.aspectRatio),
                 coverPhotoID: coverID, coverFooterRight: Date.now.formatted(.dateTime.year().month(.wide).locale(locale)),
@@ -1007,17 +1033,10 @@ extension MemoryBookPDF {
         return (check.year == y && check.month == mo && check.day == d) ? (y, mo, d) : nil
     }
 
-    /// Formats a year-book photo caption with month, day, time (in capture zone), and place in `locale`.
+    /// The capture-zone date without a clock time.
     static func formattedYearBookPhotoCaption(date: Date?, timeZone: TimeZone, placeName: String?, locale: Locale) -> String {
-        let dateTimeText: String? = date.map { value in
-            var style = Date.FormatStyle.dateTime.month(.abbreviated).day().hour().minute()
-            style.timeZone = timeZone
-            style.locale = locale
-            return value.formatted(style)
-        }
-        let trimmedPlace = placeName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = [dateTimeText, trimmedPlace].compactMap { $0 }.filter { !$0.isEmpty }
-        return parts.isEmpty ? localizedReview("Photo", locale: locale) : parts.joined(separator: " · ")
+        let caption = AnnualAlbum.caption(date: date, timeZone: timeZone, placeName: placeName, locale: locale)
+        return caption.isEmpty ? localizedReview("Photo", locale: locale) : caption
     }
 
     static func localizedReview(_ key: String, locale: Locale) -> String {

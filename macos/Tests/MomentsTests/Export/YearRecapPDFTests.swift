@@ -99,6 +99,9 @@ final class YearRecapPDFTests: XCTestCase {
         XCTAssertEqual(monthPlan.document.days.map(\.id), ["month-2026-2", "month-2026-10"])
         XCTAssertTrue(monthPlan.pages.contains { page in page.pieces.contains { if case .routeMap = $0.content { return true }; return false } })
         assertPagesWithinBounds(monthPlan.pages, metrics: monthPlan.metrics)
+        let february = try XCTUnwrap(monthPlan.pages.firstIndex { $0.photoIDs.contains("feb-1") && $0.text.contains("February") })
+        XCTAssertFalse(february.isMultiple(of: 2))
+        XCTAssertTrue(monthPlan.pages[february + 1].text.contains("October"))
 
         // Turning off footprints summary removes both chapterMemories and route map.
         var noFootprints = onlyMonths
@@ -144,18 +147,18 @@ final class YearRecapPDFTests: XCTestCase {
                 moments.append(m)
                 photos[id] = MemoryBookPhoto(
                     id: id, date: date, placeName: "City\(month)",
-                    memories: hasMem ? [MemoryBookMemory(text: story, isOwn: true)] : []
+                    memories: hasMem ? [MemoryBookMemory(text: day == 6 ? String(repeating: story, count: 15) : story, isOwn: true)] : []
                 )
                 sources[id] = syntheticSource(id: id, ratio: day.isMultiple(of: 3) ? 0.75 : 1.5)
             }
         }
         let data = try makeData(moments: moments, photosByID: photos, sources: sources)
 
-        // Default monthly + collections caps each month at 4 and each collection at 6.
+        // Default monthly + collections caps each month at 5 and each collection at 6.
         let curatedA5 = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(), locale: Locale(identifier: "en_US"), calendar: utcCalendar)
         let monthSections = curatedA5.document.days.filter { $0.id.hasPrefix("month-") }
         XCTAssertEqual(monthSections.count, 12)
-        XCTAssertTrue(monthSections.allSatisfy { $0.photos.count <= YearRecapPDFPolicy.default.maxPhotosPerMonth })
+        XCTAssertTrue(monthSections.allSatisfy { $0.photos.count == 5 })
         XCTAssertGreaterThan(curatedA5.pageCount, 12)
         assertPagesWithinBounds(curatedA5.pages, metrics: curatedA5.metrics)
 
@@ -196,17 +199,17 @@ final class YearRecapPDFTests: XCTestCase {
             ])
         ]
         var sources: [String: MemoryBookImages.Source] = ["de-long": syntheticSource(id: "de-long", ratio: 0.72)]
-        // Add 4 extra October photos (3 high-priority month highlights + 1 couple photo overflowing into "Wir zwei").
-        for dayOffset in 1...4 {
+        // Add 5 extra October photos (4 high-priority month highlights + 1 couple photo overflowing into "Wir zwei").
+        for dayOffset in 1...5 {
             let id = "de-extra-\(dayOffset)"
             let d = fixedDate(2026, 10, 12 + dayOffset)
-            let isMonthHighlight = dayOffset <= 3
+            let isMonthHighlight = dayOffset <= 4
             moments.append(RecapMomentInput(
                 id: id, captureDate: d, localDayKey: String(format: "2026-10-%02d", 12 + dayOffset),
                 isOwnFavorite: isMonthHighlight, hasOwnMemory: isMonthHighlight,
                 featuredMemoryText: isMonthHighlight ? "Kurze Erinnerung Tag \(dayOffset)." : nil,
                 countryKey: "DE", cityName: "Garmisch-Partenkirchen",
-                personIDs: dayOffset == 4 ? ["me", "partner"] : ["me"]
+                personIDs: dayOffset == 5 ? ["me", "partner"] : ["me"]
             ))
             photos[id] = MemoryBookPhoto(
                 id: id, date: d, placeName: "Garmisch-Partenkirchen",
@@ -220,7 +223,7 @@ final class YearRecapPDFTests: XCTestCase {
         XCTAssertEqual(dePlan.title, "Unser 2026")
         let text = dePlan.pages.map(\.text).joined(separator: "\n")
         XCTAssertTrue(text.contains("Jahres-Spuren"), "Expected German footprints heading")
-        XCTAssertTrue(text.contains("Oktober · Garmisch-Partenkirchen"), "Expected German month + city heading")
+        XCTAssertTrue(text.contains("Oktober\nGarmisch-Partenkirchen"), "Expected German month + city heading")
         XCTAssertTrue(text.contains("Wir zwei"), "Expected German smart collection heading")
         XCTAssertTrue(text.contains("Ein unvergesslicher Herbsttag in den Bergen."))
         let allSectionPhotoIDs = dePlan.document.days.flatMap { $0.photos.map(\.id) }
@@ -431,7 +434,7 @@ final class YearRecapPDFTests: XCTestCase {
 
         let zhPlan = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(), locale: Locale(identifier: "zh-Hans"), calendar: utcCalendar)
         let zhText = zhPlan.pages.map(\.text).joined(separator: "\n")
-        XCTAssertTrue(zhText.contains("10月18日"), "Chinese caption should include month and day: \(zhText)")
+        XCTAssertTrue(zhText.contains("10 月 18 日 · 京都"), "Chinese caption should include month and day: \(zhText)")
         XCTAssertTrue(zhText.contains("Robin和Kai的回忆"), "Chinese cover should localize names line")
 
         // Fallback caption when date and place are absent respects locale.
@@ -474,11 +477,11 @@ final class YearRecapPDFTests: XCTestCase {
         var photos: [String: MemoryBookPhoto] = [:]
         var sources: [String: MemoryBookImages.Source] = [:]
 
-        // Put 4 high-ranked non-couple highlights in March (to fill March's 4-photo cap)
+        // Put 5 high-ranked non-couple highlights in March (to fill March's 5-photo cap)
         // plus 2 couple photos (one in March, one in November) that overflow into "The Two of Us"
         // and ALSO match "Both Favorited" so we verify no cross-collection duplication,
         // plus 1 partner-only story photo overflowing into "Full of Stories".
-        for idx in 1...4 {
+        for idx in 1...5 {
             let id = "mar-top-\(idx)"
             let d = fixedDate(2026, 3, idx)
             moments.append(RecapMomentInput(
@@ -489,8 +492,8 @@ final class YearRecapPDFTests: XCTestCase {
             photos[id] = MemoryBookPhoto(id: id, date: d, placeName: "Tokyo", memories: [MemoryBookMemory(text: "Top highlight \(idx).", isOwn: true)])
             sources[id] = syntheticSource(id: id)
         }
-        // Fill November's 4-photo cap as well so our November couple photo overflows into collections.
-        for idx in 1...4 {
+        // Fill November's 5-photo cap as well so our November couple photo overflows into collections.
+        for idx in 1...5 {
             let id = "nov-top-\(idx)"
             let d = fixedDate(2026, 11, idx)
             moments.append(RecapMomentInput(
@@ -673,9 +676,14 @@ final class YearRecapPDFTests: XCTestCase {
     // MARK: Helpers
 
     private func assertPagesWithinBounds(_ pages: [MemoryBookPage], metrics: MemoryBookLayoutMetrics, file: StaticString = #filePath, line: UInt = #line) {
-        let bounds = MemoryBookRect(x: metrics.margin, y: metrics.margin, width: metrics.contentWidth, height: metrics.contentHeight)
+        let bounds = MemoryBookRect(x: metrics.horizontalMargin ?? metrics.margin, y: metrics.margin, width: metrics.contentWidth, height: metrics.contentHeight)
         for page in pages {
             for (i, piece) in page.pieces.enumerated() {
+                if case .photo(_, true) = piece.content, piece.frame.x == 0 {
+                    XCTAssertEqual(piece.frame, MemoryBookRect(x: 0, y: 0, width: metrics.pageWidth, height: metrics.pageHeight))
+                    XCTAssertEqual(page.pieces.count, 1)
+                    continue
+                }
                 XCTAssertTrue(bounds.contains(piece.frame), "Piece \(piece.frame) escaped page bounds \(bounds)", file: file, line: line)
                 for other in page.pieces[(i + 1)...] {
                     XCTAssertFalse(piece.frame.intersects(other.frame), "Overlapping pieces \(piece.frame) and \(other.frame)", file: file, line: line)
