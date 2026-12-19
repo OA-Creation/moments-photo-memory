@@ -29,6 +29,62 @@ final class FilmRaceTests: XCTestCase {
         try await restartAfterRevocation(lostReply: false, newerCopy: true)
     }
 
+    func testReauthorizationRepairsReplacementLostAfterMetadataRead() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let staleSuite = UUID().uuidString
+        let staleDefaults = try XCTUnwrap(UserDefaults(suiteName: staleSuite))
+        defer { staleDefaults.removePersistentDomain(forName: staleSuite) }
+        let first = FilmFolder(root: root.appendingPathComponent("first"))
+        let second = FilmFolder(root: root.appendingPathComponent("second"))
+        for folder in [first, second] {
+            _ = try folder.addVersion(.init(id: "render", style: "ink", madeAt: .now),
+                                      files: ["film.mp4": Data([1])],
+                                      to: FilmChapterRecord(chapterID: "a", title: "A", style: "ink"))
+        }
+        let revoked = OSAllocatedUnfairLock(initialState: false)
+        let shared = RecordingZone { revoked.withLock { $0 = true } }
+        let zone = CKRecordZone.ID(zoneName: "shared", ownerName: CKCurrentUserDefaultName)
+        let stale = OnDemandCloudMediaStore(cacheFolder: first.root, thumbnailCacheFolder: nil,
+                                           defaults: staleDefaults, sharedBackend: shared, sharedZoneID: zone,
+                                           now: { Date(timeIntervalSince1970: 1) })
+        let writer = OnDemandCloudMediaStore(cacheFolder: second.root, thumbnailCacheFolder: nil,
+                                            defaults: defaults, sharedBackend: shared, sharedZoneID: zone)
+        // The first device has already compared the timestamp. Complete the
+        // second device's authorized upload before applying the ID-only delete.
+        await shared.beforeDelete {
+            _ = await writer.uploadUnsyncedFilms(in: second) { _ in .shared }
+        }
+        _ = await stale.uploadUnsyncedFilms(in: first) { _ in revoked.withLock { $0 } ? .own : .shared }
+        let saves = await shared.saved
+        let deletes = await shared.deleted
+        let id = try XCTUnwrap(saves.first)
+        XCTAssertEqual(saves, [id, id])
+        XCTAssertEqual(deletes, [id])
+        let privateOnly = await writer.uploadUnsyncedFilms(in: second) { _ in .own }
+        XCTAssertEqual(privateOnly, 0)
+        let missing = await shared.fetchRecord(with: id)
+        XCTAssertNil(missing)
+        let authorized = OSAllocatedUnfairLock(initialState: true)
+        await shared.onNextMetadataRead { authorized.withLock { $0 = false } }
+        let revokedDuringLookup = await writer.uploadUnsyncedFilms(in: second) { _ in
+            authorized.withLock { $0 } ? .shared : .own
+        }
+        XCTAssertFalse(authorized.withLock { $0 }, "A marked upload still needs a metadata check")
+        XCTAssertEqual(revokedDuringLookup, 0)
+        let repair = await writer.uploadUnsyncedFilms(in: second) { _ in .shared }
+        let repeated = await writer.uploadUnsyncedFilms(in: second) { _ in .shared }
+        XCTAssertEqual(repair, 1)
+        XCTAssertEqual(repeated, 0)
+        let repaired = await shared.fetchRecord(with: id)
+        let allSaves = await shared.saved
+        XCTAssertNotNil(repaired)
+        XCTAssertEqual(allSaves, [id, id, id])
+    }
+
     func testFailedDeleteRetriesWhileAppStaysOpen() async throws {
         try await restartAfterRevocation(lostReply: false, stayOpen: true)
     }
@@ -430,7 +486,19 @@ private actor RecordingZone: OnDemandCloudMediaBackend {
         failDelete = true
         loseReply = lostReply
     }
-    func deleteRecord(with id: CKRecord.ID) throws {
+    private var metadataRead: (@Sendable () -> Void)?
+    func onNextMetadataRead(_ action: @escaping @Sendable () -> Void) { metadataRead = action }
+    func filmMetadata(with id: CKRecord.ID) async throws -> CKRecord? {
+        metadataRead?()
+        metadataRead = nil
+        return records[id]
+    }
+    private var pauseDelete: (@Sendable () async -> Void)?
+    func beforeDelete(_ action: @escaping @Sendable () async -> Void) { pauseDelete = action }
+    func deleteRecord(with id: CKRecord.ID) async throws {
+        let action = pauseDelete
+        pauseDelete = nil
+        await action?()
         if failDelete {
             failDelete = false
             throw URLError(.notConnectedToInternet)

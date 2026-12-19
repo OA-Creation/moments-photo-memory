@@ -790,6 +790,25 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "v-race", in: VoiceAudioStore.rootFolder(in: storeAFolder)),
                      "cancelled fetch must write 0 bytes to Cache/")
 
+        // Invitation acceptance also reconfigures the same shared zone. A
+        // retry must use its new backend even while the old read is blocked.
+        let old = BlockingVoiceBackend()
+        await old.setResponse(serverRec)
+        await storeA.configure(sharedBackend: old, sharedZoneID: sharedZoneID)
+        let interrupted = Task { await storeA.fetchAudioOnDemand(voiceID: "v-race", expectedSHA256: fixture.sha256, isOwn: false) }
+        await old.waitUntilStarted()
+        let accepted = BlockingVoiceBackend()
+        await accepted.setResponse(serverRec)
+        await storeA.configure(sharedBackend: accepted, sharedZoneID: sharedZoneID)
+        let retry = Task { await storeA.fetchAudioOnDemand(voiceID: "v-race", expectedSHA256: fixture.sha256, isOwn: false) }
+        await accepted.waitUntilStarted()
+        await old.release()
+        let cancelled = await interrupted.value
+        XCTAssertNil(cancelled)
+        await accepted.release()
+        let recovered = await retry.value
+        XCTAssertNotNil(recovered)
+
         // Case B: VoiceMemoriesFlag flipped OFF mid-flight aborts before writing to Cache/.
         let storeBFolder = tempFolder.appending(path: "race-store-b", directoryHint: .isDirectory)
         let enabledLock = OSAllocatedUnfairLock<Bool>(initialState: true)
