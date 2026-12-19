@@ -1653,6 +1653,28 @@
         }
       }
     },
+    "Stop sharing these chapters" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Kapitel nicht mehr teilen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop sharing these chapters"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不再共享"
+          }
+        }
+      }
+    },
     "Stop sharing this chapter…" : {
       "localizations" : {
         "de" : {

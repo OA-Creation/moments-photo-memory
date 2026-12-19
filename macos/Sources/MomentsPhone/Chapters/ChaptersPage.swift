@@ -268,7 +268,7 @@ struct ChaptersPage: View {
                                             Label("Use automatic cover", systemImage: "sparkles")
                                         }
                                     }
-                                    if status.canOfferSharing && PhoneShareChapterOwnership.isOwnChapter(card, shelf: shelf, actions: actions) {
+                                    if (status.isShareOwner || status.canStartSharing) && PhoneShareChapterOwnership.isOwnChapter(card, shelf: shelf, actions: actions) {
                                         Divider()
                                         if status.isShareOwner && status.sharedTripIDs.contains(card.id) {
                                             Button(role: .destructive) {

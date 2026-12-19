@@ -1169,6 +1169,8 @@ final class PhoneSession {
         let allIDs = Set(chapterIDs)
         let config: (SyncStatusFacts, PhoneSharingManageModel.Role, Date?, Set<String>)? = switch mode {
         case "notSharedOwnChapters": (SyncStatusFacts(account: .signedIn, sharing: .none, isOnline: true), .none, nil, [])
+        // An invitation being accepted: the phone has no role yet, but must not start a share of its own.
+        case "notSharedJoining": (SyncStatusFacts(account: .signedIn, sharing: .joining, isOnline: true), .none, nil, [])
         case "ownerSharing": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), allIDs)
         case "ownerPartialSharing": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), Set(chapterIDs.prefix(2)))
         case "ownerMixedChapters": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), Set(chapterIDs.prefix(1)))
@@ -1180,6 +1182,7 @@ final class PhoneSession {
         }
         guard let (facts, role, joinedAt, ids) = config else { return }
         status.updateFixedSharing(facts: facts, role: role, partnerJoinedAt: .some(joinedAt), sharedTripIDs: ids)
+        if mode == "notSharedJoining" { status.invitationState = .inProgress }
         session.shelf.sharedChapterIDs = ids
         status.onUnsentChanges = { [weak status] in status?.facts.unsent ?? 0 }
         status.onSetTripShared = { [weak session, weak status] tripID, shared in
@@ -1208,20 +1211,17 @@ final class PhoneSession {
         status.onLeave = { _ in await exitHandler(String(localized: "You need to be online to leave the share")) }
         status.onPrepareShareInvitationItem = { [weak session, weak status] tripIDs in
             guard let session, let status else { return nil }
-            let effectiveIDs: Set<String>
+            // Reports the IDs it was handed, so tests see what the page asked for.
             if status.facts.sharing == .none {
-                effectiveIDs = tripIDs
                 status.updateFixedSharing(
                     facts: SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: status.facts.isOnline),
-                    role: .owner, partnerJoinedAt: .some(nil), sharedTripIDs: effectiveIDs,
+                    role: .owner, partnerJoinedAt: .some(nil), sharedTripIDs: tripIDs,
                     exitProblem: .some(nil), lastSharingError: .some(nil)
                 )
-                session.shelf.sharedChapterIDs = effectiveIDs
+                session.shelf.sharedChapterIDs = tripIDs
                 await session.shelf.refresh()
-            } else {
-                effectiveIDs = status.sharedTripIDs
             }
-            return PhoneShareInvitationPayload(itemProvider: nil, tripIDs: effectiveIDs, isSimulatedForTesting: true)
+            return PhoneShareInvitationPayload(itemProvider: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
         }
     }
 

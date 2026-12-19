@@ -620,6 +620,21 @@ final class ChaptersUITests: PhoneUITestCase {
         expect("recap.heading", "Missing Year Recap heading")
     }
 
+    func testChaptersShareThisChapterBeforeSharingOpensSettingsWithChapterChosen() {
+        launch(language: "zh-Hans", more: ["-MomentsPhoneSharingDemo", "notSharedOwnChapters"])
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        expect("chapters.card", "Chapters did not show any chapter card").press(forDuration: 1.2)
+        let shareItem = app.buttons["共享此篇章"].firstMatch
+        XCTAssertTrue(shareItem.waitForExistence(timeout: timeout), "own chapter should offer Share this chapter before sharing starts")
+        shareItem.tap()
+
+        _ = expect("settings.sharing.page", "Share this chapter did not open Settings › Sharing")
+        let row = expect("sharing.not-shared.chapter.journeyC", "the long-pressed chapter is missing from the checklist")
+        XCTAssertEqual(row.value as? String, "selected", "the long-pressed chapter should arrive chosen")
+        let invite = expect("sharing.invite", "Invite button is missing")
+        XCTAssertTrue(invite.isEnabled, "Invite should be ready with the preselected chapter")
+    }
+
     func testChaptersContextMenuOffersShareOnlyForOwnChaptersNotPartner() {
         launch(language: "zh-Hans", more: ["-MomentsPhoneSharingDemo", "ownerMixedChapters"])
         XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")

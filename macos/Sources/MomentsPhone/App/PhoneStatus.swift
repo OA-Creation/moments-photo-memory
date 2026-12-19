@@ -142,6 +142,26 @@ final class PhoneStatus {
     var exitProblem: ShareExit.Reason? { fixed != nil ? demoExitProblem : sharing?.exitProblem }
     var lastSharingError: String? { fixed != nil ? demoLastSharingError : sharing?.lastError }
     var canOfferSharing: Bool { facts.account == .signedIn && sharingRole != .partner }
+    /// True only in a settled not-shared state, so starting a new share can
+    /// never race an invitation being accepted (or the launch check), which
+    /// would leave an orphan owner share and zone in a joining partner's iCloud.
+    var canStartSharing: Bool {
+        Self.canStartSharing(
+            facts: facts, role: sharingRole, livePhase: fixed == nil ? (sharing?.phase ?? .checking) : nil,
+            liveJoining: fixed == nil ? sharing?.joining : nil, connection: fixed == nil ? connection : .connected,
+            invitationState: invitationState, isPreparingInvitation: isPreparingInvitation
+        )
+    }
+    static func canStartSharing(
+        facts: SyncStatusFacts, role: PhoneSharingManageModel.Role, livePhase: SharingController.Phase?,
+        liveJoining: SharingController.Joining?, connection: Connection, invitationState: InvitationState, isPreparingInvitation: Bool
+    ) -> Bool {
+        guard facts.account == .signedIn, facts.sharing == .none, role == .none,
+              invitationState == .idle, !isPreparingInvitation else { return false }
+        guard let livePhase else { return true }
+        guard connection == .connected, case .notShared = livePhase, liveJoining == nil else { return false }
+        return true
+    }
     func isUnsharingTrip(_ tripID: String) -> Bool { unsharingTripIDs.contains(tripID) }
 
     /// Owner/invited uses the owner intent set (`sharedTripIDs`, not unioned with
@@ -195,12 +215,26 @@ final class PhoneStatus {
         unsharingTripIDs.subtract(tripIDs)
         if let onPrepareShareInvitation { await onPrepareShareInvitation(tripIDs) } else { _ = await sharing?.shareForInvitation(tripIDs: tripIDs) }
     }
+    /// Prepares the invitation and keeps what it made on this object, so the
+    /// share survives leaving the page mid-save and a second tap cannot start
+    /// a concurrent `shareForInvitation`.
+    func startShareInvitation(tripIDs: Set<String>) async {
+        guard let payload = await prepareShareInvitationPayload(tripIDs: tripIDs) else { return }
+        if payload.isSimulatedForTesting {
+            simulatedInvitationTripIDs = payload.tripIDs
+            simulatedInvitationCount += 1
+        } else if payload.itemProvider != nil {
+            pendingInvitation = payload
+        }
+    }
     func prepareShareInvitationPayload(tripIDs: Set<String>) async -> PhoneShareInvitationPayload? {
-        guard !isExiting else { return nil }
+        guard !isExiting, !isPreparingInvitation, isShareOwner || canStartSharing else { return nil }
+        isPreparingInvitation = true
+        defer { isPreparingInvitation = false }
         unsharingTripIDs.subtract(tripIDs)
         if let onPrepareShareInvitationItem { return await onPrepareShareInvitationItem(tripIDs) }
-        if let onPrepareShareInvitation {
-            await onPrepareShareInvitation(tripIDs)
+        if fixed != nil {
+            await onPrepareShareInvitation?(tripIDs)
             return PhoneShareInvitationPayload(itemProvider: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
         }
         guard let sharing, let share = await sharing.shareForInvitation(tripIDs: tripIDs),
@@ -305,6 +339,13 @@ final class PhoneStatus {
     private var demoIsExiting = false
     private var isRunningExitAction = false
     private(set) var unsharingTripIDs: Set<String> = []
+    /// True while an invitation is being prepared (`startShareInvitation`).
+    private(set) var isPreparingInvitation = false
+    /// A prepared system share-sheet invitation not yet presented.
+    var pendingInvitation: PhoneShareInvitationPayload?
+    /// Demo and UI-test record of simulated invitations (no system sheet).
+    private(set) var simulatedInvitationCount = 0
+    private(set) var simulatedInvitationTripIDs: Set<String> = []
     private var demoExitProblem: ShareExit.Reason?
     private var demoLastSharingError: String?
     @ObservationIgnored private let fixedUnsentMemoryIDs: Set<String>

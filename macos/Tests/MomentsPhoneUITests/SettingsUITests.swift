@@ -433,6 +433,18 @@ final class SettingsUITests: PhoneUITestCase {
         _ = expect("sharing.resend", "Resend invitation button missing after starting invitation")
     }
 
+    func testSettingsJoiningInvitationNeverOffersStartingAShare() {
+        launch(language: "zh-Hans", more: ["-MomentsPhoneSharingDemo", "notSharedJoining"])
+        expect("settings.open", "the settings button is missing").tap()
+        _ = expect("settings", "settings did not open")
+        expect("settings.partner", "the partner entry row is missing").tap()
+        _ = expect("settings.sharing.page", "Sharing management subpage did not push")
+
+        scrollToTopAndExpect("sharing.not-shared.chapter.journeyC", listIdentifier: "settings.sharing.page").tap()
+        let invite = scrollToElement("sharing.invite", message: "Invite button is missing", listIdentifier: "settings.sharing.page")
+        XCTAssertFalse(invite.isEnabled, "while an invitation is being accepted, Invite must stay disabled even with a chapter chosen")
+    }
+
     func testSettingsOwnerAddChaptersPickerSupportsSelectAllClearAndUnshareConfirm() {
         launch(
             language: "zh-Hans",
@@ -496,7 +508,7 @@ final class SettingsUITests: PhoneUITestCase {
 
         let hook = expect("sharing.invite.hook", "UI-test share hook did not fire on resend")
         let hookValue = (hook.value as? String) ?? ""
-        XCTAssertTrue(hookValue.hasPrefix("1:") && hookValue.contains("journeyB") && hookValue.contains("journeyC"), "resend must preserve existing shared chapters, got: \(hookValue)")
+        XCTAssertTrue(hookValue.hasPrefix("1:") && hookValue.contains("journeyB") && hookValue.contains("journeyC"), "resend must hand the existing shared chapters to the share, got: \(hookValue)")
 
         let waitingPill = expect("sharing.status-pill", "Waiting pill disappeared after resend")
         XCTAssertTrue(waitingPill.label.contains("等待接受"), "expected Waiting pill after resend, got: \(waitingPill.label)")

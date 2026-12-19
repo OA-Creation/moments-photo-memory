@@ -7,7 +7,7 @@ import SwiftUI
 @MainActor
 enum PhoneShareChapterOwnership {
     static func isOwnChapter(_ card: ChapterCard, shelf: ChapterShelf, actions: PhoneActions?) -> Bool {
-        guard let actions else { return true }
+        guard let actions else { return false }
         guard let chapter = shelf.chapter(id: card.id) else { return false }
         return chapter.orderedItems.contains { actions.mediaPlaybackInfo(for: $0.id)?.isOwnPhoto == true }
     }
@@ -183,7 +183,7 @@ struct PhoneShareChaptersPickerView: View {
                 pendingUnshare.count == 1 ? String(localized: "Stop sharing “\(pendingUnshare[0].name)” with your partner?") : String(localized: "Stop sharing \(pendingUnshare.count) chapters with your partner?", table: "Settings"),
                 isPresented: Binding(get: { !pendingUnshare.isEmpty }, set: { if !$0 { pendingUnshare = [] } }), titleVisibility: .visible
             ) {
-                Button(String(localized: "Stop sharing this chapter"), role: .destructive) { onCommit(delta.toShare, delta.toUnshare); pendingUnshare = []; dismiss() }
+                Button(pendingUnshare.count == 1 ? String(localized: "Stop sharing this chapter") : String(localized: "Stop sharing these chapters", table: "Settings"), role: .destructive) { onCommit(delta.toShare, delta.toUnshare); pendingUnshare = []; dismiss() }
                 Button(String(localized: "Cancel"), role: .cancel) { pendingUnshare = [] }
             } message: {
                 if pendingUnshare.count == 1 {

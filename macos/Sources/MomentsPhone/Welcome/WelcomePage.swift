@@ -113,7 +113,7 @@ struct NoSharedChaptersView: View {
     }
 
     private var canOpenSharingSettings: Bool {
-        router != nil && status?.canOfferSharing != false
+        router != nil && status?.canStartSharing == true
     }
 
     var body: some View {
