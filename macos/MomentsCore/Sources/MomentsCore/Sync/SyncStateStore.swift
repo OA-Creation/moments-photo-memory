@@ -650,6 +650,8 @@ public final class SyncStateStore {
         // Optional for queues written before converted moves were tracked.
         // Photo ID -> server version the pending local move was based on.
         var moveSources: [String: UInt64]? = nil
+        // A link to a place, tag or group applies only to this version.
+        var dependencyVersions: [SyncRecordKey: UInt64]? = nil
     }
 
     func loadPhoneRemovalLinks() -> PhoneRemovalLinks? {
@@ -660,6 +662,36 @@ public final class SyncStateStore {
         let name = "phone-removal-links.json"
         if links.byTrip.isEmpty { try removeIfPresent(folder.appendingPathComponent(name)) }
         else { try save(links, to: name) }
+    }
+
+    // Local to the owner's shared slot. Keep identifiers and versions,
+    // never a second copy of either person's library records.
+    struct PhoneRemovalEvidence: Codable, Equatable {
+        struct Upload: Codable, Equatable {
+            let sequence: Int
+            let digest: UInt64
+        }
+        struct PartnerPhoto: Codable, Equatable {
+            let recordName: String
+            let placeID: String?
+        }
+        var epoch: Int64 = 0
+        var uploads: [SyncRecordKey: Upload] = [:]
+        var partnerPhotos: [String: PartnerPhoto] = [:]
+        var removedPhotos: [String: String] = [:]
+    }
+
+    func loadPhoneRemovalEvidence() -> PhoneRemovalEvidence {
+        load(PhoneRemovalEvidence.self, from: "phone-removal-evidence.json") ?? .init()
+    }
+
+    func savePhoneRemovalEvidence(_ evidence: PhoneRemovalEvidence) throws {
+        let name = "phone-removal-evidence.json"
+        if evidence.uploads.isEmpty && evidence.partnerPhotos.isEmpty && evidence.removedPhotos.isEmpty {
+            try removeIfPresent(folder.appendingPathComponent(name))
+        } else {
+            try save(evidence, to: name)
+        }
     }
 
     public func loadSettings() -> Settings {

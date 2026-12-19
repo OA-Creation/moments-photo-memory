@@ -557,6 +557,210 @@ final class PhoneWriteRuleStage3Tests: XCTestCase {
          SyncFixtures.media("m", trip: "A", place: "p")]
     }
 
+    func testPartnerDuplicateProtectsPreviewAndPlaceAcrossFetchOrdersAndRestart() throws {
+        for order in ["parent", "child", "restart"] {
+            let root = reviewFolder()
+            let server = InMemorySyncServer()
+            let local = InMemorySyncLocalStore(removalRecords)
+            var ids = Set<String>()
+            var owner = try removalWriter(root, local: local) { ids }
+            owner.shareTrips(["A", "B"], localRecords: removalRecords)
+            let initial = InMemorySyncDriver(coordinator: owner.coordinator, server: server)
+            initial.send()
+            ids = ["A"]
+            try owner.coordinator.flush()
+            initial.send()
+            try owner.coordinator.flush(force: true)
+            XCTAssertTrue(owner.coordinator.removalLinks.byTrip.isEmpty)
+            let token = server.latestToken
+
+            let other = InMemorySyncLocalStore()
+            let partner = SyncCoordinator(accounts: partnerAccounts, state: try SyncStateStore(folder: reviewFolder()),
+                                          database: .sharedDatabase, space: .shared, local: other)
+            let writer = PhoneSyncWriter(coordinator: partner, zone: .shared,
+                                         libraryWritePolicy: .stage3(isOwner: false, ownerSharedTripIDs: []))
+            let remote = InMemorySyncDriver(coordinator: partner, server: server)
+            remote.fetch()
+            var asset = preview("m")
+            asset.id = "preview:m"
+            let rows = [SyncFixtures.place("p", name: "Partner"), SyncFixtures.media("m", trip: "B", place: "p"),
+                        asset, SyncFixtures.memory("theirs", media: "m", text: "Partner")]
+            for row in rows { other.write(row) }
+            writer.saved(Set(rows.map(\.key)), deleted: [])
+            remote.send()
+            XCTAssertEqual(server.recordCount, 5)
+            let changes = try XCTUnwrap(server.changes(since: token)).changes
+            owner.coordinator.zoneIsComplete = false
+            let parents = changes.filter {
+                if case let .saved(row, _, _) = $0 { return row.type == .mediaItem }
+                return false
+            }
+            XCTAssertEqual(parents.count, 1)
+            let children = changes.filter { !parents.contains($0) }
+            let delivery = order == "child" ? children + parents : parents + children
+            for case let .saved(record, name, fields) in delivery {
+                owner.coordinator.fetched(record, recordName: name, systemFields: fields)
+                if order == "restart", record.type == .mediaItem {
+                    try owner.coordinator.flush(force: true)
+                    owner = try removalWriter(root, local: local) { ids }
+                    owner.coordinator.zoneIsComplete = false
+                    owner.refreshRemovals()
+                }
+            }
+            owner.coordinator.zoneIsComplete = true
+            owner.catchUp(localRecords: local.records.values.filter { $0.type != .previewAsset })
+            try owner.coordinator.flush()
+            XCTAssertTrue(owner.coordinator.authorizedZoneRemovals.isEmpty, order)
+            InMemorySyncDriver(coordinator: owner.coordinator, server: server).send()
+            XCTAssertEqual(server.records(of: .previewAsset).map(\.id), [asset.id], order)
+            XCTAssertEqual(server.records(of: .memory).map(\.id), ["theirs"])
+            XCTAssertEqual(server.records(of: .place).map(\.id), ["p"])
+            XCTAssertEqual(local.record(for: rows[1].key)?.string("tripID"), "A")
+            XCTAssertNil(owner.coordinator.state.base(for: rows[1].key))
+        }
+    }
+
+    private func dependencyRecords(trip: String, photo: String, name: String) -> [SyncRecord] {
+        [SyncFixtures.trip(trip), SyncFixtures.media(photo, trip: trip, place: "p"),
+         SyncFixtures.place("p", name: name), SyncFixtures.tag("t", name: name), SyncFixtures.group("g", name: name),
+         SyncFixtures.mediaTag(media: photo, tag: "t"), SyncFixtures.groupItem(group: "g", media: photo)]
+    }
+
+    func testRestoredDependenciesRequireDispatchAndMatchingVersion() throws {
+        let types: Set<SyncRecordType> = [.place, .tag, .userGroup]
+        for scenario in ["unsent", "legacy", "different", "same", "complete"] {
+            let dispatched = scenario != "unsent" && scenario != "legacy"
+            let server = InMemorySyncServer()
+            let root = reviewFolder()
+            let records = dependencyRecords(trip: "A", photo: "m", name: "Original")
+            let local = InMemorySyncLocalStore(records + [SyncFixtures.trip("B")])
+            var ids = Set<String>()
+            var uploads = [SyncOutgoing]()
+            do {
+                let owner = try removalWriter(root, local: local) { ids }
+                owner.shareTrips(["B"], localRecords: Array(local.records.values))
+                InMemorySyncDriver(coordinator: owner.coordinator, server: server).send()
+                owner.shareTrips(["A"], localRecords: records)
+                try owner.coordinator.flush(force: true)
+                uploads = owner.coordinator.outgoingBatch(markInFlight: dispatched).filter { types.contains($0.change.key.type) }
+                XCTAssertEqual(uploads.count, 3)
+                if scenario == "legacy" {
+                    // Earlier versions linked even unsent saves without a version.
+                    try owner.coordinator.state.savePhoneRemovalLinks(.init(
+                        epoch: 0, byTrip: ["A": Set(uploads.map { $0.change.key })]))
+                }
+                ids = ["A"]
+            }
+            let owner = try removalWriter(root, local: local) { ids }
+            let coord = owner.coordinator
+            coord.zoneIsComplete = false
+            owner.refreshRemovals()
+            let driver = InMemorySyncDriver(coordinator: coord, server: server)
+            driver.fetch()
+            try coord.flush(force: true)
+            XCTAssertTrue(coord.authorizedZoneRemovals.isEmpty)
+            if !dispatched { XCTAssertTrue(coord.removalLinks.byTrip.isEmpty, scenario) }
+            let other = InMemorySyncLocalStore()
+            let second = try removalWriter(reviewFolder(), local: other) { [] }
+            let remote = InMemorySyncDriver(coordinator: second.coordinator, server: server)
+            remote.fetch()
+            let rows = dependencyRecords(trip: "B", photo: "other", name: scenario == "complete" ? "Original" : "New")
+            for var row in rows where row.type != .trip {
+                if scenario != "complete" { row["updatedAt"] = .date(SyncFixtures.at(20)) }
+                other.write(row)
+            }
+            second.shareTrips(["B"], localRecords: Array(other.records.values))
+            if scenario == "complete" {
+                remote.send()
+            } else {
+                let batch = scenario == "same" ? uploads : second.coordinator.outgoingBatch()
+                for case let .save(row, name, _, change) in batch where types.contains(row.type) {
+                    guard case let .saved(saved, fields)? = server.save(row, recordName: name, systemFields: nil) else { return XCTFail() }
+                    if scenario != "same" {
+                        second.coordinator.didSave(change, serverRecord: saved, recordName: name, systemFields: fields)
+                    }
+                }
+            }
+            for type in types { XCTAssertEqual(server.records(of: type).count, 1, scenario) }
+            driver.fetch()
+            try coord.flush()
+            XCTAssertEqual(coord.authorizedZoneRemovals, scenario == "same" ? Set(uploads.map { $0.change.key }) : [], scenario)
+            driver.send()
+            if scenario != "same" { remote.send() }
+            driver.fetch()
+            try coord.flush()
+            driver.send()
+            for type in types { XCTAssertEqual(server.records(of: type).count, scenario == "same" ? 0 : 1, scenario) }
+            if scenario != "same" { XCTAssertEqual(server.records(of: .mediaItem).first?.string("placeID"), "p") }
+        }
+    }
+
+    func testNewDependencyVersionsAfterAuthorizationStayInZone() throws {
+        let records = dependencyRecords(trip: "A", photo: "m", name: "Original")
+        let server = InMemorySyncServer()
+        let local = InMemorySyncLocalStore(records + [SyncFixtures.trip("B")])
+        var ids = Set<String>()
+        let owner = try removalWriter(reviewFolder(), local: local) { ids }
+        let coord = owner.coordinator
+        owner.shareTrips(["A", "B"], localRecords: Array(local.records.values))
+        InMemorySyncDriver(coordinator: coord, server: server).send()
+        try coord.flush(force: true)
+        ids = ["A"]
+        try coord.flush()
+        let driver = InMemorySyncDriver(coordinator: coord, server: server, token: server.latestToken)
+        let types: Set<SyncRecordType> = [.place, .tag, .userGroup]
+        for type in types {
+            var row = try XCTUnwrap(server.records(of: type).first)
+            let entry = try XCTUnwrap(coord.state.baseEntry(for: row.key))
+            XCTAssertTrue(coord.authorizedZoneRemovals.contains(row.key))
+            row["updatedAt"] = .date(SyncFixtures.at(30))
+            guard case .saved? = server.save(row, recordName: entry.recordName, systemFields: entry.systemFields) else { return XCTFail() }
+        }
+        driver.fetch()
+        try coord.flush()
+        driver.send()
+        for type in types { XCTAssertEqual(server.records(of: type).count, 1) }
+    }
+
+    func testFailedDispatchWriteKeepsBatchQueuedAndOutOfFlight() throws {
+        let owner = try removalWriter(reviewFolder(), local: InMemorySyncLocalStore(removalRecords)) { [] }
+        let coord = owner.coordinator
+        owner.shareTrips(["A", "B"], localRecords: removalRecords)
+        try coord.flush(force: true)
+        coord.state.beforeWriteFile = { url in
+            if url.lastPathComponent == "phone-removal-evidence.json" { throw CocoaError(.fileWriteOutOfSpace) }
+        }
+        XCTAssertTrue(coord.outgoingBatch().isEmpty)
+        XCTAssertTrue(coord.inFlightSaveRecords.isEmpty)
+        XCTAssertEqual(coord.pending.count, 4)
+        coord.state.beforeWriteFile = nil
+        XCTAssertEqual(coord.outgoingBatch().count, 4)
+    }
+
+    func testUnresolvedPlaceDoesNotRebuildForUnrelatedPhotos() throws {
+        let root = reviewFolder()
+        let local = InMemorySyncLocalStore(removalRecords)
+        var ids = Set<String>()
+        do {
+            let writer = try removalWriter(root, local: local) { ids }
+            writer.shareTrips(["A", "B"], localRecords: removalRecords)
+            try writer.coordinator.flush(force: true)
+            XCTAssertEqual(writer.coordinator.outgoingBatch(limit: 1).first?.change.key.type, .place)
+            ids = ["A"]
+        }
+        let owner = try removalWriter(root, local: local) { ids }
+        let coord = owner.coordinator
+        try coord.flush()
+        XCTAssertTrue(coord.removalLinks.byTrip["A"]?.contains(SyncRecordKey(.place, "p")) == true)
+        let before = owner.removalGraphBuilds
+        for index in 0..<5 {
+            let row = SyncFixtures.media("other-\(index)", trip: "B")
+            coord.fetched(ownerAccounts.toWire(row), recordName: row.id, systemFields: nil)
+            try coord.flush()
+        }
+        XCTAssertEqual(owner.removalGraphBuilds, before)
+    }
+
     func testRemoteMoveAfterAuthorizationKeepsPhotoAndPlace() throws {
         let server = InMemorySyncServer()
         let local = InMemorySyncLocalStore(removalRecords)

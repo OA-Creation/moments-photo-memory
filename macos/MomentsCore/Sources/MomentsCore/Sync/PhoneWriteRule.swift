@@ -563,10 +563,8 @@ public final class PhoneSyncWriter {
     // Keep those edits queued so a move or re-share can release them.
     private(set) var heldRemovalSaves = Set<SyncRecordKey>()
     private var inputsChanged = false
-    // A restarted queue cannot distinguish a dispatched first save from
-    // an unsent one. Only indirect dependencies lose their chapter anchor
-    // when the pending photos and joins are discarded.
-    private var restoredDependencies = Set<SyncPendingChange>()
+    private lazy var evidence = coordinator.state.loadPhoneRemovalEvidence()
+    private var evidenceDirty = false
     private(set) var removalGraphBuilds = 0
 
     public init(
@@ -597,13 +595,6 @@ public final class PhoneSyncWriter {
         if case .shared = zone, libraryWritePolicy.isOwner, libraryWritePolicy.isEnabled,
            coordinator.database == .privateDatabase, coordinator.space == .shared {
             coordinator.removalWriter = self
-            for key in coordinator.pending.keys(for: .save) {
-                switch key.type {
-                case .place, .tag, .userGroup:
-                    if let change = coordinator.pending.pending(key) { restoredDependencies.insert(change) }
-                default: break
-                }
-            }
         }
     }
 
@@ -759,11 +750,79 @@ public final class PhoneSyncWriter {
         return applyRemovals(removedTrips, remainingSharedTripIDs: remainingSharedTripIDs, sharedDailyMomentIDs: sharedDailyMomentIDs)
     }
 
+    func resetRemovalEvidence() {
+        evidence = .init(epoch: removalEpoch)
+        evidenceDirty = true
+    }
+
+    // Registration and dry runs do not count. Persist the first version
+    // before handing it to the transport, once per outgoing batch.
+    func recordDispatch(_ sending: [(SyncPendingChange, SyncRecord)]) throws {
+        var next = evidence
+        for (change, row) in sending {
+            switch change.key.type {
+            case .place, .tag, .userGroup:
+                guard !coordinator.state.hasBase(for: change.key) else { continue }
+                let digest = SyncCoordinator.comparableDigest(SyncSchema.sanitized(row))
+                next.uploads[change.key] = .init(sequence: change.sequence, digest: digest)
+            default: continue
+            }
+        }
+        guard next.uploads != evidence.uploads else { return }
+        try coordinator.state.savePhoneRemovalEvidence(next)
+        evidence = next
+        evidenceDirty = false
+    }
+
+    func flushRemovalEvidence() throws {
+        // Keep a dispatched version while its save or its removal survives.
+        // An unsent queue entry on its own is never dispatch evidence.
+        for (key, upload) in evidence.uploads {
+            if coordinator.pending.pending(key)?.sequence == upload.sequence { continue }
+            if coordinator.removalLinks.byTrip.values.contains(where: { $0.contains(key) }) { continue }
+            evidence.uploads[key] = nil
+            evidenceDirty = true
+        }
+        guard evidenceDirty else { return }
+        try coordinator.state.savePhoneRemovalEvidence(evidence)
+        evidenceDirty = false
+    }
+
+    func recordRemovedPhoto(_ key: SyncRecordKey) {
+        guard key.type == .mediaItem, let trip = coordinator.removalLinks.byTrip.first(where: { $0.value.contains(key) })?.key else { return }
+        evidence.removedPhotos[key.id] = trip
+        evidenceDirty = true
+    }
+
+    // Same checksum, two libraries. The partner parent deliberately never
+    // becomes a base here. Remember its references across pages and restarts.
+    func recordPartnerPhoto(_ row: SyncRecord, recordName: String) {
+        evidence.partnerPhotos[row.id] = .init(recordName: recordName, placeID: row.string("placeID"))
+        evidence.removedPhotos[row.id] = nil
+        evidenceDirty = true
+        if !removedTrips.isEmpty { inputsChanged = true }
+    }
+
+    func forgetPartnerPhoto(recordName: String) {
+        guard let id = evidence.partnerPhotos.first(where: { $0.value.recordName == recordName })?.key else { return }
+        evidence.partnerPhotos[id] = nil
+        evidenceDirty = true
+    }
+
     // Once a removal drains, unrelated edits must not rescan the zone.
     // A later upload or fetch of a removed chapter can reopen the work.
     func noteRemovalInput(_ key: SyncRecordKey, record: SyncRecord? = nil) {
         guard !inputsChanged, !removedTrips.isEmpty else { return }
-        if !coordinator.authorizedZoneRemovals.isEmpty || !coordinator.removalLinks.byTrip.isEmpty {
+        if !coordinator.authorizedZoneRemovals.isEmpty {
+            inputsChanged = true
+        } else if !coordinator.removalLinks.byTrip.isEmpty {
+            // Only missing dependencies remain. A kept photo unrelated
+            // to any outstanding link cannot change their ownership.
+            if key.type == .mediaItem, let row = record ?? coordinator.local.record(for: key),
+               let trip = row.string("tripID"), !removedTrips.contains(trip),
+               !coordinator.removalLinks.byTrip.values.contains(where: { keys in
+                   keys.contains(key) || row.string("placeID").map { keys.contains(SyncRecordKey(.place, $0)) } == true
+               }) { return }
             inputsChanged = true
         } else if key.type == .trip {
             inputsChanged = removedTrips.contains(key.id)
@@ -796,6 +855,14 @@ public final class PhoneSyncWriter {
         inputsChanged = false
         removalEpoch = scope.epoch
         removedTrips = ids
+        if evidence.epoch != removalEpoch { resetRemovalEvidence() }
+        if !evidence.removedPhotos.isEmpty {
+            let retained = evidence.removedPhotos.filter { ids.contains($0.value) }
+            if retained.count != evidence.removedPhotos.count {
+                evidence.removedPhotos = retained
+                evidenceDirty = true
+            }
+        }
         if ids.isEmpty {
             needsCompleteRead = false
             heldRemovalSaves.removeAll()
@@ -828,6 +895,8 @@ public final class PhoneSyncWriter {
             for key in record.anchorKeys() where graph[key] == nil && key.type != .dailyMoment {
                 if key.type == .trip {
                     graph[key] = SyncRecord(type: .trip, id: key.id)
+                } else if key.type == .mediaItem && evidence.partnerPhotos[key.id] != nil {
+                    continue
                 } else if let parent = coordinator.local.record(for: key) {
                     graph[key] = parent
                     frontier.append(parent)
@@ -866,11 +935,30 @@ public final class PhoneSyncWriter {
         }
         let partnerPhotos = Set((bases + combined).compactMap { (r: SyncRecord) -> String? in
             r.type == .mediaItem && coordinator.accounts.role(of: r.fields["ownerAccountID"]?.stringValue) != .me ? r.id : nil
-        })
+        }).union(evidence.partnerPhotos.keys)
         let partnerPhotoMems = Set(combined.compactMap { (r: SyncRecord) -> String? in
             r.type == .memory && (r.fields["mediaID"]?.stringValue.map { partnerPhotos.contains($0) } ?? false) ? r.id : nil
         })
+        // Remember the version even when a newer one disqualifies it.
+        // A second refresh while the old photo is still present must not
+        // turn the replacement into a fresh deletion candidate.
+        var versions = old.epoch == removalEpoch ? old.dependencyVersions ?? [:] : [:]
+        var referenced = Set<SyncRecordKey>()
         func isProtected(_ r: SyncRecord) -> Bool {
+            if r.type == .place || r.type == .tag || r.type == .userGroup {
+                referenced.insert(r.key)
+                if let upload = evidence.uploads[r.key], versions[r.key] == nil {
+                    versions[r.key] = upload.digest
+                }
+                if let base = baseByKey[r.key] {
+                    let digest = SyncCoordinator.comparableDigest(base)
+                    if let expected = versions[r.key], expected != digest { return true }
+                    versions[r.key] = digest
+                }
+            }
+            if r.type == .previewAsset, let media = r.string("mediaID"),
+               baseByKey[SyncRecordKey(.mediaItem, media)] == nil,
+               evidence.removedPhotos[media] == nil, baseByKey[r.key] != nil { return true }
             switch r.type {
             case .dailyMoment, .dailyReply, .dailyReaction, .milestoneDate, .wishlistPlace: return true
             case .timeCapsule where r.fields["mediaID"] == nil: return true
@@ -885,6 +973,15 @@ public final class PhoneSyncWriter {
         if !partnerPhotos.isEmpty {
             // A partner photo stays even if its parent chapter leaves. Keep
             // the place chain, tags and groups that photo still references.
+            for photo in evidence.partnerPhotos.values {
+                for id in PhoneWriteRule.placeChain(startingAt: photo.placeID, lookup: { graph[$0] }) {
+                    keep.insert(SyncRecordKey(.place, id))
+                }
+            }
+            for row in combined where row.string("mediaID").map(partnerPhotos.contains) == true {
+                if let tag = row.string("tagID") { keep.insert(SyncRecordKey(.tag, tag)) }
+                if let group = row.string("groupID") { keep.insert(SyncRecordKey(.userGroup, group)) }
+            }
             let partnerGraph = combined.filter { $0.type != .mediaItem || partnerPhotos.contains($0.id) }
             keep.formUnion(scopeKeys(tripIDs, in: partnerGraph).filter { $0.type != .trip && $0.type != .collectionMemory })
         }
@@ -910,13 +1007,19 @@ public final class PhoneSyncWriter {
             let known = candidates.filter { key in
                 if baseByKey[key] != nil || sent.contains(key) { return true }
                 guard let change = coordinator.pending.pending(key) else { return false }
-                return restoredDependencies.contains(change)
+                return evidence.uploads[key]?.sequence == change.sequence
             }
             if !known.isEmpty { links[id, default: []].formUnion(known) }
         }
         for id in Array(links.keys) {
             let retained = links[id, default: []].filter { key in
                 if keep.contains(key) { return false }
+                // Older queues linked even unsent dependencies. Only keep a
+                // link backed by a version or rebuilt from this pass's graph.
+                if key.type == .place || key.type == .tag || key.type == .userGroup {
+                    guard versions[key] != nil || evidence.uploads[key] != nil else { return false }
+                    referenced.insert(key)
+                }
                 if let record = baseByKey[key] { return !isProtected(record) }
                 return true // The first upload can still be acknowledged after restart.
             }
@@ -932,8 +1035,10 @@ public final class PhoneSyncWriter {
                   base.string("tripID") != trip, rule.isOwnMediaItem(row) else { continue }
             moveSources[key.id] = SyncCoordinator.comparableDigest(base)
         }
+        versions = versions.filter { referenced.contains($0.key) }
         coordinator.updateRemovalLinks(.init(epoch: removalEpoch, byTrip: links,
-                                             moveSources: moveSources.isEmpty ? nil : moveSources))
+                                             moveSources: moveSources.isEmpty ? nil : moveSources,
+                                             dependencyVersions: versions.isEmpty ? nil : versions))
         heldRemovalSaves = needsCompleteRead ? dropAll.intersection(pendingSaveKeys) : []
         for key in pendingSaveKeys where dropAll.contains(key) {
             coordinator.discardUnsentSave(key)
