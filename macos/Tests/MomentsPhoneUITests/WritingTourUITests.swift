@@ -6,10 +6,10 @@ import XCTest
 /// behind DailyCirclesFlag (05-07..05-09).
 final class WritingTourUITests: PhoneTourCase {
     func test05Writing() {
-        begin("05", "写回忆", open: "memory/demo-memory-D0017-me", more: ["-MomentsDailyCircles", "NO", "-MomentsCoupleRituals", "NO"])
+        begin("05", "写回忆", open: "memory/demo-memory-D0017-me", more: ["-MomentsCoupleRituals", "NO"])
         shot("01", "照片和两人的回忆", when: "writing.memory.opened", else: "从回忆链接打开后没找到那条回忆")
 
-        relaunch(open: "photo/D0028", more: ["-MomentsDailyCircles", "NO", "-MomentsCoupleRituals", "NO"])
+        relaunch(open: "photo/D0028", more: ["-MomentsCoupleRituals", "NO"])
         if let prompt = find("writing.prompt") {
             prompt.tap()
         }
@@ -86,10 +86,10 @@ final class WritingTourUITests: PhoneTourCase {
         }
 
         // Batch 5 SC2: full-screen bottom filmstrip in reading mode and clean unwritten browse mode.
-        relaunch(open: "photo/D0029", more: ["-MomentsDailyCircles", "NO", "-MomentsCoupleRituals", "NO"])
+        relaunch(open: "photo/D0029", more: ["-MomentsCoupleRituals", "NO"])
         shot("10", "底部缩略图条 · 阅读态常显", when: "writing.filmstrip", else: "多张照片阅读态没显示底部缩略图条")
 
-        relaunch(open: "photo/D0028", more: ["-MomentsDailyCircles", "NO", "-MomentsCoupleRituals", "NO"])
+        relaunch(open: "photo/D0028", more: ["-MomentsCoupleRituals", "NO"])
         shot("11", "底部缩略图条 · 未写干净浏览", when: "writing.filmstrip", else: "未写回忆干净浏览态没显示底部缩略图条")
         // Batch 5 CA3: five memory stamps, frosted blind-box veil, and opt-in Reveal together toggle.
         relaunch(open: "photo/D0017", more: ["-MomentsCoupleRituals", "YES", "-MomentsUITestBlindBoxSeed", "-MomentsUITestCoupleStamps"])

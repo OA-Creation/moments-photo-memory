@@ -4,7 +4,7 @@ import XCTest
 /// its Send Diagnostics preview sheet, and its AI Model setup sheet.
 final class SettingsTourUITests: PhoneTourCase {
     func test08Settings() {
-        begin("08", "设置", more: ["-MomentsDailyCircles", "NO"])
+        begin("08", "设置")
         if let button = find("settings.open") {
             button.tap()
             shot("01", "设置", when: "settings", else: "点设置按钮没打开设置")

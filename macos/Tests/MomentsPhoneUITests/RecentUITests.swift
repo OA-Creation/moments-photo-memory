@@ -8,7 +8,7 @@ import XCTest
 ///   the `.limited` / `.denied` Photos permission states.
 final class RecentUITests: PhoneUITestCase {
     func testRecentShowsWhatsNewAndUnwrittenAndOpensPhoto() {
-        launch(more: ["-MomentsDailyCircles", "NO"])
+        launch()
         expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
         _ = expect(
             "recent.daily.card",
@@ -361,15 +361,18 @@ final class RecentUITests: PhoneUITestCase {
     func testWritingPopBackToRecentHasZeroPostPopJump() {
         launch()
         let title: XCUIElement = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
-        let unwrittenCard: XCUIElement = expect("recent.unwritten.card", "no unwritten chapter card appeared")
+        // Tap a What's new update row (already visible inside the initial viewport above the fold even
+        // with the daily preview card shown by default) so XCUITest does not auto-scroll Recent and
+        // collapse the large title before pushing WritingPage.
+        let updateRow: XCUIElement = expect("recent.update", "no update row appeared in What's new")
         settle(0.6)
 
         let beforeTitleMinY: CGFloat = title.frame.minY
-        let beforeCardMinY: CGFloat = unwrittenCard.frame.minY
+        let beforeCardMinY: CGFloat = updateRow.frame.minY
 
         // 1. Push WritingPage from Recent and pop back via interactive left-edge swipe.
-        unwrittenCard.tap()
-        let writingBackSwipe: XCUIElement = expect("writing.back", "tapping Recent card did not open WritingPage")
+        updateRow.tap()
+        let writingBackSwipe: XCUIElement = expect("writing.back", "tapping Recent update did not open WritingPage")
         settle(0.5)
 
         let window: XCUIElement = app.windows.firstMatch
@@ -383,7 +386,7 @@ final class RecentUITests: PhoneUITestCase {
             "left-edge swipe did not dismiss WritingPage back to Recent"
         )
         let returnedTitleSwipe: XCUIElement = expectRootTitle(for: "tab.recent", "Recent title did not reappear after swipe pop")
-        let returnedCardSwipe: XCUIElement = expect("recent.unwritten.card", "Recent card did not reappear after swipe pop")
+        let returnedCardSwipe: XCUIElement = expect("recent.update", "Recent update row did not reappear after swipe pop")
         let swipeImmediateTitleMinY: CGFloat = returnedTitleSwipe.frame.minY
         let swipeImmediateCardMinY: CGFloat = returnedCardSwipe.frame.minY
 
