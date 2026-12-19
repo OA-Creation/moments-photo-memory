@@ -1647,6 +1647,7 @@ public final class SyncCoordinator {
     /// Pending record names for `CKSyncEngine` registration without touching
     /// `local.record(for:)` or wire encoding.
     public func pendingRecordNames(limit: Int = 500, now: Date = Date(), deletesOnly: Bool = false) -> [PendingRecordRegistration] {
+        guard !state.isRebuildingEmptyLibrary else { return [] }
         if let formats, formats.writeFormat(now: now) == nil { return [] }
         _ = discardIgnoredPending()
         var queued = pending.nextBatch(limit: limit, holding: { deletesOnly || waitsForCatchUp($0) })
@@ -1673,6 +1674,7 @@ public final class SyncCoordinator {
         markInFlight: Bool = true,
         deletesOnly: Bool = false
     ) -> [SyncOutgoing] {
+        guard !state.isRebuildingEmptyLibrary else { return [] }
         // Nothing leaves before the zone's formats are known, or once this
         // device met one it cannot read: what waits stays queued.
         var format: Int?

@@ -1072,17 +1072,17 @@ final class SharingController {
         )
     }
 
-    private func resolveZoneWideShare(_ fetch: () async throws -> CKShare?) async throws -> CKShare? {
+    private func resolveZoneWideShare(in zoneID: CKRecordZone.ID, _ fetch: () async throws -> CKShare?) async throws -> CKShare? {
         do {
             return try await fetch()
-        } catch where Self.meansShareIsGone(error) {
+        } catch where Self.meansShareIsGone(error, in: zoneID) {
             return nil
         }
     }
 
     private func fetchZoneWideShare(in database: CKDatabase, zoneID: CKRecordZone.ID) async throws -> CKShare? {
         let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID)
-        return try await resolveZoneWideShare {
+        return try await resolveZoneWideShare(in: zoneID) {
             try await database.record(for: shareID) as? CKShare
         }
     }
@@ -1864,7 +1864,7 @@ final class SharingController {
         do {
             #if DEBUG
             if let override = testFetchOwnerShareOverride {
-                found = try await resolveZoneWideShare { try await override(zoneID) }
+                found = try await resolveZoneWideShare(in: zoneID) { try await override(zoneID) }
             } else {
                 guard let cloud else { return }
                 found = try await fetchZoneWideShare(in: cloud.privateCloudDatabase, zoneID: zoneID)
@@ -1950,7 +1950,9 @@ final class SharingController {
         do {
             _ = try await cloud.sharedCloudDatabase.record(for: CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID))
             await sharedEngine.shareConfirmedAfterRestore()
-        } catch where Self.meansShareIsGone(error) {
+        } catch where Self.meansShareIsGone(error, in: zoneID) {
+            guard self.sharedEngine === sharedEngine, settings.role == .participant,
+                  settings.zoneOwnerName == owner else { return }
             await shareEnded()
         } catch {
             MomentsLog.error(.sharing, "share-check-after-restore-failed", error: error)
@@ -1963,15 +1965,17 @@ final class SharingController {
         return gone.contains(code)
     }
 
-    /// Unwraps `.partialFailure` (matching `exitAnswer(for:)`) before testing `meansShareIsGone(_:)`.
-    nonisolated static func meansShareIsGone(_ error: any Error) -> Bool {
+    /// A lookup of the zone-wide share may also report a missing share
+    /// record. Every nested answer must refer to that same lookup.
+    nonisolated static func meansShareIsGone(_ error: any Error, in zoneID: CKRecordZone.ID) -> Bool {
         guard let ckError = error as? CKError else { return false }
-        var code = ckError.code
-        if code == .partialFailure,
-           let inner = ckError.partialErrorsByItemID?.values.compactMap({ ($0 as? CKError)?.code }).first {
-            code = inner
+        guard ckError.code == .partialFailure else { return meansShareIsGone(ckError.code) }
+        guard let errors = ckError.partialErrorsByItemID, !errors.isEmpty else { return false }
+        let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID)
+        return errors.allSatisfy { key, child in
+            (key as? CKRecordZone.ID == zoneID || key as? CKRecord.ID == shareID)
+                && meansShareIsGone(child, in: zoneID)
         }
-        return meansShareIsGone(code)
     }
 
     /// Extracted fields from an incoming CloudKit share invitation so
@@ -2396,6 +2400,26 @@ final class SharingController {
                 stateFolder: SyncStateStore.circleEngineFolder(accountFolder: folder, circleID: validID), phonePushOnly: phonePushOnly
             )
             if circle.isSharedDatabase { shared.append(reg) } else { priv.append(reg) }
+        }
+        // Only recovery can lack the local membership row. Never let an
+        // index override a conflicting row or register a different account.
+        if let current = accounts?.currentAccountID,
+           SyncStateStore.accountFolder(root: folder.deletingLastPathComponent(), accountID: current).lastPathComponent == folder.lastPathComponent {
+            let present = Set(circles.map(\.id))
+            for (id, entry) in index.entries where !present.contains(id) {
+                let owner = entry.zoneOwnerName
+                guard (try? CircleSharingManager.validateCircleID(id)) != nil,
+                      !owner.isEmpty, owner != current, owner == owner.trimmingCharacters(in: .whitespacesAndNewlines),
+                      entry.isSharedDatabase == (owner != CKCurrentUserDefaultName) else { continue }
+                let path = SyncStateStore.circleEngineFolder(accountFolder: folder, circleID: id)
+                guard FileManager.default.fileExists(atPath: path.path),
+                      (try? SyncStateStore(folder: path))?.isRebuildingEmptyLibrary == true else { continue }
+                let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: id), ownerName: owner)
+                let registration = CloudSyncEngine.ZoneRegistration(
+                    kind: .circle(id: id), zoneID: zoneID, stateFolder: path, phonePushOnly: phonePushOnly
+                )
+                if entry.isSharedDatabase { shared.append(registration) } else { priv.append(registration) }
+            }
         }
         return (priv, shared)
     }
@@ -3337,7 +3361,8 @@ final class SharingController {
         let keys = await shared.currentZoneKeys(space: .shared)
         zoneMembership.withLock { $0[.shared] = keys }
         let complete = await shared.isZoneComplete(space: .shared)
-        let ready = complete || !keys.isEmpty
+        let rebuilding = await shared.isRebuildingPartnerLibrary
+        let ready = !rebuilding && (complete || !keys.isEmpty)
         if ready { partnerSharedZoneReadyLock.withLock { $0 = true } }
         return (Set(keys.lazy.filter { $0.type == .trip }.map(\.id)), ready)
     }
