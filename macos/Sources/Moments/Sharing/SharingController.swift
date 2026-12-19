@@ -218,7 +218,9 @@ final class SharingController {
     private var pendingPhoneSaved = Set<SyncRecordKey>()
     private var pendingPhoneDeleted = Set<SyncRecordKey>()
     private var pendingPhoneShareTrips = Set<String>()
-    private var pendingPhoneUnshareTrips = Set<String>()
+    // Published only after the owner ledger commits. Each engine captures
+    // the lock for its account and share, never one from a later session.
+    @ObservationIgnored private var phoneRemovalIDs = OSAllocatedUnfairLock<Set<String>>(initialState: [])
     private var pendingPhoneOwnPreviewMediaIDs = Set<String>()
     /// First account bound to this controller's open library on iPhone. Set
     /// once per launch and NEVER cleared by `dropAccount()`, so a two-step
@@ -1196,7 +1198,7 @@ final class SharingController {
         syncedSharedTripIDs = []
         preselectedTripIDs = []
         pendingPhoneShareTrips.removeAll()
-        pendingPhoneUnshareTrips.removeAll()
+        phoneRemovalIDs = OSAllocatedUnfairLock(initialState: Set<String>())
         pendingPhoneOwnPreviewMediaIDs.removeAll()
         partnerJoinedAt = nil
         sync = CloudSyncEngine.Status()
@@ -1337,7 +1339,7 @@ final class SharingController {
             try store.saveSettings(settings)
             if case .selectedTrips(let ids) = settings.scope { sharedTripIDs = ids }
             recordOwnerSharingScope(tripIDs: tripIDs, shared: true, replaceEpoch: true)
-            if phonePushOnly { pendingPhoneUnshareTrips.subtract(tripIDs); pendingPhoneShareTrips.formUnion(tripIDs) }
+            if phonePushOnly { pendingPhoneShareTrips.formUnion(tripIDs) }
         } else {
             noteSharingSince(share)
         }
@@ -1387,19 +1389,24 @@ final class SharingController {
 
     func setTrip(_ tripID: String, shared: Bool) {
         guard settings.role == .owner, let store = settingsStore else { return }
+        // Commit the explicit choice before exposing it or updating the
+        // settings cache. A restart between writes replays the ledger.
+        if phonePushOnly, !recordOwnerSharingScope(tripIDs: [tripID], shared: shared) { return }
         settings.scope = shared ? settings.scope.adding(tripID: tripID) : settings.scope.removing(tripID: tripID)
         if case .selectedTrips(let ids) = settings.scope { sharedTripIDs = ids }
         try? store.saveSettings(settings)
-        recordOwnerSharingScope(tripIDs: [tripID], shared: shared)
         if phonePushOnly {
-            if shared { pendingPhoneUnshareTrips.remove(tripID); pendingPhoneShareTrips.insert(tripID) }
-            else { pendingPhoneShareTrips.remove(tripID); pendingPhoneUnshareTrips.insert(tripID) }
+            if shared { pendingPhoneShareTrips.insert(tripID) }
+            else { pendingPhoneShareTrips.remove(tripID) }
+        } else {
+            recordOwnerSharingScope(tripIDs: [tripID], shared: shared)
         }
         scheduleSync(after: 0)
     }
 
-    func recordOwnerSharingScope(tripIDs: Set<String>, shared: Bool, now: Date = .now, replaceEpoch: Bool = false) {
-        guard settings.role == .owner, let container = modelContainer else { return }
+    @discardableResult
+    func recordOwnerSharingScope(tripIDs: Set<String>, shared: Bool, now: Date = .now, replaceEpoch: Bool = false) -> Bool {
+        guard settings.role == .owner, let container = modelContainer else { return false }
         let ctx = ModelContext(container)
         let existing = CrossDeviceSyncKeys.loadOwnerSharingScope(in: ctx)
         let baseEpoch = OwnerSharingScopeLedger.shareEpoch(from: settings.sharingSince)
@@ -1416,12 +1423,29 @@ final class SharingController {
             ledger = OwnerSharingScopeLedger(shareEpoch: effectiveEpoch)
         }
         ledger.record(tripIDs: tripIDs, shared: shared, at: now)
-        guard (try? CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: ctx, updatedAt: now)) == true else { return }
-        _ = ctx.saveOrReport()
+        do {
+            guard try CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: ctx, updatedAt: now),
+                  ctx.saveOrReport() else { return false }
+        } catch {
+            noteFailure(error)
+            return false
+        }
         if phonePushOnly {
+            publishPhoneRemovals(ledger)
             let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID)
             pendingPhoneDeleted.remove(key); pendingPhoneSaved.insert(key)
         }
+        return true
+    }
+
+    private func publishPhoneRemovals(_ ledger: OwnerSharingScopeLedger) {
+        guard phonePushOnly, settings.role == .owner,
+              settings.zoneOwnerName == accounts?.currentAccountID,
+              case .selectedTrips = settings.scope else { return }
+        let epoch = OwnerSharingScopeLedger.shareEpoch(from: settings.sharingSince)
+        let ids: Set<String> = ledger.shareEpoch == epoch
+            ? Set(ledger.entries.compactMap { $0.value.shared ? nil : $0.key }) : []
+        phoneRemovalIDs.withLock { $0 = ids }
     }
 
     @discardableResult
@@ -1446,6 +1470,7 @@ final class SharingController {
                 }
             }
         }
+        publishPhoneRemovals(ledger)
         let updatedScope = ledger.applied(to: settings.scope)
         guard updatedScope != settings.scope else {
             if case .selectedTrips(let ids) = updatedScope, sharedTripIDs != ids { sharedTripIDs = ids }
@@ -1699,7 +1724,7 @@ final class SharingController {
         syncedSharedTripIDs = []
         preselectedTripIDs = []
         pendingPhoneShareTrips.removeAll()
-        pendingPhoneUnshareTrips.removeAll()
+        phoneRemovalIDs = OSAllocatedUnfairLock(initialState: Set<String>())
         if previousRole == .owner, let container = modelContainer {
             let ctx = ModelContext(container)
             if (try? CrossDeviceSyncKeys.clearOwnerSharingScope(in: ctx)) == true {
@@ -1916,7 +1941,9 @@ final class SharingController {
     private func noteSharingSince(_ share: CKShare) {
         guard let made = share.creationDate else { return }
         if let known = settings.sharingSince, abs(known.timeIntervalSince(made)) < 1 { return }
+        phoneRemovalIDs.withLock { $0.removeAll() }
         settings.sharingSince = made
+        if phonePushOnly { _ = reloadOwnerSharingScopeFromStore() }
         try? settingsStore?.saveSettings(settings)
     }
 
@@ -2518,17 +2545,14 @@ final class SharingController {
     /// Explicit local saves and hand deletions from the iPhone's action layer
     /// (`PhoneActions`), handed to `PhoneSyncWriter.saved(_:deleted:)`.
     private func drainPhoneSharingQueues(on engine: CloudSyncEngine) async {
-        let shareTrips = pendingPhoneShareTrips, unshareTrips = pendingPhoneUnshareTrips, remainingShared = sharedTripIDs
-        pendingPhoneShareTrips.removeAll(); pendingPhoneUnshareTrips.removeAll()
+        let shareTrips = pendingPhoneShareTrips
+        pendingPhoneShareTrips.removeAll()
         if !shareTrips.isEmpty {
             let transportForFetch = ownPreviewTransport
             await engine.phoneShareTrips(
                 shareTrips,
                 fetchMissingPreview: transportForFetch.map { t in { mediaID in await t.fetchPreview(mediaID: mediaID) } }
             )
-        }
-        if !unshareTrips.isEmpty {
-            await engine.phoneUnshareTrips(unshareTrips, remainingSharedTripIDs: remainingShared)
         }
     }
 
@@ -3258,12 +3282,16 @@ final class SharingController {
         await eng.setTroubleRetryHandler(retry)
         await eng.setOwnZoneRecreatedHandler(ownZoneRecreated)
         if !isSharedDB {
+            if phonePushOnly, settings.role == .owner {
+                let removals = phoneRemovalIDs
+                await eng.setPhoneRemovalIDs { removals.withLock { $0 } }
+            }
             await eng.setOwnerSharedTripsFetchedHandler { [weak self] trips in
                 Task { @MainActor [weak self] in _ = self?.adoptRemoteOwnerSharedTrips(trips) }
             }
             await eng.setOwnerSharingScopeChangedHandler { [weak self] in
                 Task { @MainActor [weak self] in
-                    if let self, self.reloadOwnerSharingScopeFromStore(), !self.phonePushOnly { self.scheduleSync(after: 0) }
+                    if let self, self.reloadOwnerSharingScopeFromStore() { self.scheduleSync(after: 0) }
                 }
             }
         }
@@ -3919,7 +3947,7 @@ extension SharingController {
         syncedSharedTripIDs = []
         preselectedTripIDs = []
         pendingPhoneShareTrips.removeAll()
-        pendingPhoneUnshareTrips.removeAll()
+        phoneRemovalIDs = OSAllocatedUnfairLock(initialState: Set<String>())
         pendingPhoneOwnPreviewMediaIDs.removeAll()
         partnerJoinedAt = nil
         sync = CloudSyncEngine.Status()

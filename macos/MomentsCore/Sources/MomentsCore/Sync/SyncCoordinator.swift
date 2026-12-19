@@ -140,6 +140,18 @@ public final class SyncCoordinator {
     /// Delete-specific guard for push-only devices (`PhoneSyncWriter`), keeping
     /// local deletes of library records blocked even when Stage-3 saves are allowed.
     public var pushOnlyDelete: ((SyncRecord) -> Bool)?
+    // Re-evaluate once per server batch, after installing all returned bases.
+    var refreshPhoneRemovals: ((_ basesChanged: Bool) -> Void)?
+    private var phoneSavesAnswered = false
+
+    private func refreshRemovalQueue() {
+        refreshPhoneRemovals?(phoneSavesAnswered)
+        phoneSavesAnswered = false
+    }
+
+    func cancelZoneRemovals(except keys: Set<SyncRecordKey>) {
+        for key in authorizedZoneRemovals.subtracting(keys) { discardPending(key) }
+    }
     /// Optional zone-membership predicate for standalone daily records
     /// (`.dailyMoment` in `.shared` or `.circle`, `.circleMeta` in `.circle`)
     /// when ``sharedKeys`` is active. Defaults to `nil` (fail-closed) so
@@ -264,7 +276,7 @@ public final class SyncCoordinator {
         pendingMustFlushImmediately = true
     }
 
-    private func orderedBaseKeys() -> [SyncRecordKey] {
+    func orderedBaseKeys() -> [SyncRecordKey] {
         bucketed(state.allBaseKeys(), key: { $0 })
     }
 
@@ -742,6 +754,8 @@ public final class SyncCoordinator {
         savesInFlight[key]?.record
     }
 
+    var inFlightSaveRecords: [SyncRecord] { savesInFlight.values.map(\.record) }
+
     /// Drops an unsent save without leaving a delete tombstone (for example a
     /// record that left the phone together with a photo it rests on).
     func discardUnsentSave(_ key: SyncRecordKey) {
@@ -760,7 +774,7 @@ public final class SyncCoordinator {
         for key in keys.sorted() where key.type.spaces.contains(.shared) && !isIgnored(key) && state.hasBase(for: key) {
             deferred.remove(key)
             if authorizedZoneRemovals.insert(key).inserted { authorizedZoneRemovalsDirty = true }
-            enqueuePendingDelete(key)
+            if pending.pending(key)?.operation != .delete { enqueuePendingDelete(key) }
             queued.insert(key)
         }
         return queued
@@ -1673,6 +1687,7 @@ public final class SyncCoordinator {
         markInFlight: Bool = true,
         deletesOnly: Bool = false
     ) -> [SyncOutgoing] {
+        refreshRemovalQueue()
         // Nothing leaves before the zone's formats are known, or once this
         // device met one it cannot read: what waits stays queued.
         var format: Int?
@@ -1753,6 +1768,7 @@ public final class SyncCoordinator {
                 }
                 if isPhoneMode {
                     let allowedByZoneRemoval = space == .shared && database == .privateDatabase && authorizedZoneRemovals.contains(change.key)
+                    if allowedByZoneRemoval && !zoneIsComplete { continue }
                     if let record = state.base(for: change.key) ?? savesInFlight[change.key]?.record {
                         let allowedByRule = (pushOnlyDelete ?? pushOnly)?(record) ?? true
                         if !allowedByRule && !allowedByZoneRemoval {
@@ -1782,6 +1798,7 @@ public final class SyncCoordinator {
         if savesInFlight[change.key]?.sequence == change.sequence {
             savesInFlight.removeValue(forKey: change.key)
         }
+        phoneSavesAnswered = true
         markPendingSent(change, allowThrottle: true)
         state.setBase(accounts.fromWire(decodeID(serverRecord)), recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
     }
@@ -1802,6 +1819,7 @@ public final class SyncCoordinator {
     /// Merge, keep the losing words, and queue the result again.
     @discardableResult
     public func saveConflicted(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) -> SyncMergeResult? {
+        phoneSavesAnswered = true
         if isIgnored(change.key) {
             if savesInFlight[change.key]?.sequence == change.sequence {
                 savesInFlight.removeValue(forKey: change.key)
@@ -2196,6 +2214,7 @@ public final class SyncCoordinator {
     /// Persist the queue and merge bases. Call after saving the library,
     /// before saving engine state.
     public func flush(force: Bool = false) throws {
+        refreshRemovalQueue()
         try formats?.flush()
         // Before the server versions: after a crash between the two, what
         // left with what the zone took out never reads as deleted here.

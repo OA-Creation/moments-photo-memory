@@ -248,6 +248,91 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertEqual(try macContainer.mainContext.fetch(FetchDescriptor<Trip>()).map(\.id), ["t1"])
     }
 
+    func testDelayedFirstUploadAfterUnshareAndReshareBeforeRemoval() async throws {
+        let folder = tempDir("delayed")
+        precondition(folder.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL)
+        let container = try makeInMemoryContainer()
+        let trip = Trip(id: "late", name: "Synthetic", startDate: t0, endDate: t0, updatedAt: t0, updatedBy: MomentsAccount.localID)
+        container.mainContext.insert(trip)
+        try container.mainContext.save()
+        let selected = OSAllocatedUnfairLock<Set<String>>(initialState: ["late"])
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [.init(space: .shared, zoneID: sharedZoneID, stateFolder: folder,
+                          phonePushOnly: true, isOwner: true, ownerSharedTripIDsProvider: { selected.withLock { $0 } })],
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            previews: SharedPreviewFiles(folder: tempDir("delayed-previews")))
+        await engine.testCompleteFetchPass(forZoneID: sharedZoneID)
+        await engine.phoneShareTrips(["late"])
+        let upload = await engine.testEncodeNextBatch(for: .shared)
+        let first = try XCTUnwrap(upload.saves.first)
+        selected.withLock { $0 = [] }
+        await engine.phoneUnshareTrips(["late"], remainingSharedTripIDs: [])
+        await engine.testAcknowledgePhoneSaves(upload.saves)
+        let removal = await engine.testBuildOutgoingRecords(for: .shared)
+        XCTAssertEqual(removal.deletes, [first.recordID])
+        selected.withLock { $0 = ["late"] }
+        await engine.phoneShareTrips(["late"])
+        let reshared = await engine.testBuildOutgoingRecords(for: .shared)
+        XCTAssertTrue(reshared.deletes.isEmpty)
+        XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<Trip>()).map(\.id), ["late"])
+    }
+
+    func testRestartAfterDeselectionRemovesChapterAfterFirstFetchWithoutMac() async throws {
+        let folder = tempDir("restart")
+        precondition(folder.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL)
+        let container = try makeInMemoryContainer()
+        let settings = SyncStateStore.Settings(scope: .selectedTrips(["t1"]), partnerAccountID: partnerAccount,
+            role: .owner, zoneOwnerName: ownerAccount, sharingSince: t0)
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let trip = Trip(id: "t1", name: "Synthetic", startDate: t0, endDate: t0, updatedAt: t0, updatedBy: MomentsAccount.localID)
+        container.mainContext.insert(trip)
+        try container.mainContext.save()
+        do {
+            let before = SharingController(phonePushOnly: true)
+            let store = try SyncStateStore(folder: folder)
+            try store.saveSettings(settings)
+            before.testConfigureAccountSwitchState(container: container, accountID: ownerAccount, settingsStore: store, settings: settings)
+            before.setTrip("t1", shared: false)
+            // Terminate before an engine exists to drain the request.
+        }
+
+        let store = try SyncStateStore(folder: folder)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [.init(space: .shared, zoneID: sharedZoneID, stateFolder: tempDir("restart-zone"),
+                          phonePushOnly: true, isOwner: true, ownerSharedTripIDsProvider: { [] })],
+            accounts: accounts, previews: SharedPreviewFiles(folder: tempDir("restart-previews")))
+        let after = SharingController(phonePushOnly: true)
+        after.testConfigureAccountSwitchState(container: container, accountID: ownerAccount, settingsStore: store,
+                                              settings: store.loadSettings(), privateEngine: engine)
+        _ = after.reloadOwnerSharingScopeFromStore()
+        await after.testWireConfiguredEngines()
+        XCTAssertTrue(after.sharedTripIDs.isEmpty)
+        _ = await after.unsentChanges()
+        var wire = accounts.toWire(SyncModelCoding.record(trip))
+        wire.fields[SyncSchema.idField] = .string("t1")
+        wire.fields[SyncSchema.formatField] = .int(SyncFormat.current)
+        let remote = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: wire, space: .shared, recordName: SyncRecordName.make(type: .trip, id: "t1"),
+            zoneID: sharedZoneID, systemFields: nil, currentAccountID: ownerAccount, assetFileByField: { _, _ in nil }))
+        await engine.testApplyFetched(modifications: [remote], finishFetch: false)
+        await engine.testPhoneCatchUp(for: .shared)
+        let partial = await engine.testBuildOutgoingRecords(for: .shared)
+        XCTAssertTrue(partial.deletes.isEmpty)
+        await engine.testCompleteFetchPass(forZoneID: sharedZoneID)
+        await engine.testPhoneCatchUp(for: .shared)
+        let outgoing = await engine.testBuildOutgoingRecords(for: .shared)
+        XCTAssertEqual(outgoing.deletes, [remote.recordID])
+        XCTAssertTrue(outgoing.saves.isEmpty)
+        XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<Trip>()).map(\.id), ["t1"])
+
+        // Re-sharing must revoke even the persisted authorization before a send.
+        after.setTrip("t1", shared: true)
+        let reshared = await engine.testBuildOutgoingRecords(for: .shared)
+        XCTAssertTrue(reshared.deletes.isEmpty)
+    }
+
     // MARK: 2. Owner Mac adopts phone scope change (normal + out-of-order) and never reverts
 
     func testOwnerMacAdoptsPhoneScopeChangeAndNeverRevertsSharedOrUnsharedTrip() async throws {

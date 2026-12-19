@@ -1851,6 +1851,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                 }
             }
+            sharedSlot?.phoneWriter?.refreshRemovals()
             try saveLibrary()
             for slot in phoneSlots {
                 try slot.coordinator.flush()
@@ -1929,6 +1930,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
+    func setPhoneRemovalIDs(_ provider: @escaping @Sendable () -> Set<String>) {
+        guard !forgotten, scope == .privateDatabase, let sharedSlot, let writer = sharedSlot.phoneWriter,
+              writer.rule.libraryWritePolicy.isOwner else { return }
+        // A private database normally starts complete. The phone must first
+        // see the other chapters before deciding which references can go.
+        sharedSlot.coordinator.zoneIsComplete = false
+        writer.ownerRemovalIDs = provider
+        writer.refreshRemovals()
+    }
+
     /// Owner-only iPhone explicit removal of chosen trips from `moments-shared` ONLY.
     @discardableResult
     func phoneUnshareTrips(_ tripIDs: Set<String>, remainingSharedTripIDs: Set<String>) async -> Set<SyncRecordKey> {
@@ -1969,6 +1980,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if !suppressSharedTrips {
                 slot.didPhoneLaunchCatchUp = true
             }
+            phoneWriter.refreshRemovals()
             try saveLibrary()
             try slot.coordinator.flush()
             slot.troubles.savedHere(applied: false)
@@ -5167,6 +5179,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
         }
         return (built.toSave, built.toDelete, refusedNames)
+    }
+
+    func testAcknowledgePhoneSaves(_ records: [CKRecord]) async {
+        await applySentRecordZoneChanges(savedRecords: records, failedRecordSaves: [],
+                                         deletedRecordIDs: [], failedRecordDeletes: [], syncEngine: nil)
     }
 
     /// Test-only helper: encodes the next outgoing batch for `space` into

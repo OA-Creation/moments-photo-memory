@@ -533,6 +533,31 @@ final class PhoneWriteRuleStage3Tests: XCTestCase {
         XCTAssertFalse(writer.rule.maySend(SyncFixtures.memory("mem-del", media: "m-deleted", text: "no"), in: coord))
     }
 
+    func testUnshareRemovesLateFirstSavesEvenWhenPhotoArrivesLast() throws {
+        let folder = makeFolder()
+        precondition(folder.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL)
+        let trip = SyncFixtures.trip("late")
+        let photo = SyncFixtures.media("photo", trip: trip.id)
+        let local = InMemorySyncLocalStore([trip, photo])
+        var selected: Set<String> = [trip.id]
+        let coord = SyncCoordinator(accounts: ownerAccounts, state: try SyncStateStore(folder: folder),
+                                    database: .privateDatabase, space: .shared, local: local)
+        let writer = PhoneSyncWriter(coordinator: coord, zone: .shared,
+            libraryWritePolicy: .stage3(isOwner: { true }, ownerSharedTripIDs: { selected }))
+        writer.shareTrips(selected, localRecords: [trip, photo])
+        let uploading = coord.outgoingBatch(markInFlight: true)
+        XCTAssertEqual(uploading.count, 2)
+        selected = []
+        writer.unshareTrips([trip.id], remainingSharedTripIDs: [])
+        for case let .save(record, name, _, change) in uploading {
+            coord.didSave(change, serverRecord: record, recordName: name, systemFields: nil)
+            try coord.flush()
+            XCTAssertEqual(coord.pending.pending(change.key)?.operation, .delete)
+        }
+        XCTAssertEqual(coord.authorizedZoneRemovals, [trip.key, photo.key])
+        XCTAssertEqual(local.records.count, 2)
+    }
+
     func testOfflineUnshareDiscardsUnsentSavesAndReshareClearsAuthorizedZoneRemovals() throws {
         let server = InMemorySyncServer()
         let t1 = SyncFixtures.trip("t1")
