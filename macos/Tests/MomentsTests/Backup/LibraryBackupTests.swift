@@ -85,6 +85,8 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(manifest.memoryCount, 2)
         XCTAssertTrue(FileManager.default.fileExists(atPath: backup.appending(path: "trip-corrections.jsonl").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: backup.appending(path: "Moments.store-wal").path), "a backup is one self-contained file")
+        let shm = backup.appending(path: "Moments.store-shm")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: shm.path))
         XCTAssertEqual(try storedIDs(at: backup.appending(path: "Moments.store")), ["synthetic-a", "synthetic-b"])
         XCTAssertEqual(LibraryBackup.list(location: location).map(\.folderName), [backup.lastPathComponent])
     }
@@ -270,6 +272,27 @@ final class LibraryBackupTests: XCTestCase {
         let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
         try currentWALSnapshot("new", in: backup)
         try FileManager.default.removeItem(at: backup.appending(path: "Moments.store-wal"))
+        try assertRestoreRejected(backup)
+    }
+
+    func testDeleteModeBackupRejectsUnrelatedWALWithMatchingPhotoCount() throws {
+        try placeDetachedStore(["wanted"])
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
+        let header = try Data(contentsOf: backup.appending(path: "Moments.store")).prefix(20)
+        XCTAssertEqual(header.suffix(2), Data([1, 1]))
+        XCTAssertEqual(LibraryBackup.readManifest(in: backup)?.photoCount, 1)
+        let other = folder.appending(path: "unrelated")
+        try currentWALSnapshot("stray", in: other)
+        try FileManager.default.copyItem(at: other.appending(path: "Moments.store-wal"),
+                                         to: backup.appending(path: "Moments.store-wal"))
+        try assertRestoreRejected(backup)
+        XCTAssertEqual(try storedIDs(at: location.storeURL), ["wanted"])
+    }
+
+    func testDeleteModeBackupRejectsStraySHMWithoutWAL() throws {
+        try placeDetachedStore(["wanted"])
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
+        try Data(repeating: 0, count: 32_768).write(to: backup.appending(path: "Moments.store-shm"))
         try assertRestoreRejected(backup)
     }
 

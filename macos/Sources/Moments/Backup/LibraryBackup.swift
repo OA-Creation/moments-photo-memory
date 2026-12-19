@@ -290,6 +290,11 @@ enum LibraryBackup {
             let decisions = try PropertyListSerialization.data(fromPropertyList: LibraryDecisionKeys.snapshot(defaults), format: .binary, options: 0)
             try decisions.write(to: incoming.appending(path: decisionsFileName), options: .atomic)
             let counts = countRows(in: copiedStore)
+            // Switching the private snapshot from WAL to DELETE can leave
+            // SQLite's transient index behind even after both handles close.
+            // Clean only our unpublished copy, never a selected backup.
+            let shm = URL(fileURLWithPath: copiedStore.path + "-shm")
+            if pathStat(at: shm) != nil { try fileManager.removeItem(at: shm) }
             let manifest = BackupManifest(
                 kind: kind,
                 createdAt: now,
@@ -522,16 +527,6 @@ enum LibraryBackup {
         defer { try? fm.removeItem(at: probe) }
         try fm.copyItem(at: staging, to: probe)
         let url = probe.appending(path: location.storeName)
-        // copyDatabase makes self-contained DELETE-mode archives. With a
-        // WAL-mode checkpoint alone even matching counts cannot prove that
-        // the latest edits survived. Check before SQLite creates sidecars.
-        if !isRegularFileNotSymlink(at: URL(fileURLWithPath: url.path + "-wal")) {
-            let file = try FileHandle(forReadingFrom: url)
-            defer { try? file.close() }
-            guard let header = try file.read(upToCount: 20), header.count == 20, header.suffix(2) == Data([1, 1]) else {
-                throw LibraryBackupError.notABackup
-            }
-        }
         try checkIntegrity(at: url)
         let counts = countRows(in: url)
         guard manifest.photoCount == nil || manifest.photoCount == counts.photos,
@@ -606,6 +601,31 @@ enum LibraryBackup {
         }
     }
 
+    /// Check the staged bytes before SQLite can replay an unrelated WAL.
+    /// SHM is never copied, so check for it in the source directory.
+    private static func checkJournalMode(store: URL, backupFolder: URL) throws {
+        let file = try FileHandle(forReadingFrom: store)
+        defer { try? file.close() }
+        guard let header = try file.read(upToCount: 20), header.count == 20 else {
+            throw LibraryBackupError.notABackup
+        }
+        let wal = URL(fileURLWithPath: store.path + "-wal")
+        switch Array(header.suffix(2)) {
+        case [1, 1]:
+            guard pathStat(at: wal) == nil,
+                  pathStat(at: backupFolder.appending(path: "Moments.store-shm")) == nil else {
+                throw LibraryBackupError.notABackup
+            }
+        case [2, 2]:
+            guard isRegularFileNotSymlink(at: wal),
+                  pathStat(at: URL(fileURLWithPath: store.path + "-journal")) == nil else {
+                throw LibraryBackupError.notABackup
+            }
+        default:
+            throw LibraryBackupError.notABackup
+        }
+    }
+
     private static func stageBackup(_ backupFolder: URL, manifest: BackupManifest, in staging: URL, location: LibraryLocation) throws {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
@@ -616,6 +636,7 @@ enum LibraryBackup {
             guard isRegularFileNotSymlink(at: source) else { throw LibraryBackupError.notABackup }
             try fileManager.copyItem(at: source, to: staging.appending(path: location.storeName + suffix))
         }
+        try checkJournalMode(store: staging.appending(path: location.storeName), backupFolder: backupFolder)
         let backupSupport = backupFolder.appending(path: ".Moments_SUPPORT", directoryHint: .isDirectory)
         if pathStat(at: backupSupport) != nil {
             guard isDirectoryNotSymlink(at: backupSupport) else { throw LibraryBackupError.notABackup }
