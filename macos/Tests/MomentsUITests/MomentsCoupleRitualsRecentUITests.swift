@@ -1,8 +1,8 @@
 import XCTest
 
 /// Verifies Line CA1b on Mac Recent:
-/// - Feature flag off by default hides all couple-ritual entry points.
-/// - With `-MomentsCoupleRituals YES`, the days-together one-line capsule sits
+/// - With `-MomentsCoupleRituals NO`, all couple-ritual entry points stay hidden.
+/// - With `-MomentsCoupleRituals YES` (and by default), the days-together one-line capsule sits
 ///   directly under the Recent large title, Important Days keeps reminders off
 ///   by default, due time capsules appear in the single Today slot and open cleanly,
 ///   sealed capsules hide their body, and the author can retract & re-seal within 24 h.
@@ -15,7 +15,7 @@ final class MomentsCoupleRitualsRecentUITests: XCTestCase {
     }
 
     func testCoupleRitualsHiddenWhenFlagOff() {
-        let app = launchRecent(language: "zh-Hans", locale: "zh_CN", extraArguments: [])
+        let app = launchRecent(language: "zh-Hans", locale: "zh_CN", extraArguments: ["-MomentsCoupleRituals", "NO"])
         XCTAssertTrue(element(app, "recent.title").waitForExistence(timeout: timeout))
         XCTAssertFalse(element(app, "recent.daysTogether").waitForExistence(timeout: 2), "Days capsule must stay hidden when CoupleRitualsFlag is off")
         XCTAssertFalse(element(app, "recent.capsule.compose").exists, "Seal button must stay hidden when CoupleRitualsFlag is off")
