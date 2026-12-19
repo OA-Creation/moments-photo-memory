@@ -289,11 +289,35 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(try storedIDs(at: location.storeURL), ["wanted"])
     }
 
-    func testDeleteModeBackupRejectsStraySHMWithoutWAL() throws {
+    func testDeleteModeBackupIgnoresLegacySHMWithoutWAL() throws {
+        try restoreLegacyBackup(emptyWAL: false)
+    }
+
+    func testDeleteModeBackupIgnoresLegacySHMWithEmptyWAL() throws {
+        try restoreLegacyBackup(emptyWAL: true)
+    }
+
+    private func restoreLegacyBackup(emptyWAL: Bool) throws {
         try placeDetachedStore(["wanted"])
         let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
-        try Data(repeating: 0, count: 32_768).write(to: backup.appending(path: "Moments.store-shm"))
-        try assertRestoreRejected(backup)
+        let header = try Data(contentsOf: backup.appending(path: "Moments.store")).prefix(20)
+        XCTAssertEqual(header.suffix(2), Data([1, 1]))
+        let index = Data(repeating: 7, count: 32_768)
+        let shm = backup.appending(path: "Moments.store-shm")
+        let wal = backup.appending(path: "Moments.store-wal")
+        try index.write(to: shm)
+        if emptyWAL { try Data().write(to: wal) }
+        let destination = LibraryLocation(storeURL: folder.appending(path: "target/Moments.store"),
+                                          correctionLogURL: folder.appending(path: "target/log"))
+        try LibraryBackup.scheduleRestore(from: backup, location: destination)
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: destination, defaults: defaults))
+        XCTAssertNil(notice.failure)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.storeURL.path + "-shm"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.storeURL.path + "-wal"))
+        XCTAssertEqual(try storedIDs(at: destination.storeURL), ["wanted"])
+        XCTAssertEqual(try Data(contentsOf: shm), index)
+        XCTAssertEqual(FileManager.default.fileExists(atPath: wal.path), emptyWAL)
+        if emptyWAL { XCTAssertEqual(try Data(contentsOf: wal), Data()) }
     }
 
     func testBackupWithItsWALRestoresCommittedPhoto() throws {

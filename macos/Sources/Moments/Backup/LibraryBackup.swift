@@ -602,8 +602,8 @@ enum LibraryBackup {
     }
 
     /// Check the staged bytes before SQLite can replay an unrelated WAL.
-    /// SHM is never copied, so check for it in the source directory.
-    private static func checkJournalMode(store: URL, backupFolder: URL) throws {
+    /// Legacy SHM indexes are never staged. An empty WAL has no frames.
+    private static func checkJournalMode(store: URL) throws {
         let file = try FileHandle(forReadingFrom: store)
         defer { try? file.close() }
         guard let header = try file.read(upToCount: 20), header.count == 20 else {
@@ -612,9 +612,9 @@ enum LibraryBackup {
         let wal = URL(fileURLWithPath: store.path + "-wal")
         switch Array(header.suffix(2)) {
         case [1, 1]:
-            guard pathStat(at: wal) == nil,
-                  pathStat(at: backupFolder.appending(path: "Moments.store-shm")) == nil else {
-                throw LibraryBackupError.notABackup
+            if let info = pathStat(at: wal) {
+                guard info.st_size == 0 else { throw LibraryBackupError.notABackup }
+                try FileManager.default.removeItem(at: wal)
             }
         case [2, 2]:
             guard isRegularFileNotSymlink(at: wal),
@@ -636,7 +636,7 @@ enum LibraryBackup {
             guard isRegularFileNotSymlink(at: source) else { throw LibraryBackupError.notABackup }
             try fileManager.copyItem(at: source, to: staging.appending(path: location.storeName + suffix))
         }
-        try checkJournalMode(store: staging.appending(path: location.storeName), backupFolder: backupFolder)
+        try checkJournalMode(store: staging.appending(path: location.storeName))
         let backupSupport = backupFolder.appending(path: ".Moments_SUPPORT", directoryHint: .isDirectory)
         if pathStat(at: backupSupport) != nil {
             guard isDirectoryNotSymlink(at: backupSupport) else { throw LibraryBackupError.notABackup }
