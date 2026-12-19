@@ -45,6 +45,72 @@
         }
       }
     },
+    "%@ is now your home." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ ist jetzt dein Zuhause."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ is now your home."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 记成了你的家。"
+          }
+        }
+      }
+    },
+    "%@ is now your work site." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ ist jetzt dein Arbeitsort."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ is now your work site."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 记成了你的工作地。"
+          }
+        }
+      }
+    },
+    "%@ is one of your usual places" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ ist einer deiner üblichen Orte"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ is one of your usual places"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 是你常待的地方"
+          }
+        }
+      }
+    },
     "%@ · %@ (%@)" : {
       "localizations" : {
         "de" : {
@@ -919,6 +985,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只有你看到的名字"
+          }
+        }
+      }
+    },
+    "Earlier chapters stay as they are." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Frühere Kapitel bleiben, wie sie sind."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Earlier chapters stay as they are."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以前的篇章不变。"
           }
         }
       }
@@ -1891,6 +1979,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已一起拆开"
+          }
+        }
+      }
+    },
+    "Or, these days were" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Oder diese Tage waren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Or, these days were"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "或者，这几天是"
           }
         }
       }

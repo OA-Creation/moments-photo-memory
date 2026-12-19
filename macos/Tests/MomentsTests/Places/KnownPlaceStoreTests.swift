@@ -96,6 +96,42 @@ final class KnownPlaceStoreTests: XCTestCase {
         XCTAssertEqual(KnownPlaceStore.book(defaults: defaults).places.first?.role, .notTrip)
     }
 
+    /// "Other…" › a usual place (owner, 2026-12-19, option A): the place is
+    /// remembered, and an earlier chapter there stays through any later
+    /// regrouping; one Undo takes the marks back.
+    func testAUsualPlaceFromTheQuestionKeepsEarlierChapters() throws {
+        let context = try seed()
+        let session = TripEdits.Session(context: context, now: origin, defaults: defaults)
+        let photos = try context.fetch(FetchDescriptor<MediaItem>())
+        let before = KnownPlaceStore.rememberUsualPlace(
+            .work, name: "Site", centre: GeoPoint(latitude: 15.0, longitude: 25.0),
+            photos: photos, except: "asked", session: session, defaults: defaults
+        )
+        XCTAssertEqual(before?.places, [])
+        XCTAssertEqual(KnownPlaceStore.book(defaults: defaults).places.map(\.role), [.work])
+        XCTAssertEqual(TripAssignmentLocks.lockedIDs(defaults: defaults).count, 24, "the earlier chapter's photos are kept where they are")
+
+        // A later change to the places groups untouched trips again.
+        KnownPlaceStore.regroup(context: context, defaults: defaults, sharing: TripRegrouping.Sharing())
+        let trips = try context.fetch(FetchDescriptor<Trip>())
+        XCTAssertEqual(trips.map(\.id), ["away"], "the earlier chapter stays")
+        XCTAssertEqual(try context.fetch(FetchDescriptor<MediaItem>()).filter { $0.tripID == "away" }.count, 24)
+
+        TripEdits.undo(session.undo, context: context, defaults: defaults)
+        XCTAssertTrue(TripAssignmentLocks.lockedIDs(defaults: defaults).isEmpty, "Undo takes the marks back")
+    }
+
+    func testOnlyTheOfferedRolesAreRemembered() throws {
+        let context = try seed()
+        let session = TripEdits.Session(context: context, now: origin, defaults: defaults)
+        let before = KnownPlaceStore.rememberUsualPlace(
+            .homeTown, name: "Site", centre: GeoPoint(latitude: 15.0, longitude: 25.0),
+            photos: [], except: "asked", session: session, defaults: defaults
+        )
+        XCTAssertNil(before)
+        XCTAssertTrue(KnownPlaceStore.book(defaults: defaults).places.isEmpty)
+    }
+
     /// Waits up to two seconds for `condition`, letting the main run loop
     /// take in the edit worker's save meanwhile.
     private func eventually(_ condition: () -> Bool) async -> Bool {

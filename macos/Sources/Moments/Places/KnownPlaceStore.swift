@@ -84,6 +84,39 @@ enum KnownPlaceStore {
         }
     }
 
+    /// "Other…" › a usual place, from the chapter question (owner,
+    /// 2026-12-19, option A). Earlier chapters stay as they are: the photos
+    /// of every chapter near the place but `except` are marked placed by
+    /// hand in `session` (so one Undo takes them back), and the book is
+    /// changed without grouping anything again. Returns the places as they
+    /// were, or nil when nothing was recorded.
+    @MainActor
+    static func rememberUsualPlace(
+        _ role: PlaceRole,
+        name: String,
+        centre: GeoPoint,
+        photos: [MediaItem],
+        except tripID: String,
+        session: TripEdits.Session,
+        defaults: any DecisionStore = TripAssignmentLocks.store
+    ) -> KnownPlaceBook? {
+        guard UsualPlaceAnswer.roles.contains(role) else { return nil }
+        var points: [String: [GeoPoint]] = [:]
+        var photoIDs: [String: [String]] = [:]
+        for item in photos {
+            guard let id = item.tripID, id != tripID else { continue }
+            photoIDs[id, default: []].append(item.id)
+            if let latitude = item.latitude, let longitude = item.longitude, latitude != 0 || longitude != 0 {
+                points[id, default: []].append(GeoPoint(latitude: latitude, longitude: longitude))
+            }
+        }
+        let kept = UsualPlaceAnswer.chapters(near: centre, among: points)
+        session.lock(Set(kept.flatMap { photoIDs[$0] ?? [] }))
+        return change(context: nil, defaults: defaults) { book in
+            UsualPlaceAnswer.record(role, name: name, centre: centre, in: &book, now: session.now)
+        }
+    }
+
     // MARK: Places found in the photos
 
     /// The places the photos call home, named after their most common city,

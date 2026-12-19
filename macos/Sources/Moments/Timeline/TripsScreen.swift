@@ -980,6 +980,7 @@ struct TripsScreen: View {
                 questions: asking,
                 progress: askProgress.value,
                 onAnswer: { setKind($0.id, $1) },
+                onUsualPlace: { setKind($0.id, .daily, usualPlace: $1) },
                 onLater: { question in
                     judgeBook = ChapterJudgeStore.change { $0.deferQuestion(for: question.id, now: .now) }
                 },
@@ -2501,10 +2502,13 @@ struct TripsScreen: View {
     /// False only when a typed kind could not be kept; a trip that is gone
     /// meanwhile needs no answer.
     @discardableResult
-    private func setKind(_ tripID: String, _ kind: ChapterKind) -> Bool {
+    /// `usualPlace`: "Other…" › its place is a usual place (owner,
+    /// 2026-12-19): the chapter becomes daily life and the place is
+    /// remembered with that role, earlier chapters there staying as they are.
+    private func setKind(_ tripID: String, _ kind: ChapterKind, usualPlace: PlaceRole? = nil) -> Bool {
         // Waits for edits still running on the edit worker.
         guard BackgroundTripEdits.isIdle else {
-            BackgroundTripEdits.whenIdle { _ = setKind(tripID, kind) }
+            BackgroundTripEdits.whenIdle { _ = setKind(tripID, kind, usualPlace: usualPlace) }
             return true
         }
         guard let trip = tripByID[tripID], !trip.isDeleted,
@@ -2519,8 +2523,17 @@ struct TripsScreen: View {
             let name = trip.effectiveName
             if selection.openTripID == trip.id { closeTrip() }
             let session = TripEdits.Session(context: modelContext)
+            var message = String(localized: "“\(name)” is daily life now.")
+            var placesBefore: KnownPlaceBook?
+            if let role = usualPlace, let place = KnownPlaceStore.placeOfTrip(trip.items) {
+                placesBefore = KnownPlaceStore.rememberUsualPlace(role, name: place.name, centre: place.centre, photos: items, except: trip.id, session: session)
+                if placesBefore != nil {
+                    message += " " + ChapterJudgeText.rememberedPlace(place.name, as: role)
+                    placeBook = KnownPlaceStore.book()
+                }
+            }
             TripEdits.delete(trip, session: session)
-            var notice = TripNotice(message: String(localized: "“\(name)” is daily life now."), undo: session.undo)
+            var notice = TripNotice(message: message, undo: session.undo, placesBefore: placesBefore)
             notice.judgeUndo = .restore(before)
             post(notice)
         }
