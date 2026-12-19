@@ -134,19 +134,38 @@ final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
 
         let account = try SyncStateStore(folder: dir("mac"))
         let state = SyncStateStore.engineFolder(accountFolder: account.folder, role: .owner)
+        let macGate = InboxShareGate()
+        XCTAssertTrue(macGate.confirm(generation, revision: macGate.invalidate(), created: t0))
         func receiver(partner: String, since: Date) throws -> CloudSyncEngine {
             try account.saveSettings(.init(partnerAccountID: partner, role: .owner, sharingSince: since))
             return try CloudSyncEngine.makeForTesting(
                 container: mac, scope: .privateDatabase,
-                zones: [.init(space: .shared, zoneID: sharedZoneID, stateFolder: state, isOwner: true)],
+                zones: [.init(space: .shared, zoneID: sharedZoneID, stateFolder: state, isOwner: true, inboxGate: macGate)],
                 accounts: SyncAccountMap(currentAccountID: "_owner", partnerAccountID: partner),
-                previews: macFiles, dailyCirclesEnabled: { true }
+                previews: macFiles, deviceID: "mac", dailyCirclesEnabled: { true }, scaleEnabled: { true }
             )
         }
         let original = try receiver(partner: "_partner", since: t0)
         await original.testApplyFetched(modifications: [post])
+        XCTAssertFalse(macFiles.hasInboxReceipt(id), "Missing server timestamp")
+        await original.testSetInboxCreationDate(t0.addingTimeInterval(-1))
+        await original.testApplyFetched(modifications: [post])
+        XCTAssertFalse(macFiles.hasInboxReceipt(id), "Predates the share")
+        macGate.invalidate()
+        await original.testSetInboxCreationDate(t0.addingTimeInterval(1))
+        await original.testApplyFetched(modifications: [post])
         await original.testCompleteFetchPass(forZoneID: sharedZoneID)
-        XCTAssertFalse(macFiles.permitsInboxDaily(id, generation: generation))
+        XCTAssertFalse(macFiles.hasInboxReceipt(id))
+        let backend = FakeCloudSyncBackend(initialZones: [sharedZoneID])
+        await original.testAttachFakeSyncBackend(backend)
+        XCTAssertTrue(macGate.confirm(generation, revision: macGate.invalidate(), created: t0))
+        let absent = await original.resumeMacInbox(generation: generation)
+        XCTAssertFalse(absent, "A cached base alone cannot establish provenance")
+        backend.seedRecord(post)
+        let verified = await original.resumeMacInbox(generation: generation)
+        XCTAssertTrue(verified)
+        await original.testAttachFakeSyncBackend(nil)
+        XCTAssertTrue(macFiles.permitsInboxDaily(id, generation: generation))
         XCTAssertEqual(macFiles.data(mediaID: preview), jpeg)
         let row = try XCTUnwrap(mac.mainContext.fetch(FetchDescriptor<DailyMoment>()).first)
         XCTAssertEqual(row.remarkText, "First share")
@@ -156,7 +175,49 @@ final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
         _ = await original.reconcile(sharingScope: .selectedTrips([]), localChanges: .unknown)
         let edits = await original.testBuildOutgoingRecords(for: .shared)
         XCTAssertEqual(edits.saves.first { $0.recordID == post.recordID }?["remarkText"] as? String, "Edited on Mac")
-        try await original.forgetSpaceAndClearSiblingEngineStates(.shared)
+        let reply = DailyReply(id: "reply", dailyMomentID: id, text: "Private reply")
+        let like = DailyReaction(dailyMomentID: id)
+        mac.mainContext.insert(reply)
+        mac.mainContext.insert(like)
+        try mac.mainContext.save()
+        _ = await original.reconcile(sharingScope: .selectedTrips([]), localChanges: .unknown)
+        await original.stop()
+
+        func assertHeld(_ engine: CloudSyncEngine, _ reason: String) async {
+            let registrations = await engine.testMirrorPendingRegistrations(for: .shared)
+            XCTAssertTrue(registrations.isEmpty, reason)
+            let batch = await engine.testEncodeNextBatch(for: .shared)
+            XCTAssertTrue(batch.saves.isEmpty, "\(reason) \(batch.saves.map(\.recordType))")
+            XCTAssertTrue(batch.deletes.isEmpty, reason)
+        }
+
+        // A missed teardown leaves both the merge base and pending edits on disk.
+        for partner in ["_replacement", "_partner"] {
+            macGate.invalidate()
+            let stale = try receiver(partner: partner, since: t0.addingTimeInterval(60))
+            await stale.testCompleteFetchPass(forZoneID: sharedZoneID)
+            await assertHeld(stale, "unverified restart")
+            XCTAssertTrue(macGate.confirm("owner|1700000060|\(partner)", revision: macGate.invalidate()))
+            _ = await stale.reconcile(sharingScope: .selectedTrips([]))
+            await assertHeld(stale, partner)
+            await stale.stop()
+        }
+        let resumed = try receiver(partner: "_partner", since: t0)
+        await resumed.testCompleteFetchPass(forZoneID: sharedZoneID)
+        XCTAssertTrue(macGate.confirm(generation, revision: macGate.invalidate(), created: t0))
+        _ = await resumed.reconcile(sharingScope: .selectedTrips([]))
+        let registered = await resumed.testMirrorPendingRegistrations(for: .shared)
+        XCTAssertEqual(registered.count, 3)
+        macGate.invalidate()
+        await assertHeld(resumed, "verification lost after registration")
+        XCTAssertTrue(macGate.confirm(generation, revision: macGate.invalidate(), created: t0))
+        let resumedBatch = await resumed.testEncodeNextBatch(for: .shared)
+        XCTAssertEqual(Set(resumedBatch.saves.map(\.recordType)), ["DailyMoment", "DailyReply", "DailyReaction"])
+        let edited = try XCTUnwrap(resumedBatch.saves.first { $0.recordID == post.recordID })
+        XCTAssertEqual(edited["remarkText"] as? String, "Edited on Mac")
+        let url = try XCTUnwrap((edited["preview"] as? CKAsset)?.fileURL)
+        XCTAssertEqual(try Data(contentsOf: url), jpeg)
+        try await resumed.forgetSpaceAndClearSiblingEngineStates(.shared)
         mac.mainContext.insert(DailyMoment(
             id: "ordinary", circleID: SyncModelCoding.coupleCircleID, authorAccountID: MomentsAccount.localID,
             authorDisplayName: "Me", createdAt: t0, updatedAt: t0, remarkText: "Ordinary daily"
@@ -183,15 +244,54 @@ final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
         // registration and record construction before any scope reconciliation.
         var queue = SyncPendingQueue()
         queue.enqueueSave(SyncRecordKey(.dailyMoment, id))
+        queue.enqueueSave(SyncRecordKey(.dailyReply, reply.id))
+        queue.enqueueSave(SyncRecordKey(.dailyReaction, like.id))
         try SyncStateStore(folder: state).savePending(queue)
         let restarted = try receiver(partner: "_replacement", since: t0.addingTimeInterval(60))
         await restarted.testCompleteFetchPass(forZoneID: sharedZoneID)
         let restored = await restarted.testPendingKeys(for: sharedZoneID)
         XCTAssertTrue(restored.saves.contains(SyncRecordKey(.dailyMoment, id)))
-        let registrations = await restarted.testMirrorPendingRegistrations(for: .shared)
-        XCTAssertTrue(registrations.isEmpty)
-        let batch = await restarted.testBuildOutgoingRecords(for: .shared)
-        XCTAssertTrue(batch.saves.isEmpty)
+        await assertHeld(restarted, "restored children without a parent base")
+    }
+
+    @MainActor
+    func testMacInboxVerificationRequiresLiveAccountRecipientAndExactCreationDate() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let account = try SyncStateStore(folder: dir("verification"))
+        let controller = SharingController(phonePushOnly: false)
+        func configure(_ partner: String, _ date: Date) {
+            controller.testConfigureAccountSwitchState(
+                container: container, accountID: "_owner", settingsStore: account,
+                settings: .init(partnerAccountID: partner, role: .owner, sharingSince: date)
+            )
+        }
+        configure("_partner", t0)
+        XCTAssertNil(controller.inboxShareGeneration)
+        controller.testInboxLookup = { [t0] in ("_owner", "_partner", t0) }
+        await controller.verifyInboxShare()
+        let original = try XCTUnwrap(controller.inboxShareGeneration)
+        controller.testInboxLookup = { throw CKError(.networkUnavailable) }
+        await controller.verifyInboxShare()
+        XCTAssertNil(controller.inboxShareGeneration)
+        controller.testInboxLookup = { [t0] in ("_other", "_partner", t0) }
+        await controller.verifyInboxShare()
+        XCTAssertNil(controller.inboxShareGeneration)
+        controller.testInboxLookup = { [t0] in ("_owner", "_replacement", t0) }
+        await controller.verifyInboxShare()
+        XCTAssertNil(controller.inboxShareGeneration)
+        configure("_replacement", t0)
+        await controller.verifyInboxShare()
+        XCTAssertNotEqual(try XCTUnwrap(controller.inboxShareGeneration), original)
+        let later = t0.addingTimeInterval(0.25)
+        configure("_partner", later)
+        XCTAssertNil(controller.inboxShareGeneration)
+        controller.testInboxLookup = { [t0] in ("_owner", "_partner", t0) }
+        await controller.verifyInboxShare()
+        XCTAssertNil(controller.inboxShareGeneration)
+        controller.testInboxLookup = { ("_owner", "_partner", later) }
+        await controller.verifyInboxShare()
+        XCTAssertNotEqual(try XCTUnwrap(controller.inboxShareGeneration), original)
     }
 
     // MARK: - 1. Flag Off: Zero Circle Registration & Identical Direct-Read Behavior
