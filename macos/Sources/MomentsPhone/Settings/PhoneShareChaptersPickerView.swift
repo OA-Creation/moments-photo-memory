@@ -1,15 +1,17 @@
 import MomentsCore
 import SwiftUI
 
-/// Determines whether a chapter contains the owner's own photos (matching Mac's
-/// `SharingSettingsPage.ownTrips`), so partner-only chapters are never offered
+/// Determines whether a chapter contains the owner's own photos, by the
+/// `ShareableChapterRule` the Mac's Settings list uses too, so partner-only chapters are never offered
 /// for onward sharing in Settings or the Chapters card menu.
 @MainActor
 enum PhoneShareChapterOwnership {
     static func isOwnChapter(_ card: ChapterCard, shelf: ChapterShelf, actions: PhoneActions?) -> Bool {
         guard let actions else { return false }
         guard let chapter = shelf.chapter(id: card.id) else { return false }
-        return chapter.orderedItems.contains { actions.mediaPlaybackInfo(for: $0.id)?.isOwnPhoto == true }
+        return ShareableChapterRule.isShareable(
+            photoIsOwn: chapter.orderedItems.lazy.map { actions.mediaPlaybackInfo(for: $0.id)?.isOwnPhoto == true }
+        )
     }
 }
 
