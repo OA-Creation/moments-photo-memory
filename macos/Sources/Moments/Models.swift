@@ -4987,8 +4987,17 @@ public enum MomentsPersistence {
             return (try makeContainer(url: storeURL), nil)
         } catch {
             guard FileManager.default.fileExists(atPath: storeURL.path),
-                  isProvablyCorrupt(storeURL),
-                  let backupFolder = try? backUpStoreSet(at: storeURL, now: now) else { throw error }
+                  isProvablyCorrupt(storeURL) else { throw error }
+            #if os(macOS)
+            // Mark every engine and forget the old library's progress before
+            // moving even the first file. A restart after the move may open
+            // an empty store without ever entering recovery again.
+            try SyncStateStore.forgetProgressAfterRestore(
+                root: storeURL.deletingLastPathComponent().appending(path: "Sync", directoryHint: .isDirectory),
+                restoredAt: now, rebuildingEmptyLibrary: true
+            )
+            #endif
+            guard let backupFolder = try? backUpStoreSet(at: storeURL, now: now) else { throw error }
             let recovery = StoreRecovery(backupFolder: backupFolder)
             // Record before reopening, so a failure below can't hide the backup.
             StoreRecoveryNotice.record(recovery, in: notices)
