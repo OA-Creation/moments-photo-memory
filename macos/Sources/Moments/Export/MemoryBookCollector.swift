@@ -522,6 +522,9 @@ enum MemoryBookCollector {
             let collections = SmartCollectionsBuilder.buildAll(from: snapshot.moments, couple: resolvedCouple, year: year, calendar: calendar)
             let yearMoments = snapshot.moments.filter { $0.isEligible && MemoryBookPDF.resolvedYear(of: $0, calendar: calendar) == year }
             let context = ModelContext(container), names = resolvedAuthorNames(myName: myName, partnerName: partnerName, container: container)
+            let countries = Dictionary(uniqueKeysWithValues: yearMoments.compactMap { moment in
+                moment.countryKey.map { (moment.id, $0) }
+            })
             let ids = yearMoments.map(\.id)
             var itemsByID: [String: MediaItem] = [:]
             for start in stride(from: 0, to: ids.count, by: 400) {
@@ -538,7 +541,10 @@ enum MemoryBookCollector {
                     memories.append(contentsOf: unmaskedVoiceTranscripts(for: item, voices: voices, ritualsEnabled: ritualsEnabled))
                 }
                 let placeName = item.place.flatMap(PlaceDisplayName.preferredCityName(of:)) ?? item.namedPlace
-                photosByID[item.id] = MemoryBookPhoto(id: item.id, date: item.effectiveCaptureDate, placeName: placeName, memories: memories)
+                let captionPlace = MemoryBookPDF.annualPlace(
+                    placeName, country: countries[item.id], latitude: item.latitude, longitude: item.longitude
+                )
+                photosByID[item.id] = MemoryBookPhoto(id: item.id, date: item.effectiveCaptureDate, placeName: captionPlace, memories: memories)
                 sources[item.id] = source(for: item)
                 if let offset = item.localTimeZoneOffsetMinutes { tzOffsets[item.id] = offset }
                 if let lat = item.latitude, let lon = item.longitude, let placeName, let date = item.effectiveCaptureDate { rawStops.append((date, placeName, lat, lon)) }

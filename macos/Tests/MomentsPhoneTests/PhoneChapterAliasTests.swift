@@ -246,7 +246,7 @@ final class PhoneChapterAliasTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
         let inbox = ShareExtensionInbox(rootURL: tempRoot)
-        inbox.publishContextSnapshot(chapters: session.shelf.cards, partnerDisplayName: "Lin")
+        inbox.publishContextSnapshot(identity: .init(library: "test-library", share: "test-share"), chapters: session.shelf.cards, partnerDisplayName: "Lin")
         let published = try XCTUnwrap(inbox.queue.readContextSnapshot())
         XCTAssertEqual(published.chapters.first(where: { $0.id == targetID })?.name, "My Private Kyoto")
 

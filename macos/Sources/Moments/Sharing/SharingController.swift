@@ -45,6 +45,10 @@ final class SharingController {
     private(set) var phase: Phase = .checking {
         didSet {
             guard phase != oldValue else { return }
+            #if os(iOS)
+            invalidateInboxVerification()
+            onInboxVerification?(nil)
+            #endif
             if case .shared = phase {
                 NotificationCenter.default.post(name: .momentsSharedZoneBackendUpdated, object: nil)
             }
@@ -130,7 +134,17 @@ final class SharingController {
     private(set) var lastErrorCode: String?
     /// The partner opened an invitation link: joining, or why it failed.
     /// Shown on the first screen, where a new library has nothing else.
-    private(set) var joining: Joining?
+    private(set) var joining: Joining? {
+        didSet {
+            #if os(iOS)
+            if joining == .inProgress {
+                invalidateInboxVerification()
+            } else {
+                requestInboxVerification()
+            }
+            #endif
+        }
+    }
     private var lastInvitation: CKShare.Metadata?
     #if DEBUG
     /// The last failure as thrown, for the sharing lab: it answers with
@@ -139,7 +153,17 @@ final class SharingController {
     @ObservationIgnored private var labLastFailure: (any Error)?
     #endif
     /// Leaving or ending the share is under way; its buttons wait.
-    private(set) var isExiting = false
+    private(set) var isExiting = false {
+        didSet {
+            #if os(iOS)
+            if isExiting {
+                invalidateInboxVerification()
+            } else {
+                requestInboxVerification()
+            }
+            #endif
+        }
+    }
     /// Why the last try to leave or end the share left the person in it
     /// (no connection, refused, or changes that could not be sent first).
     private(set) var exitProblem: ShareExit.Reason?
@@ -198,10 +222,25 @@ final class SharingController {
 
     private var modelContainer: ModelContainer?
     private var cloud: CKContainer?
-    private var accounts: SyncAccountMap?
+    private var accounts: SyncAccountMap? {
+        didSet {
+            #if os(iOS)
+            if accounts != oldValue {
+                invalidateInboxVerification()
+            }
+            #endif
+        }
+    }
     private var settingsStore: SyncStateStore?
     private var settings = SyncStateStore.Settings() {
         didSet {
+            #if os(iOS)
+            if settings.role != oldValue.role || settings.partnerAccountID != oldValue.partnerAccountID
+                || settings.zoneOwnerName != oldValue.zoneOwnerName || settings.zoneName != oldValue.zoneName
+                || settings.sharingSince != oldValue.sharingSince {
+                invalidateInboxVerification()
+            }
+            #endif
             // Settings can load before the account map on a cold start.
             guard settings.role == .owner, settings.partnerAccountID != nil else { return }
             let scope = filmScope(for: settings.zoneOwnerName)
@@ -695,6 +734,9 @@ final class SharingController {
     /// `onForeignAccountDetected`.
     func lockForForeignAccountSwitch(foreignAccountID: String? = nil) async {
         lockedForAccountSwitch = true
+        #if os(iOS)
+        invalidateInboxVerification()
+        #endif
         ownPreviewSyncTask?.cancel()
         ownPreviewSyncTask = nil
         pendingReconcile?.cancel()
@@ -861,6 +903,9 @@ final class SharingController {
                 try? await rebuildEngines(folder: store.folder)
                 if !allowWhilePaused, accountCheckQueue.isPaused { return true }
             }
+            #if os(iOS)
+            requestInboxVerification()
+            #endif
             if readZoneIfKept {
                 for active in activeEngines {
                     await active.readZoneDirectly()
@@ -1065,9 +1110,14 @@ final class SharingController {
             phase = partnerJoined ? .shared(isOwner: true) : .invited
             MomentsLog.notice(.sharing, partnerJoined ? "share-role-discovered-owner" : "share-role-discovered-invited")
             try await rebuildEngines(folder: store.folder)
-        case .participant:
+        case .participant(let owner, _):
             if let discovered = ShareRoleDiscovery.settings(for: outcome, currentAccountID: accountID, zoneName: Self.zoneName) {
                 settings = discovered
+                #if os(iOS)
+                settings.sharingSince = snapshot.sharedZones.first {
+                    $0.hasShare && $0.zoneName == Self.zoneName && $0.ownerName == owner
+                }?.shareCreatedAt
+                #endif
                 try store.saveSettings(settings)
             }
             accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: settings.partnerAccountID)
@@ -1115,17 +1165,17 @@ final class SharingController {
         )
     }
 
-    private func resolveZoneWideShare(_ fetch: () async throws -> CKShare?) async throws -> CKShare? {
+    private func resolveZoneWideShare(in zoneID: CKRecordZone.ID, _ fetch: () async throws -> CKShare?) async throws -> CKShare? {
         do {
             return try await fetch()
-        } catch where Self.meansShareIsGone(error) {
+        } catch where Self.meansShareIsGone(error, in: zoneID) {
             return nil
         }
     }
 
     private func fetchZoneWideShare(in database: CKDatabase, zoneID: CKRecordZone.ID) async throws -> CKShare? {
         let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID)
-        return try await resolveZoneWideShare {
+        return try await resolveZoneWideShare(in: zoneID) {
             try await database.record(for: shareID) as? CKShare
         }
     }
@@ -1221,6 +1271,9 @@ final class SharingController {
     /// forgetting or resetting any files on disk: each account keeps its own
     /// sync folder so signing back in resumes where it left off.
     private func dropAccount() async {
+        #if os(iOS)
+        invalidateInboxVerification()
+        #endif
         let hadActiveAccount = accounts != nil || !activeEngines.isEmpty
         ownPreviewSyncTask?.cancel()
         ownPreviewSyncTask = nil
@@ -1718,6 +1771,9 @@ final class SharingController {
     /// goes, and on the partner's Mac what it received. Own-zone state is kept
     /// intact and continues syncing while `.notShared`.
     private func forgetSyncing(removingReceived: Bool) async {
+        #if os(iOS)
+        invalidateInboxVerification()
+        #endif
         accountCheckQueue.pause()
         defer { resumeAccountChecks() }
         if exitProblem != nil { clearExitProblem() }
@@ -1933,7 +1989,7 @@ final class SharingController {
         do {
             #if DEBUG
             if let override = testFetchOwnerShareOverride {
-                found = try await resolveZoneWideShare { try await override(zoneID) }
+                found = try await resolveZoneWideShare(in: zoneID) { try await override(zoneID) }
             } else {
                 guard let cloud else { return }
                 found = try await fetchZoneWideShare(in: cloud.privateCloudDatabase, zoneID: zoneID)
@@ -1984,7 +2040,11 @@ final class SharingController {
     /// Kept for a share made before this was saved, too, once it is read.
     private func noteSharingSince(_ share: CKShare) {
         guard let made = share.creationDate else { return }
+        #if os(iOS)
+        if settings.sharingSince == made { return }
+        #else
         if let known = settings.sharingSince, abs(known.timeIntervalSince(made)) < 1 { return }
+        #endif
         settings.sharingSince = made
         try? settingsStore?.saveSettings(settings)
     }
@@ -1994,6 +2054,10 @@ final class SharingController {
     /// left), or she has not joined yet. Without this the owner saw her join
     /// or leave only at the next launch.
     private func fetchCompleted(broughtShare: Bool) async {
+        #if os(iOS)
+        if broughtShare { invalidateInboxVerification() }
+        defer { requestInboxVerification() }
+        #endif
         guard settings.role == .owner, broughtShare || phase == .invited else { return }
         let previous = filmScope
         do {
@@ -2023,7 +2087,9 @@ final class SharingController {
         do {
             _ = try await cloud.sharedCloudDatabase.record(for: CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID))
             await sharedEngine.shareConfirmedAfterRestore()
-        } catch where Self.meansShareIsGone(error) {
+        } catch where Self.meansShareIsGone(error, in: zoneID) {
+            guard self.sharedEngine === sharedEngine, settings.role == .participant,
+                  settings.zoneOwnerName == owner else { return }
             await shareEnded()
         } catch {
             MomentsLog.error(.sharing, "share-check-after-restore-failed", error: error)
@@ -2036,15 +2102,17 @@ final class SharingController {
         return gone.contains(code)
     }
 
-    /// Unwraps `.partialFailure` (matching `exitAnswer(for:)`) before testing `meansShareIsGone(_:)`.
-    nonisolated static func meansShareIsGone(_ error: any Error) -> Bool {
+    /// A lookup of the zone-wide share may also report a missing share
+    /// record. Every nested answer must refer to that same lookup.
+    nonisolated static func meansShareIsGone(_ error: any Error, in zoneID: CKRecordZone.ID) -> Bool {
         guard let ckError = error as? CKError else { return false }
-        var code = ckError.code
-        if code == .partialFailure,
-           let inner = ckError.partialErrorsByItemID?.values.compactMap({ ($0 as? CKError)?.code }).first {
-            code = inner
+        guard ckError.code == .partialFailure else { return meansShareIsGone(ckError.code) }
+        guard let errors = ckError.partialErrorsByItemID, !errors.isEmpty else { return false }
+        let shareID = CKRecord.ID(recordName: CKRecordNameZoneWideShare, zoneID: zoneID)
+        return errors.allSatisfy { key, child in
+            (key as? CKRecordZone.ID == zoneID || key as? CKRecord.ID == shareID)
+                && meansShareIsGone(child, in: zoneID)
         }
-        return meansShareIsGone(code)
     }
 
     /// Extracted fields from an incoming CloudKit share invitation so
@@ -2282,6 +2350,87 @@ final class SharingController {
         return DailySendQueue.pendingStoreURL(accountFolder: folder)
     }
 
+    #if os(iOS)
+    // Cached settings drive the UI, never permission to import or send.
+    @ObservationIgnored let inboxGate = InboxShareGate()
+    @ObservationIgnored private var inboxVerification: Task<Void, Never>?
+    @ObservationIgnored var onInboxVerification: (@MainActor (String?) -> Void)?
+    #if DEBUG
+    @ObservationIgnored var testInboxLookup: (@MainActor () async throws -> (String, String, Date)?)?
+    #endif
+
+    var inboxShareGeneration: String? {
+        guard !lockedForAccountSwitch, !isExiting, joining != .inProgress, case .shared = phase else { return nil }
+        return inboxGate.generation
+    }
+
+    func invalidateInboxVerification() {
+        inboxVerification?.cancel()
+        inboxVerification = nil
+        inboxGate.invalidate()
+    }
+
+    // Do not wait on CloudKit from the serialized account-check queue.
+    func requestInboxVerification() {
+        guard !isExiting, onInboxVerification != nil, inboxVerification == nil else { return }
+        inboxGate.invalidate()
+        Task { @MainActor [weak self] in await self?.verifyInboxShare() }
+    }
+
+    func verifyInboxShare(forLeaveFlush: Bool = false) async {
+        guard isExiting == forLeaveFlush else { return }
+        if let pending = inboxVerification {
+            await pending.value
+            return
+        }
+        guard !lockedForAccountSwitch, joining != .inProgress,
+              case .shared(let isOwner) = phase, let role = settings.role, isOwner == (role == .owner),
+              let account = accounts?.currentAccountID, !isForeignAccount(account),
+              let partner = settings.partnerAccountID, !partner.isEmpty, partner != account,
+              role == .owner || settings.zoneOwnerName == partner else { return }
+        let expectedDate = settings.sharingSince
+        let zoneID = CKRecordZone.ID(zoneName: settings.zoneName, ownerName: isOwner ? CKCurrentUserDefaultName : partner)
+        let revision = inboxGate.invalidate()
+        let task = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            let answer = try? await self.lookupInboxShare(zoneID: zoneID, isOwner: isOwner)
+            guard !Task.isCancelled else { return }
+            self.inboxVerification = nil
+            guard let (current, recipient, created) = answer, current == account, recipient == partner,
+                  expectedDate == nil || expectedDate == created else {
+                if !forLeaveFlush { self.onInboxVerification?(nil) }
+                return
+            }
+            // A missing participant date is resolved only for the inbox. Never
+            // rewrite lifecycle history or skip a future invitation reset.
+            let token = Self.accountMark(of: "\(role.rawValue)|\(created.timeIntervalSince1970.bitPattern)|\(partner)")
+            guard self.inboxGate.confirm(token, revision: revision) else { return }
+            if forLeaveFlush { return }
+            self.onInboxVerification?(token)
+            await self.activeShareEngine?.resumeVerifiedInboxSaves(generation: token)
+        }
+        inboxVerification = task
+        await task.value
+    }
+
+    private func lookupInboxShare(zoneID: CKRecordZone.ID, isOwner: Bool) async throws -> (String, String, Date)? {
+        #if DEBUG
+        if let testInboxLookup { return try await testInboxLookup() }
+        #endif
+        guard let cloud else { return nil }
+        let database = isOwner ? cloud.privateCloudDatabase : cloud.sharedCloudDatabase
+        guard let share = try await fetchZoneWideShare(in: database, zoneID: zoneID),
+              let date = share.creationDate,
+              let current = share.currentUserParticipant, current.acceptanceStatus == .accepted,
+              (current.role == .owner) == isOwner,
+              let account = current.userIdentity.userRecordID?.recordName else { return nil }
+        let others = share.participants.filter { $0.role != .owner && $0.acceptanceStatus == .accepted }
+        guard others.count == 1,
+              let recipient = (isOwner ? others[0] : share.owner).userIdentity.userRecordID?.recordName else { return nil }
+        return (account, recipient, date)
+    }
+    #endif
+
     /// True when an active sync engine holds a registered slot for `target`
     /// and ``DailyCirclesFlag`` is enabled.
     func hasDailySyncSlot(for target: DailyRecipient, dailyCirclesEnabled: Bool? = nil) async -> Bool {
@@ -2301,16 +2450,19 @@ final class SharingController {
         id momentID: String,
         target: DailyRecipient,
         scheduleSync shouldSchedule: Bool = true,
-        dailyCirclesEnabled: Bool? = nil
+        dailyCirclesEnabled: Bool? = nil,
+        stillCurrent: @MainActor () -> Bool = { true }
     ) async throws -> Bool {
         let enabled = dailyCirclesEnabled ?? effectiveDailyCirclesEnabled
         guard !lockedForAccountSwitch, enabled else { return false }
         if let priv = privateEngine, await priv.hasRegisteredSlot(for: target, dailyCirclesEnabled: enabled) {
+            guard stillCurrent() else { return false }
             let queued = try await priv.enqueueDailyMoment(id: momentID, target: target, dailyCirclesEnabled: enabled)
             if queued, shouldSchedule { _ = scheduleSync(after: 0, readZone: false) }
             return queued
         }
         if let shared = sharedEngine, await shared.hasRegisteredSlot(for: target, dailyCirclesEnabled: enabled) {
+            guard stillCurrent() else { return false }
             let queued = try await shared.enqueueDailyMoment(id: momentID, target: target, dailyCirclesEnabled: enabled)
             if queued, shouldSchedule { _ = scheduleSync(after: 0, readZone: false) }
             return queued
@@ -2470,6 +2622,26 @@ final class SharingController {
             )
             if circle.isSharedDatabase { shared.append(reg) } else { priv.append(reg) }
         }
+        // Only recovery can lack the local membership row. Never let an
+        // index override a conflicting row or register a different account.
+        if let current = accounts?.currentAccountID,
+           SyncStateStore.accountFolder(root: folder.deletingLastPathComponent(), accountID: current).lastPathComponent == folder.lastPathComponent {
+            let present = Set(circles.map(\.id))
+            for (id, entry) in index.entries where !present.contains(id) {
+                let owner = entry.zoneOwnerName
+                guard (try? CircleSharingManager.validateCircleID(id)) != nil,
+                      !owner.isEmpty, owner != current, owner == owner.trimmingCharacters(in: .whitespacesAndNewlines),
+                      entry.isSharedDatabase == (owner != CKCurrentUserDefaultName) else { continue }
+                let path = SyncStateStore.circleEngineFolder(accountFolder: folder, circleID: id)
+                guard FileManager.default.fileExists(atPath: path.path),
+                      (try? SyncStateStore(folder: path))?.isRebuildingEmptyLibrary == true else { continue }
+                let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: id), ownerName: owner)
+                let registration = CloudSyncEngine.ZoneRegistration(
+                    kind: .circle(id: id), zoneID: zoneID, stateFolder: path, phonePushOnly: phonePushOnly
+                )
+                if entry.isSharedDatabase { shared.append(registration) } else { priv.append(registration) }
+            }
+        }
         return (priv, shared)
     }
 
@@ -2518,6 +2690,12 @@ final class SharingController {
         var refusal: (any Error)?
         let outcome: ShareExit.Outcome = await ShareExit.run(sendingFirst: sendingFirst, ShareExit.Steps(
             sendQueued: { () async -> Int in
+                #if os(iOS)
+                // Imports stay frozen. Only the engine may use this fresh answer,
+                // and only until the requested flush ends or the share changes.
+                defer { self.invalidateInboxVerification() }
+                await self.verifyInboxShare(forLeaveFlush: true)
+                #endif
                 // She asked to send now: also past a full iCloud's wait.
                 await self.sharedEngine?.tryNow()
                 await self.syncAndWait()
@@ -3119,6 +3297,11 @@ final class SharingController {
 
         var privateZones: [CloudSyncEngine.ZoneRegistration] = []
         let isOwnerRole = settings.role == .owner
+        #if os(iOS)
+        let inboxProvider: InboxShareGate? = inboxGate
+        #else
+        let inboxProvider: InboxShareGate? = nil
+        #endif
         let ownerSharedLock = self.ownerSharedTripIDsLock
         let ownerSharedProvider: @Sendable () -> Set<String> = { ownerSharedLock.withLock { $0 } }
         for space in plan.privateSpaces {
@@ -3131,6 +3314,7 @@ final class SharingController {
                         stateFolder: SyncStateStore.engineFolder(accountFolder: folder, role: .owner),
                         phonePushOnly: phonePushOnly,
                         isOwner: isOwnerRole,
+                        inboxGate: inboxProvider,
                         ownerSharedTripIDsProvider: ownerSharedProvider
                     )
                 )
@@ -3165,7 +3349,8 @@ final class SharingController {
                     zoneID: CKRecordZone.ID(zoneName: Self.zoneName, ownerName: zoneOwner),
                     stateFolder: SyncStateStore.engineFolder(accountFolder: folder, role: .participant),
                     phonePushOnly: phonePushOnly,
-                    isPartner: true
+                    isPartner: true,
+                    inboxGate: inboxProvider
                 )
             )
         }
@@ -3224,6 +3409,10 @@ final class SharingController {
 
         self.privateEngine = newPrivate
         self.sharedEngine = newShared
+        #if os(iOS)
+        invalidateInboxVerification()
+        requestInboxVerification()
+        #endif
         self.engineContextIDs = Set([newPrivate?.contextID, newShared?.contextID].compactMap { $0 })
         if settings.role == .participant { filmMembershipReady = false }
         await syncOnDemandMediaStoreConfiguration(cloud: cloud)
@@ -3426,7 +3615,8 @@ final class SharingController {
         let keys = await shared.currentZoneKeys(space: .shared)
         zoneMembership.withLock { $0[.shared] = keys }
         let complete = await shared.isZoneComplete(space: .shared)
-        let ready = complete || !keys.isEmpty
+        let rebuilding = await shared.isRebuildingPartnerLibrary
+        let ready = !rebuilding && (complete || !keys.isEmpty)
         if ready { partnerSharedZoneReadyLock.withLock { $0 = true } }
         return (Set(keys.lazy.filter { $0.type == .trip }.map(\.id)), ready)
     }
@@ -3515,6 +3705,9 @@ final class SharingController {
             forName: .CKAccountChanged, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
+                #if os(iOS)
+                self?.invalidateInboxVerification()
+                #endif
                 self?.requestAccountCheck(.fetchUserID)
             }
         }
@@ -3522,6 +3715,9 @@ final class SharingController {
 
     private func engineAccountChanged(from source: CloudSyncEngine, forgotten: Bool) {
         guard privateEngine === source || sharedEngine === source else { return }
+        #if os(iOS)
+        invalidateInboxVerification()
+        #endif
         guard forgotten else {
             requestAccountCheck(.fetchUserID)
             return
@@ -3574,6 +3770,9 @@ final class SharingController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if NetworkStatus.shared.isOnline {
+                    #if os(iOS)
+                    self.requestInboxVerification()
+                    #endif
                     #if os(macOS)
                     ThumbnailCache.shared.retryMissingSyncedPreviews()
                     #endif

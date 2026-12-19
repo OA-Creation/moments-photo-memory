@@ -254,15 +254,17 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         XCTAssertEqual(speechArrival.kind, .voiceMemory)
         XCTAssertEqual(speechArrival.text, "Hallo vom Meer")
         let speechContent = PartnerNotifier.content(for: .single(speechArrival), partner: "Sam")
-        XCTAssertEqual(speechContent.title, "Sam left a voice memory")
+        let partner = "Sam"
+        let voiceTitle = String(localized: "\(partner) left a voice memory", table: "Recent")
+        XCTAssertEqual(speechContent.title, voiceTitle)
         XCTAssertEqual(speechContent.body, "Hallo vom Meer")
 
         let ambientArrival = try XCTUnwrap(arrivals.first { $0.recordID == "v-partner-ambient" })
         XCTAssertEqual(ambientArrival.kind, .voiceMemory)
         XCTAssertEqual(ambientArrival.text, "")
         let ambientContent = PartnerNotifier.content(for: .single(ambientArrival), partner: "Sam")
-        XCTAssertEqual(ambientContent.title, "Sam left a voice memory")
-        XCTAssertEqual(ambientContent.body, "Open Moments to see it.")
+        XCTAssertEqual(ambientContent.title, voiceTitle)
+        XCTAssertEqual(ambientContent.body, String(localized: "Open Moments to see it.", table: "Recent"))
     }
 
     // MARK: - 2. Toggling flag OFF -> ON -> OFF -> ON never loses data or storms re-sends

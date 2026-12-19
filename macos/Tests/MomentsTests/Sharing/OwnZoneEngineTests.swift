@@ -2831,7 +2831,8 @@ private final class MockOwnPreviewBackend: OwnPreviewCloudBackend, @unchecked Se
     }
 }
 
-private final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable {
+final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable {
+    let nextRecordError = OSAllocatedUnfairLock<CKError?>(initialState: nil)
     private struct State {
         var zones: Set<CKRecordZone.ID> = []
         var zoneSaveCounts: [CKRecordZone.ID: Int] = [:]
@@ -2954,7 +2955,9 @@ private final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked S
         state.withLock { s in
             var results: [CKRecord.ID: Result<CKRecord, Error>] = [:]
             for id in ids {
-                if let record = s.recordsByID[id] {
+                if let error = nextRecordError.withLock({ value in defer { value = nil }; return value }) {
+                    results[id] = .failure(error)
+                } else if let record = s.recordsByID[id] {
                     results[id] = .success(record)
                 } else {
                     results[id] = .failure(CKError(.unknownItem))
