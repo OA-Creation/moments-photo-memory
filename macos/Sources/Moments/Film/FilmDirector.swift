@@ -46,6 +46,9 @@ final class FilmDirector {
     /// The script bytes sent with each in-flight draw/revise job, so collecting
     /// the finished film persists the exact script alongside that version.
     private var runningScripts: [String: Data] = [:]
+    private var launchSweepPending = true
+    private var filmAuthorizations: [String: OnDemandCloudMediaStore.FilmAuthorization] = [:]
+    private var checking: [String: UUID] = [:]
     private var answered: Set<String> = []
     private var following: Task<Void, Never>?
     /// Films the partner asked for that wait for the owner's yes, by chapter
@@ -76,7 +79,10 @@ final class FilmDirector {
         self.cloudMediaStore = cloudMediaStore
         FilmStyle.folder = folder
         self.characters = folder.characters
-        for record in folder.records() { records[record.chapterID] = record }
+        for record in folder.records() {
+            records[record.chapterID] = record
+            if let id = record.jobID { filmAuthorizations[id] = SharingController.filmAuthorization() }
+        }
         studio.onConnectionChanged = { [weak self] link in
             guard let self else { return }
             if link == nil {
@@ -99,38 +105,37 @@ final class FilmDirector {
         installCloudPartnerPairingObserversIfNeeded()
         follow()
         watchPartner()
-        scheduleUnsyncedFilmUploads(container: container)
         Task { @MainActor [weak self] in
+            await self?.scheduleUnsyncedFilmUploads()
             await self?.studio.syncPartnerPairingIfNeeded()
         }
     }
 
+    #if DEBUG
     /// Uploads any locally rendered Chapter Film `.mp4` files that have not yet
     /// been persisted to iCloud (`moments-own-previews` and, when shared,
     /// `moments-shared`). Safe to call repeatedly; skips already-uploaded items.
     @discardableResult
     func syncUnsyncedFilmsToCloud(isChapterShared: @escaping @Sendable (String) -> Bool) async -> Int {
-        await cloudMediaStore.uploadUnsyncedFilms(in: folder, isChapterShared: isChapterShared)
+        await cloudMediaStore.uploadUnsyncedFilms(in: folder) { isChapterShared($0) ? .shared : .own }
     }
+
+    #endif
 
     /// Queues a single newly rendered Chapter Film `.mp4` for asynchronous
     /// background `CKAsset` upload to iCloud.
-    func scheduleFilmCloudUpload(chapterID: String, versionID: String, isShared: Bool) {
+    private func scheduleFilmCloudUpload(chapterID: String, versionID: String, isShared: Bool) {
+        guard let authorization = filmAuthorizations[versionID] else { return }
         let filmURL = folder.filmURL(chapterID, version: versionID)
         let store = cloudMediaStore
         Task.detached(priority: .utility) {
-            let hasOwn = await store.isOwnBackendConfigured
-            let hasShared = await store.isSharedBackendConfigured
-            guard hasOwn || (isShared && hasShared) else {
-                return
-            }
             do {
-                try await store.uploadChapterFilm(
-                    chapterID: chapterID,
-                    version: versionID,
-                    filmURL: filmURL,
-                    isSharedChapter: isShared
-                )
+                try await store.uploadChapterFilm(chapterID: chapterID, version: versionID, filmURL: filmURL) { chapter in
+                    let access = await authorization(chapter)
+                    return !isShared && access == .shared ? .own : access
+                }
+            } catch is CancellationError {
+                // The account or backend changed.
             } catch {
                 MomentsLog.error(.trips, "film.cloud-upload", error: error)
             }
@@ -155,17 +160,26 @@ final class FilmDirector {
         )
     }
 
-    private func scheduleUnsyncedFilmUploads(container: ModelContainer) {
+    /// The account check and engine setup can finish after launch. Wait for
+    /// a configured backend before binding restored jobs and the one launch sweep.
+    private func scheduleUnsyncedFilmUploads() async {
         #if DEBUG
         if TestDataIsolationGuard.isTestProcess {
             return
         }
         #endif
-        let sharedChapterIDs = Set(records.keys.filter { Self.isShared(chapterID: $0, container: container) })
+        guard launchSweepPending else { return }
+        let store = cloudMediaStore
+        let own = await store.isOwnBackendConfigured
+        let shared = await store.isSharedBackendConfigured
+        guard launchSweepPending, own || shared, let authorization = SharingController.filmAuthorization() else { return }
+        launchSweepPending = false
+        for record in records.values {
+            if let id = record.jobID, filmAuthorizations[id] == nil { filmAuthorizations[id] = authorization }
+        }
         let folder = self.folder
-        let store = self.cloudMediaStore
         Task.detached(priority: .utility) {
-            _ = await store.uploadUnsyncedFilms(in: folder, isChapterShared: { sharedChapterIDs.contains($0) })
+            _ = await store.uploadUnsyncedFilms(in: folder, authorization: authorization)
         }
     }
 
@@ -215,6 +229,8 @@ final class FilmDirector {
         problems = [:]
         packed = [:]
         runningScripts = [:]
+        checking = [:]
+        filmAuthorizations = [:]
         answered = []
         if characters.jobID != nil {
             var updated = characters
@@ -222,7 +238,7 @@ final class FilmDirector {
             characters = updated
             try? folder.save(updated)
         }
-        for (chapterID, var record) in records where record.jobID != nil {
+        for var record in records.values where record.jobID != nil {
             record.jobID = nil
             record.jobKind = nil
             keep(record)
@@ -321,6 +337,7 @@ final class FilmDirector {
             return
         }
         guard let jobID = characters.jobID else { return }
+        checking[jobID] = nil
         var updated = characters
         updated.jobID = nil
         characters = updated
@@ -589,6 +606,7 @@ final class FilmDirector {
         // persisted `scriptReady`/`sampleReady` on disk before the relay accepts
         // the new job.
         records[record.chapterID] = record
+        let authorization = SharingController.filmAuthorization()
         guard let started = await startRun(kind: kind, key: record.chapterID, trip: trip, title: record.title,
                                            style: FilmCustomStyle.relayStyle(record.style),
                                            note: note ?? record.note, model: chosenModel, extra: extra, container: container) else {
@@ -600,6 +618,7 @@ final class FilmDirector {
             return
         }
         let (job, plan) = started
+        filmAuthorizations[job.id] = authorization
         record.jobID = job.id
         record.scriptReady = false
         record.sampleReady = false
@@ -713,7 +732,7 @@ final class FilmDirector {
                 await self.check()
                 try? await Task.sleep(for: self.pollInterval)
             }
-            self?.following = nil
+            if !Task.isCancelled { self?.following = nil }
         }
     }
 
@@ -721,22 +740,31 @@ final class FilmDirector {
     func check() async {
         guard let client = studio.client() else { return }
         for record in records.values {
-            guard let id = record.jobID else { continue }
+            guard !Task.isCancelled, let id = record.jobID else { continue }
             await check(id, chapterID: record.chapterID, client: client)
         }
         if let id = characters.jobID { await checkCharacters(id, client: client) }
     }
 
     private func check(_ id: String, chapterID: String, client: FilmRelayClient) async {
+        guard records[chapterID]?.jobID == id, checking[id] == nil else { return }
+        let token = UUID()
+        checking[id] = token
+        defer { if checking[id] == token { checking[id] = nil } }
+        func current() -> Bool {
+            !Task.isCancelled && checking[id] == token && records[chapterID]?.jobID == id
+        }
         do {
             let job = try await client.job(id)
+            guard current(), job.id == id else { return }
             jobs[chapterID] = job
-            await answerRequests(job, client: client)
+            await answerRequests(job, client: client, current: current)
+            guard current() else { return }
             switch job.status {
             case .done?:
-                await collect(job, chapterID: chapterID, client: client)
+                await collect(job, chapterID: chapterID, client: client, current: current)
             case .failed?:
-                guard var record = records[chapterID] else { return }
+                guard current(), var record = records[chapterID] else { return }
                 // The other Mac's run: its own Mac offers to try again.
                 if !record.byPartner { record.failed = job.kind ?? record.jobKind ?? .script }
                 record.jobID = nil
@@ -753,13 +781,13 @@ final class FilmDirector {
             }
         } catch FilmRelayError.refused(404, _) {
             // The relay no longer has it (deleted by hand, or long gone).
-            guard var record = records[chapterID] else { return }
+            guard current(), var record = records[chapterID] else { return }
             if !record.byPartner { record.failed = record.jobKind ?? .script }
             record.jobID = nil
             keep(record)
             jobs[chapterID] = nil
         } catch let error as FilmRelayError where Self.isPermanentRelayError(error) {
-            guard var record = records[chapterID] else { return }
+            guard current(), var record = records[chapterID] else { return }
             if !record.byPartner { record.failed = record.jobKind ?? .script }
             record.jobID = nil
             keep(record)
@@ -771,15 +799,25 @@ final class FilmDirector {
     }
 
     private func checkCharacters(_ id: String, client: FilmRelayClient) async {
+        guard characters.jobID == id, checking[id] == nil, !Task.isCancelled else { return }
+        let token = UUID()
+        checking[id] = token
+        defer { if checking[id] == token { checking[id] = nil } }
+        func current() -> Bool {
+            !Task.isCancelled && checking[id] == token && characters.jobID == id
+        }
         do {
             let job = try await client.job(id)
+            guard current(), job.id == id else { return }
             characterJob = job
-            await answerRequests(job, client: client)
+            await answerRequests(job, client: client, current: current)
+            guard current() else { return }
             switch job.status {
             case .done?:
                 var files: [String: Data] = [:]
                 for name in FilmFolder.characterFiles where job.outputs.contains(name) {
                     files[name] = try await client.output(job: id, name: name)
+                    guard current() else { return }
                 }
                 try folder.keepNewCharacters(files)
                 characters = folder.characters
@@ -803,12 +841,14 @@ final class FilmDirector {
                 break
             }
         } catch FilmRelayError.refused(404, _) {
+            guard current() else { return }
             var record = characters
             record.jobID = nil
             characters = record
             try? folder.save(record)
             characterJob = nil
         } catch let error as FilmRelayError where Self.isPermanentRelayError(error) {
+            guard current() else { return }
             var record = characters
             record.jobID = nil
             characters = record
@@ -833,14 +873,17 @@ final class FilmDirector {
 
     /// A run may ask for one clearer photo; send it while the package's
     /// sources are still known (this launch of Moments).
-    private func answerRequests(_ job: FilmJob, client: FilmRelayClient) async {
+    private func answerRequests(_ job: FilmJob, client: FilmRelayClient, current: () -> Bool) async {
         guard let packed = packed[job.id] else { return }
         for request in job.requests {
+            guard current() else { return }
             let key = job.id + "/" + request.name
             guard !answered.contains(key) else { continue }
             guard let data = await FilmPackager.requestedCopy(request.name, plan: packed.plan, sources: packed.prepared.sources) else { continue }
             do {
+                guard current() else { return }
                 try await client.uploadFile(job: job.id, name: request.name, data: data)
+                guard current() else { return }
                 answered.insert(key)
             } catch {
                 // Keep unanswered so the next poll can retry after transient drops.
@@ -848,13 +891,14 @@ final class FilmDirector {
         }
     }
 
-    private func collect(_ job: FilmJob, chapterID: String, client: FilmRelayClient) async {
-        guard var record = records[chapterID] else { return }
+    private func collect(_ job: FilmJob, chapterID: String, client: FilmRelayClient, current: () -> Bool) async {
+        guard current(), var record = records[chapterID] else { return }
         do {
             if job.kind == .sample {
                 var files: [String: Data] = [:]
                 for name in FilmFolder.sampleFiles where job.outputs.contains(name) {
                     files[name] = try await client.output(job: job.id, name: name)
+                    guard current() else { return }
                 }
                 try folder.keepSample(files, for: chapterID)
                 record = records[chapterID] ?? record
@@ -871,6 +915,7 @@ final class FilmDirector {
                 )
             } else if job.kind == .script {
                 let script = try FilmScript(data: try await client.output(job: job.id, name: "script.json"))
+                guard current() else { return }
                 try folder.saveScript(script, for: chapterID)
                 record = records[chapterID] ?? record
                 if let model = job.model {
@@ -888,6 +933,7 @@ final class FilmDirector {
                 var files: [String: Data] = [:]
                 for name in FilmFolder.filmFiles where job.outputs.contains(name) {
                     files[name] = try await client.output(job: job.id, name: name)
+                    guard current() else { return }
                 }
                 if let scriptBytes = runningScripts[job.id] {
                     files["script.json"] = scriptBytes
@@ -905,14 +951,19 @@ final class FilmDirector {
                 record.modelLabel = resolvedLabel
                 record.jobID = nil
                 record = try folder.addVersion(version, files: files, to: record)
-                if let measured = await Self.measuredVideoSeconds(at: folder.filmURL(chapterID, version: version.id)),
-                   measured.isFinite, measured > 0,
-                   let idx = record.versions.firstIndex(where: { $0.id == version.id }) {
-                    record.versions[idx].seconds = measured
-                    try? folder.save(record)
-                }
                 records[chapterID] = record
                 scheduleFilmCloudUpload(chapterID: chapterID, versionID: version.id, isShared: job.share)
+                filmAuthorizations[job.id] = nil
+                // Commit the version and retire the job without suspending. Duration
+                // is optional metadata and must never restore an older chapter record.
+                Task { @MainActor [weak self] in
+                    guard let self,
+                          let measured = await Self.measuredVideoSeconds(at: self.folder.filmURL(chapterID, version: version.id)),
+                          !self.isBusy(chapterID: chapterID), var latest = self.records[chapterID],
+                          let index = latest.versions.firstIndex(where: { $0.id == version.id }) else { return }
+                    latest.versions[index].seconds = measured
+                    self.keep(latest)
+                }
                 FilmNotifier.post(
                     title: Self.filmReadyNotificationTitle(for: record.title),
                     body: String(localized: "Open the chapter to watch it.")
@@ -940,6 +991,10 @@ final class FilmDirector {
     }
 
     private func keep(_ record: FilmChapterRecord) {
+        if let old = records[record.chapterID]?.jobID, old != record.jobID {
+            checking[old] = nil
+            filmAuthorizations[old] = nil
+        }
         records[record.chapterID] = record
         do {
             try folder.save(record)
@@ -1050,6 +1105,7 @@ final class FilmDirector {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    await self?.scheduleUnsyncedFilmUploads()
                     await self?.studio.syncPartnerPairingIfNeeded()
                 }
             }
@@ -1139,6 +1195,7 @@ final class FilmDirector {
                 record.model = model
                 record.modelLabel = studio.modelLabel(for: model)
             }
+            filmAuthorizations[job.id] = SharingController.filmAuthorization()
             record.jobID = job.id
             record.jobKind = kind
             record.byPartner = true

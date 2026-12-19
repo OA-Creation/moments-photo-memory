@@ -1514,6 +1514,33 @@ final class SharingController {
         }
     }
 
+    #if os(macOS)
+    /// Bind a render or launch sweep to this account and relationship. A saved
+    /// scope or a stale owner-side zone snapshot cannot authorize a new write.
+    static func filmAuthorization() -> OnDemandCloudMediaStore.FilmAuthorization? {
+        guard let controller = current, let account = controller.accounts?.currentAccountID else {
+            return nil
+        }
+        let original = controller.settings
+        return { @MainActor [weak controller] chapter in
+            guard let controller, controller === current,
+                  controller.accounts?.currentAccountID == account else { return .unavailable }
+            let live = controller.settings
+            guard original.role == live.role, original.zoneOwnerName == live.zoneOwnerName,
+                  original.partnerAccountID == live.partnerAccountID,
+                  original.sharingSince == live.sharingSince else { return .own }
+            switch (controller.phase, live.role) {
+            case (.shared(isOwner: true), .owner), (.invited, .owner):
+                return live.scope.contains(tripID: chapter) ? .shared : .own
+            case (.shared(isOwner: false), .participant):
+                return controller.syncedSharedTripIDs.contains(chapter) ? .shared : .own
+            default:
+                return .own
+            }
+        }
+    }
+    #endif
+
     func isShared(tripID: String) -> Bool {
         sharedTripIDs.contains(tripID)
     }
