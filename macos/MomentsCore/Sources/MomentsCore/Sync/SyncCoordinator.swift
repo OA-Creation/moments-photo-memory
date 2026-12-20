@@ -2013,18 +2013,22 @@ public final class SyncCoordinator {
 
     /// Whether a record about to be passed to ``fetched(_:recordName:systemFields:)``
     /// is new words from the other person worth a notification. Call it
-    /// first: after `fetched` the record is known.
+    /// first: after `fetched` the record is known. For an undelivered
+    /// candidate, bypass only that key's existence check. Always evaluate
+    /// visibility, authorship and sealed content from this server version.
     public func arrival(
         of serverRecord: SyncRecord,
         circleID: String? = nil,
-        circleName: String? = nil
+        circleName: String? = nil,
+        retryingKey: SyncRecordKey? = nil
     ) -> SyncArrival? {
         guard serverRecord.type.spaces.contains(space) else { return nil }
         // Words this build cannot read yet are announced by the updated one.
         if let formats, SyncFormat.format(of: serverRecord) > formats.reads { return nil }
         let record = accounts.fromWire(decodeID(serverRecord))
         if isIgnored(record.key) { return nil }
-        let known = state.hasBase(for: record.key) || local.record(for: record.key) != nil
+        let known = retryingKey != record.key
+            && (state.hasBase(for: record.key) || local.record(for: record.key) != nil)
         if record.type == .dailyMoment || record.type == .dailyReply {
             let memberNames: [String: String] = circleID.map { id in
                 let raw = local.record(for: SyncRecordKey(.circleMeta, id))?.fields["memberNamesJSON"]?.stringValue
