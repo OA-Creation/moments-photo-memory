@@ -84,13 +84,13 @@ final class UnreadableFilesImportTests: XCTestCase {
         XCTAssertEqual(shotsLine.screenshots, 2)
         XCTAssertEqual(
             FolderImportStatusRows.leftOutText(shotsLine),
-            "“synthetic-shots” has only 2 screenshots, so nothing was imported."
+            String(localized: "“\("synthetic-shots")” has only \(2) screenshots, so nothing was imported.")
         )
         let junkLine: ImportController.Line.LeftOut = controller.line.leftOut[1]
         XCTAssertEqual(junkLine.unreadable.count, 5)
         XCTAssertEqual(
             FolderImportStatusRows.leftOutText(junkLine),
-            "None of the 5 files in “synthetic-junk” can be read (they aren't photos, or they're damaged), so nothing was imported."
+            unreadableMessage(count: 5, folder: "synthetic-junk")
         )
 
         // Said beside the summary of the import that left them out.
@@ -190,9 +190,12 @@ final class UnreadableFilesImportTests: XCTestCase {
         XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<MediaItem>()), 0, "nothing of it is in yet")
         XCTAssertEqual(
             FolderImportError.folderGone(name: "synthetic-away", diskNotConnected: false).localizedDescription,
-            "The folder is no longer where it was"
+            String(localized: "The folder is no longer where it was")
         )
-        XCTAssertEqual(FolderImportError.folderGone(name: "synthetic-away", diskNotConnected: true).localizedDescription, "Disk not connected")
+        XCTAssertEqual(
+            FolderImportError.folderGone(name: "synthetic-away", diskNotConnected: true).localizedDescription,
+            String(localized: "Disk not connected")
+        )
 
         // Tried again while it is still away: the same reason, not a file
         // that could not be opened.
@@ -219,11 +222,15 @@ final class UnreadableFilesImportTests: XCTestCase {
         var line = ImportController.Line()
         _ = line.add([(job: .folder(URL(fileURLWithPath: "/synthetic/a")), name: "a")])
         _ = line.finish(count: 30, alreadyThere: 0, itemIDs: [], screenshots: 7)
+        XCTAssertEqual(line.importedCount, 30)
+        XCTAssertEqual(line.screenshotCount, 7)
+        let imported = String(localized: "Imported \(30) photos")
+        let skipped = String(localized: "\(7) screenshots skipped")
         XCTAssertEqual(
             FolderImportStatusRows.summary(line.imported, count: line.importedCount, alreadyThere: 0, screenshots: line.screenshotCount),
-            "Imported 30 photos · 7 screenshots skipped"
+            "\(imported) · \(skipped)"
         )
-        XCTAssertEqual(FolderImportStatusRows.summary(line.imported, count: 30, alreadyThere: 0), "Imported 30 photos")
+        XCTAssertEqual(FolderImportStatusRows.summary(line.imported, count: 30, alreadyThere: 0), imported)
     }
 
     func testAFolderOfUnreadableFilesAndScreenshotsSaysBoth() throws {
@@ -232,10 +239,13 @@ final class UnreadableFilesImportTests: XCTestCase {
         _ = line.add([(job: .folder(URL(fileURLWithPath: "/synthetic/junk")), name: "junk")])
         _ = line.finish(count: 0, alreadyThere: 0, itemIDs: [], screenshots: 3, unreadable: files)
         let leftOut: ImportController.Line.LeftOut = try XCTUnwrap(line.leftOut.first)
-        XCTAssertEqual(
-            FolderImportStatusRows.leftOutText(leftOut),
-            "None of the 2 files in “junk” can be read (they aren't photos, or they're damaged), so nothing was imported · 3 screenshots skipped"
-        )
+        XCTAssertEqual(leftOut.unreadable, files)
+        XCTAssertEqual(leftOut.screenshots, 3)
+        let unreadable = unreadableMessage(count: 2, folder: "junk")
+        let skipped = String(localized: "\(3) screenshots skipped")
+        // The combined line replaces the sentence's final full stop with a separator.
+        XCTAssertTrue(unreadable.hasSuffix(".") || unreadable.hasSuffix("。"))
+        XCTAssertEqual(FolderImportStatusRows.leftOutText(leftOut), "\(unreadable.dropLast()) · \(skipped)")
     }
 
     func testShowingInTheFinderOpensOnlyTheFirstFewFolders() {
@@ -247,6 +257,10 @@ final class UnreadableFilesImportTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private func unreadableMessage(count: Int, folder: String) -> String {
+        String(localized: "None of the \(count) files in “\(folder)” can be read (they aren't photos, or they're damaged), so nothing was imported.")
+    }
 
     /// `photos` synthetic JPEGs and `unreadable` files of random bytes named
     /// like photos, in a folder named `name`.
