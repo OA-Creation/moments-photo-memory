@@ -601,6 +601,109 @@ final class SyncIncrementalApplyAndBatchLinkTests: XCTestCase {
         XCTAssertEqual(fav.mediaItem?.id, "same-batch-photo")
     }
 
+    private func applyBatch(_ records: [SyncRecord], to store: SwiftDataSyncStore) {
+        store.performRemoteBatch(records: records) {
+            for record in records { store.apply(record) }
+        }
+    }
+
+    func testBatchDuplicateMediaAndTripsLinkInEitherOrder() throws {
+        let (_, context) = try makeContexts()
+        let store = makeStore(context)
+        var child = SyncRecord(type: .memory, id: "child")
+        child.setReference("mediaID", "first")
+        child.set("text", "before photo")
+        var photo = makePartnerMediaRecord(id: "first")
+        photo.setReference("tripID", "trip")
+        var trip = SyncRecord(type: .trip, id: "trip")
+        trip.set("name", "Initial")
+        var duplicate = photo
+        duplicate.set("width", 1234)
+        var renamed = trip
+        renamed.set("name", "Renamed")
+        var second = makePartnerMediaRecord(id: "second")
+        second.setReference("tripID", "trip")
+        applyBatch([child, photo, duplicate, trip, second, renamed], to: store)
+        try store.save()
+        XCTAssertNil(store.takeApplyError())
+        let photos = try context.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(photos.count, 2)
+        XCTAssertEqual(photos.first { $0.id == "first" }?.width, 1234)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<Trip>()), 1)
+        XCTAssertTrue(photos.allSatisfy { $0.trip?.name == "Renamed" })
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Memory>()).first?.mediaItem?.id, "first")
+    }
+
+    func testBatchTripArrivesAfterPhotoWasSaved() throws {
+        let (_, context) = try makeContexts()
+        let store = makeStore(context)
+        var photo = makePartnerMediaRecord(id: "early")
+        photo.setReference("tripID", "late")
+        applyBatch([photo], to: store)
+        try store.save()
+        let early = try XCTUnwrap(context.fetch(FetchDescriptor<MediaItem>()).first)
+        XCTAssertEqual(early.tripID, "late")
+        XCTAssertNil(early.trip)
+        applyBatch([SyncRecord(type: .trip, id: "late")], to: store)
+        try store.save()
+        XCTAssertEqual(early.trip?.id, "late")
+        XCTAssertNil(store.takeApplyError())
+    }
+
+    func testBatchMixedDeletionAndOwnPartnerMediaKeepOwnershipRules() throws {
+        let (_, context) = try makeContexts()
+        let store = makeStore(context)
+        let own = MediaItem(id: "own", source: .photos)
+        own.photosLocalIdentifier = "synthetic-own"
+        context.insert(own)
+        try context.save()
+        var echo = makePartnerMediaRecord(id: "own")
+        echo.set("ownerAccountID", SyncAccountMap.localAlias)
+        let removed = makePartnerMediaRecord(id: "removed")
+        let partner = makePartnerMediaRecord(id: "partner")
+        let records = [echo, removed, partner]
+        store.performRemoteBatch(records: records) {
+            store.apply(records[0])
+            store.apply(records[1])
+            XCTAssertTrue(store.applyDeletion(echo.key).isEmpty)
+            XCTAssertEqual(store.applyDeletion(removed.key), [removed.key])
+            store.apply(records[1])
+            store.apply(records[2])
+        }
+        try store.save()
+        let photos = try context.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(Set(photos.map(\.id)), ["own", "partner", "removed"])
+        XCTAssertEqual(photos.first { $0.id == "partner" }?.ownerAccountID, "acct-partner")
+        XCTAssertEqual(own.photosLocalIdentifier, "synthetic-own")
+        XCTAssertNil(own.ownerAccountID)
+        XCTAssertNil(store.takeApplyError())
+    }
+
+    func testBatchRollbackAfterMidApplyErrorReusesIDsInNextBatch() throws {
+        let (_, context) = try makeContexts()
+        let store = makeStore(context)
+        var photo = makePartnerMediaRecord(id: "retry")
+        photo.setReference("tripID", "retry-trip")
+        let trip = SyncRecord(type: .trip, id: "retry-trip")
+        var calls = 0
+        store.injectApplyError = {
+            calls += 1
+            return calls == 3 ? NSError(domain: "Synthetic", code: 1) : nil
+        }
+        applyBatch([trip, photo, makePartnerMediaRecord(id: "failed")], to: store)
+        store.injectApplyError = nil
+        XCTAssertNotNil(store.takeApplyError())
+        context.rollback()
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<MediaItem>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<Trip>()), 0)
+        applyBatch([photo, trip], to: store)
+        try store.save()
+        XCTAssertNil(store.takeApplyError())
+        let photos = try context.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(photos.map(\.id), ["retry"])
+        XCTAssertEqual(photos.first?.trip?.id, "retry-trip")
+    }
+
     func testPerformRemoteBatchFlushesChildLinksBeforeSameBatchDeletionCascades() throws {
         let (_, syncContext) = try makeContexts()
         let store = makeStore(syncContext)
