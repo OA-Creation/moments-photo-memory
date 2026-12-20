@@ -89,12 +89,19 @@ final class PhotoKitRequestCancellationTests: XCTestCase {
 
     private static func source(requester: QueuedImageRequester, count: Int) -> PhotoKitAssetSource {
         let source = PhotoKitAssetSource(imageRequester: requester)
-        source.storeCachedAssetsForTesting(Dictionary(uniqueKeysWithValues: (0..<count).map { ("cancel-\($0)", PHAsset()) }))
+        source.storeCachedAssetsForTesting(Dictionary(uniqueKeysWithValues: (0..<count).map { ("cancel-\($0)", SyntheticAsset()) }))
         return source
     }
 }
 
 private struct RequestsNeverArrived: Error {}
+
+/// Reading properties on an empty PHAsset can trigger a system privacy
+/// preflight. The queue only needs the dimensions for thumbnail sizing.
+private final class SyntheticAsset: PHAsset, @unchecked Sendable {
+    override var pixelWidth: Int { 8 }
+    override var pixelHeight: Int { 8 }
+}
 
 /// Stands in for `PHImageManager`: requests are served one at a time in the
 /// order they came, each taking `workPerRequest`, and a cancelled request is
@@ -141,7 +148,8 @@ private final class QueuedImageRequester: PhotoKitImageRequesting, @unchecked Se
         for asset: PHAsset,
         targetSize: CGSize,
         contentMode: PHImageContentMode,
-        options: PHImageRequestOptions?,
+        deliveryMode: PHImageRequestOptionsDeliveryMode,
+        networkAccessAllowed: Bool,
         resultHandler: @escaping (NSImage?, [AnyHashable: Any]?) -> Void
     ) -> PHImageRequestID {
         let id: PHImageRequestID = lock.withLock {

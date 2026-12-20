@@ -438,16 +438,6 @@ struct MomentsApp: App {
         return (container, true)
     }
 
-    /// UI tests never touch PhotoKit; their stores hold no Apple Photos.
-    private static var checksApplePhotosAtLaunch: Bool {
-        #if DEBUG
-        return !ProcessInfo.processInfo.arguments.contains("-MomentsUITesting")
-            && uiTestStoreDirectory == nil
-        #else
-        return true
-        #endif
-    }
-
     @ViewBuilder
     private var appContent: some View {
         // The B1 paper design is light only; sheets inherit the window's appearance.
@@ -482,7 +472,7 @@ struct MomentsApp: App {
                             importController.isRunning || photosImportController.isRunning
                         }
                         // New and deleted photos in Apple Photos while Moments was closed.
-                        if Self.checksApplePhotosAtLaunch {
+                        if PhotoKitAccess.isEnabled {
                             Task { await photosImportController.catchUpAtLaunch() }
                         }
                         stackAnalyzer.configure(container: modelContainer)
@@ -526,7 +516,7 @@ struct MomentsApp: App {
                         showingPhotosImport = true
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .momentsOwnZoneDidFetch)) { _ in
-                        if Self.checksApplePhotosAtLaunch {
+                        if PhotoKitAccess.isEnabled {
                             Task { await photosImportController.rebindSyncedPhotosIfNeeded() }
                         }
                     }

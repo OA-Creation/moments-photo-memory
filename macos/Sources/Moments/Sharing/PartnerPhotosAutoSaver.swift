@@ -674,13 +674,13 @@ protocol PartnerPhotosAlbumClient: Sendable {
 
 struct LivePartnerPhotosAlbumClient: PartnerPhotosAlbumClient {
     func albumExists(localIdentifier: String) async -> Bool {
-        guard !localIdentifier.isEmpty else { return false }
+        guard PhotoKitAccess.isEnabled, !localIdentifier.isEmpty else { return false }
         let fetched = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [localIdentifier], options: nil)
         return fetched.firstObject != nil
     }
 
     func resolveAlbumLocalIdentifier(cloudIdentifier: String) async -> String? {
-        guard !cloudIdentifier.isEmpty else { return nil }
+        guard PhotoKitAccess.isEnabled, !cloudIdentifier.isEmpty else { return nil }
         let cloud = PHCloudIdentifier(stringValue: cloudIdentifier)
         let mappings = PHPhotoLibrary.shared().localIdentifierMappings(for: [cloud])
         guard case .success(let localID)? = mappings[cloud] else { return nil }
@@ -688,6 +688,7 @@ struct LivePartnerPhotosAlbumClient: PartnerPhotosAlbumClient {
     }
 
     func findAlbumLocalIdentifier(titled title: String) async -> String? {
+        guard PhotoKitAccess.isEnabled else { return nil }
         let options = PHFetchOptions()
         options.predicate = NSPredicate(format: "localizedTitle == %@", title)
         let fetched = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: options)
@@ -695,6 +696,7 @@ struct LivePartnerPhotosAlbumClient: PartnerPhotosAlbumClient {
     }
 
     func createAlbum(titled title: String) async throws -> String {
+        guard PhotoKitAccess.isEnabled else { throw PhotosImportError.permissionDenied(.denied) }
         let createdID = OSAllocatedUnfairLock<String?>(initialState: nil)
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
@@ -707,7 +709,7 @@ struct LivePartnerPhotosAlbumClient: PartnerPhotosAlbumClient {
     }
 
     func cloudIdentifier(forAlbumLocalIdentifier localIdentifier: String) async -> String? {
-        guard !localIdentifier.isEmpty else { return nil }
+        guard PhotoKitAccess.isEnabled, !localIdentifier.isEmpty else { return nil }
         let mappings = PHPhotoLibrary.shared().cloudIdentifierMappings(forLocalIdentifiers: [localIdentifier])
         if case .success(let cloudID)? = mappings[localIdentifier] {
             return cloudID.stringValue
@@ -880,6 +882,7 @@ protocol PartnerPhotosDedupBackend: Sendable {
 
 struct LivePartnerPhotosDedupBackend: PartnerPhotosDedupBackend {
     func fetchCandidates(kind: MediaKind, around date: Date, windowSeconds: TimeInterval) async -> [LocalPhotoCandidate] {
+        guard PhotoKitAccess.isEnabled else { return [] }
         let expectedType: PHAssetMediaType = kind == .video ? .video : .image
         let start = date.addingTimeInterval(-windowSeconds) as NSDate
         let end = date.addingTimeInterval(windowSeconds) as NSDate
@@ -910,8 +913,7 @@ struct LivePartnerPhotosDedupBackend: PartnerPhotosDedupBackend {
     }
 
     func offlineCGImage(forLocalIdentifier localIdentifier: String, targetSize: CGSize) async -> CGImage? {
-        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
-        guard let asset = fetched.firstObject else { return nil }
+        guard let asset = PhotoKitAccess.asset(for: localIdentifier) else { return nil }
         let options = PHImageRequestOptions()
         options.deliveryMode = .highQualityFormat
         options.resizeMode = .exact
@@ -944,8 +946,7 @@ struct LivePartnerPhotosDedupBackend: PartnerPhotosDedupBackend {
     }
 
     func offlineVideoFrames(forLocalIdentifier localIdentifier: String, fractions: [Double]) async -> [CGImage]? {
-        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil)
-        guard let asset = fetched.firstObject, asset.mediaType == .video else { return nil }
+        guard let asset = PhotoKitAccess.asset(for: localIdentifier), asset.mediaType == .video else { return nil }
         let options = PHVideoRequestOptions()
         options.isNetworkAccessAllowed = false
         options.deliveryMode = .highQualityFormat
@@ -1498,17 +1499,18 @@ extension PartnerPhotosLibraryClient {
 }
 
 struct LivePartnerPhotosLibraryClient: PartnerPhotosLibraryClient {
+    var access: PhotoKitAccess = .system
+
     func permissionState() -> PartnerPhotosPermissionState {
-        PartnerPhotosPermissionState(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        PartnerPhotosPermissionState(access.authorizationStatus)
     }
 
     func requestReadWritePermission() async -> PartnerPhotosPermissionState {
-        let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-        return PartnerPhotosPermissionState(status)
+        PartnerPhotosPermissionState(await access.requestAuthorization())
     }
 
     func localIdentifiers(forCloudIdentifiers cloudIdentifiers: [String]) async -> [String: String] {
-        guard !cloudIdentifiers.isEmpty else { return [:] }
+        guard PhotoKitAccess.isEnabled, !cloudIdentifiers.isEmpty else { return [:] }
         var resolved: [String: String] = [:]
         for start in stride(from: 0, to: cloudIdentifiers.count, by: 2_000) {
             let chunk = Array(cloudIdentifiers[start..<min(start + 2_000, cloudIdentifiers.count)])
@@ -1525,7 +1527,7 @@ struct LivePartnerPhotosLibraryClient: PartnerPhotosLibraryClient {
     }
 
     func cloudIdentifiers(forLocalIdentifiers localIdentifiers: [String]) async -> [String: String] {
-        guard !localIdentifiers.isEmpty else { return [:] }
+        guard PhotoKitAccess.isEnabled, !localIdentifiers.isEmpty else { return [:] }
         var resolved: [String: String] = [:]
         for start in stride(from: 0, to: localIdentifiers.count, by: 2_000) {
             let chunk = Array(localIdentifiers[start..<min(start + 2_000, localIdentifiers.count)])
@@ -1541,10 +1543,11 @@ struct LivePartnerPhotosLibraryClient: PartnerPhotosLibraryClient {
 
     func assetExists(localIdentifier: String) async -> Bool {
         guard !localIdentifier.isEmpty else { return false }
-        return PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject != nil
+        return PhotoKitAccess.asset(for: localIdentifier) != nil
     }
 
     func existingAssetLocalIdentifiers(among localIdentifiers: [String]) async -> Set<String> {
+        guard PhotoKitAccess.isEnabled else { return [] }
         let unique = Array(Set(localIdentifiers.filter { !$0.isEmpty }))
         guard !unique.isEmpty else { return [] }
         var existing: Set<String> = []
@@ -1565,6 +1568,7 @@ struct LivePartnerPhotosLibraryClient: PartnerPhotosLibraryClient {
         writeGuard: PartnerPhotosWriteGuard
     ) async throws -> [String: String] {
         guard !payloads.isEmpty else { return [:] }
+        guard PhotoKitAccess.isEnabled else { throw PhotosImportError.permissionDenied(.denied) }
         let written = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
         try await PHPhotoLibrary.shared().performChanges {
             let album = PHAssetCollection.fetchAssetCollections(
@@ -1683,14 +1687,7 @@ actor PartnerPhotosAutoSaver {
     static let historicalBatchYieldMilliseconds: UInt64 = 300
 
     nonisolated static var isAutomatedTestHost: Bool {
-        #if DEBUG
-        let arguments = ProcessInfo.processInfo.arguments
-        return UnitTestHostDelegate.isUnitTestHost
-            || arguments.contains("-MomentsUITesting")
-            || arguments.contains("-MomentsUITestStoreDirectory")
-        #else
-        return false
-        #endif
+        !PhotoKitAccess.isEnabled
     }
 
     private let libraryClient: any PartnerPhotosLibraryClient
@@ -2447,7 +2444,7 @@ final class PartnerPhotosAutoSaveController {
         self.defaults = defaults
         self.isEnabled = Self.readEnabled(from: defaults)
         if !PartnerPhotosAutoSaver.isAutomatedTestHost {
-            self.permissionState = PartnerPhotosPermissionState(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+            self.permissionState = PartnerPhotosPermissionState(PhotoKitAccess.system.authorizationStatus)
         }
         self.decisionObserver = NotificationCenter.default.addObserver(
             forName: .libraryDecisionChanged,
@@ -2510,7 +2507,7 @@ final class PartnerPhotosAutoSaveController {
 
     func refreshFromStore() {
         if !PartnerPhotosAutoSaver.isAutomatedTestHost {
-            permissionState = PartnerPhotosPermissionState(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+            permissionState = PartnerPhotosPermissionState(PhotoKitAccess.system.authorizationStatus)
         }
         savedCount = PartnerAssetBindingStore.shared.savedBindingCount()
         reloadEnabledFromDecisions()
