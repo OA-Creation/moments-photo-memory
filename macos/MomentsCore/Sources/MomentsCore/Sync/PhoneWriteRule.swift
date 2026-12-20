@@ -595,6 +595,7 @@ public final class PhoneSyncWriter {
         if case .shared = zone, libraryWritePolicy.isOwner, libraryWritePolicy.isEnabled,
            coordinator.database == .privateDatabase, coordinator.space == .shared {
             coordinator.removalWriter = self
+            restoreConfirmedDependencyVersions()
         }
     }
 
@@ -750,6 +751,26 @@ public final class PhoneSyncWriter {
         return applyRemovals(removedTrips, remainingSharedTripIDs: remainingSharedTripIDs, sharedDailyMomentIDs: sharedDailyMomentIDs)
     }
 
+    // Before the first fetch can replace a base, pin the version an older
+    // writer had already queued for deletion. A link by itself proves nothing.
+    private func restoreConfirmedDependencyVersions() {
+        guard !coordinator.authorizedZoneRemovals.isEmpty else { return }
+        var links = coordinator.removalLinks
+        guard links.dependencyVersions == nil else { return }
+        var versions = [SyncRecordKey: UInt64]()
+        for keys in links.byTrip.values {
+            for key in keys where key.type == .place || key.type == .tag || key.type == .userGroup {
+                guard coordinator.authorizedZoneRemovals.contains(key),
+                      coordinator.pending.pending(key)?.operation == .delete,
+                      let base = coordinator.state.base(for: key) else { continue }
+                versions[key] = SyncCoordinator.comparableDigest(base)
+            }
+        }
+        guard !versions.isEmpty else { return }
+        links.dependencyVersions = versions
+        coordinator.updateRemovalLinks(links)
+    }
+
     func resetRemovalEvidence() {
         evidence = .init(epoch: removalEpoch)
         evidenceDirty = true
@@ -775,10 +796,10 @@ public final class PhoneSyncWriter {
     }
 
     func flushRemovalEvidence() throws {
-        // Keep a dispatched version while its save or its removal survives.
-        // An unsent queue entry on its own is never dispatch evidence.
-        for (key, upload) in evidence.uploads {
-            if coordinator.pending.pending(key)?.sequence == upload.sequence { continue }
+        // Requeueing changes the pending sequence without recalling the
+        // first upload. Its original digest still governs a late arrival.
+        for key in evidence.uploads.keys {
+            if coordinator.pending.hasPendingSave(key) && !coordinator.state.hasBase(for: key) { continue }
             if coordinator.removalLinks.byTrip.values.contains(where: { $0.contains(key) }) { continue }
             evidence.uploads[key] = nil
             evidenceDirty = true
@@ -1006,8 +1027,7 @@ public final class PhoneSyncWriter {
             dropAll.formUnion(candidates)
             let known = candidates.filter { key in
                 if baseByKey[key] != nil || sent.contains(key) { return true }
-                guard let change = coordinator.pending.pending(key) else { return false }
-                return evidence.uploads[key]?.sequence == change.sequence
+                return coordinator.pending.hasPendingSave(key) && evidence.uploads[key] != nil
             }
             if !known.isEmpty { links[id, default: []].formUnion(known) }
         }

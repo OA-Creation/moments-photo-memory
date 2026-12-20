@@ -1838,12 +1838,22 @@ public final class SyncCoordinator {
 
     /// The server stored the record. `serverRecord` is what it now holds.
     public func didSave(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) {
-        if savesInFlight[change.key]?.sequence == change.sequence {
+        let accepted = accounts.fromWire(decodeID(serverRecord))
+        if let sent = savesInFlight[change.key], sent.sequence == change.sequence {
+            // Only this phone's confirmed edit may advance a pinned removal.
+            // A fetch or conflict must still pass the original version check.
+            if removalWriter != nil, let expected = removalLinks.dependencyVersions?[change.key],
+               accepted.key == change.key, let base = state.base(for: change.key),
+               Self.comparableDigest(base) == expected,
+               Self.comparableDigest(SyncSchema.sanitized(sent.record)) == Self.comparableDigest(accepted) {
+                removalLinks.dependencyVersions?[change.key] = Self.comparableDigest(accepted)
+                removalLinksDirty = true
+            }
             savesInFlight.removeValue(forKey: change.key)
         }
         removalWriter?.noteRemovalInput(change.key, record: serverRecord)
         markPendingSent(change, allowThrottle: true)
-        state.setBase(accounts.fromWire(decodeID(serverRecord)), recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
+        state.setBase(accepted, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
     }
 
     public func didDelete(_ change: SyncPendingChange) {
