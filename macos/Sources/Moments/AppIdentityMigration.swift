@@ -12,6 +12,10 @@ import Foundation
 /// Nothing here deletes or moves anything: preferences are copied, and the
 /// store is opened where it already is.
 enum AppIdentityMigration {
+    #if DEBUG && os(macOS)
+    static let unitTestHostID = "com.momentsphotomemory.Moments.unittests"
+    #endif
+
     /// The preview build the owner used day to day, then the plain
     /// development build. The first domain that holds settings wins.
     static let legacyDomains = [
@@ -70,6 +74,9 @@ enum AppIdentityMigration {
         ownDomain: String,
         readDomain: (String) -> [String: Any]?
     ) -> String? {
+        #if DEBUG && os(macOS)
+        guard ownDomain != unitTestHostID else { return nil }
+        #endif
         guard !isPlaceholder(ownDomain) else { return nil }
         let own = defaults.persistentDomain(forName: ownDomain) ?? [:]
         guard own[importedFromKey] == nil else { return nil }
@@ -105,6 +112,11 @@ enum AppIdentityMigration {
         record: Bool = true,
         storeExists: (String) -> Bool
     ) -> String {
+        #if DEBUG && os(macOS)
+        // Path-only tests ask for the default folder. Never probe even the
+        // existence of the owner's preview library or consult its settings.
+        if bundleIdentifier == unitTestHostID { return "Moments Unit Tests" }
+        #endif
         if bundleIdentifier?.hasSuffix(".peoplepreview") == true {
             return previewStoreFolderName
         }
