@@ -601,6 +601,195 @@ final class SyncIncrementalApplyAndBatchLinkTests: XCTestCase {
         XCTAssertEqual(fav.mediaItem?.id, "same-batch-photo")
     }
 
+    private func applyBatch(_ records: [SyncRecord], to store: SwiftDataSyncStore) {
+        store.performRemoteBatch(records: records) {
+            for record in records { store.apply(record) }
+        }
+    }
+
+    func testBatchDuplicateMediaAndTripsLinkInEitherOrder() throws {
+        let (_, context) = try makeContexts()
+        let store = makeStore(context)
+        var child = SyncRecord(type: .memory, id: "child")
+        child.setReference("mediaID", "first")
+        child.set("text", "before photo")
+        var photo = makePartnerMediaRecord(id: "first")
+        photo.setReference("tripID", "trip")
+        var trip = SyncRecord(type: .trip, id: "trip")
+        trip.set("name", "Initial")
+        var duplicate = photo
+        duplicate.set("width", 1234)
+        var renamed = trip
+        renamed.set("name", "Renamed")
+        var second = makePartnerMediaRecord(id: "second")
+        second.setReference("tripID", "trip")
+        applyBatch([child, photo, duplicate, trip, second, renamed], to: store)
+        try store.save()
+        XCTAssertNil(store.takeApplyError())
+        let photos = try context.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(photos.count, 2)
+        XCTAssertEqual(photos.first { $0.id == "first" }?.width, 1234)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<Trip>()), 1)
+        XCTAssertTrue(photos.allSatisfy { $0.trip?.name == "Renamed" })
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Memory>()).first?.mediaItem?.id, "first")
+    }
+
+    func testBatchTripArrivesAfterPhotoWasSaved() throws {
+        let (_, context) = try makeContexts()
+        let store = makeStore(context)
+        var photo = makePartnerMediaRecord(id: "early")
+        photo.setReference("tripID", "late")
+        applyBatch([photo], to: store)
+        try store.save()
+        let early = try XCTUnwrap(context.fetch(FetchDescriptor<MediaItem>()).first)
+        XCTAssertEqual(early.tripID, "late")
+        XCTAssertNil(early.trip)
+        applyBatch([SyncRecord(type: .trip, id: "late")], to: store)
+        try store.save()
+        XCTAssertEqual(early.trip?.id, "late")
+        XCTAssertNil(store.takeApplyError())
+    }
+
+    func testBatchMixedDeletionAndOwnPartnerMediaKeepOwnershipRules() throws {
+        let (_, context) = try makeContexts()
+        let store = makeStore(context)
+        let own = MediaItem(id: "own", source: .photos)
+        own.photosLocalIdentifier = "synthetic-own"
+        context.insert(own)
+        try context.save()
+        var echo = makePartnerMediaRecord(id: "own")
+        echo.set("ownerAccountID", SyncAccountMap.localAlias)
+        let removed = makePartnerMediaRecord(id: "removed")
+        let partner = makePartnerMediaRecord(id: "partner")
+        let records = [echo, removed, partner]
+        store.performRemoteBatch(records: records) {
+            store.apply(records[0])
+            store.apply(records[1])
+            XCTAssertTrue(store.applyDeletion(echo.key).isEmpty)
+            XCTAssertEqual(store.applyDeletion(removed.key), [removed.key])
+            store.apply(records[1])
+            store.apply(records[2])
+        }
+        try store.save()
+        let photos = try context.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(Set(photos.map(\.id)), ["own", "partner", "removed"])
+        XCTAssertEqual(photos.first { $0.id == "partner" }?.ownerAccountID, "acct-partner")
+        XCTAssertEqual(own.photosLocalIdentifier, "synthetic-own")
+        XCTAssertNil(own.ownerAccountID)
+        XCTAssertNil(store.takeApplyError())
+    }
+
+    func testBatchRollbackAfterMidApplyErrorReusesIDsInNextBatch() throws {
+        let (_, context) = try makeContexts()
+        let store = makeStore(context)
+        var photo = makePartnerMediaRecord(id: "retry")
+        photo.setReference("tripID", "retry-trip")
+        let trip = SyncRecord(type: .trip, id: "retry-trip")
+        var calls = 0
+        store.injectApplyError = {
+            calls += 1
+            return calls == 3 ? NSError(domain: "Synthetic", code: 1) : nil
+        }
+        applyBatch([trip, photo, makePartnerMediaRecord(id: "failed")], to: store)
+        store.injectApplyError = nil
+        XCTAssertNotNil(store.takeApplyError())
+        context.rollback()
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<MediaItem>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<Trip>()), 0)
+        applyBatch([photo, trip], to: store)
+        try store.save()
+        XCTAssertNil(store.takeApplyError())
+        let photos = try context.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(photos.map(\.id), ["retry"])
+        XCTAssertEqual(photos.first?.trip?.id, "retry-trip")
+    }
+
+    func testDuplicateStoredIDsUseExactLegacyLookup() throws {
+        let (_, context) = try makeContexts()
+        let store = makeStore(context)
+        let partner = MediaItem(id: "duplicate-id", width: 100, height: 100, source: .file, updatedAt: t0)
+        partner.ownerAccountID = "acct-partner"
+        let deletedPartner = MediaItem(id: "duplicate-id", width: 200, height: 200, source: .file, updatedAt: t0.addingTimeInterval(1))
+        deletedPartner.sourceRaw = SyncModelCoding.sharedSourceRaw
+        deletedPartner.ownerAccountID = "acct-partner"
+        deletedPartner.deletedAt = t0
+        let own = MediaItem(id: "duplicate-id", width: 300, height: 300, source: .photos, updatedAt: t0.addingTimeInterval(2))
+        own.photosLocalIdentifier = "synthetic-own-duplicate"
+        let olderTrip = Trip(id: "duplicate-trip", name: "Older", updatedAt: t0)
+        let newerTrip = Trip(id: "duplicate-trip", name: "Newer", updatedAt: t0.addingTimeInterval(1))
+        for row in [partner, deletedPartner, own] { context.insert(row) }
+        context.insert(olderTrip)
+        context.insert(newerTrip)
+        try context.save()
+
+        let legacyMediaLookup = try XCTUnwrap(SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "duplicate-id" }, in: context))
+        let legacyTripLookup = try XCTUnwrap(SyncModelCoding.find(Trip.self, #Predicate { $0.id == "duplicate-trip" }, in: context))
+
+        var incomingMedia = makePartnerMediaRecord(id: "duplicate-id")
+        incomingMedia.set("width", 999)
+        incomingMedia.set("ownerAccountID", "acct-partner")
+        var incomingTrip = SyncRecord(type: .trip, id: "duplicate-trip")
+        incomingTrip.set("name", "Server trip")
+        incomingTrip.set("updatedAt", t0.addingTimeInterval(10))
+        store.performRemoteBatch {
+            store.apply(incomingMedia)
+            store.apply(incomingTrip)
+        }
+        try store.save()
+
+        let mediaRows = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == "duplicate-id" }))
+        let changedMedia = try XCTUnwrap(mediaRows.first { $0.width == 999 })
+        XCTAssertEqual(mediaRows.filter { $0.width == 999 }.count, 1)
+        XCTAssertTrue(changedMedia === legacyMediaLookup, "The change follows the exact per-record fetchLimit lookup")
+        let tripRows = try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == "duplicate-trip" }))
+        let changedTrip = try XCTUnwrap(tripRows.first { $0.name == "Server trip" })
+        XCTAssertEqual(tripRows.filter { $0.name == "Server trip" }.count, 1)
+        XCTAssertTrue(changedTrip === legacyTripLookup, "Duplicate trips follow the exact per-record lookup too")
+    }
+
+    func testBatchLookupIndexResolvesDuplicateStoredIDsWithoutTrapping() throws {
+        let (_, context) = try makeContexts()
+        let store = makeStore(context)
+        let partner = MediaItem(id: "indexed-duplicate", width: 100, height: 100, source: .file, updatedAt: t0)
+        partner.ownerAccountID = "acct-partner"
+        let deletedPartner = MediaItem(id: "indexed-duplicate", width: 200, height: 200, source: .file, updatedAt: t0.addingTimeInterval(1))
+        deletedPartner.ownerAccountID = "acct-partner"
+        deletedPartner.deletedAt = t0
+        let own = MediaItem(id: "indexed-duplicate", width: 300, height: 300, source: .photos, updatedAt: t0.addingTimeInterval(2))
+        own.photosLocalIdentifier = "synthetic-indexed-own"
+        let olderTrip = Trip(id: "indexed-trip", name: "Older", updatedAt: t0)
+        let newerTrip = Trip(id: "indexed-trip", name: "Newer", updatedAt: t0.addingTimeInterval(1))
+        for row in [partner, deletedPartner, own] { context.insert(row) }
+        context.insert(olderTrip)
+        context.insert(newerTrip)
+        try context.save()
+
+        let legacyMediaLookup = try XCTUnwrap(SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "indexed-duplicate" }, in: context))
+        let legacyTripLookup = try XCTUnwrap(SyncModelCoding.find(Trip.self, #Predicate { $0.id == "indexed-trip" }, in: context))
+
+        var media = makePartnerMediaRecord(id: "indexed-duplicate")
+        media.set("width", 999)
+        media.set("ownerAccountID", "acct-partner")
+        var trip = SyncRecord(type: .trip, id: "indexed-trip")
+        trip.set("name", "Server trip")
+        trip.set("updatedAt", t0.addingTimeInterval(10))
+        store.performRemoteBatch(records: [media, trip]) {
+            store.apply(media)
+            store.apply(trip)
+        }
+        try store.save()
+
+        XCTAssertNil(store.takeApplyError())
+        let mediaRows = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == "indexed-duplicate" }))
+        let changedMedia = try XCTUnwrap(mediaRows.first { $0.width == 999 })
+        XCTAssertEqual(mediaRows.filter { $0.width == 999 }.count, 1, "No more than one duplicate row changes")
+        XCTAssertTrue(changedMedia === legacyMediaLookup, "Indexed duplicate handling uses the same original lookup")
+        let tripRows = try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == "indexed-trip" }))
+        let changedTrip = try XCTUnwrap(tripRows.first { $0.name == "Server trip" })
+        XCTAssertEqual(tripRows.filter { $0.name == "Server trip" }.count, 1)
+        XCTAssertTrue(changedTrip === legacyTripLookup, "Indexed duplicate trip handling uses the same original lookup")
+    }
+
     func testPerformRemoteBatchFlushesChildLinksBeforeSameBatchDeletionCascades() throws {
         let (_, syncContext) = try makeContexts()
         let store = makeStore(syncContext)

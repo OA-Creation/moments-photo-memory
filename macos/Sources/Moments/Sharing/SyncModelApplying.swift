@@ -9,6 +9,76 @@ import SwiftData
 /// not arrived yet keeps the parent's ID; when the parent arrives, its
 /// waiting children are linked.
 struct SyncModelApplier {
+    /// Existing rows named by one incoming batch plus rows created while it
+    /// is applied. The index is batch-scoped so failed applies cannot leak
+    /// stale objects into a later batch.
+    final class BatchLookupIndex {
+        private let queriedMediaIDs: Set<String>
+        private let queriedTripIDs: Set<String>
+        private let duplicateMediaIDs: Set<String>
+        private let duplicateTripIDs: Set<String>
+        private(set) var mediaByID: [String: MediaItem]
+        private(set) var tripsByID: [String: Trip]
+
+        init(records: [SyncRecord], accounts: SyncAccountMap, context: ModelContext) throws {
+            var mediaIDs = Set<String>()
+            var tripIDs = Set<String>()
+            for wireRecord in records {
+                var identifiedRecord = wireRecord
+                if let id = wireRecord.fields[SyncSchema.idField]?.stringValue { identifiedRecord.id = id }
+                let record = accounts.fromWire(identifiedRecord)
+                switch record.type {
+                case .mediaItem:
+                    mediaIDs.insert(record.id)
+                    if let id = record.string("tripID") { tripIDs.insert(id) }
+                case .trip:
+                    tripIDs.insert(record.id)
+                default:
+                    if let id = record.string("mediaID") { mediaIDs.insert(id) }
+                }
+            }
+            queriedMediaIDs = mediaIDs
+            queriedTripIDs = tripIDs
+            var indexedMedia: [String: MediaItem] = [:]
+            var duplicateMedia = Set<String>()
+            for item in try ChunkedFetch.itemsOrThrow(withIDs: mediaIDs, context: context) {
+                if duplicateMedia.contains(item.id) { continue }
+                if indexedMedia.removeValue(forKey: item.id) != nil {
+                    duplicateMedia.insert(item.id)
+                } else {
+                    indexedMedia[item.id] = item
+                }
+            }
+            mediaByID = indexedMedia
+            duplicateMediaIDs = duplicateMedia
+            var indexedTrips: [String: Trip] = [:]
+            var duplicateTrips = Set<String>()
+            for chunk in ChunkedFetch.chunks(tripIDs) {
+                for trip in try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { chunk.contains($0.id) })) {
+                    if duplicateTrips.contains(trip.id) { continue }
+                    if indexedTrips.removeValue(forKey: trip.id) != nil {
+                        duplicateTrips.insert(trip.id)
+                    } else {
+                        indexedTrips[trip.id] = trip
+                    }
+                }
+            }
+            tripsByID = indexedTrips
+            duplicateTripIDs = duplicateTrips
+        }
+
+        func media(_ id: String) -> MediaItem? { mediaByID[id] }
+        func trip(_ id: String) -> Trip? { tripsByID[id] }
+        func queriedMedia(_ id: String) -> Bool { queriedMediaIDs.contains(id) }
+        func queriedTrip(_ id: String) -> Bool { queriedTripIDs.contains(id) }
+        func hasDuplicateMedia(_ id: String) -> Bool { duplicateMediaIDs.contains(id) }
+        func hasDuplicateTrip(_ id: String) -> Bool { duplicateTripIDs.contains(id) }
+        func add(_ item: MediaItem) { if !hasDuplicateMedia(item.id) { mediaByID[item.id] = item } }
+        func add(_ trip: Trip) { if !hasDuplicateTrip(trip.id) { tripsByID[trip.id] = trip } }
+        func removeMedia(_ id: String) { mediaByID.removeValue(forKey: id) }
+        func removeTrip(_ id: String) { tripsByID.removeValue(forKey: id) }
+    }
+
     /// Collects applied `MediaItem`s across a batch so waiting memories, tags,
     /// favorites and place overrides are fetched once per batch in chunks
     /// instead of four separate fetches per photo.
@@ -52,6 +122,7 @@ struct SyncModelApplier {
     /// Optional batch accumulator for deferring `linkChildren(ofMedia:)` across
     /// a fetched batch. Nil links immediately for single-record callers.
     let mediaChildLinkBatch: MediaChildLinkBatch?
+    let batchLookupIndex: BatchLookupIndex?
     /// Target `DailyMoment.circleID` when applying records fetched from a
     /// specific zone (`SyncModelCoding.coupleCircleID` for `.shared`, or bare
     /// `circleID` for `.circle`).
@@ -69,6 +140,7 @@ struct SyncModelApplier {
         orphans: SyncOrphanLinks,
         avatars: PersonAvatarFiles? = nil,
         mediaChildLinkBatch: MediaChildLinkBatch? = nil,
+        batchLookupIndex: BatchLookupIndex? = nil,
         defaultDailyCircleID: String? = nil,
         dailyCirclesEnabled: Bool = DailyCirclesFlag.isEnabled,
         coupleRitualsEnabled: Bool = CoupleRitualsFlag.isEnabled
@@ -78,6 +150,7 @@ struct SyncModelApplier {
         self.orphans = orphans
         self.avatars = avatars
         self.mediaChildLinkBatch = mediaChildLinkBatch
+        self.batchLookupIndex = batchLookupIndex
         self.defaultDailyCircleID = defaultDailyCircleID
         self.dailyCirclesEnabled = dailyCirclesEnabled
         self.coupleRitualsEnabled = coupleRitualsEnabled
@@ -132,7 +205,7 @@ struct SyncModelApplier {
         let id = key.id
         switch key.type {
         case .mediaItem:
-            guard let item = try find(MediaItem.self, #Predicate { $0.id == id }) else { return [] }
+            guard let item = try findMedia(id) else { return [] }
             if Self.hasLocalOriginal(item) {
                 item.ownerAccountID = nil
                 return []
@@ -140,6 +213,7 @@ struct SyncModelApplier {
             var left: Set<SyncRecordKey> = [key]
             for memory in item.memories { left.formUnion(Self.goesWith(memory)) }
             context.delete(item)
+            batchLookupIndex?.removeMedia(id)
             try? PartnerAssetBindingStore.removeBindings(forMediaIDs: [id], in: context)
             PartnerAssetBindingStore.shared.evictInMemory(mediaIDs: [id])
             return left
@@ -153,7 +227,10 @@ struct SyncModelApplier {
             if usedHere { return [] }
             context.delete(tag)
             return [key]
-        case .trip: return try deleteModel(Trip.self, #Predicate { $0.id == id }, key)
+        case .trip:
+            let deleted = try deleteModel(Trip.self, #Predicate { $0.id == id }, key)
+            if !deleted.isEmpty { batchLookupIndex?.removeTrip(id) }
+            return deleted
         case .memory:
             guard let memory = try find(Memory.self, #Predicate { $0.id == id }) else { return [] }
             let left = Self.goesWith(memory)
@@ -253,7 +330,7 @@ struct SyncModelApplier {
             orphans.resolve(.placeParent, of: childID, to: nil)
         }
         for mediaID in orphans.waiting(.mediaPlace, on: id) {
-            if let item = try find(MediaItem.self, #Predicate { $0.id == mediaID }) { item.place = place }
+            if let item = try findMedia(mediaID) { item.place = place }
             orphans.resolve(.mediaPlace, of: mediaID, to: nil)
         }
     }
@@ -272,7 +349,17 @@ struct SyncModelApplier {
 
     private func applyTrip(_ r: SyncRecord) throws {
         let id = r.id
-        let trip = try find(Trip.self, #Predicate { $0.id == id }) ?? insert(Trip(id: id, name: ""))
+        let trip: Trip
+        if batchLookupIndex?.hasDuplicateTrip(id) == true {
+            trip = try find(Trip.self, #Predicate { $0.id == id }) ?? insert(Trip(id: id, name: ""))
+        } else if let indexed = batchLookupIndex?.trip(id) {
+            trip = indexed
+        } else if batchLookupIndex?.queriedTrip(id) == true {
+            trip = insert(Trip(id: id, name: ""))
+        } else {
+            trip = try find(Trip.self, #Predicate { $0.id == id }) ?? insert(Trip(id: id, name: ""))
+        }
+        batchLookupIndex?.add(trip)
         trip.name = r.string("name") ?? ""
         trip.startDate = r.date("startDate")
         trip.endDate = r.date("endDate")
@@ -330,7 +417,7 @@ struct SyncModelApplier {
         let id = r.id
         let item: MediaItem
         let wasNewlyInserted: Bool
-        if let existing = try find(MediaItem.self, #Predicate { $0.id == id }) {
+        if let existing = try findMedia(id) {
             item = existing
             wasNewlyInserted = false
         } else {
@@ -338,6 +425,7 @@ struct SyncModelApplier {
             item.sourceRaw = SyncModelCoding.sharedSourceRaw
             wasNewlyInserted = true
         }
+        batchLookupIndex?.add(item)
         item.captureDate = r.date("captureDate")
         item.latitude = r.double("latitude")
         item.longitude = r.double("longitude")
@@ -385,7 +473,15 @@ struct SyncModelApplier {
         let tripID = r.string("tripID")
         item.tripID = tripID
         if let tripID {
-            if item.trip?.id != tripID { item.trip = try find(Trip.self, #Predicate { $0.id == tripID }) }
+            if item.trip?.id != tripID {
+                if batchLookupIndex?.hasDuplicateTrip(tripID) == true {
+                    item.trip = try find(Trip.self, #Predicate { $0.id == tripID })
+                } else if batchLookupIndex?.queriedTrip(tripID) == true {
+                    item.trip = batchLookupIndex?.trip(tripID)
+                } else {
+                    item.trip = try find(Trip.self, #Predicate { $0.id == tripID })
+                }
+            }
         } else {
             item.trip = nil
         }
@@ -489,7 +585,7 @@ struct SyncModelApplier {
         let mediaID = r.string("mediaID")
         memory.mediaID = mediaID
         if let mediaID, memory.mediaItem?.id != mediaID {
-            memory.mediaItem = try find(MediaItem.self, #Predicate { $0.id == mediaID })
+            memory.mediaItem = try findMedia(mediaID)
         }
         let memoryID: String? = id
         for revision in try context.fetch(FetchDescriptor<MemoryRevision>(predicate: #Predicate { $0.memoryID == memoryID })) where revision.memory == nil {
@@ -537,7 +633,7 @@ struct SyncModelApplier {
         join.mediaID = mediaID
         join.tagID = tagID
         if let mediaID, join.mediaItem?.id != mediaID {
-            join.mediaItem = try find(MediaItem.self, #Predicate { $0.id == mediaID })
+            join.mediaItem = try findMedia(mediaID)
         }
         if let tagID, join.tag?.id != tagID {
             join.tag = try find(Tag.self, #Predicate { $0.id == tagID })
@@ -555,7 +651,7 @@ struct SyncModelApplier {
         let mediaID = r.string("mediaID")
         favorite.mediaID = mediaID
         if let mediaID, favorite.mediaItem?.id != mediaID {
-            favorite.mediaItem = try find(MediaItem.self, #Predicate { $0.id == mediaID })
+            favorite.mediaItem = try findMedia(mediaID)
         }
     }
 
@@ -579,7 +675,7 @@ struct SyncModelApplier {
             override.place = try find(Place.self, #Predicate { $0.id == placeID })
         }
         if let mediaID, override.mediaItem?.id != mediaID {
-            override.mediaItem = try find(MediaItem.self, #Predicate { $0.id == mediaID })
+            override.mediaItem = try findMedia(mediaID)
         }
     }
 
@@ -1376,6 +1472,14 @@ struct SyncModelApplier {
 
     private func find<Model: PersistentModel>(_ type: Model.Type, _ predicate: Predicate<Model>) throws -> Model? {
         try SyncModelCoding.find(type, predicate, in: context)
+    }
+
+    private func findMedia(_ id: String) throws -> MediaItem? {
+        if batchLookupIndex?.hasDuplicateMedia(id) == true {
+            return try find(MediaItem.self, #Predicate { $0.id == id })
+        }
+        if batchLookupIndex?.queriedMedia(id) == true { return batchLookupIndex?.media(id) }
+        return try find(MediaItem.self, #Predicate { $0.id == id })
     }
 
     private func insert<Model: PersistentModel>(_ model: Model) -> Model {
