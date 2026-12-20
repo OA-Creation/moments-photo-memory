@@ -1,4 +1,5 @@
 import Foundation
+import MomentsCore
 import SwiftData
 
 /// Taking photos out of Moments, the way Photos does it: they go to Recently
@@ -11,6 +12,32 @@ import SwiftData
 enum RecentlyDeleted {
     static let retentionDays = 30
     static let retention: TimeInterval = TimeInterval(retentionDays) * 86_400
+
+    // A failed purge stays in the editing context for Try Again or autosave.
+    // Never retain that context or run cleanup after a rollback and unrelated save.
+    private struct PendingCleanup {
+        weak var context: ModelContext?
+        let photos: Set<PersistentIdentifier>
+        let finish: @MainActor () -> Void
+    }
+
+    @MainActor private static var pending: [PendingCleanup] = []
+    @MainActor private static let saveObserver = NotificationCenter.default.addObserver(
+        forName: ModelContext.didSave, object: nil, queue: nil
+    ) { note in
+        guard Thread.isMainThread, let context = note.object as? ModelContext else { return }
+        MainActor.assumeIsolated {
+            let batch = pending.filter { $0.context === context }
+            pending.removeAll { $0.context == nil || $0.context === context }
+            guard !batch.isEmpty else { return }
+            let key = ModelContext.NotificationKey.deletedIdentifiers
+            let value = note.userInfo?[key] ?? note.userInfo?[key.rawValue]
+            let deleted = value as? Set<PersistentIdentifier> ?? Set(value as? [PersistentIdentifier] ?? [])
+            for cleanup in batch where cleanup.photos.isSubset(of: deleted) {
+                cleanup.finish()
+            }
+        }
+    }
 
     /// Whether `accountID` added this photo and so may delete it.
     static func canDelete(_ item: MediaItem, accountID: String = MomentsAccount.localID) -> Bool {
@@ -115,6 +142,7 @@ enum RecentlyDeleted {
         var faces: [FaceObservation] = []
         var scans: [FaceScanRecord] = []
         var comments: [Comment] = []
+        var voices: [VoiceMemory] = []
         do {
             for start in stride(from: 0, to: items.count, by: 500) {
                 let ids = items[start..<min(start + 500, items.count)].map(\.id)
@@ -122,6 +150,7 @@ enum RecentlyDeleted {
                 memberships += try context.fetch(FetchDescriptor<UserGroupItem>(predicate: #Predicate { ids.contains($0.mediaID) }))
                 faces += try context.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate { ids.contains($0.mediaID) }))
                 scans += try context.fetch(FetchDescriptor<FaceScanRecord>(predicate: #Predicate { ids.contains($0.id) }))
+                voices += try context.fetch(FetchDescriptor<VoiceMemory>(predicate: #Predicate { ids.contains($0.mediaID) }))
             }
             for start in stride(from: 0, to: memoryIDs.count, by: 500) {
                 let chunk = Array(memoryIDs[start..<min(start + 500, memoryIDs.count)])
@@ -138,11 +167,14 @@ enum RecentlyDeleted {
                   (item.ownerAccountID ?? MomentsAccount.localID) == MomentsAccount.localID else { return nil }
             return item.photosLocalIdentifier
         }
+        let voiceIDs = voices.map(\.id)
+        let photoRows = Set(items.map(\.persistentModelID))
         for record in notes { context.delete(record) }
         for record in memberships { context.delete(record) }
         for record in faces { context.delete(record) }
         for record in scans { context.delete(record) }
         for record in comments { context.delete(record) }
+        for record in voices { context.delete(record) }
         for item in items {
             for join in item.mediaTags { context.delete(join) }
             for favorite in item.favorites { context.delete(favorite) }
@@ -151,17 +183,26 @@ enum RecentlyDeleted {
             // Memories and their revisions go with the photo (cascade).
             context.delete(item)
         }
-        context.saveOrReport()
-        PhotosRemovedInMoments.add(removedAssets)
-        // Gone for good: a restore in Photos no longer brings them back.
-        PhotosDeletedWithPhotos.remove(removedAssets)
-        // Remove any cached shared preview JPEGs for the purged photos.
-        previewFiles?.removeFiles(for: idSet)
-        // The thumbnail cache is the Mac app's; the iPhone app will clear
-        // its own previews here once it keeps any.
-        #if os(macOS)
-        ThumbnailCache.shared.removeFiles(for: idSet)
-        #endif
+        let cleanup: @MainActor () -> Void = {
+            PhotosRemovedInMoments.add(removedAssets)
+            PhotosDeletedWithPhotos.remove(removedAssets)
+            previewFiles?.removeFiles(for: idSet)
+            #if os(macOS)
+            ThumbnailCache.shared.removeFiles(for: idSet)
+            #endif
+            if !voiceIDs.isEmpty {
+                VoiceAudioStore.removeAudioFiles(
+                    voiceIDs: voiceIDs,
+                    in: VoiceAudioStore.rootFolder(in: VoiceAudioStore.defaultStoreFolderURL())
+                )
+            }
+        }
+        guard context.saveOrReport() else {
+            _ = saveObserver
+            pending.append(PendingCleanup(context: context, photos: photoRows, finish: cleanup))
+            return 0
+        }
+        cleanup()
         return items.count
     }
 }

@@ -123,6 +123,166 @@ final class RecentlyDeletedTests: XCTestCase {
         XCTAssertEqual(try context.fetch(FetchDescriptor<MediaItem>()).map(\.id), ["kept"])
     }
 
+    private func checkTempStorage() throws {
+        let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
+        for folder in [VoiceAudioStore.defaultStoreFolderURL(), try XCTUnwrap(ThumbnailCache.diskCacheDirectory)] {
+            guard TestDataIsolationGuard.isTestProcess, folder.resolvingSymlinksInPath().path.hasPrefix(temp) else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+        }
+    }
+
+    private func seedAudio(_ id: String, bucket: VoiceCachePolicy.StorageBucket = .own) throws -> URL {
+        let url = VoiceAudioStore.rootFolder(in: VoiceAudioStore.defaultStoreFolderURL())
+            .appendingPathComponent(bucket.folderName)
+            .appendingPathComponent(VoiceCachePolicy.fileName(for: id))
+        guard TestDataIsolationGuard.isTestProcess,
+              url.resolvingSymlinksInPath().path.hasPrefix(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/") else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([7, 8, 9]).write(to: url)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    func testRolledBackPurgeDoesNotCleanOnUnrelatedSave() throws {
+        try checkTempStorage()
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        context.autosaveEnabled = false
+        let item = MediaItem(id: "rollback", title: "Synthetic")
+        item.deletedAt = .now
+        context.insert(item)
+        try context.save()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let previews = SharedPreviewFiles(folder: folder)
+        let url = try previews.write(Data([1]), mediaID: item.id)
+        SaveProblems.guard.injectFailure = { _ in CocoaError(.fileWriteUnknown) }
+        defer { SaveProblems.guard.injectFailure = nil }
+        XCTAssertEqual(RecentlyDeleted.deletePermanently([item], context: context, previewFiles: previews), 0)
+        SaveProblems.guard.injectFailure = nil
+        context.rollback()
+        context.insert(MediaItem(id: "unrelated", title: "Other"))
+        try context.save()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<MediaItem>()), 2)
+    }
+
+    func testPurgeSaveFailureDoesNotCleanFilesOrPhotosTracking() throws {
+        try checkTempStorage()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "moments-purge-save-\(UUID().uuidString)", directoryHint: .isDirectory)
+        guard folder.standardizedFileURL.path.hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path) else {
+            XCTFail("Synthetic store must be in the temporary directory"); return
+        }
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let container = try MomentsPersistence.makeContainer(url: folder.appending(path: "Moments.store"))
+        let context = container.mainContext
+        let item = MediaItem(id: "failed-purge", source: .photos, title: "Synthetic")
+        item.photosLocalIdentifier = "synthetic-photos-id"
+        context.insert(item)
+        let voice = VoiceMemory(id: "failed-purge-voice", mediaID: item.id, durationSeconds: 3, byteCount: 3, audioSHA256: String(repeating: "a", count: 64))
+        context.insert(voice)
+        try context.save()
+        RecentlyDeleted.moveToTrash([item], now: Date(timeIntervalSince1970: 1_700_000_000), context: context)
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "SharedPreviews", directoryHint: .isDirectory))
+        let preview = try previews.write(Data([1, 2, 3]), mediaID: item.id)
+        let ownAudio = try seedAudio(voice.id)
+        context.autosaveEnabled = false
+        let decisions = LibraryDecisions.shared
+        let priorRemoved = decisions.object(forKey: PhotosRemovedInMoments.key)
+        let priorDeleted = decisions.object(forKey: PhotosDeletedWithPhotos.key)
+        defer {
+            SaveProblems.guard.injectFailure = nil
+            SaveProblems.shared.tryAgain()
+            decisions.set(priorRemoved, forKey: PhotosRemovedInMoments.key)
+            decisions.set(priorDeleted, forKey: PhotosDeletedWithPhotos.key)
+        }
+        let beforeRemoved = PhotosRemovedInMoments.identifiers()
+        let beforeDeleted = PhotosDeletedWithPhotos.identifiers()
+        SaveProblems.guard.injectFailure = { site in
+            site.contains("RecentlyDeleted.swift") ? NSError(domain: "SyntheticSaveFailure", code: 1) : nil
+        }
+        XCTAssertEqual(RecentlyDeleted.deletePermanently([item], context: context, previewFiles: previews), 0)
+        SaveProblems.guard.injectFailure = nil
+        let fresh = ModelContext(container)
+        XCTAssertNotNil(try fresh.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == "failed-purge" })).first)
+        XCTAssertEqual(try fresh.fetch(FetchDescriptor<VoiceMemory>()).map(\.id), ["failed-purge-voice"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preview.path))
+        XCTAssertEqual(PhotosRemovedInMoments.identifiers(), beforeRemoved)
+        XCTAssertEqual(PhotosDeletedWithPhotos.identifiers(), beforeDeleted)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ownAudio.path))
+        SaveProblems.shared.tryAgain()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: ownAudio.path), "retry commits cleanup once")
+        XCTAssertTrue(PhotosRemovedInMoments.identifiers().contains("synthetic-photos-id"))
+        XCTAssertFalse(PhotosDeletedWithPhotos.identifiers().contains("synthetic-photos-id"))
+        let afterRetry = ModelContext(container)
+        XCTAssertTrue(try afterRetry.fetch(FetchDescriptor<VoiceMemory>()).isEmpty)
+        XCTAssertTrue(try afterRetry.fetch(FetchDescriptor<MediaItem>()).isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: preview.path))
+        try Data([1]).write(to: preview)
+        try Data([2]).write(to: ownAudio)
+        context.insert(MediaItem(id: "after-cleanup", title: "Other"))
+        try context.save()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preview.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ownAudio.path))
+    }
+
+    func testPhotosDeletionProtectsTranscriptOnlyAndPendingVoiceMemories() throws {
+        try checkTempStorage()
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        defer { withExtendedLifetime(container) {} }
+        let transcriptPhoto = MediaItem(id: "voice-transcript-photo", source: .photos, title: "Transcript")
+        transcriptPhoto.photosLocalIdentifier = "photos-transcript"
+        let pendingPhoto = MediaItem(id: "voice-pending-photo", source: .photos, title: "Pending")
+        pendingPhoto.photosLocalIdentifier = "photos-pending"
+        context.insert(transcriptPhoto)
+        context.insert(pendingPhoto)
+        context.insert(VoiceMemory(id: "voice-transcript", mediaID: transcriptPhoto.id, durationSeconds: 3, byteCount: 10, audioSHA256: String(repeating: "a", count: 64), transcript: "Only a voice memory"))
+        context.insert(VoiceMemory(id: "voice-pending", mediaID: pendingPhoto.id, durationSeconds: 3, byteCount: 10, audioSHA256: String(repeating: "b", count: 64)))
+        try context.save()
+        let recording = try seedAudio("voice-pending")
+        defer { PhotosDeletedWithPhotos.remove(["photos-transcript", "photos-pending"]) }
+
+        XCTAssertEqual(try PhotosLibraryStore.followDeletions(localIdentifiers: ["photos-transcript", "photos-pending"], in: container), [])
+        let fresh = ModelContext(container)
+        let photos = try fresh.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(photos.count, 2)
+        XCTAssertEqual(try fresh.fetchCount(FetchDescriptor<VoiceMemory>()), 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recording.path))
+        XCTAssertTrue(photos.allSatisfy { $0.deletedAt == nil && $0.photosAssetMissing == true })
+    }
+
+    func testExpiredAndManualPurgeRemoveVoiceOnlyRecordsAndAudio() throws {
+        try checkTempStorage()
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        defer { withExtendedLifetime(container) {} }
+        let old = MediaItem(id: "voice-expired-photo", source: .photos, title: "Expired")
+        let manual = MediaItem(id: "voice-manual-photo", source: .photos, title: "Manual")
+        context.insert(old)
+        context.insert(manual)
+        let oldVoice = VoiceMemory(id: "voice-expired-recording", mediaID: old.id, durationSeconds: 3, byteCount: 3, audioSHA256: String(repeating: "c", count: 64))
+        let manualVoice = VoiceMemory(id: "voice-manual-recording", mediaID: manual.id, durationSeconds: 3, byteCount: 3, audioSHA256: String(repeating: "d", count: 64))
+        context.insert(oldVoice)
+        context.insert(manualVoice)
+        try context.save()
+        let oldAudio = try seedAudio(oldVoice.id)
+        let manualAudio = try seedAudio(manualVoice.id, bucket: .cache)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        RecentlyDeleted.moveToTrash([old], now: now.addingTimeInterval(-31 * day), context: context)
+        RecentlyDeleted.moveToTrash([manual], now: now.addingTimeInterval(-1 * day), context: context)
+        XCTAssertEqual(RecentlyDeleted.purgeExpired(now: now, context: context, previewFiles: nil), 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldAudio.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manualAudio.path))
+        XCTAssertEqual(try context.fetch(FetchDescriptor<VoiceMemory>()).map(\.id), ["voice-manual-recording"])
+        XCTAssertEqual(RecentlyDeleted.deletePermanently([manual], context: context, previewFiles: nil), 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: manualAudio.path))
+        XCTAssertTrue(try context.fetch(FetchDescriptor<VoiceMemory>()).isEmpty)
+    }
+
     // MARK: Undo and the viewer
 
     func testDeletingUndoesAndRedoes() throws {
