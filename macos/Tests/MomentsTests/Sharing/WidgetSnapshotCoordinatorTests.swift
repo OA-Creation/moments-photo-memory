@@ -44,6 +44,89 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         return try XCTUnwrap(ctx.makeImage())
     }
 
+    private struct LegacyInputs: Sendable {
+        let selectedInputs: [WidgetSnapshotBuilder.PhotoInput]; let sourcesByPhotoID: [String: ThumbnailSource]
+    }
+
+    private nonisolated static func legacyBuildSnapshotInputs(
+        container: ModelContainer, myName: String, partnerName: String,
+        defaultMy: String, defaultPartner: String, now: Date, calendar: Calendar, policy: WidgetPrivacyPolicy,
+        partnerPrivateNames: PrivateChapterNameLedger? = nil,
+        partnerSharedTripIDs: Set<String> = []
+    ) -> LegacyInputs {
+        let context = ModelContext(container)
+        let memories = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
+        let favorites = (try? context.fetch(FetchDescriptor<Favorite>(predicate: #Predicate { $0.isFavorite }))) ?? []
+        let trips = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        let displayTitle: (Trip) -> String = { trip in
+            let viewer: ChapterTitleViewer = (partnerSharedTripIDs.contains(trip.id) ? partnerPrivateNames.map(ChapterTitleViewer.partner) : nil) ?? .owner
+            return ChapterDisplayTitleResolver.displayTitle(for: trip, viewer: viewer)
+        }
+        let tripNames = Dictionary(trips.compactMap { t -> (String, (updatedAt: Date, name: String))? in
+            guard t.id != TimelineBuilder.unassignedTripID else { return nil }
+            let n = displayTitle(t).trimmingCharacters(in: .whitespacesAndNewlines)
+            return n.isEmpty ? nil : (t.id, (t.updatedAt, n))
+        }, uniquingKeysWith: { lhs, rhs in
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt ? rhs : lhs }
+            return lhs.name <= rhs.name ? lhs : rhs
+        })
+        var favoriteIDs: Set<String> = []; var itemsByID: [String: MediaItem] = [:]; var missingIDs: Set<String> = []
+        for fav in favorites {
+            if let item = fav.mediaItem {
+                guard item.deletedAt == nil else { continue }
+                if fav.accountID == MomentsAccount.localID { favoriteIDs.insert(item.id) }
+                itemsByID[item.id] = item
+            } else if fav.accountID == MomentsAccount.localID, let mid = fav.mediaID, !mid.isEmpty {
+                favoriteIDs.insert(mid)
+                if itemsByID[mid] == nil { missingIDs.insert(mid) }
+            }
+        }
+        var memoriesByPhoto: [String: [WidgetSnapshotBuilder.MemoryInput]] = [:]
+        for mem in memories {
+            let text = mem.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let pid: String?
+            if let item = mem.mediaItem { guard item.deletedAt == nil else { continue }; itemsByID[item.id] = item; pid = item.id }
+            else if let mid = mem.mediaID, !mid.isEmpty { if itemsByID[mid] == nil { missingIDs.insert(mid) }; pid = mid }
+            else { continue }
+            guard let pid else { continue }
+            memoriesByPhoto[pid, default: []].append(.init(id: mem.id, text: text, isOwn: mem.isOwn, createdAt: mem.createdAt,
+                                                           updatedAt: mem.updatedAt, isSealedUntilBothWritten: mem.isSealedUntilBothWritten))
+        }
+        for mid in missingIDs where itemsByID[mid] == nil {
+            var d = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mid && $0.deletedAt == nil }); d.fetchLimit = 1
+            if let item = try? context.fetch(d).first { itemsByID[item.id] = item }
+        }
+        let inputByID: [String: WidgetSnapshotBuilder.PhotoInput] = Dictionary(itemsByID.values.compactMap { item -> (String, WidgetSnapshotBuilder.PhotoInput)? in
+            guard item.deletedAt == nil else { return nil }
+            let tripName = item.trip.flatMap { $0.id == TimelineBuilder.unassignedTripID ? nil : displayTitle($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            let chapter = (tripName?.isEmpty == false ? tripName : nil) ?? item.tripID.flatMap { tripNames[$0]?.name }
+            return (item.id, .init(
+                photoID: item.id, tripID: item.tripID, chapterName: chapter, placeName: item.namedPlace,
+                coarseCity: legacyStrictCoarseCity(of: item.place), captureDate: item.effectiveCaptureDate,
+                localDayKey: item.localDayKey, isFavorite: favoriteIDs.contains(item.id),
+                isScreenshot: item.isScreenshot, memories: memoriesByPhoto[item.id] ?? []
+            ))
+        }, uniquingKeysWith: { first, _ in first })
+        let preview = WidgetSnapshotBuilder.build(
+            photos: Array(inputByID.values), myDisplayName: myName, partnerDisplayName: partnerName,
+            defaultMyName: defaultMy, defaultPartnerName: defaultPartner, now: now, calendar: calendar, privacyPolicy: policy
+        )
+        var selectedIDs = Set(preview.onThisDay.map(\.photoID))
+        if let pid = preview.latestFromPartner?.photoID { selectedIDs.insert(pid) }
+        let sources = Dictionary(selectedIDs.compactMap { pid in itemsByID[pid].map { (pid, ThumbnailSource(item: $0)) } }, uniquingKeysWith: { first, _ in first })
+        return LegacyInputs(selectedInputs: selectedIDs.compactMap { inputByID[$0] }, sourcesByPhotoID: sources)
+    }
+
+    private nonisolated static func legacyStrictCoarseCity(of place: Place?) -> String? {
+        var current = place; var depth = 0
+        while let candidate = current, depth < 4 {
+            if candidate.kind == .city, let name = PlaceDisplayName.ownName(of: candidate) { return name }
+            current = candidate.parent; depth += 1
+        }
+        return nil
+    }
+
     func testSnapshotBytesMatchOriginalLinkedAndDetachedInputs() async throws {
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         let container = try MomentsPersistence.makeContainer(url: tempRoot.appendingPathComponent("fixture.store"))
@@ -62,6 +145,7 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         authorDefaults.set("Lee", forKey: AuthorNames.partnerNameKey)
         let writer = WidgetSnapshotWriter(containerURL: tempRoot, defaults: defaults,
                                           defaultsSuiteName: defaultsSuiteName, reloadTimelines: {})
+        let syntheticImage = try makeTestImage()
         let coordinator = WidgetSnapshotCoordinator(
             writer: writer, authorNamesDefaults: authorDefaults, now: { now }, calendar: { calendar },
             thumbnailLoader: { source in
@@ -69,22 +153,28 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
                     XCTAssertFalse(source.isOwnPhoto)
                     XCTAssertNil(source.photosCloudIdentifier)
                 }
-                return nil
+                return syntheticImage
             }
         )
         defer { coordinator.stop() }
 
-        // Fixed inputs from the original relationship-first reader. Compare the actual files,
-        // including optional keys, date encoding, redaction and absence of thumbnails.
-        func check(_ photos: [WidgetSnapshotBuilder.PhotoInput], line: UInt = #line) async throws {
+        // The checked reference is produced by the test-only origin/main extractor below.
+        func check(line: UInt = #line) async throws {
             coordinator.configure(container: container, triggerInitialRefresh: false)
             let wrote = await coordinator.refreshNow()
             coordinator.stop()
             XCTAssertTrue(wrote, line: line)
+            let legacy = Self.legacyBuildSnapshotInputs(
+                container: container, myName: "Ari", partnerName: "Lee", defaultMy: "Me", defaultPartner: "Partner",
+                now: now, calendar: calendar,
+                policy: .init(hidePrivateTextOnLockScreen: true, alwaysHideTextOnLockScreen: writer.alwaysHideTextOnLockScreen),
+                partnerPrivateNames: partner.privateChapterNameLedger(), partnerSharedTripIDs: partner.syncedSharedTripIDs
+            )
+            let available = Set(legacy.sourcesByPhotoID.keys)
             let original = WidgetSnapshotBuilder.build(
-                photos: photos, myDisplayName: "Ari", partnerDisplayName: "Lee", now: now, calendar: calendar,
+                photos: legacy.selectedInputs, myDisplayName: "Ari", partnerDisplayName: "Lee", now: now, calendar: calendar,
                 privacyPolicy: .init(hidePrivateTextOnLockScreen: true, alwaysHideTextOnLockScreen: writer.alwaysHideTextOnLockScreen),
-                thumbnailFilenameForPhotoID: { _ in nil }
+                thumbnailFilenameForPhotoID: { id in available.contains(id) ? WidgetSnapshotBuilder.thumbnailFilename(forPhotoID: id) : nil }
             )
             let encoder = WidgetSnapshotStoreReader.makeEncoder()
             XCTAssertEqual(try Data(contentsOf: WidgetAppGroupChannel.snapshotURL(in: tempRoot)),
@@ -92,7 +182,7 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: WidgetAppGroupChannel.lockScreenSnapshotURL(in: tempRoot)),
                            try encoder.encode(original.lockScreenRedacted()), line: line)
         }
-        try await check([])
+        try await check()
         let trip = Trip(id: "shared", name: "Owner title")
         let city = Place(id: "reference-city", name: "Kyoto", kind: .city)
         let place = Place(id: "reference-place", name: "Lantern district", parent: city)
@@ -120,28 +210,22 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         try context.save()
         LibraryDecisions.shared.configure(container: container, importingFrom: nil)
         XCTAssertTrue(partner.setPrivateChapterName("Alias", for: trip.id, realName: trip.name, now: now))
-        let sealed = WidgetSnapshotBuilder.MemoryInput(id: "note", text: "Hidden", isOwn: false,
-                                                        createdAt: now, isSealedUntilBothWritten: true)
-        func expected(_ memories: [WidgetSnapshotBuilder.MemoryInput]) -> WidgetSnapshotBuilder.PhotoInput {
-            .init(photoID: "photo", tripID: "shared", chapterName: "Alias", placeName: "Lantern district", coarseCity: "Kyoto",
-                  captureDate: past, localDayKey: "2024-12-17", isFavorite: true, isScreenshot: true, memories: memories)
-        }
-        try await check([expected([sealed])])
+        try await check()
         // A stale denormalized ID must never redirect a linked memory or favorite.
         note.mediaID = "missing"
         favorite.mediaID = nil
         try context.save()
-        try await check([expected([sealed])])
+        try await check()
         note.mediaItem = nil
         note.mediaID = photo.id
         favorite.mediaItem = nil
         favorite.mediaID = photo.id
         try context.save()
-        try await check([expected([sealed])])
+        try await check()
         context.insert(Memory(id: "own", text: "Private prose", createdAt: past, updatedAt: past, mediaItem: photo))
         try context.save()
         writer.setAlwaysHideTextOnLockScreen(true)
-        try await check([expected([sealed, .init(id: "own", text: "Private prose", isOwn: true, createdAt: past)])])
+        try await check()
     }
 
     func testCoordinatorBuildsSnapshotRespectingBlindBoxCoarseCityAndOffMainThumbnails() async throws {
