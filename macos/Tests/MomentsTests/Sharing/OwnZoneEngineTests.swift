@@ -2810,6 +2810,65 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertEqual(repairedPreviews.data(mediaID: "m-failed-apply"), Data([0xFF, 0xD8, 0xFF, 0xD9]))
         XCTAssertEqual(retryArrivals.withLock { $0.flatMap { $0 }.count }, 0,
                        "retrying a retained page must not duplicate the already published arrival")
+
+        // A model apply failure after a committed arrival must follow the same
+        // rule as the preview failure above.
+        let modelFailureContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelFailureContainer)
+        let modelFailureState = folder.appending(path: "model-failure-state")
+        let modelFailurePreviews = SharedPreviewFiles(folder: folder.appending(path: "model-failure-previews"))
+        let modelFailureEngine = try CloudSyncEngine.makeForTesting(
+            container: modelFailureContainer,
+            scope: .privateDatabase,
+            zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: modelFailureState)],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: modelFailurePreviews,
+            deviceID: "dev-direct-read-model-failure"
+        )
+        let failingTrip = SyncRecord(type: .trip, id: "model-failure-trip")
+        var trip = failingTrip
+        trip[SyncSchema.idField] = .string(trip.id)
+        trip[SyncSchema.formatField] = .int(1)
+        trip["name"] = .string("failed model apply")
+        trip["updatedAt"] = .date(t0)
+        let failingTripRecord = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: trip,
+                space: .shared,
+                recordName: SyncRecordName.make(type: .trip, id: trip.id),
+                zoneID: zoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            )
+        )
+        let modelFailureArrivals = OSAllocatedUnfairLock(initialState: [[SyncArrival]]())
+        await modelFailureEngine.setArrivalsHandler { batch in modelFailureArrivals.withLock { $0.append(batch) } }
+        await modelFailureEngine.testCompleteFetchPass(forZoneID: zoneID)
+        let applyCalls = OSAllocatedUnfairLock(initialState: 0)
+        await modelFailureEngine.testSetInjectApplyError {
+            let call = applyCalls.withLock { value -> Int in value += 1; return value }
+            return call == 2 ? NSError(domain: "SyntheticApply", code: 7) : nil
+        }
+        let modelToken = ZoneChangeTokenFile(stateFolder: modelFailureState, scope: SyncDatabaseScope.privateDatabase.rawValue)
+        try Data("model-old".utf8).write(to: modelToken.url)
+        let modelFailed = await modelFailureEngine.testApplyDirectReadPage(
+            zoneID: zoneID,
+            modifications: [memoryRecord, failingTripRecord],
+            tokenData: Data("model-new".utf8)
+        )
+        XCTAssertFalse(modelFailed)
+        XCTAssertEqual(try Data(contentsOf: modelToken.url), Data("model-old".utf8))
+        XCTAssertEqual(modelFailureArrivals.withLock { $0.flatMap { $0 }.count }, 1,
+                       "a committed sibling arrival must survive a later model apply failure")
+        await modelFailureEngine.testSetInjectApplyError(nil)
+        let modelRetried = await modelFailureEngine.testApplyDirectReadPage(
+            zoneID: zoneID,
+            modifications: [memoryRecord, failingTripRecord],
+            tokenData: Data("model-retry".utf8)
+        )
+        XCTAssertTrue(modelRetried)
+        XCTAssertEqual(modelFailureArrivals.withLock { $0.flatMap { $0 }.count }, 1,
+                       "retrying the mixed page must not duplicate its arrival")
     }
 }
 

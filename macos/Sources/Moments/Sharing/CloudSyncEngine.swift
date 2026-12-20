@@ -3996,12 +3996,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             VoiceAudioStore.removeAudioFiles(voiceIDs: deletedVoiceIDs, bucket: nil, in: voiceAudioRoot)
         }
         let durableApply: Bool
+        let applyError = store.takeApplyError()
         if assetWriteFailedInBatch {
             // Keep the engine's change token from advancing past a failed
             // preview disk write (e.g. ENOSPC).
             libraryOwesASave = true
             durableApply = false
-        } else if let error = store.takeApplyError() {
+        } else if let error = applyError {
             noteLocalFailure(error, applying: true)
             durableApply = false
         } else if saved {
@@ -4053,12 +4054,22 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         stopIfUpdateNeeded()
         mirrorPendingIntoEngine()
-        // A preview file can fail after the sibling SwiftData records were
-        // committed. Those records must still announce now because retrying
-        // the retained page will see them as known and cannot recreate an
-        // arrival. Model-save failures remain silent until replay succeeds.
-        if durableApply || (saved && assetWriteFailedInBatch) {
-            emitOrQueueArrivals(arrivals)
+        // A single record can fail after sibling SwiftData records were
+        // committed. Announce only arrivals whose records are present locally,
+        // since retrying the retained page will see those records as known.
+        if durableApply || (saved && (assetWriteFailedInBatch || applyError != nil)) {
+            let committedArrivals = arrivals.filter { entry in
+                let type: SyncRecordType? = switch entry.arrival.kind {
+                case .memory: .memory
+                case .comment, .reply: .comment
+                case .dailyMoment: .dailyMoment
+                case .dailyReply: .dailyReply
+                case .voiceMemory: .voiceMemory
+                }
+                guard let type else { return false }
+                return store.record(for: SyncRecordKey(type, entry.arrival.recordID)) != nil
+            }
+            emitOrQueueArrivals(committedArrivals)
         }
         return durableApply
     }
@@ -5896,6 +5907,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Test-only helper: injects a SwiftData save error into the engine's store.
     func testSetInjectSaveError(_ handler: (@Sendable () -> Error?)?) {
         store.injectSaveError = handler
+    }
+
+    func testSetInjectApplyError(_ handler: (@Sendable () -> Error?)?) {
+        store.injectApplyError = handler
     }
 
     /// Test-only helper: exposes current published `Status` for `space`.
