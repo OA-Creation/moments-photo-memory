@@ -310,7 +310,9 @@ enum PhoneChapterSearchBuilder {
         coordinator: TranslationCoordinator?
     ) -> String? {
         guard !isOwn, let coordinator, coordinator.isAutoTranslateEnabled else { return nil }
-        let key = coordinator.lookupKey(for: text, glossary: glossary)
+        // Ordinary text keys are content-based, so this lookup needs no item ID.
+        let input = TranslationItemInput(id: "", text: text, author: .partner, glossary: glossary)
+        let key = coordinator.lookupKey(for: input)
         if case .translated(let res) = coordinator.statesByLookupKey[key], !res.translatedText.isEmpty {
             return res.translatedText
         }
