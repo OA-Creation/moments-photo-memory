@@ -573,6 +573,25 @@ struct PersonAvatarFiles: Sendable {
         folder.appending(path: OwnZonePeopleCodec.avatarRecordAssetHint(personID: personID) + ".jpg")
     }
 
+    private func sourceFaceURL(personID: String) -> URL {
+        folder.appending(path: OwnZonePeopleCodec.avatarRecordAssetHint(personID: personID) + ".face")
+    }
+
+    func sourceFaceID(personID: String) -> String? {
+        guard let data = try? Data(contentsOf: sourceFaceURL(personID: personID)) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    @discardableResult
+    func writeSourceFaceID(_ faceID: String, personID: String) throws -> URL {
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "PersonAvatarFiles")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fileURL = sourceFaceURL(personID: personID)
+        try Data(faceID.utf8).write(to: fileURL, options: .atomic)
+        Self.excludeFromBackup(fileURL)
+        return fileURL
+    }
+
     @discardableResult
     func write(_ data: Data, personID: String) throws -> URL {
         TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "PersonAvatarFiles")
@@ -591,6 +610,7 @@ struct PersonAvatarFiles: Sendable {
     func remove(personID: String) {
         TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "PersonAvatarFiles")
         try? FileManager.default.removeItem(at: url(personID: personID))
+        try? FileManager.default.removeItem(at: sourceFaceURL(personID: personID))
     }
 
     /// Checksum, byte count and pixel size of the on-disk avatar, or nil when absent.
@@ -627,6 +647,7 @@ struct PersonAvatarFiles: Sendable {
            max(dimensions.width, dimensions.height) <= Self.maxPixelSize,
            !Self.hasSensitiveMetadata(raw) {
             guard (try? write(raw, personID: recordID)) != nil else { return nil }
+            try? FileManager.default.removeItem(at: sourceFaceURL(personID: recordID))
             return SyncAssetRef(
                 sha256: SharedPreview.sha256(raw),
                 byteCount: raw.count,
@@ -638,6 +659,7 @@ struct PersonAvatarFiles: Sendable {
               (try? write(rendered.data, personID: recordID)) != nil else {
             return nil
         }
+        try? FileManager.default.removeItem(at: sourceFaceURL(personID: recordID))
         return rendered.asset
     }
 
