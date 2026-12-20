@@ -66,6 +66,62 @@ final class OwnZonePeopleCodingTests: XCTestCase {
 
     // MARK: - PersonAvatarFiles
 
+    func testKeyFaceChangeSurvivesRelaunchBeforeAvatarUpload() throws {
+        let folder = makeTempFolder("avatar-relaunch")
+        precondition(TestDataIsolationGuard.isTestProcess && folder.path.hasPrefix(FileManager.default.temporaryDirectory.path + "/"))
+        let files = PersonAvatarFiles(folder: folder)
+        let context = try makeContext()
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        func launch() -> SwiftDataSyncStore {
+            SwiftDataSyncStore(context: ModelContext(context.container), accounts: accounts,
+                               orphans: SyncOrphanLinks(file: nil), avatars: files)
+        }
+        let person = SyncRecordKey(.person, "p")
+        context.insert(Person(id: "p", name: "Synthetic"))
+        let a = try makeSyntheticJPEG(width: 80, height: 80, withEXIF: false)
+        let b = try makeSyntheticJPEG(width: 120, height: 120, withEXIF: false)
+        for (id, bytes) in [("a", a), ("b", b)] {
+            context.insert(FaceObservation(id: id, mediaID: id, rect: (0, 0, 1, 1),
+                                           embedding: Data(), cropData: bytes, quality: 1, personID: "p"))
+        }
+        let choice = LocalDecision(key: PeopleDecisionKeys.keyFaces,
+                                   value: try XCTUnwrap(LibraryDecisions.encode(["p": "a"])), updatedAt: t0)
+        context.insert(choice)
+        try context.save()
+        let old = try XCTUnwrap(PersonAvatarFiles.renderAvatar(fromCropData: a))
+        let new = try XCTUnwrap(PersonAvatarFiles.renderAvatar(fromCropData: b))
+        XCTAssertEqual(launch().record(for: person)?["avatar"], .asset(old.asset))
+
+        choice.value = try XCTUnwrap(LibraryDecisions.encode(["p": "b"]))
+        choice.updatedAt = t0.addingTimeInterval(1)
+        try context.save()
+        let store = launch()
+        let server = InMemorySyncServer()
+        let coordinator = SyncCoordinator(
+            accounts: accounts, state: try SyncStateStore(folder: folder.appending(path: "state")),
+            database: .privateDatabase, space: .own, local: store,
+            recordNameBuilder: { OwnZoneRecordName.make(type: $0, wireID: $1, key: Data(repeating: 1, count: 32)) }
+        )
+        let records = try store.allRecords()
+        coordinator.updateSharedKeys([person])
+        coordinator.reconcile(localRecords: records)
+        InMemorySyncDriver(coordinator: coordinator, server: server).send()
+        let uploads = try XCTUnwrap(server.changes(since: 0)).changes.compactMap { change -> SyncRecord? in
+            guard case let .saved(record, _, _) = change, record.type == .person else { return nil }
+            return record
+        }
+        XCTAssertEqual(uploads.count, 1)
+        for upload in uploads {
+            XCTAssertEqual(upload.string("keyFaceID"), "b")
+            XCTAssertNotEqual(upload["avatar"], .asset(old.asset))
+            XCTAssertEqual(upload["avatar"], .asset(new.asset))
+        }
+        let outgoing = try XCTUnwrap(store.record(for: person))
+        XCTAssertNil(files.assetFileURL(for: outgoing, asset: old.asset))
+        let url = try XCTUnwrap(files.assetFileURL(for: outgoing, asset: new.asset))
+        XCTAssertEqual(try Data(contentsOf: url), new.data)
+    }
+
     func testAvatarRenderingCapsSizeStripsMetadataAndExcludesFromBackup() throws {
         let rawWithExif = try makeSyntheticJPEG(width: 512, height: 384, withEXIF: true)
         XCTAssertTrue(PersonAvatarFiles.hasSensitiveMetadata(rawWithExif))

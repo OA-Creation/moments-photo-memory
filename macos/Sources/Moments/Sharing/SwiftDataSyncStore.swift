@@ -441,13 +441,18 @@ final class SwiftDataSyncStore: SyncLocalStore {
             if let last = renderedAvatarFaceByPerson[personID], last == keyFaceID, fileExists {
                 return false
             }
-            return !fileExists || renderedAvatarFaceByPerson[personID] != nil
+            if !fileExists { return true }
+            if let sourceFaceID = avatars.sourceFaceID(personID: personID) {
+                return sourceFaceID != keyFaceID
+            }
+            return renderedAvatarFaceByPerson[personID] != nil
         }()
 
         if !fileExists || needsKeyFaceRefresh {
             if let crop = bestLocalCrop(for: personID, preferredFaceID: keyFaceID),
                let rendered = PersonAvatarFiles.renderAvatar(fromCropData: crop.data),
-               (try? avatars.write(rendered.data, personID: personID)) != nil {
+               (try? avatars.write(rendered.data, personID: personID)) != nil,
+               (try? avatars.writeSourceFaceID(crop.faceID, personID: personID)) != nil {
                 renderedAvatarFaceByPerson[personID] = crop.faceID
                 avatarAssetCache[personID] = nil
                 return rendered.asset
