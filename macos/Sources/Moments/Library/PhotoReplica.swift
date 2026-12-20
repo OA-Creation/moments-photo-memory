@@ -916,7 +916,16 @@ final class PhotoReplica {
         if touchesPhotos { photoSavesNoted &+= 1 }
         guard noted else { return }
         if oldestChangeAt == nil { oldestChangeAt = CACurrentMediaTime() }
-        if waitingRows > Self.fullReadThreshold { needsFullRead = true }
+        if waitingRows > Self.fullReadThreshold && (reading == nil || !readIsFull) {
+            needsFullRead = true
+            #if DEBUG
+            PageProbe.event("replica: full read requested because waiting rows \(waitingRows) exceeded threshold \(Self.fullReadThreshold), no read in flight")
+            #endif
+        } else if waitingRows > Self.fullReadThreshold && readIsFull {
+            #if DEBUG
+            PageProbe.event("replica: retained \(waitingRows) changed rows during read for incremental follow-up")
+            #endif
+        }
         schedule()
     }
 
@@ -932,6 +941,9 @@ final class PhotoReplica {
         photoSavesNoted &+= 1
         needsFullRead = true
         noteUncertain()
+        #if DEBUG
+        PageProbe.event("replica: full read requested because save had unknown changes, read in flight \(reading != nil)")
+        #endif
         if oldestChangeAt == nil { oldestChangeAt = CACurrentMediaTime() }
         schedule()
     }
@@ -1424,7 +1436,7 @@ final class PhotoReplica {
         // Rows noted while everything was read may have been read before
         // their save landed: they stay dirty and are read once more.
         dirtyIDs = Set(dirtyRows.compactMap { (row: PersistentIdentifier) -> String? in tables.recordByRow[row]?.id })
-        markNotedDuringRead()
+        markNotedDuringRead(requireFullReadForLargeChange: false)
         generation &+= 1
         var corrected: Set<String> = []
         if let changes = read.changes {
@@ -1566,7 +1578,6 @@ final class PhotoReplica {
         // A row saved again while it was being placed stays unplaced.
         unplacedRows.subtract(unplacedRead.subtracting(relatedNotedDuringRead))
         markNotedDuringRead()
-        if waitingRows > Self.fullReadThreshold { needsFullRead = true }
         // Only what was read is current now; anything noted meanwhile waits.
         dirtyIDs.subtract(idsRead)
         for row in dirtyRows { if let id = tables.recordByRow[row]?.id { dirtyIDs.insert(id) } }
@@ -1586,12 +1597,12 @@ final class PhotoReplica {
 
     /// Places deleted and related rows saved while the read that just ended ran:
     /// the photos they reach in the tables as they are now are read again.
-    private func markNotedDuringRead() {
+    private func markNotedDuringRead(requireFullReadForLargeChange: Bool = true) {
         for place in placesNotedDuringRead { markDirty(tables.photosByPlaceRow[place] ?? []) }
         for related in relatedNotedDuringRead { markDirty(tables.photosByRelatedRow[related] ?? []) }
         placesNotedDuringRead = []
         relatedNotedDuringRead = []
-        if waitingRows > Self.fullReadThreshold { needsFullRead = true }
+        if requireFullReadForLargeChange && waitingRows > Self.fullReadThreshold { needsFullRead = true }
     }
 
     /// The time from the oldest change noted to its records being in.

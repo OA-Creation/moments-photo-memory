@@ -561,8 +561,13 @@ final class PhotoReplicaTests: XCTestCase {
 
         var unknown: SavedChanges = SavedChanges()
         unknown.isKnown = false
+        let readsBeforeUnknown: Int = store.photoReplica.fullReads
         store.photoReplica.noteSave(unknown)
         XCTAssertNil(store.photoReplica.record(for: photos[2].id), "after a save that said nothing, no photo is answered until all are read")
+        let fullReadFinished: Bool = await waitUntil { () -> Bool in
+            store.photoReplica.isCurrent && store.photoReplica.fullReads > readsBeforeUnknown
+        }
+        XCTAssertTrue(fullReadFinished, "unknown changes still require a full read")
     }
 
     /// The search reads its photos from the records once they are in, and
@@ -802,6 +807,69 @@ final class PhotoReplicaTests: XCTestCase {
         XCTAssertTrue(ready, "the moved memory must reach the photo it is under now")
         XCTAssertGreaterThan(replica.fullReads, fullReads, "the memory was noted into a full read")
         assertRecordsMatchModels(store, "after a memory moved during a full read")
+    }
+
+    /// A full read may have fetched its identifiers before a large save
+    /// commits. The rows must remain pending and be reconciled before the
+    /// replica is current.
+    func testLargeSaveDuringFullReadSettlesToAllSavedRows() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let threshold: Int = PhotoReplica.fullReadThreshold
+        PhotoReplica.fullReadThreshold = 5
+        defer { PhotoReplica.fullReadThreshold = threshold }
+
+        replica.holdsReads = true
+        let held: Int = replica.heldReads
+        var changes = SavedChanges()
+        changes.isKnown = true
+        changes.updated = photos.map(\.persistentModelID)
+        replica.noteSave(changes)
+        ready = await waitUntil { () -> Bool in replica.heldReads > held }
+        XCTAssertTrue(ready, "the first full read must be held after it fetched its source rows")
+
+        let additions: [MediaItem] = (0..<12).map { index in
+            let photo = MediaItem(id: "mid-read-\(index)", captureDate: base.addingTimeInterval(Double(index)), title: "Midread souvenir \(index)")
+            context.insert(photo)
+            context.insert(FaceObservation(
+                id: "face-mid-read-\(index)",
+                mediaID: photo.id,
+                rect: (x: 0.1, y: 0.1, w: 0.2, h: 0.2),
+                embedding: Data([1, 2, 3]),
+                cropData: Data([4, 5]),
+                quality: 0.5,
+                clusterID: "mid-read-group"
+            ))
+            return photo
+        }
+        try context.save()
+        XCTAssertGreaterThan(replica.fullReads, 0)
+        XCTAssertFalse(replica.isCurrent, "the partially reconciled revision must not publish while the held read is running")
+        XCTAssertTrue(additions.contains { replica.record(for: $0.id) == nil }, "the in-flight read predates at least some saved rows")
+        replica.holdsReads = false
+        ready = await waitUntil(timeout: 10) { () -> Bool in
+            replica.isCurrent && additions.allSatisfy { replica.record(for: $0.id) != nil }
+        }
+        XCTAssertTrue(ready, "the post-read incremental or full reconciliation must include every committed row")
+        XCTAssertGreaterThanOrEqual(replica.fullReads, 2, "the old read snapshot did not include the save")
+        assertRecordsMatchModels(store, "after a large save landed during a full read")
+        XCTAssertEqual(store.items.count, photos.count + additions.count)
+        let searchMatches: Set<String>? = LibrarySearchIndex.matchingIDs(
+            query: "midread",
+            store: store,
+            people: [],
+            personIndex: [:],
+            context: context,
+            calendar: calendar
+        )
+        XCTAssertEqual(searchMatches, Set(additions.map(\.id)), "search sees every committed row after the burst")
+        let people: [PeopleStripEntry] = await PeopleStrip.row(store: store, people: [])
+        let group: PeopleStripEntry? = people.first { $0.clusterID == "mid-read-group" }
+        XCTAssertEqual(group?.mediaIDs, Set(additions.map(\.id)), "the people index includes the complete saved burst")
     }
 
     /// Two live rows sharing a string id: `record(for:)` answers neither,
