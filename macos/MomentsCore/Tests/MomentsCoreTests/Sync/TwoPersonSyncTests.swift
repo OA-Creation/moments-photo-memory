@@ -158,6 +158,48 @@ final class TwoPersonSyncTests: XCTestCase {
         XCTAssertEqual(owner.text(of: "mem1"), "his words")
     }
 
+    func testFirstMemoryUploadIsCancelledWhenTripIsUnsharedBeforeBatch() {
+        var memory = SyncFixtures.memory("pending-unshare", media: "m1", text: "first words")
+        owner.edit(memory)
+        memory["text"] = .string("changed private words")
+        owner.edit(memory)
+        owner.coordinator.updateSharedKeys(sharedKeys(of: owner, trips: []))
+        owner.coordinator.reconcile(localRecords: Array(owner.local.records.values))
+        let batch = owner.coordinator.outgoingBatch(markInFlight: false)
+        XCTAssertFalse(batch.contains { if case .save(let record, _, _, _) = $0 { return record.type == .memory }; return false })
+    }
+
+    func testFirstMemoryUploadIsCancelledWhenPhotoMovesToPrivateTripBeforeBatch() {
+        let memory = SyncFixtures.memory("pending-move", media: "m1", text: "private words")
+        owner.edit(memory)
+        var photo = owner.local.record(for: SyncRecordKey(.mediaItem, "m1"))!
+        photo["tripID"] = .reference("t2")
+        owner.edit(photo)
+        owner.coordinator.updateSharedKeys(sharedKeys(of: owner, trips: ["t1"]))
+        owner.coordinator.reconcile(localRecords: Array(owner.local.records.values))
+        let batch = owner.coordinator.outgoingBatch(markInFlight: false)
+        XCTAssertFalse(batch.contains { if case .save(let record, _, _, _) = $0 { return record.key == SyncRecordKey(.memory, "pending-move") }; return false })
+    }
+
+    func testFirstMemoryUploadAcknowledgedAfterUnshareProducesDeleteAndReshareRestoresIt() {
+        let key = SyncRecordKey(.memory, "pending-flight")
+        owner.edit(SyncFixtures.memory(key.id, media: "m1", text: "first words"))
+        let firstBatch = owner.coordinator.outgoingBatch()
+        let sent = firstBatch.compactMap { item -> (SyncRecord, SyncPendingChange, String, Data?)? in
+            if case .save(let record, let name, let fields, let change) = item, record.key == key { return (record, change, name, fields) }
+            return nil
+        }.first!
+        owner.coordinator.updateSharedKeys(sharedKeys(of: owner, trips: []))
+        owner.coordinator.reconcile(localRecords: Array(owner.local.records.values))
+        owner.coordinator.didSave(sent.1, serverRecord: sent.0, recordName: sent.2, systemFields: sent.3)
+        let afterAck = owner.coordinator.outgoingBatch(markInFlight: false)
+        XCTAssertTrue(afterAck.contains { if case .delete(.memory, _, let change) = $0 { return change.key == key }; return false })
+
+        owner.coordinator.updateSharedKeys(sharedKeys(of: owner, trips: ["t1"]))
+        owner.coordinator.reconcile(localRecords: Array(owner.local.records.values))
+        XCTAssertFalse(owner.coordinator.outgoingBatch(markInFlight: false).contains { if case .delete(.memory, _, let change) = $0 { return change.key == key }; return false })
+    }
+
     func testFavoritesArePerPersonAndNeverConflict() {
         partner.edit(SyncFixtures.favorite(media: "m1", on: true, at: 5))
         owner.edit(SyncFixtures.favorite(media: "m1", on: false, at: 6))

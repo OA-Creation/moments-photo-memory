@@ -211,6 +211,10 @@ public final class SyncCoordinator {
     /// mode that have not settled yet, with the local record sent so a hand
     /// deletion while the first save is on its way leaves a delete tombstone.
     private var savesInFlight: [SyncRecordKey: (sequence: Int, record: SyncRecord)] = [:]
+    /// First uploads that were already handed to the transport when their
+    /// records left the owner's selected share. Their acknowledgement must
+    /// immediately become a removal from the zone.
+    private var firstUploadsLeavingScope = Set<SyncRecordKey>()
     /// The zone's device list and sync format (``SyncDeviceRegistry``).
     /// When set, nothing leaves unless it ``SyncDeviceRegistry/maySend``,
     /// every save leaves stamped with the format it is written in, and a
@@ -976,6 +980,8 @@ public final class SyncCoordinator {
         scopeKeys = keys
         sharedKeys = keys.union(unplaced)
         let diff = SharingScopeResolver.difference(old: oldScope, new: keys)
+        firstUploadsLeavingScope.formUnion(oldScope.subtracting(keys).filter { savesInFlight[$0] != nil && !state.hasBase(for: $0) })
+        firstUploadsLeavingScope.subtract(keys)
         for key in diff.upload where !state.hasBase(for: key) {
             if let record = local.record(for: key), accounts.canEdit(record) {
                 enqueuePendingSave(key)
@@ -1756,6 +1762,12 @@ public final class SyncCoordinator {
                     discardPending(change.key)
                     continue
                 }
+                // A queued first upload may have outlived the selected-trip
+                // scope that originally authorized it.
+                if database == .privateDatabase, space == .shared, let sharedKeys, !sharedKeys.contains(change.key) {
+                    discardPending(change.key)
+                    continue
+                }
                 guard var record = local.record(for: change.key) else {
                     discardPending(change.key)
                     // His trip vanished here with an edit still queued: it comes back.
@@ -1793,7 +1805,7 @@ public final class SyncCoordinator {
                 named.fields[SyncSchema.idField] = .string(wire.id)
                 if let format { named = SyncFormat.stamped(named, format: format) }
                 let entry = state.baseEntry(for: change.key)
-                if isPhoneMode, markInFlight { sending.append((change, record)) }
+                if markInFlight { sending.append((change, record)) }
                 batch.append(.save(
                     named,
                     recordName: entry?.recordName ?? makeRecordName(type: wire.type, wireID: wire.id),
@@ -1846,6 +1858,7 @@ public final class SyncCoordinator {
 
     /// The server stored the record. `serverRecord` is what it now holds.
     public func didSave(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) {
+        let wasFirstUpload = !state.hasBase(for: change.key)
         let accepted = accounts.fromWire(decodeID(serverRecord))
         if let sent = savesInFlight[change.key], sent.sequence == change.sequence {
             // Only this phone's confirmed edit may advance a pinned removal.
@@ -1863,6 +1876,9 @@ public final class SyncCoordinator {
         removalWriter?.noteRemovalInput(change.key, record: serverRecord)
         markPendingSent(change, allowThrottle: true)
         state.setBase(accepted, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
+        if (firstUploadsLeavingScope.remove(change.key) != nil || wasFirstUpload), sharedKeys?.contains(change.key) == false {
+            enqueuePendingDelete(change.key)
+        }
     }
 
     public func didDelete(_ change: SyncPendingChange) {
