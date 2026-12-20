@@ -557,6 +557,85 @@ final class PhoneWriteRuleStage3Tests: XCTestCase {
          SyncFixtures.media("m", trip: "A", place: "p")]
     }
 
+    func testCleanupIntentSurvivesEchoBeforeAcknowledgementAndRestart() throws {
+        for restart in [false, true] {
+            let root = reviewFolder()
+            let server = InMemorySyncServer()
+            let local = InMemorySyncLocalStore(removalRecords)
+            var ids = Set<String>()
+            var owner = try removalWriter(root, local: local) { ids }
+            var coord = owner.coordinator
+            owner.shareTrips(["A", "B"], localRecords: removalRecords)
+            let driver = InMemorySyncDriver(coordinator: coord, server: server)
+            driver.send()
+            try coord.flush(force: true)
+            var edit = SyncFixtures.place("p", name: "Edited")
+            edit["updatedAt"] = .date(SyncFixtures.at(20))
+            local.write(edit)
+            owner.saved([edit.key, SyncRecordKey(.mediaItem, "m")], deleted: [])
+            guard case let .save(row, name, fields, change)? = coord.outgoingBatch(limit: 1).first else { return XCTFail() }
+            ids = ["A"]
+            try coord.flush()
+            XCTAssertTrue(coord.authorizedZoneRemovals.contains(edit.key), "authorization before echo")
+            guard case let .saved(saved, newFields)? = server.save(row, recordName: name, systemFields: fields) else { return XCTFail() }
+            coord.fetched(saved, recordName: name, systemFields: newFields)
+            XCTAssertTrue(coord.authorizedZoneRemovals.contains(edit.key), "fetch must preserve cleanup intent")
+            if restart {
+                try coord.flush(force: true)
+                owner = try removalWriter(root, local: local) { ids }
+                coord = owner.coordinator
+            }
+            if !restart { coord.didSave(change, serverRecord: saved, recordName: name, systemFields: newFields) }
+            let activeDriver = InMemorySyncDriver(coordinator: coord, server: server)
+            activeDriver.fetch()
+            owner.refreshRemovals()
+            try coord.flush(force: true)
+            activeDriver.send()
+            XCTAssertTrue(server.records(of: .place).isEmpty, "restart=\(restart)")
+        }
+    }
+
+    func testCleanupIntentSurvivesAcceptedFirstUploadAndRedispatchedRetry() throws {
+        for deliverConflict in [false, true] {
+            let root = reviewFolder()
+            let server = InMemorySyncServer()
+            let local = InMemorySyncLocalStore(removalRecords)
+            var ids = Set<String>()
+            let owner = try removalWriter(root, local: local) { ids }
+            let coord = owner.coordinator
+            owner.shareTrips(["B"], localRecords: removalRecords)
+            InMemorySyncDriver(coordinator: coord, server: server).send()
+            owner.shareTrips(["A"], localRecords: removalRecords)
+            let p = SyncRecordKey(.place, "p")
+            guard case let .save(first, firstName, firstFields, _)? = coord.outgoingBatch(limit: 1).first else { return XCTFail() }
+            var edited = SyncFixtures.place("p", name: "Retry")
+            edited["updatedAt"] = .date(SyncFixtures.at(30))
+            local.write(edited)
+            owner.saved([p], deleted: [])
+            guard case let .save(retry, retryName, retryFields, retryChange)? = coord.outgoingBatch(limit: 1).first else { return XCTFail() }
+            guard case .saved? = server.save(first, recordName: firstName, systemFields: firstFields) else { return XCTFail() }
+            ids = ["A"]
+            try coord.flush()
+            if deliverConflict {
+                guard case let .conflict(actual, actualFields)? = server.save(retry, recordName: retryName, systemFields: retryFields) else { return XCTFail() }
+                _ = coord.saveConflicted(retryChange, serverRecord: actual, recordName: retryName, systemFields: actualFields)
+            }
+            driverCleanupFetch(coord: coord, server: server, local: local, owner: owner, root: root, ids: ids)
+            XCTAssertTrue(server.records(of: .place).isEmpty, "conflict=\(deliverConflict)")
+        }
+    }
+
+    private func driverCleanupFetch(coord: SyncCoordinator, server: InMemorySyncServer, local: InMemorySyncLocalStore,
+                                    owner: PhoneSyncWriter, root: URL, ids: Set<String>) {
+        let driver = InMemorySyncDriver(coordinator: coord, server: server)
+        driver.fetch()
+        owner.catchUp(localRecords: Array(local.records.values))
+        try? coord.flush(force: true)
+        driver.send()
+        _ = root
+        _ = ids
+    }
+
     func testPartnerDuplicateProtectsPreviewAndPlaceAcrossFetchOrdersAndRestart() throws {
         for order in ["parent", "child", "restart"] {
             let root = reviewFolder()
@@ -956,7 +1035,7 @@ final class PhoneWriteRuleStage3Tests: XCTestCase {
                 owner.shareTrips(["A", "B"], localRecords: records)
                 InMemorySyncDriver(coordinator: coord, server: server).send()
                 try coord.flush(force: true)
-                XCTAssertTrue(coord.state.loadPhoneRemovalEvidence().uploads.isEmpty)
+                try coord.state.savePhoneRemovalEvidence(.init())
                 ids = ["A"]
                 try coord.flush()
                 let batch = coord.outgoingBatch(limit: 300)

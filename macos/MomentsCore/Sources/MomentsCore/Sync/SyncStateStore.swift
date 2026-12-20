@@ -670,6 +670,7 @@ public final class SyncStateStore {
         struct Upload: Codable, Equatable {
             let sequence: Int
             let digest: UInt64
+            var digests: Set<UInt64>? = nil
         }
         struct PartnerPhoto: Codable, Equatable {
             let recordName: String
@@ -677,6 +678,10 @@ public final class SyncStateStore {
         }
         var epoch: Int64 = 0
         var uploads: [SyncRecordKey: Upload] = [:]
+        // A cleanup intent is durable even while the server version is
+        // unknown. It is cleared only by a retained reference, a proven
+        // independent replacement, or a confirmed zone delete.
+        var cleanupIntents: [SyncRecordKey: UInt64]? = nil
         var partnerPhotos: [String: PartnerPhoto] = [:]
         var removedPhotos: [String: String] = [:]
     }
@@ -687,7 +692,7 @@ public final class SyncStateStore {
 
     func savePhoneRemovalEvidence(_ evidence: PhoneRemovalEvidence) throws {
         let name = "phone-removal-evidence.json"
-        if evidence.uploads.isEmpty && evidence.partnerPhotos.isEmpty && evidence.removedPhotos.isEmpty {
+        if evidence.uploads.isEmpty && evidence.partnerPhotos.isEmpty && evidence.removedPhotos.isEmpty && evidence.cleanupIntents?.isEmpty != false {
             try removeIfPresent(folder.appendingPathComponent(name))
         } else {
             try save(evidence, to: name)

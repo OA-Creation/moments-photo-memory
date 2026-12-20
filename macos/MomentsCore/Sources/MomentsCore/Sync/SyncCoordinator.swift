@@ -1826,6 +1826,11 @@ public final class SyncCoordinator {
                 ))
             }
         }
+        if batch.contains(where: { if case .delete = $0 { return true }; return false }) {
+            // The cleanup intent must reach disk before a deletion can reach
+            // CloudKit, even when this callback is the first observed flush.
+            do { try removalWriter?.flushRemovalEvidence() } catch { return [] }
+        }
         if !sending.isEmpty {
             // A failed write leaves the queue intact and nothing in flight.
             do { try removalWriter?.recordDispatch(sending) } catch { return [] }
@@ -1850,6 +1855,7 @@ public final class SyncCoordinator {
                 removalLinksDirty = true
             }
             savesInFlight.removeValue(forKey: change.key)
+            removalWriter?.recordSaveAcknowledged(change.key)
         }
         removalWriter?.noteRemovalInput(change.key, record: serverRecord)
         markPendingSent(change, allowThrottle: true)
@@ -1858,6 +1864,7 @@ public final class SyncCoordinator {
 
     public func didDelete(_ change: SyncPendingChange) {
         savesInFlight.removeValue(forKey: change.key)
+        removalWriter?.recordConfirmedRemoval(change.key)
         if authorizedZoneRemovals.contains(change.key) {
             removalWriter?.recordRemovedPhoto(change.key)
         }
