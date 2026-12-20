@@ -41,7 +41,11 @@ final class PartnerNotifierTranslationTests: XCTestCase {
         let contents = await PartnerNotifier.prepareContents(
             for: [.single(arrival)], partner: "Sam", defaults: defaults, timeout: .seconds(1), bridge: bridge
         )
-        XCTAssertEqual(contents, [PartnerNotifier.Content(title: "Sam wrote a memory", body: "今天在湖边散步非常开心。", memoryID: "mem-1")])
+        XCTAssertEqual(contents, [PartnerNotifier.Content(
+            title: String(localized: "\("Sam") wrote a memory"),
+            body: "今天在湖边散步非常开心。",
+            memoryID: "mem-1"
+        )])
         XCTAssertEqual(engine.batchCallCount, 1)
 
         // Repeat hits L0 TranslationCache with zero additional engine calls.
@@ -101,7 +105,7 @@ final class PartnerNotifierTranslationTests: XCTestCase {
         let contents = await PartnerNotifier.prepareContents(
             for: [.single(arrival)], partner: "Lukas", defaults: defaults, timeout: .seconds(1), bridge: bridge
         )
-        XCTAssertEqual(contents.first?.title, "Lukas wrote a memory")
+        XCTAssertEqual(contents.first?.title, String(localized: "\("Lukas") wrote a memory"))
         let body = contents.first?.body ?? ""
         XCTAssertTrue(body.contains("Lukas") && body.contains("小满"))
         XCTAssertFalse(body.contains("WRONG-LUKAS") || body.contains("WRONG-NICK"))
@@ -124,7 +128,7 @@ final class PartnerNotifierTranslationTests: XCTestCase {
         let longEngine = T5StubEngine { _ in String(repeating: "在湖边喝咖啡看夕阳", count: 30) + "\n第二行" }
         let longBridge = makeBridge(engine: longEngine)
         let summary = await PartnerNotifier.prepareContents(for: [.summary(count: 6)], partner: "Sam", defaults: defaults, bridge: longBridge)
-        XCTAssertEqual(summary.first?.body, "Open Moments to see them.")
+        XCTAssertEqual(summary.first?.body, String(localized: "Open Moments to see them."))
         XCTAssertEqual(longEngine.batchCallCount, 0)
 
         let shortened = await PartnerNotifier.translatedBody(for: "Heute haben wir am See einen langen Spaziergang gemacht.", defaults: defaults, bridge: longBridge)
@@ -217,7 +221,7 @@ final class PartnerNotifierTranslationTests: XCTestCase {
             for: [.single(arrival)], partner: "Lina", defaults: defaults, bridge: bridge
         )
         XCTAssertEqual(contents, [PartnerNotifier.Content(
-            title: "Lina shared a photo",
+            title: String(localized: "\("Lina") shared a photo", table: "Recent"),
             body: "海边晚霞把整条街染暖了。",
             memoryID: nil,
             dailyMomentID: "dm-tr-1"
