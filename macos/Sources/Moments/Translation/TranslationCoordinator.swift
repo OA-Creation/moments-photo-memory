@@ -989,7 +989,7 @@ final class TranslationCoordinator {
             _ = storeOverride(
                 refined,
                 forSourceText: input.text,
-                glossary: glossary,
+                glossary: input.glossary,
                 sourceKind: input.sourceKind,
                 expectedCacheGeneration: requestCacheGeneration
             )
