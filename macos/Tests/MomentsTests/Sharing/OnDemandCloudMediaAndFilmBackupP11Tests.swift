@@ -245,6 +245,11 @@ final class OnDemandCloudMediaAndFilmBackupP11Tests: XCTestCase {
         let ownBackend = MockOnDemandCloudBackend(storageFolder: folder.appending(path: "cloud-own", directoryHint: .isDirectory))
         let sharedBackend = MockOnDemandCloudBackend(storageFolder: folder.appending(path: "cloud-shared", directoryHint: .isDirectory))
 
+        let tripID = CKRecord.ID(recordName: SyncRecordName.make(type: .trip, id: "trip-shared"), zoneID: sharedZone)
+        let trip = CKRecord(recordType: SyncRecordType.trip.rawValue, recordID: tripID)
+        trip[SyncSchema.idField] = "trip-shared" as NSString
+        sharedBackend.seed(trip)
+
         let filmRoot = folder.appending(path: "Moments Films", directoryHint: .isDirectory)
         let filmFolder = FilmFolder(root: filmRoot)
         let mp4Payload = Data("synthetic-chapter-film-mp4-data".utf8)
@@ -295,7 +300,7 @@ final class OnDemandCloudMediaAndFilmBackupP11Tests: XCTestCase {
         // Second scan skips already-uploaded films.
         let secondCount = await director.syncUnsyncedFilmsToCloud { $0 == "trip-shared" }
         XCTAssertEqual(secondCount, 0)
-        XCTAssertEqual(sharedBackend.metadataCallCount, 1)
+        XCTAssertEqual(sharedBackend.metadataCallCount, 3, "Initial film and Trip check, then one film probe")
         XCTAssertEqual(sharedBackend.fetchCallCount, 0)
         XCTAssertEqual(sharedBackend.savedRecords.count, 1)
 
@@ -512,12 +517,17 @@ private final class MockOnDemandCloudBackend: OnDemandCloudMediaBackend, @unchec
         }
     }
 
+    func seed(_ record: CKRecord) {
+        state.withLock { $0.recordsByID[record.recordID] = record }
+    }
+
     func filmMetadata(with id: CKRecord.ID) async throws -> CKRecord? {
         state.withLock { state in
             state.metadataCallCount += 1
             guard let record = state.recordsByID[id] else { return nil }
             let metadata = CKRecord(recordType: record.recordType, recordID: id)
             metadata["updatedAt"] = record["updatedAt"]
+            metadata[SyncSchema.idField] = record[SyncSchema.idField]
             return metadata
         }
     }
