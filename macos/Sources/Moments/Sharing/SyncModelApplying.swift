@@ -15,12 +15,14 @@ struct SyncModelApplier {
     final class BatchLookupIndex {
         private let queriedMediaIDs: Set<String>
         private let queriedTripIDs: Set<String>
+        private let incomingMediaOwners: [String: String]
         private(set) var mediaByID: [String: MediaItem]
         private(set) var tripsByID: [String: Trip]
 
         init(records: [SyncRecord], accounts: SyncAccountMap, context: ModelContext) throws {
             var mediaIDs = Set<String>()
             var tripIDs = Set<String>()
+            var incomingMediaOwners: [String: String] = [:]
             for wireRecord in records {
                 var identifiedRecord = wireRecord
                 if let id = wireRecord.fields[SyncSchema.idField]?.stringValue { identifiedRecord.id = id }
@@ -28,6 +30,9 @@ struct SyncModelApplier {
                 switch record.type {
                 case .mediaItem:
                     mediaIDs.insert(record.id)
+                    incomingMediaOwners[record.id] = incomingMediaOwners[record.id]
+                        ?? record.string("ownerAccountID")
+                        ?? SyncAccountMap.localAlias
                     if let id = record.string("tripID") { tripIDs.insert(id) }
                 case .trip:
                     tripIDs.insert(record.id)
@@ -37,13 +42,60 @@ struct SyncModelApplier {
             }
             queriedMediaIDs = mediaIDs
             queriedTripIDs = tripIDs
-            mediaByID = Dictionary(uniqueKeysWithValues: try ChunkedFetch.itemsOrThrow(withIDs: mediaIDs, context: context).map { ($0.id, $0) })
+            self.incomingMediaOwners = incomingMediaOwners
+            var selectedMedia: [String: MediaItem] = [:]
+            for item in try ChunkedFetch.itemsOrThrow(withIDs: mediaIDs, context: context) {
+                guard let current = selectedMedia[item.id] else {
+                    selectedMedia[item.id] = item
+                    continue
+                }
+                selectedMedia[item.id] = Self.preferredMedia(current, item, owner: incomingMediaOwners[item.id])
+            }
+            mediaByID = selectedMedia
             tripsByID = [:]
             for chunk in ChunkedFetch.chunks(tripIDs) {
                 for trip in try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { chunk.contains($0.id) })) {
-                    tripsByID[trip.id] = trip
+                    if let current = tripsByID[trip.id] {
+                        tripsByID[trip.id] = Self.preferredTrip(current, trip)
+                    } else {
+                        tripsByID[trip.id] = trip
+                    }
                 }
             }
+        }
+
+        /// The old `fetchLimit = 1` lookup had no sort. Across duplicate
+        /// public IDs, keep the incoming owner's copy first, then a live row,
+        /// then the newest revision, then the stable persistent-ID order.
+        private static func preferredMedia(_ lhs: MediaItem, _ rhs: MediaItem, owner: String?) -> MediaItem {
+            if let owner {
+                let lhsOwns = ownerKey(lhs) == owner
+                let rhsOwns = ownerKey(rhs) == owner
+                if lhsOwns != rhsOwns { return lhsOwns ? lhs : rhs }
+            }
+            if (lhs.deletedAt == nil) != (rhs.deletedAt == nil) {
+                return lhs.deletedAt == nil ? lhs : rhs
+            }
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt ? lhs : rhs }
+            return persistentID(lhs) <= persistentID(rhs) ? lhs : rhs
+        }
+
+        private static func ownerKey(_ item: MediaItem) -> String? {
+            if let owner = item.ownerAccountID { return owner }
+            // SyncSchema treats a missing owner as local. A zone-only row
+            // still has no owner key because `isOwnPhoto` rejects it.
+            return SyncModelCoding.isOwnPhoto(item) ? SyncAccountMap.localAlias : nil
+        }
+
+        /// Trips have no owner or tombstone. Prefer the freshest row, with a
+        /// stable persistent-ID tie-break for an otherwise unordered fetch.
+        private static func preferredTrip(_ lhs: Trip, _ rhs: Trip) -> Trip {
+            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt ? lhs : rhs }
+            return persistentID(lhs) <= persistentID(rhs) ? lhs : rhs
+        }
+
+        private static func persistentID(_ item: any PersistentModel) -> String {
+            String(describing: item.persistentModelID)
         }
 
         func media(_ id: String) -> MediaItem? { mediaByID[id] }
