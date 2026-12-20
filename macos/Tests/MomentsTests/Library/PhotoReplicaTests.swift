@@ -624,6 +624,37 @@ final class PhotoReplicaTests: XCTestCase {
         }
     }
 
+    func testFaceBurstPreservesSearchAndSettlesEveryChangedFace() async throws {
+        let context = try makeContext()
+        let photos = try makeLibrary(context: context, count: 60)
+        let store = makeStore(context: context)
+        let replica = store.photoReplica
+        var ready = await waitUntil { replica.isCurrent }
+        XCTAssertTrue(ready)
+        let faces = try context.fetch(FetchDescriptor<FaceObservation>())
+        XCTAssertGreaterThan(faces.count, 3)
+        let threshold = PhotoReplica.fullReadThreshold
+        let limit = PhotoReplica.changeLogLimit
+        PhotoReplica.fullReadThreshold = 3
+        PhotoReplica.changeLogLimit = 3
+        defer {
+            PhotoReplica.fullReadThreshold = threshold
+            PhotoReplica.changeLogLimit = limit
+        }
+        let from = replica.generation
+        photos[1].title = "Synthetic lighthouse"
+        for face in faces { face.clusterID = "synthetic-burst" }
+        try context.save()
+        ready = await waitUntil { replica.isCurrent && replica.generation > from }
+        XCTAssertTrue(ready)
+        XCTAssertNil(replica.changes(since: from), "the complete face delta exceeds the history limit")
+        try assertTablesMatchModels(store, context: context, "after the face burst")
+        let matches = LibrarySearchIndex.matchingIDs(
+            query: "lighthouse", store: store, people: [], personIndex: [:], context: context, calendar: calendar
+        )
+        XCTAssertEqual(matches, [photos[1].id])
+    }
+
     /// The change log holds at most so many ids: asked from before what it
     /// let go, it says anything may have changed.
     func testTheChangeLogLetsGoPastItsLimit() async throws {
