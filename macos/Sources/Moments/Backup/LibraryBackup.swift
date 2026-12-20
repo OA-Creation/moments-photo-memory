@@ -601,13 +601,19 @@ enum LibraryBackup {
         }
     }
 
-    /// Check the staged bytes before SQLite can replay an unrelated WAL.
+    /// Check the staged bytes before SQLite can replay an unrelated journal.
     /// Legacy SHM indexes are never staged. An empty WAL has no frames.
     private static func checkJournalMode(store: URL) throws {
         let file = try FileHandle(forReadingFrom: store)
         defer { try? file.close() }
         guard let header = try file.read(upToCount: 20), header.count == 20 else {
             throw LibraryBackupError.notABackup
+        }
+        // A completed backup never needs rollback, regardless of journal mode.
+        let journal = URL(fileURLWithPath: store.path + "-journal")
+        if let info = pathStat(at: journal) {
+            guard info.st_size == 0 else { throw LibraryBackupError.notABackup }
+            try FileManager.default.removeItem(at: journal)
         }
         let wal = URL(fileURLWithPath: store.path + "-wal")
         switch Array(header.suffix(2)) {
@@ -617,10 +623,7 @@ enum LibraryBackup {
                 try FileManager.default.removeItem(at: wal)
             }
         case [2, 2]:
-            guard isRegularFileNotSymlink(at: wal),
-                  pathStat(at: URL(fileURLWithPath: store.path + "-journal")) == nil else {
-                throw LibraryBackupError.notABackup
-            }
+            guard isRegularFileNotSymlink(at: wal) else { throw LibraryBackupError.notABackup }
         default:
             throw LibraryBackupError.notABackup
         }

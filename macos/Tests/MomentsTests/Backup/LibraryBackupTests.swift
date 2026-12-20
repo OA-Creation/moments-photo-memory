@@ -275,6 +275,59 @@ final class LibraryBackupTests: XCTestCase {
         try assertRestoreRejected(backup)
     }
 
+    func testDeleteModeBackupRejectsForeignHotJournalWithMatchingPhotoCount() throws {
+        try placeDetachedStore(["wanted"])
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
+        XCTAssertEqual(LibraryBackup.readManifest(in: backup)?.photoCount, 1)
+        let header = try Data(contentsOf: backup.appending(path: "Moments.store")).prefix(20)
+        XCTAssertEqual(header.suffix(2), Data([1, 1]))
+
+        let source = folder.appending(path: "other/Moments.store")
+        let container = try MomentsPersistence.makeContainer(url: source)
+        container.mainContext.insert(MediaItem(id: "stray"))
+        try container.mainContext.save()
+        let foreign = folder.appending(path: "foreign.sqlite")
+        try LibraryBackup.copyDatabase(from: source, to: foreign)
+        XCTAssertEqual(LibraryBackup.countRows(in: foreign).photos, 1)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(foreign.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "BEGIN IMMEDIATE; UPDATE ZMEDIAITEM SET ZID = 'pending'", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_changes(db), 1)
+        XCTAssertEqual(sqlite3_db_cacheflush(db), SQLITE_OK)
+        let journal = backup.appending(path: "Moments.store-journal")
+        try FileManager.default.copyItem(at: folder.appending(path: "foreign.sqlite-journal"), to: journal)
+        XCTAssertEqual(sqlite3_exec(db, "ROLLBACK", nil, nil, nil), SQLITE_OK)
+        let bytes = try Data(contentsOf: journal)
+        XCTAssertEqual(bytes.prefix(8), Data([0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]))
+
+        try assertRestoreRejected(backup)
+        XCTAssertEqual(try storedIDs(at: location.storeURL), ["wanted"])
+        XCTAssertEqual(try Data(contentsOf: journal), bytes)
+    }
+
+    func testEmptyRollbackJournalIsDiscardedOnlyFromStaging() throws {
+        try restoreWithEmptyRollbackJournal(walMode: false)
+    }
+
+    func testWALSnapshotIgnoresEmptyRollbackJournal() throws {
+        try restoreWithEmptyRollbackJournal(walMode: true)
+    }
+
+    private func restoreWithEmptyRollbackJournal(walMode: Bool) throws {
+        try placeDetachedStore(["wanted"])
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
+        if walMode { try currentWALSnapshot("wanted", in: backup) }
+        let journal = backup.appending(path: "Moments.store-journal")
+        try Data().write(to: journal)
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults))
+        XCTAssertNil(notice.failure)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: location.storeURL.path + "-journal"))
+        XCTAssertEqual(try storedIDs(at: location.storeURL), ["wanted"])
+        XCTAssertEqual(try Data(contentsOf: journal), Data())
+    }
+
     func testDeleteModeBackupRejectsUnrelatedWALWithMatchingPhotoCount() throws {
         try placeDetachedStore(["wanted"])
         let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
