@@ -278,8 +278,7 @@ public final class SyncCoordinator {
     /// Drop only the exact stale save observed by a send pass. A newer delete
     /// for the same key must survive an ownership recheck.
     private func discardPendingSaveIfCurrent(_ change: SyncPendingChange) {
-        guard change.operation == .save, let current = pending.pending(change.key),
-              current.operation == .save, current.sequence == change.sequence else { return }
+        guard change.operation == .save, pending.pending(change.key) == change else { return }
         discardPending(change.key)
     }
 
@@ -900,7 +899,13 @@ public final class SyncCoordinator {
                       Self.comparable(record).digest == Self.comparable(base).digest {
                 continue
             }
-            consider(record)
+            // A rejected scope addition can reach this loop with a stale
+            // snapshot and no pending entry. Do not undo the live decision.
+            if space == .shared, record.type.spec.ownership != .shared {
+                if let live = local.record(for: record.key) { consider(live) }
+            } else {
+                consider(record)
+            }
         }
         // While catching up after a restore, the zone is not all here yet:
         // whether a record deleted here leaves the zone, or is only let go
@@ -1045,7 +1050,7 @@ public final class SyncCoordinator {
         scopeKeys = keys
         sharedKeys = keys.union(unplaced)
         let diff = SharingScopeResolver.difference(old: oldScope, new: keys)
-        var additions: [SyncRecordKey: SyncRecord] = [:]
+        var sharedAdditions = Set<SyncRecordKey>()
         if reuse {
             let uploads = Set(diff.upload)
             let incremental = memoryChanges.map { changed in
@@ -1059,8 +1064,8 @@ public final class SyncCoordinator {
                 let key = record.key
                 // Previews can be substituted zone bases. Never use those
                 // as evidence that a local file exists.
-                if uploads.contains(key), key.type != .previewAsset,
-                   additions.updateValue(record, forKey: key) != nil {
+                if uploads.contains(key), key.type != .previewAsset, key.type.spec.ownership == .shared,
+                   !sharedAdditions.insert(key).inserted {
                     duplicates.insert(key)
                 }
                 // Other types can be derived from decisions or external
@@ -1077,17 +1082,18 @@ public final class SyncCoordinator {
             // Two rows can share an ID. Preserve point lookup semantics
             // and compare both rows whenever the snapshot is ambiguous.
             for key in duplicates {
-                additions[key] = nil
+                sharedAdditions.remove(key)
                 comparedRows[key] = nil
                 unchanged[key] = nil
             }
             if incremental { report?(unchanged) }
         }
         for key in diff.upload where !state.hasBase(for: key) {
-            // A snapshot can find new keys cheaply, but only the live row may
-            // authorize its save. Ownership can change between the snapshot
-            // and this scope transition.
-            if let record = local.record(for: key), accounts.canEdit(record) {
+            // Only schema-level shared ownership is independent of row
+            // contents. Every other addition needs the current author.
+            if sharedAdditions.contains(key) {
+                enqueuePendingSave(key)
+            } else if let record = local.record(for: key), accounts.canEdit(record) {
                 enqueuePendingSave(key)
             }
         }
@@ -1873,14 +1879,7 @@ public final class SyncCoordinator {
                     continue
                 }
                 guard record.type.spaces.contains(space) else {
-                    discardPendingSaveIfCurrent(change)
-                    continue
-                }
-                // The live row used for the payload, not its cached snapshot,
-                // is the authority for authored and per-account records.
-                // Preserve any newer delete that replaced this queued save.
-                guard accounts.canEdit(record) else {
-                    discardPendingSaveIfCurrent(change)
+                    discardPending(change.key)
                     continue
                 }
                 // Checked again as it leaves: a move of the other person's
@@ -1896,6 +1895,12 @@ public final class SyncCoordinator {
                         local.apply(kept)
                         record = kept
                     }
+                }
+                // The author can change after queueing. Check the exact
+                // shared Mac payload before translating it to wire IDs.
+                if !isPhoneMode, space == .shared, !accounts.canEdit(record) {
+                    discardPendingSaveIfCurrent(change)
+                    continue
                 }
                 // In phone mode, re-check the rule as the batch leaves: what
                 // the words rested on may have left the zone since they were
