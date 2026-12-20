@@ -2817,14 +2817,17 @@ final class OwnZoneEngineTests: XCTestCase {
         containers.append(modelFailureContainer)
         let modelFailureState = folder.appending(path: "model-failure-state")
         let modelFailurePreviews = SharedPreviewFiles(folder: folder.appending(path: "model-failure-previews"))
-        let modelFailureEngine = try CloudSyncEngine.makeForTesting(
-            container: modelFailureContainer,
-            scope: .privateDatabase,
-            zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: modelFailureState)],
-            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
-            previews: modelFailurePreviews,
-            deviceID: "dev-direct-read-model-failure"
-        )
+        func makeModelEngine() throws -> CloudSyncEngine {
+            try CloudSyncEngine.makeForTesting(
+                container: modelFailureContainer,
+                scope: .privateDatabase,
+                zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: modelFailureState)],
+                accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+                previews: modelFailurePreviews,
+                deviceID: "dev-direct-read-model-failure"
+            )
+        }
+        let modelFailureEngine = try makeModelEngine()
         var failingMemory = SyncRecord(type: .memory, id: "memory-failure")
         failingMemory[SyncSchema.idField] = .string(failingMemory.id)
         failingMemory[SyncSchema.formatField] = .int(1)
@@ -2858,17 +2861,32 @@ final class OwnZoneEngineTests: XCTestCase {
         )
         XCTAssertFalse(modelFailed)
         XCTAssertEqual(try Data(contentsOf: modelToken.url), Data("model-old".utf8))
-        XCTAssertEqual(modelFailureArrivals.withLock { $0.flatMap { $0 }.count }, 1,
-                       "a committed sibling arrival must survive a later model apply failure")
-        await modelFailureEngine.testSetInjectApplyError(nil)
-        let modelRetried = await modelFailureEngine.testApplyDirectReadPage(
-            zoneID: zoneID,
-            modifications: [memoryRecord, failingMemoryRecord],
-            tokenData: Data("model-retry".utf8)
-        )
-        XCTAssertTrue(modelRetried)
-        XCTAssertEqual(modelFailureArrivals.withLock { $0.flatMap { $0 }.count }, 2,
-                       "retrying the mixed page must announce the failed record once without duplicating its sibling")
+        func receivedIDs() -> [String] {
+            modelFailureArrivals.withLock { $0.flatMap { $0 }.map(\.recordID) }
+        }
+        XCTAssertEqual(receivedIDs(), [memory.id])
+        let failedKey = SyncRecordKey(.memory, failingMemory.id)
+        XCTAssertFalse(try SyncStateStore(folder: modelFailureState).hasBase(for: failedKey))
+        // The after-work hook left a persisted row. Give it incomplete text
+        // so the retry must actually run the applier to pass.
+        let check = ModelContext(modelFailureContainer)
+        let partial = try XCTUnwrap(check.fetch(FetchDescriptor<Memory>()).first { $0.id == failingMemory.id })
+        partial.text = "partial"
+        try check.save()
+
+        let replay = try makeModelEngine()
+        await replay.setArrivalsHandler { batch in modelFailureArrivals.withLock { $0.append(batch) } }
+        await replay.testCompleteFetchPass(forZoneID: zoneID)
+        for _ in 0..<2 {
+            let succeeded = await replay.testApplyDirectReadPage(
+                zoneID: zoneID, modifications: [memoryRecord, failingMemoryRecord], tokenData: Data("model-new".utf8)
+            )
+            XCTAssertTrue(succeeded)
+            XCTAssertEqual(receivedIDs(), [memory.id, failingMemory.id])
+        }
+        let rows = try ModelContext(modelFailureContainer).fetch(FetchDescriptor<Memory>())
+        XCTAssertEqual(rows.first { $0.id == failingMemory.id }?.text, "failed model apply")
+        XCTAssertEqual(try Data(contentsOf: modelToken.url), Data("model-new".utf8))
     }
 }
 
