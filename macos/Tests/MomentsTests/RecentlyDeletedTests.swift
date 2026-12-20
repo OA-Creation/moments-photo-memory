@@ -8,6 +8,11 @@ import MomentsCore
 final class RecentlyDeletedTests: XCTestCase {
     private let day: TimeInterval = 86_400
 
+    private final class ContextBox: @unchecked Sendable {
+        let context: ModelContext
+        init(_ context: ModelContext) { self.context = context }
+    }
+
     // MARK: Migration
 
     func testFrozenV7StoreOpensWithDeletionFieldsEmpty() throws {
@@ -227,6 +232,77 @@ final class RecentlyDeletedTests: XCTestCase {
         try context.save()
         XCTAssertTrue(FileManager.default.fileExists(atPath: preview.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: ownAudio.path))
+    }
+
+    func testBackgroundSaveCompletesPurgeCleanupExactlyOnce() async throws {
+        try checkTempStorage()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("moments-bg-purge-\(UUID().uuidString)", isDirectory: true)
+        guard folder.standardizedFileURL.path.hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path) else {
+            XCTFail("Synthetic store must be in the temporary directory"); return
+        }
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let container = try MomentsPersistence.makeContainer(url: folder.appendingPathComponent("Moments.store"))
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let item = MediaItem(id: "background-purge", source: .photos, title: "Synthetic")
+        item.photosLocalIdentifier = "background-photos-id"
+        let voice = VoiceMemory(id: "background-voice", mediaID: item.id, durationSeconds: 3, byteCount: 3, audioSHA256: String(repeating: "e", count: 64))
+        context.insert(item)
+        context.insert(voice)
+        try context.save()
+        RecentlyDeleted.moveToTrash([item], now: Date(timeIntervalSince1970: 1_700_000_000), context: context)
+        let previews = SharedPreviewFiles(folder: folder.appendingPathComponent("SharedPreviews", isDirectory: true))
+        let preview = try previews.write(Data([1, 2, 3]), mediaID: item.id)
+        let audio = try seedAudio(voice.id)
+        let thumbnailDirectory = try XCTUnwrap(ThumbnailCache.diskCacheDirectory)
+        guard thumbnailDirectory.resolvingSymlinksInPath().path.hasPrefix(FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/") else {
+            XCTFail("Thumbnail fixture must be in a temporary folder"); return
+        }
+        let thumbnail = thumbnailDirectory.appendingPathComponent("\(item.id)-24x24.jpg")
+        try FileManager.default.createDirectory(at: thumbnailDirectory, withIntermediateDirectories: true)
+        try Data([6, 7, 8]).write(to: thumbnail)
+        addTeardownBlock { try? FileManager.default.removeItem(at: thumbnail) }
+
+        let decisions = LibraryDecisions.shared
+        let priorRemoved = decisions.object(forKey: PhotosRemovedInMoments.key)
+        let priorDeleted = decisions.object(forKey: PhotosDeletedWithPhotos.key)
+        defer {
+            SaveProblems.guard.injectFailure = nil
+            SaveProblems.shared.tryAgain()
+            decisions.set(priorRemoved, forKey: PhotosRemovedInMoments.key)
+            decisions.set(priorDeleted, forKey: PhotosDeletedWithPhotos.key)
+        }
+        SaveProblems.guard.injectFailure = { site in
+            site.contains("RecentlyDeleted.swift") ? NSError(domain: "SyntheticSaveFailure", code: 1) : nil
+        }
+        XCTAssertEqual(RecentlyDeleted.deletePermanently([item], context: context, previewFiles: previews), 0)
+        SaveProblems.guard.injectFailure = nil
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preview.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audio.path))
+
+        let box = ContextBox(context)
+        try await Task.detached { try box.context.save() }.value
+        let cleanupObserved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !FileManager.default.fileExists(atPath: preview.path)
+                && !FileManager.default.fileExists(atPath: audio.path)
+                && !FileManager.default.fileExists(atPath: thumbnail.path)
+                && PhotosRemovedInMoments.identifiers().contains("background-photos-id")
+        }, object: nil)
+        await fulfillment(of: [cleanupObserved], timeout: 5)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: preview.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: audio.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: thumbnail.path))
+        XCTAssertTrue(PhotosRemovedInMoments.identifiers().contains("background-photos-id"))
+        XCTAssertFalse(PhotosDeletedWithPhotos.identifiers().contains("background-photos-id"))
+
+        try Data([4]).write(to: preview)
+        try Data([5]).write(to: audio)
+        try Data([6]).write(to: thumbnail)
+        context.insert(MediaItem(id: "background-unrelated-save", title: "Other"))
+        try context.save()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preview.path), "cleanup must not run a second time")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: audio.path), "cleanup must not run a second time")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: thumbnail.path), "cleanup must not run a second time")
     }
 
     func testPhotosDeletionProtectsTranscriptOnlyAndPendingVoiceMemories() throws {

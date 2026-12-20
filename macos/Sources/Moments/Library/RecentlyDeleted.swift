@@ -21,21 +21,31 @@ enum RecentlyDeleted {
         let finish: @MainActor () -> Void
     }
 
+    private struct SavedDeletion: @unchecked Sendable {
+        let context: ModelContext
+        let deleted: Set<PersistentIdentifier>
+    }
+
     @MainActor private static var pending: [PendingCleanup] = []
     @MainActor private static let saveObserver = NotificationCenter.default.addObserver(
         forName: ModelContext.didSave, object: nil, queue: nil
     ) { note in
-        guard Thread.isMainThread, let context = note.object as? ModelContext else { return }
-        MainActor.assumeIsolated {
-            let batch = pending.filter { $0.context === context }
-            pending.removeAll { $0.context == nil || $0.context === context }
-            guard !batch.isEmpty else { return }
-            let key = ModelContext.NotificationKey.deletedIdentifiers
-            let value = note.userInfo?[key] ?? note.userInfo?[key.rawValue]
-            let deleted = value as? Set<PersistentIdentifier> ?? Set(value as? [PersistentIdentifier] ?? [])
-            for cleanup in batch where cleanup.photos.isSubset(of: deleted) {
-                cleanup.finish()
-            }
+        guard let context = note.object as? ModelContext else { return }
+        let key = ModelContext.NotificationKey.deletedIdentifiers
+        let value = note.userInfo?[key] ?? note.userInfo?[key.rawValue]
+        let deleted = value as? Set<PersistentIdentifier> ?? Set(value as? [PersistentIdentifier] ?? [])
+        let event = SavedDeletion(context: context, deleted: deleted)
+        let deliver = { MainActor.assumeIsolated { didSave(event) } }
+        if Thread.isMainThread { deliver() }
+        else { DispatchQueue.main.async(execute: deliver) }
+    }
+
+    @MainActor
+    private static func didSave(_ event: SavedDeletion) {
+        let batch = pending.filter { $0.context === event.context }
+        pending.removeAll { $0.context == nil || $0.context === event.context }
+        for cleanup in batch where cleanup.photos.isSubset(of: event.deleted) {
+            cleanup.finish()
         }
     }
 
