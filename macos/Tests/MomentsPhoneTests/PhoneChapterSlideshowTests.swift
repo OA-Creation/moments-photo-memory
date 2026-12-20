@@ -312,6 +312,7 @@ final class PhoneChapterSlideshowTests: XCTestCase {
         model.hideControlsIfIdle()
         XCTAssertFalse(model.controlsVisible)
 
+        model.startAudio()
         // Pausing prevents auto-hide.
         model.togglePlayPause()
         XCTAssertTrue(model.controlsVisible)
@@ -325,6 +326,12 @@ final class PhoneChapterSlideshowTests: XCTestCase {
 
         model.selectTrack(.acousticGuitar)
         XCTAssertEqual(model.audioPlayer.selectedTrack, .acousticGuitar)
+        XCTAssertFalse(model.isPlaying)
+        XCTAssertEqual(backend.playedURLs.count, 1)
+        model.togglePlayPause()
+        XCTAssertTrue(model.isPlaying)
+        XCTAssertEqual(backend.playedURLs.last, player.cachedFileURL(for: .acousticGuitar))
+        XCTAssertEqual(backend.resumeCount, 0)
         XCTAssertEqual(model.audioPlayer.state, .playing(.acousticGuitar))
 
         model.selectTrack(.gentleRain)

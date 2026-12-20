@@ -642,6 +642,7 @@ struct YearRecapPDFData: Sendable {
     let photoTimeZoneOffsets: [String: Int]
     let routeStops: [TripRouteStop]
     let myName, partnerName: String
+    var selection: AnnualAlbumSelection? = nil
 }
 
 struct YearRecapPDFPreviewLine: Equatable, Sendable {
@@ -733,12 +734,13 @@ extension MemoryBookPDF {
             return (1...s.count).contains(card.month) ? s[card.month - 1] : "\(card.month)"
         }
 
+        let selection = data.selection ?? AnnualAlbumSelection(eligibleMoments, calendar: gregorian)
         var omittedPhotoCount = 0
         for card in data.recap.months {
             let monthMoments = (byMonth[card.month] ?? []).sorted(by: chronological)
             var pickedIDs: [String] = options.scope == .allWithMemories
                 ? monthMoments.compactMap { m in data.photosByID[m.id].flatMap { filteredPhoto($0, includePartner: options.includesPartnerWriting).hasMemory ? m.id : nil } }
-                : pickMonthHighlights(representativeID: card.representativePhotoID, moments: monthMoments, limit: policy.maxPhotosPerMonth)
+                : selection.picks(month: card.month, limit: policy.maxPhotosPerMonth)
             if options.scope == .allWithMemories, let cap = policy.maxTotalPhotos {
                 let remaining = max(0, cap - usedPhotoIDs.count)
                 if pickedIDs.count > remaining { omittedPhotoCount += pickedIDs.count - remaining; pickedIDs = Array(pickedIDs.prefix(remaining)) }
@@ -748,7 +750,7 @@ extension MemoryBookPDF {
             addSection(id: "month-\(year)-\(card.month)", heading: monthHeading(card),
                        date: gregorian.date(from: DateComponents(year: year, month: card.month, day: 1, hour: 12)), photoIDs: pickedIDs)
         }
-        if days.isEmpty {
+        if days.isEmpty, options.scope == .allWithMemories {
             for card in data.recap.months {
                 usedPhotoIDs.insert(card.representativePhotoID)
                 addSection(id: "month-\(year)-\(card.month)", heading: monthHeading(card),
@@ -764,7 +766,7 @@ extension MemoryBookPDF {
                     }
                     return true
                 }
-                var picked = Array(pool.prefix(policy.maxPhotosPerCollection))
+                var picked = selection.collectionPicks(pool, limit: policy.maxPhotosPerCollection)
                 picked.sort { lhs, rhs in
                     switch (momentByID[lhs], momentByID[rhs]) {
                     case let (lm?, rm?): return chronological(lm, rm)
@@ -842,7 +844,10 @@ extension MemoryBookPDF {
             Self.formattedYearBookPhotoCaption(date: date, timeZone: modeZone, placeName: place, locale: locale)
         }
 
-        let coverID = data.sources[data.recap.coverPhotoID] != nil ? data.recap.coverPhotoID : document.photos.first?.id
+        let recapCover = data.sources[data.recap.coverPhotoID] == nil ? nil : data.recap.coverPhotoID
+        let coverID = options.scope == .allWithMemories
+            ? recapCover ?? document.photos.first?.id
+            : selection.automaticCover(recap: recapCover, selected: document.photos.map(\.id))
         let includesRouteMap = options.includesFootprintsSummary && MemoryBookCollector.hasDistinctRoute(data.routeStops)
         let captionInZone: (@Sendable (Date?, Int?, String?) -> String)?
         if data.photoTimeZoneOffsets.isEmpty {
@@ -1004,19 +1009,6 @@ extension MemoryBookPDF {
             return kept
         }
         return copy
-    }
-
-    private static func pickMonthHighlights(representativeID: String, moments: [RecapMomentInput], limit: Int) -> [String] {
-        guard limit > 0 else { return [] }
-        let order = Dictionary(uniqueKeysWithValues: moments.enumerated().map { ($0.element.id, $0.offset) })
-        let ranked = moments.sorted { l, r in
-            let ls = (l.isVideo ? 0 : 30) + l.memoryCount * 16 + min(l.totalReplyCount, 3) * 4 + (l.isOwnFavorite ? 12 : 0) + (l.isPartnerFavorite ? 12 : 0) + (l.isChapterCover ? 10 : 0)
-            let rs = (r.isVideo ? 0 : 30) + r.memoryCount * 16 + min(r.totalReplyCount, 3) * 4 + (r.isOwnFavorite ? 12 : 0) + (r.isPartnerFavorite ? 12 : 0) + (r.isChapterCover ? 10 : 0)
-            return ls != rs ? ls > rs : (order[l.id] ?? 0) < (order[r.id] ?? 0)
-        }
-        var picked: [String] = order[representativeID] != nil ? [representativeID] : []
-        for m in ranked where picked.count < limit && !picked.contains(m.id) { picked.append(m.id) }
-        return picked.sorted { (order[$0] ?? 0) < (order[$1] ?? 0) }
     }
 
     private static func chronological(_ l: RecapMomentInput, _ r: RecapMomentInput) -> Bool {

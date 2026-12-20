@@ -802,6 +802,22 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
         return facts
     }
 
+    /// Only for imported burst members. Read metadata with existing access,
+    /// without requesting a photo, prompting, or persisting a new identifier.
+    func burstIdentifiers(for identifiers: [String]) -> [String: String] {
+        guard !identifiers.isEmpty, authorizationStatus.canRead else { return [:] }
+        let options = PHFetchOptions()
+        options.includeAllBurstAssets = true
+        var result: [String: String] = [:]
+        for chunk in Self.chunks(identifiers) {
+            if Task.isCancelled { break }
+            for asset in Self.collect(PHAsset.fetchAssets(withLocalIdentifiers: chunk, options: options)) {
+                result[asset.localIdentifier] = asset.burstIdentifier
+            }
+        }
+        return result
+    }
+
     public func presentLocalIdentifiers(_ identifiers: [String]) async throws -> Set<String> {
         var present = Set<String>()
         for chunk in Self.chunks(identifiers) {

@@ -12,9 +12,10 @@ final class ShareExtensionViewModel {
     private var identity: ShareExtensionIdentity?
     var chapters: [ShareExtensionChapterSummary] = []
     var partnerDisplayName = ""
-    var stagedImages: [ShareExtensionStagedImage] = []
+    private var providers: [NSItemProvider] = []
+    private(set) var selection = ShareExtensionLoad(count: 0)
     var leadPreviewImage: UIImage?
-    var expectedPhotoCount = 0
+    var expectedPhotoCount: Int { providers.count }
     var droppedOverflowCount = 0
     var isLoading = true
     var isSaving = false
@@ -22,7 +23,11 @@ final class ShareExtensionViewModel {
     var isShowingChapterPicker = false
     var errorKey: String?
 
-    var canSubmit: Bool { !isLoading && !isSaving && !isConfirmed && !stagedImages.isEmpty }
+    private var isReady: Bool { !isLoading && !isSaving && !isConfirmed }
+    var canSubmit: Bool { isReady && selection.canSubmit }
+    var canSubmitPartial: Bool { isReady && selection.canSubmitPartial }
+    var canRetry: Bool { isReady && selection.canRetry }
+
     var partnerInitial: String? {
         let t = partnerDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.first.map(String.init)
@@ -36,54 +41,58 @@ final class ShareExtensionViewModel {
     }
 
     func loadImages(from providers: [NSItemProvider]) async {
-        isLoading = true
         let clamped = ShareExtensionQueue.clampImages(providers)
-        expectedPhotoCount = clamped.kept.count
+        self.providers = clamped.kept
         droppedOverflowCount = clamped.droppedCount
-        let language = Locale.preferredLanguages.first ?? "en"
-        let batch = await Self.loadBatchOffMain(providers: clamped.kept, preferredLanguage: language)
+        selection = ShareExtensionLoad(count: clamped.kept.count)
+        await loadMissing()
+    }
+
+    func retry() async {
+        guard canRetry else { return }
+        await loadMissing()
+    }
+
+    private func loadMissing() async {
+        isLoading = true
+        errorKey = nil
+        let batch = await Self.loadBatchOffMain(providers: providers, selection: selection)
         guard !Task.isCancelled else { return }
-        stagedImages = batch.staged
-        leadPreviewImage = batch.leadPreviewJPEG.flatMap(UIImage.init(data:))
+        selection = batch
+        leadPreviewImage = batch.previewJPEG.flatMap(UIImage.init(data:))
         isLoading = false
-        if batch.staged.isEmpty { errorKey = "No photos found to save." }
+        if providers.isEmpty { errorKey = "No photos found to save." }
     }
 
     nonisolated private static func loadBatchOffMain(
         providers: [NSItemProvider],
-        preferredLanguage: String
-    ) async -> (staged: [ShareExtensionStagedImage], leadPreviewJPEG: Data?) {
+        selection: ShareExtensionLoad
+    ) async -> ShareExtensionLoad {
         let towns = ShareExtensionImageProcessor.loadShippedOfflineTowns()
-        var staged: [ShareExtensionStagedImage] = []
-        var leadPreviewJPEG: Data?
-        staged.reserveCapacity(providers.count)
-        for provider in providers {
-            if Task.isCancelled { return ([], nil) }
-            if let loaded = await ShareExtensionImageProcessor.load(
-                provider: provider,
-                needsPreview: leadPreviewJPEG == nil,
+        let language = Locale.preferredLanguages.first ?? "en"
+        var batch = selection
+        await batch.fillMissing { index, needsPreview in
+            guard let loaded = await ShareExtensionImageProcessor.load(
+                provider: providers[index],
+                needsPreview: needsPreview,
                 towns: towns,
-                preferredLanguage: preferredLanguage
-            ) {
-                staged.append(loaded.staged)
-                if leadPreviewJPEG == nil {
-                    leadPreviewJPEG = loaded.previewJPEG
-                }
-            }
+                preferredLanguage: language
+            ) else { return nil }
+            return (loaded.staged, loaded.previewJPEG)
         }
-        return (staged, leadPreviewJPEG)
+        return batch
     }
 
     @discardableResult
-    func stageToInbox(using queue: ShareExtensionQueue) -> Bool {
-        guard canSubmit else { return false }
+    func stageToInbox(using queue: ShareExtensionQueue, partial: Bool) -> Bool {
+        guard partial ? canSubmitPartial : canSubmit else { return false }
         isSaving = true; errorKey = nil
         do {
             // Bind to what was displayed, even if the app republishes during image loading.
             guard let identity, identity.permits(destination, current: queue.readContextSnapshot()?.identity) else {
                 throw CocoaError(.fileWriteNoPermission)
             }
-            _ = try queue.stageBatch(identity: identity, destination: destination, memoryText: memoryText, images: stagedImages)
+            _ = try queue.stageBatch(identity: identity, destination: destination, memoryText: memoryText, images: selection.images)
             isSaving = false; isConfirmed = true; return true
         } catch {
             isSaving = false; errorKey = "Could not save to Moments. Open Moments and try again."; return false
@@ -93,7 +102,7 @@ final class ShareExtensionViewModel {
 
 struct ShareExtensionView: View {
     @Bindable var viewModel: ShareExtensionViewModel
-    let onCancel: () -> Void, onSubmit: () -> Void
+    let onCancel: () -> Void, onRetry: () -> Void, onSubmit: (_ partial: Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -103,7 +112,9 @@ struct ShareExtensionView: View {
                 headerBar
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        previewCard; destinationSection; memoryField
+                        previewCard
+                        if viewModel.canRetry { retrySection }
+                        destinationSection; memoryField
                         if let key = viewModel.errorKey {
                             PaperStatus(.problem, String(localized: String.LocalizationValue(key), table: "Recent")).font(.footnote)
                         }
@@ -142,7 +153,7 @@ struct ShareExtensionView: View {
                 Text("Save to Moments", tableName: "Recent").font(PaperType.heading).foregroundStyle(Paper.ink)
             }
             Spacer(minLength: 8)
-            Button(action: onSubmit) {
+            Button { onSubmit(false) } label: {
                 Group { if viewModel.destination.isSendAction { Text("Send") } else { Text("Keep", tableName: "Recent") } }
                     .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                     .padding(.horizontal, 14).padding(.vertical, 7)
@@ -154,15 +165,15 @@ struct ShareExtensionView: View {
     }
 
     private var previewCard: some View {
-        let shownCount = viewModel.isLoading ? viewModel.expectedPhotoCount : viewModel.stagedImages.count
+        let shownCount = viewModel.isLoading ? viewModel.expectedPhotoCount : viewModel.selection.images.count
         return HStack(spacing: 12) {
             ZStack {
-                if let lead = viewModel.leadPreviewImage {
+                if viewModel.isLoading {
+                    WaitingIndicator().frame(width: 64, height: 48)
+                } else if let lead = viewModel.leadPreviewImage {
                     Image(uiImage: lead).resizable().scaledToFill()
                         .frame(width: 64, height: 48)
                         .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
-                } else if viewModel.isLoading {
-                    WaitingIndicator().frame(width: 64, height: 48)
                 } else {
                     RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous).fill(Paper.well).frame(width: 64, height: 48)
                 }
@@ -185,6 +196,26 @@ struct ShareExtensionView: View {
             Spacer(minLength: 0)
         }
         .paperCard(cornerRadius: PaperRadius.card, padding: 12)
+    }
+
+    private var retrySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            PaperStatus(.problem, String(localized: "\(viewModel.selection.failedCount) photos haven’t loaded yet.", table: "Recent"))
+                .font(.footnote).monospacedDigit()
+            Button(action: onRetry) { Text("Try again", tableName: "Recent") }
+                .buttonStyle(.borderedProminent)
+            if viewModel.canSubmitPartial {
+                let count = viewModel.selection.images.count
+                Button { onSubmit(true) } label: {
+                    if viewModel.destination.isSendAction {
+                        Text("Send only the \(count) loaded photos", tableName: "Recent")
+                    } else {
+                        Text("Keep only the \(count) loaded photos", tableName: "Recent")
+                    }
+                }
+                .buttonStyle(.bordered).monospacedDigit()
+            }
+        }
     }
 
     private var destinationSection: some View {

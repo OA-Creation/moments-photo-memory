@@ -165,6 +165,11 @@ Twice on 12-06 the owner's invitation failed this way ("Network Failure", NSURLE
   development zone and share at the end. Whatever goes wrong, a report is
   written and both apps are quit.
 
+To keep test builds out of Spotlight, the lab stages `Moments.app` in
+`build.noindex` inside the shared folder. On a fresh launch each helper
+removes the old `~/Applications/Moments.app` in its test account and runs
+the new copy from `~/MomentsLab.noindex/Moments.app`.
+
 ## One-time setup (on the owner's Mac)
 
 1. In the owner's own user: `python3 scripts/sharing_lab.py init`, then fill

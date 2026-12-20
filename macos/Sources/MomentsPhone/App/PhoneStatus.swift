@@ -206,7 +206,9 @@ final class PhoneStatus {
         if hasExplicitSharedTripIDs, !sharedTripIDs.contains(tripID) { return }
         unsharingTripIDs.insert(tripID)
         if let onSetTripShared { onSetTripShared(tripID, false) } else { sharing?.setTrip(tripID, shared: false) }
-        if hasExplicitSharedTripIDs, !sharedTripIDs.contains(tripID) {
+        // The live controller finishes the ledger write synchronously.
+        // A failed write leaves the trip selected and must allow retry.
+        if fixed == nil || (hasExplicitSharedTripIDs && !sharedTripIDs.contains(tripID)) {
             unsharingTripIDs.remove(tripID)
         }
     }
