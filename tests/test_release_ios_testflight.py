@@ -2,7 +2,7 @@
 
 Covers everything verifiable without hitting Apple's live services:
 - workflow triggers, permissions, pinned actions, zero caching, secret checks;
-- zero-cert automatic cloud signing, ExportOptions.plist, altool upload,
+- manual Apple Distribution signing, ExportOptions.plist, altool upload,
   always-cleanup of the temporary .p8 key;
 - hard security boundary (internal TestFlight groups only, never external
   groups or Beta App Review, and no tester assignment when internal_group
@@ -15,12 +15,18 @@ Covers everything verifiable without hitting Apple's live services:
 """
 from __future__ import annotations
 
+import base64
+import datetime
+import hashlib
 import json
+import os
 import plistlib
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -107,11 +113,7 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
             "-scheme MomentsPhone",
             "-configuration Release",
             "-destination 'generic/platform=iOS'",
-            "-allowProvisioningUpdates",
-            '-authenticationKeyPath "$ASC_KEY_PATH"',
-            '-authenticationKeyID "$ASC_KEY_ID"',
-            '-authenticationKeyIssuerID "$ASC_ISSUER_ID"',
-            "CODE_SIGN_STYLE=Automatic",
+            "CODE_SIGN_STYLE=Manual",
             "DEVELOPMENT_TEAM=$APPLE_TEAM_ID",
             "CURRENT_PROJECT_VERSION=$BUILD_NUMBER",
             "MOMENTS_PHONE_BUNDLE_ID=com.momentsphotomemory.Moments",
@@ -121,7 +123,7 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
             "MOMENTS_PHONE_ICLOUD_ENVIRONMENT=Production",
             "MOMENTS_APS_ENVIRONMENT=production",
             "<string>app-store-connect</string>",
-            "<string>automatic</string>",
+            "<string>manual</string>",
             "xcodebuild -exportArchive",
             "xcrun altool --validate-app --type ios",
             "xcrun altool --upload-app --type ios",
@@ -136,11 +138,190 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
             self.assertIn(expected, self.workflow)
 
         # Always clean up the temporary .p8 private key file.
-        cleanup_idx = self.workflow.index("Clean up temporary App Store Connect API key")
+        cleanup_idx = self.workflow.index("Clean up signing files and upload key")
         cleanup_block = self.workflow[cleanup_idx:]
         self.assertIn("if: always()", cleanup_block)
         self.assertIn("rm -f", cleanup_block)
         self.assertIn(".p8", cleanup_block)
+
+    def script(self, name):
+        step = self.workflow.split("name: " + name + "\n", 1)[1].split("\n      - ", 1)[0]
+        return extract_run_blocks(step)[0][1]
+
+    def test_dispatch_modes_and_required_secrets(self):
+        validate, release = self.workflow.split("\n  release:")
+        for flag in ("upload_testflight", "verify_signing"):
+            self.assertRegex(validate, rf"      {flag}:\n        description: .*\n        type: boolean\n        default: false")
+        self.assertNotRegex(validate, r"secrets\.\w+ }}")
+        self.assertIn("if: env.SIGN_IOS == 'false'", release)
+        self.assertIn("CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build", release)
+        self.assertLess(release.index("Verify exported IPA"), release.index("Install temporary App Store"))
+        for step in release.split("      - name: ")[1:]:
+            if "secrets.ASC_" in step:
+                self.assertIn("if: env.UPLOAD_TESTFLIGHT == 'true'", step)
+            if "secrets.IOS_" in step or "secrets.APPLE_" in step:
+                self.assertIn("if: env.SIGN_IOS == 'true'", step)
+        script = self.script("Check version alignment and required secrets")
+        version = re.search(r'MARKETING_VERSION: "?([0-9.]+)', (MACOS / "project.yml").read_text())[1]
+        flags = re.findall(r"^          (HAS_\w+):", validate, re.M)
+        self.assertEqual(len(flags), 9)
+        for event, verify, upload, missing, success in (
+            ("workflow_dispatch", "", "", "HAS_", True),
+            ("workflow_dispatch", "true", "false", "HAS_ASC_", True),
+            ("workflow_dispatch", "true", "false", "HAS_IOS_PROFILE_MOMENTS_WIDGET", False),
+            ("workflow_dispatch", "false", "true", "HAS_ASC_", False),
+            ("workflow_dispatch", "false", "true", "", True),
+            ("push", "", "", "", True),
+            ("push", "", "", "HAS_IOS_DISTRIBUTION_CERTIFICATE", False),
+        ):
+            with self.subTest(event=event, missing=missing), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "output"
+                env = dict(PATH=os.environ["PATH"], GITHUB_OUTPUT=str(output), INPUT_VERSION="",
+                           GITHUB_REF_TYPE="tag", GITHUB_REF_NAME="v" + version, EVENT_NAME=event,
+                           INPUT_VERIFY_SIGNING=verify, INPUT_UPLOAD_TESTFLIGHT=upload, INPUT_INTERNAL_GROUP="Staff")
+                env.update({key: "false" if missing and key.startswith(missing) else "true" for key in flags})
+                result = subprocess.run(["/bin/bash", "-c", script], env=env, cwd=ROOT, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if success else 1, result.stdout + result.stderr)
+                if success:
+                    values = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    uploading = event == "push" or upload == "true"
+                    self.assertEqual(values["upload_testflight"], str(uploading).lower())
+                    self.assertEqual(values["sign_ios"], str(uploading or verify == "true").lower())
+                    self.assertEqual(values["internal_group"], "Staff" if uploading else "")
+
+    def test_archive_and_export_use_only_per_target_profiles(self):
+        script = self.script("Archive and export iPhone app")
+        project = (MACOS / "project.yml").read_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = dict(PATH=os.environ["PATH"], RUNNER_TEMP=tmp, GITHUB_ENV=str(root / "env"),
+                       VERSION="1.2.3", BUILD_NUMBER="42", APPLE_TEAM_ID="TESTTEAM01")
+            profiles = {}
+            for name, target, suffix in (("PHONE", "MomentsPhone", ""), ("SHARE", "MomentsShareExtension", ".ShareExtension"),
+                                         ("WIDGET", "MomentsPhoneWidgets", ".PhoneWidgets")):
+                key = f"MOMENTS_{name}_PROFILE"
+                settings = project.split(f"\n  {target}:\n", 1)[1].split("\n  Moments", 1)[0]
+                self.assertIn(f"PROVISIONING_PROFILE_SPECIFIER: $({key})", settings)
+                env[key] = profiles["com.momentsphotomemory.Moments" + suffix] = str(uuid.uuid4())
+            stub = """
+            xcodebuild() {
+              printf '%s\\n' "$@" > "$RUNNER_TEMP/$1.args"
+              if [[ "$1" == -exportArchive ]]; then
+                mkdir -p "$export_dir"
+                touch "$export_dir/MomentsPhone.ipa"
+                cp "$export_options" "$RUNNER_TEMP/options"
+              fi
+            }
+            """
+            result = subprocess.run(["/bin/bash", "-c", stub + script], env=env, cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for command in ("archive", "-exportArchive"):
+                args = (root / (command + ".args")).read_text()
+                self.assertNotRegex(args, r"-allowProvisioning|-authenticationKey|PROVISIONING_PROFILE_SPECIFIER=")
+                if command == "archive":
+                    self.assertIn("CODE_SIGN_STYLE=Manual", args)
+                    self.assertIn("CODE_SIGN_IDENTITY=Apple Distribution", args)
+                    for key in env:
+                        if key.endswith("_PROFILE"):
+                            self.assertIn(f"{key}={env[key]}", args)
+            options = plistlib.loads((root / "options").read_bytes())
+            self.assertEqual(options["provisioningProfiles"], profiles)
+            self.assertEqual(options["teamID"], env["APPLE_TEAM_ID"])
+            self.assertEqual(options["signingCertificate"], "Apple Distribution")
+            self.assertEqual(options["signingStyle"], "manual")
+            self.assertEqual(options["method"], "app-store-connect")
+            self.assertEqual(options["destination"], "export")
+
+    def test_archive_and_ipa_reject_replaced_certificates_and_profiles(self):
+        script = self.script("Verify exported IPA, signature, entitlements and icon")
+        verifier = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ios-signing").mkdir()
+            env = dict(PATH=tmp + os.pathsep + os.environ["PATH"], RUNNER_TEMP=tmp,
+                       SIGNER_SHA1=hashlib.sha1(b"expected").hexdigest().upper())
+            for name, command in (("security", 'cat "$4"'), ("codesign", 'cp "$3/leaf" "${2#*=}0"')):
+                tool = root / name
+                tool.write_text("#!/bin/bash\n" + command + "\n")
+                tool.chmod(0o755)
+            archived = root / "Applications/MomentsPhone.app"
+            exported = root / "Payload/MomentsPhone.app"
+            for app in (archived, exported):
+                for name, suffix in (("PHONE", ""), ("SHARE", ".ShareExtension"), ("WIDGET", ".PhoneWidgets")):
+                    bundle = app if not suffix else app / "PlugIns" / (name + ".appex")
+                    bundle.mkdir(parents=True)
+                    env[f"MOMENTS_{name}_PROFILE"] = name
+                    (bundle / "leaf").write_bytes(b"expected")
+                    (bundle / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.momentsphotomemory.Moments" + suffix}))
+                    (bundle / "embedded.mobileprovision").write_bytes(plistlib.dumps({"UUID": name}))
+
+            def verify():
+                return subprocess.run(["python3", "-", str(archived.parent), str(exported)], input=verifier,
+                                      cwd=root, env=env, capture_output=True, text=True)
+
+            result = verify()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            (exported / "PlugIns/SHARE.appex/leaf").write_bytes(b"other")
+            self.assertIn("Unexpected signing certificate", verify().stderr)
+            (archived / "PlugIns/WIDGET.appex/embedded.mobileprovision").write_bytes(plistlib.dumps({"UUID": "other"}))
+            self.assertIn("Unexpected profile", verify().stderr)
+
+    def test_profile_checks_and_cleanup_after_partial_install(self):
+        install = self.script("Install Apple Distribution identity and App Store profiles")
+        cleanup = self.script("Clean up signing files and upload key")
+        app = "com.momentsphotomemory.Moments"
+        team = "TESTTEAM01"
+        for fault in ("", "expired", "team", "id", "development", "enterprise", "adhoc", "certificate", "group"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                work = root / "ios-signing"
+                env = dict(HOME=tmp, PATH=tmp + os.pathsep + os.environ["PATH"], RUNNER_TEMP=tmp,
+                           GITHUB_ENV=str(root / "env"), APPLE_TEAM_ID=team,
+                           IOS_DISTRIBUTION_CERTIFICATE="", IOS_DISTRIBUTION_CERTIFICATE_PASSWORD="",
+                           TEST_FINGERPRINT=hashlib.sha1(b"synthetic").hexdigest().upper())
+                # Stub security for both Bash and Python. Never touch the host keychain.
+                tool = root / "security"
+                tool.write_text('''#!/bin/bash
+                case "$1" in
+                  create-keychain) touch "$4" ;;
+                  find-identity) echo "1) $TEST_FINGERPRINT \\"Apple Distribution: Test\\"" ;;
+                  cms) cat "$4" ;;
+                  delete-keychain) touch "$RUNNER_TEMP/deleted" ;;
+                esac
+                ''')
+                tool.chmod(0o755)
+                for key, suffix in (("", ""), ("_SHARE", ".ShareExtension"), ("_WIDGET", ".PhoneWidgets")):
+                    ent = {"com.apple.developer.team-identifier": team, "application-identifier": team + "." + app + suffix,
+                           "get-task-allow": False, "beta-reports-active": True,
+                           "com.apple.security.application-groups": ["group." + app],
+                           "aps-environment": "production", "com.apple.developer.icloud-services": ["CloudKit"],
+                           "com.apple.developer.icloud-container-identifiers": ["iCloud." + app],
+                           "com.apple.developer.icloud-container-environment": ["Production"],
+                           "com.apple.developer.weatherkit": True, "com.apple.developer.journal.allow": ["suggestions"],
+                           "keychain-access-groups": [team + ".*"]}
+                    profile = dict(ExpirationDate=datetime.datetime(2099, 1, 1), TeamIdentifier=[team], Platform=["iOS"],
+                                   Entitlements=ent, DeveloperCertificates=[b"synthetic"], UUID=str(uuid.uuid4()))
+                    if key == "_WIDGET":
+                        profile.update({"expired": {"ExpirationDate": datetime.datetime(2000, 1, 1)},
+                                        "team": {"TeamIdentifier": ["OTHER"]}, "enterprise": {"ProvisionsAllDevices": True},
+                                        "adhoc": {"ProvisionedDevices": ["device"]},
+                                        "certificate": {"DeveloperCertificates": [b"other"]}}.get(fault, {}))
+                        ent.update({"id": {"application-identifier": team + ".*"}, "development": {"get-task-allow": True},
+                                    "group": {"com.apple.security.application-groups": []}}.get(fault, {}))
+                    env["IOS_PROFILE_MOMENTS" + key] = base64.b64encode(plistlib.dumps(profile)).decode()
+                result = subprocess.run(["/bin/bash", "-c", 'base64() { cat; }\n' + install], cwd=root, env=env,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1 if fault else 0, result.stderr)
+                self.assertEqual(len(list(root.glob("Library/**/*.mobileprovision"))), 2 if fault else 3)
+                if not fault:
+                    env.update(ASC_KEY_ID="TEST", ASC_KEY_P8="synthetic")
+                    subprocess.run(["/bin/bash", "-c", self.script("Install temporary App Store Connect API key")],
+                                   cwd=root, env=env, check=True)
+                    self.assertTrue((work / "private_keys/AuthKey_TEST.p8").exists())
+                subprocess.run(["/bin/bash", "-c", cleanup], cwd=root, env=env, check=True)
+                self.assertTrue((root / "deleted").exists())
+                self.assertFalse(work.exists())
+                self.assertFalse(list(root.glob("Library/**/*.mobileprovision")))
 
     def test_hard_security_boundary_forbids_external_testflight_and_review(self):
         forbidden = (
