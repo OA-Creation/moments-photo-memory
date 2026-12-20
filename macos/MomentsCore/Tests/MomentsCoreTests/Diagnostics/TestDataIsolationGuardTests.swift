@@ -77,6 +77,7 @@ final class TestDataIsolationGuardTests: XCTestCase {
     func testProcessDetectionCoversXCTestAndLaunchArguments() {
         XCTAssertFalse(TestDataIsolationGuard.isTestProcess(arguments: ["/Applications/Moments.app"], environment: [:], hasXCTestClass: false))
         XCTAssertTrue(TestDataIsolationGuard.isTestProcess(arguments: [], environment: ["XCTestConfigurationFilePath": "/tmp/test.xctestconfiguration"], hasXCTestClass: false))
+        XCTAssertTrue(TestDataIsolationGuard.isTestProcess(arguments: [], environment: ["XCTestBundlePath": "/tmp/MomentsTests.xctest"]))
         XCTAssertTrue(TestDataIsolationGuard.isTestProcess(arguments: [], environment: [:], hasXCTestClass: true))
         // Linux swift test binaries end in .xctest, /xctest, or /swiftpm-testing-helper without XCTestConfigurationFilePath or ObjC runtime.
         for binary in [
@@ -86,7 +87,7 @@ final class TestDataIsolationGuardTests: XCTestCase {
         ] {
             XCTAssertTrue(TestDataIsolationGuard.isTestProcess(arguments: [binary], environment: [:], hasXCTestClass: false), "Expected \(binary) to mark test process")
         }
-        for flag in ["-MomentsUITesting", "-MomentsUITestStoreDirectory", "-MomentsPhoneScenario", "-MomentsPhoneShowcase"] {
+        for flag in ["-MomentsTesting", "-MomentsUITesting", "-MomentsUITestStoreDirectory", "-MomentsPhoneScenario", "-MomentsPhoneShowcase"] {
             XCTAssertTrue(TestDataIsolationGuard.isTestProcess(arguments: ["Moments", flag], environment: [:], hasXCTestClass: false), "Expected \(flag) to mark test process")
         }
     }

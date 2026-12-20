@@ -8,7 +8,7 @@ import ObjectiveC
 /// Keychain services). Active in DEBUG builds only.
 public enum TestDataIsolationGuard {
     public static let testLaunchArguments: Set<String> = [
-        "-MomentsUITesting", "-MomentsUITestStoreDirectory", "-MomentsPhoneScenario", "-MomentsPhoneShowcase",
+        "-MomentsTesting", "-MomentsUITesting", "-MomentsUITestStoreDirectory", "-MomentsPhoneScenario", "-MomentsPhoneShowcase",
     ]
     public static let productionDefaultsSuites: Set<String> = [
         "com.momentsphotomemory.Moments", "com.momentsphotomemory.Moments.dev",
@@ -38,6 +38,7 @@ public enum TestDataIsolationGuard {
             $0.hasSuffix(".xctest") || $0.hasSuffix("/xctest") || $0.hasSuffix("/swiftpm-testing-helper")
         } == true
         return hasXCTestClass || isXCTestBinary || environment["XCTestConfigurationFilePath"] != nil
+            || environment["XCTestBundlePath"] != nil
             || arguments.contains { testLaunchArguments.contains($0) }
     }
 

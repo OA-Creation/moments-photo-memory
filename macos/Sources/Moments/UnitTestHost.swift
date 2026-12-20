@@ -2,13 +2,14 @@
 #if os(macOS)
 import AppKit
 #endif
+import MomentsCore
 import SwiftUI
 
 /// Whether this process hosts unit tests (and not UI tests, which pass
 /// -MomentsUITesting or -MomentsUITestStoreDirectory).
 private let runsAsUnitTestHost: Bool = {
     let process = ProcessInfo.processInfo
-    return process.environment["XCTestConfigurationFilePath"] != nil
+    return TestDataIsolationGuard.isTestProcess
         && !process.arguments.contains("-MomentsUITesting")
         && !process.arguments.contains("-MomentsUITestStoreDirectory")
 }()

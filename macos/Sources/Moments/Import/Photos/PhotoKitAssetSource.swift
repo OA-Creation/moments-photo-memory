@@ -16,6 +16,43 @@ typealias PhotoKitRequestedImage = NSImage
 typealias PhotoKitRequestedImage = UIImage
 #endif
 
+/// The process-wide boundary for the system library. A test can inject a
+/// PhotosAssetSource or a cached asset and an image requester, but can never
+/// fall back to the user's library, even if Photos access was already granted.
+struct PhotoKitAccess: Sendable {
+    static let isEnabled = !TestDataIsolationGuard.isTestProcess
+    static let system = PhotoKitAccess()
+
+    private let readStatus: @Sendable () -> PHAuthorizationStatus
+    private let requestAccess: @Sendable () async -> PHAuthorizationStatus
+
+    init(
+        readStatus: @escaping @Sendable () -> PHAuthorizationStatus = {
+            PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        },
+        requestAccess: @escaping @Sendable () async -> PHAuthorizationStatus = {
+            await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        }
+    ) {
+        self.readStatus = readStatus
+        self.requestAccess = requestAccess
+    }
+
+    var authorizationStatus: PHAuthorizationStatus {
+        Self.isEnabled ? readStatus() : .denied
+    }
+
+    func requestAuthorization() async -> PHAuthorizationStatus {
+        guard Self.isEnabled else { return .denied }
+        return await requestAccess()
+    }
+
+    static func asset(for localIdentifier: String) -> PHAsset? {
+        guard isEnabled else { return nil }
+        return PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject
+    }
+}
+
 /// The two `PHImageManager` calls an image load needs, so tests can stand in
 /// for PhotoKit and see which requests were cancelled.
 protocol PhotoKitImageRequesting: AnyObject, Sendable {
@@ -142,36 +179,33 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
         attributes: .concurrent
     )
 
-    private let imageRequester: any PhotoKitImageRequesting
+    private let access: PhotoKitAccess
+    private let imageRequester: (any PhotoKitImageRequesting)?
     private var changeHandlers: [UUID: @Sendable (PhotosChangeEvent) -> Void] = [:]
     private var observedFetchResult: PHFetchResult<PHAsset>?
     private var assetCache: [String: PHAsset] = [:]
     private let lock = NSLock()
 
-    public override init() {
-        imageRequester = SystemPhotoKitImageRequester()
-        super.init()
+    public override convenience init() {
+        self.init(imageRequester: PhotoKitAccess.isEnabled ? SystemPhotoKitImageRequester() : nil)
     }
 
-    /// A source whose image requests go to `imageRequester` (tests).
-    init(imageRequester: any PhotoKitImageRequesting) {
+    init(imageRequester: (any PhotoKitImageRequesting)?, access: PhotoKitAccess = .system) {
         self.imageRequester = imageRequester
+        self.access = access
         super.init()
     }
 
     public var authorizationStatus: PhotosAuthorizationStatus {
-        Self.mapAuthorization(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        Self.mapAuthorization(access.authorizationStatus)
     }
 
     public func requestAuthorization() async -> PhotosAuthorizationStatus {
-        await withCheckedContinuation { continuation in
-            PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
-                continuation.resume(returning: Self.mapAuthorization(status))
-            }
-        }
+        Self.mapAuthorization(await access.requestAuthorization())
     }
 
     public func fetchAlbums() async throws -> [PhotosAlbumDescriptor] {
+        guard PhotoKitAccess.isEnabled else { return [] }
         var albums: [PhotosAlbumDescriptor] = []
         let sources: [(PHAssetCollectionType, PHAssetCollectionSubtype)] = [
             (.album, .albumRegular),
@@ -188,6 +222,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
     }
 
     private func fetchPHAssets(selection: PhotosImportSelection) -> [PHAsset] {
+        guard PhotoKitAccess.isEnabled else { return [] }
         switch selection {
         case .all:
             return Self.collect(PHAsset.fetchAssets(with: nil as PHFetchOptions?))
@@ -261,7 +296,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
     }
 
     public func enrichAssets(_ assets: [PhotosAssetDescriptor]) async throws -> [PhotosAssetDescriptor] {
-        guard !assets.isEmpty else { return [] }
+        guard PhotoKitAccess.isEnabled, !assets.isEmpty else { return [] }
         try Task.checkCancellation()
         let identifiers = assets.map(\.localIdentifier)
         let cloudChunks = try await Self.mapOffCooperativePool(Self.chunks(identifiers), maxConcurrency: 1) { chunk in
@@ -326,6 +361,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
     /// Fast preview count running off the main thread: enumerates PhotoKit fetch results
     /// directly without per-asset `PHAssetResource.assetResources(for:)` or cloud-ID lookups.
     public func previewCount(selection: PhotosImportSelection, includesScreenshots: Bool) async throws -> (count: Int, screenshotCount: Int) {
+        guard PhotoKitAccess.isEnabled else { return (0, 0) }
         let worker = Task.detached(priority: .userInitiated) { () throws -> (count: Int, screenshotCount: Int) in
             var count = 0
             var screenshotCount = 0
@@ -430,7 +466,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
     }
 
     public func filterLocalIdentifiers(_ identifiers: [String], in selection: PhotosImportSelection) async throws -> [String] {
-        guard !identifiers.isEmpty else { return [] }
+        guard PhotoKitAccess.isEnabled, !identifiers.isEmpty else { return [] }
         let wanted = Set(identifiers)
         let assets: [PHAsset]
         switch selection {
@@ -524,6 +560,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
 
     public func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation {
         let token = PhotoKitChangeObservation(source: self, handler: handler)
+        guard PhotoKitAccess.isEnabled else { return token }
         lock.lock()
         changeHandlers[token.id] = handler
         if observedFetchResult == nil {
@@ -577,7 +614,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
         if StressLibrary.isSynthetic(localIdentifier) { return nil }
         #endif
         guard let asset = cachedAsset(for: localIdentifier)
-            ?? PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else { return nil }
+            ?? PhotoKitAccess.asset(for: localIdentifier) else { return nil }
         let params = Self.clampedThumbnailRequest(
             assetPixelWidth: asset.pixelWidth,
             assetPixelHeight: asset.pixelHeight,
@@ -602,7 +639,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
         if StressLibrary.isSynthetic(localIdentifier) { return nil }
         #endif
         guard let asset = cachedAsset(for: localIdentifier)
-            ?? PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else { return nil }
+            ?? PhotoKitAccess.asset(for: localIdentifier) else { return nil }
         let params = Self.clampedThumbnailRequest(
             assetPixelWidth: asset.pixelWidth,
             assetPixelHeight: asset.pixelHeight,
@@ -703,7 +740,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
         deliveryMode: PHImageRequestOptionsDeliveryMode,
         networkAccessAllowed: Bool
     ) async -> ImageResult {
-        let requester = imageRequester
+        guard let requester = imageRequester else { return ImageResult() }
         let pending = PendingPhotoKitImageRequest<ImageResult>(
             cancelledResult: ImageResult()
         ) { requestID in
@@ -819,6 +856,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
     }
 
     public func presentLocalIdentifiers(_ identifiers: [String]) async throws -> Set<String> {
+        guard PhotoKitAccess.isEnabled else { return [] }
         var present = Set<String>()
         for chunk in Self.chunks(identifiers) {
             try Task.checkCancellation()
@@ -829,6 +867,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
     }
 
     public func localIdentifiers(forCloudIdentifiers identifiers: [String]) async -> [String: String] {
+        guard PhotoKitAccess.isEnabled else { return [:] }
         var result: [String: String] = [:]
         for chunk in Self.chunks(identifiers) {
             let mappings = PHPhotoLibrary.shared().localIdentifierMappings(for: chunk.map { PHCloudIdentifier(stringValue: $0) })
@@ -900,6 +939,7 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
     }
 
     fileprivate func removeHandler(_ id: UUID) {
+        guard PhotoKitAccess.isEnabled else { return }
         lock.lock()
         changeHandlers.removeValue(forKey: id)
         let isEmpty = changeHandlers.isEmpty

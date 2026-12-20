@@ -457,10 +457,15 @@ extension MemoryBookImages {
     /// The photo at up to about 2,000 pixels, never downloading from iCloud:
     /// the original or Photos' copy, else the shared preview, else the
     /// thumbnail the app keeps.
-    static func load(_ source: Source) async -> (image: CGImage?, quality: Quality) {
+    static func load(
+        _ source: Source,
+        photoSource: (any PhotosAssetSource)? = nil
+    ) async -> (image: CGImage?, quality: Quality) {
         #if os(macOS)
         if source.original.photosLocalIdentifier != nil || source.original.bookmarkData != nil,
-           let image = await PeopleImageLoader.load(source.original, allowDownload: false) {
+           let image = await PeopleImageLoader.load(
+               source.original, allowDownload: false, photoSource: photoSource ?? PhotoKitAssetSource.shared
+           ) {
             return (image, .original)
         }
         #endif
@@ -508,7 +513,8 @@ extension MemoryBookImages {
             return (full, .full)
         }
         if Task.isCancelled { return (nil, .missing) }
-        let fallback = await load(source).image
+        // Retry the same library offline, including when the caller supplied a fake.
+        let fallback = await load(source, photoSource: photoSource).image
         let outcome = MemoryBookPrintSize.outcome(
             fullCopyLongEdge: nil,
             fallbackLongEdge: fallback.map { max($0.width, $0.height) },
