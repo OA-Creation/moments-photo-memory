@@ -2794,6 +2794,23 @@ final class OwnZoneEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testLaterPageSealsQueuedArrivalBeforeFlush() async throws {
+        let (engine, zone) = try await makeArrivalEngine()
+        let notices = OSAllocatedUnfairLock(initialState: [SyncArrival]())
+        await engine.setArrivalsHandler { batch in notices.withLock { $0 += batch } }
+        await engine.testBeginFetchArrivalBatch()
+        for sealed in [false, true] {
+            let memory = try arrivalMemory("queued", in: zone, sealed: sealed)
+            let saved = await engine.testApplyFetched(modifications: [memory], finishFetch: false)
+            XCTAssertTrue(saved)
+        }
+        XCTAssertTrue(notices.withLock { $0.isEmpty })
+        await engine.testEndFetchArrivalBatch()
+        XCTAssertEqual(notices.withLock { $0.map(\.isSealed) }, [true])
+        XCTAssertEqual(notices.withLock { $0.map(\.text) }, [""])
+    }
+
+    @MainActor
     func testFailedSaveRetainsArrivalWithAndWithoutEarlierApplyFailure() async throws {
         let (engine, zone) = try await makeArrivalEngine()
         let notices = OSAllocatedUnfairLock(initialState: [String]())
