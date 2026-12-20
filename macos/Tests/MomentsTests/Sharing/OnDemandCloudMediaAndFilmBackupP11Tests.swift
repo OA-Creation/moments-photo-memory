@@ -245,6 +245,11 @@ final class OnDemandCloudMediaAndFilmBackupP11Tests: XCTestCase {
         let ownBackend = MockOnDemandCloudBackend(storageFolder: folder.appending(path: "cloud-own", directoryHint: .isDirectory))
         let sharedBackend = MockOnDemandCloudBackend(storageFolder: folder.appending(path: "cloud-shared", directoryHint: .isDirectory))
 
+        let tripID = CKRecord.ID(recordName: SyncRecordName.make(type: .trip, id: "trip-shared"), zoneID: sharedZone)
+        let trip = CKRecord(recordType: SyncRecordType.trip.rawValue, recordID: tripID)
+        trip[SyncSchema.idField] = "trip-shared" as NSString
+        sharedBackend.seed(trip)
+
         let filmRoot = folder.appending(path: "Moments Films", directoryHint: .isDirectory)
         let filmFolder = FilmFolder(root: filmRoot)
         let mp4Payload = Data("synthetic-chapter-film-mp4-data".utf8)
@@ -295,6 +300,9 @@ final class OnDemandCloudMediaAndFilmBackupP11Tests: XCTestCase {
         // Second scan skips already-uploaded films.
         let secondCount = await director.syncUnsyncedFilmsToCloud { $0 == "trip-shared" }
         XCTAssertEqual(secondCount, 0)
+        XCTAssertEqual(sharedBackend.metadataCallCount, 6, "Two batch probes and one confirmation, each with film and Trip")
+        XCTAssertEqual(sharedBackend.fetchCallCount, 0)
+        XCTAssertEqual(sharedBackend.savedRecords.count, 1)
 
         // Local file present -> fetchFilmOnDemand returns local file with 0 CloudKit fetches.
         let localHit = await director.fetchFilmOnDemand(chapterID: "trip-private", version: "job-priv")
@@ -470,6 +478,7 @@ private final class MockOnDemandCloudBackend: OnDemandCloudMediaBackend, @unchec
         var recordsByID: [CKRecord.ID: CKRecord] = [:]
         var savedRecords: [CKRecord] = []
         var ensuredZones: [CKRecordZone.ID] = []
+        var metadataCallCount = 0
         var fetchCallCount = 0
         var fetchDelayNanoseconds: UInt64 = 0
     }
@@ -483,6 +492,7 @@ private final class MockOnDemandCloudBackend: OnDemandCloudMediaBackend, @unchec
     }
 
     var savedRecords: [CKRecord] { state.withLock { $0.savedRecords } }
+    var metadataCallCount: Int { state.withLock { $0.metadataCallCount } }
     var fetchCallCount: Int { state.withLock { $0.fetchCallCount } }
     var fetchDelayNanoseconds: UInt64 {
         get { state.withLock { $0.fetchDelayNanoseconds } }
@@ -504,6 +514,21 @@ private final class MockOnDemandCloudBackend: OnDemandCloudMediaBackend, @unchec
         state.withLock { state in
             state.recordsByID[record.recordID] = record
             state.savedRecords.append(record)
+        }
+    }
+
+    func seed(_ record: CKRecord) {
+        state.withLock { $0.recordsByID[record.recordID] = record }
+    }
+
+    func filmMetadata(with id: CKRecord.ID) async throws -> CKRecord? {
+        state.withLock { state in
+            state.metadataCallCount += 1
+            guard let record = state.recordsByID[id] else { return nil }
+            let metadata = CKRecord(recordType: record.recordType, recordID: id)
+            metadata["updatedAt"] = record["updatedAt"]
+            metadata[SyncSchema.idField] = record[SyncSchema.idField]
+            return metadata
         }
     }
 

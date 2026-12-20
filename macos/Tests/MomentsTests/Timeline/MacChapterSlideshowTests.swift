@@ -118,9 +118,13 @@ final class MacChapterSlideshowTests: XCTestCase {
         XCTAssertEqual(model.plan.transitionStyle, .crossfadeOnly)
     }
 
-    func testPlaybackPauseResumeAdvanceEndPageAndReplay() {
+    func testPlaybackPauseResumeAdvanceEndPageAndReplay() throws {
         let (candidates, entries) = makeCandidates(count: 2)
-        let (player, _) = makeSilentPlayer()
+        let (player, backend) = makeSilentPlayer()
+        let guitar = try XCTUnwrap(player.cachedFileURL(for: .acousticGuitar))
+        try FileManager.default.createDirectory(at: player.cacheDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: player.cacheDirectory) }
+        try Data([0]).write(to: guitar)
         let t0 = Date(timeIntervalSince1970: 1_760_500_000)
         let model = MacChapterSlideshowModel(
             chapterTitle: "Short Trip",
@@ -149,9 +153,15 @@ final class MacChapterSlideshowTests: XCTestCase {
         XCTAssertFalse(model.canHideControls)
         XCTAssertEqual(model.elapsedOnCurrentSlide(at: tHalf.addingTimeInterval(10)), firstDwell / 2.0, accuracy: 0.01)
 
+        model.selectTrack(.acousticGuitar)
+        XCTAssertEqual(player.selectedTrack, .acousticGuitar)
+        XCTAssertEqual(backend.playCalls, 0)
+
         // Resume and advance past remaining dwell duration onto slide 1.
         let tResume = tHalf.addingTimeInterval(10)
         model.togglePlayPause(now: tResume)
+        XCTAssertEqual(player.state, .playing(.acousticGuitar))
+        XCTAssertEqual(backend.playCalls, 1)
         XCTAssertTrue(model.isPlaying)
         model.advanceIfElapsed(at: tResume.addingTimeInterval(firstDwell / 2.0 + 0.1))
         XCTAssertEqual(model.currentIndex, 1)

@@ -687,6 +687,25 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_plain_dispatch_is_an_isolated_unsigned_build(self):
+        unsigned, signed = self.workflow_text.split("  unsigned:\n")[1].split("  validate:\n")
+        self.assertIn("github.event_name == 'workflow_dispatch' && !inputs.create_release && inputs.release_tag == ''", unsigned)
+        self.assertIn("github.event_name == 'push' || inputs.create_release || inputs.release_tag != ''", signed)
+        self.assertIn("needs: validate", signed)
+        for forbidden in ("secrets.", "contents: write", "notarytool", "sparkle_appcast", "gh release"):
+            self.assertNotIn(forbidden, unsigned)
+        script = self.script_for("Compile unsigned Mac app")
+        with tempfile.TemporaryDirectory() as tmp:
+            result = subprocess.run([self.SYSTEM_BASH, "-c",
+                                     'xcodegen() { :; }; xcodebuild() { echo "$@"; }\n' + script],
+                                    cwd=tmp, env={"PATH": os.environ["PATH"]}, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build", result.stdout)
+        verify = self.script_for("Verify signature, entitlements, icon, archs and Date symbols")
+        self.assertIn('verify_signer "$app"', verify)
+        self.assertIn('verify_signer "$appex"', verify)
+        self.assertIn('"$actual" == "$SIGNING_FINGERPRINT"', verify)
+
     def test_validate_step_handles_workflow_dispatch_release_tag(self):
         script = self.script_for("Check version alignment and required secrets")
         base_secrets = {
@@ -705,15 +724,15 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
             ("dispatch_unnotarized_release_tag_rejected", "workflow_dispatch", "branch", "main", "false", "false", "v0.11.0", 1, "unnotarized"),
             ("dispatch_mismatched_release_tag_rejected", "workflow_dispatch", "branch", "main", "true", "false", "v0.99.0", 1, "does not match MARKETING_VERSION"),
             ("dispatch_invalid_release_tag_rejected", "workflow_dispatch", "branch", "main", "true", "false", "not-a-tag", 1, "stable vX.Y.Z tag"),
-            ("dispatch_build_only_without_release_tag", "workflow_dispatch", "branch", "main", "false", "false", "", 0, {"tag": "", "create_release": "false", "notarize": "false"}),
+            ("dispatch_wrong_commit", "workflow_dispatch", "branch", "main", "true", "false", "v0.11.0", 1, "match the existing tag"),
+            ("dispatch_missing_tag", "workflow_dispatch", "branch", "main", "true", "false", "v0.11.0", 1, "match the existing tag"),
+            ("dispatch_create_on_tag", "workflow_dispatch", "tag", "v0.11.0", "true", "true", "", 0, {"create_release": "true"}),
             ("tag_push_valid", "push", "tag", "v0.11.0", "", "", "", 0, {"tag": "v0.11.0", "create_release": "true", "notarize": "true"}),
             ("tag_push_without_sparkle_key_rejected", "push", "tag", "v0.11.0", "", "", "", 1, "SPARKLE_ED_PRIVATE_KEY (Sparkle EdDSA private key"),
-            ("dispatch_build_only_without_sparkle_key", "workflow_dispatch", "branch", "main", "true", "false", "", 0, {"tag": "", "create_release": "false", "notarize": "true"}),
             # A release's notes are checked here, before the Mac build; a build-only run needs none.
             ("tag_push_without_notes_rejected", "push", "tag", "v0.11.0", "", "", "", 1, "No release notes at docs/release-notes/0.11.0.md"),
             ("tag_push_with_one_language_rejected", "push", "tag", "v0.11.0", "", "", "", 1, "needs a '## 中文' and a '## English' section"),
             ("dispatch_release_tag_without_notes_rejected", "workflow_dispatch", "branch", "main", "true", "false", "v0.11.0", 1, "No release notes"),
-            ("dispatch_build_only_without_notes", "workflow_dispatch", "branch", "main", "true", "false", "", 0, {"tag": "", "create_release": "false", "notarize": "true"}),
         )
         for label, event, ref_type, ref_name, in_notarize, in_create, in_tag, expected_rc, expected in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
@@ -749,6 +768,16 @@ class CloudReleaseWorkflowTests(unittest.TestCase):
                     "INPUT_RELEASE_TAG": in_tag,
                     **base_secrets,
                 }
+                if event == "workflow_dispatch":
+                    def git(*args):
+                        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                        *args], cwd=repo, env=env, check=True, capture_output=True)
+                    git("init")
+                    git("commit", "--allow-empty", "-m", "release")
+                    if label != "dispatch_missing_tag":
+                        git("tag", "-a", "v0.11.0", "-m", "release")
+                    if label == "dispatch_wrong_commit":
+                        git("commit", "--allow-empty", "-m", "later")
                 if "without_sparkle_key" in label:
                     env["HAS_SPARKLE_KEY"] = "false"
                 result = subprocess.run(

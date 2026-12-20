@@ -2623,7 +2623,7 @@ class Lab:
         """Puts the build where both helpers copy it from."""
         if not self.app.exists():
             raise LabError(f"No build at {self.app}. Run: sharing_lab.py build")
-        target = self.shared / "build" / "Moments.app"
+        target = self.shared / "build.noindex" / "Moments.app"
         target.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(target.parent, 0o755)
         if target.exists():
@@ -2838,7 +2838,7 @@ class Lab:
             header = ("# This app's process ID is not known, so these are the lines of both lab apps (macOS "
                       "shows one build under one path), less the other app's known ones; the other app's may "
                       "still be in here.\n")
-            predicate = "(" + " OR ".join(f'processImagePath BEGINSWITH "{home}/Applications/Moments.app/"'
+            predicate = "(" + " OR ".join(f'processImagePath BEGINSWITH "{home}/MomentsLab.noindex/Moments.app/"'
                                           for home in homes) + ")"
             if any(int(pid) > 1 for pid in other_pids):
                 predicate += f" AND NOT processIdentifier IN {listed(other_pids)}"

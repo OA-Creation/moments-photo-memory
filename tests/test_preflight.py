@@ -297,6 +297,13 @@ class PreflightTests(unittest.TestCase):
             out = Path(tmp)
             with_turn = preflight.mac_checks(out, have=lambda tool: f'/usr/local/bin/{tool}', python='/usr/bin/python3')
             cmds = [c for _, cs, _ in with_turn if cs for c in cs]
+            derived = [c[c.index('-derivedDataPath') + 1] for c in cmds if '-derivedDataPath' in c]
+            self.assertEqual(len(derived), 3)
+            self.assertTrue(derived[0].endswith('.noindex'))
+            self.assertEqual(set(derived), {derived[0]})
+            for command in cmds:
+                if command[-1].endswith('/Moments.app'):
+                    self.assertTrue(command[-1].startswith(derived[0] + '/Build/Products/'))
             self.assertTrue(any(c[:3] == ['mac-ci-turn', 'swift', 'test'] for c in cmds))
             self.assertTrue(any(c[:2] == ['mac-ci-turn', 'xcodebuild'] and 'build' in c and 'test' in c for c in cmds))
             self.assertTrue(any(c[:2] == ['mac-ci-turn', 'xcodebuild'] and 'Release' in c for c in cmds))

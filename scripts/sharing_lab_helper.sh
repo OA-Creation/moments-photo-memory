@@ -75,7 +75,7 @@ lab_problem() {
   fi
   # The build this user copies and runs, the same way.
   local part
-  for part in "$SHARED/build" "$SHARED/build/Moments.app"; do
+  for part in "$SHARED/build.noindex" "$SHARED/build.noindex/Moments.app"; do
     [ -e "$part" ] || continue
     if [ "$(stat -f %Su "$part" 2>/dev/null || true)" != "$runner" ] || writable_by_others "$part" \
       || ls -led "$part" 2>/dev/null | grep -Eq ' allow .*(write|add_|delete|append)'; then
@@ -166,8 +166,8 @@ launch_app() {
     return
   fi
   quit_app >/dev/null
-  if [ ! -d "$SHARED/build/Moments.app" ]; then
-    echo "error: no build at $SHARED/build/Moments.app"
+  if [ ! -d "$SHARED/build.noindex/Moments.app" ]; then
+    echo "error: no build at $SHARED/build.noindex/Moments.app"
     return
   fi
   rm -rf "$LAB_HOME/previous-library" "$LAB_HOME/profiles"
@@ -177,11 +177,12 @@ launch_app() {
   rm -rf "$LAB_HOME/originals" \
     "$HOME/Library/Saved Application State/$BUNDLE_ID.savedState" "$HOME/Library/Caches/$BUNDLE_ID"
   defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
-  mkdir -p "$LAB_HOME" "$HOME/Applications"
+  mkdir -p "$LAB_HOME" "$HOME/MomentsLab.noindex"
   printf '%s\n' "$mode" > "$LAB_HOME/launch-mode"
   printf '%s\n' "$mode" > "$LAB_HOME/active-profile"
-  rm -rf "$HOME/Applications/Moments.app"
-  if ! ditto "$SHARED/build/Moments.app" "$HOME/Applications/Moments.app"; then
+  # Older runs copied the app to ~/Applications, where Spotlight lists it.
+  rm -rf "$HOME/Applications/Moments.app" "$HOME/MomentsLab.noindex/Moments.app"
+  if ! ditto "$SHARED/build.noindex/Moments.app" "$HOME/MomentsLab.noindex/Moments.app"; then
     echo "error: could not copy the build"
     return
   fi
@@ -203,7 +204,7 @@ reopen_app() {
     echo "error: $problem"
     return
   fi
-  if [ ! -d "$HOME/Applications/Moments.app" ]; then
+  if [ ! -d "$HOME/MomentsLab.noindex/Moments.app" ]; then
     echo "error: Moments was never launched in this user"
     return
   fi
@@ -222,7 +223,7 @@ switch_app() {
   local role="$1" target="${2:-}" current problem
   [ "$target" = "mac" ] || [ "$target" = "phone" ] || { echo "error: unknown profile $target"; return; }
   problem="$(lab_problem)"; [ -n "$problem" ] && { echo "error: $problem"; return; }
-  [ -d "$HOME/Applications/Moments.app" ] || { echo "error: Moments was never launched in this user"; return; }
+  [ -d "$HOME/MomentsLab.noindex/Moments.app" ] || { echo "error: Moments was never launched in this user"; return; }
   quit_app >/dev/null
   current="$(cat "$LAB_HOME/active-profile" 2>/dev/null || echo mac)"
   if [ "$current" != "$target" ]; then
@@ -247,7 +248,7 @@ start_app() {
   mkdir -p "$SHARED/$role/logs"
   set -- -MomentsSharingLab "$SHARED/$role" -MomentsUITestStuckLog "$SHARED/$role/logs/stuck.log"
   [ "$mode" = "phone" ] && set -- "$@" -MomentsPhonePushOnly
-  open -n -g "$HOME/Applications/Moments.app" --args "$@"
+  open -n -g "$HOME/MomentsLab.noindex/Moments.app" --args "$@"
   while [ -z "$(app_pid)" ] && [ "$i" -lt 30 ]; do
     sleep 1
     i=$((i + 1))

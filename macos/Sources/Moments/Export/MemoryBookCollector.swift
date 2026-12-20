@@ -517,7 +517,9 @@ enum MemoryBookCollector {
         if let preloaded { snapshot = preloaded }
         else { snapshot = await YearRecapLoader.loadFromContainer(container: container, couple: couple, myPhotoIDs: myPhotoIDs, partnerPhotoIDs: partnerPhotoIDs, coverIDs: coverIDs, calendar: calendar, ritualsEnabled: ritualsEnabled) }
         let resolvedCouple = preloaded?.couple ?? couple
-        return await Task.detached(priority: .userInitiated) {
+        await PhotoStackAnalysisStore.shared.loaded()
+        let analysis = await PhotoStackAnalysisStore.shared.entries
+        let work = Task.detached(priority: .userInitiated) { () -> YearRecapPDFData? in
             guard let recap = YearRecapBuilder.build(year: year, from: snapshot.moments, couple: resolvedCouple, calendar: calendar) else { return nil }
             let collections = SmartCollectionsBuilder.buildAll(from: snapshot.moments, couple: resolvedCouple, year: year, calendar: calendar)
             let yearMoments = snapshot.moments.filter { $0.isEligible && MemoryBookPDF.resolvedYear(of: $0, calendar: calendar) == year }
@@ -535,7 +537,20 @@ enum MemoryBookCollector {
             let commentsByMemory = (try? commentsByMemory(memoryIDs, context: context)) ?? [:]
             let voiceByMediaID = voiceMemoriesEnabled ? ((try? voiceMemoriesByMediaID(Array(itemsByID.keys), context: context)) ?? [:]) : [:]
             var photosByID: [String: MemoryBookPhoto] = [:], sources: [String: MemoryBookImages.Source] = [:], tzOffsets: [String: Int] = [:], rawStops: [(Date, String, Double, Double)] = []
+            var stacks: [StackPhoto] = [], burstAssets: [String: String] = [:], screenshots = Set<String>()
             for item in itemsByID.values {
+                let subtypes = PhotosMediaSubtypes(rawValue: item.photosMediaSubtypesRaw ?? 0)
+                if item.isScreenshot || subtypes.contains(.screenshot) {
+                    screenshots.insert(item.id)
+                } else if item.kind != .video {
+                    let entry = analysis[item.id]
+                    stacks.append(StackPhoto(
+                        id: item.id, captureDate: item.effectiveCaptureDate,
+                        perceptualHash: StackPhoto.hash(fromHex: item.perceptualHash),
+                        featurePrint: entry?.featurePrint, visualClusterID: entry?.visualClusterID, quality: entry?.quality
+                    ))
+                    if subtypes.contains(.burst) { burstAssets[item.id] = item.photosLocalIdentifier }
+                }
                 var memories = BlindBoxVisibility.unmaskedWrittenMemories(of: item, surface: .detail, enabled: ritualsEnabled).map { MemoryBookMemory(text: $0.text, isOwn: $0.isOwn, comments: commentsByMemory[$0.id] ?? []) }
                 if voiceMemoriesEnabled, let voices = voiceByMediaID[item.id] {
                     memories.append(contentsOf: unmaskedVoiceTranscripts(for: item, voices: voices, ritualsEnabled: ritualsEnabled))
@@ -554,8 +569,24 @@ enum MemoryBookCollector {
                 routeStops.append(TripRouteStop(name: stop.1, latitude: stop.2, longitude: stop.3))
                 if routeStops.count >= 12 { break }
             }
-            return YearRecapPDFData(year: year, recap: recap, moments: yearMoments, collections: collections, photosByID: photosByID, sources: sources, photoTimeZoneOffsets: tzOffsets, routeStops: routeStops, myName: names.myName, partnerName: names.partnerName)
-        }.value
+            let burstIDs = burstAssets.isEmpty ? [:] : PhotoKitAssetSource.shared.burstIdentifiers(for: Array(burstAssets.values))
+            let candidates = yearMoments.filter { sources[$0.id] != nil && !screenshots.contains($0.id) }
+            let policy = YearRecapPDFPolicy.default
+            guard let selection = await AnnualAlbumSelection.inspected(
+                candidates, stacks: stacks, bursts: burstAssets.compactMapValues { burstIDs[$0] },
+                couple: resolvedCouple, calendar: calendar, cover: recap.coverPhotoID,
+                collections: collections.map(\.photoIDs), monthLimit: policy.maxPhotosPerMonth,
+                collectionLimit: policy.maxPhotosPerCollection, inspect: { id in
+                    guard let source = sources[id]?.thumbnail, source.hasOriginal,
+                          let image = await ThumbnailCache.shared.lookImage(
+                            for: source, width: ChapterCoverRunner.lookWidth, height: ChapterCoverRunner.lookHeight
+                          ), !Task.isCancelled else { return nil }
+                    return await VisionLane.run { ChapterCoverLooks.look(at: image) }
+                }
+            ) else { return nil }
+            return YearRecapPDFData(year: year, recap: recap, moments: yearMoments, collections: collections, photosByID: photosByID, sources: sources, photoTimeZoneOffsets: tzOffsets, routeStops: routeStops, myName: names.myName, partnerName: names.partnerName, selection: selection)
+        }
+        return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
     }
 
     private static func startsBefore(_ lhs: Date?, _ rhs: Date?) -> Bool {

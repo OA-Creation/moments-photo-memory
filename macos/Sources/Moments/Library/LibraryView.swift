@@ -406,6 +406,55 @@ private final class LibraryRegroupLoan: @unchecked Sendable {
     }
 }
 
+/// One snapshot per window. Never serve the previous viewer's titles
+/// while SwiftUI delivers a change to the search accessory.
+@MainActor
+@Observable
+final class LibraryAutocompleteCache {
+    struct Revision: Equatable {
+        private let stateID: ObjectIdentifier
+        private let storeID: ObjectIdentifier
+        private let peopleAndChapters: Int
+        private let places: Int
+        private let locale: Locale
+
+        @MainActor
+        init(state: LibraryViewState, store: LibraryStore, locale: Locale) {
+            stateID = ObjectIdentifier(state)
+            storeID = ObjectIdentifier(store)
+            peopleAndChapters = state.autocompleteRevision
+            // LibraryStore.PlaceRead includes corrections, parents and coordinates.
+            places = store.placeRevision
+            self.locale = locale
+        }
+    }
+
+    private var revision: Revision?
+    @ObservationIgnored private var snapshot: [SearchAutocomplete.Candidate] = []
+    // A redraw unrelated to search can reuse the last ranking. Only publishing
+    // a new revision should invalidate the view, never reading a query.
+    @ObservationIgnored private var last: (query: String, results: [SearchSuggestion])?
+
+    func refresh(for next: Revision, build: () -> [SearchAutocomplete.Candidate]) {
+        guard revision != next else { return }
+        snapshot = build()
+        last = nil
+        revision = next
+    }
+
+    func candidates(for current: Revision) -> [SearchAutocomplete.Candidate] {
+        revision == current ? snapshot : []
+    }
+
+    func suggestions(for query: String, revision: Revision) -> [SearchSuggestion] {
+        guard revision == self.revision else { return [] }
+        if let last, last.query == query { return last.results }
+        let results = SearchAutocomplete.suggestions(for: query, candidates: snapshot)
+        last = (query, results)
+        return results
+    }
+}
+
 struct LibraryView: View {
     @Environment(SelectionModel.self) private var selection
     @Environment(ImportController.self) private var importController
@@ -417,7 +466,8 @@ struct LibraryView: View {
     // store, which fetches them once for every page.
     private var regularItems: [MediaItem] { store.regularItems }
     private var screenshotItems: [MediaItem] { store.screenshotItems }
-    private var allPlaces: [Place] { store.places }
+    @Environment(\.locale) private var locale
+    @State private var autocomplete = LibraryAutocompleteCache()
     /// Memories and place overrides, fetched again when the store's
     /// `libraryRowsRevision` moved: a fetch also refreshes rows another
     /// context saved, which a query's models would still show as before.
@@ -2214,11 +2264,8 @@ struct LibraryView: View {
     /// `Chapter`) on the leading side and a compact `Relevance | Time`
     /// segmented switcher on the trailing side.
     private var searchAccessoryBar: some View {
-        let suggestions = SearchAutocomplete.suggestions(
-            for: query,
-            candidates: searchAutocompleteCandidates,
-            limit: SearchAutocomplete.defaultLimit
-        )
+        let revision = LibraryAutocompleteCache.Revision(state: state, store: store, locale: locale)
+        let suggestions = autocomplete.suggestions(for: query, revision: revision)
         return HStack(spacing: 12) {
             if !suggestions.isEmpty {
                 ScrollView(.horizontal) {
@@ -2276,6 +2323,15 @@ struct LibraryView: View {
         .padding(.horizontal, PaperMetrics.screenInset)
         .padding(.top, 8)
         .padding(.bottom, 4)
+        .onChange(of: revision, initial: true) { _, next in
+            autocomplete.refresh(for: next) {
+                let names = tripNames
+                return Self.buildAutocompleteCandidates(
+                    peopleEntries: state.peopleEntries, places: store.places,
+                    tripNames: names.names, realTripNames: names.realNames
+                )
+            }
+        }
         .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: suggestions)
     }
 
@@ -2286,15 +2342,6 @@ struct LibraryView: View {
         case .place: return "mappin.and.ellipse"
         case .chapter: return "book.closed.fill"
         }
-    }
-
-    private var searchAutocompleteCandidates: [SearchAutocomplete.Candidate] {
-        Self.buildAutocompleteCandidates(
-            peopleEntries: state.peopleEntries,
-            places: allPlaces,
-            tripNames: tripNames.names,
-            realTripNames: tripNames.realNames
-        )
     }
 
     /// Builds entity autocomplete candidates from named people, active

@@ -8,7 +8,7 @@ import Observation
 /// Playback state for chapter slideshow background music.
 /// Download or decode failures transition quietly to `.silent` with no error UI.
 enum SlideshowAudioState: Equatable, Sendable {
-    case idle, loading(SlideshowTrack), playing(SlideshowTrack), paused(SlideshowTrack), silent
+    case idle, loading(SlideshowTrack), playing(SlideshowTrack), paused(SlideshowTrack), pending(SlideshowTrack), silent
 }
 
 /// Distinguishes transient audio-session failures from genuinely corrupt cached audio files.
@@ -139,6 +139,8 @@ final class SlideshowAudioPlayer {
     @ObservationIgnored private let expectedSHA256: @Sendable (SlideshowMusicAsset) -> String
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var generation: Int = 0
+    // The slideshow can pause even when audio is muted, idle or unavailable.
+    @ObservationIgnored private var slideshowPaused = false
 
     private nonisolated static let defaultSession = makePrivacySafeSession()
 
@@ -226,6 +228,7 @@ final class SlideshowAudioPlayer {
     }
 
     func start(track: SlideshowTrack? = nil) {
+        slideshowPaused = false
         if let track { selectedTrack = track }
         if isMuted || selectedTrack.isSilent {
             stopPlayback(transitionTo: .silent, fadeOut: SlideshowMusicCatalog.fadeOutDuration)
@@ -241,8 +244,7 @@ final class SlideshowAudioPlayer {
             stopPlayback(transitionTo: .silent, fadeOut: SlideshowMusicCatalog.fadeOutDuration)
             return
         }
-        isMuted = false
-        loadAndPlay(track)
+        setMuted(false)
     }
 
     func setMuted(_ muted: Bool) {
@@ -252,12 +254,17 @@ final class SlideshowAudioPlayer {
             return
         }
         if selectedTrack.isSilent { selectedTrack = SlideshowMusicCatalog.defaultTrack }
-        loadAndPlay(selectedTrack)
+        if slideshowPaused {
+            if state != .paused(selectedTrack) { state = .pending(selectedTrack) }
+        } else {
+            loadAndPlay(selectedTrack)
+        }
     }
 
     func toggleMute() { setMuted(!isMuted) }
 
     func pause() {
+        slideshowPaused = true
         if case .playing(let track) = state {
             backend.pause()
             state = .paused(track)
@@ -267,15 +274,27 @@ final class SlideshowAudioPlayer {
     }
 
     func resume() {
-        guard !isMuted, !selectedTrack.isSilent, case .paused(let track) = state else { return }
-        if isCached(track), backend.resume(volume: SlideshowMusicCatalog.defaultVolume, fadeIn: SlideshowMusicCatalog.fadeInDuration) {
-            state = .playing(track)
-        } else {
+        guard slideshowPaused else { return }
+        slideshowPaused = false
+        guard !isMuted, !selectedTrack.isSilent else { return }
+        switch state {
+        case .pending(let track):
             loadAndPlay(track)
+        case .paused(let track):
+            if isCached(track), backend.resume(volume: SlideshowMusicCatalog.defaultVolume, fadeIn: SlideshowMusicCatalog.fadeInDuration) {
+                state = .playing(track)
+            } else {
+                loadAndPlay(track)
+            }
+        default:
+            break
         }
     }
 
-    func stop() { stopPlayback(transitionTo: .idle, fadeOut: SlideshowMusicCatalog.fadeOutDuration) }
+    func stop() {
+        slideshowPaused = false
+        stopPlayback(transitionTo: .idle, fadeOut: SlideshowMusicCatalog.fadeOutDuration)
+    }
     func waitForCurrentLoad() async { await loadTask?.value }
 
     private func cancelLoad() {
