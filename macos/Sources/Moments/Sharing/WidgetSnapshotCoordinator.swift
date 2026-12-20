@@ -204,9 +204,15 @@ final class WidgetSnapshotCoordinator {
         partnerSharedTripIDs: Set<String> = []
     ) -> BuiltInputs {
         let context = ModelContext(container)
-        let memories = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
-        let favorites = (try? context.fetch(FetchDescriptor<Favorite>(predicate: #Predicate { $0.isFavorite }))) ?? []
-        let trips = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        var memoryFetch = FetchDescriptor<Memory>()
+        memoryFetch.relationshipKeyPathsForPrefetching = [\.mediaItem]
+        let memories = (try? context.fetch(memoryFetch)) ?? []
+        var favoriteFetch = FetchDescriptor<Favorite>(predicate: #Predicate { $0.isFavorite })
+        favoriteFetch.relationshipKeyPathsForPrefetching = [\.mediaItem]
+        let favorites = (try? context.fetch(favoriteFetch)) ?? []
+        var tripFetch = FetchDescriptor<Trip>()
+        let trips = (try? context.fetch(tripFetch)) ?? []
+
         let displayTitle: (Trip) -> String = { trip in
             let viewer: ChapterTitleViewer = (partnerSharedTripIDs.contains(trip.id) ? partnerPrivateNames.map(ChapterTitleViewer.partner) : nil) ?? .owner
             return ChapterDisplayTitleResolver.displayTitle(for: trip, viewer: viewer)
@@ -242,11 +248,28 @@ final class WidgetSnapshotCoordinator {
             memoriesByPhoto[pid, default: []].append(.init(id: mem.id, text: text, isOwn: mem.isOwn, createdAt: mem.createdAt,
                                                            updatedAt: mem.updatedAt, isSealedUntilBothWritten: mem.isSealedUntilBothWritten))
         }
-        for mid in missingIDs where itemsByID[mid] == nil {
-            var d = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mid && $0.deletedAt == nil }); d.fetchLimit = 1
-            if let item = try? context.fetch(d).first { itemsByID[item.id] = item }
+        // Resolve only detached IDs by ID. Linked objects remain authoritative even
+        // when another row shares their public string ID.
+        var detachedItems: [MediaItem] = []
+        for chunk in ChunkedFetch.chunks(missingIDs) {
+            var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) })
+            descriptor.relationshipKeyPathsForPrefetching = [\.trip, \.place, \.placeOverrides]
+            detachedItems += (try? context.fetch(descriptor)) ?? []
         }
-        let inputByID: [String: WidgetSnapshotBuilder.PhotoInput] = Dictionary(itemsByID.values.compactMap { item in
+        for item in detachedItems where item.deletedAt == nil && itemsByID[item.id] == nil {
+            itemsByID[item.id] = item
+        }
+        let linkedPersistentIDs = Set(itemsByID.values.map(\.persistentModelID))
+        var prefetchedByPersistentID: [PersistentIdentifier: MediaItem] = [:]
+        let persistentIDList = Array(linkedPersistentIDs)
+        for start in stride(from: 0, to: persistentIDList.count, by: ChunkedFetch.chunkSize) {
+            let chunk = Array(persistentIDList[start..<min(start + ChunkedFetch.chunkSize, persistentIDList.count)])
+            var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.persistentModelID) })
+            descriptor.relationshipKeyPathsForPrefetching = [\.trip, \.place, \.placeOverrides]
+            for item in (try? context.fetch(descriptor)) ?? [] { prefetchedByPersistentID[item.persistentModelID] = item }
+        }
+        let resolvedItems = itemsByID.values.map { prefetchedByPersistentID[$0.persistentModelID] ?? $0 }
+        let inputByID: [String: WidgetSnapshotBuilder.PhotoInput] = Dictionary(resolvedItems.compactMap { item -> (String, WidgetSnapshotBuilder.PhotoInput)? in
             guard item.deletedAt == nil else { return nil }
             let tripName = item.trip.flatMap { $0.id == TimelineBuilder.unassignedTripID ? nil : displayTitle($0).trimmingCharacters(in: .whitespacesAndNewlines) }
             let chapter = (tripName?.isEmpty == false ? tripName : nil) ?? item.tripID.flatMap { tripNames[$0]?.name }
@@ -263,7 +286,7 @@ final class WidgetSnapshotCoordinator {
         )
         var selectedIDs = Set(preview.onThisDay.map(\.photoID))
         if let pid = preview.latestFromPartner?.photoID { selectedIDs.insert(pid) }
-        let sources = Dictionary(selectedIDs.compactMap { pid in itemsByID[pid].map { (pid, ThumbnailSource(item: $0)) } }, uniquingKeysWith: { first, _ in first })
+        let sources = Dictionary(selectedIDs.compactMap { pid in resolvedItems.first(where: { $0.id == pid }).map { (pid, ThumbnailSource(item: $0)) } }, uniquingKeysWith: { first, _ in first })
         return BuiltInputs(selectedInputs: selectedIDs.compactMap { inputByID[$0] }, sourcesByPhotoID: sources)
     }
 
