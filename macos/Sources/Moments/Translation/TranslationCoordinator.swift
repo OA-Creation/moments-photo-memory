@@ -239,6 +239,9 @@ final class TranslationCoordinator {
     /// sibling `TranslatedTextBlock` views on the same screen retry automatically.
     private(set) var languagePackRevision: Int = 0
 
+    /// Changes whenever the cache is reset, invalidating late manual requests.
+    private(set) var cacheGeneration = UUID()
+
     init(
         engine: any TranslationEngine,
         cache: TranslationCache = .shared,
@@ -920,8 +923,10 @@ final class TranslationCoordinator {
         context: TranslationContext? = nil,
         using cloudEngine: (any TranslationEngine)? = nil,
         targetLanguage overrideTarget: TranslationLanguage? = nil,
-        sourceLanguage overrideSource: TranslationLanguage? = nil
+        sourceLanguage overrideSource: TranslationLanguage? = nil,
+        persistOverride: Bool = true
     ) async throws -> TranslationResult {
+        let requestCacheGeneration = cacheGeneration
         guard LanguageDetectionRules.hasTranslatableContent(input.text) else {
             throw TranslationEngineError.emptyInput
         }
@@ -980,7 +985,15 @@ final class TranslationCoordinator {
         )
         let activeCloudEngine = cloudEngine ?? cloudEngineProvider()
         let refined = try await activeCloudEngine.translate(request)
-        storeOverride(refined, forSourceText: input.text, glossary: input.glossary, sourceKind: input.sourceKind)
+        if persistOverride {
+            _ = storeOverride(
+                refined,
+                forSourceText: input.text,
+                glossary: glossary,
+                sourceKind: input.sourceKind,
+                expectedCacheGeneration: requestCacheGeneration
+            )
+        }
         return refined
     }
 
@@ -992,8 +1005,12 @@ final class TranslationCoordinator {
         _ result: TranslationResult,
         forSourceText sourceText: String,
         glossary: TranslationGlossary = .empty,
-        sourceKind: TranslationSourceKind = .text
-    ) {
+        sourceKind: TranslationSourceKind = .text,
+        expectedCacheGeneration: UUID? = nil
+    ) -> Bool {
+        if let expectedCacheGeneration, expectedCacheGeneration != cacheGeneration {
+            return false
+        }
         let key = TranslationLookupKey(
             sourceText: sourceText,
             sourceKind: sourceKind,
@@ -1014,12 +1031,14 @@ final class TranslationCoordinator {
             now: clock()
         )
         statesByLookupKey[key] = .translated(result)
+        return true
     }
 
     /// Clears in-memory observable state and cancels in-flight translation tasks
     /// without re-clearing the backing cache (used both by `resetCache()` and
     /// when `TranslationCache` broadcasts `.cleared` externally).
     func clearInMemoryState() {
+        cacheGeneration = UUID()
         let slots = Array(inFlightByLookupKey.values)
         inFlightByLookupKey.removeAll()
         generationByLookupKey.removeAll()

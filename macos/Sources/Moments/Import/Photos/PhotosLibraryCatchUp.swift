@@ -107,10 +107,10 @@ enum PhotosLibraryStore {
         return cleared
     }
 
-    /// Follows photos deleted in Apple Photos: a photo nobody wrote anything
-    /// under (no memory, comment or note, by either person) goes to Recently
+    /// Follows photos deleted in Apple Photos: a photo without a written or voice
+    /// memory, comment or note by either person goes to Recently
     /// Deleted, as if deleted here, and is remembered as deleted with Photos,
-    /// so restoring it in Photos brings it back. A photo with words stays,
+    /// so restoring it in Photos brings it back. A protected photo stays,
     /// marked as no longer in Photos. Only this Mac's own photos. Returns the
     /// local identifiers moved to Recently Deleted.
     @discardableResult
@@ -125,7 +125,7 @@ enum PhotosLibraryStore {
             (item.ownerAccountID ?? MomentsAccount.localID) == MomentsAccount.localID
         }
         guard !items.isEmpty else { return [] }
-        let withWords = try idsWithWords(items, context: context)
+        let protectedIDs = try protectedPhotoIDs(items, context: context)
         var trashed: [String] = []
         var changedAny = false
         for item in items {
@@ -134,7 +134,7 @@ enum PhotosLibraryStore {
                 item.photosAssetMissing = true
                 changed = true
             }
-            if item.deletedAt == nil, !withWords.contains(item.id), let local = item.photosLocalIdentifier {
+            if item.deletedAt == nil, !protectedIDs.contains(item.id), let local = item.photosLocalIdentifier {
                 item.deletedAt = now
                 item.deletedBy = MomentsAccount.localID
                 item.updatedBy = MomentsAccount.localID
@@ -190,9 +190,9 @@ enum PhotosLibraryStore {
         return restored
     }
 
-    /// The items among `items` that someone wrote under: a memory, a comment
-    /// on one, or a note, with any text, by either person.
-    private static func idsWithWords(_ items: [MediaItem], context: ModelContext) throws -> Set<String> {
+    /// Keep either person's writing or recording, even before transcription
+    /// and when voice capture has since been disabled.
+    private static func protectedPhotoIDs(_ items: [MediaItem], context: ModelContext) throws -> Set<String> {
         func written(_ text: String) -> Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         var found = Set<String>()
         var memoryOwners: [String: String] = [:]
@@ -207,6 +207,9 @@ enum PhotosLibraryStore {
             let chunk = Array(mediaIDs[start..<min(start + 500, mediaIDs.count)])
             for note in try context.fetch(FetchDescriptor<PhotoNote>(predicate: #Predicate { chunk.contains($0.mediaID) })) where written(note.text) {
                 found.insert(note.mediaID)
+            }
+            for voice in try context.fetch(FetchDescriptor<VoiceMemory>(predicate: #Predicate { chunk.contains($0.mediaID) })) {
+                found.insert(voice.mediaID)
             }
         }
         let memoryIDs = Array(memoryOwners.keys)

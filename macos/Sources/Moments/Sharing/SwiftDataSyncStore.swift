@@ -133,6 +133,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
     /// Active batch accumulator for deferring per-photo `linkChildren` fetches
     /// across a fetched batch.
     private var activeMediaLinkBatch: SyncModelApplier.MediaChildLinkBatch?
+    private var activeBatchLookupIndex: SyncModelApplier.BatchLookupIndex?
     /// Scoped target `DailyMoment.circleID` while applying records fetched from
     /// a known sync zone (`.shared` or `.circle`).
     private var activeDailyCircleID: String?
@@ -157,6 +158,24 @@ final class SwiftDataSyncStore: SyncLocalStore {
         activeMediaLinkBatch = SyncModelApplier.MediaChildLinkBatch()
         defer {
             flushDeferredMediaLinks()
+            activeMediaLinkBatch = nil
+        }
+        work()
+    }
+
+    /// Runs a fetched-record batch after resolving its media and trip
+    /// references with one 400-ID-chunked fetch per model type.
+    func performRemoteBatch(records: [SyncRecord], _ work: () -> Void) {
+        if activeMediaLinkBatch != nil { work(); return }
+        activeMediaLinkBatch = SyncModelApplier.MediaChildLinkBatch()
+        do {
+            activeBatchLookupIndex = try SyncModelApplier.BatchLookupIndex(records: records, accounts: accounts, context: context)
+        } catch {
+            activeBatchLookupIndex = nil
+        }
+        defer {
+            flushDeferredMediaLinks()
+            activeBatchLookupIndex = nil
             activeMediaLinkBatch = nil
         }
         work()
@@ -389,6 +408,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
             orphans: orphans,
             avatars: avatars,
             mediaChildLinkBatch: activeMediaLinkBatch,
+            batchLookupIndex: activeBatchLookupIndex,
             defaultDailyCircleID: activeDailyCircleID,
             dailyCirclesEnabled: dailyCirclesEnabled(),
             coupleRitualsEnabled: coupleRitualsEnabled()
@@ -441,13 +461,21 @@ final class SwiftDataSyncStore: SyncLocalStore {
             if let last = renderedAvatarFaceByPerson[personID], last == keyFaceID, fileExists {
                 return false
             }
-            return !fileExists || renderedAvatarFaceByPerson[personID] != nil
+            if !fileExists { return true }
+            if let sourceFaceID = avatars.sourceFaceID(personID: personID) {
+                return sourceFaceID != keyFaceID
+            }
+            return renderedAvatarFaceByPerson[personID] != nil
         }()
 
         if !fileExists || needsKeyFaceRefresh {
-            if let crop = bestLocalCrop(for: personID, preferredFaceID: keyFaceID),
+            let crop = fileExists
+                ? bestLocalCrop(for: personID, preferredFaceID: keyFaceID, allowFallback: false)
+                : bestLocalCrop(for: personID, preferredFaceID: keyFaceID)
+            if let crop,
                let rendered = PersonAvatarFiles.renderAvatar(fromCropData: crop.data),
-               (try? avatars.write(rendered.data, personID: personID)) != nil {
+               (try? avatars.write(rendered.data, personID: personID)) != nil,
+               (try? avatars.writeSourceFaceID(crop.faceID, personID: personID)) != nil {
                 renderedAvatarFaceByPerson[personID] = crop.faceID
                 avatarAssetCache[personID] = nil
                 return rendered.asset
@@ -468,12 +496,17 @@ final class SwiftDataSyncStore: SyncLocalStore {
         return ref
     }
 
-    private func bestLocalCrop(for personID: String, preferredFaceID: String?) -> (faceID: String, data: Data)? {
+    private func bestLocalCrop(
+        for personID: String,
+        preferredFaceID: String?,
+        allowFallback: Bool = true
+    ) -> (faceID: String, data: Data)? {
         if let preferredFaceID, !preferredFaceID.isEmpty,
            let face = try? SyncModelCoding.find(FaceObservation.self, #Predicate { $0.id == preferredFaceID }, in: context),
            !face.cropData.isEmpty {
             return (face.id, face.cropData)
         }
+        guard allowFallback else { return nil }
         let target: String? = personID
         let faces: [FaceObservation] = (try? context.fetch(
             FetchDescriptor<FaceObservation>(predicate: #Predicate { $0.personID == target })
