@@ -375,7 +375,15 @@ final class LibraryBackupTests: XCTestCase {
         try assertRestoreRejected(backup)
     }
 
-    func testDeleteModeBackupIgnoresForeignHotJournalWithMatchingPhotoCount() throws {
+    func testMatchingInventoriedHotJournalCannotReplaceLiveLibrary() throws {
+        try checkHotJournalRejection(matchingInventory: true)
+    }
+
+    func testDeleteModeBackupRejectsUnlistedForeignHotJournal() throws {
+        try checkHotJournalRejection(matchingInventory: false)
+    }
+
+    private func checkHotJournalRejection(matchingInventory: Bool) throws {
         try placeDetachedStore(["wanted"])
         let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
         XCTAssertEqual(LibraryBackup.readManifest(in: backup)?.photoCount, 1)
@@ -397,11 +405,20 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(sqlite3_db_cacheflush(db), SQLITE_OK)
         let journal = backup.appending(path: "Moments.store-journal")
         try FileManager.default.copyItem(at: folder.appending(path: "foreign.sqlite-journal"), to: journal)
+        if matchingInventory {
+            try Data(contentsOf: foreign).write(to: backup.appending(path: "Moments.store"))
+            try setInventory(backup, names: ["Moments.store", "Moments.store-journal"])
+        }
         XCTAssertEqual(sqlite3_exec(db, "ROLLBACK", nil, nil, nil), SQLITE_OK)
         let bytes = try Data(contentsOf: journal)
         XCTAssertEqual(bytes.prefix(8), Data([0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]))
 
-        try assertCheckpointRestored(backup)
+        try assertRestoreRejected(backup)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: location.storeURL.path + "-journal"))
+        let opened = try MomentsPersistence.openWithRecovery(url: location.storeURL, notices: defaults)
+        XCTAssertNil(opened.recovery)
+        let items = try opened.container.mainContext.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(items.map(\.id), ["wanted"])
         XCTAssertEqual(try Data(contentsOf: journal), bytes)
     }
 
@@ -422,6 +439,7 @@ final class LibraryBackupTests: XCTestCase {
         }
         let journal = backup.appending(path: "Moments.store-journal")
         try Data().write(to: journal)
+        if !walMode { try setInventory(backup, names: ["Moments.store", "Moments.store-journal"]) }
         try LibraryBackup.scheduleRestore(from: backup, location: location)
         let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults))
         XCTAssertNil(notice.failure)

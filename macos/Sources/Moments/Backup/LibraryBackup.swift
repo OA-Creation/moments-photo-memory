@@ -631,6 +631,14 @@ enum LibraryBackup {
         // Select files only from the manifest, never from directory contents.
         // A legacy backup has no evidence binding any sidecar to its store.
         let store = "Moments.store"
+        // A matching digest cannot make an unfinished transaction safe.
+        // Never let SQLite recover a rollback journal from a backup.
+        let journal = backupFolder.appending(path: store + "-journal")
+        if let info = pathStat(at: journal) {
+            guard isRegularFileNotSymlink(at: journal), info.st_size == 0 else {
+                throw LibraryBackupError.notABackup
+            }
+        }
         let suffixes = ["", "-wal", "-journal", "-shm"]
         let inventory = manifest.storeFiles
         if let inventory {
@@ -644,6 +652,11 @@ enum LibraryBackup {
             let expected = inventory?[name]
             guard suffix.isEmpty || expected != nil else { continue }
             let source = backupFolder.appending(path: name)
+            if suffix == "-journal" {
+                guard let expected, expected.size == 0, isRegularFileNotSymlink(at: source),
+                      try fingerprint(source) == expected else { throw LibraryBackupError.notABackup }
+                continue
+            }
             let staged = staging.appending(path: location.storeName + suffix)
             guard isRegularFileNotSymlink(at: source) else { throw LibraryBackupError.notABackup }
             try fileManager.copyItem(at: source, to: staged)
