@@ -72,13 +72,12 @@ final class ChapterOpenClosePerfTests: XCTestCase {
         XCTAssertTrue(openShot.backs.allSatisfy { $0.image != nil }, "Back prints should carry cached NSImages directly")
         let scrollerStyle = NSScroller.preferredScrollerStyle
         let legacyScrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
-        let expectedCover = try XCTUnwrap(
-            MacHeroLayout.predictedCoverFrame(
-                pageBounds: pageBounds,
-                coverHeight: flight.coverHeight,
-                scrollerStyle: scrollerStyle,
-                legacyScrollerWidth: legacyScrollerWidth
-            )
+        let expectedCoverWidth = pageBounds.width - (scrollerStyle == .legacy ? legacyScrollerWidth : 0)
+        let expectedCover = CGRect(
+            x: pageBounds.minX,
+            y: pageBounds.minY,
+            width: expectedCoverWidth,
+            height: 320
         )
         XCTAssertEqual(openShot.to, expectedCover, "Open flight should launch toward the host's predicted cover frame on frame 0")
         XCTAssertEqual(flight.hiddenPrints, "trip-morocco")
@@ -99,7 +98,7 @@ final class ChapterOpenClosePerfTests: XCTestCase {
             x: pageBounds.minX,
             y: 0,
             width: expectedCover.width - max(15, legacyScrollerWidth + 1),
-            height: flight.coverHeight
+            height: expectedCover.height
         )
         flight.record(cover: narrowerCover, of: "trip-morocco", item: covers[0])
         XCTAssertEqual(flight.shot?.to, narrowerCover, "Non-trivial cover width delta should smoothly retarget open flight")

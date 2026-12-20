@@ -229,6 +229,27 @@ final class RecentlyDeletedTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: ownAudio.path))
     }
 
+    func testThumbnailRemovalBeforeAndAfterIndexBootstrap() throws {
+        // Exercise the cold fallback on a separate guarded directory before its
+        // first scan, then recreate the file to exercise indexed removal.
+        let coldDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moments-cold-thumbnail-\(UUID().uuidString)", isDirectory: true)
+        guard coldDirectory.standardizedFileURL.path.hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path + "/") else {
+            XCTFail("Cold thumbnail fixture must be in the temporary directory"); return
+        }
+        try FileManager.default.createDirectory(at: coldDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: coldDirectory) }
+        let coldID = "cold-\(UUID().uuidString)"
+        let coldThumbnail = coldDirectory.appendingPathComponent("\(coldID)-24x24.jpg")
+        try Data([9, 8, 7]).write(to: coldThumbnail)
+        XCTAssertEqual(ThumbnailCache.removeFiles(in: coldDirectory, redo: [coldID], ifSavedBefore: [:]), [coldID])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: coldThumbnail.path))
+
+        try Data([6, 5, 4]).write(to: coldThumbnail)
+        XCTAssertEqual(ThumbnailCache.removeFiles(in: coldDirectory, redo: [coldID], ifSavedBefore: [:]), [coldID])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: coldThumbnail.path))
+    }
+
     func testBackgroundSaveCompletesPurgeCleanupExactlyOnce() async throws {
         try checkTempStorage()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("moments-bg-purge-\(UUID().uuidString)", isDirectory: true)
@@ -257,9 +278,7 @@ final class RecentlyDeletedTests: XCTestCase {
         try FileManager.default.createDirectory(at: thumbnailDirectory, withIntermediateDirectories: true)
         try Data([6, 7, 8]).write(to: thumbnail)
         addTeardownBlock { try? FileManager.default.removeItem(at: thumbnail) }
-        // Seed both the cold scan and the already-warm index before deletion. The
-        // unlimited budget discovers suffixes without evicting this fixture.
-        XCTAssertEqual(ThumbnailCache.evictDiskCacheIfNeeded(in: thumbnailDirectory, maxBytes: Int64.max), 0)
+        // Bootstrap the shared integration fixture's index without evicting it.
         XCTAssertEqual(ThumbnailCache.evictDiskCacheIfNeeded(in: thumbnailDirectory, maxBytes: Int64.max), 0)
 
         let decisions = LibraryDecisions.shared

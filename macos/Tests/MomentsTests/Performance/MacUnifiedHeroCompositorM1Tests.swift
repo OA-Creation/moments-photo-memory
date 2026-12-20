@@ -136,6 +136,9 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
         flight.setCell(photoID, frame: cell)
 
         XCTAssertFalse(TransitionFreezeGate.shared.isInFlight)
+        // The test runner can inject -moments.viewer.showsFilmstrip YES or NO
+        // at launch. Read the effective flag without persisting it.
+        let showsFilmstrip = UserDefaults.standard.bool(forKey: ViewerFilmstripStorage.key)
         flight.open(photoID, reduceMotion: false)
 
         let shot = try XCTUnwrap(flight.shot, "400x320 chapter print must hit ViewerFlight's default bestCachedImage lookup")
@@ -144,34 +147,25 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
         XCTAssertEqual(shot.effectiveTarget, predicted)
         XCTAssertTrue(TransitionFreezeGate.shared.isInFlight, "Opening ViewerFlight must activate TransitionFreezeGate")
 
-        // The production default follows the persisted launch setting. Preserve
-        // and restore it while checking the host's actual setting end to end.
-        let defaults = UserDefaults.standard
-        let previousFilmstrip = defaults.object(forKey: ViewerFilmstripStorage.key)
-        defer {
-            if let previousFilmstrip {
-                defaults.set(previousFilmstrip, forKey: ViewerFilmstripStorage.key)
-            } else {
-                defaults.removeObject(forKey: ViewerFilmstripStorage.key)
-            }
+        typealias Geometry = (width: CGFloat, height: CGFloat, midX: CGFloat, midY: CGFloat)
+        let hidden: Geometry = (748, 598.4, 430, 423)
+        let visible: Geometry = (731.25, 585, 430, 394.5)
+        func assertGeometry(_ rect: CGRect, _ expected: Geometry, line: UInt = #line) {
+            XCTAssertEqual(rect.width, expected.width, accuracy: 0.5, line: line)
+            XCTAssertEqual(rect.height, expected.height, accuracy: 0.5, line: line)
+            XCTAssertEqual(rect.midX, expected.midX, accuracy: 0.5, line: line)
+            XCTAssertEqual(rect.midY, expected.midY, accuracy: 0.5, line: line)
         }
-        let actualLaunchSetting = defaults.bool(forKey: ViewerFilmstripStorage.key)
-        XCTAssertEqual(
-            predicted,
-            try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: chapterPrintImage, in: windowBounds, showsThumbnails: actualLaunchSetting))
-        )
 
-        let noFilmstrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: chapterPrintImage, in: windowBounds, showsThumbnails: false))
-        XCTAssertEqual(noFilmstrip.width, 748, accuracy: 0.5)
-        XCTAssertEqual(noFilmstrip.height, 598.4, accuracy: 0.5)
-        XCTAssertEqual(noFilmstrip.midX, 430, accuracy: 0.5)
-        XCTAssertEqual(noFilmstrip.midY, 423, accuracy: 0.5)
-
-        let filmstrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: chapterPrintImage, in: windowBounds, showsThumbnails: true))
-        XCTAssertEqual(filmstrip.width, 731.25, accuracy: 0.5)
-        XCTAssertEqual(filmstrip.height, 585, accuracy: 0.5)
-        XCTAssertEqual(filmstrip.midX, 430, accuracy: 0.5)
-        XCTAssertEqual(filmstrip.midY, 394.5, accuracy: 0.5)
+        let noFilmstrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(
+            for: chapterPrintImage, in: windowBounds, showsThumbnails: false
+        ))
+        let filmstrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(
+            for: chapterPrintImage, in: windowBounds, showsThumbnails: true
+        ))
+        assertGeometry(noFilmstrip, hidden)
+        assertGeometry(filmstrip, visible)
+        assertGeometry(predicted, showsFilmstrip ? visible : hidden)
 
         flight.land(shot.id, closing: false)
         XCTAssertNil(flight.shot)
