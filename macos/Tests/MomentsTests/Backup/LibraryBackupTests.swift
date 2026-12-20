@@ -154,6 +154,83 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(oldestDaily, origin.addingTimeInterval(3 * 86_400))
     }
 
+    func testReplicaFullyReadsTheRestoredLibrary() async throws {
+        try addItems(["restored-photo"])
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: origin)
+        try addItems(["newer-photo"])
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults))
+        XCTAssertNil(notice.failure)
+
+        let enabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = enabled }
+        let container = try MomentsPersistence.makeContainer(url: location.storeURL)
+        let replica = PhotoReplica()
+        replica.start(container: container)
+        let deadline = Date().addingTimeInterval(5)
+        while !replica.isCurrent && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(replica.isCurrent)
+        XCTAssertGreaterThan(replica.fullReads, 0)
+        XCTAssertNotNil(replica.record(for: "restored-photo"))
+        XCTAssertNil(replica.record(for: "newer-photo"))
+    }
+
+    func testRestoreRejectsNewerSnapshotWithSamePhotoIDAndCount() async throws {
+        let enabled = PhotoReplica.isEnabled
+        let snapshots = PhotoReplica.usesSnapshot
+        let settle = PhotoReplica.snapshotSettleSeconds
+        PhotoReplica.isEnabled = true
+        PhotoReplica.usesSnapshot = true
+        PhotoReplica.snapshotSettleSeconds = 0
+        defer {
+            PhotoReplica.isEnabled = enabled
+            PhotoReplica.usesSnapshot = snapshots
+            PhotoReplica.snapshotSettleSeconds = settle
+        }
+
+        let id = "same-photo"
+        func openReplica() async throws -> PhotoReplica {
+            let container = try MomentsPersistence.makeContainer(url: location.storeURL)
+            let replica = PhotoReplica()
+            replica.start(container: container)
+            let deadline = Date().addingTimeInterval(5)
+            while !replica.isCurrent && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(replica.isCurrent)
+            return replica
+        }
+        func saveTitle(_ title: String) throws {
+            let container = try MomentsPersistence.makeContainer(url: location.storeURL)
+            let context = container.mainContext
+            let photo = try XCTUnwrap(context.fetch(FetchDescriptor<MediaItem>()).first)
+            photo.title = title
+            try context.save()
+        }
+
+        try addItems([id])
+        try saveTitle("Original")
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: origin)
+        try saveTitle("Newer")
+        do {
+            let newer = try await openReplica()
+            XCTAssertEqual(newer.record(for: id)?.title, "Newer")
+            let written = await newer.writeSnapshotNow()
+            XCTAssertTrue(written, newer.lastSnapshotWriteFailure ?? "")
+        }
+
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults))
+        XCTAssertNil(notice.failure)
+        let restored = try await openReplica()
+        XCTAssertEqual(restored.snapshotsDropped, 1)
+        XCTAssertEqual(restored.snapshotsRead, 0)
+        // SwiftData can reject a newer token or return no matching transaction.
+        let reason = try XCTUnwrap(restored.lastSnapshotDropReason)
+        XCTAssertTrue(["its history position is gone", "its history position cannot be read"].contains(reason), reason)
+        XCTAssertEqual(restored.fullReads, 1)
+        XCTAssertEqual(restored.record(for: id)?.title, "Original")
+    }
+
     /// Restoring the oldest of the kept "before restore" copies: saving the
     /// current library first must not prune the very backup being restored.
     func testRestoringTheOldestBeforeRestoreCopyKeepsIt() throws {

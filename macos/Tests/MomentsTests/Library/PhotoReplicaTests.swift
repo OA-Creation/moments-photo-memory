@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftData
 import XCTest
 @testable import Moments
@@ -561,8 +562,13 @@ final class PhotoReplicaTests: XCTestCase {
 
         var unknown: SavedChanges = SavedChanges()
         unknown.isKnown = false
+        let readsBeforeUnknown: Int = store.photoReplica.fullReads
         store.photoReplica.noteSave(unknown)
         XCTAssertNil(store.photoReplica.record(for: photos[2].id), "after a save that said nothing, no photo is answered until all are read")
+        let fullReadFinished: Bool = await waitUntil { () -> Bool in
+            store.photoReplica.isCurrent && store.photoReplica.fullReads > readsBeforeUnknown
+        }
+        XCTAssertTrue(fullReadFinished, "unknown changes still require a full read")
     }
 
     /// The search reads its photos from the records once they are in, and
@@ -616,6 +622,79 @@ final class PhotoReplicaTests: XCTestCase {
                 XCTAssertEqual(shown, old, query)
             }
         }
+    }
+
+    func testFaceBurstPreservesSearchAndSettlesEveryChangedFace() async throws {
+        let context = try makeContext()
+        let photos = try makeLibrary(context: context, count: 60)
+        let store = makeStore(context: context)
+        let replica = store.photoReplica
+        var ready = await waitUntil { replica.isCurrent }
+        XCTAssertTrue(ready)
+        let faces = try context.fetch(FetchDescriptor<FaceObservation>())
+        XCTAssertGreaterThan(faces.count, 3)
+        let threshold = PhotoReplica.fullReadThreshold
+        let limit = PhotoReplica.changeLogLimit
+        PhotoReplica.fullReadThreshold = 3
+        PhotoReplica.changeLogLimit = 3
+        defer {
+            PhotoReplica.fullReadThreshold = threshold
+            PhotoReplica.changeLogLimit = limit
+        }
+        let from = replica.generation
+        let reads = replica.fullReads
+        photos[1].title = "Synthetic lighthouse"
+        for face in faces { face.clusterID = "synthetic-burst" }
+        try context.save()
+        ready = await waitUntil { replica.isCurrent && replica.generation > from }
+        XCTAssertTrue(ready)
+        XCTAssertNil(replica.changes(since: from), "the complete face delta exceeds the history limit")
+        XCTAssertEqual(replica.changedIDs(since: from), [photos[1].id])
+        XCTAssertEqual(replica.fullReads, reads, "the face batch needs no full photo read")
+        try assertTablesMatchModels(store, context: context, "after the face burst")
+        let matches = LibrarySearchIndex.matchingIDs(
+            query: "lighthouse", store: store, people: [], personIndex: [:], context: context, calendar: calendar
+        )
+        XCTAssertEqual(matches, [photos[1].id])
+    }
+
+    func testOverlappingFaceBatchesKeepTheLatestSaveAndDeletion() async throws {
+        let context = try makeContext()
+        try makeLibrary(context: context, count: 60)
+        let store = makeStore(context: context)
+        let replica = store.photoReplica
+        var ready = await waitUntil { replica.isCurrent }
+        XCTAssertTrue(ready)
+        let faces = try context.fetch(FetchDescriptor<FaceObservation>())
+        let threshold = PhotoReplica.fullReadThreshold
+        PhotoReplica.fullReadThreshold = 3
+        defer {
+            PhotoReplica.fullReadThreshold = threshold
+            replica.holdsReads = false
+        }
+        let reads = replica.fullReads
+        let held = replica.heldReads
+        let from = replica.generation
+        let oldIDs = Set(faces.map(\.id))
+        let removed = try XCTUnwrap(faces.first)
+        let changed = try XCTUnwrap(faces.last)
+        replica.holdsReads = true
+        for face in faces { face.clusterID = "first" }
+        try context.save()
+        ready = await waitUntil { replica.heldReads > held }
+        XCTAssertTrue(ready)
+        context.delete(removed)
+        for face in faces.dropFirst() { face.clusterID = "second" }
+        try context.save()
+        XCTAssertNil(replica.currentFaceRecord(at: changed.persistentModelID))
+        XCTAssertNil(replica.snapshot())
+        replica.holdsReads = false
+        ready = await waitUntil { replica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(replica.fullReads, reads)
+        XCTAssertEqual(replica.changes(since: from)?.faceIDs, oldIDs)
+        XCTAssertEqual(replica.changedIDs(since: from), [])
+        try assertTablesMatchModels(store, context: context, "after overlapping face batches")
     }
 
     /// The change log holds at most so many ids: asked from before what it
@@ -802,6 +881,119 @@ final class PhotoReplicaTests: XCTestCase {
         XCTAssertTrue(ready, "the moved memory must reach the photo it is under now")
         XCTAssertGreaterThan(replica.fullReads, fullReads, "the memory was noted into a full read")
         assertRecordsMatchModels(store, "after a memory moved during a full read")
+    }
+
+    func testPhotoOnlyBurstDuringStartupRequiresAnotherFullRead() async throws {
+        let context = try makeContext()
+        let replica = PhotoReplica()
+        replica.holdsReads = true
+        defer { replica.holdsReads = false }
+        replica.start(container: context.container)
+        let held = await waitUntil { replica.heldReads == 1 }
+        XCTAssertTrue(held)
+
+        let ids = (0..<5_001).map { "startup-\($0)" }
+        for id in ids { context.insert(MediaItem(id: id, captureDate: base)) }
+        try context.save()
+        XCTAssertNil(replica.snapshot())
+        replica.holdsReads = false
+
+        let settled = await waitUntil(timeout: 30) { replica.isCurrent }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(replica.fullReads, 2)
+        let snapshot = try XCTUnwrap(replica.snapshot())
+        XCTAssertEqual(Set(snapshot.tables.recordByRow.map { $0.value.id }), Set(ids))
+    }
+
+    /// A full read may have fetched its identifiers before a large save
+    /// commits. The rows must remain pending and be reconciled before the
+    /// replica is current.
+    func testLargeSaveDuringFullReadSettlesToAllSavedRows() async throws {
+        let context: ModelContext = try makeContext()
+        let photos: [MediaItem] = try makeLibrary(context: context, count: 30)
+        let store: LibraryStore = makeStore(context: context)
+        let replica: PhotoReplica = store.photoReplica
+        var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
+        XCTAssertTrue(ready)
+        let cache = LibraryPhotoFactsCache()
+        let memories = try context.fetch(FetchDescriptor<Memory>())
+        let overrides = try context.fetch(FetchDescriptor<Moments.PlaceOverride>())
+        _ = await cache.facts(store: store, memories: memories, overrides: overrides, favoritesMatter: false)
+        let threshold: Int = PhotoReplica.fullReadThreshold
+        PhotoReplica.fullReadThreshold = 5
+        defer { PhotoReplica.fullReadThreshold = threshold }
+
+        replica.holdsReads = true
+        let held: Int = replica.heldReads
+        var changes = SavedChanges()
+        changes.isKnown = true
+        changes.updated = photos.map(\.persistentModelID)
+        replica.noteSave(changes)
+        ready = await waitUntil { () -> Bool in replica.heldReads > held }
+        XCTAssertTrue(ready, "the first full read must be held after it fetched its source rows")
+
+        let additions: [MediaItem] = (0..<12).map { index in
+            let photo = MediaItem(id: "mid-read-\(index)", captureDate: base.addingTimeInterval(Double(index)), title: "Midread souvenir \(index)")
+            context.insert(photo)
+            context.insert(FaceObservation(
+                id: "face-mid-read-\(index)",
+                mediaID: photo.id,
+                rect: (x: 0.1, y: 0.1, w: 0.2, h: 0.2),
+                embedding: Data([1, 2, 3]),
+                cropData: Data([4, 5]),
+                quality: 0.5,
+                clusterID: "mid-read-group"
+            ))
+            return photo
+        }
+        try context.save()
+        XCTAssertNil(replica.snapshot())
+        XCTAssertFalse(replica.isCurrent, "the partially reconciled revision must not publish while the held read is running")
+        XCTAssertTrue(additions.contains { replica.record(for: $0.id) == nil }, "the in-flight read predates at least some saved rows")
+        // Hold the follow-up too, so the first swap alone cannot pass the test.
+        withObservationTracking {
+            _ = replica.generation
+        } onChange: {
+            MainActor.assumeIsolated { replica.holdsReads = true }
+        }
+        replica.holdsReads = false
+        ready = await waitUntil { replica.heldReads > held + 1 }
+        XCTAssertTrue(ready)
+        XCTAssertFalse(replica.isCurrent)
+        XCTAssertNil(replica.snapshot())
+        XCTAssertNil(replica.photosSnapshot())
+        replica.holdsReads = false
+        ready = await waitUntil(timeout: 10) { () -> Bool in
+            replica.isCurrent && additions.allSatisfy { replica.record(for: $0.id) != nil }
+        }
+        XCTAssertTrue(ready, "the post-read incremental or full reconciliation must include every committed row")
+        XCTAssertEqual(replica.fullReads, 3, "startup, the held read and the oversized photo follow-up")
+        assertRecordsMatchModels(store, "after a large save landed during a full read")
+        XCTAssertEqual(store.items.count, photos.count + additions.count)
+        let searchMatches: Set<String>? = LibrarySearchIndex.matchingIDs(
+            query: "midread",
+            store: store,
+            people: [],
+            personIndex: [:],
+            context: context,
+            calendar: calendar
+        )
+        XCTAssertEqual(searchMatches, Set(additions.map(\.id)), "search sees every committed row after the burst")
+        let people: [PeopleStripEntry] = await PeopleStrip.row(store: store, people: [])
+        let group: PeopleStripEntry? = people.first { $0.clusterID == "mid-read-group" }
+        XCTAssertEqual(group?.mediaIDs, Set(additions.map(\.id)), "the people index includes the complete saved burst")
+
+        let refreshed = await cache.facts(store: store, memories: memories, overrides: overrides, favoritesMatter: false)
+        let facts = try XCTUnwrap(refreshed)
+        let grouped = try XCTUnwrap(LibraryRegroupEngine.run(.init(
+            items: facts.regular, screenshots: facts.screenshots, scopeIDs: group?.mediaIDs,
+            criteria: .default, editingItemID: nil, personIDsByMediaID: [:], searchMatches: nil,
+            places: cache.places, tripNames: [:], stackIndex: .empty, calendar: .current
+        )))
+        let expected = store.items.filter { group?.mediaIDs.contains($0.id) == true }
+        XCTAssertEqual(grouped.unfolded, LibraryFilterEngine.sections(
+            forVisibleItems: expected, by: .story, sortOrder: .newestFirst
+        ))
     }
 
     /// Two live rows sharing a string id: `record(for:)` answers neither,

@@ -2618,6 +2618,13 @@ final class LibraryStore {
         let key: PeopleIndexKey = peopleIndexKey
         if let cached = peopleIndexCache, cached.key == key { return cached.index }
         if let build = peopleIndexBuild, build.key == key { return await build.task.value }
+        // During import the photo list grows before the first face arrives.
+        // No choice of shown photos can change an empty face index.
+        if faceFacts.isEmpty {
+            let empty = PeopleFaceIndex()
+            peopleIndexCache = (key, empty)
+            return empty
+        }
         let facts: [PersistentIdentifier: FaceFacts] = faceFacts
         let shown: [String] = regularIDs
         #if DEBUG
