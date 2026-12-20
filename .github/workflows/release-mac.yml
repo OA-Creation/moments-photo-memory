@@ -34,7 +34,7 @@ on:
   workflow_dispatch:
     inputs:
       notarize:
-        description: 'Submit to Apple notary service, wait, and staple (requires APPLE_ID and APPLE_PASSWORD)'
+        description: 'Required for an explicit release. Ignored for unsigned test builds.'
         type: boolean
         default: true
       create_release:
@@ -42,7 +42,7 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: 'Optional existing tag (e.g. v0.11.0) whose GitHub Release assets/notes should be created or updated'
+        description: 'Optional existing tag at this commit (e.g. v0.11.0) whose GitHub Release assets/notes should be created or updated'
         required: false
         default: ''
 
@@ -57,9 +57,29 @@ permissions:
   contents: read
 
 jobs:
+  unsigned:
+    if: github.event_name == 'workflow_dispatch' && !inputs.create_release && inputs.release_tag == ''
+    name: Build unsigned Mac test app
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-xcodegen
+      - name: Compile unsigned Mac app
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodegen generate --spec macos/project.yml
+          xcodebuild -project macos/Moments.xcodeproj -scheme Moments \
+            -configuration Release -destination 'platform=macOS,arch=arm64' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
   # Fast pre-flight on Linux: validate tag/version alignment and check that all
   # required signing/notarization secrets are present BEFORE allocating a Mac.
   validate:
+    if: github.event_name == 'push' || inputs.create_release || inputs.release_tag != ''
     name: Validate release tag and secrets
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -72,6 +92,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: check
         name: Check version alignment and required secrets
         shell: bash
@@ -154,6 +175,13 @@ jobs:
             tag="$GITHUB_REF_NAME"
             if [[ "$tag" != "v${mac_version}" ]]; then
               echo "::error::Tag $tag does not match MARKETING_VERSION $mac_version in macos/project.yml."
+              exit 1
+            fi
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ -z "$tag" || "$(git rev-parse --verify "refs/tags/$tag^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+              echo "::error::A re-release requires the checked-out commit to match the existing tag."
               exit 1
             fi
           fi
@@ -303,6 +331,8 @@ jobs:
             echo "::error::No 'Developer ID Application' signing identity found in APPLE_CERTIFICATE."
             exit 1
           fi
+          fingerprint="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ {print $2; exit}')"
+          echo "SIGNING_FINGERPRINT=$fingerprint" >> "$GITHUB_ENV"
           echo "Found Developer ID signing identity."
 
           # Decode, validate and install the Developer ID provisioning profile
@@ -564,6 +594,16 @@ jobs:
           container="iCloud.com.momentsphotomemory.Moments"
 
           codesign --verify --deep --strict --verbose=2 "$app"
+          verify_signer() {
+            local prefix="$RUNNER_TEMP/mac-signer-"
+            rm -f "${prefix}0"
+            codesign -d --extract-certificates="$prefix" "$1"
+            local actual
+            actual="$(shasum -a 1 "${prefix}0" | awk '{print toupper($1)}')"
+            [[ "$actual" == "$SIGNING_FINGERPRINT" ]] \
+              || { echo "::error::Export signer differs from the imported Developer ID certificate."; exit 1; }
+          }
+          verify_signer "$app"
           signature="$(codesign -dvv "$app" 2>&1)"
           grep -q '^Authority=Developer ID Application' <<<"$signature" \
             || { echo "::error::App is not signed with Developer ID Application."; exit 1; }
@@ -642,6 +682,7 @@ jobs:
           while IFS= read -r appex; do
             appex_name="$(basename "$appex")"
             codesign --verify --strict --verbose=2 "$appex"
+            verify_signer "$appex"
             appex_sig="$(codesign -dvv "$appex" 2>&1)"
             grep -q '^Authority=Developer ID Application' <<<"$appex_sig" \
               || { echo "::error::$appex_name is not signed with Developer ID Application."; exit 1; }
@@ -888,6 +929,7 @@ jobs:
           fi
           rm -f macos/Config/Local.xcconfig \
                 "$RUNNER_TEMP/developer-id.p12" \
+                "$RUNNER_TEMP"/mac-signer-* \
                 "$RUNNER_TEMP/moments-developer-id.provisionprofile" \
                 "$RUNNER_TEMP/moments-profile.plist" \
                 "$RUNNER_TEMP/moments-mac-widgets-developer-id.provisionprofile" \
