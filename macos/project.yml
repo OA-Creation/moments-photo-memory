@@ -175,6 +175,7 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Config/MomentsPhone-Info.plist
         CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_ENTITLEMENTS)
+        PROVISIONING_PROFILE_SPECIFIER: $(MOMENTS_PHONE_PROFILE)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.photography
@@ -256,6 +257,7 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Config/MomentsShareExtension-Info.plist
         CODE_SIGN_ENTITLEMENTS: $(MOMENTS_SHARE_EXT_ENTITLEMENTS)
+        PROVISIONING_PROFILE_SPECIFIER: $(MOMENTS_SHARE_PROFILE)
         SKIP_INSTALL: "YES"
 
   # Mac Desktop WidgetKit extension (4:3 print-paper cards, sandboxed, App Group only).
@@ -317,6 +319,7 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Config/MomentsPhoneWidgets-Info.plist
         CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_WIDGET_ENTITLEMENTS)
+        PROVISIONING_PROFILE_SPECIFIER: $(MOMENTS_WIDGET_PROFILE)
         SKIP_INSTALL: "YES"
         LD_RUNPATH_SEARCH_PATHS:
           - $(inherited)

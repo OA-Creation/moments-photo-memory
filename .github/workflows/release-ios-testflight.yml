@@ -1,16 +1,11 @@
 name: Release iOS TestFlight
 
-# Builds, automatically cloud-signs, verifies and uploads MomentsPhone to
-# internal TestFlight on GitHub's hosted macOS runner using a zero-certificate
-# App Store Connect API Key (Admin role). Triggered ONLY by pushing a v* tag
-# (after explicit owner confirmation) or manual workflow_dispatch — never on
-# pull_request or merge_group.
-#
-# Required repository secrets:
-#   APPLE_TEAM_ID     10-character Apple Developer Team ID
-#   ASC_KEY_ID        App Store Connect API Key ID (Admin role)
-#   ASC_ISSUER_ID     App Store Connect Issuer ID (UUID)
-#   ASC_KEY_P8        Full text of AuthKey_<ASC_KEY_ID>.p8
+# Plain dispatch compiles the unsigned test app. Tags and explicit uploads
+# sign and upload. verify_signing alone checks the signed IPA without ASC.
+# Signing requires APPLE_TEAM_ID, IOS_DISTRIBUTION_CERTIFICATE (base64 .p12),
+# IOS_DISTRIBUTION_CERTIFICATE_PASSWORD and three base64 App Store profiles:
+# IOS_PROFILE_MOMENTS, IOS_PROFILE_MOMENTS_SHARE, IOS_PROFILE_MOMENTS_WIDGET.
+# Only upload uses ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8.
 #
 # Optional repository secret / variable:
 #   MOMENTS_FEEDBACK_HOST         Diagnostics relay host name (no https://)
@@ -32,7 +27,11 @@ on:
       upload_testflight:
         description: 'Validate and upload the signed IPA to internal TestFlight'
         type: boolean
-        default: true
+        default: false
+      verify_signing:
+        description: 'Sign and verify the IPA without uploading unless upload_testflight is also selected'
+        type: boolean
+        default: false
       internal_group:
         description: 'Optional internal TestFlight group name (blank = upload only, do not assign to any testers)'
         required: false
@@ -49,13 +48,14 @@ permissions:
 
 jobs:
   # Fast pre-flight on Linux: validate tag/version alignment and verify that all
-  # required ASC and team secrets are configured BEFORE allocating a Mac.
+  # required signing and upload secrets are configured BEFORE allocating a Mac.
   validate:
-    name: Validate iOS release version and ASC secrets
+    name: Validate iOS release version and required secrets
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       version: ${{ steps.check.outputs.version }}
+      sign_ios: ${{ steps.check.outputs.sign_ios }}
       upload_testflight: ${{ steps.check.outputs.upload_testflight }}
       internal_group: ${{ steps.check.outputs.internal_group }}
       tag: ${{ steps.check.outputs.tag }}
@@ -64,19 +64,24 @@ jobs:
         with:
           persist-credentials: false
       - id: check
-        name: Check version alignment and required ASC secrets
+        name: Check version alignment and required secrets
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERIFY_SIGNING: ${{ inputs.verify_signing }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_UPLOAD_TESTFLIGHT: ${{ inputs.upload_testflight }}
           INPUT_INTERNAL_GROUP: ${{ inputs.internal_group }}
           VAR_INTERNAL_GROUP: ${{ vars.IOS_TESTFLIGHT_INTERNAL_GROUP }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-          MOMENTS_FEEDBACK_HOST: ${{ secrets.MOMENTS_FEEDBACK_HOST }}
+          HAS_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
+          HAS_IOS_DISTRIBUTION_CERTIFICATE: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE != '' }}
+          HAS_IOS_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_PASSWORD != '' }}
+          HAS_IOS_PROFILE_MOMENTS: ${{ secrets.IOS_PROFILE_MOMENTS != '' }}
+          HAS_IOS_PROFILE_MOMENTS_SHARE: ${{ secrets.IOS_PROFILE_MOMENTS_SHARE != '' }}
+          HAS_IOS_PROFILE_MOMENTS_WIDGET: ${{ secrets.IOS_PROFILE_MOMENTS_WIDGET != '' }}
+          HAS_ASC_KEY_ID: ${{ secrets.ASC_KEY_ID != '' }}
+          HAS_ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID != '' }}
+          HAS_ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 != '' }}
         run: |
           set -euo pipefail
 
@@ -113,7 +118,7 @@ jobs:
             fi
             upload_testflight="true"
           else
-            upload_testflight="${INPUT_UPLOAD_TESTFLIGHT:-true}"
+            upload_testflight="${INPUT_UPLOAD_TESTFLIGHT:-false}"
             requested_version="${INPUT_VERSION#v}"
             if [[ -n "$requested_version" ]]; then
               if [[ ! "$requested_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
@@ -131,29 +136,35 @@ jobs:
           raw_group="${INPUT_INTERNAL_GROUP:-${VAR_INTERNAL_GROUP:-}}"
           internal_group="$(printf '%s' "$raw_group" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 
-          # 4. Pre-flight check of required GitHub Secrets (fail fast on Linux).
-          missing_lines=""
-          [[ -n "$APPLE_TEAM_ID" ]] || missing_lines="${missing_lines}  - APPLE_TEAM_ID (10-character Apple Developer Team ID)"$'\n'
-          [[ -n "$ASC_KEY_ID" ]] || missing_lines="${missing_lines}  - ASC_KEY_ID (App Store Connect API Key ID)"$'\n'
-          [[ -n "$ASC_ISSUER_ID" ]] || missing_lines="${missing_lines}  - ASC_ISSUER_ID (App Store Connect Issuer ID UUID)"$'\n'
-          [[ -n "$ASC_KEY_P8" ]] || missing_lines="${missing_lines}  - ASC_KEY_P8 (full contents of AuthKey_<ASC_KEY_ID>.p8)"$'\n'
-
-          if [[ -n "$missing_lines" ]]; then
-            echo "::error::Missing required GitHub Secrets for cloud iOS TestFlight release:"
-            printf '%s' "$missing_lines"
-            echo ""
-            echo "Set them with 'gh secret set <NAME> -R $GITHUB_REPOSITORY' and re-run."
+          if [[ "$internal_group" == *$'\n'* || "$internal_group" == *$'\r'* ]]; then
+            echo "::error::Internal group must be a single line."
             exit 1
           fi
-
-          if [[ -n "$MOMENTS_FEEDBACK_HOST" ]]; then
-            echo "Optional secret MOMENTS_FEEDBACK_HOST is configured."
+          sign_ios=false
+          require_secrets() {
+            local name flag
+            for name in "$@"; do
+              flag="HAS_$name"
+              if [[ "${!flag}" != true ]]; then
+                echo "::error::Missing required GitHub Secret $name."
+                exit 1
+              fi
+            done
+          }
+          if [[ "$upload_testflight" == true || "${INPUT_VERIFY_SIGNING:-false}" == true ]]; then
+            sign_ios=true
+            require_secrets APPLE_TEAM_ID IOS_DISTRIBUTION_CERTIFICATE IOS_DISTRIBUTION_CERTIFICATE_PASSWORD \
+              IOS_PROFILE_MOMENTS IOS_PROFILE_MOMENTS_SHARE IOS_PROFILE_MOMENTS_WIDGET
+          fi
+          if [[ "$upload_testflight" == true ]]; then
+            require_secrets ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8
           else
-            echo "Optional secret MOMENTS_FEEDBACK_HOST is not set; Send Diagnostics will offer Save as File only."
+            internal_group=""
           fi
 
           echo "Validated MomentsPhone $phone_version (upload_testflight=$upload_testflight, internal_group=${internal_group:-none}, tag=${tag:-none})."
           {
+            echo "sign_ios=$sign_ios"
             echo "version=$phone_version"
             echo "upload_testflight=$upload_testflight"
             echo "internal_group=$internal_group"
@@ -161,7 +172,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   release:
-    name: Build, cloud-sign and upload iOS TestFlight
+    name: Build iPhone app and verify requested distribution
     needs: validate
     # Use xcode-27 (macOS 27 / Xcode 27.x, Apple Silicon, GA) to compile
     # AppIcon.icon and match the Xcode 27 Swift toolchain while targeting iOS 26+.
@@ -169,6 +180,7 @@ jobs:
     timeout-minutes: 75
     env:
       VERSION: ${{ needs.validate.outputs.version }}
+      SIGN_IOS: ${{ needs.validate.outputs.sign_ios }}
       UPLOAD_TESTFLIGHT: ${{ needs.validate.outputs.upload_testflight }}
       INTERNAL_GROUP: ${{ needs.validate.outputs.internal_group }}
       RELEASE_TAG: ${{ needs.validate.outputs.tag }}
@@ -217,21 +229,6 @@ jobs:
             echo "xcode_version=$xcode_version"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Install temporary App Store Connect API key
-        env:
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          key_dir="$HOME/.appstoreconnect/private_keys"
-          key_path="$key_dir/AuthKey_${ASC_KEY_ID}.p8"
-          mkdir -p "$key_dir"
-          printf '%s\n' "$ASC_KEY_P8" > "$key_path"
-          chmod 600 "$key_path"
-          echo "ASC_KEY_PATH=$key_path" >> "$GITHUB_ENV"
-          echo "Installed temporary ASC API key at $key_path (mode 600)."
-
       - name: Set up XcodeGen
         uses: ./.github/actions/setup-xcodegen
 
@@ -241,11 +238,110 @@ jobs:
           set -euo pipefail
           xcodegen generate --spec macos/project.yml
 
-      - name: Archive and export iPhone app (automatic cloud signing)
+      - name: Compile unsigned iPhone test app
+        if: env.SIGN_IOS == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project macos/Moments.xcodeproj -scheme MomentsPhone \
+            -configuration Release -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+      - name: Install Apple Distribution identity and App Store profiles
+        if: env.SIGN_IOS == 'true'
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          IOS_DISTRIBUTION_CERTIFICATE: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE }}
+          IOS_DISTRIBUTION_CERTIFICATE_PASSWORD: ${{ secrets.IOS_DISTRIBUTION_CERTIFICATE_PASSWORD }}
+          IOS_PROFILE_MOMENTS: ${{ secrets.IOS_PROFILE_MOMENTS }}
+          IOS_PROFILE_MOMENTS_SHARE: ${{ secrets.IOS_PROFILE_MOMENTS_SHARE }}
+          IOS_PROFILE_MOMENTS_WIDGET: ${{ secrets.IOS_PROFILE_MOMENTS_WIDGET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/ios-signing"
+          mkdir "$work"
+          keychain="$work/distribution.keychain-db"
+          password="$(openssl rand -hex 32)"
+          printf '%s' "$IOS_DISTRIBUTION_CERTIFICATE" | base64 -D > "$work/distribution.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$work/distribution.p12" -k "$keychain" -P "$IOS_DISTRIBUTION_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security -T /usr/bin/xcodebuild
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+          security list-keychains -d user | sed 's/^[[:space:]]*"//;s/"[[:space:]]*$//' > "$work/search-list"
+          security list-keychains -d user -s "$keychain"
+          export SIGNER_SHA1
+          SIGNER_SHA1="$(security find-identity -v -p codesigning "$keychain" | awk '/"Apple Distribution:/ {print $2}')"
+          [[ "$SIGNER_SHA1" =~ ^[A-F0-9]{40}$ ]] \
+            || { echo "::error::Expected exactly one valid Apple Distribution identity."; exit 1; }
+          echo "SIGNER_SHA1=$SIGNER_SHA1" >> "$GITHUB_ENV"
+
+          python3 - <<'PY'
+          import base64, datetime, hashlib, os, plistlib, subprocess, uuid
+          from pathlib import Path
+
+          work = Path(os.environ["RUNNER_TEMP"]) / "ios-signing"
+          profiles = Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles"
+          profiles.mkdir(parents=True, exist_ok=True)
+          team = os.environ["APPLE_TEAM_ID"]
+          app = "com.momentsphotomemory.Moments"
+          for target, suffix, secret in (
+              ("PHONE", "", "IOS_PROFILE_MOMENTS"),
+              ("SHARE", ".ShareExtension", "IOS_PROFILE_MOMENTS_SHARE"),
+              ("WIDGET", ".PhoneWidgets", "IOS_PROFILE_MOMENTS_WIDGET"),
+          ):
+              def require(condition, reason):
+                  if not condition:
+                      raise SystemExit(f"::error::{secret} {reason}")
+
+              source = work / f"{target}.mobileprovision"
+              source.write_bytes(base64.b64decode(os.environ[secret]))
+              profile = plistlib.loads(subprocess.check_output(["security", "cms", "-D", "-i", str(source)]))
+              ent = profile["Entitlements"]
+              require(profile["ExpirationDate"] > datetime.datetime.utcnow(), "has expired")
+              require(profile["TeamIdentifier"] == [team] and ent.get("com.apple.developer.team-identifier") == team,
+                      "has the wrong team")
+              require(ent.get("application-identifier") == f"{team}.{app}{suffix}", "has the wrong App ID")
+              require("iOS" in profile["Platform"] and "ProvisionedDevices" not in profile
+                      and not profile.get("ProvisionsAllDevices") and ent.get("get-task-allow") is False
+                      and ent.get("beta-reports-active") is True, "is not an App Store distribution profile")
+              require(any(hashlib.sha1(cert).hexdigest().upper() == os.environ["SIGNER_SHA1"]
+                          for cert in profile["DeveloperCertificates"]), "does not include the imported certificate")
+              require("group." + app in ent.get("com.apple.security.application-groups", []), "lacks the App Group")
+              if target == "PHONE":
+                  require(ent.get("aps-environment") == "production", "lacks production push")
+                  # App Store profiles can authorize all iCloud services with a scalar "*".
+                  services = ent.get("com.apple.developer.icloud-services", [])
+                  if isinstance(services, str):
+                      services = [services]
+                  require(isinstance(services, list) and ("CloudKit" in services or "*" in services)
+                          and "iCloud." + app in ent.get("com.apple.developer.icloud-container-identifiers", [])
+                          and "Production" in ent.get("com.apple.developer.icloud-container-environment", []),
+                          "lacks production CloudKit")
+                  require(ent.get("com.apple.developer.weatherkit") is True, "lacks WeatherKit")
+                  require("suggestions" in ent.get("com.apple.developer.journal.allow", []), "lacks Journaling Suggestions")
+                  require({team + ".*", team + "." + app}.intersection(ent.get("keychain-access-groups", [])),
+                          "lacks the app keychain group")
+
+              identifier = profile["UUID"]
+              require(str(uuid.UUID(identifier)).upper() == identifier.upper(), "has an invalid UUID")
+              destination = profiles / f"{identifier}.mobileprovision"
+              require(not destination.exists(), "would overwrite an installed profile")
+              # Record the UUID before copying, even if a later profile fails.
+              (work / f"{identifier}.installed").touch()
+              with destination.open("xb") as output:
+                  output.write(source.read_bytes())
+              with open(os.environ["GITHUB_ENV"], "a") as output:
+                  print(f"MOMENTS_{target}_PROFILE={identifier}", file=output)
+          PY
+
+      - name: Archive and export iPhone app
+        if: env.SIGN_IOS == 'true'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           MOMENTS_FEEDBACK_HOST: ${{ secrets.MOMENTS_FEEDBACK_HOST }}
           BUILD_NUMBER: ${{ steps.meta.outputs.build }}
         shell: bash
@@ -265,14 +361,13 @@ jobs:
             -destination 'generic/platform=iOS'
             -archivePath "$archive"
             -derivedDataPath "$out/DerivedData"
-            -allowProvisioningUpdates
-            -authenticationKeyPath "$ASC_KEY_PATH"
-            -authenticationKeyID "$ASC_KEY_ID"
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
             CODE_SIGNING_ALLOWED=YES
             CODE_SIGNING_REQUIRED=YES
-            CODE_SIGN_STYLE=Automatic
-            "CODE_SIGN_IDENTITY=Apple Development"
+            CODE_SIGN_STYLE=Manual
+            "CODE_SIGN_IDENTITY=Apple Distribution"
+            "MOMENTS_PHONE_PROFILE=$MOMENTS_PHONE_PROFILE"
+            "MOMENTS_SHARE_PROFILE=$MOMENTS_SHARE_PROFILE"
+            "MOMENTS_WIDGET_PROFILE=$MOMENTS_WIDGET_PROFILE"
             "DEVELOPMENT_TEAM=$APPLE_TEAM_ID"
             "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
             "MOMENTS_PHONE_BUNDLE_ID=com.momentsphotomemory.Moments"
@@ -303,7 +398,18 @@ jobs:
             <key>destination</key>
             <string>export</string>
             <key>signingStyle</key>
-            <string>automatic</string>
+            <string>manual</string>
+            <key>signingCertificate</key>
+            <string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.momentsphotomemory.Moments</key>
+              <string>$MOMENTS_PHONE_PROFILE</string>
+              <key>com.momentsphotomemory.Moments.ShareExtension</key>
+              <string>$MOMENTS_SHARE_PROFILE</string>
+              <key>com.momentsphotomemory.Moments.PhoneWidgets</key>
+              <string>$MOMENTS_WIDGET_PROFILE</string>
+            </dict>
             <key>teamID</key>
             <string>$APPLE_TEAM_ID</string>
             <key>uploadSymbols</key>
@@ -318,11 +424,7 @@ jobs:
           xcodebuild -exportArchive \
             -archivePath "$archive" \
             -exportPath "$export_dir" \
-            -exportOptionsPlist "$export_options" \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$ASC_KEY_PATH" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+            -exportOptionsPlist "$export_options"
 
           ipa="$export_dir/MomentsPhone.ipa"
           if [[ ! -f "$ipa" ]]; then
@@ -339,6 +441,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Verify exported IPA, signature, entitlements and icon
+        if: env.SIGN_IOS == 'true'
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           BUILD_NUMBER: ${{ steps.meta.outputs.build }}
@@ -357,6 +460,33 @@ jobs:
             app="$(find "$unpacked/Payload" -maxdepth 1 -name '*.app' | head -n 1)"
           fi
           test -d "$app" || { echo "::error::No .app found inside exported IPA."; exit 1; }
+
+          # Check the actual leaf certificate and profile for all six bundles.
+          python3 - "$RELEASE_OUT/MomentsPhone.xcarchive/Products/Applications" "$app" <<'PY'
+          import hashlib, os, plistlib, subprocess, sys
+          from pathlib import Path
+
+          work = Path(os.environ["RUNNER_TEMP"]) / "ios-signing"
+          base = "com.momentsphotomemory.Moments"
+          expected = {base: os.environ["MOMENTS_PHONE_PROFILE"],
+                      base + ".ShareExtension": os.environ["MOMENTS_SHARE_PROFILE"],
+                      base + ".PhoneWidgets": os.environ["MOMENTS_WIDGET_PROFILE"]}
+          archived, = Path(sys.argv[1]).glob("*.app")
+          for root in (archived, Path(sys.argv[2])):
+              remaining = expected.copy()
+              for bundle in (root, *root.glob("PlugIns/*.appex")):
+                  bundle_id = plistlib.loads((bundle / "Info.plist").read_bytes())["CFBundleIdentifier"]
+                  profile = subprocess.check_output(["security", "cms", "-D", "-i", str(bundle / "embedded.mobileprovision")])
+                  if plistlib.loads(profile)["UUID"] != remaining.pop(bundle_id):
+                      raise SystemExit(f"::error::Unexpected profile for {bundle.name}")
+                  leaf = work / "signer-0"
+                  leaf.unlink(missing_ok=True)
+                  subprocess.run(["codesign", "-d", f"--extract-certificates={work}/signer-", str(bundle)], check=True)
+                  if hashlib.sha1(leaf.read_bytes()).hexdigest().upper() != os.environ["SIGNER_SHA1"]:
+                      raise SystemExit(f"::error::Unexpected signing certificate for {bundle.name}")
+              if remaining:
+                  raise SystemExit("::error::Missing signed app or extension")
+          PY
 
           info="$app/Info.plist"
           plist_val() {
@@ -492,6 +622,23 @@ jobs:
             echo "SIGNED_APS_ENV=$signed_aps_env"
           } >> "$GITHUB_ENV"
 
+      - name: Install temporary App Store Connect API key
+        if: env.UPLOAD_TESTFLIGHT == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$ASC_KEY_ID" =~ ^[A-Za-z0-9]+$ ]]
+          key_dir="$RUNNER_TEMP/ios-signing/private_keys"
+          mkdir "$key_dir"
+          key_path="$key_dir/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$key_path"
+          echo "API_PRIVATE_KEYS_DIR=$key_dir" >> "$GITHUB_ENV"
+          echo "ASC_KEY_PATH=$key_path" >> "$GITHUB_ENV"
+
       - name: Validate and upload IPA to TestFlight
         if: env.UPLOAD_TESTFLIGHT == 'true'
         env:
@@ -532,6 +679,7 @@ jobs:
           fi
 
       - name: Write BUILD-INFO.txt
+        if: env.SIGN_IOS == 'true'
         env:
           BUILD_NUMBER: ${{ steps.meta.outputs.build }}
           COMMIT_SHORT: ${{ steps.meta.outputs.commit }}
@@ -554,7 +702,7 @@ jobs:
             echo "push environment: $SIGNED_APS_ENV"
             echo "built with: $XCODE_VERSION"
             echo "built on: GitHub Actions (xcode-27, $(sw_vers -productVersion))"
-            echo "signed: Apple Distribution (automatic cloud signing via ASC API key)"
+            echo "signed: Apple Distribution (manual, imported certificate and three App Store profiles)"
             echo "uploaded to TestFlight: $uploaded"
             echo "internal group: ${INTERNAL_GROUP:-none (no testers assigned)}"
             echo "ipa sha256: $sha256"
@@ -563,19 +711,36 @@ jobs:
           echo "RELEASE_META_STAGE=$stage" >> "$GITHUB_ENV"
 
       - name: Upload build metadata artifact
+        if: env.SIGN_IOS == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: MomentsPhone-TestFlight-${{ needs.validate.outputs.version }}-${{ steps.meta.outputs.build }}-meta
           path: ${{ env.RELEASE_META_STAGE }}/BUILD-INFO.txt
           if-no-files-found: error
 
-      - name: Clean up temporary App Store Connect API key
+      - name: Clean up signing files and upload key
         if: always()
         shell: bash
         run: |
-          set -euo pipefail
-          if [[ -n "${ASC_KEY_PATH:-}" ]]; then
-            rm -f "$ASC_KEY_PATH"
+          set -uo pipefail
+          work="$RUNNER_TEMP/ios-signing"
+          keychain="$work/distribution.keychain-db"
+          status=0
+          if [[ -s "$work/search-list" ]]; then
+            set --
+            while IFS= read -r item; do
+              set -- "$@" "$item"
+            done < "$work/search-list"
+            security list-keychains -d user -s "$@" || status=1
           fi
-          rm -f "$HOME/.appstoreconnect/private_keys/AuthKey_"*.p8
-          rmdir "$HOME/.appstoreconnect/private_keys" 2>/dev/null || true
+          if [[ -f "$keychain" ]]; then
+            security delete-keychain "$keychain" || status=1
+          fi
+          for record in "$work"/*.installed; do
+            [[ -f "$record" ]] || continue
+            identifier="$(basename "$record" .installed)"
+            rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/$identifier.mobileprovision" || status=1
+          done
+          # Includes the .p12, extracted certificates, profiles and upload-only .p8.
+          rm -rf "$work" || status=1
+          exit "$status"
