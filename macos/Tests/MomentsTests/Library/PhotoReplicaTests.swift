@@ -819,6 +819,10 @@ final class PhotoReplicaTests: XCTestCase {
         let replica: PhotoReplica = store.photoReplica
         var ready: Bool = await waitUntil { () -> Bool in replica.isCurrent }
         XCTAssertTrue(ready)
+        let cache = LibraryPhotoFactsCache()
+        let memories = try context.fetch(FetchDescriptor<Memory>())
+        let overrides = try context.fetch(FetchDescriptor<Moments.PlaceOverride>())
+        _ = await cache.facts(store: store, memories: memories, overrides: overrides, favoritesMatter: false)
         let threshold: Int = PhotoReplica.fullReadThreshold
         PhotoReplica.fullReadThreshold = 5
         defer { PhotoReplica.fullReadThreshold = threshold }
@@ -847,7 +851,7 @@ final class PhotoReplicaTests: XCTestCase {
             return photo
         }
         try context.save()
-        XCTAssertGreaterThan(replica.fullReads, 0)
+        XCTAssertNil(replica.snapshot())
         XCTAssertFalse(replica.isCurrent, "the partially reconciled revision must not publish while the held read is running")
         XCTAssertTrue(additions.contains { replica.record(for: $0.id) == nil }, "the in-flight read predates at least some saved rows")
         replica.holdsReads = false
@@ -855,7 +859,7 @@ final class PhotoReplicaTests: XCTestCase {
             replica.isCurrent && additions.allSatisfy { replica.record(for: $0.id) != nil }
         }
         XCTAssertTrue(ready, "the post-read incremental or full reconciliation must include every committed row")
-        XCTAssertGreaterThanOrEqual(replica.fullReads, 2, "the old read snapshot did not include the save")
+        XCTAssertGreaterThanOrEqual(replica.fullReads, 2, "startup and the held full read both completed")
         assertRecordsMatchModels(store, "after a large save landed during a full read")
         XCTAssertEqual(store.items.count, photos.count + additions.count)
         let searchMatches: Set<String>? = LibrarySearchIndex.matchingIDs(
@@ -870,6 +874,18 @@ final class PhotoReplicaTests: XCTestCase {
         let people: [PeopleStripEntry] = await PeopleStrip.row(store: store, people: [])
         let group: PeopleStripEntry? = people.first { $0.clusterID == "mid-read-group" }
         XCTAssertEqual(group?.mediaIDs, Set(additions.map(\.id)), "the people index includes the complete saved burst")
+
+        let refreshed = await cache.facts(store: store, memories: memories, overrides: overrides, favoritesMatter: false)
+        let facts = try XCTUnwrap(refreshed)
+        let grouped = try XCTUnwrap(LibraryRegroupEngine.run(.init(
+            items: facts.regular, screenshots: facts.screenshots, scopeIDs: group?.mediaIDs,
+            criteria: .default, editingItemID: nil, personIDsByMediaID: [:], searchMatches: nil,
+            places: cache.places, tripNames: [:], stackIndex: .empty, calendar: .current
+        )))
+        let expected = store.items.filter { group?.mediaIDs.contains($0.id) == true }
+        XCTAssertEqual(grouped.unfolded, LibraryFilterEngine.sections(
+            forVisibleItems: expected, by: .story, sortOrder: .newestFirst
+        ))
     }
 
     /// Two live rows sharing a string id: `record(for:)` answers neither,

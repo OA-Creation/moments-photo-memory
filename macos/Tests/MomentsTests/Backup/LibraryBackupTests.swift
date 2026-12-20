@@ -156,6 +156,28 @@ final class LibraryBackupTests: XCTestCase {
 
     /// Restoring the oldest of the kept "before restore" copies: saving the
     /// current library first must not prune the very backup being restored.
+    func testReplicaFullyReadsTheRestoredLibrary() async throws {
+        try addItems(["restored-photo"])
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: origin)
+        try addItems(["newer-photo"])
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults))
+        XCTAssertNil(notice.failure)
+
+        let enabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = enabled }
+        let container = try MomentsPersistence.makeContainer(url: location.storeURL)
+        let replica = PhotoReplica()
+        replica.start(container: container)
+        let deadline = Date().addingTimeInterval(5)
+        while !replica.isCurrent && Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(replica.isCurrent)
+        XCTAssertGreaterThan(replica.fullReads, 0)
+        XCTAssertNotNil(replica.record(for: "restored-photo"))
+        XCTAssertNil(replica.record(for: "newer-photo"))
+    }
+
     func testRestoringTheOldestBeforeRestoreCopyKeepsIt() throws {
         try addItems(["synthetic-a"])
         let oldest = try LibraryBackup.makeBackup(.beforeRestore, location: location, defaults: defaults, now: origin)
