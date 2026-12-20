@@ -144,14 +144,34 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
         XCTAssertEqual(shot.effectiveTarget, predicted)
         XCTAssertTrue(TransitionFreezeGate.shared.isInFlight, "Opening ViewerFlight must activate TransitionFreezeGate")
 
-        // Verify exact PhotoViewer layout math with 3% short-side inset (clamped 12–40 pt):
-        // inset = round(800 * 0.03) = 24; areaX = 24, areaY = 70,
-        // areaW = 1200 - 48 - 340 = 812, areaH = 800 - 48 - 46 = 706;
-        // available = (748, 642); 400x320 (5:4) fits to width=748, height=598.4
-        XCTAssertEqual(predicted.width, 748, accuracy: 0.5)
-        XCTAssertEqual(predicted.height, 598.4, accuracy: 0.5)
-        XCTAssertEqual(predicted.midX, 24 + 812 / 2, accuracy: 0.5)
-        XCTAssertEqual(predicted.midY, 70 + 706 / 2, accuracy: 0.5)
+        // The production default follows the persisted launch setting. Preserve
+        // and restore it while checking the host's actual setting end to end.
+        let defaults = UserDefaults.standard
+        let previousFilmstrip = defaults.object(forKey: ViewerFilmstripStorage.key)
+        defer {
+            if let previousFilmstrip {
+                defaults.set(previousFilmstrip, forKey: ViewerFilmstripStorage.key)
+            } else {
+                defaults.removeObject(forKey: ViewerFilmstripStorage.key)
+            }
+        }
+        let actualLaunchSetting = defaults.bool(forKey: ViewerFilmstripStorage.key)
+        XCTAssertEqual(
+            predicted,
+            try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: chapterPrintImage, in: windowBounds, showsThumbnails: actualLaunchSetting))
+        )
+
+        let noFilmstrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: chapterPrintImage, in: windowBounds, showsThumbnails: false))
+        XCTAssertEqual(noFilmstrip.width, 748, accuracy: 0.5)
+        XCTAssertEqual(noFilmstrip.height, 598.4, accuracy: 0.5)
+        XCTAssertEqual(noFilmstrip.midX, 430, accuracy: 0.5)
+        XCTAssertEqual(noFilmstrip.midY, 423, accuracy: 0.5)
+
+        let filmstrip = try XCTUnwrap(ViewerFlight.predictedPhotoRect(for: chapterPrintImage, in: windowBounds, showsThumbnails: true))
+        XCTAssertEqual(filmstrip.width, 731.25, accuracy: 0.5)
+        XCTAssertEqual(filmstrip.height, 585, accuracy: 0.5)
+        XCTAssertEqual(filmstrip.midX, 430, accuracy: 0.5)
+        XCTAssertEqual(filmstrip.midY, 394.5, accuracy: 0.5)
 
         flight.land(shot.id, closing: false)
         XCTAssertNil(flight.shot)

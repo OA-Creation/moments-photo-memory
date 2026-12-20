@@ -257,6 +257,10 @@ final class RecentlyDeletedTests: XCTestCase {
         try FileManager.default.createDirectory(at: thumbnailDirectory, withIntermediateDirectories: true)
         try Data([6, 7, 8]).write(to: thumbnail)
         addTeardownBlock { try? FileManager.default.removeItem(at: thumbnail) }
+        // Seed both the cold scan and the already-warm index before deletion. The
+        // unlimited budget discovers suffixes without evicting this fixture.
+        XCTAssertEqual(ThumbnailCache.evictDiskCacheIfNeeded(in: thumbnailDirectory, maxBytes: Int64.max), 0)
+        XCTAssertEqual(ThumbnailCache.evictDiskCacheIfNeeded(in: thumbnailDirectory, maxBytes: Int64.max), 0)
 
         let decisions = LibraryDecisions.shared
         let priorRemoved = decisions.object(forKey: PhotosRemovedInMoments.key)
