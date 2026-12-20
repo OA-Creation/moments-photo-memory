@@ -455,8 +455,33 @@ enum MemoryBookCollector {
     /// to it, oldest first.
     static func commentsByMemory(_ memoryIDs: Set<String>, context: ModelContext) throws -> [String: [MemoryBookComment]] {
         guard !memoryIDs.isEmpty else { return [:] }
-        let all = try context.fetch(FetchDescriptor<Comment>())
-            .filter { memoryIDs.contains($0.memoryID) && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        return try commentsByMemory(memoryIDs) { ids in
+            let descriptor = FetchDescriptor<Comment>(predicate: #Predicate { ids.contains($0.memoryID) })
+            return try context.fetch(descriptor)
+        }
+    }
+
+    /// Fetches comments for selected memories in bounded ID chunks. Keeping the
+    /// fetch injectable makes the chunking contract directly testable without a
+    /// persistent store or access to a user's library.
+    static func commentsByMemory(
+        _ memoryIDs: Set<String>,
+        fetch: ([String]) throws -> [Comment]
+    ) throws -> [String: [MemoryBookComment]] {
+        guard !memoryIDs.isEmpty else { return [:] }
+        var all: [Comment] = []
+        let ids = Array(memoryIDs)
+        for start in stride(from: 0, to: ids.count, by: 400) {
+            let chunk = Array(ids[start..<min(ids.count, start + 400)])
+            all.append(contentsOf: try fetch(chunk))
+        }
+        return orderedCommentsByMemory(all, memoryIDs: memoryIDs)
+    }
+
+    private static func orderedCommentsByMemory(
+        _ all: [Comment], memoryIDs: Set<String>
+    ) -> [String: [MemoryBookComment]] {
+        let all = all.filter { memoryIDs.contains($0.memoryID) && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         var result: [String: [MemoryBookComment]] = [:]
         for (memoryID, comments) in Dictionary(grouping: all, by: \.memoryID) {
             let sorted = comments.sorted { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }
