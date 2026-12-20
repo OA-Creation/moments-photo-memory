@@ -225,40 +225,42 @@ final class WidgetSnapshotCoordinator {
             if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt ? rhs : lhs }
             return lhs.name <= rhs.name ? lhs : rhs
         })
-        var favoriteIDs: Set<String> = []; var itemsByID: [String: MediaItem] = [:]; var missingIDs: Set<String> = []
+        // Another record's link cannot establish which row a detached ID meant.
+        // Resolve detached references independently, even when a favorite or
+        // memory already links to one of the rows with that ID.
+        var detachedIDs = Set<String>()
+        for fav in favorites where fav.mediaItem == nil && fav.accountID == MomentsAccount.localID {
+            if let id = fav.mediaID, !id.isEmpty { detachedIDs.insert(id) }
+        }
+        for mem in memories where mem.mediaItem == nil {
+            if let id = mem.mediaID, !id.isEmpty { detachedIDs.insert(id) }
+        }
+        let live = ChunkedFetch.items(withIDs: detachedIDs, context: context).filter { $0.deletedAt == nil }
+        let uniqueItems = Dictionary(grouping: live, by: \.id).compactMapValues { $0.count == 1 ? $0.first : nil }
+
+        var favoriteIDs = Set<PersistentIdentifier>()
+        var itemsByID: [String: MediaItem] = [:]
         for fav in favorites {
-            if let item = fav.mediaItem {
-                guard item.deletedAt == nil else { continue }
-                if fav.accountID == MomentsAccount.localID { favoriteIDs.insert(item.id) }
-                itemsByID[item.id] = item
-            } else if fav.accountID == MomentsAccount.localID, let mid = fav.mediaID, !mid.isEmpty {
-                favoriteIDs.insert(mid)
-                if itemsByID[mid] == nil { missingIDs.insert(mid) }
-            }
-        }
-        var memoriesByPhoto: [String: [WidgetSnapshotBuilder.MemoryInput]] = [:]
-        for mem in memories {
-            let text = mem.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
-            let pid: String?
-            if let item = mem.mediaItem { guard item.deletedAt == nil else { continue }; itemsByID[item.id] = item; pid = item.id }
-            else if let mid = mem.mediaID, !mid.isEmpty { if itemsByID[mid] == nil { missingIDs.insert(mid) }; pid = mid }
-            else { continue }
-            guard let pid else { continue }
-            memoriesByPhoto[pid, default: []].append(.init(id: mem.id, text: text, isOwn: mem.isOwn, createdAt: mem.createdAt,
-                                                           updatedAt: mem.updatedAt, isSealedUntilBothWritten: mem.isSealedUntilBothWritten))
-        }
-        // Resolve only detached IDs by ID. Linked objects remain authoritative even
-        // when another row shares their public string ID.
-        var detachedItems: [MediaItem] = []
-        for chunk in ChunkedFetch.chunks(missingIDs) {
-            var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) })
-            descriptor.relationshipKeyPathsForPrefetching = [\.trip, \.place, \.placeOverrides]
-            detachedItems += (try? context.fetch(descriptor)) ?? []
-        }
-        for item in detachedItems where item.deletedAt == nil && itemsByID[item.id] == nil {
+            guard let item = fav.mediaItem ?? fav.mediaID.flatMap({ uniqueItems[$0] }), item.deletedAt == nil else { continue }
+            if fav.accountID == MomentsAccount.localID { favoriteIDs.insert(item.persistentModelID) }
             itemsByID[item.id] = item
         }
+        var memoriesByPhoto: [String: [WidgetSnapshotBuilder.MemoryInput]] = [:]
+        var conflictingIDs = Set<String>()
+        for mem in memories {
+            let text = mem.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, let item = mem.mediaItem ?? mem.mediaID.flatMap({ uniqueItems[$0] }),
+                  item.deletedAt == nil else { continue }
+            // A memory wins over a favorite. Two different linked photos cannot
+            // share one widget thumbnail or safely combine their memory text.
+            if memoriesByPhoto[item.id] != nil, itemsByID[item.id]?.persistentModelID != item.persistentModelID {
+                conflictingIDs.insert(item.id)
+            }
+            itemsByID[item.id] = item
+            memoriesByPhoto[item.id, default: []].append(.init(id: mem.id, text: text, isOwn: mem.isOwn, createdAt: mem.createdAt,
+                                                               updatedAt: mem.updatedAt, isSealedUntilBothWritten: mem.isSealedUntilBothWritten))
+        }
+        for id in conflictingIDs { itemsByID.removeValue(forKey: id) }
         let linkedPersistentIDs = Set(itemsByID.values.map(\.persistentModelID))
         var prefetchedByPersistentID: [PersistentIdentifier: MediaItem] = [:]
         let persistentIDList = Array(linkedPersistentIDs)
@@ -276,7 +278,7 @@ final class WidgetSnapshotCoordinator {
             return (item.id, .init(
                 photoID: item.id, tripID: item.tripID, chapterName: chapter, placeName: item.namedPlace,
                 coarseCity: strictCoarseCity(of: item.place), captureDate: item.effectiveCaptureDate,
-                localDayKey: item.localDayKey, isFavorite: favoriteIDs.contains(item.id),
+                localDayKey: item.localDayKey, isFavorite: favoriteIDs.contains(item.persistentModelID),
                 isScreenshot: item.isScreenshot, memories: memoriesByPhoto[item.id] ?? []
             ))
         }, uniquingKeysWith: { first, _ in first })

@@ -227,12 +227,98 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         note.mediaID = photo.id
         favorite.mediaItem = nil
         favorite.mediaID = photo.id
+        // The legacy first-match lookup is a valid reference only for a unique live row.
+        duplicatePrivatePhoto.deletedAt = now
         try context.save()
         try await check()
         context.insert(Memory(id: "own", text: "Private prose", createdAt: past, updatedAt: past, mediaItem: photo))
         try context.save()
         writer.setAlwaysHideTextOnLockScreen(true)
         try await check()
+    }
+
+    func testDuplicatePhotoIDsRequireAnUnambiguousMemoryLinkInEitherInsertionOrder() async throws {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let calendar = utc
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 12))!
+        for privateFirst in [false, true] {
+            let container = try MomentsPersistence.makeContainer(inMemory: true)
+            let context = container.mainContext
+            let shared = MediaItem(id: "collision", title: "Partner")
+            shared.ownerAccountID = "peer"
+            shared.photosLocalIdentifier = "synthetic-partner"
+            let local = MediaItem(id: shared.id, title: "Private")
+            local.ownerAccountID = MomentsAccount.localID
+            local.photosCloudIdentifier = "synthetic-private"
+            for item in privateFirst ? [local, shared] : [shared, local] {
+                item.localDayKey = "2024-12-17"
+                item.captureDate = calendar.date(byAdding: .year, value: -2, to: now)
+                context.insert(item)
+                try context.save()
+            }
+            let note = Memory(id: "note", text: "Partner note", author: .partner, mediaID: shared.id)
+            let favorite = Favorite(mediaID: shared.id, isFavorite: true)
+            context.insert(note)
+            context.insert(favorite)
+            try context.save()
+            let writer = WidgetSnapshotWriter(containerURL: tempRoot, defaults: defaults,
+                                              defaultsSuiteName: defaultsSuiteName, reloadTimelines: {})
+            let image = try makeTestImage()
+            func check(linked: Bool, line: UInt = #line) async throws {
+                let coordinator = WidgetSnapshotCoordinator(
+                    writer: writer, authorNamesDefaults: authorDefaults,
+                    now: { now }, calendar: { calendar },
+                    thumbnailLoader: { source in
+                        XCTAssertTrue(linked, "Ambiguous photo reached the loader", line: line)
+                        XCTAssertFalse(source.isOwnPhoto, line: line)
+                        XCTAssertNil(source.photosCloudIdentifier, line: line)
+                        return image
+                    }
+                )
+                coordinator.configure(container: container, triggerInitialRefresh: false)
+                defer { coordinator.stop() }
+                let wrote = await coordinator.refreshNow()
+                XCTAssertTrue(wrote, line: line)
+                let snapshot = try XCTUnwrap(writer.readSnapshot())
+                let redacted = try XCTUnwrap(writer.readLockScreenSnapshot())
+                XCTAssertTrue(snapshot.onThisDay.isEmpty, line: line)
+                XCTAssertNil(redacted.onThisDay, line: line)
+                if linked {
+                    XCTAssertEqual(snapshot.latestFromPartner?.memoryID, note.id, line: line)
+                    XCTAssertNotNil(snapshot.latestFromPartner?.thumbnailFilename, line: line)
+                    XCTAssertNotNil(redacted.latestFromPartner, line: line)
+                } else {
+                    XCTAssertNil(snapshot.latestFromPartner, line: line)
+                    XCTAssertNil(redacted.latestFromPartner, line: line)
+                }
+            }
+            try await check(linked: false)
+            // The linked favorite is legitimate on its own. Keep it off today's
+            // list so the remaining checks isolate the partner memory.
+            for item in [shared, local] {
+                item.localDayKey = nil
+                item.captureDate = nil
+            }
+            favorite.mediaItem = local
+            try context.save()
+            try await check(linked: false)
+            note.mediaItem = shared
+            try context.save()
+            try await check(linked: true)
+            // A linked reply cannot prove that a detached partner note belongs to it.
+            note.mediaItem = nil
+            note.mediaID = shared.id
+            favorite.mediaItem = nil
+            favorite.mediaID = shared.id
+            context.insert(Memory(text: "Reply", mediaItem: shared))
+            try context.save()
+            try await check(linked: false)
+            note.mediaItem = shared
+            context.insert(Memory(text: "Unrelated", mediaItem: local))
+            try context.save()
+            try await check(linked: false)
+        }
     }
 
     func testCoordinatorBuildsSnapshotRespectingBlindBoxCoarseCityAndOffMainThumbnails() async throws {
