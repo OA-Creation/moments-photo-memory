@@ -121,7 +121,7 @@ struct TranslationLibraryIdentity: Equatable, Sendable {
 ///   exact-key and `bestEntry` 0 ms L0 rendering hits with zero main-thread
 ///   SQLite I/O on warm reads.
 /// - **Content-addressed keys**: keyed by
-///   `(SHA256(sourceText), targetLanguage, engineTier, glossaryHash)` via
+///   `(source kind, SHA256(sourceText), targetLanguage, engineTier, glossaryHash)` via
 ///   `TranslationCacheKey`. Editing the source text changes its SHA-256 and
 ///   automatically triggers retranslation.
 /// - **Bounded LRU retention**: entries older than `maxAge` (default 90 days)
@@ -196,6 +196,7 @@ final class TranslationCache: @unchecked Sendable {
 
     private struct BestLookupKey: Hashable {
         let sourceHash: String
+        let sourceKind: TranslationSourceKind
         let targetCode: String
         let glossaryHash: String
         let formatVersion: Int
@@ -498,12 +499,14 @@ final class TranslationCache: @unchecked Sendable {
         sourceText: String,
         targetLanguage: TranslationLanguage,
         glossary: TranslationGlossary = .empty,
+        sourceKind: TranslationSourceKind = .text,
         now: Date = .now
     ) -> TranslationCacheEntry? {
         bestEntry(
-            sourceTextSHA256: TranslationCacheKey.hashText(sourceText),
+            sourceTextSHA256: TranslationCacheKey.hashText(sourceText, sourceKind: sourceKind),
             targetLanguage: targetLanguage,
             glossaryHash: glossary.fingerprint,
+            sourceKind: sourceKind,
             now: now
         )
     }
@@ -515,6 +518,7 @@ final class TranslationCache: @unchecked Sendable {
         targetLanguage: TranslationLanguage,
         glossaryHash: String = "none",
         formatVersion: Int = TranslationCacheKey.currentFormatVersion,
+        sourceKind: TranslationSourceKind = .text,
         now: Date = .now
     ) -> TranslationCacheEntry? {
         lock.lock()
@@ -525,6 +529,7 @@ final class TranslationCache: @unchecked Sendable {
 
         let bestKey = BestLookupKey(
             sourceHash: normalizedSource,
+            sourceKind: sourceKind,
             targetCode: targetLanguage.canonicalCode,
             glossaryHash: effectiveGlossary,
             formatVersion: formatVersion
@@ -550,7 +555,8 @@ final class TranslationCache: @unchecked Sendable {
             sourceHash: normalizedSource,
             targetLanguage: targetLanguage,
             glossaryHash: effectiveGlossary,
-            formatVersion: formatVersion
+            formatVersion: formatVersion,
+            sourceKind: sourceKind
         )
 
         var valid: [TranslationCacheEntry] = []
@@ -640,13 +646,15 @@ final class TranslationCache: @unchecked Sendable {
         result: TranslationResult,
         sourceText: String,
         glossary: TranslationGlossary = .empty,
+        sourceKind: TranslationSourceKind = .text,
         now: Date = .now
     ) -> TranslationCacheEntry {
         let key = TranslationCacheKey(
             sourceText: sourceText,
             targetLanguage: result.targetLanguage,
             engineTier: result.engineTier,
-            glossary: glossary
+            glossary: glossary,
+            sourceKind: sourceKind
         )
         return store(
             key: key,
@@ -874,7 +882,8 @@ final class TranslationCache: @unchecked Sendable {
             provider_name TEXT NOT NULL,
             byte_size INTEGER NOT NULL,
             created_at REAL NOT NULL,
-            last_accessed_at REAL NOT NULL
+            last_accessed_at REAL NOT NULL,
+            source_kind TEXT NOT NULL DEFAULT 'text'
         );
         CREATE INDEX IF NOT EXISTS idx_translation_lru
             ON translation_entries(last_accessed_at ASC);
@@ -890,8 +899,32 @@ final class TranslationCache: @unchecked Sendable {
             sqlite3_close(handle)
             return false
         }
+        if !hasColumn("source_kind", in: "translation_entries", database: handle) {
+            let migration = "ALTER TABLE translation_entries ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'text';"
+            if sqlite3_exec(handle, migration, nil, nil, nil) != SQLITE_OK {
+                sqlite3_close(handle)
+                return false
+            }
+        }
+        let sourceKindIndex = "CREATE INDEX IF NOT EXISTS idx_translation_source_kind ON translation_entries(source_hash, source_kind, target_lang, glossary_hash, format_version);"
+        if sqlite3_exec(handle, sourceKindIndex, nil, nil, nil) != SQLITE_OK {
+            sqlite3_close(handle)
+            return false
+        }
         self.database = handle
         return true
+    }
+
+    private func hasColumn(_ column: String, in table: String, database handle: OpaquePointer) -> Bool {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "PRAGMA table_info(\(table));", -1, &statement, nil) == SQLITE_OK else {
+            return false
+        }
+        defer { sqlite3_finalize(statement) }
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if readText(statement, 1) == column { return true }
+        }
+        return false
     }
 
     private func closeDatabaseLocked() {
@@ -934,15 +967,16 @@ final class TranslationCache: @unchecked Sendable {
         INSERT INTO translation_entries (
             storage_key, source_hash, target_lang, engine_tier, glossary_hash,
             format_version, source_lang, translated_text, provider_name,
-            byte_size, created_at, last_accessed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            byte_size, created_at, last_accessed_at, source_kind
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(storage_key) DO UPDATE SET
             source_lang = excluded.source_lang,
             translated_text = excluded.translated_text,
             provider_name = excluded.provider_name,
             byte_size = excluded.byte_size,
             created_at = excluded.created_at,
-            last_accessed_at = excluded.last_accessed_at;
+            last_accessed_at = excluded.last_accessed_at,
+            source_kind = excluded.source_kind;
         """
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return }
@@ -960,6 +994,7 @@ final class TranslationCache: @unchecked Sendable {
         sqlite3_bind_int64(statement, 10, Int64(entry.byteSize))
         sqlite3_bind_double(statement, 11, entry.createdAt.timeIntervalSinceReferenceDate)
         sqlite3_bind_double(statement, 12, entry.lastAccessedAt.timeIntervalSinceReferenceDate)
+        bindText(statement, 13, entry.key.sourceKind.cacheIdentifier)
 
         if sqlite3_step(statement) == SQLITE_DONE {
             refreshStatsLocked()
@@ -971,7 +1006,7 @@ final class TranslationCache: @unchecked Sendable {
         _sqliteReadCount += 1
         let sql = """
         SELECT source_hash, target_lang, engine_tier, glossary_hash, format_version,
-               source_lang, translated_text, provider_name, byte_size, created_at, last_accessed_at
+               source_lang, translated_text, provider_name, byte_size, created_at, last_accessed_at, source_kind
         FROM translation_entries
         WHERE storage_key = ?
         LIMIT 1;
@@ -989,15 +1024,16 @@ final class TranslationCache: @unchecked Sendable {
         sourceHash: String,
         targetLanguage: TranslationLanguage,
         glossaryHash: String,
-        formatVersion: Int
+        formatVersion: Int,
+        sourceKind: TranslationSourceKind
     ) -> [TranslationCacheEntry] {
         guard let database else { return [] }
         _sqliteReadCount += 1
         let sql = """
         SELECT source_hash, target_lang, engine_tier, glossary_hash, format_version,
-               source_lang, translated_text, provider_name, byte_size, created_at, last_accessed_at
+               source_lang, translated_text, provider_name, byte_size, created_at, last_accessed_at, source_kind
         FROM translation_entries
-        WHERE source_hash = ? AND target_lang = ? AND glossary_hash = ? AND format_version = ?;
+        WHERE source_hash = ? AND target_lang = ? AND glossary_hash = ? AND format_version = ? AND source_kind = ?;
         """
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
@@ -1007,6 +1043,7 @@ final class TranslationCache: @unchecked Sendable {
         bindText(statement, 2, targetLanguage.canonicalCode)
         bindText(statement, 3, glossaryHash)
         sqlite3_bind_int64(statement, 4, Int64(formatVersion))
+        bindText(statement, 5, sourceKind.cacheIdentifier)
 
         var results: [TranslationCacheEntry] = []
         while sqlite3_step(statement) == SQLITE_ROW {
@@ -1423,7 +1460,9 @@ final class TranslationCache: @unchecked Sendable {
               let sourceRaw = readText(statement, 5),
               let sourceLanguage = TranslationLanguage(identifier: sourceRaw),
               let translatedText = readText(statement, 6),
-              let providerDisplayName = readText(statement, 7)
+              let providerDisplayName = readText(statement, 7),
+              let sourceKindRaw = readText(statement, 11),
+              let sourceKind = TranslationSourceKind(cacheIdentifier: sourceKindRaw)
         else {
             return nil
         }
@@ -1436,6 +1475,7 @@ final class TranslationCache: @unchecked Sendable {
             targetLanguage: targetLanguage,
             engineTier: engineTier,
             glossaryHash: glossaryHash,
+            sourceKind: sourceKind,
             formatVersion: formatVersion
         )
         return TranslationCacheEntry(
@@ -1461,6 +1501,7 @@ final class TranslationCache: @unchecked Sendable {
     private static func bestLookupKey(for key: TranslationCacheKey) -> BestLookupKey {
         BestLookupKey(
             sourceHash: key.sourceTextSHA256,
+            sourceKind: key.sourceKind,
             targetCode: key.targetLanguage.canonicalCode,
             glossaryHash: key.glossaryHash,
             formatVersion: key.formatVersion

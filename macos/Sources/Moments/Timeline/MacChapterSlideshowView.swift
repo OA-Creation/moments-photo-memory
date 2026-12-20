@@ -265,6 +265,7 @@ final class MacChapterSlideshowModel {
 
     func previousSlide(now: Date = .now) {
         guard !slides.isEmpty else { return }
+        guard isAtEnd || currentIndex > 0 else { return }
         pausedElapsed = 0; slideStartTime = now
         if isAtEnd {
             isAtEnd = false; currentIndex = max(0, slides.count - 1)
