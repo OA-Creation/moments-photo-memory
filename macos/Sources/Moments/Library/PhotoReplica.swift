@@ -928,9 +928,9 @@ final class PhotoReplica {
         if touchesPhotos { photoSavesNoted &+= 1 }
         guard noted else { return }
         if oldestChangeAt == nil { oldestChangeAt = CACurrentMediaTime() }
-        // A full read already running can predate this save. Keep the rows
-        // for the next pass even when the batch exceeds the normal limit.
-        if !readIsFull && waitingRows > Self.fullReadThreshold { needsFullRead = true }
+        // A running read may predate this save. Keep the dirty rows until
+        // the follow-up starts, even when it will read the whole library.
+        if waitingRows > Self.fullReadThreshold { needsFullRead = true }
         schedule()
     }
 
@@ -1474,7 +1474,7 @@ final class PhotoReplica {
         // Rows noted while everything was read may have been read before
         // their save landed: they stay dirty and are read once more.
         dirtyIDs = Set(dirtyRows.compactMap { (row: PersistentIdentifier) -> String? in tables.recordByRow[row]?.id })
-        markNotedDuringRead(requireFullReadForLargeChange: false)
+        markNotedDuringRead()
         generation &+= 1
         var corrected: Set<String> = []
         if let changes = read.changes {
@@ -1656,12 +1656,12 @@ final class PhotoReplica {
 
     /// Places deleted and related rows saved while the read that just ended ran:
     /// the photos they reach in the tables as they are now are read again.
-    private func markNotedDuringRead(requireFullReadForLargeChange: Bool = true) {
+    private func markNotedDuringRead() {
         for place in placesNotedDuringRead { markDirty(tables.photosByPlaceRow[place] ?? []) }
         for related in relatedNotedDuringRead { markDirty(tables.photosByRelatedRow[related] ?? []) }
         placesNotedDuringRead = []
         relatedNotedDuringRead = []
-        if requireFullReadForLargeChange && waitingRows > Self.fullReadThreshold { needsFullRead = true }
+        if waitingRows > Self.fullReadThreshold { needsFullRead = true }
     }
 
     /// The time from the oldest change noted to its records being in.

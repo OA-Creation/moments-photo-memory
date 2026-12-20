@@ -224,7 +224,9 @@ final class LibraryBackupTests: XCTestCase {
         let restored = try await openReplica()
         XCTAssertEqual(restored.snapshotsDropped, 1)
         XCTAssertEqual(restored.snapshotsRead, 0)
-        XCTAssertEqual(restored.lastSnapshotDropReason, "its history position is gone")
+        // SwiftData can reject a newer token or return no matching transaction.
+        let reason = try XCTUnwrap(restored.lastSnapshotDropReason)
+        XCTAssertTrue(["its history position is gone", "its history position cannot be read"].contains(reason), reason)
         XCTAssertEqual(restored.fullReads, 1)
         XCTAssertEqual(restored.record(for: id)?.title, "Original")
     }
