@@ -101,6 +101,9 @@ public final class SyncCoordinator {
     /// ``updateSharedKeys(_:)`` (a new memory on a shared photo is outside
     /// the set until the set is recomputed).
     private var deferred = Set<SyncRecordKey>()
+    // A destination resolved during the scope pass can make the snapshot
+    // used by the immediately following reconciliation stale.
+    private var appliedMoves = Set<SyncRecordKey>()
     /// The last resolved scope plus direct additions on its selected anchors.
     private var scopeKeys: Set<SyncRecordKey>?
     /// Whether this Mac holds the whole zone as of its last fetch. While a
@@ -286,14 +289,20 @@ public final class SyncCoordinator {
         let key = server.key
         guard let sent = exitedSaves[key] else { return false }
         let anchors = anchorKeys(of: server)
-        if anchors.contains(where: { scopeKeys?.contains($0) == true }) {
+        // The old trip can still be selected after the local photo moved
+        // away. Only a destination we never sent proves a remote move.
+        let destination = anchors.first
+        let changedParent = destination != sent.anchor
+            && sent.earlier?.contains(where: { $0.anchor == destination }) != true
+        let editable = accounts.canEdit(server) && !isOnOthersPhoto(server)
+        if changedParent, editable, anchors.contains(where: { scopeKeys?.contains($0) == true }) {
             exitedSaves[key] = nil
+            deferred.remove(key)
             if pending.pending(key)?.operation == .delete { discardPending(key) }
             return false
         }
-        let echo = scopeKeys != nil && anchors.first == sent.anchor
-            && sent.digest == Self.comparableDigest(SyncSchema.sanitized(server))
-            && accounts.canEdit(server) && !isOnOthersPhoto(server)
+        let echo = scopeKeys != nil && editable && sent.removalRefused != true
+            && sent.matches(anchor: destination, digest: Self.comparableDigest(SyncSchema.sanitized(server)))
         if !echo {
             if pending.pending(key)?.operation == .delete { discardPending(key) }
         } else if pending.pending(key) == nil {
@@ -904,6 +913,7 @@ public final class SyncCoordinator {
         present.reserveCapacity(localRecords.count)
         for record in bucketed(localRecords, key: \.key) {
             present.insert(record.key)
+            let record = appliedMoves.remove(record.key) != nil ? local.record(for: record.key) ?? record : record
             // Set aside by the scope update that ran on this snapshot.
             guard pending.pending(record.key) == nil, !setAsideKeys.contains(record.key) else { continue }
             if scaleEnabled {
@@ -1037,6 +1047,7 @@ public final class SyncCoordinator {
             } else if let server = state.base(for: key), !settleExit(server) {
                 // A deferred destination is now known to be shared.
                 local.apply(server)
+                appliedMoves.insert(key)
                 sharedKeys?.insert(key)
                 scopeKeys?.insert(key)
             }
@@ -1926,9 +1937,11 @@ public final class SyncCoordinator {
                 if case .save(let wire, _, _, let change) = item, scopeKeys?.contains(change.key) == true,
                    !state.hasBase(for: change.key) {
                     let record = accounts.fromWire(decodeID(wire))
-                    firstSaves[change.key] = .init(sequence: change.sequence,
-                        anchor: anchorKeys(of: record).first,
-                        digest: Self.comparableDigest(SyncSchema.sanitized(record)))
+                    let anchor = anchorKeys(of: record).first
+                    let digest = Self.comparableDigest(SyncSchema.sanitized(record))
+                    firstSaves[change.key] = firstSaves[change.key]?.retry(
+                        sequence: change.sequence, anchor: anchor, digest: digest
+                    ) ?? .init(sequence: change.sequence, anchor: anchor, digest: digest)
                 }
             }
         }
@@ -1957,7 +1970,8 @@ public final class SyncCoordinator {
         // A delayed acknowledgement must not supersede a different version
         // already learned from a fetch while its destination is unresolved.
         if let sent = exitedSaves[change.key], let current = state.base(for: change.key),
-           Self.comparableDigest(SyncSchema.sanitized(current)) != sent.digest { return }
+           !sent.matches(anchor: anchorKeys(of: current).first,
+                         digest: Self.comparableDigest(SyncSchema.sanitized(current))) { return }
         state.setBase(accepted, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
         if accepted.key == change.key { _ = settleExit(accepted) }
     }
@@ -2067,6 +2081,13 @@ public final class SyncCoordinator {
     /// problem). Drop it from the queue so it is not retried forever; the
     /// next edit of the record queues it again.
     public func sendRefused(_ change: SyncPendingChange) {
+        // Keep the privacy guard, but never regenerate a permanently refused
+        // removal from the cached server copy on a later scope pass.
+        if change.operation == .delete, pending.pending(change.key) == change,
+           var sent = exitedSaves[change.key] {
+            sent.removalRefused = true
+            exitedSaves[change.key] = sent
+        }
         if firstSaves[change.key]?.sequence == change.sequence { firstSaves.removeValue(forKey: change.key) }
         if savesInFlight[change.key]?.sequence == change.sequence {
             savesInFlight.removeValue(forKey: change.key)
@@ -2398,7 +2419,11 @@ public final class SyncCoordinator {
         if let id = SyncRecordName.id(fromPlain: recordName, type: type) {
             return SyncRecordKey(type, accounts.localID(id, type: type))
         }
-        return state.key(type: type, hashedRecordName: recordName)
+        if let key = state.key(type: type, hashedRecordName: recordName) { return key }
+        // A deletion can arrive before the first base created a name mapping.
+        return exitedSaves.keys.first { key in
+            key.type == type && makeRecordName(type: type, wireID: accounts.wireID(key.id, type: type)) == recordName
+        }
     }
 
     /// While catching up after a restore: saves what left this Mac with
