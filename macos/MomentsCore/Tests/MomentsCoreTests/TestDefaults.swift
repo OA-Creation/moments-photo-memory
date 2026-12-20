@@ -72,9 +72,20 @@ private final class DefaultsLeakGuard: NSObject, XCTestObservation {
                   values.isEmpty else { continue }
             try? FileManager.default.removeItem(at: url)
         }
-        for url in tracked where FileManager.default.fileExists(atPath: url.path) {
-            XCTFail("Test suite survived teardown: \(url.lastPathComponent)")
-        }
+        let leftovers = tracked.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !leftovers.isEmpty else { return }
+        // The last test has already stopped. A bare XCTFail here is ignored.
+        let failure = DefaultsLeakFailure(selector: #selector(DefaultsLeakFailure.reportLeaks))
+        failure.names = leftovers.map(\.lastPathComponent)
+        failure.run()
+    }
+}
+
+private final class DefaultsLeakFailure: XCTestCase {
+    var names: [String] = []
+
+    @objc func reportLeaks() {
+        XCTFail("Test suites survived teardown: \(names.joined(separator: ", "))")
     }
 }
 #endif
