@@ -626,6 +626,8 @@ struct YearRecapPDFPolicy: Equatable, Sendable {
 }
 
 struct YearRecapPDFOptions: Equatable, Sendable {
+    var edits = AnnualAlbumEdits()
+    var monthlyLimit: Int?
     var scope = YearRecapPDFPolicy.default.defaultScope
     var includesPartnerWriting = YearRecapPDFPolicy.default.defaultIncludesPartnerWriting
     var includesFootprintsSummary = YearRecapPDFPolicy.default.defaultIncludesFootprintsSummary
@@ -657,6 +659,7 @@ struct YearRecapPDFPlan: Sendable {
     let metrics: MemoryBookLayoutMetrics
     let pages: [MemoryBookPage]
     let routeStops: [TripRouteStop]
+    let automaticIDs: Set<String>
     let uniquePhotoCount, previewPageNumber: Int
     let omittedPhotoCount: Int
     let estimatedBytes: Int64
@@ -740,7 +743,7 @@ extension MemoryBookPDF {
             let monthMoments = (byMonth[card.month] ?? []).sorted(by: chronological)
             var pickedIDs: [String] = options.scope == .allWithMemories
                 ? monthMoments.compactMap { m in data.photosByID[m.id].flatMap { filteredPhoto($0, includePartner: options.includesPartnerWriting).hasMemory ? m.id : nil } }
-                : selection.picks(month: card.month, limit: policy.maxPhotosPerMonth)
+                : selection.picks(month: card.month, limit: options.monthlyLimit ?? policy.maxPhotosPerMonth)
             if options.scope == .allWithMemories, let cap = policy.maxTotalPhotos {
                 let remaining = max(0, cap - usedPhotoIDs.count)
                 if pickedIDs.count > remaining { omittedPhotoCount += pickedIDs.count - remaining; pickedIDs = Array(pickedIDs.prefix(remaining)) }
@@ -777,6 +780,35 @@ extension MemoryBookPDF {
                 usedPhotoIDs.formUnion(picked)
                 addSection(id: "collection-\(collection.kind.rawValue)", heading: localizedReview(collection.copy.titleKey, locale: locale),
                            date: nil, photoIDs: picked)
+            }
+        }
+
+        // Apply overrides after ranking all sections. Removing a monthly pick
+        // must not bring it back in a collection or promote a replacement.
+        var automaticIDs = Set(days.flatMap { $0.photos.map(\.id) })
+        let recapCover = data.sources[data.recap.coverPhotoID] == nil ? nil : data.recap.coverPhotoID
+        let automaticCover = options.scope == .allWithMemories
+            ? recapCover ?? days.first?.photos.first?.id
+            : selection.automaticCover(recap: recapCover, selected: days.flatMap { $0.photos.map(\.id) })
+        if let automaticCover { automaticIDs.insert(automaticCover) }
+        let edits = options.edits.available(in: Set(momentByID.keys))
+        if edits != AnnualAlbumEdits() {
+            let collections = days.filter { $0.id.hasPrefix("collection-") }
+            let inCollections = Set(collections.flatMap { $0.photos.map(\.id) })
+            var monthly = Set(days.flatMap { $0.photos.map(\.id) }).subtracting(inCollections).union(edits.added)
+            if let cover = edits.cover, !inCollections.contains(cover) { monthly.insert(cover) }
+            monthly.subtract(edits.removed)
+            let oldTitles = sectionTitles
+            days.removeAll()
+            sectionTitles.removeAll()
+            for card in data.recap.months {
+                let ids = (byMonth[card.month] ?? []).filter { monthly.contains($0.id) }.sorted(by: chronological).map(\.id)
+                addSection(id: "month-\(year)-\(card.month)", heading: monthHeading(card),
+                           date: gregorian.date(from: DateComponents(year: year, month: card.month, day: 1, hour: 12)), photoIDs: ids)
+            }
+            for section in collections {
+                let ids = section.photos.map(\.id).filter { !edits.removed.contains($0) && !monthly.contains($0) }
+                addSection(id: section.id, heading: oldTitles[section.number ?? 0] ?? "", date: nil, photoIDs: ids)
             }
         }
 
@@ -844,10 +876,9 @@ extension MemoryBookPDF {
             Self.formattedYearBookPhotoCaption(date: date, timeZone: modeZone, placeName: place, locale: locale)
         }
 
-        let recapCover = data.sources[data.recap.coverPhotoID] == nil ? nil : data.recap.coverPhotoID
-        let coverID = options.scope == .allWithMemories
-            ? recapCover ?? document.photos.first?.id
-            : selection.automaticCover(recap: recapCover, selected: document.photos.map(\.id))
+        let coverID = edits.cover.flatMap { data.sources[$0] == nil ? nil : $0 }
+            ?? automaticCover.flatMap { edits.removed.contains($0) ? nil : $0 }
+            ?? document.photos.first?.id
         let includesRouteMap = options.includesFootprintsSummary && MemoryBookCollector.hasDistinctRoute(data.routeStops)
         let captionInZone: (@Sendable (Date?, Int?, String?) -> String)?
         if data.photoTimeZoneOffsets.isEmpty {
@@ -874,7 +905,7 @@ extension MemoryBookPDF {
 
         return YearRecapPDFPlan(
             title: title, document: document, strings: strings, metrics: metrics, pages: pages,
-            routeStops: includesRouteMap ? data.routeStops : [], uniquePhotoCount: uniquePhotoIDs.count,
+            routeStops: includesRouteMap ? data.routeStops : [], automaticIDs: automaticIDs, uniquePhotoCount: uniquePhotoIDs.count,
             previewPageNumber: previewPage, omittedPhotoCount: omittedPhotoCount,
             estimatedBytes: 80_000 + Int64(uniquePhotoIDs.count) * options.pageSize.estimatedBytesPerPhoto,
             previewMonthHeading: previewDay?.number.flatMap { sectionTitles[$0] },

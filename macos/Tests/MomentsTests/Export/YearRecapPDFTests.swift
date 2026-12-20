@@ -60,6 +60,50 @@ final class YearRecapPDFTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testAlbumChoicesRoundTripByYearAndRestoreAutomaticSelection() async throws {
+        let container = try MomentsPersistence.makeContainer(url: folder.appending(path: "choices.store"))
+        let store = LibraryDecisions()
+        store.configure(container: container, importingFrom: nil)
+        var edits = AnnualAlbumEdits()
+        edits.set("auto", selected: false, automatic: ["auto"])
+        edits.chooseCover("extra", automatic: ["auto"])
+        AnnualAlbumChoices.save(edits, year: 2026, store: store)
+        await store.flush()
+        let reopened = LibraryDecisions()
+        reopened.configure(container: container, importingFrom: nil)
+        XCTAssertEqual(AnnualAlbumChoices.read(year: 2026, store: reopened), edits)
+        XCTAssertEqual(AnnualAlbumChoices.read(year: 2025, store: reopened), .init())
+        AnnualAlbumChoices.save(.init(), year: 2026, store: reopened)
+        await reopened.flush()
+        XCTAssertTrue(try ModelContext(container).fetch(FetchDescriptor<LocalDecision>()).isEmpty)
+    }
+
+    func testAlbumChoicesChangeCoverAndPagesAndIgnoreMissingPhotos() throws {
+        let moments = (1...8).map { RecapMomentInput(id: "p\($0)", captureDate: fixedDate(2026, 3, $0)) }
+        func data(_ items: [RecapMomentInput]) throws -> YearRecapPDFData {
+            try makeData(moments: items, photosByID: Dictionary(uniqueKeysWithValues: items.map {
+                ($0.id, MemoryBookPhoto(id: $0.id, date: $0.captureDate))
+            }), sources: Dictionary(uniqueKeysWithValues: items.map { ($0.id, syntheticSource(id: $0.id)) }))
+        }
+        let original = try data(moments)
+        var options = YearRecapPDFOptions()
+        options.scope = .monthlyOnly
+        let automatic = MemoryBookPDF.yearRecapPlan(data: original, options: options, calendar: utcCalendar)
+        let removed = try XCTUnwrap(automatic.pages.first?.photoIDs.first)
+        let added = try XCTUnwrap(moments.first { !automatic.automaticIDs.contains($0.id) }?.id)
+        options.edits.set(removed, selected: false, automatic: automatic.automaticIDs)
+        options.edits.chooseCover(added, automatic: automatic.automaticIDs)
+        let edited = MemoryBookPDF.yearRecapPlan(data: original, options: options, calendar: utcCalendar)
+        XCTAssertEqual(edited.pages.first?.photoIDs, [added])
+        XCTAssertEqual(Set(edited.pages.flatMap(\.photoIDs)), automatic.automaticIDs.subtracting([removed]).union([added]))
+        let reduced = try data(moments.filter { $0.id != added && $0.id != removed })
+        let current = MemoryBookPDF.yearRecapPlan(data: reduced, options: options, calendar: utcCalendar)
+        XCTAssertEqual(Set(current.pages.flatMap(\.photoIDs)), current.automaticIDs)
+        XCTAssertFalse(current.automaticIDs.contains(added))
+        XCTAssertFalse(current.automaticIDs.contains(removed))
+    }
+
     func testAutomaticCoverSkipsMonthlyReserveInEitherMonthOrder() throws {
         for reserveMonth in [1, 2] {
             let reserve = RecapMomentInput(id: "reserve", captureDate: fixedDate(2026, reserveMonth, 1), hasOwnMemory: true)

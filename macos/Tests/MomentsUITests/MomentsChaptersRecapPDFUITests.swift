@@ -10,12 +10,21 @@ final class MomentsChaptersRecapPDFUITests: XCTestCase {
     }
 
     func testYearRecapOpensPDFSheetAndCancelsInChinese() {
+        verifyPicker(small: false)
+    }
+
+    func testAnnualAlbumPickerInSmallWindow() {
+        verifyPicker(small: true)
+    }
+
+    private func verifyPicker(small: Bool) {
         let app = XCUIApplication()
         app.launchArguments = [
             "-MomentsUITesting",
             "-AppleLanguages", "(zh-Hans)",
             "-AppleLocale", "zh_CN",
         ]
+        if small { app.launchArguments.append("-MomentsUITestSmallWindow") }
         app.launch()
         app.activate()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
@@ -43,9 +52,30 @@ final class MomentsChaptersRecapPDFUITests: XCTestCase {
 
         let sheet = element(app, "recapPDF.sheet")
         XCTAssertTrue(sheet.waitForExistence(timeout: timeout), "Missing Year Recap PDF sheet")
+        XCTAssertTrue(element(app, "recapPDF.scope").waitForExistence(timeout: timeout))
+        let checked = element(app, "recapPDF.checked")
+        XCTAssertTrue(checked.waitForExistence(timeout: timeout))
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, small ? "album-A3-picker-small-zh" : "album-A3-picker-zh")
+        checked.click()
+        let unchecked = element(app, "recapPDF.unchecked")
+        XCTAssertTrue(unchecked.waitForExistence(timeout: timeout))
+        element(app, "recapPDF.cancel").click()
+        XCTAssertTrue(waitUntilGone(sheet, timeout: 6))
+        exportButton.click()
+        XCTAssertTrue(unchecked.waitForExistence(timeout: timeout))
+        element(app, "recapPDF.reset").click()
+        XCTAssertTrue(checked.waitForExistence(timeout: timeout))
+        let change = element(app, "recapPDF.changeCover")
+        XCTAssertTrue(change.waitForExistence(timeout: timeout))
+        change.click()
+        checked.click()
+        let next = element(app, "recapPDF.next")
+        XCTAssertTrue(next.waitForExistence(timeout: timeout))
+        next.click()
+        XCTAssertFalse(element(app, "recapPDF.scope").exists)
         XCTAssertTrue(element(app, "recapPDF.preview").waitForExistence(timeout: timeout), "Missing live spread preview")
         XCTAssertTrue(element(app, "recapPDF.year").waitForExistence(timeout: timeout), "Missing year picker")
-        XCTAssertTrue(element(app, "recapPDF.scope").waitForExistence(timeout: timeout), "Missing scope picker")
         XCTAssertTrue(element(app, "recapPDF.partnerToggle").waitForExistence(timeout: timeout), "Missing partner toggle")
         XCTAssertTrue(element(app, "recapPDF.footprintsToggle").waitForExistence(timeout: timeout), "Missing footprints toggle")
         XCTAssertTrue(element(app, "recapPDF.pageSize").waitForExistence(timeout: timeout), "Missing page size picker")
@@ -55,6 +85,9 @@ final class MomentsChaptersRecapPDFUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.8)
         capture(app, "r3-pdf-sheet-zh")
 
+        element(app, "recapPDF.back").click()
+        XCTAssertTrue(change.waitForExistence(timeout: timeout))
+        element(app, "recapPDF.reset").click()
         let cancelButton = element(app, "recapPDF.cancel")
         XCTAssertTrue(cancelButton.waitForExistence(timeout: timeout), "Missing Cancel button")
         cancelButton.click()

@@ -644,6 +644,15 @@ final class MomentsVisualTourUITests: XCTestCase {
             if find("recap.heading", timeout: 8) != nil {
                 settle(0.8)
                 shot("11", "年度回顾")
+                find("recap.exportPDF")?.click()
+                if find("recapPDF.checked", timeout: 20) != nil {
+                    settle(0.8)
+                    shot("13", "年度回忆册：挑照片")
+                } else {
+                    missing("13", "年度回忆册：挑照片", "没有显示自动挑选的照片")
+                }
+                find("recapPDF.cancel", timeout: 3)?.click()
+                settle(0.4)
                 find("recap.page", timeout: 2)?.scroll(byDeltaX: 0, deltaY: -800)
                 settle(0.4)
                 if let smartCard = find("recap.smart.bothOfUsInFrame", timeout: 4) {
