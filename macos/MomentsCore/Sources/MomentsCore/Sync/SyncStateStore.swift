@@ -262,6 +262,7 @@ public final class SyncStateStore {
     private static let takenOutFileName = "taken-out.json"
     private static let deletedHereFileName = "deleted-here.json"
     private static let zonePendingDeletionFileName = "zone-pending-deletion.json"
+    private static let failedArrivalsFileName = "failed-arrivals.json"
     private static let heldBackFileName = "held-back.json"
     private static let authorizedZoneRemovalsFileName = "authorized-zone-removals.json"
 
@@ -363,7 +364,7 @@ public final class SyncStateStore {
         "engine-private.state", "engine-shared.state", "direct-read-private.token", "direct-read-shared.token",
         "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
         // A pending zone deletion is durable user intent, not a cursor.
-        takenOutFileName, deletedHereFileName, heldBackFileName, authorizedZoneRemovalsFileName
+        takenOutFileName, deletedHereFileName, failedArrivalsFileName, heldBackFileName, authorizedZoneRemovalsFileName
     ]
 
     /// Removes stale progress in an engine's folder but keeps the unfinished restore
@@ -616,6 +617,20 @@ public final class SyncStateStore {
         let data = try Self.encoder.encode(queue)
         try writeAtomically(data, to: folder.appendingPathComponent("pending.json"))
         bytesWrittenToPending += data.count
+    }
+
+    /// Only identifiers are retained. Replay rebuilds the notice from the
+    /// current server record, including its current visibility and author.
+    public func loadFailedArrivals() -> Set<SyncRecordKey> {
+        Set(load([SyncRecordKey].self, from: Self.failedArrivalsFileName) ?? [])
+    }
+
+    public func saveFailedArrivals(_ keys: Set<SyncRecordKey>) throws {
+        if keys.isEmpty {
+            try removeIfPresent(folder.appendingPathComponent(Self.failedArrivalsFileName))
+        } else {
+            try save(keys.sorted(), to: Self.failedArrivalsFileName)
+        }
     }
 
     /// Keys dropped by this zone while another zone on this device still holds

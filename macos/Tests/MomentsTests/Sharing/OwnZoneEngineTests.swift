@@ -2876,7 +2876,6 @@ final class OwnZoneEngineTests: XCTestCase {
 
         let replay = try makeModelEngine()
         await replay.setArrivalsHandler { batch in modelFailureArrivals.withLock { $0.append(batch) } }
-        await replay.testCompleteFetchPass(forZoneID: zoneID)
         for _ in 0..<2 {
             let succeeded = await replay.testApplyDirectReadPage(
                 zoneID: zoneID, modifications: [memoryRecord, failingMemoryRecord], tokenData: Data("model-new".utf8)
@@ -2884,7 +2883,9 @@ final class OwnZoneEngineTests: XCTestCase {
             XCTAssertTrue(succeeded)
             XCTAssertEqual(receivedIDs(), [memory.id, failingMemory.id])
         }
-        let rows = try ModelContext(modelFailureContainer).fetch(FetchDescriptor<Memory>())
+        XCTAssertTrue(try SyncStateStore(folder: modelFailureState).loadFailedArrivals().isEmpty)
+        let verification = ModelContext(modelFailureContainer)
+        let rows = try verification.fetch(FetchDescriptor<Memory>())
         XCTAssertEqual(rows.first { $0.id == failingMemory.id }?.text, "failed model apply")
         XCTAssertEqual(try Data(contentsOf: modelToken.url), Data("model-new".utf8))
     }
