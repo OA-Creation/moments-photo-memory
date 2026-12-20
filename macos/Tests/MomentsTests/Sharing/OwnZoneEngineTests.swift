@@ -2692,12 +2692,19 @@ final class OwnZoneEngineTests: XCTestCase {
         let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
         containers.append(modelContainer)
         let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let healthyZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let healthyKey = Data(repeating: 0x71, count: 32)
+        let sharedState = folder.appending(path: "state")
+        let healthyState = folder.appending(path: "healthy-state")
         let blockedPreviews = folder.appending(path: "blocked-previews")
         try Data("file, not a directory".utf8).write(to: blockedPreviews)
         let engine = try CloudSyncEngine.makeForTesting(
             container: modelContainer,
             scope: .privateDatabase,
-            zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: folder.appending(path: "state"))],
+            zones: [
+                CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: sharedState),
+                CloudSyncEngine.ZoneRegistration(space: .own, zoneID: healthyZoneID, stateFolder: healthyState, recordNameKey: healthyKey)
+            ],
             accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
             previews: SharedPreviewFiles(folder: blockedPreviews),
             deviceID: "dev-direct-read-failed-apply"
@@ -2732,26 +2739,57 @@ final class OwnZoneEngineTests: XCTestCase {
         let arrivals = OSAllocatedUnfairLock(initialState: [[SyncArrival]]())
         await engine.setArrivalsHandler { batch in arrivals.withLock { $0.append(batch) } }
         await engine.testCompleteFetchPass(forZoneID: zoneID)
-        let durableApply = await engine.testApplyFetched(modifications: [memoryRecord, record], finishFetch: false)
+        let tokenFile = ZoneChangeTokenFile(stateFolder: sharedState, scope: SyncDatabaseScope.privateDatabase.rawValue)
+        let previous = Data("previous-token".utf8)
+        let next = Data("next-token".utf8)
+        try FileManager.default.createDirectory(at: tokenFile.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try previous.write(to: tokenFile.url)
+        let durableApply = await engine.testApplyDirectReadPage(
+            zoneID: zoneID,
+            modifications: [memoryRecord, record],
+            tokenData: next
+        )
         XCTAssertFalse(durableApply, "the failed preview write must be reported as non-durable")
         XCTAssertEqual(arrivals.withLock { $0.flatMap { $0 }.count }, 1,
                        "successfully committed sibling records must announce despite the failed preview")
-        let tokenFile = ZoneChangeTokenFile(stateFolder: folder.appending(path: "token"), scope: SyncDatabaseScope.privateDatabase.rawValue)
-        try FileManager.default.createDirectory(at: tokenFile.url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let previous = Data("previous-token".utf8)
-        let next = Data("next-token".utf8)
-        try previous.write(to: tokenFile.url)
-        // The incremental reader must save a page token only after durable apply.
-        if durableApply { try next.write(to: tokenFile.url) }
         XCTAssertEqual(try Data(contentsOf: tokenFile.url), previous,
                        "a failed local apply must leave the previous direct-read token in place")
+
+        var healthyTrip = SyncRecord(type: .trip, id: "healthy-trip")
+        healthyTrip[SyncSchema.idField] = .string(healthyTrip.id)
+        healthyTrip[SyncSchema.formatField] = .int(1)
+        healthyTrip["name"] = .string("healthy")
+        healthyTrip["updatedAt"] = .date(t0)
+        let healthyRecord = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: healthyTrip,
+                space: .own,
+                recordName: OwnZoneRecordName.make(type: .trip, wireID: healthyTrip.id, key: healthyKey),
+                zoneID: healthyZoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            )
+        )
+        let healthyToken = ZoneChangeTokenFile(stateFolder: healthyState, scope: SyncDatabaseScope.privateDatabase.rawValue)
+        try Data("healthy-old".utf8).write(to: healthyToken.url)
+        let healthyApplied = await engine.testApplyDirectReadPage(
+            zoneID: healthyZoneID,
+            modifications: [healthyRecord],
+            tokenData: Data("healthy-new".utf8)
+        )
+        XCTAssertTrue(healthyApplied)
+        XCTAssertEqual(try Data(contentsOf: healthyToken.url), Data("healthy-new".utf8),
+                       "a healthy zone must advance independently of the failed zone")
 
         // A fresh engine retries the same record after restart and repairs the failed file.
         let repairedPreviews = SharedPreviewFiles(folder: folder.appending(path: "repaired-previews"))
         let restarted = try CloudSyncEngine.makeForTesting(
             container: modelContainer,
             scope: .privateDatabase,
-            zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: folder.appending(path: "state"))],
+            zones: [
+                CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: sharedState),
+                CloudSyncEngine.ZoneRegistration(space: .own, zoneID: healthyZoneID, stateFolder: healthyState, recordNameKey: healthyKey)
+            ],
             accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
             previews: repairedPreviews,
             deviceID: "dev-direct-read-failed-apply-restart"
@@ -2759,8 +2797,16 @@ final class OwnZoneEngineTests: XCTestCase {
         let retryArrivals = OSAllocatedUnfairLock(initialState: [[SyncArrival]]())
         await restarted.setArrivalsHandler { batch in retryArrivals.withLock { $0.append(batch) } }
         await restarted.testCompleteFetchPass(forZoneID: zoneID)
-        let repaired = await restarted.testApplyFetched(modifications: [memoryRecord, record], finishFetch: false)
+        let loadedToken = await restarted.testDirectReadTokenData(forZoneID: zoneID)
+        XCTAssertEqual(loadedToken, previous, "a restarted engine must load the retained token before replay")
+        let repaired = await restarted.testApplyDirectReadPage(
+            zoneID: zoneID,
+            modifications: [memoryRecord, record],
+            tokenData: Data("retry-token".utf8)
+        )
         XCTAssertTrue(repaired)
+        XCTAssertEqual(try Data(contentsOf: tokenFile.url), Data("retry-token".utf8),
+                       "the restarted engine must persist the retried page token")
         XCTAssertEqual(repairedPreviews.data(mediaID: "m-failed-apply"), Data([0xFF, 0xD8, 0xFF, 0xD9]))
         XCTAssertEqual(retryArrivals.withLock { $0.flatMap { $0 }.count }, 0,
                        "retrying a retained page must not duplicate the already published arrival")

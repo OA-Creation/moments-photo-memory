@@ -4516,19 +4516,23 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 slot.troubles.iCloudAnswered(.fetch)
                 let deletions = page.deletions.filter { !isOwnDeleteUnderWay($0, in: slot) }
-                if !page.modifications.isEmpty || !deletions.isEmpty {
+                let hasChanges = !page.modifications.isEmpty || !deletions.isEmpty
+                if hasChanges {
                     if !applied { slot.coordinator.zoneIsComplete = false }
                     applied = true
                     pages += 1
-                    let durableApply = applyFetched(modifications: page.modifications, deletions: deletions)
-                    guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
-                          engine != nil, slotsByZoneID[slot.zoneID] === slot else { return nil }
-                    guard durableApply else {
-                        // Keep this page replayable, including after a restart.
-                        return DirectReadApplyRetry()
-                    }
                 }
-                try slot.directReadToken.save(page.token)
+                let durableApply = try applyDirectReadPage(
+                    modifications: page.modifications,
+                    deletions: deletions,
+                    saveToken: { try slot.directReadToken.save(page.token) }
+                )
+                guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
+                      engine != nil, slotsByZoneID[slot.zoneID] === slot else { return nil }
+                guard durableApply else {
+                    // Keep this page replayable, including after a restart.
+                    return DirectReadApplyRetry()
+                }
                 token = page.token
                 if !page.moreComing {
                     finishIncrementalRead(for: slot, applied: applied, pages: pages)
@@ -4546,6 +4550,24 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         if !applied { slot.coordinator.zoneIsComplete = wasComplete }
         return nil
+    }
+
+    /// Applies one incremental page and advances its token only after the
+    /// local records are durable. The token writer is injected so tests can
+    /// exercise this production unit without a live CKDatabase.
+    private func applyDirectReadPage(
+        modifications: [CKRecord],
+        deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)],
+        saveToken: () throws -> Void
+    ) throws -> Bool {
+        if modifications.isEmpty && deletions.isEmpty {
+            try saveToken()
+            return true
+        }
+        let durableApply = applyFetched(modifications: modifications, deletions: deletions)
+        guard durableApply else { return false }
+        try saveToken()
+        return true
     }
 
     private func directReadFailed(_ error: Error, in slot: ZoneSlot) async {
@@ -5501,6 +5523,38 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             fetchFinished(for: slot)
         }
         return durable
+    }
+
+    /// Test-only seam for the production incremental page unit. It uses the
+    /// same apply and token gate as `readSlotPagesCore`, with a raw synthetic
+    /// token file replacing CloudKit's opaque token.
+    func testApplyDirectReadPage(
+        zoneID: CKRecordZone.ID,
+        modifications: [CKRecord],
+        tokenData: Data
+    ) -> Bool {
+        guard let slot = slotsByZoneID[zoneID] else { return false }
+        let tokenFile = slot.directReadToken.url
+        do {
+            return try applyDirectReadPage(
+                modifications: modifications,
+                deletions: [],
+                saveToken: {
+                    try FileManager.default.createDirectory(
+                        at: tokenFile.deletingLastPathComponent(),
+                        withIntermediateDirectories: true
+                    )
+                    try tokenData.write(to: tokenFile, options: .atomic)
+                }
+            )
+        } catch {
+            return false
+        }
+    }
+
+    func testDirectReadTokenData(forZoneID zoneID: CKRecordZone.ID) -> Data? {
+        guard let slot = slotsByZoneID[zoneID] else { return nil }
+        return try? Data(contentsOf: slot.directReadToken.url)
     }
 
     /// Test-only helper: marks `zoneID` as having completed a full initial fetch
