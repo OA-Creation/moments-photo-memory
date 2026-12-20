@@ -94,7 +94,10 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         }
         try await check([])
         let trip = Trip(id: "shared", name: "Owner title")
-        let photo = MediaItem(id: "photo", captureDate: past, title: "Private", trip: trip, localDayKey: "2024-12-17")
+        let city = Place(id: "reference-city", name: "Kyoto", kind: .city)
+        let place = Place(id: "reference-place", name: "Lantern district", parent: city)
+        let photo = MediaItem(id: "photo", captureDate: past, title: "Private", place: place, trip: trip, localDayKey: "2024-12-17")
+        photo.isScreenshot = true
         photo.ownerAccountID = "peer"
         photo.photosLocalIdentifier = "synthetic-local"
         photo.photosCloudIdentifier = "synthetic-cloud"
@@ -104,6 +107,8 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         let deleted = MediaItem(id: "deleted", title: "Removed")
         deleted.deletedAt = now
         context.insert(trip)
+        context.insert(city)
+        context.insert(place)
         context.insert(photo)
         context.insert(note)
         context.insert(favorite)
@@ -118,8 +123,8 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         let sealed = WidgetSnapshotBuilder.MemoryInput(id: "note", text: "Hidden", isOwn: false,
                                                         createdAt: now, isSealedUntilBothWritten: true)
         func expected(_ memories: [WidgetSnapshotBuilder.MemoryInput]) -> WidgetSnapshotBuilder.PhotoInput {
-            .init(photoID: "photo", tripID: "shared", chapterName: "Alias", captureDate: past,
-                  localDayKey: "2024-12-17", isFavorite: true, memories: memories)
+            .init(photoID: "photo", tripID: "shared", chapterName: "Alias", placeName: "Lantern district", coarseCity: "Kyoto",
+                  captureDate: past, localDayKey: "2024-12-17", isFavorite: true, isScreenshot: true, memories: memories)
         }
         try await check([expected([sealed])])
         // A stale denormalized ID must never redirect a linked memory or favorite.

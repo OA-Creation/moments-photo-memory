@@ -205,29 +205,29 @@ final class WidgetSnapshotCoordinator {
     ) -> BuiltInputs {
         let context = ModelContext(container)
         var memoryFetch = FetchDescriptor<Memory>()
-        memoryFetch.propertiesToFetch = [\.id, \.mediaID, \.mediaItem, \.text, \.authorRaw, \.authorAccountID,
-                                         \.createdAt, \.updatedAt, \.sealedUntilBothWritten]
+        memoryFetch.relationshipKeyPathsForPrefetching = [\.mediaItem]
         let memories = (try? context.fetch(memoryFetch)) ?? []
         var favoriteFetch = FetchDescriptor<Favorite>(predicate: #Predicate { $0.isFavorite })
-        favoriteFetch.propertiesToFetch = [\.mediaID, \.mediaItem, \.accountID]
+        favoriteFetch.relationshipKeyPathsForPrefetching = [\.mediaItem]
         let favorites = (try? context.fetch(favoriteFetch)) ?? []
         var tripFetch = FetchDescriptor<Trip>()
-        tripFetch.propertiesToFetch = [\.id, \.name, \.overrideName, \.updatedAt]
         let trips = (try? context.fetch(tripFetch)) ?? []
 
         // Warm this context before following any links. A relationship still wins over
         // a stale or absent mediaID, including when it points to a deleted photo.
         let ids = Set(memories.compactMap(\.mediaID)).union(favorites.compactMap(\.mediaID))
-        let items = (try? ChunkedFetch.itemsOrThrow(
-            withIDs: ids,
-            propertiesToFetch: [\.id, \.deletedAt, \.trip, \.tripID, \.place, \.placeOverrides,
-                                \.captureDate, \.userCorrectedCaptureDateUTC, \.localDayKey, \.isScreenshot,
-                                \.ownerAccountID, \.sourceRaw, \.photosLocalIdentifier, \.photosCloudIdentifier,
-                                \.originalBookmarkData],
-            context: context
-        )) ?? []
+        var allItems: [MediaItem] = []
+        for chunk in ChunkedFetch.chunks(ids) {
+            var itemFetch = FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) })
+            itemFetch.relationshipKeyPathsForPrefetching = [\.trip, \.place, \.placeOverrides]
+            itemFetch.propertiesToFetch = [\.id, \.deletedAt, \.tripID, \.captureDate, \.userCorrectedCaptureDateUTC,
+                                           \.localDayKey, \.isScreenshot, \.ownerAccountID, \.sourceRaw,
+                                           \.photosLocalIdentifier, \.photosCloudIdentifier, \.originalBookmarkData]
+            allItems += (try? context.fetch(itemFetch)) ?? []
+        }
+        let itemByID = Dictionary(allItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // SwiftData can release registered objects as soon as their last strong reference goes away.
-        defer { withExtendedLifetime((trips, items)) {} }
+        defer { withExtendedLifetime((trips, allItems)) {} }
         let displayTitle: (Trip) -> String = { trip in
             let viewer: ChapterTitleViewer = (partnerSharedTripIDs.contains(trip.id) ? partnerPrivateNames.map(ChapterTitleViewer.partner) : nil) ?? .owner
             return ChapterDisplayTitleResolver.displayTitle(for: trip, viewer: viewer)
@@ -263,9 +263,10 @@ final class WidgetSnapshotCoordinator {
             memoriesByPhoto[pid, default: []].append(.init(id: mem.id, text: text, isOwn: mem.isOwn, createdAt: mem.createdAt,
                                                            updatedAt: mem.updatedAt, isSealedUntilBothWritten: mem.isSealedUntilBothWritten))
         }
-        for item in items where missingIDs.contains(item.id) && item.deletedAt == nil && itemsByID[item.id] == nil {
+        for item in allItems where missingIDs.contains(item.id) && item.deletedAt == nil && itemsByID[item.id] == nil {
             itemsByID[item.id] = item
         }
+        for (id, item) in itemsByID where itemByID[id] != nil { itemsByID[id] = itemByID[id] }
         let inputByID: [String: WidgetSnapshotBuilder.PhotoInput] = Dictionary(itemsByID.values.compactMap { item in
             guard item.deletedAt == nil else { return nil }
             let tripName = item.trip.flatMap { $0.id == TimelineBuilder.unassignedTripID ? nil : displayTitle($0).trimmingCharacters(in: .whitespacesAndNewlines) }
