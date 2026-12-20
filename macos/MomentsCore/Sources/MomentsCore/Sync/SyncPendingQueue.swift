@@ -31,6 +31,15 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
     private var entries: [SyncRecordKey: SyncPendingChange] = [:]
     private var nextSequence = 1
 
+    /// An unresolved first write is evidence, never a transport operation.
+    /// Optional so queues written before this field still decode.
+    struct FirstWrite: Equatable, Sendable, Codable {
+        let sequence: Int
+        let anchor: SyncRecordKey?
+        let digest: UInt64
+    }
+    var exitedWrites: [SyncRecordKey: FirstWrite]?
+
     public init() {}
 
     public var count: Int { entries.count }
@@ -95,5 +104,6 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
     /// Forget everything, for example after the person signs out of iCloud.
     public mutating func removeAll() {
         entries.removeAll()
+        exitedWrites = nil
     }
 }
