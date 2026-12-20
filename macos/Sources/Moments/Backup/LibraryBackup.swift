@@ -3,6 +3,7 @@
 import Darwin
 #endif
 import CoreData
+import CryptoKit
 import Foundation
 import MomentsCore
 import os
@@ -295,7 +296,16 @@ enum LibraryBackup {
             // Clean only our unpublished copy, never a selected backup.
             let shm = URL(fileURLWithPath: copiedStore.path + "-shm")
             if pathStat(at: shm) != nil { try fileManager.removeItem(at: shm) }
-            let manifest = BackupManifest(
+            // SQLite's backup API folds committed WAL pages into copiedStore.
+            // Never publish an unexpected journal beside that snapshot.
+            for suffix in ["-wal", "-journal"] {
+                let sidecar = URL(fileURLWithPath: copiedStore.path + suffix)
+                if let info = pathStat(at: sidecar) {
+                    guard info.st_size == 0 else { throw LibraryBackupError.copyFailed("unexpected journal") }
+                    try fileManager.removeItem(at: sidecar)
+                }
+            }
+            var manifest = BackupManifest(
                 kind: kind,
                 createdAt: now,
                 appVersion: appVersion,
@@ -304,6 +314,7 @@ enum LibraryBackup {
                 memoryCount: counts.memories,
                 sourceModifiedAt: modified
             )
+            manifest.storeFiles = [location.storeName: try fingerprint(copiedStore)]
             try manifest.encoded().write(to: incoming.appending(path: BackupManifest.fileName), options: .atomic)
 
             var destination = location.backupsFolder.appending(path: BackupPolicy.folderName(for: kind, at: now), directoryHint: .isDirectory)
@@ -601,45 +612,49 @@ enum LibraryBackup {
         }
     }
 
-    /// Check the staged bytes before SQLite can replay an unrelated journal.
-    /// Legacy SHM indexes are never staged. An empty WAL has no frames.
-    private static func checkJournalMode(store: URL) throws {
-        let file = try FileHandle(forReadingFrom: store)
+    private static func fingerprint(_ url: URL) throws -> BackupManifest.StoreFile {
+        let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
-        guard let header = try file.read(upToCount: 20), header.count == 20 else {
-            throw LibraryBackupError.notABackup
+        var hash = SHA256()
+        var size: Int64 = 0
+        while let chunk = try file.read(upToCount: 1_048_576), !chunk.isEmpty {
+            hash.update(data: chunk)
+            size += Int64(chunk.count)
         }
-        // A completed backup never needs rollback, regardless of journal mode.
-        let journal = URL(fileURLWithPath: store.path + "-journal")
-        if let info = pathStat(at: journal) {
-            guard info.st_size == 0 else { throw LibraryBackupError.notABackup }
-            try FileManager.default.removeItem(at: journal)
-        }
-        let wal = URL(fileURLWithPath: store.path + "-wal")
-        switch Array(header.suffix(2)) {
-        case [1, 1]:
-            if let info = pathStat(at: wal) {
-                guard info.st_size == 0 else { throw LibraryBackupError.notABackup }
-                try FileManager.default.removeItem(at: wal)
-            }
-        case [2, 2]:
-            guard isRegularFileNotSymlink(at: wal) else { throw LibraryBackupError.notABackup }
-        default:
-            throw LibraryBackupError.notABackup
-        }
+        let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
+        return BackupManifest.StoreFile(size: size, sha256: digest)
     }
 
     private static func stageBackup(_ backupFolder: URL, manifest: BackupManifest, in staging: URL, location: LibraryLocation) throws {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: false)
-        // SHM is a transient index and is rebuilt from the WAL.
-        for suffix in ["", "-wal", "-journal"] {
-            let source = backupFolder.appending(path: "Moments.store" + suffix)
-            if suffix != "", pathStat(at: source) == nil { continue }
-            guard isRegularFileNotSymlink(at: source) else { throw LibraryBackupError.notABackup }
-            try fileManager.copyItem(at: source, to: staging.appending(path: location.storeName + suffix))
+        // Select files only from the manifest, never from directory contents.
+        // A legacy backup has no evidence binding any sidecar to its store.
+        let store = "Moments.store"
+        let suffixes = ["", "-wal", "-journal", "-shm"]
+        let inventory = manifest.storeFiles
+        if let inventory {
+            guard inventory[store] != nil,
+                  Set(inventory.keys).isSubset(of: suffixes.map({ store + $0 })) else {
+                throw LibraryBackupError.notABackup
+            }
         }
-        try checkJournalMode(store: staging.appending(path: location.storeName))
+        for suffix in suffixes {
+            let name = store + suffix
+            let expected = inventory?[name]
+            guard suffix.isEmpty || expected != nil else { continue }
+            let source = backupFolder.appending(path: name)
+            let staged = staging.appending(path: location.storeName + suffix)
+            guard isRegularFileNotSymlink(at: source) else { throw LibraryBackupError.notABackup }
+            try fileManager.copyItem(at: source, to: staged)
+            if let expected {
+                guard isRegularFileNotSymlink(at: staged), try fingerprint(staged) == expected else {
+                    throw LibraryBackupError.notABackup
+                }
+                // SHM is a transient index. SQLite rebuilds it from the verified WAL.
+                if suffix == "-shm" { try fileManager.removeItem(at: staged) }
+            }
+        }
         let backupSupport = backupFolder.appending(path: ".Moments_SUPPORT", directoryHint: .isDirectory)
         if pathStat(at: backupSupport) != nil {
             guard isDirectoryNotSymlink(at: backupSupport) else { throw LibraryBackupError.notABackup }

@@ -1,3 +1,4 @@
+import CryptoKit
 import MomentsCore
 import SQLite3
 import SwiftData
@@ -197,15 +198,21 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(faces.first?.cropData, crop)
     }
 
-    private func currentWALSnapshot(_ id: String, in directory: URL) throws {
+    private func currentWALSnapshot(_ id: String, in directory: URL, checkpoint: String? = nil) throws {
         let fm = FileManager.default
         let source = folder.appending(path: UUID().uuidString).appending(path: "Moments.store")
         let container = try MomentsPersistence.makeContainer(url: source)
+        let item = MediaItem(id: checkpoint ?? id)
+        if checkpoint != nil {
+            container.mainContext.insert(item)
+            try container.mainContext.save()
+        }
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(source.path, &db), SQLITE_OK)
         defer { sqlite3_close(db) }
         XCTAssertEqual(sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", nil, nil, nil), SQLITE_OK)
-        container.mainContext.insert(MediaItem(id: id))
+        if checkpoint == nil { container.mainContext.insert(item) }
+        item.id = id
         try container.mainContext.save()
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         for suffix in ["", "-wal"] {
@@ -267,15 +274,108 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(LibraryBackup.list(location: location).count, 1)
     }
 
+    private func fingerprint(_ file: URL) throws -> [String: Any] {
+        let data = try Data(contentsOf: file)
+        return ["size": data.count, "sha256": SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()]
+    }
+
+    private func setInventory(_ backup: URL, names: [String]?) throws {
+        let url = backup.appending(path: BackupManifest.fileName)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json["storeFiles"] = try names.map { names in
+            try Dictionary(uniqueKeysWithValues: names.map { ($0, try fingerprint(backup.appending(path: $0))) })
+        }
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+    }
+
+    private func verifiedPair() throws -> URL {
+        try placeDetachedStore(["live"])
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
+        try currentWALSnapshot("wal-wanted", in: backup, checkpoint: "wanted")
+        try setInventory(backup, names: ["Moments.store", "Moments.store-wal"])
+        return backup
+    }
+
+    func testBackupRecordsOnlyCheckpointedDatabaseAndDigest() throws {
+        try addItems(["wanted"])
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
+        let data = try Data(contentsOf: backup.appending(path: BackupManifest.fileName))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let expected = ["Moments.store": try fingerprint(backup.appending(path: "Moments.store"))]
+        XCTAssertEqual(json["storeFiles"] as? NSDictionary, expected as NSDictionary)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backup.appending(path: "Moments.store-wal").path))
+    }
+
+    func testInventoryRejectsWrongSizeOrDigestIndependently() throws {
+        let backup = try verifiedPair()
+        let original = try XCTUnwrap(LibraryBackup.readManifest(in: backup))
+        for name in ["Moments.store", "Moments.store-wal"] {
+            let entry = try XCTUnwrap(original.storeFiles?[name])
+            for invalid in [
+                BackupManifest.StoreFile(size: entry.size + 1, sha256: entry.sha256),
+                BackupManifest.StoreFile(size: entry.size, sha256: String(repeating: "0", count: 64))
+            ] {
+                var changed = original
+                changed.storeFiles?[name] = invalid
+                try changed.encoded().write(to: backup.appending(path: BackupManifest.fileName))
+                try assertRestoreRejected(backup)
+            }
+        }
+    }
+
+    func testForeignWALWithEmptyJournalCannotReplaceVerifiedPair() throws {
+        try checkForeignWAL(emptyJournal: true)
+    }
+
+    func testForeignWALCannotReplaceVerifiedPair() throws {
+        try checkForeignWAL(emptyJournal: false)
+    }
+
+    private func checkForeignWAL(emptyJournal: Bool) throws {
+        let backup = try verifiedPair()
+        let other = folder.appending(path: "foreign")
+        try currentWALSnapshot("foreign", in: other, checkpoint: "wanted")
+        let wal = backup.appending(path: "Moments.store-wal")
+        let foreign = try Data(contentsOf: other.appending(path: "Moments.store-wal"))
+        XCTAssertEqual(try Data(contentsOf: wal).count, foreign.count)
+        try foreign.write(to: wal)
+        if emptyJournal { try Data().write(to: backup.appending(path: "Moments.store-journal")) }
+        try assertRestoreRejected(backup)
+        XCTAssertEqual(try storedIDs(at: location.storeURL), ["live"])
+    }
+
+    private func assertCheckpointRestored(_ backup: URL) throws {
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults))
+        XCTAssertNil(notice.failure)
+        for suffix in ["-wal", "-shm", "-journal"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: location.storeURL.path + suffix))
+        }
+        XCTAssertEqual(try storedIDs(at: location.storeURL), ["wanted"])
+    }
+
+    func testLegacyManifestRestoresCheckpointIgnoringWAL() throws {
+        let backup = try verifiedPair()
+        try setInventory(backup, names: nil)
+        try assertCheckpointRestored(backup)
+    }
+
+    func testUnlistedWALIsIgnoredEvenForWALModeCheckpoint() throws {
+        let backup = try verifiedPair()
+        try setInventory(backup, names: ["Moments.store"])
+        try assertCheckpointRestored(backup)
+    }
+
     func testMissingBackupWALCannotRestoreEmptyCheckpoint() throws {
         try placeDetachedStore(["live"])
         let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
         try currentWALSnapshot("new", in: backup)
+        try setInventory(backup, names: ["Moments.store", "Moments.store-wal"])
         try FileManager.default.removeItem(at: backup.appending(path: "Moments.store-wal"))
         try assertRestoreRejected(backup)
     }
 
-    func testDeleteModeBackupRejectsForeignHotJournalWithMatchingPhotoCount() throws {
+    func testDeleteModeBackupIgnoresForeignHotJournalWithMatchingPhotoCount() throws {
         try placeDetachedStore(["wanted"])
         let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
         XCTAssertEqual(LibraryBackup.readManifest(in: backup)?.photoCount, 1)
@@ -301,8 +401,7 @@ final class LibraryBackupTests: XCTestCase {
         let bytes = try Data(contentsOf: journal)
         XCTAssertEqual(bytes.prefix(8), Data([0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]))
 
-        try assertRestoreRejected(backup)
-        XCTAssertEqual(try storedIDs(at: location.storeURL), ["wanted"])
+        try assertCheckpointRestored(backup)
         XCTAssertEqual(try Data(contentsOf: journal), bytes)
     }
 
@@ -317,7 +416,10 @@ final class LibraryBackupTests: XCTestCase {
     private func restoreWithEmptyRollbackJournal(walMode: Bool) throws {
         try placeDetachedStore(["wanted"])
         let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
-        if walMode { try currentWALSnapshot("wanted", in: backup) }
+        if walMode {
+            try currentWALSnapshot("wanted", in: backup)
+            try setInventory(backup, names: ["Moments.store", "Moments.store-wal"])
+        }
         let journal = backup.appending(path: "Moments.store-journal")
         try Data().write(to: journal)
         try LibraryBackup.scheduleRestore(from: backup, location: location)
@@ -328,7 +430,7 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: journal), Data())
     }
 
-    func testDeleteModeBackupRejectsUnrelatedWALWithMatchingPhotoCount() throws {
+    func testDeleteModeBackupIgnoresUnrelatedWALWithMatchingPhotoCount() throws {
         try placeDetachedStore(["wanted"])
         let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
         let header = try Data(contentsOf: backup.appending(path: "Moments.store")).prefix(20)
@@ -338,8 +440,7 @@ final class LibraryBackupTests: XCTestCase {
         try currentWALSnapshot("stray", in: other)
         try FileManager.default.copyItem(at: other.appending(path: "Moments.store-wal"),
                                          to: backup.appending(path: "Moments.store-wal"))
-        try assertRestoreRejected(backup)
-        XCTAssertEqual(try storedIDs(at: location.storeURL), ["wanted"])
+        try assertCheckpointRestored(backup)
     }
 
     func testDeleteModeBackupIgnoresLegacySHMWithoutWAL() throws {
@@ -374,13 +475,11 @@ final class LibraryBackupTests: XCTestCase {
     }
 
     func testBackupWithItsWALRestoresCommittedPhoto() throws {
-        try placeDetachedStore(["live"])
-        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults)
-        try currentWALSnapshot("new", in: backup)
+        let backup = try verifiedPair()
         try LibraryBackup.scheduleRestore(from: backup, location: location)
         let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults))
         XCTAssertNil(notice.failure)
-        XCTAssertEqual(try storedIDs(at: location.storeURL), ["new"])
+        XCTAssertEqual(try storedIDs(at: location.storeURL), ["wal-wanted"])
     }
 
     func testMismatchInEitherManifestCountRejectsValidDatabase() throws {
@@ -565,6 +664,7 @@ final class LibraryBackupTests: XCTestCase {
             XCTAssertEqual(sqlite3_exec(db, "CREATE TABLE \(table) (id INTEGER)", nil, nil, nil), SQLITE_OK)
         }
         XCTAssertEqual(sqlite3_close(db), SQLITE_OK)
+        try setInventory(backup, names: nil)
         try LibraryBackup.scheduleRestore(from: backup, location: location)
         XCTAssertNotNil(LibraryBackup.performPendingRestore(location: location, defaults: defaults)?.failure)
         XCTAssertEqual(try storedIDs(at: location.storeURL), ["live"])
@@ -575,6 +675,7 @@ final class LibraryBackupTests: XCTestCase {
         let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: origin)
         let candidate = backup.appending(path: "Moments.store")
         try Data(contentsOf: candidate).prefix(128).write(to: candidate)
+        try setInventory(backup, names: nil)
         try assertRestoreRejected(backup)
     }
 
