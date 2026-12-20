@@ -83,7 +83,6 @@ final class FootprintsTests: XCTestCase {
         let countries = FootprintsCountrySummary.build(clusters: [unnamed, south, paris], geocoding: geocoding)
         XCTAssertEqual(countries.map(\.id), ["FR", "unknown"])
         XCTAssertEqual(countries.map(\.clusterIDs), [[paris.id], [south.id, unnamed.id]])
-        XCTAssertEqual(countries.map(\.name), ["France", String(localized: "Unknown location")])
         XCTAssertEqual(countries.last?.flag, "🌐")
         XCTAssertEqual(countries.last?.photoCount, 3)
 
@@ -103,10 +102,32 @@ final class FootprintsTests: XCTestCase {
         let westLongitude = "70\(decimal)60"
         let northLatitude = "30\(decimal)12"
         let eastLongitude = "122\(decimal)45"
-        XCTAssertEqual(unknown.map(\.name), [
-            String(localized: "Unknown place · \(southLatitude)° S, \(westLongitude)° W"),
-            String(localized: "Unknown place · \(northLatitude)° N, \(eastLongitude)° E")
-        ])
+
+        // A mistranslated hemisphere or label must not change the expectation.
+        let country: String
+        let places: [String]
+        switch Bundle.main.preferredLocalizations.first {
+        case "zh-Hans":
+            country = "位置未知"
+            places = [
+                "未知地点 · 南纬 \(southLatitude)°，西经 \(westLongitude)°",
+                "未知地点 · 北纬 \(northLatitude)°，东经 \(eastLongitude)°"
+            ]
+        case "de":
+            country = "Unbekannter Ort"
+            places = [
+                "Unbekannter Ort · \(southLatitude)° S, \(westLongitude)° W",
+                "Unbekannter Ort · \(northLatitude)° N, \(eastLongitude)° O"
+            ]
+        default:
+            country = "Unknown location"
+            places = [
+                "Unknown place · \(southLatitude)° S, \(westLongitude)° W",
+                "Unknown place · \(northLatitude)° N, \(eastLongitude)° E"
+            ]
+        }
+        XCTAssertEqual(countries.map(\.name), ["France", country])
+        XCTAssertEqual(unknown.map(\.name), places)
         for name in countries.map(\.name) + unknown.map(\.name) {
             XCTAssertFalse(name.localizedCaseInsensitiveContains("ocean"))
         }
