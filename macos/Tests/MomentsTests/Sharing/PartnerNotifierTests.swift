@@ -6,29 +6,36 @@ import XCTest
 /// What the Mac notifications for the other person's words say (issue #28).
 @MainActor
 final class PartnerNotifierTests: XCTestCase {
+    private enum Expected {
+        static let partner = "Sam"
+        static let circle = "Good Friends"
+        static let memoryTitle = String(localized: "\(partner) wrote a memory")
+        static let summaryHint = String(localized: "Open Moments to see them.")
+    }
+
     func testEachKindHasItsOwnTitleAndTheWordsAsBody() {
         let memory = PartnerNotifier.content(
             for: .single(SyncArrival(kind: .memory, recordID: "mem", memoryID: "mem", text: "Synthetic words")),
             partner: "Sam"
         )
-        XCTAssertEqual(memory, PartnerNotifier.Content(title: "Sam wrote a memory", body: "Synthetic words", memoryID: "mem"))
+        XCTAssertEqual(memory, PartnerNotifier.Content(title: Expected.memoryTitle, body: "Synthetic words", memoryID: "mem"))
         let comment = PartnerNotifier.content(
             for: .single(SyncArrival(kind: .comment, recordID: "c", memoryID: "mem", text: "Nice")),
             partner: "Sam"
         )
-        XCTAssertEqual(comment.title, "Sam replied to your memory")
+        XCTAssertEqual(comment.title, String(localized: "\(Expected.partner) replied to your memory"))
         let reply = PartnerNotifier.content(
             for: .single(SyncArrival(kind: .reply, recordID: "r", memoryID: "mem", text: "Yes")),
             partner: "Sam"
         )
-        XCTAssertEqual(reply.title, "Sam replied to you")
+        XCTAssertEqual(reply.title, String(localized: "\(Expected.partner) replied to you"))
         XCTAssertEqual(reply.memoryID, "mem")
     }
 
     func testManyAtOnceIsOneSummary() {
         let summary = PartnerNotifier.content(for: .summary(count: 7), partner: "Sam")
-        XCTAssertEqual(summary.title, "Sam wrote 7 memories and replies")
-        XCTAssertEqual(summary.body, "Open Moments to see them.")
+        XCTAssertEqual(summary.title, String(localized: "\(Expected.partner) wrote \(7) memories and replies"))
+        XCTAssertEqual(summary.body, Expected.summaryHint)
         XCTAssertNil(summary.memoryID)
     }
 
@@ -166,7 +173,7 @@ final class PartnerNotifierTests: XCTestCase {
             )),
             partner: "Sam"
         )
-        XCTAssertEqual(missingFriendPhoto.title, "New photo in Good Friends")
+        XCTAssertEqual(missingFriendPhoto.title, String(localized: "New photo in \(Expected.circle)", table: "Recent"))
         XCTAssertFalse(missingFriendPhoto.title.contains("Sam"))
 
         let missingFriendNoCircleName = PartnerNotifier.content(
@@ -176,7 +183,7 @@ final class PartnerNotifierTests: XCTestCase {
             )),
             partner: "Sam"
         )
-        XCTAssertEqual(missingFriendNoCircleName.title, "New reply in Daily")
+        XCTAssertEqual(missingFriendNoCircleName.title, String(localized: "New reply in Daily", table: "Recent"))
         XCTAssertFalse(missingFriendNoCircleName.title.contains("Sam"))
     }
 
@@ -248,11 +255,11 @@ final class PartnerNotifierTests: XCTestCase {
 
         // Flag off: title only, empty body (never exposes text).
         let flagOffContent = PartnerNotifier.content(for: .single(sealed), partner: "Sam", coupleRitualsEnabled: false)
-        XCTAssertEqual(flagOffContent, PartnerNotifier.Content(title: "Sam wrote a memory", body: "", memoryID: sealedID))
+        XCTAssertEqual(flagOffContent, PartnerNotifier.Content(title: Expected.memoryTitle, body: "", memoryID: sealedID))
 
         // Flag on: title + approved blind-box placeholder (never exposes text).
         let flagOnContent = PartnerNotifier.content(for: .single(sealed), partner: "Sam", coupleRitualsEnabled: true)
-        XCTAssertEqual(flagOnContent.title, "Sam wrote a memory")
+        XCTAssertEqual(flagOnContent.title, Expected.memoryTitle)
         XCTAssertEqual(flagOnContent.memoryID, sealedID)
         XCTAssertFalse(flagOnContent.body.isEmpty)
         XCTAssertFalse(flagOnContent.body.contains("Secret"))
