@@ -962,21 +962,12 @@ enum LibrarySearchIndex {
         /// milliseconds in `index.chunk(of:)` and `Set` hashing on main.
         func enqueueInBackground(_ ids: Set<String>, rewriteOnly: Bool) {
             guard !ids.isEmpty else { return }
-            // Sorting only orders IDs. A queued read will use the latest
-            // fields at execution, even when the request arrived mid-sort.
-            // Upgrade queued rewrites before excluding the pending IDs.
-            if !rewriteOnly && !self.rewriteOnly.isEmpty { self.rewriteOnly.subtract(ids) }
-            var needed = ids.subtracting(pendingSet)
-            needed.subtract(inFlightDeferredReadIDs)
             if rewriteOnly {
-                needed.subtract(inFlightDeferredRewriteIDs)
-                needed.subtract(deferredReadIDs)
-                deferredRewriteIDs.formUnion(needed)
+                deferredRewriteIDs.formUnion(ids)
             } else {
-                deferredRewriteIDs.subtract(needed)
-                deferredReadIDs.formUnion(needed)
+                deferredReadIDs.formUnion(ids)
             }
-            guard !needed.isEmpty, backgroundEnqueueTask == nil else { return }
+            guard backgroundEnqueueTask == nil else { return }
             backgroundEnqueueTask = Task { @MainActor [weak self] in
                 while let self, !Task.isCancelled, self.store != nil {
                     let readBatch: Set<String> = self.deferredReadIDs
