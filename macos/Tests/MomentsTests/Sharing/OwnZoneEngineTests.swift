@@ -2825,17 +2825,17 @@ final class OwnZoneEngineTests: XCTestCase {
             previews: modelFailurePreviews,
             deviceID: "dev-direct-read-model-failure"
         )
-        let failingTrip = SyncRecord(type: .trip, id: "model-failure-trip")
-        var trip = failingTrip
-        trip[SyncSchema.idField] = .string(trip.id)
-        trip[SyncSchema.formatField] = .int(1)
-        trip["name"] = .string("failed model apply")
-        trip["updatedAt"] = .date(t0)
-        let failingTripRecord = try XCTUnwrap(
+        var failingMemory = SyncRecord(type: .memory, id: "memory-failure")
+        failingMemory[SyncSchema.idField] = .string(failingMemory.id)
+        failingMemory[SyncSchema.formatField] = .int(1)
+        failingMemory["text"] = .string("failed model apply")
+        failingMemory["updatedAt"] = .date(t0)
+        failingMemory["authorAccountID"] = .string("_synthetic-partner")
+        let failingMemoryRecord = try XCTUnwrap(
             CloudKitRecordCoding.ckRecord(
-                from: trip,
+                from: failingMemory,
                 space: .shared,
-                recordName: SyncRecordName.make(type: .trip, id: trip.id),
+                recordName: SyncRecordName.make(type: .memory, id: failingMemory.id),
                 zoneID: zoneID,
                 systemFields: nil,
                 assetFile: { _ in nil }
@@ -2853,7 +2853,7 @@ final class OwnZoneEngineTests: XCTestCase {
         try Data("model-old".utf8).write(to: modelToken.url)
         let modelFailed = await modelFailureEngine.testApplyDirectReadPage(
             zoneID: zoneID,
-            modifications: [memoryRecord, failingTripRecord],
+            modifications: [memoryRecord, failingMemoryRecord],
             tokenData: Data("model-new".utf8)
         )
         XCTAssertFalse(modelFailed)
@@ -2863,12 +2863,12 @@ final class OwnZoneEngineTests: XCTestCase {
         await modelFailureEngine.testSetInjectApplyError(nil)
         let modelRetried = await modelFailureEngine.testApplyDirectReadPage(
             zoneID: zoneID,
-            modifications: [memoryRecord, failingTripRecord],
+            modifications: [memoryRecord, failingMemoryRecord],
             tokenData: Data("model-retry".utf8)
         )
         XCTAssertTrue(modelRetried)
-        XCTAssertEqual(modelFailureArrivals.withLock { $0.flatMap { $0 }.count }, 1,
-                       "retrying the mixed page must not duplicate its arrival")
+        XCTAssertEqual(modelFailureArrivals.withLock { $0.flatMap { $0 }.count }, 2,
+                       "retrying the mixed page must announce the failed record once without duplicating its sibling")
     }
 }
 

@@ -3784,6 +3784,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var touchedOwnerSharingScope = false
         var touchedCircleMeta = false
         var touchedCircleMetaDeletion = false
+        var applyError: Error?
         store.performRemoteBatch {
             for ckRecord in modifications {
                 guard let slot = slotsByZoneID[ckRecord.recordID.zoneID] else { continue }
@@ -3842,6 +3843,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                 ), !voiceAudioRejectedInRecord else { continue }
                 guard inboundRecordMatchesSlot(record, slot: slot) else { continue }
+                var pendingArrival: SyncArrival?
                 if slot.announcesArrivals, !slot.arrivalsSuppressed {
                     let isDailyRecord = record.type == .dailyMoment || record.type == .dailyReply
                     let allowsDaily = isDailyCirclesEnabled
@@ -3855,9 +3857,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                     let canAnnounce = (slot.kind == .partnerShared && (!isDailyRecord || allowsDaily) && (!record.type.isVoiceMemoryType || isVoiceMemoriesEnabled))
                         || (allowsDaily && isDailyRecord && slot.space == .circle && circleStillExists)
-                    if canAnnounce, let arrival = slot.coordinator.arrival(of: record, circleID: circleID, circleName: circleName) {
-                        arrivals.append((zoneID: slot.zoneID, arrival: arrival))
-                    }
+                    if canAnnounce { pendingArrival = slot.coordinator.arrival(of: record, circleID: circleID, circleName: circleName) }
                 }
                 if record.type == .circleMeta {
                     touchedCircleMeta = true
@@ -3866,6 +3866,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     ? (record.fields[SyncSchema.idField]?.stringValue ?? SyncRecordName.id(fromPlain: record.id, type: .trip) ?? record.id)
                     : nil
                 let hadBaseBeforeFetch = fetchedTripID.map { slot.state.hasBase(for: SyncRecordKey(.trip, $0)) } ?? false
+                _ = store.takeApplyError()
                 store.withApplyCircleID(dailyCircleID(for: slot)) {
                     slot.coordinator.fetched(
                         record,
@@ -3873,6 +3874,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord),
                         recordChangeTag: isScaleEnabled ? ckRecord.recordChangeTag : nil
                     )
+                }
+                if let recordError = store.takeApplyError() {
+                    applyError = recordError
+                } else if let pendingArrival {
+                    arrivals.append((zoneID: slot.zoneID, arrival: pendingArrival))
                 }
                 if slot.kind == .partnerShared, !slot.phonePushOnly, record.type == .dailyMoment,
                    let id = slot.coordinator.localKey(type: .dailyMoment, recordName: ckRecord.recordID.recordName)?.id,
@@ -3981,6 +3987,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.fetchBroughtDeletions = true
             touchedZoneIDs.insert(slot.zoneID)
         }
+        if let lateApplyError = store.takeApplyError() {
+            applyError = applyError ?? lateApplyError
+        }
         if isScaleEnabled && touchedPartnerTrips {
             owesPartnerTripsInvalidation = true
         }
@@ -3996,7 +4005,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             VoiceAudioStore.removeAudioFiles(voiceIDs: deletedVoiceIDs, bucket: nil, in: voiceAudioRoot)
         }
         let durableApply: Bool
-        let applyError = store.takeApplyError()
         if assetWriteFailedInBatch {
             // Keep the engine's change token from advancing past a failed
             // preview disk write (e.g. ENOSPC).
