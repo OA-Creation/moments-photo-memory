@@ -293,6 +293,10 @@ struct SharedPreviewFiles {
         url(mediaID: SharedPreview.dailyMomentPreviewKey(momentID: id)).appendingPathExtension("recipient")
     }
 
+    func hasInboxReceipt(_ id: String) -> Bool {
+        FileManager.default.fileExists(atPath: inboxReceipt(id).path)
+    }
+
     func bindInboxDaily(_ id: String, to generation: String) throws {
         TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SharedPreviewFiles.bindInboxDaily")
         try Data(generation.utf8).write(to: inboxReceipt(id), options: .atomic)

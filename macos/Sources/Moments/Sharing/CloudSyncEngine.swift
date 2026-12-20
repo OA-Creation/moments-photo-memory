@@ -10,24 +10,30 @@ import SwiftData
 final class InboxShareGate: Sendable {
     private struct State: Sendable {
         var revision = 0
-        var generation: String?
+        var verified: Verified?
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
-    var generation: String? { state.withLock { $0.generation } }
+    struct Verified: Sendable, Equatable {
+        let generation: String
+        let created: Date?
+        let revision: Int
+    }
+    var verified: Verified? { state.withLock { $0.verified } }
+    var generation: String? { verified?.generation }
 
     @discardableResult
     func invalidate() -> Int {
         state.withLock {
-            $0.generation = nil
+            $0.verified = nil
             $0.revision += 1
             return $0.revision
         }
     }
 
-    func confirm(_ generation: String, revision: Int) -> Bool {
+    func confirm(_ generation: String, revision: Int, created: Date? = nil) -> Bool {
         state.withLock {
             guard $0.revision == revision else { return false }
-            $0.generation = generation
+            $0.verified = Verified(generation: generation, created: created, revision: revision)
             return true
         }
     }
@@ -484,15 +490,27 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 phoneWriter = nil
             }
 
-            // Check the local receipt during catch-up and again when building
-            // outgoing records, including previously queued saves with a base.
+            // A base can survive a missed share teardown. Require the verified
+            // recipient receipt even for saves restored from an older build.
             inboxGate = registration.inboxGate
-            if kind == .partnerShared, registration.phonePushOnly {
+            if kind == .partnerShared {
+                let phonePushOnly = registration.phonePushOnly
                 let gate = registration.inboxGate
-                let previews = store.previews
-                coordinator.holdLocalSave = { key in
-                    guard key.type == .dailyMoment, key.id.hasPrefix("share-") else { return false }
-                    return previews?.permitsInboxDaily(key.id, generation: gate?.generation) != true
+                coordinator.holdLocalSave = { [weak store] key in
+                    let id: String
+                    switch key.type {
+                    case .dailyMoment:
+                        id = key.id
+                    case .dailyReply, .dailyReaction:
+                        guard !phonePushOnly else { return false }
+                        guard let parent = store?.record(for: key)?.string("dailyMomentID") else { return true }
+                        id = parent
+                    default:
+                        return false
+                    }
+                    guard id.hasPrefix("share-") else { return false }
+                    if !phonePushOnly, !state.hasBase(for: SyncRecordKey(.dailyMoment, id)) { return true }
+                    return store?.previews?.permitsInboxDaily(id, generation: gate?.generation) != true
                 }
             }
 
@@ -2309,7 +2327,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func sharedKeys(for slot: ZoneSlot, sharingScope: SharingScope?, records: [SyncRecord]) throws -> Set<SyncRecordKey> {
-        let coupleDailyIDs = try sharedDailyMomentIDs()
+        // Scope additions queue saves directly. Never seed a retained
+        // inbox post. Keep existing bases in scope while held, since a scope
+        // removal would instead ask the server to delete them.
+        let coupleDailyIDs = try sharedDailyMomentIDs().filter {
+            !$0.hasPrefix("share-") || slot.state.hasBase(for: SyncRecordKey(.dailyMoment, $0))
+        }
         let coupleRituals = isCoupleRitualsEnabled
         let voiceMemories = isVoiceMemoriesEnabled
         if let sharingScope {
@@ -2848,6 +2871,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// `pending.json` (including offline delete tombstones) and `bases/` so
     /// signing back into the same account resumes without losing offline work.
     func stopForAccountChange() throws {
+        sharedSlot?.inboxGate?.invalidate()
         if isScaleEnabled && libraryOwesASave { _ = saveLocal() }
         letGoOfEngine()
         clearStorageHold()
@@ -3846,6 +3870,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord),
                         recordChangeTag: isScaleEnabled ? ckRecord.recordChangeTag : nil
                     )
+                }
+                if slot.kind == .partnerShared, !slot.phonePushOnly, record.type == .dailyMoment,
+                   let id = slot.coordinator.localKey(type: .dailyMoment, recordName: ckRecord.recordID.recordName)?.id,
+                   id.hasPrefix("share-"), let verified = slot.inboxGate?.verified,
+                   slot.state.hasBase(for: SyncRecordKey(.dailyMoment, id)) {
+                    bindFetchedInboxPost(id, record: ckRecord, verified: verified)
                 }
                 // Save the local routing fields with the first metadata page.
                 // A restart before the last page must still register a joined
@@ -5028,6 +5058,60 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     // MARK: Helpers
 
+    #if DEBUG
+    private var testInboxCreationDate: Date?
+    func testSetInboxCreationDate(_ date: Date) { testInboxCreationDate = date }
+    #endif
+
+    // Never stamp a cached base with today's recipient. A live zone record
+    // is required, and a receipt from another generation is never replaced.
+    private func bindFetchedInboxPost(_ id: String, record: CKRecord, verified: InboxShareGate.Verified) {
+        guard let slot = sharedSlot, slot.inboxGate?.verified == verified,
+              record.recordID.zoneID == slot.zoneID, record.recordType == SyncRecordType.dailyMoment.rawValue,
+              slot.state.baseRecordName(for: SyncRecordKey(.dailyMoment, id)) == record.recordID.recordName,
+              !previews.hasInboxReceipt(id) else { return }
+        #if DEBUG
+        let serverDate = record.creationDate ?? testInboxCreationDate
+        #else
+        let serverDate = record.creationDate
+        #endif
+        guard let created = verified.created, let posted = serverDate, posted.isOnOrAfter(created) else { return }
+        try? previews.bindInboxDaily(id, to: verified.generation)
+    }
+
+    #if os(macOS)
+    // Startup can fetch before the participant lookup finishes. For those
+    // posts and pre-upgrade bases, re-read only system fields from this zone.
+    func resumeMacInbox(generation: String) async -> Bool {
+        guard let slot = sharedSlot, !slot.phonePushOnly, !forgotten,
+              let verified = slot.inboxGate?.verified, verified.generation == generation else { return false }
+        let keys = slot.state.allBaseKeys().filter { $0.type == .dailyMoment && $0.id.hasPrefix("share-") }
+        let missing = keys.filter { !previews.hasInboxReceipt($0.id) }
+        for start in stride(from: 0, to: missing.count, by: 100) {
+            guard slot.inboxGate?.verified == verified else { return false }
+            let ids = missing[start...].prefix(100).compactMap { key in
+                slot.state.baseRecordName(for: key).map { CKRecord.ID(recordName: $0, zoneID: slot.zoneID) }
+            }
+            guard !ids.isEmpty, let answers = try? await inboxSystemFields(ids) else { continue }
+            for (recordID, result) in answers {
+                guard let record = try? result.get(),
+                      let key = slot.coordinator.localKey(type: .dailyMoment, recordName: recordID.recordName),
+                      key.id.hasPrefix("share-") else { continue }
+                bindFetchedInboxPost(key.id, record: record, verified: verified)
+            }
+        }
+        return slot.inboxGate?.verified == verified && keys.contains { slot.coordinator.holdLocalSave?($0) == false }
+    }
+
+    private func inboxSystemFields(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
+        #if DEBUG
+        if let testFakeSyncBackend { return try await testFakeSyncBackend.fetchRecords(ids: ids) }
+        #endif
+        guard let database else { return [:] }
+        return try await database.records(for: ids, desiredKeys: [])
+    }
+    #endif
+
     #if os(iOS)
     // A successful import may already have retired its manifest before the
     // engine started. Resume those saves without fetching and verifying again.
@@ -6054,6 +6138,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func shareEnded() {
         guard let sharedSlot, !sharedSlot.didEndShare else { return }
+        sharedSlot.inboxGate?.invalidate()
         sharedSlot.didEndShare = true
         if slots.count == 1 {
             guard !forgotten else { return }
