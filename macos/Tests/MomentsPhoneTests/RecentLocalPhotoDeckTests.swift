@@ -334,6 +334,40 @@ final class RecentLocalPhotoDeckTests: XCTestCase {
         XCTAssertNil(provider.anyCachedThumbnail(forLocalIdentifier: "loc-fs-1"))
     }
 
+    func testPhotoEditInvalidatesInFlightRequestBeforeItCanRefillCache() async throws {
+        let imageA = try makeSolidCGImage(width: 120, height: 120)
+        let imageB = try makeSolidCGImage(width: 121, height: 121)
+        let source = DelayedEditPhotosSource(imageA: imageA, imageB: imageB)
+        let provider = LiveRecentPhotosProvider(source: source, notificationCenter: NotificationCenter())
+        let observation = provider.observeChanges { }
+        let size = CGSize(width: 120, height: 120)
+
+        let first = Task { await provider.thumbnail(forLocalIdentifier: "edited", pixelSize: size) }
+        await source.waitForFirstRequest()
+        source.emitEdit()
+        await Task.yield()
+        let replacement = await provider.thumbnail(forLocalIdentifier: "edited", pixelSize: size)
+        source.releaseFirst()
+        _ = await first.value
+
+        XCTAssertEqual(replacement?.cgImage?.width, 121)
+        XCTAssertEqual(provider.cachedThumbnail(forLocalIdentifier: "edited", pixelSize: size)?.cgImage?.width, 121)
+        observation?.invalidate()
+
+        let deletedSource = DelayedEditPhotosSource(imageA: imageA, imageB: imageB)
+        let deletedProvider = LiveRecentPhotosProvider(source: deletedSource, notificationCenter: NotificationCenter())
+        let deletedObservation = deletedProvider.observeChanges { }
+        let deletedRequest = Task { await deletedProvider.thumbnail(forLocalIdentifier: "deleted", pixelSize: size) }
+        await deletedSource.waitForFirstRequest()
+        deletedSource.emitDelete()
+        await Task.yield()
+        deletedSource.releaseFirst()
+        let deletedResult = await deletedRequest.value
+        XCTAssertNil(deletedResult)
+        XCTAssertNil(deletedProvider.cachedThumbnail(forLocalIdentifier: "deleted", pixelSize: size))
+        deletedObservation?.invalidate()
+    }
+
     /// Must-Fix #3 + Polish #4: `WritingPage.supplementaryCacheKey` uses
     /// `activeLibraryPhotoID` when inside a `localDeck`, and popping the local
     /// photo route releases `PhoneRouter.recentLocalDeck`.
@@ -457,6 +491,77 @@ private final class MockCoalescingPhotosSource: PhotosAssetSource, @unchecked Se
         defer { lock.unlock() }
         return counts[localIdentifier] ?? 0
     }
+}
+
+private final class DelayedEditPhotosSource: PhotosAssetSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private let imageA: CGImage
+    private let imageB: CGImage
+    private var firstContinuation: CheckedContinuation<CGImage?, Never>?
+    private var firstStarted = false
+    private var edited = false
+
+    init(imageA: CGImage, imageB: CGImage) {
+        self.imageA = imageA
+        self.imageB = imageB
+    }
+
+    var authorizationStatus: PhotosAuthorizationStatus { .authorized }
+    func requestAuthorization() async -> PhotosAuthorizationStatus { .authorized }
+    func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] { [] }
+    func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation {
+        lock.lock(); changeHandler = handler; lock.unlock()
+        return ChangeObservation { [weak self] in
+            self?.lock.lock(); self?.changeHandler = nil; self?.lock.unlock()
+        }
+    }
+    private var changeHandler: (@Sendable (PhotosChangeEvent) -> Void)?
+    func thumbnailData(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async throws -> Data? { nil }
+
+    func thumbnailImage(forLocalIdentifier localIdentifier: String, targetSize: CGSize, networkAccessAllowed: Bool) async -> CGImage? {
+        lock.lock()
+        if !firstStarted {
+            firstStarted = true
+            lock.unlock()
+            return await withCheckedContinuation { (continuation: CheckedContinuation<CGImage?, Never>) in
+                lock.lock()
+                firstContinuation = continuation
+                lock.unlock()
+            }
+        }
+        let current = edited
+        lock.unlock()
+        return current ? imageB : imageA
+    }
+
+    func waitForFirstRequest() async {
+        while true {
+            lock.lock(); let ready = firstStarted && firstContinuation != nil; lock.unlock()
+            if ready { return }
+            await Task.yield()
+        }
+    }
+
+    func emitEdit() {
+        lock.lock(); edited = true; let handler = changeHandler; lock.unlock()
+        handler?(PhotosChangeEvent(contentChangedLocalIdentifiers: ["edited"]))
+    }
+
+    func emitDelete() {
+        lock.lock(); let handler = changeHandler; lock.unlock()
+        handler?(PhotosChangeEvent(deletedLocalIdentifiers: ["deleted"]))
+    }
+
+    func releaseFirst() {
+        lock.lock(); let continuation = firstContinuation; firstContinuation = nil; lock.unlock()
+        continuation?.resume(returning: imageA)
+    }
+}
+
+private final class ChangeObservation: PhotosChangeObservation {
+    private let onInvalidate: () -> Void
+    init(onInvalidate: @escaping () -> Void) { self.onInvalidate = onInvalidate }
+    func invalidate() { onInvalidate() }
 }
 
 private final class DeckTestNoOpObservation: PhotosChangeObservation {
