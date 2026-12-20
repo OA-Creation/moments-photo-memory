@@ -135,7 +135,7 @@ extension OutboundSnapshotTests {
         XCTAssertEqual(Set(owner.coordinator.pending.keys(for: .save)), [memory.key, another.key])
     }
 
-    func testSnapshotReadsOnlyOwnershipDependentAdditionsBeforeBatching() throws {
+    func testSnapshotReadsLiveAuthorAndParentBeforeQueueingAndBatching() throws {
         let local = LookupStore()
         let folder = F.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -146,10 +146,10 @@ extension OutboundSnapshotTests {
         let rows = [trip, photo, memory]
         for row in rows { local.apply(row) }
         coordinator.reconcileSharedSnapshot(rows, keys: Set(rows.map(\.key)), memoryChanges: nil)
-        XCTAssertEqual(local.lookups, 1, "Only the memory requires live authorship")
+        XCTAssertEqual(local.lookups, 2, "Check the memory author and its live parent photo")
         local.apply(F.memory("m", media: "p", text: "updated before send", at: 2))
         let outgoing = coordinator.outgoingBatch()
-        XCTAssertEqual(local.lookups, rows.count + 1)
+        XCTAssertEqual(local.lookups, rows.count + 3, "Recheck the parent when reading the payload")
         guard case let .save(sent, _, _, _) = try XCTUnwrap(outgoing.first { $0.change.key == memory.key }) else {
             return XCTFail()
         }
@@ -262,5 +262,76 @@ extension OutboundSnapshotTests {
         ) else { return XCTFail("expected editable live memory save") }
         XCTAssertEqual(sent["text"]?.stringValue, "first")
         XCTAssertEqual(sent["authorAccountID"]?.stringValue, F.ownerAccount)
+    }
+}
+
+extension OutboundSnapshotTests {
+    func testPartnerSnapshotCannotAuthorizeReplacementOnPrivatePhoto() throws {
+        for hasBase in [true, false] {
+            let hidden = F.media("hidden", trip: "private")
+            let owner = try device([trip, photo, hidden, F.trip("private")])
+            applySnapshot(owner)
+            _ = owner.driver.send()
+            if hasBase {
+                let base = F.memory("m", media: "p", text: "original", author: F.partnerAccount)
+                owner.coordinator.state.setBase(base, recordName: "m", systemFields: nil)
+            }
+            owner.local.write(F.memory("m", media: "p", text: "partner edit", author: F.partnerAccount))
+            applySnapshot(owner)
+            XCTAssertTrue(owner.coordinator.pending.isEmpty)
+            let rows = Array(owner.local.records.values)
+            let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(["t"]), records: rows)
+            XCTAssertTrue(keys.contains(memory.key))
+            owner.local.write(F.memory("m", media: hidden.id, text: "private replacement"))
+            owner.coordinator.reconcileSharedSnapshot(rows, keys: keys, memoryChanges: nil)
+            XCTAssertNil(owner.coordinator.pending.pending(memory.key))
+            XCTAssertTrue(owner.coordinator.outgoingBatch().isEmpty)
+
+            // An editable replacement with the original shared parent is safe.
+            owner.local.write(memory)
+            owner.coordinator.reconcileSharedSnapshot(rows, keys: keys, memoryChanges: nil)
+            XCTAssertEqual(owner.coordinator.pending.keys(for: .save), [memory.key])
+        }
+    }
+
+    func testQueuedMemoryRechecksBothPhotoAndTripBeforeSending() throws {
+        for movePhoto in [true, false] {
+            let hidden = F.media("hidden", trip: "private")
+            let owner = try device([trip, photo, hidden, F.trip("private")])
+            applySnapshot(owner)
+            _ = owner.driver.send()
+            owner.local.write(memory)
+            applySnapshot(owner, changes: [memory.key])
+            XCTAssertEqual(owner.coordinator.pending.keys(for: .save), [memory.key])
+            if movePhoto { owner.local.write(F.media("p", trip: "private")) }
+            owner.local.write(F.memory("m", media: movePhoto ? "p" : hidden.id, text: "private edit"))
+            XCTAssertTrue(owner.coordinator.outgoingBatch().isEmpty)
+            XCTAssertNil(owner.coordinator.pending.pending(memory.key))
+            owner.local.write(photo)
+            owner.local.write(memory)
+            applySnapshot(owner)
+            XCTAssertEqual(owner.coordinator.outgoingBatch().map(\.change.key), [memory.key])
+        }
+    }
+}
+
+extension OutboundSnapshotTests {
+    func testMissingPhotoWaitsForResolutionAndWholeLibraryAllowsUnfiledPhotos() throws {
+        let owner = try device([trip, photo])
+        applySnapshot(owner)
+        _ = owner.driver.send()
+        let rows = [trip, photo, memory]
+        let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(["t"]), records: rows)
+        owner.local.write(memory)
+        owner.local.remove(photo.key)
+        owner.coordinator.reconcileSharedSnapshot(rows, keys: keys, memoryChanges: nil)
+        XCTAssertNil(owner.coordinator.pending.pending(memory.key))
+
+        let unfiled = F.media("p", trip: nil)
+        owner.local.write(unfiled)
+        let fresh = [trip, unfiled, memory]
+        let all = SharingScopeResolver.includedKeys(scope: .wholeLibrary, records: fresh)
+        owner.coordinator.reconcileSharedSnapshot(fresh, keys: all, memoryChanges: nil, wholeLibrary: true)
+        XCTAssertTrue(owner.coordinator.outgoingBatch().contains { $0.change.key == memory.key })
     }
 }

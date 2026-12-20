@@ -126,7 +126,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
             && lastSharedRead?.orphans == orphans.revision && accounts == coordinator.accounts
         lastSharedRead = (snapshot.readID, orphans.revision, scope)
         coordinator.reconcileSharedSnapshot(records, keys: keys, memoryChanges: continuous ? delta?.keys : nil,
-                                            didResolveScope: didResolveScope)
+                                            wholeLibrary: scope == .wholeLibrary, didResolveScope: didResolveScope)
     }
 
     func updateAccounts(_ accounts: SyncAccountMap) {
