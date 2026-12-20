@@ -122,6 +122,40 @@ final class OwnZonePeopleCodingTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), new.data)
     }
 
+    func testMissingSelectedKeyFaceCropKeepsExistingAvatarAndMarker() throws {
+        let folder = makeTempFolder("avatar-missing-crop")
+        precondition(TestDataIsolationGuard.isTestProcess && folder.path.hasPrefix(FileManager.default.temporaryDirectory.path + "/"))
+        let files = PersonAvatarFiles(folder: folder)
+        let context = try makeContext()
+        let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
+        let person = SyncRecordKey(.person, "p")
+        context.insert(Person(id: "p", name: "Synthetic"))
+        let a = try makeSyntheticJPEG(width: 80, height: 80, withEXIF: false)
+        let c = try makeSyntheticJPEG(width: 120, height: 120, withEXIF: false)
+        context.insert(FaceObservation(id: "a", mediaID: "a", rect: (0, 0, 1, 1), embedding: Data(), cropData: a, quality: 1, personID: "p"))
+        context.insert(FaceObservation(id: "b", mediaID: "b", rect: (0, 0, 1, 1), embedding: Data(), cropData: Data(), quality: 1, personID: "p"))
+        context.insert(FaceObservation(id: "c", mediaID: "c", rect: (0, 0, 1, 1), embedding: Data(), cropData: c, quality: 1, personID: "p"))
+        let choice = LocalDecision(key: PeopleDecisionKeys.keyFaces,
+                                   value: try XCTUnwrap(LibraryDecisions.encode(["p": "a"])), updatedAt: t0)
+        context.insert(choice)
+        try context.save()
+        let old = try XCTUnwrap(PersonAvatarFiles.renderAvatar(fromCropData: a))
+        let other = try XCTUnwrap(PersonAvatarFiles.renderAvatar(fromCropData: c))
+        let firstStore = SwiftDataSyncStore(context: context, accounts: accounts, orphans: SyncOrphanLinks(file: nil), avatars: files)
+        XCTAssertEqual(firstStore.record(for: person)?["avatar"], .asset(old.asset))
+        XCTAssertEqual(files.sourceFaceID(personID: "p"), "a")
+
+        choice.value = try XCTUnwrap(LibraryDecisions.encode(["p": "b"]))
+        choice.updatedAt = t0.addingTimeInterval(1)
+        try context.save()
+        let store = SwiftDataSyncStore(context: ModelContext(context.container), accounts: accounts, orphans: SyncOrphanLinks(file: nil), avatars: files)
+        let outgoing = try XCTUnwrap(store.record(for: person))
+        XCTAssertEqual(outgoing["avatar"], .asset(old.asset))
+        XCTAssertNotEqual(outgoing["avatar"], .asset(other.asset))
+        XCTAssertEqual(files.sourceFaceID(personID: "p"), "a")
+        XCTAssertEqual(files.data(personID: "p"), old.data)
+    }
+
     func testAvatarRenderingCapsSizeStripsMetadataAndExcludesFromBackup() throws {
         let rawWithExif = try makeSyntheticJPEG(width: 512, height: 384, withEXIF: true)
         XCTAssertTrue(PersonAvatarFiles.hasSensitiveMetadata(rawWithExif))

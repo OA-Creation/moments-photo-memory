@@ -449,7 +449,10 @@ final class SwiftDataSyncStore: SyncLocalStore {
         }()
 
         if !fileExists || needsKeyFaceRefresh {
-            if let crop = bestLocalCrop(for: personID, preferredFaceID: keyFaceID),
+            let crop = fileExists
+                ? bestLocalCrop(for: personID, preferredFaceID: keyFaceID, allowFallback: false)
+                : bestLocalCrop(for: personID, preferredFaceID: keyFaceID)
+            if let crop,
                let rendered = PersonAvatarFiles.renderAvatar(fromCropData: crop.data),
                (try? avatars.write(rendered.data, personID: personID)) != nil,
                (try? avatars.writeSourceFaceID(crop.faceID, personID: personID)) != nil {
@@ -473,12 +476,17 @@ final class SwiftDataSyncStore: SyncLocalStore {
         return ref
     }
 
-    private func bestLocalCrop(for personID: String, preferredFaceID: String?) -> (faceID: String, data: Data)? {
+    private func bestLocalCrop(
+        for personID: String,
+        preferredFaceID: String?,
+        allowFallback: Bool = true
+    ) -> (faceID: String, data: Data)? {
         if let preferredFaceID, !preferredFaceID.isEmpty,
            let face = try? SyncModelCoding.find(FaceObservation.self, #Predicate { $0.id == preferredFaceID }, in: context),
            !face.cropData.isEmpty {
             return (face.id, face.cropData)
         }
+        guard allowFallback else { return nil }
         let target: String? = personID
         let faces: [FaceObservation] = (try? context.fetch(
             FetchDescriptor<FaceObservation>(predicate: #Predicate { $0.personID == target })
