@@ -6,15 +6,55 @@ import XCTest
 /// What the Mac notifications for the other person's words say (issue #28).
 @MainActor
 final class PartnerNotifierTests: XCTestCase {
+    // Keep rendered copy independent of the catalogs used by the notifier.
     private enum Expected {
-        static let partner = "Sam"
-        static let circle = "Good Friends"
-        static let memoryTitle = String(localized: "\(partner) wrote a memory")
-        static let summaryHint = String(localized: "Open Moments to see them.")
-
-        static func dailySummary(_ count: Int) -> String {
-            String(localized: "\(count) new daily shares", table: "Recent")
+        private static func text(en: String, de: String, zh: String) -> String {
+            switch Bundle.main.preferredLocalizations.first {
+            case "zh-Hans": zh
+            case "de": de
+            default: en
+            }
         }
+
+        static let memoryTitle = text(
+            en: "Sam wrote a memory", de: "Sam hat eine Erinnerung geschrieben", zh: "Sam 写了一条回忆"
+        )
+        static let commentTitle = text(
+            en: "Sam replied to your memory", de: "Sam hat auf deine Erinnerung geantwortet", zh: "Sam 在你的回忆下留言"
+        )
+        static let replyTitle = text(
+            en: "Sam replied to you", de: "Sam hat dir geantwortet", zh: "Sam 回复了你"
+        )
+        static let partnerSummary = text(
+            en: "Sam wrote 7 memories and replies", de: "Sam hat 7 Erinnerungen und Antworten geschrieben", zh: "Sam 写了 7 条回忆和留言"
+        )
+        static let summaryHint = text(
+            en: "Open Moments to see them.", de: "Öffne Moments, um sie anzusehen.", zh: "打开 Moments 查看。"
+        )
+        static let photoTitle = text(
+            en: "Lina shared a photo", de: "Lina hat ein Foto geteilt", zh: "Lina分享了一张照片"
+        )
+        static let circlePhotoTitle = text(
+            en: "Ajie (Good Friends) shared a photo", de: "Ajie (Good Friends) hat ein Foto geteilt", zh: "Ajie（Good Friends）分享了一张照片"
+        )
+        static let photoHint = text(
+            en: "Open Moments to see it.", de: "Öffne Moments, um es zu sehen.", zh: "打开 Moments 查看。"
+        )
+        static let circleReplyTitle = text(
+            en: "Mia (Good Friends) replied in Daily", de: "Mia (Good Friends) hat im Alltag geantwortet", zh: "Mia（Good Friends）在日常里留了言"
+        )
+        static let fiveDailyShares = text(
+            en: "5 new daily shares", de: "5 neue Alltagsfotos", zh: "5 条新日常分享"
+        )
+        static let sevenDailyShares = text(
+            en: "7 new daily shares", de: "7 neue Alltagsfotos", zh: "7 条新日常分享"
+        )
+        static let anonymousPhotoTitle = text(
+            en: "New photo in Good Friends", de: "Neues Foto in Good Friends", zh: "Good Friends有新照片"
+        )
+        static let anonymousReplyTitle = text(
+            en: "New reply in Daily", de: "Neue Antwort im Alltag", zh: "日常有新留言"
+        )
     }
 
     func testEachKindHasItsOwnTitleAndTheWordsAsBody() {
@@ -27,18 +67,18 @@ final class PartnerNotifierTests: XCTestCase {
             for: .single(SyncArrival(kind: .comment, recordID: "c", memoryID: "mem", text: "Nice")),
             partner: "Sam"
         )
-        XCTAssertEqual(comment.title, String(localized: "\(Expected.partner) replied to your memory"))
+        XCTAssertEqual(comment.title, Expected.commentTitle)
         let reply = PartnerNotifier.content(
             for: .single(SyncArrival(kind: .reply, recordID: "r", memoryID: "mem", text: "Yes")),
             partner: "Sam"
         )
-        XCTAssertEqual(reply.title, String(localized: "\(Expected.partner) replied to you"))
+        XCTAssertEqual(reply.title, Expected.replyTitle)
         XCTAssertEqual(reply.memoryID, "mem")
     }
 
     func testManyAtOnceIsOneSummary() {
         let summary = PartnerNotifier.content(for: .summary(count: 7), partner: "Sam")
-        XCTAssertEqual(summary.title, String(localized: "\(Expected.partner) wrote \(7) memories and replies"))
+        XCTAssertEqual(summary.title, Expected.partnerSummary)
         XCTAssertEqual(summary.body, Expected.summaryHint)
         XCTAssertNil(summary.memoryID)
     }
@@ -65,9 +105,6 @@ final class PartnerNotifierTests: XCTestCase {
     }
 
     func testDailyMomentAndReplyNoticesCarryDailyMomentIDAndCircleContext() {
-        let sender = "Lina"
-        let photographer = "Ajie"
-        let replier = "Mia"
         let couplePhoto = PartnerNotifier.content(
             for: .single(SyncArrival(
                 kind: .dailyMoment, recordID: "dm-1", memoryID: nil,
@@ -75,7 +112,7 @@ final class PartnerNotifierTests: XCTestCase {
             )),
             partner: "Sam"
         )
-        XCTAssertEqual(couplePhoto.title, String(localized: "\(sender) shared a photo", table: "Recent"))
+        XCTAssertEqual(couplePhoto.title, Expected.photoTitle)
         XCTAssertEqual(couplePhoto.body, "Sunset walk")
         XCTAssertNil(couplePhoto.memoryID)
         XCTAssertEqual(couplePhoto.dailyMomentID, "dm-1")
@@ -87,8 +124,8 @@ final class PartnerNotifierTests: XCTestCase {
             )),
             partner: "Sam"
         )
-        XCTAssertEqual(circlePhotoOnly.title, String(localized: "\(photographer) (\(Expected.circle)) shared a photo", table: "Recent"))
-        XCTAssertEqual(circlePhotoOnly.body, String(localized: "Open Moments to see it.", table: "Recent"))
+        XCTAssertEqual(circlePhotoOnly.title, Expected.circlePhotoTitle)
+        XCTAssertEqual(circlePhotoOnly.body, Expected.photoHint)
         XCTAssertEqual(circlePhotoOnly.dailyMomentID, "dm-2")
 
         let circleReply = PartnerNotifier.content(
@@ -98,7 +135,7 @@ final class PartnerNotifierTests: XCTestCase {
             )),
             partner: "Sam"
         )
-        XCTAssertEqual(circleReply.title, String(localized: "\(replier) (\(Expected.circle)) replied in Daily", table: "Recent"))
+        XCTAssertEqual(circleReply.title, Expected.circleReplyTitle)
         XCTAssertEqual(circleReply.body, "Love this!")
         XCTAssertEqual(circleReply.dailyMomentID, "dm-2")
 
@@ -116,7 +153,7 @@ final class PartnerNotifierTests: XCTestCase {
 
     func testDailySummaryAttributesDailyNotPartnerRoutesToDailyFeedAndUsesDeterministicRequestIDs() throws {
         let dailySummary = PartnerNotifier.content(for: .dailySummary(count: 5), partner: "Sam")
-        XCTAssertEqual(dailySummary.title, Expected.dailySummary(5))
+        XCTAssertEqual(dailySummary.title, Expected.fiveDailyShares)
         XCTAssertFalse(dailySummary.title.contains("Sam"))
         XCTAssertEqual(dailySummary.body, Expected.summaryHint)
         XCTAssertNil(dailySummary.memoryID)
@@ -183,7 +220,7 @@ final class PartnerNotifierTests: XCTestCase {
             )),
             partner: "Sam"
         )
-        XCTAssertEqual(missingFriendPhoto.title, String(localized: "New photo in \(Expected.circle)", table: "Recent"))
+        XCTAssertEqual(missingFriendPhoto.title, Expected.anonymousPhotoTitle)
         XCTAssertFalse(missingFriendPhoto.title.contains("Sam"))
 
         let missingFriendNoCircleName = PartnerNotifier.content(
@@ -193,7 +230,7 @@ final class PartnerNotifierTests: XCTestCase {
             )),
             partner: "Sam"
         )
-        XCTAssertEqual(missingFriendNoCircleName.title, String(localized: "New reply in Daily", table: "Recent"))
+        XCTAssertEqual(missingFriendNoCircleName.title, Expected.anonymousReplyTitle)
         XCTAssertFalse(missingFriendNoCircleName.title.contains("Sam"))
     }
 
@@ -251,10 +288,10 @@ final class PartnerNotifierTests: XCTestCase {
         XCTAssertEqual(maxConcurrentDelivers, 1, "deliver() calls must be strictly serialized")
         XCTAssertEqual(delivered.count, 2)
         XCTAssertEqual(delivered[0].id, "moments.summary.daily")
-        XCTAssertEqual(delivered[0].title, Expected.dailySummary(5))
+        XCTAssertEqual(delivered[0].title, Expected.fiveDailyShares)
         XCTAssertFalse(delivered[0].isQuietUpdate)
         XCTAssertEqual(delivered[1].id, "moments.summary.daily")
-        XCTAssertEqual(delivered[1].title, Expected.dailySummary(7), "follow-up summary must accumulate 5 + 2 = 7 instead of regressing")
+        XCTAssertEqual(delivered[1].title, Expected.sevenDailyShares, "follow-up summary must accumulate 5 + 2 = 7 instead of regressing")
         XCTAssertTrue(delivered[1].isQuietUpdate)
     }
 
