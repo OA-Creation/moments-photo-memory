@@ -4053,7 +4053,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         stopIfUpdateNeeded()
         mirrorPendingIntoEngine()
-        if durableApply {
+        // A preview file can fail after the sibling SwiftData records were
+        // committed. Those records must still announce now because retrying
+        // the retained page will see them as known and cannot recreate an
+        // arrival. Model-save failures remain silent until replay succeeds.
+        if durableApply || (saved && assetWriteFailedInBatch) {
             emitOrQueueArrivals(arrivals)
         }
         return durableApply

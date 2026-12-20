@@ -2713,8 +2713,29 @@ final class OwnZoneEngineTests: XCTestCase {
         record["updatedAt"] = t0 as NSDate
         record["preview"] = CKAsset(fileURL: payload)
 
-        let durableApply = await engine.testApplyFetched(modifications: [record], finishFetch: false)
+        var memory = SyncRecord(type: .memory, id: "memory-before-failure")
+        memory[SyncSchema.idField] = .string(memory.id)
+        memory[SyncSchema.formatField] = .int(1)
+        memory["text"] = .string("synthetic partner arrival")
+        memory["updatedAt"] = .date(t0)
+        memory["authorAccountID"] = .string("_synthetic-partner")
+        let memoryRecord = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: memory,
+                space: .shared,
+                recordName: SyncRecordName.make(type: .memory, id: memory.id),
+                zoneID: zoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            )
+        )
+        let arrivals = OSAllocatedUnfairLock(initialState: [[SyncArrival]]())
+        await engine.setArrivalsHandler { batch in arrivals.withLock { $0.append(batch) } }
+        await engine.testCompleteFetchPass(forZoneID: zoneID)
+        let durableApply = await engine.testApplyFetched(modifications: [memoryRecord, record], finishFetch: false)
         XCTAssertFalse(durableApply, "the failed preview write must be reported as non-durable")
+        XCTAssertEqual(arrivals.withLock { $0.flatMap { $0 }.count }, 1,
+                       "successfully committed sibling records must announce despite the failed preview")
         let tokenFile = ZoneChangeTokenFile(stateFolder: folder.appending(path: "token"), scope: SyncDatabaseScope.privateDatabase.rawValue)
         try FileManager.default.createDirectory(at: tokenFile.url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let previous = Data("previous-token".utf8)
@@ -2735,9 +2756,14 @@ final class OwnZoneEngineTests: XCTestCase {
             previews: repairedPreviews,
             deviceID: "dev-direct-read-failed-apply-restart"
         )
-        let repaired = await restarted.testApplyFetched(modifications: [record], finishFetch: false)
+        let retryArrivals = OSAllocatedUnfairLock(initialState: [[SyncArrival]]())
+        await restarted.setArrivalsHandler { batch in retryArrivals.withLock { $0.append(batch) } }
+        await restarted.testCompleteFetchPass(forZoneID: zoneID)
+        let repaired = await restarted.testApplyFetched(modifications: [memoryRecord, record], finishFetch: false)
         XCTAssertTrue(repaired)
         XCTAssertEqual(repairedPreviews.data(mediaID: "m-failed-apply"), Data([0xFF, 0xD8, 0xFF, 0xD9]))
+        XCTAssertEqual(retryArrivals.withLock { $0.flatMap { $0 }.count }, 0,
+                       "retrying a retained page must not duplicate the already published arrival")
     }
 }
 
