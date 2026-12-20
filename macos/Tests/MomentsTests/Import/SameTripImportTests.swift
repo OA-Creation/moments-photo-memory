@@ -817,8 +817,7 @@ final class SameTripImportTests: XCTestCase {
 
     private func makeDecisions() throws -> UserDefaults {
         let name = "Moments-SameTripImportTests-\(UUID().uuidString)"
-        let defaults: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        let defaults: UserDefaults = try XCTUnwrap(temporaryDefaults(name))
         return defaults
     }
 }

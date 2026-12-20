@@ -13,8 +13,7 @@ final class V13ExtendedFieldsTests: XCTestCase {
 
     func testCoupleRitualsFlagDefaultsOnAndSupportsOverrides() {
         let suiteName = "com.moments.tests.couple-rituals-flag.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         XCTAssertEqual(CoupleRitualsFlag.defaultsKey, "MomentsCoupleRituals")
         XCTAssertTrue(CoupleRitualsFlag.defaultEnabled)

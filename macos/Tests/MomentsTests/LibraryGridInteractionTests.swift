@@ -140,8 +140,7 @@ final class LibraryGridInteractionTests: XCTestCase {
 
     func testTheOldZoomLevelBecomesItsCount() throws {
         let suite = "moments.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         defaults.set(0, forKey: LibraryThumbnailSize.legacyLevelKey)
         LibraryThumbnailSize.migrateLegacyLevel(in: defaults)
         XCTAssertEqual(defaults.integer(forKey: LibraryThumbnailSize.storageKey), 8)
@@ -155,8 +154,7 @@ final class LibraryGridInteractionTests: XCTestCase {
 
     func testZoomSliderDoesNotWriteWhenValueIsUnchanged() throws {
         let suite = "moments.tests.zoomSlider.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         defaults.set(4, forKey: LibraryThumbnailSize.storageKey)
 
         var bindingWrites = 0

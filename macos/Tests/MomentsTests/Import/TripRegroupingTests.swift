@@ -133,8 +133,7 @@ final class TripRegroupingTests: XCTestCase {
 
     func testRunsOncePerRulesVersion() throws {
         let suite = "TripRegroupingTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let context = try makeContext()
         seedOldImport(in: context)
         try context.save()
@@ -145,8 +144,7 @@ final class TripRegroupingTests: XCTestCase {
 
     func testRunsAgainWhenTheRulesChange() throws {
         let suite = "TripRegroupingTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let context = try makeContext()
         seedOldImport(in: context)
         try context.save()

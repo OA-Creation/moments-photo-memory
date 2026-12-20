@@ -14,8 +14,7 @@ final class ScreenshotImportSkipTests: XCTestCase {
     /// Settings for one test, never the app's own.
     private func makeTestDefaults() throws -> UserDefaults {
         let name = "Moments-ScreenshotImportSkipTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        let defaults = try XCTUnwrap(temporaryDefaults(name))
         return defaults
     }
 

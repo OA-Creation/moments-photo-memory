@@ -14,11 +14,10 @@ final class LibraryDecisionsTests: XCTestCase {
         folder = FileManager.default.temporaryDirectory.appending(path: "moments-decisions-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         suiteName = "moments-decisions-\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults = try XCTUnwrap(temporaryDefaults(suiteName))
     }
 
     override func tearDownWithError() throws {
-        defaults.removePersistentDomain(forName: suiteName)
         try? FileManager.default.removeItem(at: folder)
     }
 

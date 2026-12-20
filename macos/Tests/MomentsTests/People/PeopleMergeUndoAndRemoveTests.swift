@@ -17,13 +17,12 @@ final class PeopleMergeUndoAndRemoveTests: XCTestCase {
     override func setUp() {
         super.setUp()
         suiteName = "PeopleMergeUndoAndRemoveTests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
+        defaults = temporaryDefaults(suiteName)
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("PeopleMergeUndoAndRemoveTests-\(UUID().uuidString)", isDirectory: true)
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
         defaults = nil
         if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
         tempDir = nil

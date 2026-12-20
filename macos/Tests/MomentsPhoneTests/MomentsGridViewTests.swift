@@ -23,14 +23,10 @@ final class MomentsGridViewTests: XCTestCase {
 
     override func setUp() async throws {
         suiteName = "MomentsGridViewTests.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
-        defaults?.removePersistentDomain(forName: suiteName)
+        defaults = temporaryDefaults(suiteName)
     }
 
     override func tearDown() async throws {
-        if !suiteName.isEmpty {
-            defaults?.removePersistentDomain(forName: suiteName)
-        }
         defaults = nil
         for window in windows {
             window.isHidden = true

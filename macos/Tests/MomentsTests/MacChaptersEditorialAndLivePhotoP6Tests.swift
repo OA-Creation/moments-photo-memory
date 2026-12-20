@@ -20,12 +20,11 @@ final class MacChaptersEditorialAndLivePhotoP6Tests: XCTestCase {
     override func setUp() {
         super.setUp()
         suiteName = "MacChaptersEditorialP6Tests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
+        defaults = temporaryDefaults(suiteName)
     }
 
     override func tearDown() {
         container = nil
-        defaults.removePersistentDomain(forName: suiteName)
         super.tearDown()
     }
 

@@ -33,11 +33,9 @@ final class FilmRaceTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let staleSuite = UUID().uuidString
-        let staleDefaults = try XCTUnwrap(UserDefaults(suiteName: staleSuite))
-        defer { staleDefaults.removePersistentDomain(forName: staleSuite) }
+        let staleDefaults = try XCTUnwrap(temporaryDefaults(staleSuite))
         let first = FilmFolder(root: root.appendingPathComponent("first"))
         let second = FilmFolder(root: root.appendingPathComponent("second"))
         for folder in [first, second] {
@@ -100,8 +98,7 @@ final class FilmRaceTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let folder = FilmFolder(root: root)
         _ = try folder.addVersion(.init(id: "render", style: "ink", madeAt: .now),
                                   files: ["film.mp4": Data([1])],
@@ -156,8 +153,7 @@ final class FilmRaceTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let folder = FilmFolder(root: root)
         _ = try folder.addVersion(.init(id: "render", style: "ink", madeAt: .now),
                                   files: ["film.mp4": Data([1])],
@@ -189,8 +185,7 @@ final class FilmRaceTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let folder = FilmFolder(root: root)
         _ = try folder.addVersion(.init(id: "render", style: "ink", madeAt: .now),
                                   files: ["film.mp4": Data([1])],
@@ -213,8 +208,7 @@ final class FilmRaceTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let folder = FilmFolder(root: root)
         let zone = CKRecordZone.ID(zoneName: "shared", ownerName: "owner")
         let backend = RecordingZone()
@@ -249,8 +243,7 @@ final class FilmRaceTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let folder = FilmFolder(root: root)
         for n in 0..<1_000 {
             _ = try folder.addVersion(.init(id: "r\(n)", style: "ink", madeAt: .now),
@@ -284,8 +277,7 @@ final class FilmRaceTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let folder = FilmFolder(root: root)
         var chapter = FilmChapterRecord(chapterID: "a", title: "A", style: "ink")
         for version in ["first", "second"] {
@@ -320,8 +312,7 @@ final class FilmRaceTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let folder = FilmFolder(root: root)
         for n in 0..<201 {
             _ = try folder.addVersion(.init(id: "r\(n)", style: "ink", madeAt: .now),
@@ -349,8 +340,7 @@ final class FilmRaceTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let folder = FilmFolder(root: root)
         _ = try folder.addVersion(.init(id: "render", style: "ink", madeAt: .now),
                                   files: ["film.mp4": Data([1])],
@@ -407,8 +397,7 @@ final class FilmRaceTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let folder = FilmFolder(root: root)
         _ = try folder.addVersion(.init(id: "render", style: "ink", madeAt: .now),
                                   files: ["film.mp4": Data([1])],
@@ -436,8 +425,7 @@ final class FilmRaceTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let folder = FilmFolder(root: root)
         _ = try folder.addVersion(.init(id: "render", style: "ink", madeAt: .now),
                                   files: ["film.mp4": Data([1])],
@@ -538,8 +526,7 @@ final class FilmRaceTests: XCTestCase {
         let own = RecordingZone { if !sharedSave { revoke() } }
         let shared = RecordingZone { if sharedSave { revoke() } }
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let cloud = OnDemandCloudMediaStore(
             cacheFolder: root, thumbnailCacheFolder: nil, defaults: defaults,
             ownBackend: own, ownZoneID: .init(zoneName: "own", ownerName: CKCurrentUserDefaultName), ownNameKey: Data(repeating: 1, count: 32),
@@ -568,8 +555,7 @@ final class FilmRaceTests: XCTestCase {
         let file = root.appendingPathComponent("film.mp4")
         try Data([1]).write(to: file)
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let old = RecordingZone()
         let new = RecordingZone()
         let sharedID = CKRecordZone.ID(zoneName: "shared", ownerName: CKCurrentUserDefaultName)
@@ -644,8 +630,7 @@ final class FilmRaceTests: XCTestCase {
         }
         select(shareOnReturn ? ["b"] : ["a", "b"])
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let saved = expectation(description: "private copy saved")
         let shared = RecordingZone()
         let cloud = OnDemandCloudMediaStore(
@@ -890,8 +875,7 @@ extension FilmRaceTests {
         apply(partner: nil, ids: ["a", "b"])
         let zone = CKRecordZone.ID(zoneName: "moments-shared", ownerName: CKCurrentUserDefaultName)
         let suite = UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let shared = RecordingZone {
             await MainActor.run { controller.setTrip("a", shared: false) }
         }

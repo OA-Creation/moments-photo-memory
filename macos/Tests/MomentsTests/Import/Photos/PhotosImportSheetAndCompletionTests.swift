@@ -14,8 +14,7 @@ final class PhotosImportSheetAndCompletionTests: XCTestCase {
 
     private func makeDefaults() throws -> UserDefaults {
         let name = "Moments-PhotosSheetCompletionTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        let defaults = try XCTUnwrap(temporaryDefaults(name))
         return defaults
     }
 

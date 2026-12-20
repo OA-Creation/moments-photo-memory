@@ -27,14 +27,11 @@ final class CloudSyncEngineCircleSlotsAndDirectReadTests: XCTestCase {
             .appending(path: "CloudSyncEngineCircleSlotsTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defaultsSuiteName = "com.moments.tests.s2-4.\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuiteName))
+        defaults = try XCTUnwrap(temporaryDefaults(defaultsSuiteName))
     }
 
     override func tearDown() {
         containers.removeAll()
-        if let defaultsSuiteName {
-            UserDefaults().removePersistentDomain(forName: defaultsSuiteName)
-        }
         try? FileManager.default.removeItem(at: folder)
         super.tearDown()
     }

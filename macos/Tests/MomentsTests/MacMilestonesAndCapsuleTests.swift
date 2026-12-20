@@ -20,9 +20,7 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
 
     private func makeSuite() -> UserDefaults {
         let suiteName = "moments.ca1b.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
         return defaults
     }
 

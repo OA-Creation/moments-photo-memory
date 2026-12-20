@@ -50,14 +50,12 @@ final class PhoneChapterSearchIT3Tests: XCTestCase {
             .appendingPathComponent("MomentsPhone-IT3Tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         suiteName = "com.moments.phone.tests.it3.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults = temporaryDefaults(suiteName)!
     }
 
     override func tearDownWithError() throws {
         PhoneChapterSearchTranslationCache.shared.resetForTests()
         TranslationSearchFeeder.shared.resetForTests()
-        defaults.removePersistentDomain(forName: suiteName)
         if let tempRoot {
             try? FileManager.default.removeItem(at: tempRoot)
         }

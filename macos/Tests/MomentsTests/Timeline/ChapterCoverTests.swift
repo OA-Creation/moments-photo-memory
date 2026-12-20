@@ -144,11 +144,10 @@ final class ChapterCoverTests: XCTestCase {
 
     override func setUp() async throws {
         suiteName = "ChapterCoverTests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
+        defaults = temporaryDefaults(suiteName)
     }
 
     override func tearDown() async throws {
-        defaults.removePersistentDomain(forName: suiteName)
         container = nil
     }
 

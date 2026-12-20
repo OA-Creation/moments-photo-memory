@@ -166,8 +166,7 @@ final class ImportZoneFromBuiltInMapTests: XCTestCase {
     /// argument `-MomentsZoneFromBuiltInMap NO`, which leaves the word "NO".
     func testTheSwitchIsOnUnlessSetOff() throws {
         let suite: String = "ImportZoneFromBuiltInMapTests.\(UUID().uuidString)"
-        let defaults: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults: UserDefaults = try XCTUnwrap(temporaryDefaults(suite))
         let key: String = ImportZoneFromBuiltInMap.defaultsKey
 
         XCTAssertTrue(ImportZoneFromBuiltInMap.isOn(in: defaults))

@@ -55,11 +55,9 @@ final class BulkEditScaleBenchmarkTests: XCTestCase {
         let store: LibraryStore
         let tripIDs: [String]
         let defaults: UserDefaults
-        let suiteName: String
 
         @MainActor
         func tearDown() {
-            defaults.removePersistentDomain(forName: suiteName)
             try? FileManager.default.removeItem(at: directory)
         }
     }
@@ -74,7 +72,7 @@ final class BulkEditScaleBenchmarkTests: XCTestCase {
         let storeURL = dir.appending(path: "bench.sqlite")
         let container = try MomentsPersistence.makeContainer(inMemory: false, url: storeURL)
         let suiteName = "BulkEditScaleBenchmarkTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
 
         let origin = Date(timeIntervalSince1970: 1_700_000_000)
         let bg = ModelContext(container)
@@ -180,8 +178,7 @@ final class BulkEditScaleBenchmarkTests: XCTestCase {
             container: container,
             store: store,
             tripIDs: tripIDs,
-            defaults: defaults,
-            suiteName: suiteName
+            defaults: defaults
         )
     }
 

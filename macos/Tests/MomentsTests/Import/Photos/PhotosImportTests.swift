@@ -10,8 +10,7 @@ final class PhotosImportTests: XCTestCase {
     /// Settings for one test, never the app's own.
     private func makeTestDefaults() throws -> UserDefaults {
         let name = "Moments-PhotosImportTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        let defaults = try XCTUnwrap(temporaryDefaults(name))
         return defaults
     }
 
@@ -334,8 +333,7 @@ final class PhotosImportTests: XCTestCase {
 
     func testLastImportScopeRestoresWithoutPersistingAssetIdentifiers() async throws {
         let suiteName = "Moments-PhotosImportTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
         let date = Date(timeIntervalSince1970: 1_767_225_600)
         let source = SyntheticPhotosSource(assets: [
             PhotosAssetDescriptor(localIdentifier: "synthetic-persisted-old", creationDate: date, mediaType: .image, pixelWidth: 10, pixelHeight: 10, albumIdentifiers: ["synthetic-persisted-album"])

@@ -523,8 +523,7 @@ final class AIThrottleTests: XCTestCase {
 
     func testTheLanesAreKeptInTheSettingsGiven() throws {
         let suite = "MomentsCoreTests.AIThrottle.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let memory = AIThrottle.Memory.defaults(defaults, key: "lanes")
         let old = "https://old.example.test/v1/chat/completions old-model"
         let service = AIThrottle.service(of: endpoint)

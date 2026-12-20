@@ -230,8 +230,7 @@ final class RecentBlindBoxTests: XCTestCase {
 
     func testPartnerActivityModelMarkReadAndMarkAllReadPreserveIsSealedBlindBox() throws {
         let suiteName = "RecentBlindBoxTests-\(UUID().uuidString)"
-        let decisions = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { decisions.removePersistentDomain(forName: suiteName) }
+        let decisions = try XCTUnwrap(temporaryDefaults(suiteName))
 
         let sealedOne = PartnerActivityItem(
             id: "memory:sealed-1",

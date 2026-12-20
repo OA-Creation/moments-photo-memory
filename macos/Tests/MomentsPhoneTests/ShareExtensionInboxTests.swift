@@ -16,13 +16,8 @@ import XCTest
 final class ShareExtensionInboxTests: XCTestCase {
     private let identity = ShareExtensionIdentity(library: "test-library", share: "test-share")
     private var tempFolders: [URL] = []
-    private var suiteNames: [String] = []
 
     override func tearDown() async throws {
-        for suite in suiteNames {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        suiteNames = []
         for folder in tempFolders {
             try? FileManager.default.removeItem(at: folder)
         }
@@ -31,9 +26,7 @@ final class ShareExtensionInboxTests: XCTestCase {
 
     private func makeDefaults() throws -> UserDefaults {
         let name = "ShareExtensionInboxTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        defaults.removePersistentDomain(forName: name)
-        suiteNames.append(name)
+        let defaults = try XCTUnwrap(temporaryDefaults(name))
         return defaults
     }
 

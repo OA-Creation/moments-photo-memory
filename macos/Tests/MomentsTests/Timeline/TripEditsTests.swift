@@ -23,12 +23,11 @@ final class TripEditsTests: XCTestCase {
     override func setUp() {
         super.setUp()
         suiteName = "TripEditsTests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
+        defaults = temporaryDefaults(suiteName)
     }
 
     override func tearDown() {
         container = nil
-        defaults.removePersistentDomain(forName: suiteName)
         super.tearDown()
     }
 

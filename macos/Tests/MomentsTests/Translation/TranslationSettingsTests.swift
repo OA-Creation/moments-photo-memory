@@ -9,12 +9,10 @@ final class TranslationSettingsTests: XCTestCase {
     override func setUp() {
         super.setUp()
         suiteName = "com.moments.tests.translation-settings.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults = temporaryDefaults(suiteName)!
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
         defaults = nil
         suiteName = nil
         super.tearDown()

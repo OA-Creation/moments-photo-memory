@@ -10,19 +10,10 @@ import XCTest
 /// mapping, day/local photo memory persistence, and day heading formatting.
 @MainActor
 final class RecentStage2PhoneTests: XCTestCase {
-    private var suites: [String] = []
-
-    override func tearDown() async throws {
-        for suite in suites {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        suites = []
-    }
 
     private func makeIsolatedDefaults() -> UserDefaults {
         let name = "moments.test.recent.\(UUID().uuidString)"
-        suites.append(name)
-        return UserDefaults(suiteName: name)!
+        return temporaryDefaults(name)!
     }
 
     func testLaunchModeSelectsLiveSyntheticOrInactive() {

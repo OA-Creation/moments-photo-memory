@@ -19,12 +19,11 @@ final class EventSuggestionsTests: XCTestCase {
     override func setUp() {
         super.setUp()
         suiteName = "EventSuggestionsTests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
+        defaults = temporaryDefaults(suiteName)
     }
 
     override func tearDown() {
         container = nil
-        defaults.removePersistentDomain(forName: suiteName)
         super.tearDown()
     }
 

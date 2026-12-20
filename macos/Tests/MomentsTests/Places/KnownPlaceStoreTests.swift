@@ -15,11 +15,10 @@ final class KnownPlaceStoreTests: XCTestCase {
 
     override func setUpWithError() throws {
         suite = "MomentsTests.KnownPlaces.\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults = try XCTUnwrap(temporaryDefaults(suite))
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suite)
         container = nil
         super.tearDown()
     }

@@ -23,13 +23,12 @@ final class DailyCircleArrivalEngineTests: XCTestCase {
             .appending(path: "DailyCircleArrivalEngineTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defaultsSuiteName = "com.moments.tests.daily-arrivals.\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuiteName))
+        defaults = try XCTUnwrap(temporaryDefaults(defaultsSuiteName))
         DailyCirclesFlag.setEnabled(true, in: defaults)
     }
 
     override func tearDown() {
         containers.removeAll()
-        if let defaultsSuiteName { UserDefaults().removePersistentDomain(forName: defaultsSuiteName) }
         try? FileManager.default.removeItem(at: folder)
         super.tearDown()
     }

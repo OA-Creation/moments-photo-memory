@@ -1513,8 +1513,7 @@ extension PhoneShareEngineTests {
 
     private func openInboxSession(at root: URL, inbox: ShareExtensionInbox) async throws -> PhoneSession {
         let name = "InboxResume-" + UUID().uuidString
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: name) }
+        let defaults = try XCTUnwrap(temporaryDefaults(name))
         let session = try await PhoneSession.openOwn(
             library: PhoneLibrary(folder: root.appending(path: "library")), defaults: defaults,
             lookUp: { .signedIn("synthetic") }, shareInbox: inbox,

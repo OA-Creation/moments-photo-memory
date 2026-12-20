@@ -35,9 +35,7 @@ final class PhoneSettings2C1Tests: XCTestCase {
         )
 
         let suiteName = "com.moments.phone.tests.cache-policy.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         MediaCacheBudget.save(.unlimited, to: defaults)
         var applied: [MediaCacheBudget] = []
@@ -245,9 +243,7 @@ final class PhoneSettings2C1Tests: XCTestCase {
 
     func testSettingsReloadsTranslationAvailabilityWhenAIKeySavedAfterPopBegins() throws {
         let suiteName = "com.moments.phone.tests.ai-key-saved-reload.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         var cloudAIConfigured = false
         let translationModel = TranslationSettingsModel(

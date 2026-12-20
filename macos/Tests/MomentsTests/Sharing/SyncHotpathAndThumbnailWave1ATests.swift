@@ -214,8 +214,7 @@ final class SyncHotpathAndThumbnailWave1ATests: XCTestCase {
         // --- 4. S-18b: OnDemandCloudMediaStore download with 10,000-file Thumbnails dir ---
         let onDemandDir = folder.appending(path: "s18-ondemand", directoryHint: .isDirectory)
         let suiteName = "moments.wave1a.bench.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
         MediaCacheBudget.save(.gb1, to: defaults)
 
         let sharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)

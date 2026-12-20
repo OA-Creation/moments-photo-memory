@@ -23,11 +23,10 @@ final class FilmSimplifiedF4Tests: XCTestCase {
             .appendingPathComponent("FilmF4Tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         suiteName = "moments.f4.tests.\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults = try XCTUnwrap(temporaryDefaults(suiteName))
     }
 
     override func tearDownWithError() throws {
-        defaults.removePersistentDomain(forName: suiteName)
         try? FileManager.default.removeItem(at: tempRoot)
     }
 
@@ -136,12 +135,8 @@ final class FilmSimplifiedF4Tests: XCTestCase {
 
         let ownerDefaultsSuite = "moments.f4.owner.\(UUID().uuidString)"
         let partnerDefaultsSuite = "moments.f4.partner.\(UUID().uuidString)"
-        let ownerDefaults = try XCTUnwrap(UserDefaults(suiteName: ownerDefaultsSuite))
-        let partnerDefaults = try XCTUnwrap(UserDefaults(suiteName: partnerDefaultsSuite))
-        defer {
-            ownerDefaults.removePersistentDomain(forName: ownerDefaultsSuite)
-            partnerDefaults.removePersistentDomain(forName: partnerDefaultsSuite)
-        }
+        let ownerDefaults = try XCTUnwrap(temporaryDefaults(ownerDefaultsSuite))
+        let partnerDefaults = try XCTUnwrap(temporaryDefaults(partnerDefaultsSuite))
 
         let ownerStudio = FilmStudio(
             store: FilmStandInStore(relay: relay),

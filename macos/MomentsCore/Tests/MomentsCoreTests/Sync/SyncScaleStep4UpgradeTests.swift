@@ -364,8 +364,7 @@ final class SyncScaleStep4UpgradeTests: XCTestCase {
 
     func testKillSwitchStringOverridesInIsolatedUserDefaults() {
         let suite = "moments.tests.sync-scale-killswitch.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = temporaryDefaults(suite)!
 
         XCTAssertTrue(SyncScaleFlag.defaultEnabled)
         XCTAssertTrue(SyncScaleFlag.isEnabled(in: defaults))

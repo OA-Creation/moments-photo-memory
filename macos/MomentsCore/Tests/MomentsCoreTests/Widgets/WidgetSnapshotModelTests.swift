@@ -200,7 +200,7 @@ final class WidgetSnapshotModelTests: XCTestCase {
         }
         XCTAssertNil(WidgetDeepLink.pageLink(from: URL(string: "https://example.com/photo/p-123")!))
 
-        let suite = try XCTUnwrap(UserDefaults(suiteName: "moments-widget-guard-\(UUID().uuidString)"))
+        let suite = try XCTUnwrap(temporaryDefaults("moments-widget-guard-\(UUID().uuidString)"))
         XCTAssertTrue(TestDataIsolationGuard.isRealUserDefaults(suite, suiteName: WidgetAppGroupChannel.productionGroupID))
         XCTAssertTrue(TestDataIsolationGuard.isRealUserDefaults(suite, suiteName: WidgetAppGroupChannel.devGroupID))
     }
