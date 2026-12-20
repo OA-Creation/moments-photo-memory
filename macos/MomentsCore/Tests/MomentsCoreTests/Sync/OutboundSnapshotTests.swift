@@ -71,7 +71,7 @@ final class OutboundSnapshotTests: XCTestCase {
         XCTAssertNil(owner.coordinator.pending.pending(authored.key))
         let switched = try device(records, account: F.partnerAccount)
         reconcile(switched)
-        XCTAssertEqual(switched.coordinator.pending.pending(authored.key)?.operation, .save)
+        XCTAssertEqual(switched.coordinator.pending.pending(authored.key)?.operation, SyncPendingChange.Operation.save)
     }
 
     func testPrivateTitleIsMaskedAndOnlyPreviouslySharedRowsReceiveTombstones() throws {
@@ -146,10 +146,11 @@ extension OutboundSnapshotTests {
         let rows = [trip, photo, memory]
         for row in rows { local.apply(row) }
         coordinator.reconcileSharedSnapshot(rows, keys: Set(rows.map(\.key)), memoryChanges: nil)
-        XCTAssertEqual(local.lookups, 0)
+        // Scope additions deliberately consult the live row for ownership.
+        XCTAssertEqual(local.lookups, rows.count)
         local.apply(F.memory("m", media: "p", text: "updated before send", at: 2))
         let outgoing = coordinator.outgoingBatch()
-        XCTAssertEqual(local.lookups, rows.count)
+        XCTAssertEqual(local.lookups, rows.count * 2)
         guard case let .save(sent, _, _, _) = try XCTUnwrap(outgoing.first { $0.change.key == memory.key }) else {
             return XCTFail()
         }
@@ -186,4 +187,59 @@ private final class LookupStore: SyncLocalStore {
         rows[key] = nil
         return [key]
     }
+}
+
+extension OutboundSnapshotTests {
+    func testReshareSnapshotCannotAuthorizePartnerAuthoredLiveMemoryAfterOldAck() throws {
+        let trip = F.trip("t")
+        let photo = F.media("p", trip: "t")
+        let memory = F.memory("m", media: "p", text: "first")
+        let owner = try device([trip, photo])
+        applySnapshot(owner)
+        _ = owner.driver.send()
+
+        owner.local.write(memory)
+        applySnapshot(owner, changes: [memory.key])
+        guard case let .save(first, name, fields, firstChange) = try XCTUnwrap(
+            owner.coordinator.outgoingBatch().first(where: { $0.change.key == memory.key })
+        ) else { return XCTFail("expected initial memory save") }
+
+        // The first save remains in flight while the share is removed and
+        // added again. Its stale acknowledgement must not authorize a newer
+        // pending sequence backed by a partner-authored live row.
+        applySnapshot(owner, trips: [])
+        let reshareSnapshot = Array(owner.local.records.values)
+        let reshareKeys = SharingScopeResolver.includedKeys(scope: .selectedTrips(["t"]), records: reshareSnapshot)
+        owner.coordinator.reconcileSharedSnapshot(reshareSnapshot, keys: reshareKeys, memoryChanges: nil)
+        XCTAssertNotEqual(owner.coordinator.pending.pending(memory.key)?.sequence, firstChange.sequence)
+
+        let partnerVersion = F.memory("m", media: "p", text: "partner words", author: F.partnerAccount, at: 4)
+        owner.local.write(partnerVersion)
+        owner.coordinator.didSave(firstChange, serverRecord: first, recordName: name, systemFields: fields)
+        XCTAssertTrue(owner.coordinator.outgoingBatch().isEmpty)
+        XCTAssertNil(owner.coordinator.pending.pending(memory.key))
+    }
+
+    func testScopeAdditionUsesEditableLiveMemoryWhenSnapshotIsPartnerAuthored() throws {
+        let trip = F.trip("t")
+        let photo = F.media("p", trip: "t")
+        let memory = F.memory("m", media: "p", text: "first")
+        let owner = try device([trip, photo])
+        applySnapshot(owner)
+        _ = owner.driver.send()
+
+        let partnerSnapshot = F.memory("m", media: "p", text: "stale partner snapshot", author: F.partnerAccount)
+        owner.local.write(memory)
+        let snapshot = [trip, photo, partnerSnapshot]
+        let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(["t"]), records: snapshot)
+        owner.coordinator.reconcileSharedSnapshot(snapshot, keys: keys, memoryChanges: nil)
+
+        XCTAssertEqual(owner.coordinator.pending.pending(memory.key)?.operation, SyncPendingChange.Operation.save)
+        guard case let .save(sent, _, _, _) = try XCTUnwrap(
+            owner.coordinator.outgoingBatch().first(where: { $0.change.key == memory.key })
+        ) else { return XCTFail("expected editable live memory save") }
+        XCTAssertEqual(sent["text"]?.stringValue, "first")
+        XCTAssertEqual(sent["authorAccountID"]?.stringValue, F.ownerAccount)
+    }
+
 }

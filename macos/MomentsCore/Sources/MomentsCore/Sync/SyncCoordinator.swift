@@ -275,6 +275,14 @@ public final class SyncCoordinator {
         pendingMustFlushImmediately = true
     }
 
+    /// Drop only the exact stale save observed by a send pass. A newer delete
+    /// for the same key must survive an ownership recheck.
+    private func discardPendingSaveIfCurrent(_ change: SyncPendingChange) {
+        guard change.operation == .save, let current = pending.pending(change.key),
+              current.operation == .save, current.sequence == change.sequence else { return }
+        discardPending(change.key)
+    }
+
     private func markPendingSent(_ change: SyncPendingChange, allowThrottle: Bool) {
         guard pending.markSent(change) else { return }
         if change.operation == .delete, pending.pending(change.key) == nil, authorizedZoneRemovals.remove(change.key) != nil {
@@ -1076,7 +1084,10 @@ public final class SyncCoordinator {
             if incremental { report?(unchanged) }
         }
         for key in diff.upload where !state.hasBase(for: key) {
-            if let record = additions[key] ?? local.record(for: key), accounts.canEdit(record) {
+            // A snapshot can find new keys cheaply, but only the live row may
+            // authorize its save. Ownership can change between the snapshot
+            // and this scope transition.
+            if let record = local.record(for: key), accounts.canEdit(record) {
                 enqueuePendingSave(key)
             }
         }
@@ -1862,7 +1873,14 @@ public final class SyncCoordinator {
                     continue
                 }
                 guard record.type.spaces.contains(space) else {
-                    discardPending(change.key)
+                    discardPendingSaveIfCurrent(change)
+                    continue
+                }
+                // The live row used for the payload, not its cached snapshot,
+                // is the authority for authored and per-account records.
+                // Preserve any newer delete that replaced this queued save.
+                guard accounts.canEdit(record) else {
+                    discardPendingSaveIfCurrent(change)
                     continue
                 }
                 // Checked again as it leaves: a move of the other person's
