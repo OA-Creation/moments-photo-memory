@@ -204,9 +204,30 @@ final class WidgetSnapshotCoordinator {
         partnerSharedTripIDs: Set<String> = []
     ) -> BuiltInputs {
         let context = ModelContext(container)
-        let memories = (try? context.fetch(FetchDescriptor<Memory>())) ?? []
-        let favorites = (try? context.fetch(FetchDescriptor<Favorite>(predicate: #Predicate { $0.isFavorite }))) ?? []
-        let trips = (try? context.fetch(FetchDescriptor<Trip>())) ?? []
+        var memoryFetch = FetchDescriptor<Memory>()
+        memoryFetch.propertiesToFetch = [\.id, \.mediaID, \.mediaItem, \.text, \.authorRaw, \.authorAccountID,
+                                         \.createdAt, \.updatedAt, \.sealedUntilBothWritten]
+        let memories = (try? context.fetch(memoryFetch)) ?? []
+        var favoriteFetch = FetchDescriptor<Favorite>(predicate: #Predicate { $0.isFavorite })
+        favoriteFetch.propertiesToFetch = [\.mediaID, \.mediaItem, \.accountID]
+        let favorites = (try? context.fetch(favoriteFetch)) ?? []
+        var tripFetch = FetchDescriptor<Trip>()
+        tripFetch.propertiesToFetch = [\.id, \.name, \.overrideName, \.updatedAt]
+        let trips = (try? context.fetch(tripFetch)) ?? []
+
+        // Warm this context before following any links. A relationship still wins over
+        // a stale or absent mediaID, including when it points to a deleted photo.
+        let ids = Set(memories.compactMap(\.mediaID)).union(favorites.compactMap(\.mediaID))
+        let items = (try? ChunkedFetch.itemsOrThrow(
+            withIDs: ids,
+            propertiesToFetch: [\.id, \.deletedAt, \.trip, \.tripID, \.place, \.placeOverrides,
+                                \.captureDate, \.userCorrectedCaptureDateUTC, \.localDayKey, \.isScreenshot,
+                                \.ownerAccountID, \.sourceRaw, \.photosLocalIdentifier, \.photosCloudIdentifier,
+                                \.originalBookmarkData],
+            context: context
+        )) ?? []
+        // SwiftData can release registered objects as soon as their last strong reference goes away.
+        defer { withExtendedLifetime((trips, items)) {} }
         let displayTitle: (Trip) -> String = { trip in
             let viewer: ChapterTitleViewer = (partnerSharedTripIDs.contains(trip.id) ? partnerPrivateNames.map(ChapterTitleViewer.partner) : nil) ?? .owner
             return ChapterDisplayTitleResolver.displayTitle(for: trip, viewer: viewer)
@@ -221,37 +242,34 @@ final class WidgetSnapshotCoordinator {
         })
         var favoriteIDs: Set<String> = []; var itemsByID: [String: MediaItem] = [:]; var missingIDs: Set<String> = []
         for fav in favorites {
-            guard fav.isFavorite, let mid = fav.mediaID, !mid.isEmpty else { continue }
-            if fav.accountID == MomentsAccount.localID { favoriteIDs.insert(mid) }
-            if let item = fav.mediaItem, item.id == mid, item.deletedAt == nil {
-                itemsByID[mid] = item
-            } else if itemsByID[mid] == nil {
-                missingIDs.insert(mid)
+            if let item = fav.mediaItem {
+                guard item.deletedAt == nil else { continue }
+                if fav.accountID == MomentsAccount.localID { favoriteIDs.insert(item.id) }
+                itemsByID[item.id] = item
+            } else if fav.accountID == MomentsAccount.localID, let mid = fav.mediaID, !mid.isEmpty {
+                favoriteIDs.insert(mid)
+                if itemsByID[mid] == nil { missingIDs.insert(mid) }
             }
         }
         var memoriesByPhoto: [String: [WidgetSnapshotBuilder.MemoryInput]] = [:]
         for mem in memories {
             let text = mem.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty, let pid = mem.mediaID, !pid.isEmpty else { continue }
-            missingIDs.insert(pid)
+            guard !text.isEmpty else { continue }
+            let pid: String?
+            if let item = mem.mediaItem { guard item.deletedAt == nil else { continue }; itemsByID[item.id] = item; pid = item.id }
+            else if let mid = mem.mediaID, !mid.isEmpty { if itemsByID[mid] == nil { missingIDs.insert(mid) }; pid = mid }
+            else { continue }
+            guard let pid else { continue }
             memoriesByPhoto[pid, default: []].append(.init(id: mem.id, text: text, isOwn: mem.isOwn, createdAt: mem.createdAt,
                                                            updatedAt: mem.updatedAt, isSealedUntilBothWritten: mem.isSealedUntilBothWritten))
         }
-        if !missingIDs.isEmpty {
-            let widgetItemProperties: [PartialKeyPath<MediaItem>] = [
-                \.id, \.captureDate, \.userCorrectedCaptureDateUTC, \.localDayKey,
-                \.isScreenshot, \.tripID, \.title, \.placeOverrideName,
-                \.reviewOverridePlaceID, \.place, \.trip,
-                \.originalBookmarkData, \.photosLocalIdentifier, \.photosCloudIdentifier,
-                \.sourceRaw, \.ownerAccountID, \.deletedAt
-            ]
-            for item in ((try? ChunkedFetch.itemsOrThrow(withIDs: missingIDs, propertiesToFetch: widgetItemProperties, context: context)) ?? []) where item.deletedAt == nil {
-                itemsByID[item.id] = item
-            }
+        for item in items where missingIDs.contains(item.id) && item.deletedAt == nil && itemsByID[item.id] == nil {
+            itemsByID[item.id] = item
         }
         let inputByID: [String: WidgetSnapshotBuilder.PhotoInput] = Dictionary(itemsByID.values.compactMap { item in
             guard item.deletedAt == nil else { return nil }
-            let chapter = item.tripID.flatMap { tripNames[$0]?.name }
+            let tripName = item.trip.flatMap { $0.id == TimelineBuilder.unassignedTripID ? nil : displayTitle($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            let chapter = (tripName?.isEmpty == false ? tripName : nil) ?? item.tripID.flatMap { tripNames[$0]?.name }
             return (item.id, .init(
                 photoID: item.id, tripID: item.tripID, chapterName: chapter, placeName: item.namedPlace,
                 coarseCity: strictCoarseCity(of: item.place), captureDate: item.effectiveCaptureDate,

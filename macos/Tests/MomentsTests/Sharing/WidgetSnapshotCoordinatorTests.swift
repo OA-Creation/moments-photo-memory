@@ -44,6 +44,101 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         return try XCTUnwrap(ctx.makeImage())
     }
 
+    func testSnapshotBytesMatchOriginalLinkedAndDetachedInputs() async throws {
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let container = try MomentsPersistence.makeContainer(url: tempRoot.appendingPathComponent("fixture.store"))
+        let context = container.mainContext
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let calendar = utc
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 12))!
+        let past = calendar.date(byAdding: .year, value: -2, to: now)!
+        let previous = SharingController.current
+        defer { SharingController.current = previous }
+        let partner = SharingController()
+        partner.configureForPrivateChapterNameTests(container: container, isOwner: false, syncedSharedTripIDs: ["shared"])
+        SharingController.current = partner
+        authorDefaults.set("Ari", forKey: AuthorNames.myNameKey)
+        authorDefaults.set("Lee", forKey: AuthorNames.partnerNameKey)
+        let writer = WidgetSnapshotWriter(containerURL: tempRoot, defaults: defaults,
+                                          defaultsSuiteName: defaultsSuiteName, reloadTimelines: {})
+        let coordinator = WidgetSnapshotCoordinator(
+            writer: writer, authorNamesDefaults: authorDefaults, now: { now }, calendar: { calendar },
+            thumbnailLoader: { source in
+                if source.id == "photo" {
+                    XCTAssertFalse(source.isOwnPhoto)
+                    XCTAssertNil(source.photosCloudIdentifier)
+                }
+                return nil
+            }
+        )
+        defer { coordinator.stop() }
+
+        // Fixed inputs from the original relationship-first reader. Compare the actual files,
+        // including optional keys, date encoding, redaction and absence of thumbnails.
+        func check(_ photos: [WidgetSnapshotBuilder.PhotoInput], line: UInt = #line) async throws {
+            coordinator.configure(container: container, triggerInitialRefresh: false)
+            let wrote = await coordinator.refreshNow()
+            coordinator.stop()
+            XCTAssertTrue(wrote, line: line)
+            let original = WidgetSnapshotBuilder.build(
+                photos: photos, myDisplayName: "Ari", partnerDisplayName: "Lee", now: now, calendar: calendar,
+                privacyPolicy: .init(hidePrivateTextOnLockScreen: true, alwaysHideTextOnLockScreen: writer.alwaysHideTextOnLockScreen),
+                thumbnailFilenameForPhotoID: { _ in nil }
+            )
+            let encoder = WidgetSnapshotStoreReader.makeEncoder()
+            XCTAssertEqual(try Data(contentsOf: WidgetAppGroupChannel.snapshotURL(in: tempRoot)),
+                           try encoder.encode(original), line: line)
+            XCTAssertEqual(try Data(contentsOf: WidgetAppGroupChannel.lockScreenSnapshotURL(in: tempRoot)),
+                           try encoder.encode(original.lockScreenRedacted()), line: line)
+        }
+        try await check([])
+        let trip = Trip(id: "shared", name: "Owner title")
+        let photo = MediaItem(id: "photo", captureDate: past, title: "Private", trip: trip, localDayKey: "2024-12-17")
+        photo.ownerAccountID = "peer"
+        photo.photosLocalIdentifier = "synthetic-local"
+        photo.photosCloudIdentifier = "synthetic-cloud"
+        let note = Memory(id: "note", text: " Hidden ", author: .partner, createdAt: now, updatedAt: now,
+                          mediaItem: photo, sealedUntilBothWritten: true)
+        let favorite = Favorite(isFavorite: true, mediaItem: photo)
+        let deleted = MediaItem(id: "deleted", title: "Removed")
+        deleted.deletedAt = now
+        context.insert(trip)
+        context.insert(photo)
+        context.insert(note)
+        context.insert(favorite)
+        context.insert(deleted)
+        for id in ["deleted", "missing"] {
+            context.insert(Memory(id: id, text: "Unavailable", author: .partner, createdAt: now,
+                                  updatedAt: now.addingTimeInterval(1), mediaID: id))
+        }
+        try context.save()
+        LibraryDecisions.shared.configure(container: container, importingFrom: nil)
+        XCTAssertTrue(partner.setPrivateChapterName("Alias", for: trip.id, realName: trip.name, now: now))
+        let sealed = WidgetSnapshotBuilder.MemoryInput(id: "note", text: "Hidden", isOwn: false,
+                                                        createdAt: now, isSealedUntilBothWritten: true)
+        func expected(_ memories: [WidgetSnapshotBuilder.MemoryInput]) -> WidgetSnapshotBuilder.PhotoInput {
+            .init(photoID: "photo", tripID: "shared", chapterName: "Alias", captureDate: past,
+                  localDayKey: "2024-12-17", isFavorite: true, memories: memories)
+        }
+        try await check([expected([sealed])])
+        // A stale denormalized ID must never redirect a linked memory or favorite.
+        note.mediaID = "missing"
+        favorite.mediaID = nil
+        try context.save()
+        try await check([expected([sealed])])
+        note.mediaItem = nil
+        note.mediaID = photo.id
+        favorite.mediaItem = nil
+        favorite.mediaID = photo.id
+        try context.save()
+        try await check([expected([sealed])])
+        context.insert(Memory(id: "own", text: "Private prose", createdAt: past, updatedAt: past, mediaItem: photo))
+        try context.save()
+        writer.setAlwaysHideTextOnLockScreen(true)
+        try await check([expected([sealed, .init(id: "own", text: "Private prose", isOwn: true, createdAt: past)])])
+    }
+
     func testCoordinatorBuildsSnapshotRespectingBlindBoxCoarseCityAndOffMainThumbnails() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let context = container.mainContext
