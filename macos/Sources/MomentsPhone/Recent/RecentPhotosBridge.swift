@@ -271,6 +271,7 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
     private var cachedKeysByLocalID: [String: Set<NSString>] = [:]
     private var cachedFullScreenKeysByLocalID: [String: Set<NSString>] = [:]
     private var inFlightImageTasks: [NSString: Task<UIImage?, Never>] = [:]
+    private var imageGenerations: [String: UInt64] = [:]
     nonisolated(unsafe) private var memoryWarningObserver: NSObjectProtocol?
 
     init(
@@ -563,13 +564,16 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
 
     func thumbnail(forLocalIdentifier localIdentifier: String, pixelSize: CGSize) async -> UIImage? {
         let key: NSString = cacheKey(for: localIdentifier, pixelSize: pixelSize)
+        let generation = imageGenerations[localIdentifier, default: 0]
         let isFullScreen: Bool = Self.isFullScreenRequest(pixelSize)
         let targetCache: NSCache<NSString, UIImage> = isFullScreen ? fullScreenCache : thumbnailCache
         if let cached: UIImage = targetCache.object(forKey: key) {
             return cached
         }
         if let existingTask = inFlightImageTasks[key] {
-            return await existingTask.value
+            let image = await existingTask.value
+            guard imageGenerations[localIdentifier, default: 0] == generation else { return nil }
+            return image
         }
         let photoSource: any PhotosAssetSource = source
         let task = Task<UIImage?, Never> {
@@ -593,7 +597,7 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
         if inFlightImageTasks[key] == task {
             inFlightImageTasks.removeValue(forKey: key)
         }
-        guard let image else { return nil }
+        guard imageGenerations[localIdentifier, default: 0] == generation, let image else { return nil }
         let cost: Int = Self.byteCost(of: image)
         targetCache.setObject(image, forKey: key, cost: cost)
         if isFullScreen {
@@ -606,6 +610,13 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
 
     func evictCachedThumbnails(forLocalIdentifiers localIdentifiers: some Sequence<String>) {
         for localID in localIdentifiers {
+            imageGenerations[localID, default: 0] &+= 1
+            let prefix = "\(localID)|"
+            let obsoleteKeys = inFlightImageTasks.keys.filter { String($0).hasPrefix(prefix) }
+            for key in obsoleteKeys {
+                inFlightImageTasks[key]?.cancel()
+                inFlightImageTasks.removeValue(forKey: key)
+            }
             if let keys = cachedKeysByLocalID.removeValue(forKey: localID) {
                 for key in keys {
                     thumbnailCache.removeObject(forKey: key)
@@ -620,6 +631,11 @@ final class LiveRecentPhotosProvider: RecentPhotosProvider {
     }
 
     func evictAllCachedThumbnails() {
+        for task in inFlightImageTasks.values { task.cancel() }
+        for localID in inFlightImageTasks.keys.compactMap({ String($0).split(separator: "|", maxSplits: 1).first.map(String.init) }) {
+            imageGenerations[localID, default: 0] &+= 1
+        }
+        inFlightImageTasks.removeAll()
         thumbnailCache.removeAllObjects()
         cachedKeysByLocalID.removeAll()
         fullScreenCache.removeAllObjects()
