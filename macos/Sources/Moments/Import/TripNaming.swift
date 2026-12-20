@@ -41,20 +41,23 @@ enum TripNaming {
         return cities.prefix(3).joined(separator: " · ")
     }
 
+    // Stored names survive language changes and the switch from 旅程 to 旅行.
+    private static let defaultPrefixPattern = #"^(Trip|旅行|旅程|Reise) "#
+
     /// The names the import gave before trips were named after places:
     /// "Trip 2026-08-20" in whichever language the import ran in.
     static func isOldDefaultName(_ name: String) -> Bool {
-        name.range(of: #"^(Trip|旅程|Reise) \d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil
+        name.range(of: defaultPrefixPattern + #"\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil
     }
 
     /// Names given while the trip's places were still unknown: the old date
-    /// names, "Trip August 2026", "旅程 2026年8月" and "Trip 3", in any
+    /// names, "Trip August 2026", "旅行 2026年8月" and "Trip 3", in any
     /// language the import ran in. They get the places once the cities are
     /// named. Any month matches: the trip's dates may have moved since, and a
     /// name someone typed lives in `overrideName`, never here.
     static func isPlacelessDefaultName(_ name: String) -> Bool {
         if isOldDefaultName(name) { return true }
-        let pattern = #"^(Trip|旅程|Reise) (\d+|\p{L}+\.? \d{4}|\d{4}年\d{1,2}月)$"#
+        let pattern = defaultPrefixPattern + #"(\d+|\p{L}+\.? \d{4}|\d{4}年\d{1,2}月)$"#
         return name.range(of: pattern, options: .regularExpression) != nil
     }
 

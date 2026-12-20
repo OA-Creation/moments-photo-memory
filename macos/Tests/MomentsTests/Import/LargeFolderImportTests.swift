@@ -303,6 +303,34 @@ final class LargeFolderImportTests: XCTestCase {
         XCTAssertNotEqual(renamed, "Trip 2026-08-20")
     }
 
+    func testChineseDefaultsGainPlacesUnlessManuallyOverridden() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let city = Place(id: "city", name: "Shanghai", kind: .city, latitude: 31, longitude: 121)
+        context.insert(city)
+        let names = ["旅行 3", "旅程 3", "旅行 2026年8月", "旅程 2026年8月"]
+        for name in names {
+            for manual in [false, true] {
+                let id = manual ? "manual-" + name : name
+                let trip = Trip(id: id, name: name, overrideName: manual ? "旅行 7" : nil)
+                context.insert(trip)
+                context.insert(MediaItem(id: id, place: city, trip: trip))
+            }
+        }
+        try context.save()
+
+        let renamed = try await TripNameBackfill(geocoder: NamingGeocoder(), geocodeCache: ImportGeocodeCache(), pace: {})
+            .run(container: container)
+        XCTAssertEqual(renamed, names.count)
+        let stored = try trips(in: container)
+        for name in names {
+            XCTAssertEqual(stored.first { $0.id == name }?.name, "Shanghai")
+            let manual = try XCTUnwrap(stored.first { $0.id == "manual-" + name })
+            XCTAssertEqual(manual.name, name)
+            XCTAssertEqual(manual.overrideName, "旅行 7")
+        }
+    }
+
     /// The stored name, read from a fresh context so the backfill's own
     /// context cannot leave the test looking at a stale object.
     private static func tripName(_ id: String, in container: ModelContainer) -> String? {
