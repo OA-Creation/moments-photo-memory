@@ -648,6 +648,30 @@ final class TranslatedTextBlockTests: XCTestCase {
         )
     }
 
+    func testLateRefinementIsRejectedAfterSourceTextChanges() {
+        let generation = UUID()
+        XCTAssertFalse(TranslatedTextBlock.acceptsRefinement(
+            requestItemID: "m1",
+            requestText: "Original text",
+            requestTarget: .chineseSimplified,
+            requestCacheGeneration: generation,
+            currentItemID: "m1",
+            currentText: "Edited text",
+            currentTarget: .chineseSimplified,
+            currentCacheGeneration: generation
+        ))
+        XCTAssertFalse(TranslatedTextBlock.acceptsRefinement(
+            requestItemID: "m1",
+            requestText: "Original text",
+            requestTarget: .chineseSimplified,
+            requestCacheGeneration: generation,
+            currentItemID: "m1",
+            currentText: "Original text",
+            currentTarget: .chineseSimplified,
+            currentCacheGeneration: UUID()
+        ))
+    }
+
     func testLanguagePackDownloadClearsSiblingNeedsLanguagePackStatesAndBumpsRevision() async throws {
         let cache = TranslationCache(
             directoryURL: tempRoot.appendingPathComponent("SiblingPackDownload", isDirectory: true),

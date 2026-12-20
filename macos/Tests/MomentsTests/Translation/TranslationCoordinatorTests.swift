@@ -143,6 +143,58 @@ private struct UnavailableCloudStubEngine: TranslationEngine {
     }
 }
 
+private final class LateCompletingCloudStubEngine: TranslationEngine, @unchecked Sendable {
+    let engineTier: TranslationEngineTier = .cloudAI(modelID: "late-stub")
+    let providerDisplayName = "LateStub"
+    private let lock = NSLock()
+    private var pending: [(TranslationRequest, CheckedContinuation<TranslationResult, Error>)] = []
+    private var startedWaiter: CheckedContinuation<Void, Never>?
+
+    func availability(from source: TranslationLanguage, to target: TranslationLanguage) async -> TranslationAvailability {
+        .installed
+    }
+
+    func translate(_ request: TranslationRequest) async throws -> TranslationResult {
+        try await withCheckedThrowingContinuation { continuation in
+            lock.lock()
+            pending.append((request, continuation))
+            let startedWaiter = self.startedWaiter
+            self.startedWaiter = nil
+            lock.unlock()
+            startedWaiter?.resume()
+        }
+    }
+
+    func waitUntilStarted() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            if pending.isEmpty {
+                startedWaiter = continuation
+                lock.unlock()
+            } else {
+                lock.unlock()
+                continuation.resume()
+            }
+        }
+    }
+
+    func complete(translatedText: String) {
+        lock.lock()
+        guard !pending.isEmpty else { lock.unlock(); return }
+        let (request, continuation) = pending.removeFirst()
+        pending.removeAll()
+        lock.unlock()
+        continuation.resume(returning: TranslationResult(
+            id: request.id,
+            translatedText: translatedText,
+            sourceLanguage: request.sourceLanguage,
+            targetLanguage: request.targetLanguage,
+            engineTier: engineTier,
+            providerDisplayName: providerDisplayName
+        ))
+    }
+}
+
 @MainActor
 final class TranslationCoordinatorTests: XCTestCase {
     private var tempRoot: URL!
@@ -738,5 +790,32 @@ final class TranslationCoordinatorTests: XCTestCase {
         XCTAssertEqual(best?.translatedText, "站在山顶上的那一刻简直太棒了！")
         XCTAssertEqual(best?.engineTier, .cloudAI(modelID: "claude-haiku"))
         XCTAssertEqual(coordinator.state(for: item), .translated(refined))
+    }
+
+    func testLateRefinementDoesNotRefillCacheAfterReset() async throws {
+        let cache = TranslationCache(directoryURL: tempRoot.appendingPathComponent("LateRefinement", isDirectory: true))
+        let cloud = LateCompletingCloudStubEngine()
+        let coordinator = TranslationCoordinator(
+            engine: StubTranslationEngine(),
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { UnavailableCloudStubEngine() },
+            transitionGate: nil
+        )
+        let item = TranslationItemInput(id: "m-late", text: "Heute war ein guter Tag.", author: .partner, trigger: .manual)
+        let refinement = Task { @MainActor in
+            try await coordinator.refineWithCloudAI(
+                item,
+                using: cloud,
+                targetLanguage: .chineseSimplified,
+                sourceLanguage: .german
+            )
+        }
+        await cloud.waitUntilStarted()
+        coordinator.resetCache()
+        cloud.complete(translatedText: "今天是美好的一天。")
+        _ = try await refinement.value
+        XCTAssertNil(coordinator.cachedTranslation(for: item), "A late refinement must not refill a cleared cache")
     }
 }

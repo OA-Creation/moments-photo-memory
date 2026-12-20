@@ -469,6 +469,22 @@ struct TranslatedTextBlock: View {
         return coordinatorState
     }
 
+    static func acceptsRefinement(
+        requestItemID: String,
+        requestText: String,
+        requestTarget: TranslationLanguage?,
+        requestCacheGeneration: UUID?,
+        currentItemID: String,
+        currentText: String,
+        currentTarget: TranslationLanguage?,
+        currentCacheGeneration: UUID?
+    ) -> Bool {
+        requestItemID == currentItemID &&
+        requestText == currentText &&
+        requestTarget == currentTarget &&
+        requestCacheGeneration == currentCacheGeneration
+    }
+
     private var currentState: TranslationItemState {
         let baseState = coordinator?.state(for: automaticInput) ?? .original
         return Self.resolveDisplayState(
@@ -546,11 +562,15 @@ struct TranslatedTextBlock: View {
             }
         )
         .onChange(of: text) { _, _ in
+            actionTask?.cancel()
+            actionTask = nil
             showingOriginal = false
             inlineNotice = .none
             manualRefinedResult = nil
         }
         .onChange(of: itemID) { _, _ in
+            actionTask?.cancel()
+            actionTask = nil
             showingOriginal = false
             inlineNotice = .none
             manualRefinedResult = nil
@@ -881,6 +901,10 @@ struct TranslatedTextBlock: View {
         let input = manualInput
         let context = translationContext?()
         let existingSource = currentState.translatedResult?.sourceLanguage
+        let requestText = text
+        let requestItemID = itemID
+        let requestTarget = coordinator?.targetLanguage
+        let requestCacheGeneration = coordinator?.cacheGeneration
         actionTask?.cancel()
         actionTask = Task { @MainActor in
             defer { isRefiningWithAI = false }
@@ -897,11 +921,31 @@ struct TranslatedTextBlock: View {
                     refined = try await coordinator.refineWithCloudAI(
                         input,
                         context: context,
-                        sourceLanguage: existingSource
+                        sourceLanguage: existingSource,
+                        persistOverride: false
                     )
                 } else {
                     inlineNotice = .aiNotConfigured
                     return
+                }
+                guard Self.acceptsRefinement(
+                    requestItemID: requestItemID,
+                    requestText: requestText,
+                    requestTarget: requestTarget,
+                    requestCacheGeneration: requestCacheGeneration,
+                    currentItemID: itemID,
+                    currentText: text,
+                    currentTarget: coordinator?.targetLanguage,
+                    currentCacheGeneration: coordinator?.cacheGeneration
+                )
+                else { return }
+                if let coordinator, let requestCacheGeneration {
+                    guard coordinator.storeOverride(
+                        refined,
+                        forSourceText: requestText,
+                        glossary: glossary,
+                        expectedCacheGeneration: requestCacheGeneration
+                    ) else { return }
                 }
                 manualRefinedResult = refined
                 withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
