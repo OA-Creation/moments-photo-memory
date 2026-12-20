@@ -14,24 +14,29 @@ import SwiftUI
 /// sheets.
 struct RecentPage: View {
     var ritualsEnabled: Bool = CoupleRitualsFlag.isEnabled
+    var onImportHeldBatches: () -> Void = {}
+    var onDiscardHeldBatches: (Set<String>) -> Void = { _ in }
     @Environment(PhoneRouter.self) private var router
 
     var body: some View {
         if ritualsEnabled {
             PhoneRecentRitualsHost(onOpenChapter: { router.recentPath.append(.chapter($0)) }) { overlay in
-                RecentPageContent(ritualOverlay: overlay)
+                RecentPageContent(ritualOverlay: overlay, onImportHeldBatches: onImportHeldBatches, onDiscardHeldBatches: onDiscardHeldBatches)
             }
         } else {
-            RecentPageContent(ritualOverlay: nil)
+            RecentPageContent(ritualOverlay: nil, onImportHeldBatches: onImportHeldBatches, onDiscardHeldBatches: onDiscardHeldBatches)
         }
     }
 }
 
 private struct RecentPageContent: View {
     let ritualOverlay: PhoneRecentRitualOverlay?
+    let onImportHeldBatches: () -> Void
+    let onDiscardHeldBatches: (Set<String>) -> Void
     @Environment(ChapterShelf.self) private var shelf
     @Environment(PhoneStatus.self) private var status
     @Environment(PhoneActions.self) private var actions
+    @Environment(ShareExtensionInbox.self) private var shareInbox: ShareExtensionInbox?
     @Environment(PhoneRouter.self) private var router
     @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(PhonePeople.self) private var people: PhonePeople?
@@ -58,6 +63,8 @@ private struct RecentPageContent: View {
     @State private var writingDayGroup: RecentDayGroup?
     @State private var browsingDayGroup: RecentDayGroup?
     @State private var pendingDaySheetPhoto: RecentLocalPhoto?
+    @State private var confirmsHeldDiscard = false
+    @State private var heldBatchIDsAwaitingDiscard: Set<String> = []
 
     var body: some View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
@@ -134,6 +141,29 @@ private struct RecentPageContent: View {
         .foregroundStyle(Paper.ink)
         .navigationTitle("Recent")
         .navigationBarTitleDisplayMode(.large)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let inbox = shareInbox, !inbox.heldBatchIDs.isEmpty {
+                heldShareBanner
+                    .padding(.horizontal, PhoneMetrics.screenInset)
+                    .padding(.top, 6)
+                    .padding(.bottom, 4)
+            }
+        }
+        .confirmationDialog(
+            String(localized: "Discard these photos?", table: "Recent"),
+            isPresented: $confirmsHeldDiscard,
+            titleVisibility: .visible
+        ) {
+            Button(String(localized: "Discard held photos", table: "Recent"), role: .destructive) {
+                onDiscardHeldBatches(heldBatchIDsAwaitingDiscard)
+                heldBatchIDsAwaitingDiscard = []
+            }
+            Button(String(localized: "Keep these photos", table: "Recent"), role: .cancel) {
+                heldBatchIDsAwaitingDiscard = []
+            }
+        } message: {
+            Text(String(localized: "Only photos that have not been imported will be removed.", table: "Recent"))
+        }
         .task {
             await photosController.prepareIfNeeded()
         }
@@ -202,6 +232,30 @@ private struct RecentPageContent: View {
             }
             .presentationDetents([.medium, .large])
         }
+    }
+
+    private var heldShareBanner: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(String(localized: "These photos haven't been imported yet", table: "Recent"))
+                .font(PaperType.heading)
+                .foregroundStyle(Paper.ink)
+                .accessibilityIdentifier("recent.heldShare.title")
+            HStack(spacing: 10) {
+                PhoneActionButton(String(localized: "Import", table: "Recent"), kind: .prominent, size: .large, action: onImportHeldBatches)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("recent.heldShare.import")
+                PhoneActionButton(String(localized: "Discard held photos", table: "Recent"), kind: .plain, size: .large) {
+                    heldBatchIDsAwaitingDiscard = shareInbox?.heldBatchIDs ?? []
+                    confirmsHeldDiscard = true
+                }
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("recent.heldShare.discard")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .phoneCard(padding: 14)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("recent.heldShare.banner")
     }
 
     @ViewBuilder

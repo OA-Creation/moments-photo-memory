@@ -1,6 +1,7 @@
 // high-risk: sharing: drains App Group Share Extension inbox into SwiftData, shared previews and sync
 import Foundation
 import MomentsCore
+import Observation
 import SwiftData
 
 struct ShareExtensionDrainResult: Equatable, Sendable {
@@ -29,12 +30,37 @@ struct ShareExtensionDrainResult: Equatable, Sendable {
 /// Bridges the App Group `ShareExtensionQueue` into SwiftData, scrubbed
 /// `SharedPreviewFiles`, and daily sync.
 @MainActor
+@Observable
 final class ShareExtensionInbox {
     let queue: ShareExtensionQueue
+    private(set) var heldBatchIDs: Set<String> = []
     private var isDraining = false
     private var drainWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(rootURL: URL) { self.queue = ShareExtensionQueue(rootURL: rootURL) }
+
+    /// A batch is held when its saved library/share identity cannot authorize
+    /// its destination in the current session. Missing identities stay held.
+    func refreshHeldBatches(currentIdentity: ShareExtensionIdentity?) {
+        heldBatchIDs = Set(queue.pendingBatches().compactMap { batch in
+            guard let identity = batch.identity,
+                  identity.permits(batch.destination, current: currentIdentity) else { return batch.id }
+            return nil
+        })
+    }
+
+    /// Removes only pending directories currently classified as held. The
+    /// library and its imported photos are never touched.
+    func discardHeldBatches(ids: Set<String>? = nil, currentIdentity: ShareExtensionIdentity?) {
+        let held = queue.pendingBatches().filter { batch in
+            guard ids == nil || ids?.contains(batch.id) == true else { return false }
+            guard let identity = batch.identity,
+                  identity.permits(batch.destination, current: currentIdentity) else { return true }
+            return false
+        }
+        for batch in held { try? queue.removeBatch(id: batch.id) }
+        refreshHeldBatches(currentIdentity: currentIdentity)
+    }
 
     /// Resolves the live App Group inbox folder; returns `nil` in test processes
     /// or whenever `MomentsAppGroupIdentifier` is unset, empty, or unexpanded.

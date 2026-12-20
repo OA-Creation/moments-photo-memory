@@ -54,6 +54,7 @@ struct PhoneRootView: View {
                 .environment(session.people)
                 .environment(session.daily)
                 .environment(session.exportService)
+                .environment(session.shareInbox)
                 .environment(\.recentPeople, session.people.recentPeople)
                 .environment(\.writingSupplementary) { (photoID: String) in
                     session.actions.writingSupplementary(for: photoID)
@@ -147,8 +148,12 @@ private struct PhoneSessionView: View {
                 .onChange(of: session.status.sharedTripIDs) { (_: Set<String>, _: Set<String>) in
                     session.syncSharedChapterIDs()
                 }
+                .onChange(of: session.status.connection) { (_: PhoneStatus.Connection, _: PhoneStatus.Connection) in
+                    session.refreshHeldShareBatches()
+                }
                 .onChange(of: session.sharing?.phase) { (_: SharingController.Phase?, _: SharingController.Phase?) in
                     session.syncSharedChapterIDs()
+                    session.publishShareInboxContext()
                 }
                 .onChange(of: session.sharing?.isOwnZoneActive) { (_: Bool?, active: Bool?) in
                     if active == true {
@@ -191,6 +196,7 @@ private struct PhoneSessionView: View {
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             if phase == .active {
                 session.askAgain()
+                session.refreshHeldShareBatches()
                 Task { await session.drainShareInbox() }
             }
         }
@@ -526,7 +532,10 @@ private struct PhoneSessionView: View {
     private func root(of tab: PhoneTab) -> some View {
         switch tab {
         case .recent:
-            RecentPage()
+            RecentPage(
+                onImportHeldBatches: { Task { await session.importHeldShareBatches() } },
+                onDiscardHeldBatches: { session.discardHeldShareBatches(ids: $0) }
+            )
         case .chapters:
             ChaptersPage()
                 .environment(\.chapterZoomNamespace, chapterZoomNamespace)
