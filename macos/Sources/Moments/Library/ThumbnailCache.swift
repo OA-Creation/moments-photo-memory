@@ -621,6 +621,31 @@ final class ThumbnailCache {
     /// `allowNetworkAccess` is enabled.
     nonisolated static let minimumSharpPhotoKitLongEdge = 300
 
+    /// Duplicate public IDs invalidate every shared-ID cache entry. Otherwise a
+    /// later unique row could inherit the pixels left by the other row.
+    func invalidateAmbiguousMediaIDs(_ ids: Set<String>) async {
+        guard !ids.isEmpty else { return }
+        if let directory {
+            _ = await Task.detached(priority: .utility) {
+                Self.removeFiles(in: directory, redo: ids, ifSavedBefore: [:])
+            }.value
+        }
+        editions.bump(ids)
+        bestVariantByID.withLock { map in
+            for id in ids { map.removeValue(forKey: id) }
+        }
+    }
+
+    /// For a non-unique media ID, neither the cache nor a preview or binding
+    /// looked up by ID can establish which row supplied the pixels.
+    func uncachedOriginal(localIdentifier: String?, bookmark: Data?, width: Int, height: Int) async -> CGImage? {
+        guard localIdentifier != nil || bookmark != nil else { return nil }
+        let photoKit = localIdentifier != nil && photos?.authorizationStatus.canRead == true ? photos : nil
+        let original = ThumbnailSource(id: "", photosLocalIdentifier: localIdentifier, bookmark: bookmark)
+        return await Self.load(source: original, photos: photoKit, diskURL: nil,
+                               width: width, height: height, writes: false)?.image
+    }
+
     func image(for item: MediaItem, width: Int, height: Int) async -> ThumbnailImage? {
         await image(for: ThumbnailSource(item: item), width: width, height: height)
     }

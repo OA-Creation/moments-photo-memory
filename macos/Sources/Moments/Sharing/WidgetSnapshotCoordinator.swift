@@ -26,7 +26,8 @@ final class WidgetSnapshotCoordinator {
     private let writer: WidgetSnapshotWriter; private var authorNamesDefaults: UserDefaults
     private let minimumInterval: TimeInterval
     private let now: @Sendable () -> Date; private let calendar: @Sendable () -> Calendar
-    private let thumbnailLoader: @Sendable (ThumbnailSource) async -> CGImage?
+    private let thumbnailLoader: (@Sendable (ThumbnailSource) async -> CGImage?)?
+    private let thumbnailCache: ThumbnailCache?
     private var container: ModelContainer?; private var debouncer: WidgetRefreshDebouncer?
     private var configGeneration: UInt64 = 0; private var nextRefreshID: UInt64 = 0
     private var activeRefresh: (id: UInt64, task: Task<Bool, Never>)?
@@ -38,11 +39,13 @@ final class WidgetSnapshotCoordinator {
         minimumInterval: TimeInterval = WidgetRefreshDebouncer.defaultMinimumInterval,
         now: @escaping @Sendable () -> Date = { Date() },
         calendar: @escaping @Sendable () -> Calendar = { .autoupdatingCurrent },
+        thumbnailCache: ThumbnailCache? = nil,
         thumbnailLoader: (@Sendable (ThumbnailSource) async -> CGImage?)? = nil
     ) {
         self.writer = writer; self.authorNamesDefaults = authorNamesDefaults
         self.minimumInterval = minimumInterval; self.now = now; self.calendar = calendar
-        self.thumbnailLoader = thumbnailLoader ?? { await Self.defaultThumbnailLoader($0) }
+        self.thumbnailLoader = thumbnailLoader
+        self.thumbnailCache = thumbnailCache
     }
 
     func configure(container: ModelContainer, authorNamesDefaults: UserDefaults? = nil, triggerInitialRefresh: Bool = true) {
@@ -140,27 +143,37 @@ final class WidgetSnapshotCoordinator {
         }
         let built = await withTaskCancellationHandler { await buildTask.value } onCancel: { buildTask.cancel() }
         guard !Task.isCancelled else { return false }
+        if loader == nil, !built.ambiguousIDs.isEmpty {
+            await (thumbnailCache ?? .shared).invalidateAmbiguousMediaIDs(built.ambiguousIDs)
+        }
         var loadedImages: [String: CGImage] = [:]
-        for (pid, src) in built.sourcesByPhotoID {
+        for (pid, request) in built.sourcesByPhotoID {
             guard !Task.isCancelled else { return false }
-            if let cg = await loader(src) { loadedImages[pid] = cg }
+            if let loader {
+                loadedImages[pid] = await loader(request.source)
+            } else {
+                loadedImages[pid] = await loadDefaultThumbnail(request)
+            }
         }
         guard !Task.isCancelled else { return false }
         // Re-encode stripped 4:3 JPEGs and write App Group files strictly off main thread.
         let writeTask = Task.detached(priority: .utility) { () -> Bool in
             var thumbs: [String: Data] = [:]
+            var filenames: [String: String] = [:]
             for (pid, cg) in loadedImages {
                 guard !Task.isCancelled else { return false }
-                if let name = WidgetSnapshotBuilder.thumbnailFilename(forPhotoID: pid),
-                   let jpeg = WidgetSnapshotWriter.prepareThumbnailJPEGData(from: cg) { thumbs[name] = jpeg }
+                if let request = built.sourcesByPhotoID[pid],
+                   let jpeg = WidgetSnapshotWriter.prepareThumbnailJPEGData(from: cg) {
+                    thumbs[request.filename] = jpeg
+                    filenames[pid] = request.filename
+                }
             }
             guard !Task.isCancelled else { return false }
-            let available = Set(thumbs.keys)
             let snapshot = WidgetSnapshotBuilder.build(
                 photos: built.selectedInputs, myDisplayName: myRaw, partnerDisplayName: partnerRaw,
                 defaultMyName: defaultMy, defaultPartnerName: defaultPartner,
                 now: currentNow, calendar: currentCalendar, privacyPolicy: policy,
-                thumbnailFilenameForPhotoID: { id in WidgetSnapshotBuilder.thumbnailFilename(forPhotoID: id).flatMap { available.contains($0) ? $0 : nil } }
+                thumbnailFilenameForPhotoID: { filenames[$0] }
             )
             return writer.write(snapshot: snapshot, thumbnailDataByFilename: thumbs, expectedEpoch: writeEpoch)
         }
@@ -193,8 +206,25 @@ final class WidgetSnapshotCoordinator {
         }
     }
 
+    private struct ThumbnailRequest: Sendable {
+        let source: ThumbnailSource
+        let filename: String
+        let originalOnly: Bool
+    }
+
+    // An older entry may still read its filename after a new snapshot wins.
+    // Keep the persistent identifier private and give each row its own path.
+    nonisolated static func thumbnailFilename(for row: PersistentIdentifier) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(row) else { return nil }
+        return "thumb-\(SharedPreview.sha256(data)).jpg"
+    }
+
     private struct BuiltInputs: Sendable {
-        let selectedInputs: [WidgetSnapshotBuilder.PhotoInput]; let sourcesByPhotoID: [String: ThumbnailSource]
+        let selectedInputs: [WidgetSnapshotBuilder.PhotoInput]
+        let sourcesByPhotoID: [String: ThumbnailRequest]
+        let ambiguousIDs: Set<String>
     }
 
     private nonisolated static func buildSnapshotInputs(
@@ -288,8 +318,23 @@ final class WidgetSnapshotCoordinator {
         )
         var selectedIDs = Set(preview.onThisDay.map(\.photoID))
         if let pid = preview.latestFromPartner?.photoID { selectedIDs.insert(pid) }
-        let sources = Dictionary(selectedIDs.compactMap { pid in resolvedItems.first(where: { $0.id == pid }).map { (pid, ThumbnailSource(item: $0)) } }, uniquingKeysWith: { first, _ in first })
-        return BuiltInputs(selectedInputs: selectedIDs.compactMap { inputByID[$0] }, sourcesByPhotoID: sources)
+        // Check even linked selections. Deleted rows can still have cached
+        // pixels, and a failed lookup cannot prove uniqueness.
+        let rows = Dictionary(grouping: ChunkedFetch.items(withIDs: selectedIDs, context: context), by: \.id)
+        var sources: [String: ThumbnailRequest] = [:]
+        var ambiguousIDs = Set<String>()
+        for pid in selectedIDs {
+            guard let item = itemsByID[pid], let filename = thumbnailFilename(for: item.persistentModelID) else { continue }
+            let unique = rows[pid]?.count == 1 && rows[pid]?.first?.persistentModelID == item.persistentModelID
+            if !unique { ambiguousIDs.insert(pid) }
+            let source = unique ? ThumbnailSource(item: item) : ThumbnailSource(
+                id: pid, photosLocalIdentifier: item.photosLocalIdentifier, bookmark: item.originalBookmarkData,
+                isOwnPhoto: SyncModelCoding.isOwnPhoto(item)
+            )
+            sources[pid] = ThumbnailRequest(source: source, filename: filename, originalOnly: !unique)
+        }
+        return BuiltInputs(selectedInputs: selectedIDs.compactMap { inputByID[$0] },
+                           sourcesByPhotoID: sources, ambiguousIDs: ambiguousIDs)
     }
 
     /// City-level name only (`PlaceKind.city`) so lock-screen summaries never leak spot/street names.
@@ -302,14 +347,15 @@ final class WidgetSnapshotCoordinator {
         return nil
     }
 
-    private nonisolated static func defaultThumbnailLoader(_ source: ThumbnailSource) async -> CGImage? {
-        await loadDefaultThumbnail(source)
-    }
-
-    private static func loadDefaultThumbnail(_ source: ThumbnailSource) async -> CGImage? {
-        guard let image = await ThumbnailCache.shared.image(
-            for: source, width: WidgetSnapshotWriter.maxThumbnailDimension,
-            height: (WidgetSnapshotWriter.maxThumbnailDimension * 3) / 4, allowNetworkAccess: false, priority: .utility
+    private func loadDefaultThumbnail(_ request: ThumbnailRequest) async -> CGImage? {
+        let cache = thumbnailCache ?? .shared
+        let width = WidgetSnapshotWriter.maxThumbnailDimension, height = width * 3 / 4
+        if request.originalOnly {
+            return await cache.uncachedOriginal(localIdentifier: request.source.photosLocalIdentifier,
+                                                bookmark: request.source.bookmark, width: width, height: height)
+        }
+        guard let image = await cache.image(
+            for: request.source, width: width, height: height, allowNetworkAccess: false, priority: .utility
         ) else { return nil }
         #if os(macOS)
         return image.cgImage(forProposedRect: nil, context: nil, hints: nil)

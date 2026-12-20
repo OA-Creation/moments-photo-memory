@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
 import MomentsCore
 import SwiftData
 import XCTest
@@ -45,7 +46,7 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
     }
 
     private struct LegacyInputs: Sendable {
-        let selectedInputs: [WidgetSnapshotBuilder.PhotoInput]; let sourcesByPhotoID: [String: ThumbnailSource]
+        let selectedInputs: [WidgetSnapshotBuilder.PhotoInput]; let filenames: [String: String]
     }
 
     private nonisolated static func legacyBuildSnapshotInputs(
@@ -114,8 +115,8 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         )
         var selectedIDs = Set(preview.onThisDay.map(\.photoID))
         if let pid = preview.latestFromPartner?.photoID { selectedIDs.insert(pid) }
-        let sources = Dictionary(selectedIDs.compactMap { pid in itemsByID[pid].map { (pid, ThumbnailSource(item: $0)) } }, uniquingKeysWith: { first, _ in first })
-        return LegacyInputs(selectedInputs: selectedIDs.compactMap { inputByID[$0] }, sourcesByPhotoID: sources)
+        let filenames = itemsByID.compactMapValues { WidgetSnapshotCoordinator.thumbnailFilename(for: $0.persistentModelID) }
+        return LegacyInputs(selectedInputs: selectedIDs.compactMap { inputByID[$0] }, filenames: filenames)
     }
 
     private nonisolated static func legacyStrictCoarseCity(of place: Place?) -> String? {
@@ -170,11 +171,10 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
                 policy: .init(hidePrivateTextOnLockScreen: true, alwaysHideTextOnLockScreen: writer.alwaysHideTextOnLockScreen),
                 partnerPrivateNames: partner.privateChapterNameLedger(), partnerSharedTripIDs: partner.syncedSharedTripIDs
             )
-            let available = Set(legacy.sourcesByPhotoID.keys)
             let original = WidgetSnapshotBuilder.build(
                 photos: legacy.selectedInputs, myDisplayName: "Ari", partnerDisplayName: "Lee", now: now, calendar: calendar,
                 privacyPolicy: .init(hidePrivateTextOnLockScreen: true, alwaysHideTextOnLockScreen: writer.alwaysHideTextOnLockScreen),
-                thumbnailFilenameForPhotoID: { id in available.contains(id) ? WidgetSnapshotBuilder.thumbnailFilename(forPhotoID: id) : nil }
+                thumbnailFilenameForPhotoID: { legacy.filenames[$0] }
             )
             let encoder = WidgetSnapshotStoreReader.makeEncoder()
             XCTAssertEqual(try Data(contentsOf: WidgetAppGroupChannel.snapshotURL(in: tempRoot)),
@@ -319,6 +319,134 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
             try context.save()
             try await check(linked: false)
         }
+    }
+
+    func testDuplicatePhotoIDsLoadOnlySelectedRowsPixelsAcrossCacheAndRefreshes() async throws {
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let calendar = utc
+        let now = utc.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 12))!
+        let past = utc.date(from: DateComponents(year: 2024, month: 12, day: 17, hour: 12))!
+        let redImage = try makeSolidTestImage(red: 0.95, blue: 0.02)
+        let blueImage = try makeSolidTestImage(red: 0.02, blue: 0.95)
+        let redURL = tempRoot.appendingPathComponent("private.jpg")
+        let blueURL = tempRoot.appendingPathComponent("partner.jpg")
+        try XCTUnwrap(WidgetSnapshotWriter.prepareThumbnailJPEGData(from: redImage)).write(to: redURL)
+        try XCTUnwrap(WidgetSnapshotWriter.prepareThumbnailJPEGData(from: blueImage)).write(to: blueURL)
+        let privatePhoto = MediaItem(id: "shared-public-id", captureDate: past, trip: Trip(id: "private", name: "Private"),
+                                     localDayKey: "2024-12-17")
+        privatePhoto.ownerAccountID = MomentsAccount.localID
+        privatePhoto.originalBookmarkData = try redURL.bookmarkData()
+        let partnerPhoto = MediaItem(id: privatePhoto.id, captureDate: past, trip: Trip(id: "shared", name: "Shared"),
+                                     localDayKey: "2024-12-17")
+        partnerPhoto.ownerAccountID = "partner"
+        partnerPhoto.originalBookmarkData = try blueURL.bookmarkData()
+        context.insert(privatePhoto)
+        context.insert(partnerPhoto)
+        context.insert(Favorite(isFavorite: true, mediaItem: privatePhoto))
+        try context.save()
+
+        let cache = ThumbnailCache(directory: tempRoot.appendingPathComponent("thumbnail-cache", isDirectory: true),
+                                   photos: nil)
+        let warmed = await cache.image(for: ThumbnailSource(item: privatePhoto), width: 600, height: 450)
+        XCTAssertNotNil(warmed)
+        let overwritten = await cache.image(for: ThumbnailSource(item: partnerPhoto), width: 600, height: 450)
+        XCTAssertNotNil(overwritten)
+        XCTAssertNotNil(cache.cachedImage(for: privatePhoto.id, width: 600, height: 450))
+        let writer = WidgetSnapshotWriter(containerURL: tempRoot.appendingPathComponent("widget-output", isDirectory: true),
+                                          defaults: defaults, defaultsSuiteName: defaultsSuiteName, reloadTimelines: {})
+        let coordinator = WidgetSnapshotCoordinator(writer: writer, authorNamesDefaults: authorDefaults,
+                                                    now: { now }, calendar: { calendar }, thumbnailCache: cache)
+        coordinator.configure(container: container, triggerInitialRefresh: false)
+        defer { coordinator.stop() }
+
+        func pixel(_ filename: String?, line: UInt = #line) throws -> (red: CGFloat, blue: CGFloat) {
+            let url = try XCTUnwrap(WidgetSnapshotStoreReader.thumbnailURL(filename: filename, in: try XCTUnwrap(writer.containerURL)), line: line)
+            let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil), line: line)
+            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil), line: line)
+            let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), line: line)
+            context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let bytes = context.data!.assumingMemoryBound(to: UInt8.self)
+            return (CGFloat(bytes[0]) / 255, CGFloat(bytes[2]) / 255)
+        }
+        func assertColor(_ filename: String?, red: Bool, line: UInt = #line) throws {
+            let color = try pixel(filename, line: line)
+            XCTAssertGreaterThan(red ? color.red : color.blue, 0.85, line: line)
+            XCTAssertLessThan(red ? color.blue : color.red, 0.12, line: line)
+        }
+
+        func refresh() async throws {
+            let wrote = await coordinator.refreshNow()
+            XCTAssertTrue(wrote)
+        }
+        try await refresh()
+        let first = try XCTUnwrap(writer.readSnapshot()?.onThisDay.first)
+        try assertColor(first.thumbnailFilename, red: true)
+
+        let note = Memory(text: "Partner note", author: .partner, mediaItem: partnerPhoto)
+        context.insert(note)
+        try context.save()
+        try await refresh()
+        let snapshot = try XCTUnwrap(writer.readSnapshot())
+        let second = try XCTUnwrap(snapshot.latestFromPartner)
+        XCTAssertEqual(second.memoryID, note.id)
+        XCTAssertEqual(second.tripID, "shared")
+        XCTAssertEqual(snapshot.onThisDay.count, 1)
+        XCTAssertEqual(snapshot.onThisDay.first?.isFavorite, false)
+        XCTAssertEqual(snapshot.onThisDay.first?.thumbnailFilename, second.thumbnailFilename)
+        XCTAssertNotEqual(first.thumbnailFilename, second.thumbnailFilename)
+        try assertColor(second.thumbnailFilename, red: false)
+        XCTAssertNil(WidgetSnapshotStoreReader.thumbnailURL(filename: first.thumbnailFilename, in: tempRoot.appendingPathComponent("widget-output")))
+
+        _ = await cache.image(for: ThumbnailSource(item: privatePhoto), width: 600, height: 450)
+        cache.dropMemoryForProbe()
+        XCTAssertNil(cache.cachedImage(for: privatePhoto.id, width: 600, height: 450))
+        let files = try FileManager.default.contentsOfDirectory(atPath: tempRoot.appendingPathComponent("thumbnail-cache").path)
+        XCTAssertTrue(files.contains { $0.hasSuffix("-600x450.jpg") })
+        try await refresh()
+        let diskOnly = try XCTUnwrap(writer.readSnapshot()?.latestFromPartner)
+        XCTAssertEqual(diskOnly.thumbnailFilename, second.thumbnailFilename)
+        try assertColor(diskOnly.thumbnailFilename, red: false)
+
+        note.mediaItem = privatePhoto
+        try context.save()
+        try await refresh()
+        let changedWinner = try XCTUnwrap(writer.readSnapshot()?.latestFromPartner)
+        try assertColor(changedWinner.thumbnailFilename, red: true)
+        XCTAssertNotEqual(changedWinner.thumbnailFilename, second.thumbnailFilename)
+        partnerPhoto.originalBookmarkData = nil
+        note.mediaItem = partnerPhoto
+        note.sealedUntilBothWritten = true
+        context.insert(Memory(text: "Detached reply", mediaID: partnerPhoto.id))
+        try context.save()
+        try await refresh()
+        let missing = try XCTUnwrap(writer.readSnapshot()?.latestFromPartner)
+        XCTAssertEqual(missing.memoryID, note.id)
+        XCTAssertTrue(missing.isBlindBoxMasked)
+        XCTAssertNil(missing.memorySnippet)
+        XCTAssertNil(missing.thumbnailFilename)
+        note.mediaItem = privatePhoto
+        context.delete(partnerPhoto)
+        try context.save()
+        try await refresh()
+        let uniqueAgain = try XCTUnwrap(writer.readSnapshot()?.latestFromPartner)
+        try assertColor(uniqueAgain.thumbnailFilename, red: true)
+        XCTAssertEqual(uniqueAgain.thumbnailFilename, changedWinner.thumbnailFilename)
+    }
+
+    private func makeSolidTestImage(red: CGFloat, blue: CGFloat) throws -> CGImage {
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let context = try XCTUnwrap(CGContext(data: nil, width: 240, height: 180, bitsPerComponent: 8,
+                                              bytesPerRow: 0, space: cs,
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(red: red, green: 0.02, blue: blue, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 240, height: 180))
+        return try XCTUnwrap(context.makeImage())
     }
 
     func testCoordinatorBuildsSnapshotRespectingBlindBoxCoarseCityAndOffMainThumbnails() async throws {
