@@ -196,6 +196,11 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         let favorite = Favorite(isFavorite: true, mediaItem: photo)
         let deleted = MediaItem(id: "deleted", title: "Removed")
         deleted.deletedAt = now
+        let duplicatePrivateTrip = Trip(id: "duplicate-private-trip", name: "Private duplicate chapter")
+        let duplicatePrivatePhoto = MediaItem(id: "photo", title: "Private duplicate", trip: duplicatePrivateTrip)
+        duplicatePrivatePhoto.ownerAccountID = MomentsAccount.localID
+        duplicatePrivatePhoto.photosLocalIdentifier = "duplicate-local-photo"
+        duplicatePrivatePhoto.photosCloudIdentifier = "duplicate-cloud-photo"
         context.insert(trip)
         context.insert(city)
         context.insert(place)
@@ -203,6 +208,8 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         context.insert(note)
         context.insert(favorite)
         context.insert(deleted)
+        context.insert(duplicatePrivateTrip)
+        context.insert(duplicatePrivatePhoto)
         for id in ["deleted", "missing"] {
             context.insert(Memory(id: id, text: "Unavailable", author: .partner, createdAt: now,
                                   updatedAt: now.addingTimeInterval(1), mediaID: id))
