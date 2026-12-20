@@ -154,8 +154,6 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(oldestDaily, origin.addingTimeInterval(3 * 86_400))
     }
 
-    /// Restoring the oldest of the kept "before restore" copies: saving the
-    /// current library first must not prune the very backup being restored.
     func testReplicaFullyReadsTheRestoredLibrary() async throws {
         try addItems(["restored-photo"])
         let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: origin)
@@ -178,6 +176,8 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertNil(replica.record(for: "newer-photo"))
     }
 
+    /// Restoring the oldest of the kept "before restore" copies: saving the
+    /// current library first must not prune the very backup being restored.
     func testRestoringTheOldestBeforeRestoreCopyKeepsIt() throws {
         try addItems(["synthetic-a"])
         let oldest = try LibraryBackup.makeBackup(.beforeRestore, location: location, defaults: defaults, now: origin)

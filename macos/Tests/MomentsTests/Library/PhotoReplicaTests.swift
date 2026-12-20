@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftData
 import XCTest
 @testable import Moments
@@ -854,6 +855,18 @@ final class PhotoReplicaTests: XCTestCase {
         XCTAssertNil(replica.snapshot())
         XCTAssertFalse(replica.isCurrent, "the partially reconciled revision must not publish while the held read is running")
         XCTAssertTrue(additions.contains { replica.record(for: $0.id) == nil }, "the in-flight read predates at least some saved rows")
+        // Hold the follow-up too, so the first swap alone cannot pass the test.
+        withObservationTracking {
+            _ = replica.generation
+        } onChange: {
+            MainActor.assumeIsolated { replica.holdsReads = true }
+        }
+        replica.holdsReads = false
+        ready = await waitUntil { replica.heldReads > held + 1 }
+        XCTAssertTrue(ready)
+        XCTAssertFalse(replica.isCurrent)
+        XCTAssertNil(replica.snapshot())
+        XCTAssertNil(replica.photosSnapshot())
         replica.holdsReads = false
         ready = await waitUntil(timeout: 10) { () -> Bool in
             replica.isCurrent && additions.allSatisfy { replica.record(for: $0.id) != nil }
