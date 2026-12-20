@@ -2017,15 +2017,14 @@ public final class SyncCoordinator {
     public func arrival(
         of serverRecord: SyncRecord,
         circleID: String? = nil,
-        circleName: String? = nil,
-        retryingFailedArrival: Bool = false
+        circleName: String? = nil
     ) -> SyncArrival? {
         guard serverRecord.type.spaces.contains(space) else { return nil }
         // Words this build cannot read yet are announced by the updated one.
         if let formats, SyncFormat.format(of: serverRecord) > formats.reads { return nil }
         let record = accounts.fromWire(decodeID(serverRecord))
         if isIgnored(record.key) { return nil }
-        let known = !retryingFailedArrival && (state.hasBase(for: record.key) || local.record(for: record.key) != nil)
+        let known = state.hasBase(for: record.key) || local.record(for: record.key) != nil
         if record.type == .dailyMoment || record.type == .dailyReply {
             let memberNames: [String: String] = circleID.map { id in
                 let raw = local.record(for: SyncRecordKey(.circleMeta, id))?.fields["memberNamesJSON"]?.stringValue

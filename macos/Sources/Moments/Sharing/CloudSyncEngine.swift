@@ -165,14 +165,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let stateFolder: URL
         let capsuleOpenedIDsRecordName: String?
         let state: SyncStateStore
-        var failedArrivals: Set<SyncRecordKey>
-
-        func clearFailedArrivals() throws {
-            guard !failedArrivals.isEmpty else { return }
-            failedArrivals.removeAll()
-            try state.saveFailedArrivals([])
-        }
-
+        // A failed apply may already have inserted a row. Remember its
+        // candidate for the in-process retry without changing the server base.
+        var failedArrivals: [SyncRecordKey: SyncArrival] = [:]
         let coordinator: SyncCoordinator
         let phonePushOnly: Bool
         let isPartner: Bool
@@ -387,7 +382,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.stateFolder = registration.stateFolder
             self.capsuleOpenedIDsRecordName = capsuleOpenedIDsRecordName
             self.state = state
-            self.failedArrivals = state.loadFailedArrivals()
             self.coordinator = coordinator
             self.phonePushOnly = registration.phonePushOnly
             self.isPartner = registration.isPartner
@@ -449,7 +443,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let zoneID: CKRecordZone.ID
         let key: SyncRecordKey
         let arrival: SyncArrival
-        let retrying: Bool
     }
     private var queuedFetchArrivals: [PendingArrival] = []
 
@@ -983,7 +976,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     @discardableResult
     func unregisterCircleSlot(zoneID: CKRecordZone.ID, forgetState: Bool = false) throws -> Bool {
         guard let slot = slotsByZoneID[zoneID], case .circle = slot.kind else { return false }
-        try slot.clearFailedArrivals()
+        slot.failedArrivals.removeAll()
         if forgetState {
             try clearSlotRuntimeAndState(slot)
         } else {
@@ -2756,7 +2749,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         previewPresenceToken = nil
         for slot in slots {
             if isScaleEnabled, !libraryOwesASave { try? slot.coordinator.flush(force: true) }
-            try slot.clearFailedArrivals()
+            slot.failedArrivals.removeAll()
             slot.troubles.signedOut()
             try slot.state.clearEngineState(for: scope)
         }
@@ -3662,8 +3655,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var touchedCircleMeta = false
         var touchedCircleMetaDeletion = false
         var applyError: Error?
-        var changedRetries = Set<CKRecordZone.ID>()
-        var completedRetries: [CKRecordZone.ID: Set<SyncRecordKey>] = [:]
         let batchLookupRecords = modifications.compactMap { ckRecord -> SyncRecord? in
             guard let slot = slotsByZoneID[ckRecord.recordID.zoneID],
                   let type = SyncWireNames.decode(recordTypeName: ckRecord.recordType, in: slot.space),
@@ -3730,12 +3721,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 guard inboundRecordMatchesSlot(record, slot: slot) else { continue }
                 let wireID = record.fields[SyncSchema.idField]?.stringValue ?? record.id
                 let localKey = SyncRecordKey(record.type, accounts.localID(wireID, type: record.type))
-                let retrying = slot.failedArrivals.contains(localKey)
-                    && completedRetries[slot.zoneID]?.contains(localKey) != true
                 var pendingArrival: SyncArrival?
-                // A retry was already eligible before the restart. During the
-                // initial fetch only that record can bypass the history gate.
-                if (slot.announcesArrivals || (retrying && !slot.status.catchingUp)), !slot.arrivalsSuppressed {
+                if slot.announcesArrivals, !slot.arrivalsSuppressed {
                     let isDailyRecord = record.type == .dailyMoment || record.type == .dailyReply
                     let allowsDaily = isDailyCirclesEnabled
                     var circleID: String? = nil
@@ -3749,9 +3736,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     let canAnnounce = (slot.kind == .partnerShared && (!isDailyRecord || allowsDaily) && (!record.type.isVoiceMemoryType || isVoiceMemoriesEnabled))
                         || (allowsDaily && isDailyRecord && slot.space == .circle && circleStillExists)
                     if canAnnounce {
-                        pendingArrival = slot.coordinator.arrival(
-                            of: record, circleID: circleID, circleName: circleName, retryingFailedArrival: retrying
-                        )
+                        pendingArrival = slot.failedArrivals[localKey]
+                            ?? slot.coordinator.arrival(of: record, circleID: circleID, circleName: circleName)
                     }
                 }
                 if record.type == .circleMeta {
@@ -3772,18 +3758,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 if let recordError = store.takeApplyError() {
                     applyError = recordError
-                    // A partial row can survive saveLocal. An identical retry
-                    // must run the applier again instead of taking the echo path.
-                    slot.state.removeBase(localKey)
-                    if pendingArrival != nil, slot.failedArrivals.insert(localKey).inserted {
-                        changedRetries.insert(slot.zoneID)
-                    }
+                    if let pendingArrival { slot.failedArrivals[localKey] = pendingArrival }
                 } else {
-                    if retrying { completedRetries[slot.zoneID, default: []].insert(localKey) }
+                    slot.failedArrivals[localKey] = nil
                     if let pendingArrival {
-                        arrivals.append(PendingArrival(
-                            zoneID: slot.zoneID, key: localKey, arrival: pendingArrival, retrying: retrying
-                        ))
+                        arrivals.append(PendingArrival(zoneID: slot.zoneID, key: localKey, arrival: pendingArrival))
                     }
                 }
                 if slot.kind == .partnerShared, !slot.phonePushOnly, record.type == .dailyMoment,
@@ -3850,9 +3829,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             if !isVoiceMemoriesEnabled && type.isVoiceMemoryType { continue }
             if !slot.failedArrivals.isEmpty,
-               let key = slot.coordinator.localKey(type: type, recordName: deletion.id.recordName),
-               slot.failedArrivals.remove(key) != nil {
-                changedRetries.insert(slot.zoneID)
+               let key = slot.coordinator.localKey(type: type, recordName: deletion.id.recordName) {
+                slot.failedArrivals[key] = nil
             }
             let deletedVoiceID: String? = (type == .voiceMemory)
                 ? slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id
@@ -3911,31 +3889,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             )) != nil
         }
         fetchedBatches += 1
-        // Persist retry intent before a partial insert can become visible.
-        do {
-            for id in changedRetries {
-                guard let slot = slotsByZoneID[id] else { continue }
-                try slot.state.saveFailedArrivals(slot.failedArrivals)
-            }
-        } catch {
-            libraryOwesASave = true
-            noteLocalFailure(error, applying: true)
-            return false
-        }
         let saved = saveLocal()
-        if saved {
-            for (id, completed) in completedRetries {
-                guard let slot = slotsByZoneID[id] else { continue }
-                let remaining = slot.failedArrivals.subtracting(completed)
-                do {
-                    try slot.state.saveFailedArrivals(remaining)
-                    slot.failedArrivals = remaining
-                } catch {
-                    applyError = error
-                    arrivals.removeAll { $0.zoneID == id && completed.contains($0.key) }
-                }
-            }
-        }
         if saved, let voiceAudioRoot, !deletedVoiceIDs.isEmpty {
             VoiceAudioStore.removeAudioFiles(voiceIDs: deletedVoiceIDs, bucket: nil, in: voiceAudioRoot)
         }
@@ -4023,7 +3977,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard !isBatchingArrivals, !queuedFetchArrivals.isEmpty else { return }
         let eligible = queuedFetchArrivals.compactMap { entry -> SyncArrival? in
             guard let slot = slotsByZoneID[entry.zoneID],
-                  slot.announcesArrivals || (entry.retrying && !slot.status.catchingUp),
+                  slot.announcesArrivals,
                   !slot.arrivalsSuppressed else { return nil }
             if case .circle(let id) = slot.kind {
                 guard isDailyCirclesEnabled, slot.coordinator.hasLocalCircle(id: id) else { return nil }
@@ -5846,6 +5800,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func testSetInjectApplyError(_ handler: (@Sendable () -> Error?)?) {
         store.injectApplyError = handler
+    }
+
+    func testSeedFailedArrival(_ key: SyncRecordKey, zoneID: CKRecordZone.ID) {
+        slotsByZoneID[zoneID]?.failedArrivals[key] = SyncArrival(
+            kind: .dailyMoment, recordID: key.id, memoryID: nil, text: ""
+        )
+    }
+
+    func testHasFailedArrival(_ key: SyncRecordKey, zoneID: CKRecordZone.ID) -> Bool {
+        slotsByZoneID[zoneID]?.failedArrivals[key] != nil
     }
 
     func testSetInjectApplyErrorAfterWork(_ handler: (@Sendable () -> Error?)?) {

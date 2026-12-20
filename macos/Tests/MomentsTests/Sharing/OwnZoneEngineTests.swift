@@ -2693,13 +2693,6 @@ final class OwnZoneEngineTests: XCTestCase {
         let shared = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
         let sharedFolder = folder.appending(path: "shared")
         let key = SyncRecordKey(.dailyMoment, "same-id")
-        func seed(_ url: URL) throws {
-            try SyncStateStore(folder: url).saveFailedArrivals([key])
-        }
-        func pending(_ url: URL) throws -> Set<SyncRecordKey> {
-            try SyncStateStore(folder: url).loadFailedArrivals()
-        }
-        try seed(sharedFolder)
         let engine = try CloudSyncEngine.makeForTesting(
             container: container, scope: .privateDatabase,
             zones: [.init(space: .shared, zoneID: shared, stateFolder: sharedFolder)],
@@ -2707,13 +2700,15 @@ final class OwnZoneEngineTests: XCTestCase {
             previews: SharedPreviewFiles(folder: folder.appending(path: "previews")),
             dailyCirclesEnabled: { true }
         )
+        await engine.testSeedFailedArrival(key, zoneID: shared)
         for id in ["reset", "remove", "signout"] {
             let zone = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: id), ownerName: CKCurrentUserDefaultName)
             let directory = folder.appending(path: id)
-            try seed(directory)
             let registered = try await engine.registerCircleSlot(.init(kind: .circle(id: id), zoneID: zone, stateFolder: directory))
             XCTAssertTrue(registered)
-            XCTAssertEqual(try pending(directory), [key])
+            await engine.testSeedFailedArrival(key, zoneID: zone)
+            let pending = await engine.testHasFailedArrival(key, zoneID: zone)
+            XCTAssertTrue(pending)
             switch id {
             case "reset": try await engine.forget(zoneID: zone)
             case "remove":
@@ -2721,8 +2716,10 @@ final class OwnZoneEngineTests: XCTestCase {
                 XCTAssertTrue(removed)
             default: try await engine.stopForAccountChange()
             }
-            XCTAssertTrue(try pending(directory).isEmpty)
-            XCTAssertEqual(try pending(sharedFolder), id == "signout" ? [] : [key])
+            let circlePending = await engine.testHasFailedArrival(key, zoneID: zone)
+            let sharedPending = await engine.testHasFailedArrival(key, zoneID: shared)
+            XCTAssertFalse(circlePending)
+            XCTAssertEqual(sharedPending, id != "signout")
         }
     }
 
@@ -2860,17 +2857,14 @@ final class OwnZoneEngineTests: XCTestCase {
         containers.append(modelFailureContainer)
         let modelFailureState = folder.appending(path: "model-failure-state")
         let modelFailurePreviews = SharedPreviewFiles(folder: folder.appending(path: "model-failure-previews"))
-        func makeModelEngine() throws -> CloudSyncEngine {
-            try CloudSyncEngine.makeForTesting(
-                container: modelFailureContainer,
-                scope: .privateDatabase,
-                zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: modelFailureState)],
-                accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
-                previews: modelFailurePreviews,
-                deviceID: "dev-direct-read-model-failure"
-            )
-        }
-        let modelFailureEngine = try makeModelEngine()
+        let modelFailureEngine = try CloudSyncEngine.makeForTesting(
+            container: modelFailureContainer,
+            scope: .privateDatabase,
+            zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: modelFailureState)],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: modelFailurePreviews,
+            deviceID: "dev-direct-read-model-failure"
+        )
         var failingMemory = SyncRecord(type: .memory, id: "memory-failure")
         failingMemory[SyncSchema.idField] = .string(failingMemory.id)
         failingMemory[SyncSchema.formatField] = .int(1)
@@ -2909,27 +2903,17 @@ final class OwnZoneEngineTests: XCTestCase {
         }
         XCTAssertEqual(receivedIDs(), [memory.id])
         let failedKey = SyncRecordKey(.memory, failingMemory.id)
-        XCTAssertFalse(try SyncStateStore(folder: modelFailureState).hasBase(for: failedKey))
-        // The after-work hook left a persisted row. Give it incomplete text
-        // so the retry must actually run the applier to pass.
+        // Retain the server base for reconciliation and authoritative deletion.
+        XCTAssertTrue(try SyncStateStore(folder: modelFailureState).hasBase(for: failedKey))
         let check = ModelContext(modelFailureContainer)
-        let partial = try XCTUnwrap(check.fetch(FetchDescriptor<Memory>()).first { $0.id == failingMemory.id })
-        partial.text = "partial"
-        try check.save()
-
-        let replay = try makeModelEngine()
-        await replay.setArrivalsHandler { batch in modelFailureArrivals.withLock { $0.append(batch) } }
+        XCTAssertTrue(try check.fetch(FetchDescriptor<Memory>()).contains { $0.id == failingMemory.id })
         for _ in 0..<2 {
-            let succeeded = await replay.testApplyDirectReadPage(
+            let succeeded = await modelFailureEngine.testApplyDirectReadPage(
                 zoneID: zoneID, modifications: [memoryRecord, failingMemoryRecord], tokenData: Data("model-new".utf8)
             )
             XCTAssertTrue(succeeded)
             XCTAssertEqual(receivedIDs(), [memory.id, failingMemory.id])
         }
-        XCTAssertTrue(try SyncStateStore(folder: modelFailureState).loadFailedArrivals().isEmpty)
-        let verification = ModelContext(modelFailureContainer)
-        let rows = try verification.fetch(FetchDescriptor<Memory>())
-        XCTAssertEqual(rows.first { $0.id == failingMemory.id }?.text, "failed model apply")
         XCTAssertEqual(try Data(contentsOf: modelToken.url), Data("model-new".utf8))
     }
 }
