@@ -8,11 +8,6 @@ import MomentsCore
 final class RecentlyDeletedTests: XCTestCase {
     private let day: TimeInterval = 86_400
 
-    private final class ContextBox: @unchecked Sendable {
-        let context: ModelContext
-        init(_ context: ModelContext) { self.context = context }
-    }
-
     // MARK: Migration
 
     func testFrozenV7StoreOpensWithDeletionFieldsEmpty() throws {
@@ -280,8 +275,12 @@ final class RecentlyDeletedTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: preview.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: audio.path))
 
-        let box = ContextBox(context)
-        try await Task.detached { try box.context.save() }.value
+        try await Task.detached {
+            let background = ModelContext(container)
+            let persisted = try background.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == "background-purge" })).first
+            if let persisted { background.delete(persisted) }
+            try background.save()
+        }.value
         let cleanupObserved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             !FileManager.default.fileExists(atPath: preview.path)
                 && !FileManager.default.fileExists(atPath: audio.path)
@@ -295,6 +294,7 @@ final class RecentlyDeletedTests: XCTestCase {
         XCTAssertTrue(PhotosRemovedInMoments.identifiers().contains("background-photos-id"))
         XCTAssertFalse(PhotosDeletedWithPhotos.identifiers().contains("background-photos-id"))
 
+        context.rollback()
         try Data([4]).write(to: preview)
         try Data([5]).write(to: audio)
         try Data([6]).write(to: thumbnail)

@@ -14,39 +14,35 @@ enum RecentlyDeleted {
     static let retention: TimeInterval = TimeInterval(retentionDays) * 86_400
 
     // A failed purge stays in the editing context for Try Again or autosave.
-    // Never retain that context or run cleanup after a rollback and unrelated save.
+    // Match saved row identifiers so rollback and unrelated saves cannot clean it.
     private struct PendingCleanup {
-        weak var context: ModelContext?
         let photos: Set<PersistentIdentifier>
+        var deleted: Set<PersistentIdentifier>
         let finish: @MainActor () -> Void
-    }
-
-    private struct SavedDeletion: @unchecked Sendable {
-        let context: ModelContext
-        let deleted: Set<PersistentIdentifier>
     }
 
     @MainActor private static var pending: [PendingCleanup] = []
     @MainActor private static let saveObserver = NotificationCenter.default.addObserver(
         forName: ModelContext.didSave, object: nil, queue: nil
     ) { note in
-        guard let context = note.object as? ModelContext else { return }
         let key = ModelContext.NotificationKey.deletedIdentifiers
         let value = note.userInfo?[key] ?? note.userInfo?[key.rawValue]
         let deleted = value as? Set<PersistentIdentifier> ?? Set(value as? [PersistentIdentifier] ?? [])
-        let event = SavedDeletion(context: context, deleted: deleted)
-        let deliver = { MainActor.assumeIsolated { didSave(event) } }
-        if Thread.isMainThread { deliver() }
-        else { DispatchQueue.main.async(execute: deliver) }
+        guard !deleted.isEmpty else { return }
+        if Thread.isMainThread { MainActor.assumeIsolated { didSave(deleted) } }
+        else { Task { @MainActor in didSave(deleted) } }
     }
 
     @MainActor
-    private static func didSave(_ event: SavedDeletion) {
-        let batch = pending.filter { $0.context === event.context }
-        pending.removeAll { $0.context == nil || $0.context === event.context }
-        for cleanup in batch where cleanup.photos.isSubset(of: event.deleted) {
-            cleanup.finish()
+    private static func didSave(_ deleted: Set<PersistentIdentifier>) {
+        var completed: [@MainActor () -> Void] = []
+        for index in pending.indices.reversed() {
+            pending[index].deleted.formUnion(deleted.intersection(pending[index].photos))
+            if pending[index].photos.isSubset(of: pending[index].deleted) {
+                completed.append(pending.remove(at: index).finish)
+            }
         }
+        completed.forEach { $0() }
     }
 
     /// Whether `accountID` added this photo and so may delete it.
@@ -178,6 +174,7 @@ enum RecentlyDeleted {
             return item.photosLocalIdentifier
         }
         let voiceIDs = voices.map(\.id)
+        let voiceRoot = VoiceAudioStore.rootFolder(in: VoiceAudioStore.defaultStoreFolderURL())
         let photoRows = Set(items.map(\.persistentModelID))
         for record in notes { context.delete(record) }
         for record in memberships { context.delete(record) }
@@ -203,13 +200,13 @@ enum RecentlyDeleted {
             if !voiceIDs.isEmpty {
                 VoiceAudioStore.removeAudioFiles(
                     voiceIDs: voiceIDs,
-                    in: VoiceAudioStore.rootFolder(in: VoiceAudioStore.defaultStoreFolderURL())
+                    in: voiceRoot
                 )
             }
         }
         guard context.saveOrReport() else {
             _ = saveObserver
-            pending.append(PendingCleanup(context: context, photos: photoRows, finish: cleanup))
+            pending.append(PendingCleanup(photos: photoRows, deleted: [], finish: cleanup))
             return 0
         }
         cleanup()
