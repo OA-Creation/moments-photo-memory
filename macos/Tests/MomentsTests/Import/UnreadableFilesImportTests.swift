@@ -84,13 +84,21 @@ final class UnreadableFilesImportTests: XCTestCase {
         XCTAssertEqual(shotsLine.screenshots, 2)
         XCTAssertEqual(
             FolderImportStatusRows.leftOutText(shotsLine),
-            "“synthetic-shots” has only 2 screenshots, so nothing was imported."
+            localizedFixture(
+                english: "“synthetic-shots” has only 2 screenshots, so nothing was imported.",
+                german: "„synthetic-shots“ enthält nur 2 Bildschirmfotos, daher wurde nichts importiert.",
+                simplifiedChinese: "「synthetic-shots」里只有 2 张截图，没有导入。"
+            )
         )
         let junkLine: ImportController.Line.LeftOut = controller.line.leftOut[1]
         XCTAssertEqual(junkLine.unreadable.count, 5)
         XCTAssertEqual(
             FolderImportStatusRows.leftOutText(junkLine),
-            "None of the 5 files in “synthetic-junk” can be read (they aren't photos, or they're damaged), so nothing was imported."
+            localizedFixture(
+                english: "None of the 5 files in “synthetic-junk” can be read (they aren't photos, or they're damaged), so nothing was imported.",
+                german: "Keine der 5 Dateien in „synthetic-junk“ lässt sich lesen (sie sind keine Fotos oder beschädigt), daher wurde nichts importiert.",
+                simplifiedChinese: "「synthetic-junk」里的 5 个文件都读不了（不是照片，或者已经损坏），没有导入。"
+            )
         )
 
         // Said beside the summary of the import that left them out.
@@ -190,9 +198,20 @@ final class UnreadableFilesImportTests: XCTestCase {
         XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<MediaItem>()), 0, "nothing of it is in yet")
         XCTAssertEqual(
             FolderImportError.folderGone(name: "synthetic-away", diskNotConnected: false).localizedDescription,
-            "The folder is no longer where it was"
+            localizedFixture(
+                english: "The folder is no longer where it was",
+                german: "Der Ordner ist nicht mehr da, wo er war",
+                simplifiedChinese: "文件夹不在原来的位置了"
+            )
         )
-        XCTAssertEqual(FolderImportError.folderGone(name: "synthetic-away", diskNotConnected: true).localizedDescription, "Disk not connected")
+        XCTAssertEqual(
+            FolderImportError.folderGone(name: "synthetic-away", diskNotConnected: true).localizedDescription,
+            localizedFixture(
+                english: "Disk not connected",
+                german: "Datenträger nicht verbunden",
+                simplifiedChinese: "磁盘未连接"
+            )
+        )
 
         // Tried again while it is still away: the same reason, not a file
         // that could not be opened.
@@ -219,11 +238,26 @@ final class UnreadableFilesImportTests: XCTestCase {
         var line = ImportController.Line()
         _ = line.add([(job: .folder(URL(fileURLWithPath: "/synthetic/a")), name: "a")])
         _ = line.finish(count: 30, alreadyThere: 0, itemIDs: [], screenshots: 7)
+        XCTAssertEqual(line.importedCount, 30)
+        XCTAssertEqual(line.screenshotCount, 7)
+        let withSkippedScreenshots: String = localizedFixture(
+            english: "Imported 30 photos · 7 screenshots skipped",
+            german: "30 Fotos importiert · 7 Bildschirmfotos übersprungen",
+            simplifiedChinese: "导入了 30 张 · 跳过了 7 张截图"
+        )
+        let withoutSkippedScreenshots: String = localizedFixture(
+            english: "Imported 30 photos",
+            german: "30 Fotos importiert",
+            simplifiedChinese: "导入了 30 张"
+        )
         XCTAssertEqual(
             FolderImportStatusRows.summary(line.imported, count: line.importedCount, alreadyThere: 0, screenshots: line.screenshotCount),
-            "Imported 30 photos · 7 screenshots skipped"
+            withSkippedScreenshots
         )
-        XCTAssertEqual(FolderImportStatusRows.summary(line.imported, count: 30, alreadyThere: 0), "Imported 30 photos")
+        XCTAssertEqual(
+            FolderImportStatusRows.summary(line.imported, count: 30, alreadyThere: 0),
+            withoutSkippedScreenshots
+        )
     }
 
     func testAFolderOfUnreadableFilesAndScreenshotsSaysBoth() throws {
@@ -232,9 +266,15 @@ final class UnreadableFilesImportTests: XCTestCase {
         _ = line.add([(job: .folder(URL(fileURLWithPath: "/synthetic/junk")), name: "junk")])
         _ = line.finish(count: 0, alreadyThere: 0, itemIDs: [], screenshots: 3, unreadable: files)
         let leftOut: ImportController.Line.LeftOut = try XCTUnwrap(line.leftOut.first)
+        XCTAssertEqual(leftOut.unreadable, files)
+        XCTAssertEqual(leftOut.screenshots, 3)
         XCTAssertEqual(
             FolderImportStatusRows.leftOutText(leftOut),
-            "None of the 2 files in “junk” can be read (they aren't photos, or they're damaged), so nothing was imported · 3 screenshots skipped"
+            localizedFixture(
+                english: "None of the 2 files in “junk” can be read (they aren't photos, or they're damaged), so nothing was imported · 3 screenshots skipped",
+                german: "Keine der 2 Dateien in „junk“ lässt sich lesen (sie sind keine Fotos oder beschädigt), daher wurde nichts importiert · 3 Bildschirmfotos übersprungen",
+                simplifiedChinese: "「junk」里的 2 个文件都读不了（不是照片，或者已经损坏），没有导入 · 跳过了 3 张截图"
+            )
         )
     }
 
@@ -247,6 +287,17 @@ final class UnreadableFilesImportTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// Full literal expected text for each supported app language. Keeping
+    /// the fixtures independent of the production localization keys lets
+    /// these assertions catch missing names and incorrect counts.
+    private func localizedFixture(english: String, german: String, simplifiedChinese: String) -> String {
+        switch Bundle.main.preferredLocalizations.first {
+        case "de": german
+        case "zh-Hans": simplifiedChinese
+        default: english
+        }
+    }
 
     /// `photos` synthetic JPEGs and `unreadable` files of random bytes named
     /// like photos, in a folder named `name`.
