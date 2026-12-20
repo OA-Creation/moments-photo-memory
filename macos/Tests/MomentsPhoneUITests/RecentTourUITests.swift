@@ -162,10 +162,8 @@ final class RecentTourUITests: PhoneTourCase {
             discard.tap()
             if app.sheets.buttons["丢弃"].waitForExistence(timeout: timeout) {
                 shot("17", "最近 · 未导入照片 · 丢弃确认")
-                let dialogButtons = app.sheets.buttons
-                XCTAssertGreaterThanOrEqual(dialogButtons.count, 2, "the native confirmation should offer a cancel action")
-                let cancel = dialogButtons.element(boundBy: dialogButtons.count - 1)
-                cancel.tap()
+                app.swipeDown()
+                XCTAssertTrue(app.sheets.buttons["丢弃"].waitForNonExistence(timeout: timeout), "swiping down should cancel the native confirmation")
             } else {
                 missing("17", "最近 · 未导入照片 · 丢弃确认", "点丢弃后没有出现系统确认")
             }
