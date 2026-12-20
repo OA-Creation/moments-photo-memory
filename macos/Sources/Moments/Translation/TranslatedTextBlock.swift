@@ -319,6 +319,8 @@ struct TranslatedTextBlock: View {
     let authorPrior: AuthorLanguagePrior?
     /// Protected names/nicknames glossary for this library.
     let glossary: TranslationGlossary
+    /// Whether cloud AI requires an explicit per-item action for this text.
+    let requiresExplicitCloudApproval: Bool
     /// Expanded reading surface vs. button-free compact card.
     let presentation: TranslatedTextPresentation
     /// Font tier (defaults to `PaperType.memory`).
@@ -382,6 +384,7 @@ struct TranslatedTextBlock: View {
         author: TranslationContentAuthor,
         authorPrior: AuthorLanguagePrior? = nil,
         glossary: TranslationGlossary = .empty,
+        requiresExplicitCloudApproval: Bool = false,
         presentation: TranslatedTextPresentation = .expanded,
         font: Font = PaperType.memory,
         foregroundStyle: Color = Paper.ink,
@@ -405,6 +408,7 @@ struct TranslatedTextBlock: View {
         self.author = author
         self.authorPrior = authorPrior
         self.glossary = glossary
+        self.requiresExplicitCloudApproval = requiresExplicitCloudApproval
         self.presentation = presentation
         self.font = font
         self.foregroundStyle = foregroundStyle
@@ -432,25 +436,27 @@ struct TranslatedTextBlock: View {
         onOpenAISettings ?? environmentOpenAISettings
     }
 
-    private var automaticInput: TranslationItemInput {
+    var automaticInput: TranslationItemInput {
         TranslationItemInput(
             id: itemID,
             text: text,
             author: author,
             authorPrior: authorPrior,
             glossary: glossary,
-            trigger: .automatic
+            trigger: .automatic,
+            requiresExplicitCloudApproval: requiresExplicitCloudApproval
         )
     }
 
-    private var manualInput: TranslationItemInput {
+    var manualInput: TranslationItemInput {
         TranslationItemInput(
             id: itemID,
             text: text,
             author: author,
             authorPrior: authorPrior,
             glossary: glossary,
-            trigger: .manual
+            trigger: .manual,
+            requiresExplicitCloudApproval: requiresExplicitCloudApproval
         )
     }
 
@@ -540,7 +546,7 @@ struct TranslatedTextBlock: View {
     private var translationTaskKey: String {
         let target = coordinator?.targetLanguage.canonicalCode ?? ""
         let packRevision = coordinator?.languagePackRevision ?? 0
-        return "\(itemID)|\(text)|\(author.rawValue)|\(target)|\(isAutoTranslateEnabled)|\(glossary.fingerprint)|\(packRevision)"
+        return "\(itemID)|\(requiresExplicitCloudApproval)|\(text)|\(author.rawValue)|\(target)|\(isAutoTranslateEnabled)|\(glossary.fingerprint)|\(packRevision)"
     }
 
     var body: some View {
@@ -614,7 +620,7 @@ struct TranslatedTextBlock: View {
         guard state == .idle || state == .translating else {
             return nil
         }
-        if state == .idle && coordinator.defaultEngine == .cloudAI {
+        if state == .idle && coordinator.defaultEngine == .cloudAI && !input.requiresExplicitCloudApproval {
             await TransitionFreezeGate.shared.waitUntilSettled()
             guard !Task.isCancelled else { return nil }
             if cloudDebounce > .zero {
@@ -915,7 +921,9 @@ struct TranslatedTextBlock: View {
                     coordinator?.storeOverride(
                         refined,
                         forSourceText: text,
-                        glossary: glossary
+                        glossary: glossary,
+                        sourceKind: input.sourceKind,
+                        expectedCacheGeneration: requestCacheGeneration
                     )
                 } else if let coordinator {
                     refined = try await coordinator.refineWithCloudAI(
@@ -944,6 +952,7 @@ struct TranslatedTextBlock: View {
                         refined,
                         forSourceText: requestText,
                         glossary: glossary,
+                        sourceKind: input.sourceKind,
                         expectedCacheGeneration: requestCacheGeneration
                     ) else { return }
                 }

@@ -65,6 +65,22 @@ final class TranslationCacheKeyAndProtocolTests: XCTestCase {
         XCTAssertTrue(base.engineTier.isOnDevice)
         XCTAssertFalse(cloudModel.engineTier.isOnDevice)
 
+        let transcript = "Hallo! Heute sind wir am See gewesen."
+        let oldFormattedText = "voice|7|voice.v|\(transcript)"
+        let ordinaryCollision = TranslationCacheKey(
+            sourceText: oldFormattedText,
+            targetLanguage: .chineseSimplified,
+            engineTier: .cloudAI(modelID: "stub")
+        )
+        let typedTranscript = TranslationCacheKey(
+            sourceText: transcript,
+            targetLanguage: .chineseSimplified,
+            engineTier: .cloudAI(modelID: "stub"),
+            sourceKind: .voiceTranscript(id: "voice.v")
+        )
+        XCTAssertNotEqual(ordinaryCollision, typedTranscript)
+        XCTAssertNotEqual(ordinaryCollision.storageKey, typedTranscript.storageKey)
+
         // Changing glossary invalidates the key.
         let differentGlossary = TranslationCacheKey(
             sourceText: "Heute waren wir am See.",
@@ -86,6 +102,14 @@ final class TranslationCacheKeyAndProtocolTests: XCTestCase {
         let encodedKey = try JSONEncoder().encode(key)
         let decodedKey = try JSONDecoder().decode(TranslationCacheKey.self, from: encodedKey)
         XCTAssertEqual(decodedKey, key)
+
+        let transcriptKey = TranslationCacheKey(
+            sourceText: "voice text",
+            targetLanguage: .chineseSimplified,
+            engineTier: .cloudAI(modelID: "gpt-4o-mini"),
+            sourceKind: .voiceTranscript(id: "voice-item")
+        )
+        XCTAssertEqual(try JSONDecoder().decode(TranslationCacheKey.self, from: JSONEncoder().encode(transcriptKey)), transcriptKey)
 
         let result = TranslationResult(
             id: "seg-1",

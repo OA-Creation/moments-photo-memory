@@ -286,12 +286,7 @@ struct VoiceMemoryStrip: View {
                 .accessibilityLabel(String(localized: "Voice transcript: \(text)", table: "Voice"))
                 .accessibilityIdentifier("voice.strip.\(item.id).transcript")
             case .text(let text):
-                TranslatedTextBlock(
-                    itemID: "voice.\(item.id)", text: text, author: .partner, glossary: glossary,
-                    presentation: .expanded, font: PaperType.memory, foregroundStyle: Paper.ink,
-                    footnoteAccentStyle: Paper.partner, inkRevealKey: "voice.\(item.id)",
-                    textSelectionEnabled: true, accessibilityIDPrefix: "voice.strip.\(item.id).transcript"
-                )
+                Self.partnerTranscript(id: item.id, text: text, glossary: glossary)
             case .transcribing:
                 WaitingLine(text: String(localized: "Transcribing on this device…", table: "Voice")).font(.caption)
             case .needsModelDownload(let loc, let progress):
@@ -329,6 +324,16 @@ struct VoiceMemoryStrip: View {
     private var failedActionButtons: some View {
         Button(String(localized: "Try again", table: "Voice")) { onRetranscribe?() }.buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(Paper.accent)
         Button(String(localized: "Write manually", table: "Voice")) { beginEdit() }.buttonStyle(.plain).font(.caption.weight(.semibold)).foregroundStyle(Paper.accent)
+    }
+
+    static func partnerTranscript(id: String, text: String, glossary: TranslationGlossary) -> TranslatedTextBlock {
+        TranslatedTextBlock(
+            itemID: "voice.\(id)", text: text, author: .partner, glossary: glossary,
+            requiresExplicitCloudApproval: true,
+            presentation: .expanded, font: PaperType.memory, foregroundStyle: Paper.ink,
+            footnoteAccentStyle: Paper.partner, inkRevealKey: "voice.\(id)",
+            textSelectionEnabled: true, accessibilityIDPrefix: "voice.strip.\(id).transcript"
+        )
     }
 
     private func beginEdit() {
