@@ -62,9 +62,10 @@ private final class DefaultsLeakGuard: NSObject, XCTestObservation {
 
     func testBundleDidFinish(_ testBundle: Bundle) {
         let (tracked, reset) = lock.withLock { (files, lastReset) }
-        // Allow the daemon to finish its deferred batch once per bundle,
-        // never once per test. Most suites finish well before this point.
-        Thread.sleep(until: reset.addingTimeInterval(2))
+        // On macOS the daemon recreated empty files 4–8 s after a successful
+        // synchronize(). Allow one batch to settle, once per bundle, and only
+        // for the time remaining since the last reset.
+        Thread.sleep(until: reset.addingTimeInterval(10))
         for url in tracked where FileManager.default.fileExists(atPath: url.path) {
             guard let data = try? Data(contentsOf: url),
                   let values = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
