@@ -20553,28 +20553,6 @@
         }
       }
     },
-    "Refining a translation with AI runs only when you choose it, sending only that text, the language and how you address each other, surrounding replies on the same photo, a general place name and any kept names that appear in it — never photos, GPS coordinates or your people list." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Das Verfeinern einer Übersetzung mit KI läuft nur, wenn du es selbst wählst, und sendet nur diesen Text, Sprache und Anrede, die umliegenden Antworten zum selben Foto, den ungefähren Ortsnamen sowie darin vorkommende Namen, die unverändert bleiben – nie Fotos, GPS-Koordinaten oder deine Personenliste."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Refining a translation with AI runs only when you choose it, sending only that text, the language and how you address each other, surrounding replies on the same photo, a general place name and any kept names that appear in it — never photos, GPS coordinates or your people list."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "用你的 AI 精译只在你主动选择时运行，只发这条原文、称呼方式和语言、同张照片的前后留言、大致地点，以及这条里保持原文的名字，不发照片、GPS 坐标或整份人物名单。"
-          }
-        }
-      }
-    },
     "Refresh models" : {
       "localizations" : {
         "de" : {
@@ -27298,6 +27276,28 @@
         }
       }
     },
+    "Time here counts as daily life, not a trip" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Zeit hier zählt zum Alltag, nicht als Reise"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Time here counts as daily life, not a trip"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这里算日常，不算出行"
+          }
+        }
+      }
+    },
     "Time here is daily life" : {
       "localizations" : {
         "de" : {
@@ -27316,28 +27316,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在这里算日常"
-          }
-        }
-      }
-    },
-    "Time here is daily life, nights too" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Zeit hier ist Alltag, auch nachts"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Time here is daily life, nights too"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在这里算日常，晚上也住这里"
           }
         }
       }
@@ -29330,6 +29308,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "拿不准时"
+          }
+        }
+      }
+    },
+    "When you choose “My AI” for automatic translation, Moments sends your partner’s memories and replies to the AI service you set up. It sends only the text, the languages and terms to keep unchanged. Refining one translation may also include how you address each other, nearby replies on the same photo and a general place name. Photos, GPS coordinates and your people list are never sent." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn du „Meine KI“ für automatische Übersetzungen wählst, sendet Moments die Erinnerungen und Antworten deines Partners an den von dir eingerichteten KI-Dienst. Er erhält nur den Text, die Sprachen und Begriffe, die unverändert bleiben sollen. Beim Verfeinern einer einzelnen Übersetzung können die Anrede, benachbarte Antworten zum selben Foto und der ungefähre Ortsname hinzukommen. Fotos, GPS-Koordinaten und deine Personenliste werden nie gesendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When you choose “My AI” for automatic translation, Moments sends your partner’s memories and replies to the AI service you set up. It sends only the text, the languages and terms to keep unchanged. Refining one translation may also include how you address each other, nearby replies on the same photo and a general place name. Photos, GPS coordinates and your people list are never sent."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选用「我的 AI」自动翻译时，Moments 会把对方写的回忆和留言发给你设置的 AI 服务。只发送原文、语言和文中要保留的词。单条精译时，还可能附上称呼、同张照片的前后留言和大致地点。照片、GPS 坐标和整份人物名单都不会发送。"
           }
         }
       }

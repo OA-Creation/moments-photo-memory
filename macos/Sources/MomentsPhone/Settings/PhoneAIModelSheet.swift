@@ -173,7 +173,7 @@ struct PhoneAIModelSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             if engine == .cloud {
-                Text("Refining a translation with AI runs only when you choose it, sending only that text, the language and how you address each other, surrounding replies on the same photo, a general place name and any kept names that appear in it — never photos, GPS coordinates or your people list.")
+                Text("When you choose “My AI” for automatic translation, Moments sends your partner’s memories and replies to the AI service you set up. It sends only the text, the languages and terms to keep unchanged. Refining one translation may also include how you address each other, nearby replies on the same photo and a general place name. Photos, GPS coordinates and your people list are never sent.")
                     .font(.footnote)
                     .foregroundStyle(Paper.muted)
                     .fixedSize(horizontal: false, vertical: true)
