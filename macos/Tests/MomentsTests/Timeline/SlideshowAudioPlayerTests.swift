@@ -434,6 +434,59 @@ final class SlideshowAudioPlayerTests: XCTestCase {
         XCTAssertFalse(player.isCached(.lightPiano), "corrupt cache entry should be removed")
     }
 
+    func testPausedSelectionWaitsForPlayAndPlayingSelectionSwitchesImmediately() throws {
+        let backend = SpySlideshowAudioBackend()
+        let player = SlideshowAudioPlayer(cacheDirectory: tempDir, session: makeStubSession(), backend: backend)
+        let piano = try XCTUnwrap(player.cachedFileURL(for: .lightPiano))
+        let guitar = try XCTUnwrap(player.cachedFileURL(for: .acousticGuitar))
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        for url in [piano, guitar] { try Data([0]).write(to: url) }
+
+        player.start(track: .lightPiano)
+        player.pause()
+        player.selectTrack(.acousticGuitar)
+        XCTAssertEqual(player.selectedTrack, .acousticGuitar)
+        XCTAssertEqual(backend.playedURLs, [piano])
+        player.resume()
+        XCTAssertEqual(backend.resumeCount, 0)
+        XCTAssertEqual(backend.playedURLs, [piano, guitar])
+        XCTAssertEqual(player.state, .playing(.acousticGuitar))
+
+        player.selectTrack(.lightPiano)
+        XCTAssertEqual(backend.playedURLs, [piano, guitar, piano])
+        player.pause()
+        player.selectTrack(.none)
+        player.resume()
+        XCTAssertTrue(player.isMuted)
+        XCTAssertEqual(player.state, .silent)
+        XCTAssertEqual(backend.playedURLs.count, 3)
+        XCTAssertEqual(backend.resumeCount, 0)
+    }
+
+    func testPausedSelectionFromSilenceDefersFailedDownloadUntilResume() async {
+        let backend = SpySlideshowAudioBackend()
+        let player = SlideshowAudioPlayer(cacheDirectory: tempDir, session: makeStubSession(), backend: backend)
+        player.selectTrack(.none)
+        player.pause()
+        player.selectTrack(.gentleRain)
+        await player.waitForCurrentLoad()
+        XCTAssertTrue(StubSlideshowURLProtocol.requests.isEmpty)
+        XCTAssertFalse(player.isMuted)
+
+        player.resume()
+        await player.waitForCurrentLoad()
+        XCTAssertEqual(StubSlideshowURLProtocol.requests.count, 1)
+        XCTAssertEqual(player.state, .silent)
+        XCTAssertTrue(backend.playedURLs.isEmpty)
+        XCTAssertEqual(backend.resumeCount, 0)
+
+        player.pause()
+        player.resume()
+        await player.waitForCurrentLoad()
+        XCTAssertEqual(StubSlideshowURLProtocol.requests.count, 1)
+        XCTAssertEqual(player.state, .silent)
+    }
+
     func testSelectingNoneAndMutePauseResumeLifecycle() async throws {
         let backend = SpySlideshowAudioBackend()
         let player = SlideshowAudioPlayer(
