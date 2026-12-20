@@ -331,6 +331,80 @@ final class LargeFolderImportTests: XCTestCase {
         }
     }
 
+    func testPhotoInfoTitlesSurvivePlaceBackfill() async throws {
+        let folder = try SyntheticMediaFixture.makeFolder()
+        let previousLog = TripCorrectionRecorder.log
+        TripCorrectionRecorder.log = TripCorrectionLog(fileURL: folder.appendingPathComponent("corrections.jsonl"))
+        addTeardownBlock {
+            await TripCorrectionRecorder.flush()
+            TripCorrectionRecorder.log = previousLog
+            SyntheticMediaFixture.removeFolder(folder)
+        }
+
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let decisions = LibraryDecisions()
+        let city = Place(name: "Shanghai", kind: .city)
+        context.insert(city)
+        var expected: [String: String] = [:]
+        for name in ["旅行 2026年8月", "旅程 3", "Trip August 2026"] {
+            let item = MediaItem(captureDate: .now, place: city)
+            context.insert(item)
+            let trip = try XCTUnwrap(PhotoInfoEditing.moveToNewTrip(
+                named: name, item: item, context: context, defaults: decisions
+            ))
+            expected[trip.id] = name
+        }
+        let existing = Trip(name: "Trip 4")
+        context.insert(existing)
+        context.insert(MediaItem(place: city, trip: existing))
+        XCTAssertTrue(PhotoInfoEditing.renameTrip(existing, to: "旅行 2026年8月"))
+        expected[existing.id] = "旅行 2026年8月"
+        try context.save()
+        try await assertTypedTitlesSurviveBackfill(expected, in: container)
+    }
+
+    func testDailyPromotionTitlesSurvivePlaceBackfill() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let city = Place(name: "Shanghai", kind: .city)
+        context.insert(city)
+        var expected: [String: String] = [:]
+        for (index, name) in ["旅行 2026年8月", "旅程 3", "Trip August 2026"].enumerated() {
+            let hash = "synthetic-\(index)"
+            let item = MediaItem(captureDate: .now, place: city, originalContentHash: hash)
+            item.ownerAccountID = MomentsAccount.localID
+            context.insert(item)
+            let moment = DailyMoment(
+                id: "daily-\(index)", circleID: "", authorAccountID: MomentsAccount.localID,
+                captureDate: .now, createdAt: .now, updatedAt: .now, originalContentHash: hash
+            )
+            context.insert(moment)
+            try context.save()
+            let result = try DailyPromotionService.promote(
+                momentID: moment.id, to: .newChapter(name: name), in: context,
+                previews: nil, dailyCirclesEnabled: true
+            )
+            XCTAssertTrue(result.linkedExistingMedia)
+            XCTAssertEqual(result.mediaItemID, item.id)
+            expected[result.tripID] = name
+        }
+        try await assertTypedTitlesSurviveBackfill(expected, in: container)
+    }
+
+    private func assertTypedTitlesSurviveBackfill(_ expected: [String: String], in container: ModelContainer) async throws {
+        let renamed = try await TripNameBackfill(geocoder: NamingGeocoder(), geocodeCache: ImportGeocodeCache(), pace: {})
+            .run(container: container)
+        XCTAssertEqual(renamed, 0)
+        let read = ModelContext(container)
+        let stored = try read.fetch(FetchDescriptor<Trip>())
+        XCTAssertEqual(stored.count, expected.count)
+        for trip in stored {
+            XCTAssertEqual(TripNameBackfill.orderedCities(of: trip).map(\.name), ["Shanghai"])
+            XCTAssertEqual(trip.effectiveName, expected[trip.id])
+        }
+    }
+
     /// The stored name, read from a fresh context so the backfill's own
     /// context cannot leave the test looking at a stale object.
     private static func tripName(_ id: String, in container: ModelContainer) -> String? {
