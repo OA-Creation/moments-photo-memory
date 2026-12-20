@@ -271,7 +271,26 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
         cleanup = self.script("Clean up signing files and upload key")
         app = "com.momentsphotomemory.Moments"
         team = "TESTTEAM01"
-        for fault in ("", "expired", "team", "id", "development", "enterprise", "adhoc", "certificate", "group"):
+        services = "com.apple.developer.icloud-services"
+        phone_cases = {
+            "explicit": ({}, None),
+            "wildcard": ({services: "*"}, None),
+            "wildcard-list": ({services: ["*"]}, None),
+            "other-service": ({services: ["CloudDocuments"]}, "lacks production CloudKit"),
+            "missing-services": ({services: []}, "lacks production CloudKit"),
+            "container": ({services: "*", "com.apple.developer.icloud-container-identifiers": []},
+                          "lacks production CloudKit"),
+            "environment": ({services: "*", "com.apple.developer.icloud-container-environment": ["Development"]},
+                            "lacks production CloudKit"),
+            "push": ({"aps-environment": "development"}, "lacks production push"),
+            "weather": ({"com.apple.developer.weatherkit": False}, "lacks WeatherKit"),
+            "journal": ({"com.apple.developer.journal.allow": []}, "lacks Journaling Suggestions"),
+            "keychain": ({"keychain-access-groups": []}, "lacks the app keychain group"),
+        }
+        widget_faults = ("expired", "team", "id", "development", "enterprise", "adhoc", "certificate", "group")
+        for fault in (*phone_cases, *widget_faults):
+            overrides, reason = phone_cases.get(fault, ({}, None))
+            installed = 2 if fault in widget_faults else 0 if reason else 3
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 work = root / "ios-signing"
@@ -301,6 +320,8 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
                            "keychain-access-groups": [team + ".*"]}
                     profile = dict(ExpirationDate=datetime.datetime(2099, 1, 1), TeamIdentifier=[team], Platform=["iOS"],
                                    Entitlements=ent, DeveloperCertificates=[b"synthetic"], UUID=str(uuid.uuid4()))
+                    if key == "":
+                        ent.update(overrides)
                     if key == "_WIDGET":
                         profile.update({"expired": {"ExpirationDate": datetime.datetime(2000, 1, 1)},
                                         "team": {"TeamIdentifier": ["OTHER"]}, "enterprise": {"ProvisionsAllDevices": True},
@@ -311,9 +332,11 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
                     env["IOS_PROFILE_MOMENTS" + key] = base64.b64encode(plistlib.dumps(profile)).decode()
                 result = subprocess.run(["/bin/bash", "-c", 'base64() { cat; }\n' + install], cwd=root, env=env,
                                         capture_output=True, text=True)
-                self.assertEqual(result.returncode, 1 if fault else 0, result.stderr)
-                self.assertEqual(len(list(root.glob("Library/**/*.mobileprovision"))), 2 if fault else 3)
-                if not fault:
+                self.assertEqual(result.returncode, 0 if installed == 3 else 1, result.stderr)
+                if reason:
+                    self.assertIn("IOS_PROFILE_MOMENTS " + reason, result.stderr)
+                self.assertEqual(len(list(root.glob("Library/**/*.mobileprovision"))), installed)
+                if installed == 3:
                     env.update(ASC_KEY_ID="TEST", ASC_KEY_P8="synthetic")
                     subprocess.run(["/bin/bash", "-c", self.script("Install temporary App Store Connect API key")],
                                    cwd=root, env=env, check=True)

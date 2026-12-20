@@ -313,7 +313,11 @@ jobs:
               require("group." + app in ent.get("com.apple.security.application-groups", []), "lacks the App Group")
               if target == "PHONE":
                   require(ent.get("aps-environment") == "production", "lacks production push")
-                  require("CloudKit" in ent.get("com.apple.developer.icloud-services", [])
+                  # App Store profiles can authorize all iCloud services with a scalar "*".
+                  services = ent.get("com.apple.developer.icloud-services", [])
+                  if isinstance(services, str):
+                      services = [services]
+                  require(isinstance(services, list) and ("CloudKit" in services or "*" in services)
                           and "iCloud." + app in ent.get("com.apple.developer.icloud-container-identifiers", [])
                           and "Production" in ent.get("com.apple.developer.icloud-container-environment", []),
                           "lacks production CloudKit")
