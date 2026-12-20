@@ -883,6 +883,28 @@ final class PhotoReplicaTests: XCTestCase {
         assertRecordsMatchModels(store, "after a memory moved during a full read")
     }
 
+    func testPhotoOnlyBurstDuringStartupRequiresAnotherFullRead() async throws {
+        let context = try makeContext()
+        let replica = PhotoReplica()
+        replica.holdsReads = true
+        defer { replica.holdsReads = false }
+        replica.start(container: context.container)
+        let held = await waitUntil { replica.heldReads == 1 }
+        XCTAssertTrue(held)
+
+        let ids = (0..<5_001).map { "startup-\($0)" }
+        for id in ids { context.insert(MediaItem(id: id, captureDate: base)) }
+        try context.save()
+        XCTAssertNil(replica.snapshot())
+        replica.holdsReads = false
+
+        let settled = await waitUntil(timeout: 30) { replica.isCurrent }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(replica.fullReads, 2)
+        let snapshot = try XCTUnwrap(replica.snapshot())
+        XCTAssertEqual(Set(snapshot.tables.recordByRow.map { $0.value.id }), Set(ids))
+    }
+
     /// A full read may have fetched its identifiers before a large save
     /// commits. The rows must remain pending and be reconciled before the
     /// replica is current.
@@ -945,7 +967,7 @@ final class PhotoReplicaTests: XCTestCase {
             replica.isCurrent && additions.allSatisfy { replica.record(for: $0.id) != nil }
         }
         XCTAssertTrue(ready, "the post-read incremental or full reconciliation must include every committed row")
-        XCTAssertEqual(replica.fullReads, 2, "only startup and the held read need full reconciliation")
+        XCTAssertEqual(replica.fullReads, 3, "startup, the held read and the oversized photo follow-up")
         assertRecordsMatchModels(store, "after a large save landed during a full read")
         XCTAssertEqual(store.items.count, photos.count + additions.count)
         let searchMatches: Set<String>? = LibrarySearchIndex.matchingIDs(
