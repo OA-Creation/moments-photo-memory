@@ -788,7 +788,14 @@ public final class PhoneSyncWriter {
                     upload.digests = (upload.digests ?? [upload.digest]).union([digest])
                     next.uploads[change.key] = upload
                 } else {
-                    next.uploads[change.key] = .init(sequence: change.sequence, digest: digest, digests: [digest])
+                    let base = coordinator.state.base(for: change.key)
+                    next.uploads[change.key] = .init(
+                        sequence: change.sequence,
+                        digest: digest,
+                        digests: [digest],
+                        hadBase: base != nil,
+                        sourceVersion: base.map(SyncCoordinator.comparableDigest)
+                    )
                 }
             default: continue
             }
@@ -981,8 +988,20 @@ public final class PhoneSyncWriter {
                 if baseByKey[r.key] == nil, let upload = evidence.uploads[r.key], versions[r.key] == nil {
                     versions[r.key] = upload.digest
                 }
+                if let upload = evidence.uploads[r.key], upload.hadBase == true,
+                   versions[r.key] == nil, let source = upload.sourceVersion {
+                    versions[r.key] = source
+                }
                 if let base = baseByKey[r.key] {
                     let digest = SyncCoordinator.comparableDigest(base)
+                    if let upload = evidence.uploads[r.key], upload.hadBase == false,
+                       versions[r.key] == nil,
+                       upload.sourceVersion == nil,
+                       !(upload.digests ?? [upload.digest]).contains(digest) {
+                        // A colliding partner record cannot become its own
+                        // proof of ownership for a first upload.
+                        return true
+                    }
                     if let intent = evidence.cleanupIntents?[r.key] {
                         if digest == intent || evidence.uploads[r.key].map({ ($0.digests ?? [$0.digest]).contains(digest) }) == true {
                             versions[r.key] = digest

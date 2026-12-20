@@ -671,6 +671,10 @@ public final class SyncStateStore {
             let sequence: Int
             let digest: UInt64
             var digests: Set<UInt64>? = nil
+            // Whether the first dispatched version replaced a base known by
+            // this device, and the version it was based on when it did.
+            var hadBase: Bool? = nil
+            var sourceVersion: UInt64? = nil
         }
         struct PartnerPhoto: Codable, Equatable {
             let recordName: String
