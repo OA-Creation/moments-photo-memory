@@ -47,6 +47,8 @@ enum CloudSyncEngineError: Error, Equatable, Sendable {
     case invalidCircleZoneName(String)
 }
 
+private struct DirectReadApplyRetry: Error {}
+
 #if DEBUG
 /// Headless fake `CKSyncEngine` + `CKDatabase` boundary for end-to-end
 /// `CloudSyncEngine` unit tests without live CloudKit.
@@ -3766,11 +3768,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     /// Every fetched change goes through here, whether the engine fetched
     /// it or ``readZoneDirectly()`` read it.
+    @discardableResult
     private func applyFetched(
         modifications: [CKRecord],
         deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)],
         explicitDeletions: Bool = true
-    ) {
+    ) -> Bool {
         assetWriteFailedInBatch = false
         batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
         batchPartnerMediaIDs.removeAll(keepingCapacity: true)
@@ -3992,14 +3995,20 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if saved, let voiceAudioRoot, !deletedVoiceIDs.isEmpty {
             VoiceAudioStore.removeAudioFiles(voiceIDs: deletedVoiceIDs, bucket: nil, in: voiceAudioRoot)
         }
+        let durableApply: Bool
         if assetWriteFailedInBatch {
             // Keep the engine's change token from advancing past a failed
             // preview disk write (e.g. ENOSPC).
             libraryOwesASave = true
+            durableApply = false
         } else if let error = store.takeApplyError() {
             noteLocalFailure(error, applying: true)
+            durableApply = false
         } else if saved {
             for slot in slots { slot.troubles.savedHere(applied: true) }
+            durableApply = true
+        } else {
+            durableApply = false
         }
         let touchedOwn = touchedZoneIDs.contains { slotsByZoneID[$0]?.kind == .own }
         if saved, touchedOwn {
@@ -4044,7 +4053,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         stopIfUpdateNeeded()
         mirrorPendingIntoEngine()
-        emitOrQueueArrivals(arrivals)
+        if durableApply {
+            emitOrQueueArrivals(arrivals)
+        }
+        return durableApply
     }
 
     private func beginDirectReadArrivalBatch() {
@@ -4504,9 +4516,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     if !applied { slot.coordinator.zoneIsComplete = false }
                     applied = true
                     pages += 1
-                    applyFetched(modifications: page.modifications, deletions: deletions)
+                    let durableApply = applyFetched(modifications: page.modifications, deletions: deletions)
                     guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
                           engine != nil, slotsByZoneID[slot.zoneID] === slot else { return nil }
+                    guard durableApply else {
+                        // Keep this page replayable, including after a restart.
+                        return DirectReadApplyRetry()
+                    }
                 }
                 try slot.directReadToken.save(page.token)
                 token = page.token
@@ -5468,17 +5484,19 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     /// Test-only helper: runs the engine's real fetched-record pipeline without
     /// a live `CKSyncEngine`.
+    @discardableResult
     func testApplyFetched(
         modifications: [CKRecord],
         deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)] = [],
         explicitDeletions: Bool = true,
         finishFetch: Bool = true
-    ) {
-        applyFetched(modifications: modifications, deletions: deletions, explicitDeletions: explicitDeletions)
-        guard finishFetch else { return }
+    ) -> Bool {
+        let durable = applyFetched(modifications: modifications, deletions: deletions, explicitDeletions: explicitDeletions)
+        guard finishFetch else { return durable }
         for slot in slots {
             fetchFinished(for: slot)
         }
+        return durable
     }
 
     /// Test-only helper: marks `zoneID` as having completed a full initial fetch

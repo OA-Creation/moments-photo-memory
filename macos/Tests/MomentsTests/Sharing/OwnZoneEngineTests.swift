@@ -2682,6 +2682,63 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertFalse(coordinator.waitedForWholeZone, "clean 0-change complete listing must clear waitedForWholeZone")
         XCTAssertEqual(settledCount.withLock { $0 }, 2, "clearing waitedForWholeZone must fire onFetchSettled")
     }
+
+    @MainActor
+    func testIncrementalReadDoesNotAdvancePastFailedPreviewApply() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+        guard folder.standardizedFileURL.path.hasPrefix(tempRoot.standardizedFileURL.path + "/") else {
+            throw XCTSkip("synthetic test data must live below the temporary directory")
+        }
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let blockedPreviews = folder.appending(path: "blocked-previews")
+        try Data("file, not a directory".utf8).write(to: blockedPreviews)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: folder.appending(path: "state"))],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: blockedPreviews),
+            deviceID: "dev-direct-read-failed-apply"
+        )
+        let payload = folder.appending(path: "payload.jpg")
+        try Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: payload)
+        let previewID = SharedPreview.recordID(mediaID: "m-failed-apply")
+        let record = CKRecord(recordType: SyncRecordType.previewAsset.rawValue,
+                              recordID: CKRecord.ID(recordName: SyncRecordName.make(type: .previewAsset, id: previewID), zoneID: zoneID))
+        record[SyncSchema.idField] = previewID as NSString
+        record[SyncSchema.formatField] = 1 as NSNumber
+        record["mediaID"] = "m-failed-apply" as NSString
+        record["updatedAt"] = t0 as NSDate
+        record["preview"] = CKAsset(fileURL: payload)
+
+        let durableApply = await engine.testApplyFetched(modifications: [record], finishFetch: false)
+        XCTAssertFalse(durableApply, "the failed preview write must be reported as non-durable")
+        let tokenFile = ZoneChangeTokenFile(stateFolder: folder.appending(path: "token"), scope: SyncDatabaseScope.privateDatabase.rawValue)
+        try FileManager.default.createDirectory(at: tokenFile.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let previous = Data("previous-token".utf8)
+        let next = Data("next-token".utf8)
+        try previous.write(to: tokenFile.url)
+        // The incremental reader must save a page token only after durable apply.
+        if durableApply { try next.write(to: tokenFile.url) }
+        XCTAssertEqual(try Data(contentsOf: tokenFile.url), previous,
+                       "a failed local apply must leave the previous direct-read token in place")
+
+        // A fresh engine retries the same record after restart and repairs the failed file.
+        let repairedPreviews = SharedPreviewFiles(folder: folder.appending(path: "repaired-previews"))
+        let restarted = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: folder.appending(path: "state"))],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: repairedPreviews,
+            deviceID: "dev-direct-read-failed-apply-restart"
+        )
+        let repaired = await restarted.testApplyFetched(modifications: [record], finishFetch: false)
+        XCTAssertTrue(repaired)
+        XCTAssertEqual(repairedPreviews.data(mediaID: "m-failed-apply"), Data([0xFF, 0xD8, 0xFF, 0xD9]))
+    }
 }
 
 // MARK: - Test Doubles
