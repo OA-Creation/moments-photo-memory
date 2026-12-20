@@ -157,6 +157,14 @@ public final class SyncCoordinator {
 
     private func forgetRemovalLink(_ key: SyncRecordKey) {
         guard removalWriter != nil else { return }
+        if removalLinks.dependencyVersions?.removeValue(forKey: key) != nil {
+            if removalLinks.dependencyVersions?.isEmpty == true { removalLinks.dependencyVersions = nil }
+            removalLinksDirty = true
+        }
+        if key.type == .mediaItem, removalLinks.moveSources?.removeValue(forKey: key.id) != nil {
+            if removalLinks.moveSources?.isEmpty == true { removalLinks.moveSources = nil }
+            removalLinksDirty = true
+        }
         for trip in Array(removalLinks.byTrip.keys) where removalLinks.byTrip[trip]?.remove(key) != nil {
             if removalLinks.byTrip[trip]?.isEmpty == true { removalLinks.byTrip[trip] = nil }
             removalLinksDirty = true
@@ -281,7 +289,10 @@ public final class SyncCoordinator {
     }
 
     func removeAllPending() {
-        if removalWriter != nil { updateRemovalLinks(.init(epoch: 0, byTrip: [:])) }
+        if let removalWriter {
+            removalWriter.resetRemovalEvidence()
+            updateRemovalLinks(.init(epoch: 0, byTrip: [:]))
+        }
         if !authorizedZoneRemovals.isEmpty {
             authorizedZoneRemovals.removeAll()
             authorizedZoneRemovalsDirty = true
@@ -1713,6 +1724,9 @@ public final class SyncCoordinator {
     ) -> [SyncOutgoing] {
         guard !state.isRebuildingEmptyLibrary else { return [] }
         removalWriter?.refreshRemovals(force: false)
+        // Persist a server-learned boundary before a retry can be handed back
+        // to the transport and mistaken for first-upload ownership evidence.
+        do { try removalWriter?.flushRemovalEvidence() } catch { return [] }
         // Nothing leaves before the zone's formats are known, or once this
         // device met one it cannot read: what waits stays queued.
         var format: Int?
@@ -1721,6 +1735,7 @@ public final class SyncCoordinator {
             format = writes
         }
         var batch: [SyncOutgoing] = []
+        var sending: [(SyncPendingChange, SyncRecord)] = []
         // A save waiting for the catch-up after a restore stays queued
         // (``waitsForCatchUp(_:)``). When `deletesOnly` is true (e.g., iCloud
         // storage is full), saves stay held while deletes still go out so the
@@ -1778,9 +1793,7 @@ public final class SyncCoordinator {
                 named.fields[SyncSchema.idField] = .string(wire.id)
                 if let format { named = SyncFormat.stamped(named, format: format) }
                 let entry = state.baseEntry(for: change.key)
-                if isPhoneMode, markInFlight {
-                    savesInFlight[change.key] = (sequence: change.sequence, record: record)
-                }
+                if isPhoneMode, markInFlight { sending.append((change, record)) }
                 batch.append(.save(
                     named,
                     recordName: entry?.recordName ?? makeRecordName(type: wire.type, wireID: wire.id),
@@ -1816,21 +1829,48 @@ public final class SyncCoordinator {
                 ))
             }
         }
+        if batch.contains(where: { if case .delete = $0 { return true }; return false }) {
+            // The cleanup intent must reach disk before a deletion can reach
+            // CloudKit, even when this callback is the first observed flush.
+            do { try removalWriter?.flushRemovalEvidence() } catch { return [] }
+        }
+        if !sending.isEmpty {
+            // A failed write leaves the queue intact and nothing in flight.
+            do { try removalWriter?.recordDispatch(sending) } catch { return [] }
+            for (change, record) in sending {
+                savesInFlight[change.key] = (sequence: change.sequence, record: record)
+            }
+        }
         return batch
     }
 
     /// The server stored the record. `serverRecord` is what it now holds.
     public func didSave(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) {
-        if savesInFlight[change.key]?.sequence == change.sequence {
+        let accepted = accounts.fromWire(decodeID(serverRecord))
+        if let sent = savesInFlight[change.key], sent.sequence == change.sequence {
+            // Only this phone's confirmed edit may advance a pinned removal.
+            // A fetch or conflict must still pass the original version check.
+            if removalWriter != nil, let expected = removalLinks.dependencyVersions?[change.key],
+               accepted.key == change.key, let base = state.base(for: change.key),
+               Self.comparableDigest(base) == expected,
+               Self.comparableDigest(SyncSchema.sanitized(sent.record)) == Self.comparableDigest(accepted) {
+                removalLinks.dependencyVersions?[change.key] = Self.comparableDigest(accepted)
+                removalLinksDirty = true
+            }
             savesInFlight.removeValue(forKey: change.key)
+            removalWriter?.recordSaveAcknowledged(change.key)
         }
         removalWriter?.noteRemovalInput(change.key, record: serverRecord)
         markPendingSent(change, allowThrottle: true)
-        state.setBase(accounts.fromWire(decodeID(serverRecord)), recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
+        state.setBase(accepted, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
     }
 
     public func didDelete(_ change: SyncPendingChange) {
         savesInFlight.removeValue(forKey: change.key)
+        removalWriter?.recordConfirmedRemoval(change.key)
+        if authorizedZoneRemovals.contains(change.key) {
+            removalWriter?.recordRemovedPhoto(change.key)
+        }
         markPendingSent(change, allowThrottle: false)
         state.removeBase(change.key)
         forgetRemovalLink(change.key)
@@ -1871,6 +1911,7 @@ public final class SyncCoordinator {
             markPendingSent(change, allowThrottle: false)
             return nil
         }
+        removalWriter?.recordServerLearned(server)
         let base = state.base(for: change.key)
         state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
         if pending.pending(change.key)?.operation == .delete {
@@ -2031,6 +2072,7 @@ public final class SyncCoordinator {
         let server = accounts.fromWire(decodeID(serverRecord))
         let key = server.key
         removalWriter?.noteRemovalInput(key, record: server)
+        removalWriter?.recordServerLearned(server)
         if isIgnored(key) { return nil }
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }
         let base = state.base(for: key)
@@ -2047,7 +2089,18 @@ public final class SyncCoordinator {
             sharedKeys?.insert(key)
             return nil
         }
-        if landsOnOwnUnsharedPhoto(server) { return nil }
+        if landsOnOwnUnsharedPhoto(server) {
+            removalWriter?.recordPartnerPhoto(server, recordName: recordName)
+            return nil
+        }
+        // A zone-only removal is not a local deletion. Let a remote move
+        // update an unchanged phone copy through the normal fetch path.
+        // The writer rechecks the new membership before the next send.
+        if removalWriter != nil, key.type == .mediaItem, authorizedZoneRemovals.contains(key),
+           let base, base.string("tripID") != server.string("tripID"),
+           let mine = local.record(for: key), Self.comparable(mine) == Self.comparable(base) {
+            discardPending(key)
+        }
         let catchingUp = state.isCatchingUpAfterRestore
         let mine: SyncRecord? = catchingUp ? local.record(for: key) : nil
         // Gone from here with something the zone took out while catching
@@ -2153,6 +2206,7 @@ public final class SyncCoordinator {
     /// a trip the owner stopped sharing) and the local record stays.
     public func fetchedDeletion(type: SyncRecordType, recordName: String) {
         guard type.spaces.contains(space) else { return }
+        if type == .mediaItem { removalWriter?.forgetPartnerPhoto(recordName: recordName) }
         guard let key = localKey(type: type, recordName: recordName),
               !isIgnored(key),
               state.hasBase(for: key) else { return }
@@ -2244,6 +2298,7 @@ public final class SyncCoordinator {
     /// before saving engine state.
     public func flush(force: Bool = false) throws {
         removalWriter?.refreshRemovals(force: false)
+        try removalWriter?.flushRemovalEvidence()
         try formats?.flush()
         // Before the server versions: after a crash between the two, what
         // left with what the zone took out never reads as deleted here.

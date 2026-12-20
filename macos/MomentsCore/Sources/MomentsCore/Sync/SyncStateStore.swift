@@ -643,10 +643,15 @@ public final class SyncStateStore {
     }
 
     // Account and zone are scoped by the engine folder. Keep only record
-    // keys, never the photos or coordinates giving rise to a removal.
+    // keys and version digests, never the photos or coordinates giving rise to a removal.
     struct PhoneRemovalLinks: Codable, Equatable {
         var epoch: Int64
         var byTrip: [String: Set<SyncRecordKey>]
+        // Optional for queues written before converted moves were tracked.
+        // Photo ID -> server version the pending local move was based on.
+        var moveSources: [String: UInt64]? = nil
+        // A link to a place, tag or group applies only to this version.
+        var dependencyVersions: [SyncRecordKey: UInt64]? = nil
     }
 
     func loadPhoneRemovalLinks() -> PhoneRemovalLinks? {
@@ -657,6 +662,48 @@ public final class SyncStateStore {
         let name = "phone-removal-links.json"
         if links.byTrip.isEmpty { try removeIfPresent(folder.appendingPathComponent(name)) }
         else { try save(links, to: name) }
+    }
+
+    // Local to the owner's shared slot. Keep identifiers and versions,
+    // never a second copy of either person's library records.
+    struct PhoneRemovalEvidence: Codable, Equatable {
+        struct Upload: Codable, Equatable {
+            let sequence: Int
+            let digest: UInt64
+            var digests: Set<UInt64>? = nil
+            // Whether the first dispatched version replaced a base known by
+            // this device, and the version it was based on when it did.
+            var hadBase: Bool? = nil
+            var sourceVersion: UInt64? = nil
+            // A different server value arrived after the first dispatch.
+            // Retries based on it are not proof of first-upload ownership.
+            var learnedServerVersion: UInt64? = nil
+        }
+        struct PartnerPhoto: Codable, Equatable {
+            let recordName: String
+            let placeID: String?
+        }
+        var epoch: Int64 = 0
+        var uploads: [SyncRecordKey: Upload] = [:]
+        // A cleanup intent is durable even while the server version is
+        // unknown. It is cleared only by a retained reference, a proven
+        // independent replacement, or a confirmed zone delete.
+        var cleanupIntents: [SyncRecordKey: UInt64]? = nil
+        var partnerPhotos: [String: PartnerPhoto] = [:]
+        var removedPhotos: [String: String] = [:]
+    }
+
+    func loadPhoneRemovalEvidence() -> PhoneRemovalEvidence {
+        load(PhoneRemovalEvidence.self, from: "phone-removal-evidence.json") ?? .init()
+    }
+
+    func savePhoneRemovalEvidence(_ evidence: PhoneRemovalEvidence) throws {
+        let name = "phone-removal-evidence.json"
+        if evidence.uploads.isEmpty && evidence.partnerPhotos.isEmpty && evidence.removedPhotos.isEmpty && evidence.cleanupIntents?.isEmpty != false {
+            try removeIfPresent(folder.appendingPathComponent(name))
+        } else {
+            try save(evidence, to: name)
+        }
     }
 
     public func loadSettings() -> Settings {
