@@ -280,6 +280,37 @@ final class PhoneChapterSlideshowTests: XCTestCase {
         XCTAssertEqual(model.currentIndex, 0)
     }
 
+    func testPreviousOnFirstSlideDoesNotResetAutoplayDeadline() throws {
+        let player = try makeTestPlayer(backend: SpyAudioBackend(), cachedTracks: [.lightPiano])
+        let trip = makeTrip(photoCount: 2)
+        let built = PhoneChapterSlideshowModel.buildInputs(chapter: trip, coverID: "p-0")
+        let t0 = Date(timeIntervalSince1970: 1_760_510_000)
+        let model = PhoneChapterSlideshowModel(
+            chapterID: trip.id,
+            chapterTitle: trip.name,
+            dateSpan: nil,
+            dayCount: 1,
+            isTogether: false,
+            myName: "Alex",
+            partnerName: "Lina",
+            candidates: built.candidates,
+            entriesByID: built.entriesByID,
+            memoryCount: built.memoryCount,
+            endQuote: built.endQuote,
+            endPreviewIDs: built.endPreviewIDs,
+            reduceMotion: false,
+            audioPlayer: player,
+            now: t0
+        )
+
+        let firstDwell = try XCTUnwrap(model.currentSlide?.dwellDuration)
+        model.previousSlide(now: t0.addingTimeInterval(firstDwell / 2))
+        model.advanceIfElapsed(at: t0.addingTimeInterval(firstDwell + 0.1))
+
+        XCTAssertEqual(model.currentIndex, 1)
+        XCTAssertFalse(model.isAtEnd)
+    }
+
     func testControlsToggleIdleAutoHideAndAudioTrackSelection() throws {
         let backend = SpyAudioBackend()
         let player = try makeTestPlayer(backend: backend, cachedTracks: [.lightPiano, .acousticGuitar])

@@ -188,6 +188,35 @@ final class MacChapterSlideshowTests: XCTestCase {
         XCTAssertEqual(model.currentIndex, 0)
     }
 
+    func testPreviousOnFirstSlideDoesNotResetAutoplayDeadline() throws {
+        let (candidates, entries) = makeCandidates(count: 2)
+        let (player, _) = makeSilentPlayer()
+        let t0 = Date(timeIntervalSince1970: 1_760_510_000)
+        let model = MacChapterSlideshowModel(
+            chapterTitle: "First Slide",
+            dateSpan: nil,
+            dayCount: 1,
+            isTogether: false,
+            myName: "Alex",
+            partnerName: "Lina",
+            candidates: candidates,
+            entriesByID: entries,
+            memoryCount: 0,
+            endQuote: nil,
+            endPreviewIDs: ["photo-0"],
+            reduceMotion: false,
+            audioPlayer: player,
+            now: t0
+        )
+
+        let firstDwell = try XCTUnwrap(model.currentSlide?.dwellDuration)
+        model.previousSlide(now: t0.addingTimeInterval(firstDwell / 2))
+        model.advanceIfElapsed(at: t0.addingTimeInterval(firstDwell + 0.1))
+
+        XCTAssertEqual(model.currentIndex, 1)
+        XCTAssertFalse(model.isAtEnd)
+    }
+
     func testScopeSwitchPreservesCurrentPhotoWhenPresent() {
         let (candidates, entries) = makeCandidates(count: 35)
         let (player, _) = makeSilentPlayer()
