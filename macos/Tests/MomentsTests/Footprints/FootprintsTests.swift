@@ -81,7 +81,9 @@ final class FootprintsTests: XCTestCase {
         ]
 
         let countries = FootprintsCountrySummary.build(clusters: [unnamed, south, paris], geocoding: geocoding)
-        XCTAssertEqual(countries.map(\.name), ["France", "Unknown location"], "No country goes last, under Unknown location")
+        XCTAssertEqual(countries.map(\.id), ["FR", "unknown"])
+        XCTAssertEqual(countries.map(\.clusterIDs), [[paris.id], [south.id, unnamed.id]])
+        XCTAssertEqual(countries.map(\.name), ["France", String(localized: "Unknown location")])
         XCTAssertEqual(countries.last?.flag, "🌐")
         XCTAssertEqual(countries.last?.photoCount, 3)
 
@@ -91,12 +93,20 @@ final class FootprintsTests: XCTestCase {
             offline: [:],
             geocoding: geocoding
         )
+        XCTAssertEqual(unknown.map(\.id), ["unknown-south", "unknown-unnamed"])
+        XCTAssertEqual(unknown.map(\.clusterIDs), [[south.id], [unnamed.id]], "Paris already has a name")
+        XCTAssertEqual(unknown.map(\.photoCount), [2, 1])
+
+        // Keep rounding and the trailing zero independent of the production formatter.
+        let decimal = Locale.current.decimalSeparator ?? "."
+        let southLatitude = "33\(decimal)86"
+        let westLongitude = "70\(decimal)60"
+        let northLatitude = "30\(decimal)12"
+        let eastLongitude = "122\(decimal)45"
         XCTAssertEqual(unknown.map(\.name), [
-            "Unknown place · 33.86° S, 70.60° W",
-            "Unknown place · 30.12° N, 122.45° E"
-        ], "One row per place, by where it is; Paris has its name and is not one")
-        XCTAssertEqual(unknown.first?.clusterIDs, [south.id])
-        XCTAssertEqual(unknown.first?.photoCount, 2)
+            String(localized: "Unknown place · \(southLatitude)° S, \(westLongitude)° W"),
+            String(localized: "Unknown place · \(northLatitude)° N, \(eastLongitude)° E")
+        ])
         for name in countries.map(\.name) + unknown.map(\.name) {
             XCTAssertFalse(name.localizedCaseInsensitiveContains("ocean"))
         }
