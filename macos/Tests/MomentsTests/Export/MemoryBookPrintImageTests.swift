@@ -41,7 +41,8 @@ final class MemoryBookPrintImageTests: XCTestCase {
         XCTAssertNotNil(loaded.image, "The best copy on this Mac still goes in")
         XCTAssertEqual(loaded.outcome, .fallbackLowQuality)
         XCTAssertTrue(MemoryBookPrintSize.isLowerQuality(loaded.outcome))
-        XCTAssertEqual(photos.requests.count, 1)
+        XCTAssertEqual(photos.requests.map(\.identifier), ["SYNTH/L0/002", "SYNTH/L0/002"])
+        XCTAssertEqual(photos.requests.map(\.network), [true, false], "The offline retry must use the injected source too")
     }
 
     func testFailedDownloadWithALargeEnoughCopyIsNotReported() async throws {

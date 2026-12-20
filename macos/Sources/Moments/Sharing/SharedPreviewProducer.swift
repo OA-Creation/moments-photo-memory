@@ -619,7 +619,7 @@ enum SharedPreviewProducer {
         maxByteCount: Int64
     ) async -> URL? {
         guard PhotoKitAssetSource.shared.authorizationStatus.canRead else { return nil }
-        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
+        guard let asset = PhotoKitAccess.asset(for: localIdentifier) else {
             return nil
         }
         if isLivePhoto || asset.mediaSubtypes.contains(.photoLive) {

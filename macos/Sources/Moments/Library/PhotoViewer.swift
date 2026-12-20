@@ -1944,7 +1944,7 @@ struct PhotoViewer: View {
                     return .unavailable
                 }
                 guard let localIdentifier,
-                      let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
+                      let asset = PhotoKitAccess.asset(for: localIdentifier) else {
                     return .unavailable
                 }
                 return .photosAsset(asset)
@@ -2094,7 +2094,7 @@ struct PhotoViewer: View {
             liveStartTask?.cancel()
             liveStartTask = Task { @MainActor in
                 let asset: PHAsset? = await Task.detached(priority: .userInitiated) {
-                    PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject
+                    PhotoKitAccess.asset(for: localIdentifier)
                 }.value
                 guard !Task.isCancelled, livePhotoRequest == token,
                       isPlayingLivePhoto, !zoomState.isZoomed,
@@ -2505,9 +2505,9 @@ enum OriginalAvailability {
         return whereabouts(
             bookmark: item.originalBookmarkData,
             photosLocalIdentifier: item.photosLocalIdentifier,
-            photosAccess: photosAccess(PHPhotoLibrary.authorizationStatus(for: .readWrite)),
+            photosAccess: photosAccess(PhotoKitAccess.system.authorizationStatus),
             photosAssetExists: { (identifier: String) -> Bool in
-                PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count > 0
+                PhotoKitAccess.asset(for: identifier) != nil
             }
         )
     }
@@ -2521,14 +2521,14 @@ enum OriginalAvailability {
         #endif
         let bookmark = item.originalBookmarkData
         let localIdentifier = item.photosLocalIdentifier
-        let access = photosAccess(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        let access = photosAccess(PhotoKitAccess.system.authorizationStatus)
         return await Task.detached(priority: .userInitiated) {
             whereabouts(
                 bookmark: bookmark,
                 photosLocalIdentifier: localIdentifier,
                 photosAccess: access,
                 photosAssetExists: { (identifier: String) -> Bool in
-                    PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).count > 0
+                    PhotoKitAccess.asset(for: identifier) != nil
                 }
             )
         }.value

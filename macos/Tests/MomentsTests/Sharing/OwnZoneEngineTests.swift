@@ -2682,6 +2682,447 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertFalse(coordinator.waitedForWholeZone, "clean 0-change complete listing must clear waitedForWholeZone")
         XCTAssertEqual(settledCount.withLock { $0 }, 2, "clearing waitedForWholeZone must fire onFetchSettled")
     }
+
+    @MainActor
+    func testFailedArrivalKeysAreScopedToSlotAndClearedOnForgetRemovalAndSignOut() async throws {
+        guard folder.standardizedFileURL.path.hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path + "/") else {
+            throw XCTSkip("synthetic test data must live below the temporary directory")
+        }
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let shared = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let sharedFolder = folder.appending(path: "shared")
+        let key = SyncRecordKey(.dailyMoment, "same-id")
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [.init(space: .shared, zoneID: shared, stateFolder: sharedFolder)],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")),
+            dailyCirclesEnabled: { true }
+        )
+        await engine.testSeedFailedArrival(key, zoneID: shared)
+        for id in ["reset", "remove", "signout"] {
+            let zone = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: id), ownerName: CKCurrentUserDefaultName)
+            let directory = folder.appending(path: id)
+            let registered = try await engine.registerCircleSlot(.init(kind: .circle(id: id), zoneID: zone, stateFolder: directory))
+            XCTAssertTrue(registered)
+            await engine.testSeedFailedArrival(key, zoneID: zone)
+            let pending = await engine.testHasFailedArrival(key, zoneID: zone)
+            XCTAssertTrue(pending)
+            switch id {
+            case "reset": try await engine.forget(zoneID: zone)
+            case "remove":
+                let removed = try await engine.unregisterCircleSlot(zoneID: zone)
+                XCTAssertTrue(removed)
+            default: try await engine.stopForAccountChange()
+            }
+            let circlePending = await engine.testHasFailedArrival(key, zoneID: zone)
+            let sharedPending = await engine.testHasFailedArrival(key, zoneID: shared)
+            XCTAssertFalse(circlePending)
+            XCTAssertEqual(sharedPending, id != "signout")
+        }
+    }
+
+    @MainActor
+    private func makeArrivalEngine() async throws -> (CloudSyncEngine, CKRecordZone.ID) {
+        guard folder.standardizedFileURL.path.hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path + "/") else {
+            throw XCTSkip("synthetic test data must live below the temporary directory")
+        }
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let zone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [.init(space: .shared, zoneID: zone, stateFolder: folder.appending(path: "state"))],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews"))
+        )
+        await engine.testCompleteFetchPass(forZoneID: zone)
+        return (engine, zone)
+    }
+
+    private func arrivalMemory(
+        _ id: String, in zone: CKRecordZone.ID, text: String = "original",
+        sealed: Bool = false, author: String = "_synthetic-partner"
+    ) throws -> CKRecord {
+        var record = SyncRecord(type: .memory, id: id)
+        record[SyncSchema.idField] = .string(id)
+        record[SyncSchema.formatField] = .int(1)
+        record["text"] = .string(text)
+        record["updatedAt"] = .date(t0)
+        record["authorAccountID"] = .string(author)
+        record["sealedUntilBothWritten"] = .bool(sealed)
+        return try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: record, space: .shared, recordName: SyncRecordName.make(type: .memory, id: id),
+            zoneID: zone, systemFields: nil, assetFile: { _ in nil }
+        ))
+    }
+
+    @MainActor
+    func testRetryRechecksSealAuthorAndTextBeforePublishing() async throws {
+        let (engine, zone) = try await makeArrivalEngine()
+        let notices = OSAllocatedUnfairLock(initialState: [SyncArrival]())
+        await engine.setArrivalsHandler { batch in notices.withLock { $0 += batch } }
+        for afterWork in [false, true] {
+            let prefix = afterWork ? "after" : "before"
+            let ids = ["sealed", "self", "edited"].map { prefix + $0 }
+            let originals = try ids.map { try arrivalMemory($0, in: zone) }
+            if afterWork {
+                await engine.testSetInjectApplyErrorAfterWork { NSError(domain: "SyntheticApply", code: 7) }
+            } else {
+                await engine.testSetInjectApplyError { NSError(domain: "SyntheticApply", code: 7) }
+            }
+            let first = await engine.testApplyFetched(modifications: originals, finishFetch: false)
+            XCTAssertFalse(first)
+            XCTAssertTrue(notices.withLock { $0.isEmpty })
+            await engine.testSetInjectApplyErrorAfterWork(nil)
+            await engine.testSetInjectApplyError(nil)
+            let latest = try [
+                arrivalMemory(ids[0], in: zone, sealed: true),
+                arrivalMemory(ids[1], in: zone, author: "_synthetic-owner"),
+                arrivalMemory(ids[2], in: zone, text: "updated")
+            ]
+            for _ in 0..<2 {
+                let replay = await engine.testApplyFetched(modifications: latest, finishFetch: false)
+                XCTAssertTrue(replay)
+            }
+            let delivered = notices.withLock { value in defer { value.removeAll() }; return value }
+            XCTAssertEqual(delivered.map(\.recordID), [ids[0], ids[2]])
+            XCTAssertEqual(delivered.map(\.isSealed), [true, false])
+            XCTAssertEqual(delivered.map(\.text), ["", "updated"])
+        }
+    }
+
+    @MainActor
+    func testLaterPageSealsQueuedArrivalBeforeFlush() async throws {
+        let (engine, zone) = try await makeArrivalEngine()
+        let notices = OSAllocatedUnfairLock(initialState: [SyncArrival]())
+        await engine.setArrivalsHandler { batch in notices.withLock { $0 += batch } }
+        await engine.testBeginFetchArrivalBatch()
+        for sealed in [false, true] {
+            let memory = try arrivalMemory("queued", in: zone, sealed: sealed)
+            let saved = await engine.testApplyFetched(modifications: [memory], finishFetch: false)
+            XCTAssertTrue(saved)
+        }
+        XCTAssertTrue(notices.withLock { $0.isEmpty })
+        await engine.testEndFetchArrivalBatch()
+        XCTAssertEqual(notices.withLock { $0.map(\.isSealed) }, [true])
+        XCTAssertEqual(notices.withLock { $0.map(\.text) }, [""])
+    }
+
+    @MainActor
+    func testFailedSaveRetainsArrivalWithAndWithoutEarlierApplyFailure() async throws {
+        let (engine, zone) = try await makeArrivalEngine()
+        let notices = OSAllocatedUnfairLock(initialState: [String]())
+        await engine.setArrivalsHandler { batch in notices.withLock { $0 += batch.map(\.recordID) } }
+        for id in ["apply-then-save", "save-only"] {
+            let memory = try arrivalMemory(id, in: zone)
+            let previous = await engine.testDirectReadTokenData(forZoneID: zone)
+            let token = Data(id.utf8)
+            if id == "apply-then-save" {
+                await engine.testSetInjectApplyError { NSError(domain: "SyntheticApply", code: 7) }
+                let applied = await engine.testApplyDirectReadPage(zoneID: zone, modifications: [memory], tokenData: token)
+                XCTAssertFalse(applied)
+                await engine.testSetInjectApplyError(nil)
+            }
+            await engine.testSetInjectSaveError { NSError(domain: "SyntheticSave", code: 8) }
+            let saved = await engine.testApplyDirectReadPage(zoneID: zone, modifications: [memory], tokenData: token)
+            XCTAssertFalse(saved)
+            let retained = await engine.testDirectReadTokenData(forZoneID: zone)
+            XCTAssertEqual(retained, previous)
+            XCTAssertTrue(notices.withLock { $0.isEmpty })
+            await engine.testSetInjectSaveError(nil)
+            for _ in 0..<2 {
+                let replay = await engine.testApplyDirectReadPage(zoneID: zone, modifications: [memory], tokenData: token)
+                XCTAssertTrue(replay)
+                XCTAssertEqual(notices.withLock { $0 }, [id])
+            }
+            let advanced = await engine.testDirectReadTokenData(forZoneID: zone)
+            XCTAssertEqual(advanced, token)
+            notices.withLock { $0.removeAll() }
+        }
+    }
+
+    @MainActor
+    func testDeletionCancelsPreInsertFailureWithoutReverseMapping() async throws {
+        let (engine, zone) = try await makeArrivalEngine()
+        let ids = ["plain", "hashed / id"]
+        let records = try ids.map { try arrivalMemory($0, in: zone) }
+        XCTAssertEqual(records.map { SyncRecordName.isHashed($0.recordID.recordName) }, [false, true])
+        await engine.testSetInjectApplyError { NSError(domain: "SyntheticApply", code: 7) }
+        let applied = await engine.testApplyFetched(modifications: records, finishFetch: false)
+        XCTAssertFalse(applied)
+        await engine.testSetInjectApplyError(nil)
+        let state = try SyncStateStore(folder: folder.appending(path: "state"))
+        for id in ids {
+            let key = SyncRecordKey(.memory, id)
+            XCTAssertFalse(state.hasBase(for: key))
+            let pending = await engine.testHasFailedArrival(key, zoneID: zone)
+            XCTAssertTrue(pending)
+        }
+        let deleted = await engine.testApplyFetched(
+            modifications: [], deletions: records.map { ($0.recordID, $0.recordType) }, finishFetch: false
+        )
+        XCTAssertTrue(deleted)
+        for id in ids {
+            let pending = await engine.testHasFailedArrival(SyncRecordKey(.memory, id), zoneID: zone)
+            XCTAssertFalse(pending, id)
+        }
+    }
+
+    @MainActor
+    func testDeletionCancelsFailedCurrentAndQueuedArrivalsBeforeBatchFlush() async throws {
+        guard folder.standardizedFileURL.path.hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path + "/") else {
+            throw XCTSkip("synthetic test data must live below the temporary directory")
+        }
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let zone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [.init(space: .shared, zoneID: zone, stateFolder: folder.appending(path: "state"))],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews"))
+        )
+        func memory(_ id: String) throws -> CKRecord {
+            var record = SyncRecord(type: .memory, id: id)
+            record[SyncSchema.idField] = .string(id)
+            record[SyncSchema.formatField] = .int(1)
+            record["text"] = .string(id)
+            record["updatedAt"] = .date(t0)
+            record["authorAccountID"] = .string("_synthetic-partner")
+            return try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: record, space: .shared, recordName: SyncRecordName.make(type: .memory, id: id),
+                zoneID: zone, systemFields: nil, assetFile: { _ in nil }
+            ))
+        }
+        let queued = try memory("queued")
+        let hashedID = "failed / hashed"
+        let failed = try memory(hashedID)
+        XCTAssertTrue(SyncRecordName.isHashed(failed.recordID.recordName))
+        let current = try memory("current")
+        let survivor = try memory("survivor")
+        let ids = OSAllocatedUnfairLock(initialState: [String]())
+        await engine.setArrivalsHandler { batch in ids.withLock { $0.append(contentsOf: batch.map(\.recordID)) } }
+        await engine.testCompleteFetchPass(forZoneID: zone)
+        await engine.testSetInjectApplyErrorAfterWork { NSError(domain: "SyntheticApply", code: 7) }
+        let applied = await engine.testApplyFetched(modifications: [queued, failed], finishFetch: false)
+        XCTAssertFalse(applied)
+        let key = SyncRecordKey(.memory, hashedID)
+        let pending = await engine.testHasFailedArrival(key, zoneID: zone)
+        XCTAssertTrue(pending)
+        await engine.testSetInjectApplyErrorAfterWork(nil)
+        await engine.testBeginFetchArrivalBatch()
+        let replay = await engine.testApplyFetched(modifications: [queued, survivor], finishFetch: false)
+        XCTAssertTrue(replay)
+        let deleted = await engine.testApplyFetched(
+            modifications: [current],
+            deletions: [queued, failed, current].map { ($0.recordID, $0.recordType) },
+            finishFetch: false
+        )
+        XCTAssertTrue(deleted)
+        let stillPending = await engine.testHasFailedArrival(key, zoneID: zone)
+        XCTAssertFalse(stillPending)
+        XCTAssertTrue(ids.withLock { $0.isEmpty })
+        await engine.testEndFetchArrivalBatch()
+        XCTAssertEqual(ids.withLock { $0 }, ["survivor"])
+        let context = ModelContext(container)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Memory>()).map(\.id), ["survivor"])
+    }
+
+    @MainActor
+    func testIncrementalReadDoesNotAdvancePastFailedPreviewApply() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+        guard folder.standardizedFileURL.path.hasPrefix(tempRoot.standardizedFileURL.path + "/") else {
+            throw XCTSkip("synthetic test data must live below the temporary directory")
+        }
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let zoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let healthyZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let healthyKey = Data(repeating: 0x71, count: 32)
+        let sharedState = folder.appending(path: "state")
+        let healthyState = folder.appending(path: "healthy-state")
+        let blockedPreviews = folder.appending(path: "blocked-previews")
+        try Data("file, not a directory".utf8).write(to: blockedPreviews)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: sharedState),
+                CloudSyncEngine.ZoneRegistration(space: .own, zoneID: healthyZoneID, stateFolder: healthyState, recordNameKey: healthyKey)
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: blockedPreviews),
+            deviceID: "dev-direct-read-failed-apply"
+        )
+        let payload = folder.appending(path: "payload.jpg")
+        try Data([0xFF, 0xD8, 0xFF, 0xD9]).write(to: payload)
+        let previewID = SharedPreview.recordID(mediaID: "m-failed-apply")
+        let record = CKRecord(recordType: SyncRecordType.previewAsset.rawValue,
+                              recordID: CKRecord.ID(recordName: SyncRecordName.make(type: .previewAsset, id: previewID), zoneID: zoneID))
+        record[SyncSchema.idField] = previewID as NSString
+        record[SyncSchema.formatField] = 1 as NSNumber
+        record["mediaID"] = "m-failed-apply" as NSString
+        record["updatedAt"] = t0 as NSDate
+        record["preview"] = CKAsset(fileURL: payload)
+
+        var memory = SyncRecord(type: .memory, id: "memory-before-failure")
+        memory[SyncSchema.idField] = .string(memory.id)
+        memory[SyncSchema.formatField] = .int(1)
+        memory["text"] = .string("synthetic partner arrival")
+        memory["updatedAt"] = .date(t0)
+        memory["authorAccountID"] = .string("_synthetic-partner")
+        let memoryRecord = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: memory,
+                space: .shared,
+                recordName: SyncRecordName.make(type: .memory, id: memory.id),
+                zoneID: zoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            )
+        )
+        let arrivals = OSAllocatedUnfairLock(initialState: [[SyncArrival]]())
+        await engine.setArrivalsHandler { batch in arrivals.withLock { $0.append(batch) } }
+        await engine.testCompleteFetchPass(forZoneID: zoneID)
+        let tokenFile = ZoneChangeTokenFile(stateFolder: sharedState, scope: SyncDatabaseScope.privateDatabase.rawValue)
+        let previous = Data("previous-token".utf8)
+        let next = Data("next-token".utf8)
+        try FileManager.default.createDirectory(at: tokenFile.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try previous.write(to: tokenFile.url)
+        let durableApply = await engine.testApplyDirectReadPage(
+            zoneID: zoneID,
+            modifications: [memoryRecord, record],
+            tokenData: next
+        )
+        XCTAssertFalse(durableApply, "the failed preview write must be reported as non-durable")
+        XCTAssertEqual(arrivals.withLock { $0.flatMap { $0 }.count }, 1,
+                       "successfully committed sibling records must announce despite the failed preview")
+        XCTAssertEqual(try Data(contentsOf: tokenFile.url), previous,
+                       "a failed local apply must leave the previous direct-read token in place")
+
+        var healthyTrip = SyncRecord(type: .trip, id: "healthy-trip")
+        healthyTrip[SyncSchema.idField] = .string(healthyTrip.id)
+        healthyTrip[SyncSchema.formatField] = .int(1)
+        healthyTrip["name"] = .string("healthy")
+        healthyTrip["updatedAt"] = .date(t0)
+        let healthyRecord = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: healthyTrip,
+                space: .own,
+                recordName: OwnZoneRecordName.make(type: .trip, wireID: healthyTrip.id, key: healthyKey),
+                zoneID: healthyZoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            )
+        )
+        let healthyToken = ZoneChangeTokenFile(stateFolder: healthyState, scope: SyncDatabaseScope.privateDatabase.rawValue)
+        try Data("healthy-old".utf8).write(to: healthyToken.url)
+        let healthyApplied = await engine.testApplyDirectReadPage(
+            zoneID: healthyZoneID,
+            modifications: [healthyRecord],
+            tokenData: Data("healthy-new".utf8)
+        )
+        XCTAssertTrue(healthyApplied)
+        XCTAssertEqual(try Data(contentsOf: healthyToken.url), Data("healthy-new".utf8),
+                       "a healthy zone must advance independently of the failed zone")
+
+        // A fresh engine retries the same record after restart and repairs the failed file.
+        let repairedPreviews = SharedPreviewFiles(folder: folder.appending(path: "repaired-previews"))
+        let restarted = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: sharedState),
+                CloudSyncEngine.ZoneRegistration(space: .own, zoneID: healthyZoneID, stateFolder: healthyState, recordNameKey: healthyKey)
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: repairedPreviews,
+            deviceID: "dev-direct-read-failed-apply-restart"
+        )
+        let retryArrivals = OSAllocatedUnfairLock(initialState: [[SyncArrival]]())
+        await restarted.setArrivalsHandler { batch in retryArrivals.withLock { $0.append(batch) } }
+        await restarted.testCompleteFetchPass(forZoneID: zoneID)
+        let loadedToken = await restarted.testDirectReadTokenData(forZoneID: zoneID)
+        XCTAssertEqual(loadedToken, previous, "a restarted engine must load the retained token before replay")
+        let repaired = await restarted.testApplyDirectReadPage(
+            zoneID: zoneID,
+            modifications: [memoryRecord, record],
+            tokenData: Data("retry-token".utf8)
+        )
+        XCTAssertTrue(repaired)
+        XCTAssertEqual(try Data(contentsOf: tokenFile.url), Data("retry-token".utf8),
+                       "the restarted engine must persist the retried page token")
+        XCTAssertEqual(repairedPreviews.data(mediaID: "m-failed-apply"), Data([0xFF, 0xD8, 0xFF, 0xD9]))
+        XCTAssertEqual(retryArrivals.withLock { $0.flatMap { $0 }.count }, 0,
+                       "retrying a retained page must not duplicate the already published arrival")
+
+        // A model apply failure after a committed arrival must follow the same
+        // rule as the preview failure above.
+        let modelFailureContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelFailureContainer)
+        let modelFailureState = folder.appending(path: "model-failure-state")
+        let modelFailurePreviews = SharedPreviewFiles(folder: folder.appending(path: "model-failure-previews"))
+        let modelFailureEngine = try CloudSyncEngine.makeForTesting(
+            container: modelFailureContainer,
+            scope: .privateDatabase,
+            zones: [CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: zoneID, stateFolder: modelFailureState)],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: modelFailurePreviews,
+            deviceID: "dev-direct-read-model-failure"
+        )
+        var failingMemory = SyncRecord(type: .memory, id: "memory-failure")
+        failingMemory[SyncSchema.idField] = .string(failingMemory.id)
+        failingMemory[SyncSchema.formatField] = .int(1)
+        failingMemory["text"] = .string("failed model apply")
+        failingMemory["updatedAt"] = .date(t0)
+        failingMemory["authorAccountID"] = .string("_synthetic-partner")
+        let failingMemoryRecord = try XCTUnwrap(
+            CloudKitRecordCoding.ckRecord(
+                from: failingMemory,
+                space: .shared,
+                recordName: SyncRecordName.make(type: .memory, id: failingMemory.id),
+                zoneID: zoneID,
+                systemFields: nil,
+                assetFile: { _ in nil }
+            )
+        )
+        let modelFailureArrivals = OSAllocatedUnfairLock(initialState: [[SyncArrival]]())
+        await modelFailureEngine.setArrivalsHandler { batch in modelFailureArrivals.withLock { $0.append(batch) } }
+        await modelFailureEngine.testCompleteFetchPass(forZoneID: zoneID)
+        let applyCalls = OSAllocatedUnfairLock(initialState: 0)
+        await modelFailureEngine.testSetInjectApplyErrorAfterWork {
+            let call = applyCalls.withLock { value -> Int in value += 1; return value }
+            return call == 2 ? NSError(domain: "SyntheticApply", code: 7) : nil
+        }
+        let modelToken = ZoneChangeTokenFile(stateFolder: modelFailureState, scope: SyncDatabaseScope.privateDatabase.rawValue)
+        try Data("model-old".utf8).write(to: modelToken.url)
+        let modelFailed = await modelFailureEngine.testApplyDirectReadPage(
+            zoneID: zoneID,
+            modifications: [memoryRecord, failingMemoryRecord],
+            tokenData: Data("model-new".utf8)
+        )
+        XCTAssertFalse(modelFailed)
+        XCTAssertEqual(try Data(contentsOf: modelToken.url), Data("model-old".utf8))
+        func receivedIDs() -> [String] {
+            modelFailureArrivals.withLock { $0.flatMap { $0 }.map(\.recordID) }
+        }
+        XCTAssertEqual(receivedIDs(), [memory.id])
+        let failedKey = SyncRecordKey(.memory, failingMemory.id)
+        // Retain the server base for reconciliation and authoritative deletion.
+        XCTAssertTrue(try SyncStateStore(folder: modelFailureState).hasBase(for: failedKey))
+        let check = ModelContext(modelFailureContainer)
+        XCTAssertTrue(try check.fetch(FetchDescriptor<Memory>()).contains { $0.id == failingMemory.id })
+        for _ in 0..<2 {
+            let succeeded = await modelFailureEngine.testApplyDirectReadPage(
+                zoneID: zoneID, modifications: [memoryRecord, failingMemoryRecord], tokenData: Data("model-new".utf8)
+            )
+            XCTAssertTrue(succeeded)
+            XCTAssertEqual(receivedIDs(), [memory.id, failingMemory.id])
+        }
+        XCTAssertEqual(try Data(contentsOf: modelToken.url), Data("model-new".utf8))
+    }
 }
 
 // MARK: - Test Doubles

@@ -82,6 +82,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
     var injectSaveError: (() -> Error?)?
     /// Fault injection for tests verifying recovery when `apply`/`applyDeletion` throws.
     var injectApplyError: (() -> Error?)?
+    /// Fault injection after a real apply has mutated the model.
+    var injectApplyErrorAfterWork: (() -> Error?)?
     /// Counts `record(for:)` lookups in tests to verify zero-fetch hotpaths.
     private(set) var recordLookupCount = 0
     #endif
@@ -442,6 +444,9 @@ final class SwiftDataSyncStore: SyncLocalStore {
             if let error = injectApplyError?() { throw error }
             #endif
             try work()
+            #if DEBUG
+            if let error = injectApplyErrorAfterWork?() { throw error }
+            #endif
         } catch {
             lastApplyError = error
             snapshot.invalidate()

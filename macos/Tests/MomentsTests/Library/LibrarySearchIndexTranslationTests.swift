@@ -572,6 +572,55 @@ final class LibrarySearchIndexTranslationTests: XCTestCase {
         XCTAssertTrue(converged, "Feeder must hold only post-stress entry with zero resurrected stale data")
     }
 
+    func testExactTranslationSearchDuringPendingFullRead() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+        let title = "Alpenüberquerung Sommerreise"
+        let trip = Trip(id: "trip-alps", name: title)
+        context.insert(trip)
+        let ids = (0..<1_600).map { "alps-\($0)" }
+        for id in ids {
+            let photo = MediaItem(id: id, captureDate: Date(timeIntervalSince1970: 1_715_947_200), tripID: trip.id)
+            photo.trip = trip
+            context.insert(photo)
+        }
+        try context.save()
+        let store = LibraryStore()
+        store.start(context: context)
+        TranslationSearchFeeder.shared.attach(cache: makeCache(), loadSynchronously: true)
+        func matches(_ query: String) -> Set<String>? {
+            LibrarySearchIndex.matchingIDs(query: query, store: store, people: [], personIndex: [:], context: context)
+        }
+        let translated = "Alpinepass"
+        _ = matches(title)
+        LibrarySearchIndex.finishReading()
+        XCTAssertEqual(matches(title), Set(ids))
+        XCTAssertEqual(matches(translated), [])
+
+        // No suspension between the update and the query. The field queue
+        // exceeds the typing budget, but existing entries must change now.
+        LibrarySearchIndex.installFullReadForTests(ids)
+        LibrarySearchIndex.applyTranslationTerms([TranslationCacheKey.hashText(title): [translated]])
+        XCTAssertEqual(matches(translated)?.count, ids.count)
+        LibrarySearchIndex.finishReading()
+        XCTAssertEqual(matches(translated), Set(ids))
+
+        LibrarySearchIndex.installFullReadForTests(ids)
+        LibrarySearchIndex.clearTranslationTerms()
+        XCTAssertEqual(matches(translated)?.count, 0)
+        LibrarySearchIndex.finishReading()
+        XCTAssertEqual(matches(translated), [])
+
+        // Reverse the order too. A field read arriving while the bulk
+        // rewrite awaits sorting must leave the exact-search obligation intact.
+        LibrarySearchIndex.applyTranslationTerms([TranslationCacheKey.hashText(title): [translated]])
+        LibrarySearchIndex.enqueueForTests(ids, rewriteOnly: false)
+        XCTAssertEqual(matches(translated)?.count, ids.count)
+        LibrarySearchIndex.finishReading()
+        XCTAssertEqual(matches(translated), Set(ids))
+    }
+
     func testLargeBatchOver256PhotosImmediateSearchNeverDropsDeferredRewrites() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         self.container = container

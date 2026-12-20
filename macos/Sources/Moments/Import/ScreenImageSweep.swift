@@ -61,9 +61,9 @@ enum ScreenImageSweep {
         updatedAt: Date
     ) -> String {
         if let localID = photosLocalIdentifier {
-            let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            let status = PhotoKitAccess.system.authorizationStatus
             if status == .authorized || status == .limited,
-               let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localID], options: nil).firstObject {
+               let asset = PhotoKitAccess.asset(for: localID) {
                 let modifiedMs = Int64((asset.modificationDate?.timeIntervalSinceReferenceDate ?? 0) * 1_000)
                 return "pk:\(modifiedMs):\(asset.pixelWidth)x\(asset.pixelHeight)"
             }
