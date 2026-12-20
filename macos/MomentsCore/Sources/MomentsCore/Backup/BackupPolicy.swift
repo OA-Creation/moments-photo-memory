@@ -27,6 +27,18 @@ public struct BackupManifest: Codable, Equatable, Sendable {
     public var schemaVersion: String
     public var photoCount: Int?
     public var memoryCount: Int?
+    /// Legacy archives have no inventory and restore the checkpoint alone.
+    public var storeFiles: [String: StoreFile]?
+
+    public struct StoreFile: Codable, Equatable, Sendable {
+        public let size: Int64
+        public let sha256: String
+
+        public init(size: Int64, sha256: String) {
+            self.size = size
+            self.sha256 = sha256
+        }
+    }
     /// The newest modification date of the store files when they were copied,
     /// so an unchanged library is not backed up again.
     public var sourceModifiedAt: Date?

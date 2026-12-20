@@ -416,32 +416,26 @@ struct MomentsApp: App {
     private static func openUserStore(
         backups: BackupController
     ) throws -> (container: ModelContainer, translationCacheReconciled: Bool) {
-        let location = try? LibraryLocation.live()
+        let location = try LibraryLocation.live()
         backups.configure(location: location)
-        if let location {
-            LibraryBackup.cleanUpLeftovers(location: location)
-            LibraryBackup.performPendingRestore(location: location, defaults: .standard)
-            LibraryBackup.backUpBeforeUpgradeIfNeeded(location: location, defaults: .standard)
+        try LibraryBackup.cleanUpLeftovers(location: location)
+        if LibraryBackup.performPendingRestore(location: location, defaults: .standard)?.failure != nil {
+            // A failed swap may still need rollback. Never open a partial
+            // library or let corruption recovery replace a missing database.
+            try LibraryBackup.cleanUpLeftovers(location: location)
         }
-        let container = try MomentsPersistence.openWithRecovery().container
-        let translationCacheReconciled: Bool
-        if let location {
-            // Reconcile local TranslationCache identity immediately after
-            // opening Moments.store and before any view or search feeder reads
-            // the cache (T2 #613).
-            TranslationCache.shared.reconcileLibraryIdentity(
-                storeFolder: location.storeURL.deletingLastPathComponent(),
-                storeName: location.storeURL.lastPathComponent,
-                defaults: .standard
-            )
-            translationCacheReconciled = true
-            LibraryBackup.recordOpened(location: location)
-            backups.refresh()
-            backups.startSchedule()
-        } else {
-            translationCacheReconciled = false
-        }
-        return (container, translationCacheReconciled)
+        LibraryBackup.backUpBeforeUpgradeIfNeeded(location: location, defaults: .standard)
+        let container = try MomentsPersistence.openWithRecovery(url: location.storeURL).container
+        // Reconcile before any view or search feeder reads the cache (T2 #613).
+        TranslationCache.shared.reconcileLibraryIdentity(
+            storeFolder: location.folder,
+            storeName: location.storeName,
+            defaults: .standard
+        )
+        LibraryBackup.recordOpened(location: location)
+        backups.refresh()
+        backups.startSchedule()
+        return (container, true)
     }
 
     /// UI tests never touch PhotoKit; their stores hold no Apple Photos.

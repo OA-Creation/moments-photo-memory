@@ -825,7 +825,7 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
         try fileManager.createDirectory(at: location.ownVoiceMemoriesFolder, withIntermediateDirectories: true)
         try partialBackupOwnBytes.write(to: location.ownVoiceMemoriesFolder.appending(path: ownFile))
 
-        LibraryBackup.cleanUpLeftovers(location: location)
+        try LibraryBackup.cleanUpLeftovers(location: location)
 
         XCTAssertEqual(try storedMediaIDs(at: location.storeURL), ["old-photo-before-crash"])
         XCTAssertEqual(
@@ -854,7 +854,7 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
         let irreplaceableBytes = Data("irreplaceable-own-voice-recording".utf8)
 
         // 1. Interrupted restore before commit (!liveStore && asideStore): Own rollback blocked
-        //    by a symlink at VoiceMemories/Own. Moments.store rolls back, symlink is NOT followed,
+        //    by a symlink at VoiceMemories/Own. Moments.store stays aside, symlink is NOT followed,
         //    and non-empty .restore-old-* retaining VoiceMemories-Own MUST NOT be deleted.
         do {
             let liveFolder = folder.appending(path: "probe7-interrupted", directoryHint: .isDirectory)
@@ -875,9 +875,10 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
             try fileManager.createDirectory(at: location.voiceMemoriesFolder, withIntermediateDirectories: true)
             try fileManager.createSymbolicLink(at: location.ownVoiceMemoriesFolder, withDestinationURL: outside)
 
-            LibraryBackup.cleanUpLeftovers(location: location)
+            XCTAssertThrowsError(try LibraryBackup.cleanUpLeftovers(location: location))
 
-            XCTAssertEqual(try storedMediaIDs(at: location.storeURL), ["probe7-old-photo"])
+            XCTAssertFalse(fileManager.fileExists(atPath: location.storeURL.path))
+            XCTAssertEqual(try storedMediaIDs(at: aside.appending(path: "Moments.store")), ["probe7-old-photo"])
             XCTAssertEqual(try Data(contentsOf: victimURL), victimBytes, "blocked rollback must never follow symlink")
             XCTAssertFalse(fileManager.fileExists(atPath: outside.appending(path: ownFile).path))
             XCTAssertTrue(
@@ -908,7 +909,7 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
             try fileManager.createDirectory(at: location.voiceMemoriesFolder, withIntermediateDirectories: true)
             try fileManager.createSymbolicLink(at: location.ownVoiceMemoriesFolder, withDestinationURL: outside)
 
-            LibraryBackup.cleanUpLeftovers(location: location)
+            XCTAssertThrowsError(try LibraryBackup.cleanUpLeftovers(location: location))
             XCTAssertTrue(
                 fileManager.fileExists(atPath: asideOwn.appending(path: ownFile).path),
                 "partial swapIn leftover must retain VoiceMemories-Own when blocked"
@@ -916,7 +917,7 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
 
             // Once the blocking symlink is removed, cleanUpLeftovers recovers Own/ and removes empty aside.
             try fileManager.removeItem(at: location.ownVoiceMemoriesFolder)
-            LibraryBackup.cleanUpLeftovers(location: location)
+            try LibraryBackup.cleanUpLeftovers(location: location)
             XCTAssertEqual(try Data(contentsOf: location.ownVoiceMemoriesFolder.appending(path: ownFile)), irreplaceableBytes)
             XCTAssertFalse(fileManager.fileExists(atPath: aside.path))
         }
