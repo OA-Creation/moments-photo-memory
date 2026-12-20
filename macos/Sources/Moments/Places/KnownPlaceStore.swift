@@ -234,7 +234,7 @@ extension PlaceRole {
         switch self {
         case .home: String(localized: "Time here is daily life")
         case .homeTown: String(localized: "Going back here, and the way there, is no trip")
-        case .work: String(localized: "Time here is daily life, nights too")
+        case .work: String(localized: "Time here counts as daily life, not a trip")
         case .formerWork: String(localized: "Going back to visit is no trip")
         case .notTrip: String(localized: "A visit here is no trip")
         }
