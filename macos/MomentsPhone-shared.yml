@@ -106,6 +106,7 @@ targets:
       - path: Sources/Moments/Sharing/CircleSharingManager.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine.swift
+      - path: Sources/Moments/Sharing/CloudSyncZoneRegistration.swift
       - path: Sources/Moments/Sharing/DailyCirclesFlag.swift
       - path: Sources/Moments/Sharing/DailyPromotionService.swift
       - path: Sources/Moments/Sharing/DailySendQueue.swift
