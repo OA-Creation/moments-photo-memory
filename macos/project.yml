@@ -1,5 +1,10 @@
 name: Moments
 
+configs:
+  Debug: debug
+  DebugUnitTests: debug
+  Release: release
+
 # The iPhone app's shared sources, generated from ios-shared-sources.txt by
 # scripts/ios_shared_sources.py (the list stays the only list).
 include:
@@ -43,6 +48,8 @@ targets:
     type: application
     platform: macOS
     configFiles:
+      # DebugUnitTests deliberately inherits only the unsigned project
+      # defaults, never Signing.xcconfig or a developer's Local.xcconfig.
       Debug: Config/Signing.xcconfig
       Release: Config/Signing.xcconfig
     sources:
@@ -65,6 +72,9 @@ targets:
       - path: Sources/Moments/Resources/Translation.xcstrings
       - path: Sources/Moments/Resources/Voice.xcstrings
     settings:
+      configs:
+        DebugUnitTests:
+          PRODUCT_BUNDLE_IDENTIFIER: com.momentsphotomemory.Moments.unittests
       base:
         INFOPLIST_KEY_CFBundleDisplayName: Moments
         # Version shown in Moments › About Moments. Bump MARKETING_VERSION by
@@ -92,13 +102,10 @@ targets:
       - name: Copy synthetic demo seed
         basedOnDependencyAnalysis: false
         script: |
-          if [ "${CONFIGURATION}" = "Debug" ]; then
+          if [ "${CONFIGURATION}" = "Debug" ] || [ "${CONFIGURATION}" = "DebugUnitTests" ]; then
             mkdir -p "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
             cp "${SRCROOT}/../demo/sample-data.json" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/sample-data.json"
           fi
-    scheme:
-      testTargets:
-        - MomentsTests
   MomentsTests:
     type: bundle.unit-test
     platform: macOS
@@ -106,6 +113,15 @@ targets:
       - path: Tests/MomentsTests
     dependencies:
       - target: Moments
+    preBuildScripts:
+      - name: Require the isolated unit-test host
+        basedOnDependencyAnalysis: false
+        script: |
+          # An explicit -configuration can override the scheme's Test action.
+          if [ "$CONFIGURATION" != DebugUnitTests ]; then
+            echo "error: MomentsTests requires DebugUnitTests. Omit -configuration to use the scheme default."
+            exit 1
+          fi
   MomentsUITests:
     type: bundle.ui-testing
     platform: macOS
@@ -278,6 +294,9 @@ targets:
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework
     settings:
+      configs:
+        DebugUnitTests:
+          MOMENTS_BUNDLE_ID: com.momentsphotomemory.Moments.unittests
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(MOMENTS_BUNDLE_ID).MacWidgets
         MARKETING_VERSION: "1.1.1"
@@ -333,6 +352,7 @@ schemes:
         Moments: all
         MomentsTests: [test]
     test:
+      config: DebugUnitTests
       targets:
         - name: MomentsTests
   MomentsUITests:

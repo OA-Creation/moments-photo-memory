@@ -5,6 +5,18 @@ import XCTest
 
 @MainActor
 final class AppTestDataIsolationGuardTests: XCTestCase {
+    func testRunningHostHasAnIsolatedIdentity() throws {
+        let id = try XCTUnwrap(Bundle.main.bundleIdentifier)
+        XCTAssertNotEqual(id, "com.momentsphotomemory.Moments")
+        XCTAssertFalse(TestDataIsolationGuard.productionDefaultsSuites.contains(id))
+        XCTAssertEqual(id, AppIdentityMigration.unitTestHostID)
+        XCTAssertTrue(UnitTestHostDelegate.isUnitTestHost)
+        XCTAssertTrue(AppIdentityMigration.isTestProcess)
+        for key in ["MomentsAppGroupIdentifier", "MomentsCloudKitContainerIdentifier"] {
+            XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "", "", key)
+        }
+    }
+
     func testAppSingletonsAndStoresAreIsolatedDuringTests() {
         XCTAssertTrue(TestDataIsolationGuard.isTestProcess)
 

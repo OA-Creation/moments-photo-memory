@@ -107,6 +107,24 @@ final class AppIdentityMigrationTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: "x"))
     }
 
+    func testUnitTestHostNeverReadsLegacyPreferencesOrProbesThePreviewStore() {
+        let id = AppIdentityMigration.unitTestHostID
+        let source = AppIdentityMigration.importLegacyPreferences(into: defaults, ownDomain: id) { _ in
+            XCTFail("The test host must never read a legacy domain")
+            return nil
+        }
+        XCTAssertNil(source)
+        XCTAssertNil(defaults.object(forKey: AppIdentityMigration.importedFromKey))
+
+        defaults.set("Moments", forKey: AppIdentityMigration.storeFolderKey)
+        let folder = AppIdentityMigration.storeFolderName(bundleIdentifier: id, defaults: defaults) { _ in
+            XCTFail("The test host must never look for a real library")
+            return false
+        }
+        XCTAssertEqual(folder, "Moments Unit Tests")
+        XCTAssertEqual(defaults.string(forKey: AppIdentityMigration.storeFolderKey), "Moments")
+    }
+
     func testReleaseBuildAdoptsThePreviewLibrary() {
         let exists: (String) -> Bool = { (folder: String) -> Bool in folder == "Moments People Preview" }
 
