@@ -2845,7 +2845,7 @@ final class OwnZoneEngineTests: XCTestCase {
         await modelFailureEngine.setArrivalsHandler { batch in modelFailureArrivals.withLock { $0.append(batch) } }
         await modelFailureEngine.testCompleteFetchPass(forZoneID: zoneID)
         let applyCalls = OSAllocatedUnfairLock(initialState: 0)
-        await modelFailureEngine.testSetInjectApplyError {
+        await modelFailureEngine.testSetInjectApplyErrorAfterWork {
             let call = applyCalls.withLock { value -> Int in value += 1; return value }
             return call == 2 ? NSError(domain: "SyntheticApply", code: 7) : nil
         }

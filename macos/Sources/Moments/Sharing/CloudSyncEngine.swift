@@ -635,6 +635,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// `applyFetched` batch, forwarded to `PartnerPhotosAutoSaver` only AFTER
     /// `saveLocal()` commits SwiftData rows.
     private var batchPartnerMediaIDs: Set<String> = []
+    private var pendingFailedArrivals: [SyncRecordKey: (zoneID: CKRecordZone.ID, arrival: SyncArrival)] = [:]
     private var storageHold = SyncStorageHold()
     private var storageRetry: Task<Void, Never>?
     private var storageCode: String?
@@ -3877,6 +3878,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 if let recordError = store.takeApplyError() {
                     applyError = recordError
+                    if let pendingArrival {
+                        pendingFailedArrivals[record.key] = (zoneID: slot.zoneID, arrival: pendingArrival)
+                    }
+                } else if let replayArrival = pendingFailedArrivals.removeValue(forKey: record.key) {
+                    arrivals.append(replayArrival)
                 } else if let pendingArrival {
                     arrivals.append((zoneID: slot.zoneID, arrival: pendingArrival))
                 }
@@ -5919,6 +5925,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func testSetInjectApplyError(_ handler: (@Sendable () -> Error?)?) {
         store.injectApplyError = handler
+    }
+
+    func testSetInjectApplyErrorAfterWork(_ handler: (@Sendable () -> Error?)?) {
+        store.injectApplyErrorAfterWork = handler
     }
 
     /// Test-only helper: exposes current published `Status` for `space`.
