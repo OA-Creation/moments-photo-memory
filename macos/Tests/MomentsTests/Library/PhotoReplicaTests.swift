@@ -658,6 +658,45 @@ final class PhotoReplicaTests: XCTestCase {
         XCTAssertEqual(matches, [photos[1].id])
     }
 
+    func testOverlappingFaceBatchesKeepTheLatestSaveAndDeletion() async throws {
+        let context = try makeContext()
+        try makeLibrary(context: context, count: 60)
+        let store = makeStore(context: context)
+        let replica = store.photoReplica
+        var ready = await waitUntil { replica.isCurrent }
+        XCTAssertTrue(ready)
+        let faces = try context.fetch(FetchDescriptor<FaceObservation>())
+        let threshold = PhotoReplica.fullReadThreshold
+        PhotoReplica.fullReadThreshold = 3
+        defer {
+            PhotoReplica.fullReadThreshold = threshold
+            replica.holdsReads = false
+        }
+        let reads = replica.fullReads
+        let held = replica.heldReads
+        let from = replica.generation
+        let oldIDs = Set(faces.map(\.id))
+        let removed = try XCTUnwrap(faces.first)
+        let changed = try XCTUnwrap(faces.last)
+        replica.holdsReads = true
+        for face in faces { face.clusterID = "first" }
+        try context.save()
+        ready = await waitUntil { replica.heldReads > held }
+        XCTAssertTrue(ready)
+        context.delete(removed)
+        for face in faces.dropFirst() { face.clusterID = "second" }
+        try context.save()
+        XCTAssertNil(replica.currentFaceRecord(at: changed.persistentModelID))
+        XCTAssertNil(replica.snapshot())
+        replica.holdsReads = false
+        ready = await waitUntil { replica.isCurrent }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(replica.fullReads, reads)
+        XCTAssertEqual(replica.changes(since: from)?.faceIDs, oldIDs)
+        XCTAssertEqual(replica.changedIDs(since: from), [])
+        try assertTablesMatchModels(store, context: context, "after overlapping face batches")
+    }
+
     /// The change log holds at most so many ids: asked from before what it
     /// let go, it says anything may have changed.
     func testTheChangeLogLetsGoPastItsLimit() async throws {
