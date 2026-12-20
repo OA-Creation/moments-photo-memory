@@ -15,14 +15,14 @@ struct SyncModelApplier {
     final class BatchLookupIndex {
         private let queriedMediaIDs: Set<String>
         private let queriedTripIDs: Set<String>
-        private let incomingMediaOwners: [String: String]
+        private let duplicateMediaIDs: Set<String>
+        private let duplicateTripIDs: Set<String>
         private(set) var mediaByID: [String: MediaItem]
         private(set) var tripsByID: [String: Trip]
 
         init(records: [SyncRecord], accounts: SyncAccountMap, context: ModelContext) throws {
             var mediaIDs = Set<String>()
             var tripIDs = Set<String>()
-            var incomingMediaOwners: [String: String] = [:]
             for wireRecord in records {
                 var identifiedRecord = wireRecord
                 if let id = wireRecord.fields[SyncSchema.idField]?.stringValue { identifiedRecord.id = id }
@@ -30,9 +30,6 @@ struct SyncModelApplier {
                 switch record.type {
                 case .mediaItem:
                     mediaIDs.insert(record.id)
-                    incomingMediaOwners[record.id] = incomingMediaOwners[record.id]
-                        ?? record.string("ownerAccountID")
-                        ?? SyncAccountMap.localAlias
                     if let id = record.string("tripID") { tripIDs.insert(id) }
                 case .trip:
                     tripIDs.insert(record.id)
@@ -42,68 +39,42 @@ struct SyncModelApplier {
             }
             queriedMediaIDs = mediaIDs
             queriedTripIDs = tripIDs
-            self.incomingMediaOwners = incomingMediaOwners
-            var selectedMedia: [String: MediaItem] = [:]
+            var indexedMedia: [String: MediaItem] = [:]
+            var duplicateMedia = Set<String>()
             for item in try ChunkedFetch.itemsOrThrow(withIDs: mediaIDs, context: context) {
-                guard let current = selectedMedia[item.id] else {
-                    selectedMedia[item.id] = item
-                    continue
+                if duplicateMedia.contains(item.id) { continue }
+                if indexedMedia.removeValue(forKey: item.id) != nil {
+                    duplicateMedia.insert(item.id)
+                } else {
+                    indexedMedia[item.id] = item
                 }
-                selectedMedia[item.id] = Self.preferredMedia(current, item, owner: incomingMediaOwners[item.id])
             }
-            mediaByID = selectedMedia
-            tripsByID = [:]
+            mediaByID = indexedMedia
+            duplicateMediaIDs = duplicateMedia
+            var indexedTrips: [String: Trip] = [:]
+            var duplicateTrips = Set<String>()
             for chunk in ChunkedFetch.chunks(tripIDs) {
                 for trip in try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { chunk.contains($0.id) })) {
-                    if let current = tripsByID[trip.id] {
-                        tripsByID[trip.id] = Self.preferredTrip(current, trip)
+                    if duplicateTrips.contains(trip.id) { continue }
+                    if indexedTrips.removeValue(forKey: trip.id) != nil {
+                        duplicateTrips.insert(trip.id)
                     } else {
-                        tripsByID[trip.id] = trip
+                        indexedTrips[trip.id] = trip
                     }
                 }
             }
-        }
-
-        /// The old `fetchLimit = 1` lookup had no sort. Across duplicate
-        /// public IDs, keep the incoming owner's copy first, then a live row,
-        /// then the newest revision, then the stable persistent-ID order.
-        private static func preferredMedia(_ lhs: MediaItem, _ rhs: MediaItem, owner: String?) -> MediaItem {
-            if let owner {
-                let lhsOwns = ownerKey(lhs) == owner
-                let rhsOwns = ownerKey(rhs) == owner
-                if lhsOwns != rhsOwns { return lhsOwns ? lhs : rhs }
-            }
-            if (lhs.deletedAt == nil) != (rhs.deletedAt == nil) {
-                return lhs.deletedAt == nil ? lhs : rhs
-            }
-            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt ? lhs : rhs }
-            return persistentID(lhs) <= persistentID(rhs) ? lhs : rhs
-        }
-
-        private static func ownerKey(_ item: MediaItem) -> String? {
-            if let owner = item.ownerAccountID { return owner }
-            // SyncSchema treats a missing owner as local. A zone-only row
-            // still has no owner key because `isOwnPhoto` rejects it.
-            return SyncModelCoding.isOwnPhoto(item) ? SyncAccountMap.localAlias : nil
-        }
-
-        /// Trips have no owner or tombstone. Prefer the freshest row, with a
-        /// stable persistent-ID tie-break for an otherwise unordered fetch.
-        private static func preferredTrip(_ lhs: Trip, _ rhs: Trip) -> Trip {
-            if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt > rhs.updatedAt ? lhs : rhs }
-            return persistentID(lhs) <= persistentID(rhs) ? lhs : rhs
-        }
-
-        private static func persistentID(_ item: any PersistentModel) -> String {
-            String(describing: item.persistentModelID)
+            tripsByID = indexedTrips
+            duplicateTripIDs = duplicateTrips
         }
 
         func media(_ id: String) -> MediaItem? { mediaByID[id] }
         func trip(_ id: String) -> Trip? { tripsByID[id] }
         func queriedMedia(_ id: String) -> Bool { queriedMediaIDs.contains(id) }
         func queriedTrip(_ id: String) -> Bool { queriedTripIDs.contains(id) }
-        func add(_ item: MediaItem) { mediaByID[item.id] = item }
-        func add(_ trip: Trip) { tripsByID[trip.id] = trip }
+        func hasDuplicateMedia(_ id: String) -> Bool { duplicateMediaIDs.contains(id) }
+        func hasDuplicateTrip(_ id: String) -> Bool { duplicateTripIDs.contains(id) }
+        func add(_ item: MediaItem) { if !hasDuplicateMedia(item.id) { mediaByID[item.id] = item } }
+        func add(_ trip: Trip) { if !hasDuplicateTrip(trip.id) { tripsByID[trip.id] = trip } }
         func removeMedia(_ id: String) { mediaByID.removeValue(forKey: id) }
         func removeTrip(_ id: String) { tripsByID.removeValue(forKey: id) }
     }
@@ -378,8 +349,16 @@ struct SyncModelApplier {
 
     private func applyTrip(_ r: SyncRecord) throws {
         let id = r.id
-        let indexedTrip = batchLookupIndex?.trip(id)
-        let trip = try indexedTrip ?? (batchLookupIndex?.queriedTrip(id) == true ? nil : find(Trip.self, #Predicate { $0.id == id })) ?? insert(Trip(id: id, name: ""))
+        let trip: Trip
+        if batchLookupIndex?.hasDuplicateTrip(id) == true {
+            trip = try find(Trip.self, #Predicate { $0.id == id }) ?? insert(Trip(id: id, name: ""))
+        } else if let indexed = batchLookupIndex?.trip(id) {
+            trip = indexed
+        } else if batchLookupIndex?.queriedTrip(id) == true {
+            trip = insert(Trip(id: id, name: ""))
+        } else {
+            trip = try find(Trip.self, #Predicate { $0.id == id }) ?? insert(Trip(id: id, name: ""))
+        }
         batchLookupIndex?.add(trip)
         trip.name = r.string("name") ?? ""
         trip.startDate = r.date("startDate")
@@ -495,7 +474,9 @@ struct SyncModelApplier {
         item.tripID = tripID
         if let tripID {
             if item.trip?.id != tripID {
-                if batchLookupIndex?.queriedTrip(tripID) == true {
+                if batchLookupIndex?.hasDuplicateTrip(tripID) == true {
+                    item.trip = try find(Trip.self, #Predicate { $0.id == tripID })
+                } else if batchLookupIndex?.queriedTrip(tripID) == true {
                     item.trip = batchLookupIndex?.trip(tripID)
                 } else {
                     item.trip = try find(Trip.self, #Predicate { $0.id == tripID })
@@ -1494,6 +1475,9 @@ struct SyncModelApplier {
     }
 
     private func findMedia(_ id: String) throws -> MediaItem? {
+        if batchLookupIndex?.hasDuplicateMedia(id) == true {
+            return try find(MediaItem.self, #Predicate { $0.id == id })
+        }
         if batchLookupIndex?.queriedMedia(id) == true { return batchLookupIndex?.media(id) }
         return try find(MediaItem.self, #Predicate { $0.id == id })
     }
