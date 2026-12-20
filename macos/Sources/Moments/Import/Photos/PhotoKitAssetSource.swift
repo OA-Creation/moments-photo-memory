@@ -60,7 +60,8 @@ protocol PhotoKitImageRequesting: AnyObject, Sendable {
         for asset: PHAsset,
         targetSize: CGSize,
         contentMode: PHImageContentMode,
-        options: PHImageRequestOptions?,
+        deliveryMode: PHImageRequestOptionsDeliveryMode,
+        networkAccessAllowed: Bool,
         resultHandler: @escaping (PhotoKitRequestedImage?, [AnyHashable: Any]?) -> Void
     ) -> PHImageRequestID
     func cancelImageRequest(_ requestID: PHImageRequestID)
@@ -74,10 +75,16 @@ private final class SystemPhotoKitImageRequester: PhotoKitImageRequesting, @unch
         for asset: PHAsset,
         targetSize: CGSize,
         contentMode: PHImageContentMode,
-        options: PHImageRequestOptions?,
+        deliveryMode: PHImageRequestOptionsDeliveryMode,
+        networkAccessAllowed: Bool,
         resultHandler: @escaping (PhotoKitRequestedImage?, [AnyHashable: Any]?) -> Void
     ) -> PHImageRequestID {
-        manager.requestImage(for: asset, targetSize: targetSize, contentMode: contentMode, options: options, resultHandler: resultHandler)
+        let options = PHImageRequestOptions()
+        options.deliveryMode = deliveryMode
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = networkAccessAllowed
+        options.isSynchronous = false
+        return manager.requestImage(for: asset, targetSize: targetSize, contentMode: contentMode, options: options, resultHandler: resultHandler)
     }
 
     func cancelImageRequest(_ requestID: PHImageRequestID) {
@@ -749,12 +756,10 @@ public final class PhotoKitAssetSource: NSObject, PhotosAssetSource, DirectThumb
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<ImageResult, Never>) in
                 guard pending.attach(continuation) else { return }
-                let options = PHImageRequestOptions()
-                options.deliveryMode = deliveryMode
-                options.resizeMode = .fast
-                options.isNetworkAccessAllowed = networkAccessAllowed
-                options.isSynchronous = false
-                let requestID = requester.requestImage(for: asset, targetSize: targetSize, contentMode: contentMode, options: options) { image, info in
+                let requestID = requester.requestImage(
+                    for: asset, targetSize: targetSize, contentMode: contentMode,
+                    deliveryMode: deliveryMode, networkAccessAllowed: networkAccessAllowed
+                ) { image, info in
                     let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) == true
                     let isCancelled = (info?[PHImageCancelledKey] as? Bool) == true
                     let error = info?[PHImageErrorKey] as? Error
