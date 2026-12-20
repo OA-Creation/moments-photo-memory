@@ -50,7 +50,7 @@ final class PhoneSession {
 
     private var library: PhoneLibrary?
     private var defaults: UserDefaults = .standard
-    private var shareInbox: ShareExtensionInbox?
+    var shareInbox: ShareExtensionInbox?
     private var inboxLibraryGeneration: String?
     private var inboxNeedsAccountConfirmation = false
     private var sharePreviews: SharedPreviewFiles?
@@ -804,6 +804,23 @@ final class PhoneSession {
         return await drainVerifiedInbox(privateOnly: true)
     }
 
+    /// Called by the Recent banner. The inbox's existing identity gate remains
+    /// authoritative, so a batch that is still ineligible stays on disk.
+    func importHeldShareBatches() async {
+        guard canDrainShareInbox else { return }
+        sharing?.requestInboxVerification()
+        _ = await drainVerifiedInbox()
+        refreshHeldShareBatches()
+    }
+
+    func refreshHeldShareBatches() {
+        shareInbox?.refreshHeldBatches(currentIdentity: inboxIdentity)
+    }
+
+    func discardHeldShareBatches(ids: Set<String>) {
+        shareInbox?.discardHeldBatches(ids: ids, currentIdentity: inboxIdentity)
+    }
+
     @discardableResult
     private func drainVerifiedInbox(privateOnly: Bool = false) async -> ShareExtensionDrainResult {
         guard canDrainShareInbox, let shareInbox, let previews = sharePreviews else {
@@ -824,6 +841,7 @@ final class PhoneSession {
             sharing: sharing,
             authorDisplayName: myName
         )
+        shareInbox.refreshHeldBatches(currentIdentity: inboxIdentity)
         if result.didImportAnything {
             daily.refresh()
             await shelf.refresh()
@@ -834,7 +852,9 @@ final class PhoneSession {
     /// Publishes lightweight chapter summaries into the App Group inbox so the
     /// Share Extension can show chapters without opening SwiftData.
     func publishShareInboxContext() {
-        guard let identity = inboxIdentity else { return }
+        let identity = inboxIdentity
+        shareInbox?.refreshHeldBatches(currentIdentity: identity)
+        guard let identity else { return }
         let partnerName = defaults.string(forKey: AuthorNames.partnerNameKey) ?? ""
         shareInbox?.publishContextSnapshot(identity: identity, chapters: shelf.cards, partnerDisplayName: partnerName)
     }
@@ -1239,6 +1259,20 @@ final class PhoneSession {
         }
         if let sharingDemoMode {
             Self.configureSharingDemo(mode: sharingDemoMode, session: session, chapterIDs: demo?.chapterIDs ?? [])
+        }
+        if arguments.contains("-MomentsPhoneHeldShareInboxUITest") {
+            let root = FileManager.default.temporaryDirectory.appending(
+                path: "MomentsPhone-UITest-HeldInbox-\(ProcessInfo.processInfo.processIdentifier)", directoryHint: .isDirectory
+            )
+            try? FileManager.default.removeItem(at: root)
+            let inbox = ShareExtensionInbox(rootURL: root)
+            _ = try? inbox.queue.stageBatch(
+                identity: ShareExtensionIdentity(library: "previous-test-library", share: "previous-test-share"),
+                id: "held-ui-test-batch", destination: .onlyMe, memoryText: "Synthetic held photo",
+                images: [ShareExtensionStagedImage(jpegData: Data([0xFF, 0xD8, 0xFF, 0xD9]))]
+            )
+            session.shareInbox = inbox
+            session.refreshHeldShareBatches()
         }
         if startsStore {
             if arguments.contains("-MomentsPhoneUITestPersonBindings") {

@@ -119,6 +119,56 @@ final class ShareExtensionInboxTests: XCTestCase {
         XCTAssertNil(ShareExtensionInbox.live())
     }
 
+    func testHeldBatchImportsWhenItsOriginalIdentityIsCurrentAgain() async throws {
+        let inbox = ShareExtensionInbox(rootURL: try makeTempDir("held-import"))
+        let previews = SharedPreviewFiles(folder: try makeTempDir("held-import-previews"))
+        let container = try makeContainer()
+        let jpeg = try makeJPEG()
+        _ = try inbox.queue.stageBatch(
+            identity: identity, id: "held-import-batch", destination: .onlyMe,
+            memoryText: "A synthetic held photo", images: [ShareExtensionStagedImage(jpegData: jpeg)]
+        )
+
+        inbox.refreshHeldBatches(currentIdentity: ShareExtensionIdentity(library: "other-library", share: "other-share"))
+        XCTAssertEqual(inbox.heldBatchIDs, ["held-import-batch"])
+
+        let result = await inbox.drain(
+            currentIdentity: { self.identity }, container: container, previews: previews,
+            sharing: nil, authorDisplayName: "Me", dailyCirclesEnabled: false
+        )
+        XCTAssertEqual(result.importedBatches, 1)
+        XCTAssertEqual(result.importedImages, 1)
+        XCTAssertTrue(inbox.queue.pendingBatches().isEmpty)
+        XCTAssertTrue(inbox.queue.imageFileURL(batchID: "held-import-batch", fileName: "img-0.jpg").map { !FileManager.default.fileExists(atPath: $0.path) } ?? false)
+    }
+
+    func testDiscardHeldBatchRemovesOnlyItsInboxFiles() throws {
+        let inbox = ShareExtensionInbox(rootURL: try makeTempDir("held-discard"))
+        let jpeg = try makeJPEG()
+        let current = ShareExtensionIdentity(library: "current-library", share: "current-share")
+        _ = try inbox.queue.stageBatch(
+            identity: identity, id: "held-discard-batch", destination: .onlyMe,
+            memoryText: "Held synthetic photo", images: [ShareExtensionStagedImage(jpegData: jpeg)]
+        )
+        _ = try inbox.queue.stageBatch(
+            identity: current, id: "eligible-sibling-batch", destination: .onlyMe,
+            memoryText: "Still eligible", images: [ShareExtensionStagedImage(jpegData: jpeg)]
+        )
+        let heldImage = try XCTUnwrap(inbox.queue.imageFileURL(batchID: "held-discard-batch", fileName: "img-0.jpg"))
+        let siblingImage = try XCTUnwrap(inbox.queue.imageFileURL(batchID: "eligible-sibling-batch", fileName: "img-0.jpg"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: heldImage.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: siblingImage.path))
+
+        inbox.refreshHeldBatches(currentIdentity: current)
+        XCTAssertEqual(inbox.heldBatchIDs, ["held-discard-batch"])
+        inbox.discardHeldBatches(currentIdentity: current)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: heldImage.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: siblingImage.path))
+        XCTAssertEqual(inbox.queue.pendingBatches().map(\.id), ["eligible-sibling-batch"])
+        XCTAssertTrue(inbox.heldBatchIDs.isEmpty)
+    }
+
     func testDrainDailyCoupleBatchCreatesMomentsPreviewsAndLeavesZeroResidue() async throws {
         let inboxDir = try makeTempDir("inbox-daily")
         let previewsDir = try makeTempDir("previews-daily")

@@ -7,6 +7,42 @@ import XCTest
 ///   `+3` overflow and chapter chip navigation, "Write about this day…", and
 ///   the `.limited` / `.denied` Photos permission states.
 final class RecentUITests: PhoneUITestCase {
+    func testRecentHeldSharePhotosCanBeDiscardedAfterConfirmation() {
+        let previousAppearance = XCUIDevice.shared.appearance
+        defer { XCUIDevice.shared.appearance = previousAppearance }
+        XCUIDevice.shared.appearance = .light
+        launch(language: "zh-Hans", more: ["-MomentsPhoneHeldShareInboxUITest"])
+        expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        _ = expect("recent.heldShare.banner", "the held share photos banner did not appear")
+        expect("recent.heldShare.import", "the import action did not appear")
+        let discardAction = expect("recent.heldShare.discard", "the discard action did not appear")
+        let bannerShot = XCTAttachment(screenshot: app.screenshot())
+        bannerShot.name = "recent-held-share-banner"
+        bannerShot.lifetime = .keepAlways
+        add(bannerShot)
+        XCUIDevice.shared.appearance = .dark
+        settle(0.3)
+        let darkBannerShot = XCTAttachment(screenshot: app.screenshot())
+        darkBannerShot.name = "recent-held-share-banner-dark"
+        darkBannerShot.lifetime = .keepAlways
+        add(darkBannerShot)
+        XCUIDevice.shared.appearance = .light
+        settle(0.3)
+        discardAction.tap()
+
+        let confirmation = app.sheets.buttons["丢弃"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: timeout), "discard should require the native confirmation dialog")
+        let confirmationShot = XCTAttachment(screenshot: app.screenshot())
+        confirmationShot.name = "recent-held-share-discard-confirmation"
+        confirmationShot.lifetime = .keepAlways
+        add(confirmationShot)
+        confirmation.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.heldShare.banner").firstMatch.waitForNonExistence(timeout: timeout),
+            "the banner should disappear after the held inbox batch is discarded"
+        )
+    }
+
     func testRecentShowsWhatsNewAndUnwrittenAndOpensPhoto() {
         launch()
         expectRootTitle(for: "tab.recent", "the Recent heading did not appear")

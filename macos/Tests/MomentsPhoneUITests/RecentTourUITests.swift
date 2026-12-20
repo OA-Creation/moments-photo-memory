@@ -154,6 +154,23 @@ final class RecentTourUITests: PhoneTourCase {
         } else {
             missing("15", "最近（对方语音动态行）", "底栏没有「最近」")
         }
+
+        // Held Share Extension photos and their native discard confirmation.
+        relaunchWithArgs(scenario: "empty", more: ["-MomentsPhoneHeldShareInboxUITest"])
+        if openTab("tab.recent"), let discard = find("recent.heldShare.discard") {
+            shot("16", "最近（未导入照片）", when: "recent.heldShare.banner", else: "未导入照片提示没有出现")
+            discard.tap()
+            if app.sheets.buttons["丢弃"].waitForExistence(timeout: timeout) {
+                shot("17", "最近 · 未导入照片 · 丢弃确认")
+                app.swipeDown()
+                XCTAssertTrue(app.sheets.buttons["丢弃"].waitForNonExistence(timeout: timeout), "swiping down should cancel the native confirmation")
+            } else {
+                missing("17", "最近 · 未导入照片 · 丢弃确认", "点丢弃后没有出现系统确认")
+            }
+        } else {
+            missing("16", "最近（未导入照片）", "底栏没有最近或未导入照片提示没有出现")
+            missing("17", "最近 · 未导入照片 · 丢弃确认", "没有打开丢弃确认")
+        }
         finish()
     }
 
