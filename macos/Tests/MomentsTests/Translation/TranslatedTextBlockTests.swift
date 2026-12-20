@@ -10,6 +10,8 @@ private final class BlockStubEngine: TranslationEngine, @unchecked Sendable {
     private let lock = NSLock()
     var availabilityStatus: TranslationAvailability = .installed
     var translateResult: (TranslationRequest) throws -> String
+    private var requestsSeen: [TranslationRequest] = []
+    var receivedRequests: [TranslationRequest] { lock.withLock { requestsSeen } }
 
     init(
         tier: TranslationEngineTier = .appleHighFidelity,
@@ -34,7 +36,8 @@ private final class BlockStubEngine: TranslationEngine, @unchecked Sendable {
     }
 
     func translateBatch(_ requests: [TranslationRequest]) async throws -> [TranslationResult] {
-        try requests.map { req in
+        lock.withLock { requestsSeen.append(contentsOf: requests) }
+        return try requests.map { req in
             TranslationResult(
                 id: req.id,
                 translatedText: try translateResult(req),
@@ -178,9 +181,7 @@ final class TranslatedTextBlockTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Moments-TranslatedTextBlockTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        tempRoot = try SyntheticAudioFixture.makeVerifiedTempDirectory(name: "Moments-TranslatedTextBlockTests")
         suiteName = "com.moments.tests.translatedTextBlock.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
@@ -909,6 +910,84 @@ final class TranslatedTextBlockTests: XCTestCase {
         let state2 = await coordinator.translate(TranslationItemInput(id: "c2", text: text2, author: .partner))
         XCTAssertEqual(state2.translatedResult?.providerDisplayName, "Apple")
         XCTAssertEqual(state2.translatedResult?.translatedText, "Apple:\(text2)")
+    }
+
+    func testVoiceTranscriptAutomaticDisplayNeverCallsCloudButExplicitRefinementSendsOnlyText() async throws {
+        let cache = TranslationCache(
+            directoryURL: tempRoot.appendingPathComponent("VoiceTranscriptApproval", isDirectory: true),
+            maxAge: 90 * 86_400,
+            maxBytes: 20 * 1_024 * 1_024
+        )
+        let appleEngine = BlockStubEngine(
+            tier: .appleHighFidelity,
+            providerDisplayName: "Apple",
+            translateResult: { "Apple:\($0.text)" }
+        )
+        let cloudEngine = BlockStubEngine(
+            tier: .cloudAI(modelID: "claude-sonnet-4"),
+            providerDisplayName: "Claude",
+            availabilityStatus: .installed,
+            translateResult: { "Claude:\($0.text)" }
+        )
+        TranslationSettings.setDefaultEngine(.cloudAI, in: defaults)
+        let coordinator = TranslationCoordinator(
+            engine: appleEngine,
+            cache: cache,
+            settingsDefaults: defaults,
+            targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { cloudEngine },
+            transitionGate: nil
+        )
+        let transcript = "Wir saßen am Fluss und hörten dem Regen zu."
+        VoiceMemoriesFlag.setEnabled(true, in: defaults)
+        XCTAssertTrue(VoiceMemoriesFlag.isEnabled(in: defaults))
+        XCTAssertTrue(coordinator.isAutoTranslateEnabled)
+        let block = VoiceMemoryStrip.partnerTranscript(id: "synthetic-partner-1", text: transcript, glossary: .empty)
+        let voiceInput = block.automaticInput
+        let automatic = await TranslatedTextBlock.runAutomaticTranslationIfNeeded(
+            input: voiceInput, coordinator: coordinator, cloudDebounce: .zero
+        )
+        XCTAssertEqual(automatic?.translatedResult?.engineTier, .appleHighFidelity)
+        XCTAssertTrue(cloudEngine.receivedRequests.isEmpty)
+
+        // Downloading a pack is not consent to send text, even on a manual retry.
+        let retry = await coordinator.translate(block.manualInput, forceRefresh: true)
+        XCTAssertEqual(retry.translatedResult?.engineTier, .appleHighFidelity)
+        XCTAssertTrue(cloudEngine.receivedRequests.isEmpty)
+
+        let refined = try await coordinator.refineWithCloudAI(block.manualInput)
+        XCTAssertEqual(coordinator.state(for: voiceInput), .translated(refined))
+        XCTAssertEqual(coordinator.cachedTranslation(for: voiceInput), refined)
+        let sibling = VoiceMemoryStrip.partnerTranscript(id: "second", text: transcript, glossary: .empty)
+        let warmed = await coordinator.prewarmChapter([sibling.manualInput], waitForTransition: false)
+        XCTAssertEqual(warmed[sibling.itemID]?.translatedResult?.engineTier, .appleHighFidelity)
+        XCTAssertEqual(cloudEngine.receivedRequests, [
+            TranslationRequest(id: "voice.synthetic-partner-1", text: transcript,
+                               sourceLanguage: .german, targetLanguage: .chineseSimplified)
+        ])
+    }
+
+    func testVoiceTranscriptDoesNotJoinIdenticalWrittenCloudTranslation() async {
+        TranslationSettings.setDefaultEngine(.cloudAI, in: defaults)
+        let cloud = CancellableCloudStubEngine()
+        let coordinator = TranslationCoordinator(
+            engine: BlockStubEngine(), cache: TranslationCache(directoryURL: tempRoot),
+            settingsDefaults: defaults, targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { cloud }, transitionGate: nil
+        )
+        let text = "Wir saßen am Fluss und hörten dem Regen zu."
+        let written = TranslationItemInput(id: "written", text: text, author: .partner)
+        let voice = VoiceMemoryStrip.partnerTranscript(id: "second", text: text, glossary: .empty).automaticInput
+        let task = Task { await coordinator.translate(written) }
+        await cloud.waitUntilStarted()
+        XCTAssertEqual(coordinator.state(for: voice), .idle)
+        cloud.complete(translatedText: "Synthetic translation")
+        _ = await task.value
+        XCTAssertNil(coordinator.cachedTranslation(for: voice))
+        XCTAssertEqual(coordinator.state(for: voice), .idle)
+        let result = await coordinator.translate(voice)
+        XCTAssertEqual(result.translatedResult?.engineTier, .appleHighFidelity)
+        XCTAssertEqual(cloud.startCount, 1)
     }
 
     func testShowsLanguagePackPromptFalseHidesRepeatedDownloadFootnote() {

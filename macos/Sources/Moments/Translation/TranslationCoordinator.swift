@@ -12,6 +12,13 @@ struct TranslationItemInput: Equatable, Hashable, Sendable {
     let authorPrior: AuthorLanguagePrior?
     let glossary: TranslationGlossary
     let trigger: TranslationTrigger
+    let requiresExplicitCloudApproval: Bool
+
+    /// Isolate both active work and local refinements by item. Only the cache
+    /// hashes this value. Engines always receive the original text.
+    var cacheSource: String {
+        requiresExplicitCloudApproval ? "voice|\(id.utf8.count)|\(id)|\(text)" : text
+    }
 
     init(
         id: String,
@@ -19,7 +26,8 @@ struct TranslationItemInput: Equatable, Hashable, Sendable {
         author: TranslationContentAuthor,
         authorPrior: AuthorLanguagePrior? = nil,
         glossary: TranslationGlossary = .empty,
-        trigger: TranslationTrigger = .automatic
+        trigger: TranslationTrigger = .automatic,
+        requiresExplicitCloudApproval: Bool = false
     ) {
         self.id = id
         self.text = text
@@ -27,6 +35,7 @@ struct TranslationItemInput: Equatable, Hashable, Sendable {
         self.authorPrior = authorPrior
         self.glossary = glossary
         self.trigger = trigger
+        self.requiresExplicitCloudApproval = requiresExplicitCloudApproval
     }
 }
 
@@ -366,7 +375,7 @@ final class TranslationCoordinator {
         }
         let target = overrideTarget ?? targetLanguage
         guard let entry = cache.bestEntry(
-            sourceText: input.text,
+            sourceText: input.cacheSource,
             targetLanguage: target,
             glossary: input.glossary,
             now: clock()
@@ -389,7 +398,7 @@ final class TranslationCoordinator {
             return .original
         }
         let target = overrideTarget ?? targetLanguage
-        let key = lookupKey(for: input.text, targetLanguage: target, glossary: input.glossary)
+        let key = lookupKey(for: input.cacheSource, targetLanguage: target, glossary: input.glossary)
         if let existing = statesByLookupKey[key] {
             return existing.rebindingID(input.id)
         }
@@ -418,7 +427,7 @@ final class TranslationCoordinator {
             return .original
         }
         let target = overrideTarget ?? targetLanguage
-        let key = lookupKey(for: input.text, targetLanguage: target, glossary: input.glossary)
+        let key = lookupKey(for: input.cacheSource, targetLanguage: target, glossary: input.glossary)
 
         if !forceRefresh, let cached = cachedTranslation(for: input, targetLanguage: target) {
             let state = TranslationItemState.translated(cached)
@@ -530,12 +539,14 @@ final class TranslationCoordinator {
         // When the user chose cloud AI as default engine and it is configured,
         // skip chapter-wide background batch pre-warming so we never burn cloud
         // quota on off-screen items; visible views translate on demand.
-        if defaultEngine == .cloudAI {
+        var items = items
+        if defaultEngine == .cloudAI, items.contains(where: { !$0.requiresExplicitCloudApproval }) {
             let effectiveTarget = overrideTarget ?? targetLanguage
             let cloud = cloudEngineProvider()
             let probeSource: TranslationLanguage = effectiveTarget.isChinese ? .english : .chineseSimplified
             if await cloud.availability(from: probeSource, to: effectiveTarget) == .installed {
-                return [:]
+                items = items.filter(\.requiresExplicitCloudApproval)
+                guard !items.isEmpty else { return [:] }
             }
         }
 
@@ -605,7 +616,7 @@ final class TranslationCoordinator {
                 continue
             }
 
-            let key = lookupKey(for: item.text, targetLanguage: target, glossary: item.glossary)
+            let key = lookupKey(for: item.cacheSource, targetLanguage: target, glossary: item.glossary)
             if let hit = cachedTranslation(for: item, targetLanguage: target) {
                 let state = TranslationItemState.translated(hit)
                 statesByLookupKey[key] = state
@@ -769,7 +780,7 @@ final class TranslationCoordinator {
                         if isCurrentGeneration {
                             cache.store(
                                 result: finalResult,
-                                sourceText: group.representative.text,
+                                sourceText: group.representative.cacheSource,
                                 glossary: group.representative.glossary,
                                 now: now
                             )
@@ -946,11 +957,11 @@ final class TranslationCoordinator {
             sourceLanguage: source,
             targetLanguage: target,
             glossary: input.glossary,
-            context: context
+            context: input.requiresExplicitCloudApproval ? nil : context
         )
         let activeCloudEngine = cloudEngine ?? cloudEngineProvider()
         let refined = try await activeCloudEngine.translate(request)
-        storeOverride(refined, forSourceText: input.text, glossary: input.glossary)
+        storeOverride(refined, forSourceText: input.cacheSource, glossary: input.glossary)
         return refined
     }
 
@@ -1018,7 +1029,7 @@ final class TranslationCoordinator {
         // route single-item automatic translation through the configured cloud AI
         // engine; if cloud AI is not configured or unavailable, fall back safely
         // to Apple offline translation.
-        if defaultEngine == .cloudAI, let primarySource = orderedSources.first {
+        if defaultEngine == .cloudAI, !input.requiresExplicitCloudApproval, let primarySource = orderedSources.first {
             let cloud = cloudEngineProvider()
             if await cloud.availability(from: primarySource, to: target) == .installed {
                 let request = TranslationRequest(
@@ -1035,7 +1046,7 @@ final class TranslationCoordinator {
                     if generationByLookupKey[lookupKey] == generation {
                         cache.store(
                             result: result,
-                            sourceText: input.text,
+                            sourceText: input.cacheSource,
                             glossary: input.glossary,
                             now: clock()
                         )
@@ -1128,7 +1139,7 @@ final class TranslationCoordinator {
         if generationByLookupKey[lookupKey] == generation {
             cache.store(
                 result: finalResult,
-                sourceText: input.text,
+                sourceText: input.cacheSource,
                 glossary: input.glossary,
                 now: clock()
             )
