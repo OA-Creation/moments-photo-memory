@@ -785,6 +785,7 @@ public final class PhoneSyncWriter {
             case .place, .tag, .userGroup:
                 let digest = SyncCoordinator.comparableDigest(SyncSchema.sanitized(row))
                 if var upload = next.uploads[change.key] {
+                    if upload.learnedServerVersion != nil { continue }
                     upload.digests = (upload.digests ?? [upload.digest]).union([digest])
                     next.uploads[change.key] = upload
                 } else {
@@ -828,7 +829,22 @@ public final class PhoneSyncWriter {
     }
 
     func recordSaveAcknowledged(_ key: SyncRecordKey) {
-        guard evidence.cleanupIntents?[key] == nil, evidence.uploads.removeValue(forKey: key) != nil else { return }
+        guard evidence.cleanupIntents?[key] == nil,
+              evidence.uploads[key]?.learnedServerVersion == nil,
+              evidence.uploads.removeValue(forKey: key) != nil else { return }
+        evidenceDirty = true
+    }
+
+    // A fetch or conflict can teach this phone a value it never dispatched.
+    // Keep that boundary durable so a later retry cannot rebrand it as owner
+    // first-upload evidence.
+    func recordServerLearned(_ record: SyncRecord) {
+        guard record.type == .place || record.type == .tag || record.type == .userGroup,
+              var upload = evidence.uploads[record.key] else { return }
+        let digest = SyncCoordinator.comparableDigest(record)
+        guard !(upload.digests ?? [upload.digest]).contains(digest) else { return }
+        upload.learnedServerVersion = digest
+        evidence.uploads[record.key] = upload
         evidenceDirty = true
     }
 

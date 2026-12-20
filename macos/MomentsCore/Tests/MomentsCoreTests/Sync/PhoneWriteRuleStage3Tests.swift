@@ -683,6 +683,74 @@ final class PhoneWriteRuleStage3Tests: XCTestCase {
         }
     }
 
+    func testLateConflictWithNewerQueueCannotRebrandPartnerVersion() throws {
+      for scenario in ["refused-replay", "in-flight-retry", "restart-before-retry"] {
+        let root = reviewFolder()
+        let server = InMemorySyncServer()
+        let local = InMemorySyncLocalStore(removalRecords)
+        var ids = Set<String>()
+        var owner = try removalWriter(root, local: local) { ids }
+        var coord = owner.coordinator
+        owner.shareTrips(["B"], localRecords: removalRecords)
+        let ownerDriver = InMemorySyncDriver(coordinator: coord, server: server)
+        ownerDriver.send()
+        try coord.flush(force: true)
+
+        owner.shareTrips(["A"], localRecords: removalRecords)
+        guard case let .save(first, firstName, firstFields, firstChange)? = coord.outgoingBatch(limit: 1).first else { return XCTFail() }
+        XCTAssertEqual(firstChange.key, SyncRecordKey(.place, "p"))
+
+        let partnerLocal = InMemorySyncLocalStore()
+        let partnerCoord = SyncCoordinator(accounts: partnerAccounts, state: try SyncStateStore(folder: reviewFolder()),
+                                           database: .sharedDatabase, space: .shared, local: partnerLocal)
+        let partnerWriter = PhoneSyncWriter(coordinator: partnerCoord, zone: .shared,
+                                            libraryWritePolicy: .stage3(isOwner: false, ownerSharedTripIDs: []))
+        let partnerDriver = InMemorySyncDriver(coordinator: partnerCoord, server: server)
+        partnerDriver.fetch()
+        var partnerPlace = SyncFixtures.place("p", name: "Partner")
+        partnerPlace["updatedAt"] = .date(SyncFixtures.at(50))
+        let partnerPhoto = SyncFixtures.media("partner-photo", trip: "B", place: "p")
+        partnerLocal.write(partnerPlace)
+        partnerLocal.write(partnerPhoto)
+        partnerWriter.saved([partnerPlace.key, partnerPhoto.key], deleted: [])
+        guard case let .save(remote, remoteName, remoteFields, remoteChange)? = partnerCoord.outgoingBatch(limit: 1).first else { return XCTFail() }
+        guard case let .saved(remoteSaved, remoteSystem)? = server.save(remote, recordName: remoteName, systemFields: remoteFields) else { return XCTFail() }
+        partnerCoord.didSave(remoteChange, serverRecord: remoteSaved, recordName: remoteName, systemFields: remoteSystem)
+
+        var newerOwnerEdit = SyncFixtures.place("p", name: "Owner changed")
+        newerOwnerEdit["updatedAt"] = .date(SyncFixtures.at(30))
+        local.write(newerOwnerEdit)
+        owner.saved([newerOwnerEdit.key, SyncRecordKey(.mediaItem, "m")], deleted: [])
+        try coord.flush(force: true)
+        guard case let .conflict(actual, actualFields)? = server.save(first, recordName: firstName, systemFields: firstFields) else { return XCTFail() }
+        _ = coord.saveConflicted(firstChange, serverRecord: actual, recordName: firstName, systemFields: actualFields)
+        XCTAssertEqual(local.record(for: partnerPlace.key)?.string("name"), "Partner")
+
+        if scenario == "restart-before-retry" {
+            try coord.flush(force: true)
+            owner = try removalWriter(root, local: local) { ids }
+            coord = owner.coordinator
+        }
+        guard case let .save(retry, _, _, retryChange)? = coord.outgoingBatch(limit: 1).first else { return XCTFail() }
+        XCTAssertEqual(SyncCoordinator.comparableDigest(SyncSchema.sanitized(retry)),
+                       SyncCoordinator.comparableDigest(SyncSchema.sanitized(partnerPlace)))
+        if scenario != "in-flight-retry" { coord.sendRefused(retryChange) }
+        try coord.flush(force: true)
+
+        owner = try removalWriter(root, local: local) { ids }
+        coord = owner.coordinator
+        let fromStart = InMemorySyncDriver(coordinator: coord, server: server)
+        fromStart.fetch()
+        XCTAssertEqual(coord.state.base(for: partnerPlace.key)?.string("name"), "Partner")
+        ids = ["A"]
+        try coord.flush(force: true)
+        InMemorySyncDriver(coordinator: coord, server: server).send()
+        partnerDriver.send()
+        XCTAssertEqual(server.records(of: .place).first?.string("name"), "Partner")
+        XCTAssertEqual(server.records(of: .mediaItem).first(where: { $0.id == partnerPhoto.id })?.string("placeID"), "p")
+      }
+    }
+
     private func driverCleanupFetch(coord: SyncCoordinator, server: InMemorySyncServer, local: InMemorySyncLocalStore,
                                     owner: PhoneSyncWriter, root: URL, ids: Set<String>) {
         let driver = InMemorySyncDriver(coordinator: coord, server: server)

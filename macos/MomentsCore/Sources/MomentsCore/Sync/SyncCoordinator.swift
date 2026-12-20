@@ -1724,6 +1724,9 @@ public final class SyncCoordinator {
     ) -> [SyncOutgoing] {
         guard !state.isRebuildingEmptyLibrary else { return [] }
         removalWriter?.refreshRemovals(force: false)
+        // Persist a server-learned boundary before a retry can be handed back
+        // to the transport and mistaken for first-upload ownership evidence.
+        do { try removalWriter?.flushRemovalEvidence() } catch { return [] }
         // Nothing leaves before the zone's formats are known, or once this
         // device met one it cannot read: what waits stays queued.
         var format: Int?
@@ -1908,6 +1911,7 @@ public final class SyncCoordinator {
             markPendingSent(change, allowThrottle: false)
             return nil
         }
+        removalWriter?.recordServerLearned(server)
         let base = state.base(for: change.key)
         state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
         if pending.pending(change.key)?.operation == .delete {
@@ -2068,6 +2072,7 @@ public final class SyncCoordinator {
         let server = accounts.fromWire(decodeID(serverRecord))
         let key = server.key
         removalWriter?.noteRemovalInput(key, record: server)
+        removalWriter?.recordServerLearned(server)
         if isIgnored(key) { return nil }
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }
         let base = state.base(for: key)

@@ -675,6 +675,9 @@ public final class SyncStateStore {
             // this device, and the version it was based on when it did.
             var hadBase: Bool? = nil
             var sourceVersion: UInt64? = nil
+            // A different server value arrived after the first dispatch.
+            // Retries based on it are not proof of first-upload ownership.
+            var learnedServerVersion: UInt64? = nil
         }
         struct PartnerPhoto: Codable, Equatable {
             let recordName: String
