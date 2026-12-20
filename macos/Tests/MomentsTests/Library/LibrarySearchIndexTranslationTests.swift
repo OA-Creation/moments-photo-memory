@@ -611,6 +611,14 @@ final class LibrarySearchIndexTranslationTests: XCTestCase {
         XCTAssertEqual(matches(translated)?.count, 0)
         LibrarySearchIndex.finishReading()
         XCTAssertEqual(matches(translated), [])
+
+        // Reverse the order too. A field read arriving while the bulk
+        // rewrite awaits sorting must leave the exact-search obligation intact.
+        LibrarySearchIndex.applyTranslationTerms([TranslationCacheKey.hashText(title): [translated]])
+        LibrarySearchIndex.enqueueForTests(ids, rewriteOnly: false)
+        XCTAssertEqual(matches(translated)?.count, ids.count)
+        LibrarySearchIndex.finishReading()
+        XCTAssertEqual(matches(translated), Set(ids))
     }
 
     func testLargeBatchOver256PhotosImmediateSearchNeverDropsDeferredRewrites() async throws {
