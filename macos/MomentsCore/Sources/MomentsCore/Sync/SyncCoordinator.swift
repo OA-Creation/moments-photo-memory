@@ -842,14 +842,45 @@ public final class SyncCoordinator {
     /// saves settle (and at launch), so it needs no per-edit hooks and also
     /// catches edits made while sync was off. Records are in local spelling.
     public func reconcile(localRecords: [SyncRecord]) {
+        reconcile(localRecords: localRecords, unchanged: nil, previouslyDeferred: [])
+    }
+
+    private func reconcile(
+        localRecords: [SyncRecord], unchanged: [SyncRecordKey: UInt64]?, previouslyDeferred: Set<SyncRecordKey>
+    ) {
         guard !isPhoneMode else { return }
         _ = discardIgnoredPending()
         let localRecords = localRecords.filter { $0.type.spaces.contains(space) && !isIgnored($0.key) }
         if state.isCatchingUpAfterRestore { noteRestoredLibrary(localRecords) }
         var present = Set<SyncRecordKey>()
         present.reserveCapacity(localRecords.count)
-        for record in bucketed(localRecords, key: \.key) {
-            present.insert(record.key)
+        // Presence is still checked for every row, including records restored
+        // during the scope update. Only proven matches bypass reconciliation.
+        let candidates: [SyncRecord]
+        if let unchanged {
+            candidates = localRecords.filter { record in
+                let key = record.key
+                present.insert(key)
+                if let digest = unchanged[key] {
+                    return state.baseComparableDigest(for: key) != digest
+                }
+                // A photo outside the share with no base can only join by
+                // its trip. Keep it deferred while both are still outside.
+                // Check the current row, so a move into scope is never lost.
+                if key.type == .mediaItem, previouslyDeferred.contains(key),
+                   sharedKeys?.contains(key) == false, !state.hasBase(for: key),
+                   pending.pending(key) == nil, !heldBackKeys.contains(key), !setAsideKeys.contains(key),
+                   let trip = record.string("tripID"), sharedKeys?.contains(SyncRecordKey(.trip, trip)) == false {
+                    deferred.insert(key)
+                    return false
+                }
+                return true
+            }
+        } else {
+            candidates = localRecords
+        }
+        for record in bucketed(candidates, key: \.key) {
+            if unchanged == nil { present.insert(record.key) }
             // Set aside by the scope update that ran on this snapshot.
             guard pending.pending(record.key) == nil, !setAsideKeys.contains(record.key) else { continue }
             if scaleEnabled {
@@ -934,8 +965,38 @@ public final class SyncCoordinator {
     /// resolver never placed (for example a note about a place name the
     /// owner's Mac does not know) are left alone.
     public func updateSharedKeys(_ keys: Set<SyncRecordKey>) {
+        updateSharedKeys(keys, snapshot: [], memoryChanges: nil, unchanged: nil)
+    }
+
+    // Local comparable digests only, never authorization or outgoing payloads.
+    // The server may have acknowledged an older version during a local edit,
+    // so even an unchanged row must match the current base before skipping.
+    private var comparedRows: [SyncRecordKey: UInt64] = [:]
+
+
+    /// The app passes the snapshot used to resolve these keys. Only named
+    /// memory edits (including their photo rows) on a continuous snapshot
+    /// may carry comparisons forward. Every other kind of save reads afresh.
+    public func reconcileSharedSnapshot(
+        _ snapshot: [SyncRecord], keys: Set<SyncRecordKey>, memoryChanges: Set<SyncRecordKey>?,
+        didResolveScope: () -> Void = {}
+    ) {
+        let previouslyDeferred: Set<SyncRecordKey> = memoryChanges == nil ? [] : deferred
+        var matching: [SyncRecordKey: UInt64]?
+        updateSharedKeys(keys, snapshot: snapshot, memoryChanges: memoryChanges) { matching = $0 }
+        didResolveScope()
+        reconcile(localRecords: snapshot, unchanged: matching, previouslyDeferred: previouslyDeferred)
+    }
+
+    private func updateSharedKeys(
+        _ keys: Set<SyncRecordKey>, snapshot: [SyncRecord], memoryChanges: Set<SyncRecordKey>?,
+        unchanged report: (([SyncRecordKey: UInt64]) -> Void)?
+    ) {
         guard !isPhoneMode else { return }
         let keys = Set(keys.filter { $0.type.spaces.contains(space) && !heldBackKeys.contains($0) && !isIgnored($0) })
+        let reuse = scaleEnabled && space == .shared && !snapshot.isEmpty && !state.isCatchingUpAfterRestore
+        let previous = comparedRows
+        comparedRows = [:]
         if state.isCatchingUpAfterRestore {
             // After a restore: the zone is not all here yet, and the restored
             // library may hold what was taken out of it since the backup.
@@ -976,8 +1037,46 @@ public final class SyncCoordinator {
         scopeKeys = keys
         sharedKeys = keys.union(unplaced)
         let diff = SharingScopeResolver.difference(old: oldScope, new: keys)
+        var additions: [SyncRecordKey: SyncRecord] = [:]
+        if reuse {
+            let uploads = Set(diff.upload)
+            let incremental = memoryChanges.map { changed in
+                diff.removeFromZone.isEmpty && uploads.isSubset(of: changed)
+                    && database == .privateDatabase && zoneIsComplete && !state.isRebuildingEmptyLibrary
+                    && !state.isConfirmingShareAfterRestore && pushOnly == nil
+            } ?? false
+            var unchanged: [SyncRecordKey: UInt64] = [:]
+            var duplicates = Set<SyncRecordKey>()
+            for record in snapshot where keys.contains(record.key) {
+                let key = record.key
+                // Previews can be substituted zone bases. Never use those
+                // as evidence that a local file exists.
+                if uploads.contains(key), key.type != .previewAsset,
+                   additions.updateValue(record, forKey: key) != nil {
+                    duplicates.insert(key)
+                }
+                // Other types can be derived from decisions or external
+                // files independently of the saved rows.
+                guard key.type == .mediaItem || key.type == .memory || key.type == .trip else { continue }
+                if comparedRows[key] != nil { duplicates.insert(key) }
+                if incremental, memoryChanges?.contains(key) == false, let digest = previous[key] {
+                    unchanged[key] = digest
+                    comparedRows[key] = digest
+                } else {
+                    comparedRows[key] = Self.comparableDigest(record)
+                }
+            }
+            // Two rows can share an ID. Preserve point lookup semantics
+            // and compare both rows whenever the snapshot is ambiguous.
+            for key in duplicates {
+                additions[key] = nil
+                comparedRows[key] = nil
+                unchanged[key] = nil
+            }
+            if incremental { report?(unchanged) }
+        }
         for key in diff.upload where !state.hasBase(for: key) {
-            if let record = local.record(for: key), accounts.canEdit(record) {
+            if let record = additions[key] ?? local.record(for: key), accounts.canEdit(record) {
                 enqueuePendingSave(key)
             }
         }

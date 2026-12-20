@@ -18,6 +18,7 @@ final class SyncOrphanLinks {
         var id: String
     }
 
+    private(set) var revision: UInt64 = 0
     private var links: [Key: String] = [:]
     private let file: URL?
 
@@ -41,6 +42,7 @@ final class SyncOrphanLinks {
 
     /// Remember (or, with nil, forget) that `id` waits for `targetID`.
     func resolve(_ kind: Kind, of id: String, to targetID: String?) {
+        revision &+= 1
         links[Key(kind: kind, id: id)] = targetID
     }
 
@@ -109,7 +111,24 @@ final class SwiftDataSyncStore: SyncLocalStore {
         )
     }
 
+    private var lastSharedRead: (id: UUID, orphans: UInt64, scope: SharingScope?)?
+
+    /// Call immediately after resolving the current scope. Never reuse a
+    /// comparison across another reader, scope, account or orphan-link edit.
+    func reconcileSharedSnapshot(
+        _ keys: Set<SyncRecordKey>, records: [SyncRecord], scope: SharingScope?,
+        coordinator: SyncCoordinator, didResolveScope: () -> Void = {}
+    ) {
+        let delta = snapshot.memoryDelta
+        let continuous = lastSharedRead?.id == delta?.previous && lastSharedRead?.scope == scope
+            && lastSharedRead?.orphans == orphans.revision && accounts == coordinator.accounts
+        lastSharedRead = (snapshot.readID, orphans.revision, scope)
+        coordinator.reconcileSharedSnapshot(records, keys: keys, memoryChanges: continuous ? delta?.keys : nil,
+                                            didResolveScope: didResolveScope)
+    }
+
     func updateAccounts(_ accounts: SyncAccountMap) {
+        if self.accounts != accounts { lastSharedRead = nil }
         self.accounts = accounts
     }
 

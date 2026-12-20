@@ -89,9 +89,10 @@ actor PageProbeSync {
         }
         let read: Double = ProcessInfo.processInfo.systemUptime
         let keys: Set<SyncRecordKey> = SharingScopeResolver.includedKeys(scope: scope, records: records)
-        coordinator.updateSharedKeys(keys)
-        let scoped: Double = ProcessInfo.processInfo.systemUptime
-        coordinator.reconcile(localRecords: records)
+        var scoped = read
+        store.reconcileSharedSnapshot(keys, records: records, scope: scope, coordinator: coordinator) {
+            scoped = ProcessInfo.processInfo.systemUptime
+        }
         try? store.save()
         try? coordinator.flush()
         let compared: Double = ProcessInfo.processInfo.systemUptime
