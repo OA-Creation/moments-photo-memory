@@ -713,7 +713,7 @@ actor PeopleScanStore {
             }
         }
         let needsFaceScan = items.contains { item in
-            item.deletedAt == nil && Self.scansFaces(in: item) && !completedIDs.contains(item.id)
+            Self.isEligibleForScan(item) && !completedIDs.contains(item.id)
         }
         var facesDescriptor = FetchDescriptor<FaceObservation>()
         facesDescriptor.propertiesToFetch = [\.mediaID, \.personID, \.clusterID, \.confirmed, \.assignmentSource]
@@ -744,10 +744,10 @@ actor PeopleScanStore {
     func pendingDescriptors() throws -> [PeopleMediaDescriptor] {
         let completedIDs = try completedScanIDs()
         var itemsDescriptor = FetchDescriptor<MediaItem>()
-        itemsDescriptor.propertiesToFetch = [\.id, \.kindRaw, \.isScreenshot, \.ownerAccountID, \.originalBookmarkData, \.photosLocalIdentifier]
+        itemsDescriptor.propertiesToFetch = [\.id, \.kindRaw, \.isScreenshot, \.ownerAccountID, \.deletedAt, \.originalBookmarkData, \.photosLocalIdentifier]
         let items = try modelContext.fetch(itemsDescriptor)
         return items.compactMap { item in
-            guard Self.scansFaces(in: item), !completedIDs.contains(item.id) else { return nil }
+            guard Self.isEligibleForScan(item), !completedIDs.contains(item.id) else { return nil }
             return PeopleMediaDescriptor(item)
         }
     }
@@ -759,6 +759,10 @@ actor PeopleScanStore {
     /// nothing on this Mac to scan and every pass would try them in vain.
     static func scansFaces(in item: MediaItem) -> Bool {
         item.kind != .video && !item.isScreenshot && AuthorNames.isLocal(item.ownerAccountID)
+    }
+
+    private static func isEligibleForScan(_ item: MediaItem) -> Bool {
+        item.deletedAt == nil && scansFaces(in: item)
     }
 
     /// Photos recorded as scanned. A record with a negative version is a
@@ -773,78 +777,89 @@ actor PeopleScanStore {
     func save(results: [PeopleScanResult], scannedIDs: [String], failedIDs: [String] = [], version: Int) throws {
         // A fresh context per call: a long-lived context would serve faces it
         // inserted earlier from its cache, hiding edits made on the main context.
-        let modelContext = ModelContext(modelContainer)
-        // A photo whose scan failed is tried again (`ScanRetry`): its record
-        // keeps the failed tries as a negative version, and what a failed
-        // try found is kept only from its last try, which records it as
-        // scanned.
-        let allRecordIDs = Set(failedIDs).union(scannedIDs)
-        var recordsByID: [String: FaceScanRecord] = [:]
-        for chunk in ChunkedFetch.chunks(allRecordIDs) {
-            let fetched = try modelContext.fetch(FetchDescriptor<FaceScanRecord>(predicate: #Predicate { chunk.contains($0.id) }))
-            for record in fetched where recordsByID[record.id] == nil {
-                recordsByID[record.id] = record
-            }
-        }
-        var tryAgain = Set<String>()
-        for mediaID in failedIDs {
-            let record = recordsByID[mediaID]
-            if let record, record.version > 0 { continue }
-            let earlierFailures: Int = record.map { (record: FaceScanRecord) -> Int in -record.version } ?? 0
-            let recorded: Int
-            if let failures = ScanRetry.failuresToKeep(after: earlierFailures) {
-                tryAgain.insert(mediaID)
-                recorded = -failures
-            } else {
-                recorded = version
-            }
-            if let record {
-                record.version = recorded
-                record.scannedAt = .now
-            } else {
-                let inserted = FaceScanRecord(id: mediaID, scannedAt: .now, version: recorded)
-                modelContext.insert(inserted)
-                recordsByID[mediaID] = inserted
-            }
-        }
-        let kept: [PeopleScanResult] = results.filter { (result: PeopleScanResult) -> Bool in !tryAgain.contains(result.mediaID) }
-        var keys = Set<String>()
-        let keptMediaIDs = Set(kept.filter { !$0.faces.isEmpty }.map(\.mediaID))
-        for chunk in ChunkedFetch.chunks(keptMediaIDs) {
-            var descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate { chunk.contains($0.mediaID) })
-            descriptor.propertiesToFetch = [\.mediaID, \.rectX, \.rectY, \.rectWidth, \.rectHeight]
-            keys.formUnion(try modelContext.fetch(descriptor).map { Self.key(mediaID: $0.mediaID, rect: ($0.rectX, $0.rectY, $0.rectWidth, $0.rectHeight)) })
-        }
-        for result in kept {
-            for draft in result.faces {
-                let key = Self.key(mediaID: result.mediaID, rect: draft.rect)
-                guard keys.insert(key).inserted else { continue }
-                let face = FaceObservation(
-                    mediaID: result.mediaID,
-                    rect: draft.rect,
-                    embedding: draft.embedding,
-                    cropData: draft.cropData,
-                    quality: draft.quality,
-                    assignmentSource: "auto"
-                )
-                face.clusterID = "pending-\(face.id)"
-                modelContext.insert(face)
-            }
-        }
-        for mediaID in scannedIDs {
-            if let record = recordsByID[mediaID] {
-                // Read this time after failing before.
-                if record.version <= 0 {
-                    record.version = version
-                    record.scannedAt = .now
+        try PeopleScanWriteBarrier.withLock {
+            let modelContext = ModelContext(modelContainer)
+            let candidateIDs = Set(scannedIDs).union(failedIDs).union(results.map(\.mediaID))
+            let liveIDs = Set(try ChunkedFetch.itemsOrThrow(
+                withIDs: candidateIDs,
+                propertiesToFetch: [\.id, \.deletedAt],
+                context: modelContext
+            ).filter { $0.deletedAt == nil }.map(\.id))
+            let scannedIDs = scannedIDs.filter { liveIDs.contains($0) }
+            let failedIDs = failedIDs.filter { liveIDs.contains($0) }
+            let results = results.filter { liveIDs.contains($0.mediaID) }
+            // A photo whose scan failed is tried again (`ScanRetry`): its record
+            // keeps the failed tries as a negative version, and what a failed
+            // try found is kept only from its last try, which records it as
+            // scanned.
+            let allRecordIDs = Set(failedIDs).union(scannedIDs)
+            var recordsByID: [String: FaceScanRecord] = [:]
+            for chunk in ChunkedFetch.chunks(allRecordIDs) {
+                let fetched = try modelContext.fetch(FetchDescriptor<FaceScanRecord>(predicate: #Predicate { chunk.contains($0.id) }))
+                for record in fetched where recordsByID[record.id] == nil {
+                    recordsByID[record.id] = record
                 }
-            } else {
-                let inserted = FaceScanRecord(id: mediaID, scannedAt: .now, version: version)
-                modelContext.insert(inserted)
-                recordsByID[mediaID] = inserted
             }
+            var tryAgain = Set<String>()
+            for mediaID in failedIDs {
+                let record = recordsByID[mediaID]
+                if let record, record.version > 0 { continue }
+                let earlierFailures: Int = record.map { (record: FaceScanRecord) -> Int in -record.version } ?? 0
+                let recorded: Int
+                if let failures = ScanRetry.failuresToKeep(after: earlierFailures) {
+                    tryAgain.insert(mediaID)
+                    recorded = -failures
+                } else {
+                    recorded = version
+                }
+                if let record {
+                    record.version = recorded
+                    record.scannedAt = .now
+                } else {
+                    let inserted = FaceScanRecord(id: mediaID, scannedAt: .now, version: recorded)
+                    modelContext.insert(inserted)
+                    recordsByID[mediaID] = inserted
+                }
+            }
+            let kept: [PeopleScanResult] = results.filter { (result: PeopleScanResult) -> Bool in !tryAgain.contains(result.mediaID) }
+            var keys = Set<String>()
+            let keptMediaIDs = Set(kept.filter { !$0.faces.isEmpty }.map(\.mediaID))
+            for chunk in ChunkedFetch.chunks(keptMediaIDs) {
+                var descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate { chunk.contains($0.mediaID) })
+                descriptor.propertiesToFetch = [\.mediaID, \.rectX, \.rectY, \.rectWidth, \.rectHeight]
+                keys.formUnion(try modelContext.fetch(descriptor).map { Self.key(mediaID: $0.mediaID, rect: ($0.rectX, $0.rectY, $0.rectWidth, $0.rectHeight)) })
+            }
+            for result in kept {
+                for draft in result.faces {
+                    let key = Self.key(mediaID: result.mediaID, rect: draft.rect)
+                    guard keys.insert(key).inserted else { continue }
+                    let face = FaceObservation(
+                        mediaID: result.mediaID,
+                        rect: draft.rect,
+                        embedding: draft.embedding,
+                        cropData: draft.cropData,
+                        quality: draft.quality,
+                        assignmentSource: "auto"
+                    )
+                    face.clusterID = "pending-\(face.id)"
+                    modelContext.insert(face)
+                }
+            }
+            for mediaID in scannedIDs {
+                if let record = recordsByID[mediaID] {
+                    // Read this time after failing before.
+                    if record.version <= 0 {
+                        record.version = version
+                        record.scannedAt = .now
+                    }
+                } else {
+                    let inserted = FaceScanRecord(id: mediaID, scannedAt: .now, version: version)
+                    modelContext.insert(inserted)
+                    recordsByID[mediaID] = inserted
+                }
+            }
+            if modelContext.hasChanges { try modelContext.save() }
         }
-        if modelContext.hasChanges { try modelContext.save() }
     }
 
     func assignmentSnapshot() throws -> PeopleStoreAssignmentSnapshot {

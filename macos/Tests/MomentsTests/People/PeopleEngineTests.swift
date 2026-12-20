@@ -159,6 +159,8 @@ final class PeopleEngineTests: XCTestCase {
 
     func testZeroFaceItemIsMarkedScanned() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
+        container.mainContext.insert(MediaItem(id: "synthetic-zero-face"))
+        try container.mainContext.save()
         let store = PeopleScanStore(modelContainer: container)
         try await store.save(
             results: [PeopleScanResult(mediaID: "synthetic-zero-face", faces: [])],
@@ -376,6 +378,8 @@ final class PeopleEngineTests: XCTestCase {
 
     func testUnavailableMediaIsLeftUnscanned() async throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
+        container.mainContext.insert(MediaItem(id: "synthetic-available"))
+        try container.mainContext.save()
         let store = PeopleScanStore(modelContainer: container)
         let unavailable = PeopleMediaDescriptor(id: "synthetic-unavailable", bookmarkData: nil, photosLocalIdentifier: nil)
         let loaded = await PeopleImageLoader.load(unavailable, allowDownload: false)
@@ -503,6 +507,7 @@ final class PeopleEngineTests: XCTestCase {
         let container = try MomentsPersistence.makeContainer(url: folder.appending(path: "Moments.store"))
         let person = Person(id: "synthetic-person", name: "Synthetic")
         container.mainContext.insert(person)
+        container.mainContext.insert(MediaItem(id: "synthetic-item"))
         try container.mainContext.save()
         let store = PeopleScanStore(modelContainer: container)
         // The scan inserts the face, then the user confirms it on the main context.

@@ -52,6 +52,39 @@ final class PeopleScanStoreReleaseTests: XCTestCase {
         XCTAssertFalse(done)
     }
 
+    func testTrashedPhotoIsNotScheduledOrWrittenAfterAnInFlightScan() async throws {
+        let container: ModelContainer = try makeContainer()
+        let context: ModelContext = container.mainContext
+        let live = MediaItem(id: "synthetic-live-photo")
+        let trashed = MediaItem(id: "synthetic-trashed-photo")
+        trashed.deletedAt = .now
+        context.insert(live)
+        context.insert(trashed)
+        try context.save()
+
+        let descriptors: [PeopleMediaDescriptor] = try await PeopleScanController.pendingDescriptors(container: container)
+        XCTAssertEqual(descriptors.map(\.id), ["synthetic-live-photo"])
+
+        let liveScan = PeopleScanResult(mediaID: "synthetic-live-photo", faces: [FaceObservationDraft(
+            rect: (x: 0.1, y: 0.1, w: 0.2, h: 0.2), quality: 0.9, embedding: Data([0, 0, 128, 63]), cropData: Data([1])
+        )])
+        // Model detection finishing after a live photo is moved to Recently Deleted.
+        XCTAssertEqual(RecentlyDeleted.moveToTrash([live], context: context), ["synthetic-live-photo"])
+        try await PeopleScanController.save(container: container, results: [liveScan], scannedIDs: ["synthetic-live-photo"], failedIDs: ["synthetic-live-photo"])
+
+        let trashedScan = PeopleScanResult(mediaID: "synthetic-trashed-photo", faces: liveScan.faces)
+        // Model a second detector result released after permanent purge.
+        XCTAssertEqual(RecentlyDeleted.deletePermanently([trashed], context: context, previewFiles: nil), 1)
+        try await PeopleScanController.save(container: container, results: [trashedScan], scannedIDs: ["synthetic-trashed-photo"], failedIDs: ["synthetic-trashed-photo"])
+
+        let check = ModelContext(container)
+        let faces = try check.fetch(FetchDescriptor<FaceObservation>())
+        let records = try check.fetch(FetchDescriptor<FaceScanRecord>())
+        XCTAssertFalse(faces.contains { ["synthetic-live-photo", "synthetic-trashed-photo"].contains($0.mediaID) })
+        XCTAssertFalse(records.contains { ["synthetic-live-photo", "synthetic-trashed-photo"].contains($0.id) })
+        XCTAssertNil(try check.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == "synthetic-trashed-photo" })).first)
+    }
+
     func testHasWorkFindsPendingClusterAfterEveryPhotoWasScanned() async throws {
         let container: ModelContainer = try makeContainer()
         let context: ModelContext = container.mainContext

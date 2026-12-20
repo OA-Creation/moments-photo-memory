@@ -325,6 +325,10 @@ final class FaceScanAndSFaceMemoryTests: XCTestCase {
         let embedding = Data(repeating: 7, count: 128 * MemoryLayout<Float>.size)
         let crop = Data([1, 2, 3, 4])
 
+        // Seed the photos this synthetic batch says it scanned.
+        for id in ["new-with-face", "new-no-face", "recovered-id", "retry-id", "already-scanned", "dup-face-id"] {
+            seedContext.insert(MediaItem(id: id))
+        }
         // Seed: (1) previously failed photo that succeeds now, (2) already-scanned photo,
         // (3) existing FaceObservation whose rect will be duplicated in the new batch.
         seedContext.insert(FaceScanRecord(id: "recovered-id", scannedAt: .distantPast, version: -1))

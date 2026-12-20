@@ -1,6 +1,18 @@
 import Foundation
 import SwiftData
 
+/// Serializes scan commits with trashing and purge so a late detector result
+/// cannot recreate face data after a photo has left the live library.
+enum PeopleScanWriteBarrier {
+    private static let lock = NSRecursiveLock()
+
+    static func withLock<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
+    }
+}
+
 /// Taking photos out of Moments, the way Photos does it: they go to Recently
 /// Deleted first, wait there for 30 days and are then purged. Only the
 /// Moments record goes (its notes, faces and group places with it); the
@@ -21,6 +33,10 @@ enum RecentlyDeleted {
     /// returns their ids. Others' photos and ones already there are skipped.
     @discardableResult
     static func moveToTrash(_ items: [MediaItem], accountID: String = MomentsAccount.localID, now: Date = .now, context: ModelContext) -> [String] {
+        PeopleScanWriteBarrier.withLock { moveToTrashLocked(items, accountID: accountID, now: now, context: context) }
+    }
+
+    private static func moveToTrashLocked(_ items: [MediaItem], accountID: String, now: Date, context: ModelContext) -> [String] {
         let moving = items.filter { $0.deletedAt == nil && canDelete($0, accountID: accountID) }
         for item in moving {
             item.deletedAt = now
@@ -101,6 +117,15 @@ enum RecentlyDeleted {
         _ candidates: [MediaItem],
         context: ModelContext,
         previewFiles: SharedPreviewFiles? = SharedPreviewFiles.standard
+    ) -> Int {
+        PeopleScanWriteBarrier.withLock { purgeLocked(candidates, context: context, previewFiles: previewFiles) }
+    }
+
+    @MainActor
+    private static func purgeLocked(
+        _ candidates: [MediaItem],
+        context: ModelContext,
+        previewFiles: SharedPreviewFiles?
     ) -> Int {
         let items = candidates.filter { $0.deletedAt != nil }
         guard !items.isEmpty else { return 0 }
