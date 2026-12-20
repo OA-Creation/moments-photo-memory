@@ -642,12 +642,15 @@ final class PhotoReplicaTests: XCTestCase {
             PhotoReplica.changeLogLimit = limit
         }
         let from = replica.generation
+        let reads = replica.fullReads
         photos[1].title = "Synthetic lighthouse"
         for face in faces { face.clusterID = "synthetic-burst" }
         try context.save()
         ready = await waitUntil { replica.isCurrent && replica.generation > from }
         XCTAssertTrue(ready)
         XCTAssertNil(replica.changes(since: from), "the complete face delta exceeds the history limit")
+        XCTAssertEqual(replica.changedIDs(since: from), [photos[1].id])
+        XCTAssertEqual(replica.fullReads, reads, "the face batch needs no full photo read")
         try assertTablesMatchModels(store, context: context, "after the face burst")
         let matches = LibrarySearchIndex.matchingIDs(
             query: "lighthouse", store: store, people: [], personIndex: [:], context: context, calendar: calendar
@@ -903,7 +906,7 @@ final class PhotoReplicaTests: XCTestCase {
             replica.isCurrent && additions.allSatisfy { replica.record(for: $0.id) != nil }
         }
         XCTAssertTrue(ready, "the post-read incremental or full reconciliation must include every committed row")
-        XCTAssertGreaterThanOrEqual(replica.fullReads, 2, "startup and the held full read both completed")
+        XCTAssertEqual(replica.fullReads, 2, "only startup and the held read need full reconciliation")
         assertRecordsMatchModels(store, "after a large save landed during a full read")
         XCTAssertEqual(store.items.count, photos.count + additions.count)
         let searchMatches: Set<String>? = LibrarySearchIndex.matchingIDs(

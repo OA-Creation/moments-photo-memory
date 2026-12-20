@@ -353,6 +353,9 @@ private struct ReplicaRowsRead: Sendable {
     let memoriesGone: [PersistentIdentifier]
     let facesFound: [PersistentIdentifier: FaceRecord]
     let facesGone: [PersistentIdentifier]
+    /// A large face batch is patched into a copy off the main thread.
+    let facePatch: (table: ShardedTable<PersistentIdentifier, FaceRecord>, ids: Set<String>)?
+    let faceCount: Int
     /// A fetch failed: what it would have found is unknown.
     let failed: Bool
     /// The small tables asked for.
@@ -402,7 +405,7 @@ final class PhotoReplica {
         return defaults.object(forKey: defaultsKey) == nil ? byDefault : defaults.bool(forKey: defaultsKey)
     }()
 
-    /// More rows than this to read again at once: everything is read again
+    /// More non-face rows than this to read at once: everything is read again
     /// instead, as swapping a full read in costs the main thread one
     /// assignment, and patching this many records in costs it far more.
     /// (A variable so tests can make it small.)
@@ -565,6 +568,12 @@ final class PhotoReplica {
     @ObservationIgnored private var logStart = 0
     /// The ids in the change log, counted.
     @ObservationIgnored private var changeLogCount = 0
+    /// A scan can change more faces in one save than the whole log holds.
+    /// Photo-only readers still need the much smaller photo delta. The sets
+    /// share storage with the complete log while both keep a generation.
+    @ObservationIgnored private var photoLog: [(generation: Int, ids: Set<String>)] = []
+    @ObservationIgnored private var photoLogStart = 0
+    @ObservationIgnored private var photoLogCount = 0
 
     /// Where the snapshot is written and read; nil when none is kept.
     @ObservationIgnored private var snapshotURL: URL?
@@ -782,7 +791,10 @@ final class PhotoReplica {
     /// The photos whose records or memories changed since `generation`, or
     /// nil when that is no longer known (then every photo may have changed).
     func changedIDs(since from: Int) -> Set<String>? {
-        changes(since: from)?.photoIDs
+        guard from >= photoLogStart, from <= generation else { return nil }
+        var ids: Set<String> = []
+        for entry in photoLog where entry.generation > from { ids.formUnion(entry.ids) }
+        return ids
     }
 
     deinit {
@@ -916,16 +928,9 @@ final class PhotoReplica {
         if touchesPhotos { photoSavesNoted &+= 1 }
         guard noted else { return }
         if oldestChangeAt == nil { oldestChangeAt = CACurrentMediaTime() }
-        if waitingRows > Self.fullReadThreshold && (reading == nil || !readIsFull) {
-            needsFullRead = true
-            #if DEBUG
-            PageProbe.event("replica: full read requested because waiting rows \(waitingRows) exceeded threshold \(Self.fullReadThreshold), no read in flight")
-            #endif
-        } else if waitingRows > Self.fullReadThreshold && readIsFull {
-            #if DEBUG
-            PageProbe.event("replica: retained \(waitingRows) changed rows during read for incremental follow-up")
-            #endif
-        }
+        // A full read already running can predate this save. Keep the rows
+        // for the next pass even when the batch exceeds the normal limit.
+        if !readIsFull && waitingRows > Self.fullReadThreshold { needsFullRead = true }
         schedule()
     }
 
@@ -941,17 +946,14 @@ final class PhotoReplica {
         photoSavesNoted &+= 1
         needsFullRead = true
         noteUncertain()
-        #if DEBUG
-        PageProbe.event("replica: full read requested because save had unknown changes, read in flight \(reading != nil)")
-        #endif
         if oldestChangeAt == nil { oldestChangeAt = CACurrentMediaTime() }
         schedule()
     }
 
-    /// Rows waiting to be read: more than `fullReadThreshold` and a full
-    /// read takes them all.
+    /// Face rows are independent of photo fields. A large batch can swap
+    /// just the face table without fetching unrelated photos.
     private var waitingRows: Int {
-        dirtyRows.count + dirtyFaceRows.count + dirtyMemoryRows.count + unplacedRows.count + relatedToLocate.count
+        dirtyRows.count + dirtyMemoryRows.count + unplacedRows.count + relatedToLocate.count
     }
 
     private func noteUncertain() {
@@ -1039,6 +1041,9 @@ final class PhotoReplica {
         relatedToLocate = []
         let memories: [PersistentIdentifier] = Array(dirtyMemoryRows)
         let faces: [PersistentIdentifier] = Array(dirtyFaceRows)
+        // Only one read runs at a time. Later saves queue their rows without
+        // mutating the table being copied, and are applied after this swap.
+        let faceBase = faces.count > Self.fullReadThreshold ? tables.faceByRow : nil
         faceRowsInFlight = dirtyFaceRows
         dirtyRows = []
         dirtyMemoryRows = []
@@ -1061,7 +1066,7 @@ final class PhotoReplica {
             // reads the same rows on the main thread, and this must not crowd it.
             let read: ReplicaRowsRead = await Task.detached(priority: .utility) { () -> ReplicaRowsRead in
                 PhotoReplica.read(
-                    rows: rows, related: related, memories: memories, faces: faces, held: held, container: container
+                    rows: rows, related: related, memories: memories, faces: faces, faceBase: faceBase, held: held, container: container
                 )
             }.value
             #if DEBUG
@@ -1218,6 +1223,7 @@ final class PhotoReplica {
         related: [PersistentIdentifier],
         memories: [PersistentIdentifier],
         faces: [PersistentIdentifier],
+        faceBase: ShardedTable<PersistentIdentifier, FaceRecord>?,
         held: HeldSmallTables,
         container: ModelContainer
     ) -> ReplicaRowsRead {
@@ -1289,8 +1295,38 @@ final class PhotoReplica {
         let read: (records: [PersistentIdentifier: PhotoRecord], failed: Bool) = records(Array(wanted), in: context, strings: &strings)
         let gone: [PersistentIdentifier] = wanted.filter { (row: PersistentIdentifier) -> Bool in read.records[row] == nil }
         let memoriesGone: [PersistentIdentifier] = memories.filter { (row: PersistentIdentifier) -> Bool in memoryRead.records[row] == nil }
-        let faceRead: (records: [PersistentIdentifier: FaceRecord], failed: Bool) = faceRecords(faces, in: context)
-        let facesGone: [PersistentIdentifier] = faces.filter { (row: PersistentIdentifier) -> Bool in faceRead.records[row] == nil }
+        var facePatch: (table: ShardedTable<PersistentIdentifier, FaceRecord>, ids: Set<String>)?
+        var facesFound: [PersistentIdentifier: FaceRecord] = [:]
+        var facesGone: [PersistentIdentifier] = []
+        var faceCount = 0
+        if var table = faceBase {
+            var ids: Set<String> = []
+            for start in stride(from: 0, to: faces.count, by: 2_000) {
+                let chunk = Array(faces[start..<min(start + 2_000, faces.count)])
+                let batch = autoreleasepool { faceRecords(chunk, in: ModelContext(container)) }
+                if batch.failed { failed = true; break }
+                faceCount += batch.records.count
+                for row in chunk {
+                    let old = table[row]
+                    let new = batch.records[row]
+                    guard old != new else { continue }
+                    if let old { ids.insert(old.id) }
+                    if let new {
+                        ids.insert(new.id)
+                        table[row] = new
+                    } else {
+                        _ = table.removeValue(forKey: row)
+                    }
+                }
+            }
+            if !failed { facePatch = (table, ids) }
+        } else {
+            let batch = faceRecords(faces, in: context)
+            if batch.failed { failed = true }
+            facesFound = batch.records
+            faceCount = facesFound.count
+            facesGone = faces.filter { facesFound[$0] == nil }
+        }
         var small: SmallTablesRead = smallTables(
             places: held.places != nil, trips: held.trips != nil, tags: held.tags != nil, in: context
         )
@@ -1300,9 +1336,11 @@ final class PhotoReplica {
             gone: gone,
             memoriesFound: memoryRead.records,
             memoriesGone: memoriesGone,
-            facesFound: faceRead.records,
+            facesFound: facesFound,
             facesGone: facesGone,
-            failed: failed || read.failed || faceRead.failed || small.failed,
+            facePatch: facePatch,
+            faceCount: faceCount,
+            failed: failed || read.failed || small.failed,
             small: small
         )
     }
@@ -1446,9 +1484,7 @@ final class PhotoReplica {
             if correctsSnapshot { corrected = changes.photoIDs }
         } else {
             notePhotosChanged()
-            logStart = generation
-            changeLog = []
-            changeLogCount = 0
+            resetChangeLogs()
         }
         isReady = true
         if read.failed {
@@ -1482,9 +1518,25 @@ final class PhotoReplica {
         if !read.failed { schedule() }
     }
 
+    private func resetChangeLogs() {
+        logStart = generation
+        changeLog = []
+        changeLogCount = 0
+        photoLogStart = generation
+        photoLog = []
+        photoLogCount = 0
+    }
+
     /// Notes what one generation changed, keeping the last 64 generations
     /// and at most `changeLogLimit` ids.
     private func logChange(_ changes: ReplicaChanges) {
+        photoLog.append((generation: generation, ids: changes.photoIDs))
+        photoLogCount += changes.photoIDs.count
+        while !photoLog.isEmpty && (photoLog.count > 64 || photoLogCount > Self.changeLogLimit) {
+            let dropped = photoLog.removeFirst()
+            photoLogCount -= dropped.ids.count
+            photoLogStart = dropped.generation
+        }
         changeLog.append((generation: generation, changes: changes))
         changeLogCount += changes.photoIDs.count + changes.faceIDs.count
         while !changeLog.isEmpty && (changeLog.count > 64 || changeLogCount > Self.changeLogLimit) {
@@ -1532,6 +1584,13 @@ final class PhotoReplica {
             guard let old = tables.removeMemory(row) else { continue }
             tablesChanged = true
             if let photoID = old.photoID { changes.photoIDs.insert(photoID) }
+        }
+        if let patch = read.facePatch, !patch.ids.isEmpty {
+            let old = HandOff(tables.faceByRow)
+            tables.faceByRow = patch.table
+            Task.detached(priority: .background) { old.release() }
+            changes.faceIDs = patch.ids
+            tablesChanged = true
         }
         for (row, face) in read.facesFound {
             let old: FaceRecord? = tables.faceByRow[row]
@@ -1587,7 +1646,7 @@ final class PhotoReplica {
         }
         if !changes.photoIDs.isEmpty { notePhotosChanged() }
         #if DEBUG
-        rowsRead += read.found.count + read.memoriesFound.count + read.facesFound.count
+        rowsRead += read.found.count + read.memoriesFound.count + read.faceCount
         lastSwapInSeconds = CACurrentMediaTime() - probeStarted
         PageProbe.job("replica: swap in changed photos", since: probeStarted)
         #endif
@@ -1748,9 +1807,7 @@ extension PhotoReplica {
         markDirty(read.changedRows)
         markNotedDuringRead()
         generation &+= 1
-        logStart = generation
-        changeLog = []
-        changeLogCount = 0
+        resetChangeLogs()
         isReady = true
         smallRead = marks
         if uncertainEpoch == epoch { everythingUncertain = false }
