@@ -221,35 +221,37 @@ final class WidgetSnapshotCoordinator {
         })
         var favoriteIDs: Set<String> = []; var itemsByID: [String: MediaItem] = [:]; var missingIDs: Set<String> = []
         for fav in favorites {
-            if let item = fav.mediaItem {
-                guard item.deletedAt == nil else { continue }
-                if fav.accountID == MomentsAccount.localID { favoriteIDs.insert(item.id) }
-                itemsByID[item.id] = item
-            } else if fav.accountID == MomentsAccount.localID, let mid = fav.mediaID, !mid.isEmpty {
-                favoriteIDs.insert(mid)
-                if itemsByID[mid] == nil { missingIDs.insert(mid) }
+            guard fav.isFavorite, let mid = fav.mediaID, !mid.isEmpty else { continue }
+            if fav.accountID == MomentsAccount.localID { favoriteIDs.insert(mid) }
+            if let item = fav.mediaItem, item.id == mid, item.deletedAt == nil {
+                itemsByID[mid] = item
+            } else if itemsByID[mid] == nil {
+                missingIDs.insert(mid)
             }
         }
         var memoriesByPhoto: [String: [WidgetSnapshotBuilder.MemoryInput]] = [:]
         for mem in memories {
             let text = mem.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
-            let pid: String?
-            if let item = mem.mediaItem { guard item.deletedAt == nil else { continue }; itemsByID[item.id] = item; pid = item.id }
-            else if let mid = mem.mediaID, !mid.isEmpty { if itemsByID[mid] == nil { missingIDs.insert(mid) }; pid = mid }
-            else { continue }
-            guard let pid else { continue }
+            guard !text.isEmpty, let pid = mem.mediaID, !pid.isEmpty else { continue }
+            missingIDs.insert(pid)
             memoriesByPhoto[pid, default: []].append(.init(id: mem.id, text: text, isOwn: mem.isOwn, createdAt: mem.createdAt,
                                                            updatedAt: mem.updatedAt, isSealedUntilBothWritten: mem.isSealedUntilBothWritten))
         }
-        for mid in missingIDs where itemsByID[mid] == nil {
-            var d = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mid && $0.deletedAt == nil }); d.fetchLimit = 1
-            if let item = try? context.fetch(d).first { itemsByID[item.id] = item }
+        if !missingIDs.isEmpty {
+            let widgetItemProperties: [PartialKeyPath<MediaItem>] = [
+                \.id, \.captureDate, \.userCorrectedCaptureDateUTC, \.localDayKey,
+                \.isScreenshot, \.tripID, \.title, \.placeOverrideName,
+                \.reviewOverridePlaceID, \.place, \.trip,
+                \.originalBookmarkData, \.photosLocalIdentifier, \.photosCloudIdentifier,
+                \.sourceRaw, \.ownerAccountID, \.deletedAt
+            ]
+            for item in ((try? ChunkedFetch.itemsOrThrow(withIDs: missingIDs, propertiesToFetch: widgetItemProperties, context: context)) ?? []) where item.deletedAt == nil {
+                itemsByID[item.id] = item
+            }
         }
         let inputByID: [String: WidgetSnapshotBuilder.PhotoInput] = Dictionary(itemsByID.values.compactMap { item in
             guard item.deletedAt == nil else { return nil }
-            let tripName = item.trip.flatMap { $0.id == TimelineBuilder.unassignedTripID ? nil : displayTitle($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-            let chapter = (tripName?.isEmpty == false ? tripName : nil) ?? item.tripID.flatMap { tripNames[$0]?.name }
+            let chapter = item.tripID.flatMap { tripNames[$0]?.name }
             return (item.id, .init(
                 photoID: item.id, tripID: item.tripID, chapterName: chapter, placeName: item.namedPlace,
                 coarseCity: strictCoarseCity(of: item.place), captureDate: item.effectiveCaptureDate,
