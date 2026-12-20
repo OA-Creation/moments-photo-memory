@@ -200,6 +200,154 @@ final class TwoPersonSyncTests: XCTestCase {
         XCTAssertFalse(owner.coordinator.outgoingBatch(markInFlight: false).contains { if case .delete(.memory, _, let change) = $0 { return change.key == key }; return false })
     }
 
+
+    private func uploadFirstMemory(on device: SimulatedDevice) throws
+        -> (record: SyncRecord, name: String, fields: Data, change: SyncPendingChange) {
+        let memory = SyncFixtures.memory("draft", media: "m1", text: "shared")
+        device.edit(memory)
+        device.coordinator.updateSharedKeys(sharedKeys(of: device, trips: ["t1"]))
+        for item in device.coordinator.outgoingBatch() {
+            guard case let .save(record, name, fields, change) = item, change.key == memory.key,
+                  case let .saved(stored, tag)? = server.save(record, recordName: name, systemFields: fields)
+            else { continue }
+            return (stored, name, tag, change)
+        }
+        throw FixtureError.missingUpload
+    }
+
+    private enum FixtureError: Error { case missingUpload }
+
+    private func unshare() {
+        owner.coordinator.updateSharedKeys(sharedKeys(of: owner, trips: []))
+        owner.coordinator.reconcile(localRecords: Array(owner.local.records.values))
+    }
+
+    private func checkEcho(beforeAck: Bool) throws {
+        let sent = try uploadFirstMemory(on: owner)
+        unshare()
+        owner.edit(SyncFixtures.memory("draft", media: "m1", text: "private", at: 120))
+        func echo() {
+            owner.coordinator.fetched(sent.record, recordName: sent.name, systemFields: sent.fields)
+        }
+        if beforeAck { echo() }
+        owner.coordinator.didSave(sent.change, serverRecord: sent.record, recordName: sent.name, systemFields: sent.fields)
+        if !beforeAck { echo() }
+        unshare()
+        XCTAssertEqual(owner.coordinator.pending.pending(sent.change.key)?.operation, .delete)
+        owner.driver.send()
+        XCTAssertNil(server.record(type: .memory, recordName: sent.name))
+        XCTAssertEqual(owner.text(of: "draft"), "private")
+        owner.edit(SyncFixtures.memory("draft", media: "m1", text: "still private", at: 180))
+        unshare()
+        XCTAssertTrue(owner.coordinator.outgoingBatch().isEmpty)
+    }
+
+    func testFirstUploadEchoBeforeAcknowledgementDoesNotRestoreMembership() throws {
+        try checkEcho(beforeAck: true)
+    }
+
+    func testFirstUploadEchoAfterAcknowledgementDoesNotRestoreMembership() throws {
+        try checkEcho(beforeAck: false)
+    }
+
+    func testFirstUploadConflictAfterExitRemovesOnlyTheSharedCopy() throws {
+        let sent = try uploadFirstMemory(on: owner)
+        // The response was lost. Retry without a change tag, then unshare
+        // before the conflict callback arrives.
+        guard case let .conflict(current, tag)? = server.save(sent.record, recordName: sent.name, systemFields: nil)
+        else { return XCTFail("Expected a conflict on the first write's retry") }
+        unshare()
+        owner.local.write(SyncFixtures.memory("draft", media: "m1", text: "private", at: 120))
+        owner.coordinator.saveConflicted(sent.change, serverRecord: current, recordName: sent.name, systemFields: tag)
+        owner.coordinator.outgoingBatch(markInFlight: false)
+        XCTAssertEqual(owner.coordinator.pending.pending(sent.change.key)?.operation, .delete)
+        owner.driver.send()
+        XCTAssertNil(server.record(type: .memory, recordName: sent.name))
+        XCTAssertEqual(owner.text(of: "draft"), "private")
+    }
+
+    func testFirstUploadConflictWithPartnerWordsCannotDeleteThem() throws {
+        let sent = try uploadFirstMemory(on: owner)
+        unshare()
+        var theirs = sent.record
+        theirs["authorAccountID"] = .string(SyncFixtures.partnerAccount)
+        owner.coordinator.saveConflicted(sent.change, serverRecord: theirs, recordName: sent.name, systemFields: sent.fields)
+        XCTAssertNil(owner.coordinator.pending.pending(sent.change.key))
+    }
+
+    func testReshareBeforeAckKeepsNewerEditAndDispatchesIt() throws {
+        let sent = try uploadFirstMemory(on: owner)
+        unshare()
+        owner.local.write(SyncFixtures.memory("draft", media: "m1", text: "shared again", at: 180))
+        owner.coordinator.updateSharedKeys(sharedKeys(of: owner, trips: ["t1"]))
+        let newer = try XCTUnwrap(owner.coordinator.pending.pending(sent.change.key))
+        XCTAssertGreaterThan(newer.sequence, sent.change.sequence)
+        owner.coordinator.didSave(sent.change, serverRecord: sent.record, recordName: sent.name, systemFields: sent.fields)
+        XCTAssertEqual(owner.coordinator.pending.pending(sent.change.key), newer)
+        owner.driver.send()
+        XCTAssertEqual(server.record(type: .memory, recordName: sent.name)?["text"], .string("shared again"))
+    }
+
+    func testSecondExitBeforeFirstAcknowledgementStillRemovesServerCopy() throws {
+        let sent = try uploadFirstMemory(on: owner)
+        unshare()
+        owner.coordinator.updateSharedKeys(sharedKeys(of: owner, trips: ["t1"]))
+        unshare()
+        owner.coordinator.didSave(sent.change, serverRecord: sent.record, recordName: sent.name, systemFields: sent.fields)
+        owner.driver.send()
+        XCTAssertNil(server.record(type: .memory, recordName: sent.name))
+    }
+
+    func testFirstPartnerUploadWhileTripIsTemporarilyMissing() throws {
+        let sent = try uploadFirstMemory(on: partner)
+        partner.coordinator.zoneIsComplete = false
+        let trip = SyncRecordKey(.trip, "t1")
+        partner.local.remove(trip)
+        partner.coordinator.updateSharedKeys(sharedKeys(of: partner, trips: []))
+        partner.coordinator.reconcile(localRecords: Array(partner.local.records.values))
+        XCTAssertNotNil(partner.local.record(for: trip))
+        partner.coordinator.didSave(sent.change, serverRecord: sent.record, recordName: sent.name, systemFields: sent.fields)
+        partner.driver.send()
+        XCTAssertNotNil(server.record(type: .memory, recordName: sent.name))
+    }
+
+    func testDirectAdditionAcknowledgedBeforeNextScopeLeavesWithItsPhoto() throws {
+        let memory = SyncFixtures.memory("fast", media: "m1", text: "shared")
+        owner.edit(memory)
+        owner.driver.send()
+        XCTAssertTrue(owner.coordinator.isInZone(memory.key))
+        owner.edit(SyncFixtures.memory("fast", media: "m1", text: "private", at: 100))
+        unshare()
+        XCTAssertEqual(owner.coordinator.pending.pending(memory.key)?.operation, .delete)
+    }
+
+    private func queueConflictRevision() throws -> SyncRecord {
+        let second = try SimulatedDevice(account: SyncFixtures.ownerAccount, partner: SyncFixtures.partnerAccount,
+                                         server: server, database: .privateDatabase)
+        second.driver.fetch()
+        second.edit(SyncFixtures.memory("mem1", media: "m1", text: "winning edit", at: 120))
+        second.driver.send()
+        owner.edit(SyncFixtures.memory("mem1", media: "m1", text: "lost words", at: 60))
+        let merges = owner.driver.fetch()
+        return try XCTUnwrap(merges.flatMap(\.keptRevisions).first)
+    }
+
+    func testSharedConflictRevisionReachesPartnerOnSamePass() throws {
+        let revision = try queueConflictRevision()
+        owner.driver.send()
+        partner.driver.fetch()
+        XCTAssertEqual(partner.local.record(for: revision.key)?["text"], .string("lost words"))
+    }
+
+    func testSharedConflictRevisionStaysPrivateWhenParentLeavesBeforeSend() throws {
+        let revision = try queueConflictRevision()
+        XCTAssertTrue(owner.coordinator.pending.hasPendingSave(revision.key))
+        unshare()
+        owner.driver.send()
+        XCTAssertTrue(server.records(of: .memoryRevision).isEmpty)
+        XCTAssertNotNil(owner.local.record(for: revision.key))
+    }
+
     func testFavoritesArePerPersonAndNeverConflict() {
         partner.edit(SyncFixtures.favorite(media: "m1", on: true, at: 5))
         owner.edit(SyncFixtures.favorite(media: "m1", on: false, at: 6))
