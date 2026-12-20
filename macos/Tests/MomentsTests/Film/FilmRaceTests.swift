@@ -180,7 +180,7 @@ final class FilmRaceTests: XCTestCase {
         let reads = await backend.batchSizes
         let oldWrites = await backend.saved
         let newWrites = await replacement.saved
-        XCTAssertEqual(reads, [2, 1, 2, 1, 2])
+        XCTAssertEqual(reads, [2, 2, 2, 2])
         XCTAssertEqual(oldWrites, original)
         XCTAssertTrue(newWrites.isEmpty)
     }
@@ -245,6 +245,77 @@ final class FilmRaceTests: XCTestCase {
         XCTAssertEqual(writes.count, 502)
     }
 
+    func testIntactFilmsWithEvictedMarkersUseFiveBatches() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FilmFolder(root: root)
+        for n in 0..<1_000 {
+            _ = try folder.addVersion(.init(id: "r\(n)", style: "ink", madeAt: .now),
+                                      files: ["film.mp4": Data([1])],
+                                      to: FilmChapterRecord(chapterID: "a\(n)", title: "A", style: "ink"))
+        }
+        let backend = RecordingZone()
+        let zone = CKRecordZone.ID(zoneName: "shared", ownerName: "owner")
+        await backend.seedTrips((0..<1_000).map { "a\($0)" }, zone: zone)
+        let store = OnDemandCloudMediaStore(cacheFolder: root, thumbnailCacheFolder: nil, defaults: defaults,
+                                            sharedBackend: backend, sharedZoneID: zone)
+        let initial = await store.uploadUnsyncedFilms(in: folder) { _ in .shared }
+        let before = await backend.batchSizes.count
+        let repeated = await store.uploadUnsyncedFilms(in: folder) { _ in .shared }
+        let reads = await backend.batchSizes
+        XCTAssertEqual(initial, 1_000)
+        XCTAssertEqual(repeated, 0)
+        let writes = await backend.saved
+        XCTAssertEqual(writes.count, 1_000)
+        XCTAssertEqual(reads.count - before, 5)
+        XCTAssertTrue(reads.dropFirst(before).allSatisfy { $0 == 400 })
+
+        await backend.onTripLookup { throw CKError(.requestRateLimited) }
+        let throttled = await store.uploadUnsyncedFilms(in: folder) { _ in .shared }
+        let afterThrottle = await backend.batchSizes.count
+        XCTAssertEqual(throttled, 0)
+        XCTAssertEqual(afterThrottle - reads.count, 1)
+    }
+
+    func testThrottledConfirmationStopsSharedWritesWithoutBlockingOwnCopies() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FilmFolder(root: root)
+        var chapter = FilmChapterRecord(chapterID: "a", title: "A", style: "ink")
+        for version in ["first", "second"] {
+            chapter = try folder.addVersion(.init(id: version, style: "ink", madeAt: .now),
+                                            files: ["film.mp4": Data([1])], to: chapter)
+        }
+        let own = RecordingZone()
+        let shared = RecordingZone()
+        let zone = CKRecordZone.ID(zoneName: "shared", ownerName: "owner")
+        await shared.seedTrips(["a"], zone: zone)
+        let store = OnDemandCloudMediaStore(
+            cacheFolder: root, thumbnailCacheFolder: nil, defaults: defaults,
+            ownBackend: own, ownZoneID: .init(zoneName: "own", ownerName: CKCurrentUserDefaultName),
+            ownNameKey: Data(repeating: 1, count: 32), sharedBackend: shared, sharedZoneID: zone
+        )
+        await shared.onTripLookup {
+            await shared.onTripLookup { throw CKError(.requestRateLimited) }
+        }
+        let uploaded = await store.uploadUnsyncedFilms(in: folder) { _ in .shared }
+        let reads = await shared.batchSizes
+        let privateWrites = await own.saved
+        let sharedWrites = await shared.saved
+        XCTAssertEqual(uploaded, 2)
+        XCTAssertEqual(privateWrites.count, 2)
+        XCTAssertTrue(sharedWrites.isEmpty)
+        XCTAssertEqual(reads, [3, 2], "Two versions share one Trip, then the first confirmation is throttled")
+        let retried = await store.uploadUnsyncedFilms(in: folder) { _ in .shared }
+        XCTAssertEqual(retried, 2)
+    }
+
     func testMarkedFilmChecksBatchLargeLibrary() async throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -267,7 +338,7 @@ final class FilmRaceTests: XCTestCase {
         let reads = await backend.batchSizes
         XCTAssertEqual(initial, 201)
         XCTAssertEqual(repeated, 0)
-        XCTAssertEqual(reads, Array(repeating: 2, count: 201) + [200, 1])
+        XCTAssertEqual(reads, [400] + Array(repeating: 2, count: 202) + [400, 2])
     }
 
     func testFailedDeleteRetriesWhileAppStaysOpen() async throws {
@@ -511,7 +582,7 @@ final class FilmRaceTests: XCTestCase {
             ownNameKey: Data(repeating: 1, count: 32), sharedBackend: old, sharedZoneID: sharedID
         )
         do {
-            try await cloud.uploadChapterFilm(chapterID: "a", version: "render", filmURL: file, filmRoot: root) { _ in .shared }
+            try await cloud.uploadChapterFilm(destination: .own, chapterID: "a", version: "render", filmURL: file, filmRoot: root) { _ in .shared }
             XCTFail("Reconfiguration should cancel the old upload")
         } catch is CancellationError {}
         let oldWrites = await old.saved

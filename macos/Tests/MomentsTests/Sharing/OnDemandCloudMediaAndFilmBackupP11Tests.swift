@@ -300,7 +300,7 @@ final class OnDemandCloudMediaAndFilmBackupP11Tests: XCTestCase {
         // Second scan skips already-uploaded films.
         let secondCount = await director.syncUnsyncedFilmsToCloud { $0 == "trip-shared" }
         XCTAssertEqual(secondCount, 0)
-        XCTAssertEqual(sharedBackend.metadataCallCount, 3, "Initial film and Trip check, then one film probe")
+        XCTAssertEqual(sharedBackend.metadataCallCount, 6, "Two batch probes and one confirmation, each with film and Trip")
         XCTAssertEqual(sharedBackend.fetchCallCount, 0)
         XCTAssertEqual(sharedBackend.savedRecords.count, 1)
 
