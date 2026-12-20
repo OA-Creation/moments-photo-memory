@@ -896,8 +896,9 @@ struct TranslatedTextBlock: View {
                     refined = try await onRefineWithAI(input, context)
                     coordinator?.storeOverride(
                         refined,
-                        forSourceText: input.cacheSource,
-                        glossary: glossary
+                        forSourceText: text,
+                        glossary: glossary,
+                        sourceKind: input.sourceKind
                     )
                 } else if let coordinator {
                     refined = try await coordinator.refineWithCloudAI(

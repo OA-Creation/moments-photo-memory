@@ -7,9 +7,7 @@ final class TranslationCacheTests: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
-        tempRoot = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Moments-TranslationCacheTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        tempRoot = try SyntheticAudioFixture.makeVerifiedTempDirectory(name: "Moments-TranslationCacheTests")
     }
 
     override func tearDownWithError() throws {
@@ -116,6 +114,48 @@ final class TranslationCacheTests: XCTestCase {
         let best = cache.bestEntry(sourceText: source, targetLanguage: .chineseSimplified, now: now.addingTimeInterval(4))
         XCTAssertEqual(best?.key.engineTier, .cloudAI(modelID: "claude-haiku"))
         XCTAssertEqual(best?.providerDisplayName, "Claude Haiku")
+    }
+
+    func testVoiceTranscriptCacheKindPersistsAndCannotCollideWithOrdinaryText() {
+        let cacheDir = tempRoot.appendingPathComponent("TypedSourceKind", isDirectory: true)
+        let text = "Hallo! Heute sind wir am See gewesen."
+        let ordinaryText = "voice|7|voice.v|\(text)"
+        let voiceKind = TranslationSourceKind.voiceTranscript(id: "voice.v")
+        let now = Date(timeIntervalSinceReferenceDate: 2_100_000)
+
+        do {
+            let cache = TranslationCache(directoryURL: cacheDir)
+            cache.store(
+                result: TranslationResult(
+                    id: "ordinary", translatedText: "ordinary result", sourceLanguage: .german,
+                    targetLanguage: .chineseSimplified, engineTier: .appleHighFidelity, providerDisplayName: "Apple"
+                ),
+                sourceText: ordinaryText,
+                sourceKind: .text,
+                now: now
+            )
+            cache.store(
+                result: TranslationResult(
+                    id: "voice.v", translatedText: "voice result", sourceLanguage: .german,
+                    targetLanguage: .chineseSimplified, engineTier: .cloudAI(modelID: "stub"), providerDisplayName: "Stub"
+                ),
+                sourceText: text,
+                sourceKind: voiceKind,
+                now: now
+            )
+            XCTAssertEqual(cache.count, 2)
+        }
+
+        let reopened = TranslationCache(directoryURL: cacheDir)
+        XCTAssertEqual(
+            reopened.bestEntry(sourceText: ordinaryText, targetLanguage: .chineseSimplified, now: now)?.translatedText,
+            "ordinary result"
+        )
+        XCTAssertEqual(
+            reopened.bestEntry(sourceText: text, targetLanguage: .chineseSimplified, sourceKind: voiceKind, now: now)?.translatedText,
+            "voice result"
+        )
+        XCTAssertNil(reopened.bestEntry(sourceText: ordinaryText, targetLanguage: .chineseSimplified, sourceKind: voiceKind, now: now))
     }
 
     func testBestEntryHotHitsUseMemoryCacheWithZeroSQLiteIO() {

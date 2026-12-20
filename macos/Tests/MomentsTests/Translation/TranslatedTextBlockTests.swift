@@ -58,6 +58,7 @@ private final class CancellableCloudStubEngine: TranslationEngine, @unchecked Se
     private var cancelledWaiters: [CheckedContinuation<Void, Never>] = []
     private var activeContinuation: CheckedContinuation<TranslationResult, Error>?
     private var activeRequest: TranslationRequest?
+    private var requestsSeen: [TranslationRequest] = []
     private var _startCount = 0
     private var _cancelCount = 0
 
@@ -71,6 +72,12 @@ private final class CancellableCloudStubEngine: TranslationEngine, @unchecked Se
         lock.lock()
         defer { lock.unlock() }
         return _cancelCount
+    }
+
+    var receivedRequests: [TranslationRequest] {
+        lock.lock()
+        defer { lock.unlock() }
+        return requestsSeen
     }
 
     func availability(from source: TranslationLanguage, to target: TranslationLanguage) async -> TranslationAvailability {
@@ -122,6 +129,7 @@ private final class CancellableCloudStubEngine: TranslationEngine, @unchecked Se
                 }
                 activeContinuation = continuation
                 activeRequest = request
+                requestsSeen.append(request)
                 lock.unlock()
                 waiters.forEach { $0.resume() }
             }
@@ -988,6 +996,40 @@ final class TranslatedTextBlockTests: XCTestCase {
         let result = await coordinator.translate(voice)
         XCTAssertEqual(result.translatedResult?.engineTier, .appleHighFidelity)
         XCTAssertEqual(cloud.startCount, 1)
+    }
+
+    func testVoiceTranscriptCannotJoinCloudRequestWhoseTextMatchesOldFormattedCacheKey() async {
+        TranslationSettings.setDefaultEngine(.cloudAI, in: defaults)
+        let cloud = CancellableCloudStubEngine()
+        let deviceTranslation = expectation(description: "voice transcript uses the on-device engine")
+        let apple = BlockStubEngine(translateResult: { request in
+            deviceTranslation.fulfill()
+            return "Apple:\(request.text)"
+        })
+        let coordinator = TranslationCoordinator(
+            engine: apple, cache: TranslationCache(directoryURL: tempRoot),
+            settingsDefaults: defaults, targetLanguageProvider: { .chineseSimplified },
+            cloudEngineProvider: { cloud }, transitionGate: nil
+        )
+        let transcript = "Hallo! Heute sind wir am See gewesen."
+        let oldFormattedKey = "voice|7|voice.v|\(transcript)"
+        let written = TranslationItemInput(id: "written", text: oldFormattedKey, author: .partner)
+        let voice = VoiceMemoryStrip.partnerTranscript(id: "v", text: transcript, glossary: .empty).automaticInput
+        XCTAssertNotEqual(coordinator.lookupKey(for: written), coordinator.lookupKey(for: voice))
+        let writtenTask = Task { await coordinator.translate(written) }
+        await cloud.waitUntilStarted()
+
+        let voiceTask = Task { await coordinator.translate(voice) }
+        await fulfillment(of: [deviceTranslation], timeout: 2)
+        cloud.complete(translatedText: "Written text result")
+        let voiceResult = await voiceTask.value
+        XCTAssertEqual(voiceResult.translatedResult?.engineTier, .appleHighFidelity)
+        XCTAssertEqual(cloud.startCount, 1)
+
+        _ = await writtenTask.value
+        XCTAssertEqual(coordinator.state(for: voice).translatedResult?.engineTier, .appleHighFidelity)
+        XCTAssertEqual(cloud.receivedRequests.count, 1)
+        XCTAssertEqual(cloud.receivedRequests.first?.text, oldFormattedKey)
     }
 
     func testShowsLanguagePackPromptFalseHidesRepeatedDownloadFootnote() {

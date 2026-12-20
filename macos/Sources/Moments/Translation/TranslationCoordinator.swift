@@ -14,10 +14,8 @@ struct TranslationItemInput: Equatable, Hashable, Sendable {
     let trigger: TranslationTrigger
     let requiresExplicitCloudApproval: Bool
 
-    /// Isolate both active work and local refinements by item. Only the cache
-    /// hashes this value. Engines always receive the original text.
-    var cacheSource: String {
-        requiresExplicitCloudApproval ? "voice|\(id.utf8.count)|\(id)|\(text)" : text
+    var sourceKind: TranslationSourceKind {
+        requiresExplicitCloudApproval ? .voiceTranscript(id: id) : .text
     }
 
     init(
@@ -36,6 +34,22 @@ struct TranslationItemInput: Equatable, Hashable, Sendable {
         self.glossary = glossary
         self.trigger = trigger
         self.requiresExplicitCloudApproval = requiresExplicitCloudApproval
+    }
+}
+
+/// Structurally separates ordinary text from approval-gated voice transcripts
+/// for both coordinator work slots and cached translations.
+struct TranslationLookupKey: Hashable, Sendable {
+    let sourceHash: String
+    let sourceKind: TranslationSourceKind
+    let targetCode: String
+    let glossaryHash: String
+
+    init(sourceText: String, sourceKind: TranslationSourceKind, targetLanguage: TranslationLanguage, glossary: TranslationGlossary) {
+        self.sourceHash = TranslationCacheKey.hashText(sourceText, sourceKind: sourceKind)
+        self.sourceKind = sourceKind
+        self.targetCode = targetLanguage.canonicalCode
+        self.glossaryHash = glossary.fingerprint
     }
 }
 
@@ -186,12 +200,12 @@ final class TranslationCoordinator {
 
     /// Unified in-flight deduplication table shared by `translate` and
     /// `prewarmChapter`, keyed by content-addressed `lookupKey`.
-    @ObservationIgnored private var inFlightByLookupKey: [String: TranslationInFlightSlot] = [:]
+    @ObservationIgnored private var inFlightByLookupKey: [TranslationLookupKey: TranslationInFlightSlot] = [:]
 
     /// Generation token owning each `lookupKey`'s state and cache writes so a
     /// superseded `forceRefresh` task can never overwrite newer results or
     /// delete a newer task's in-flight slot.
-    @ObservationIgnored private var generationByLookupKey: [String: UUID] = [:]
+    @ObservationIgnored private var generationByLookupKey: [TranslationLookupKey: UUID] = [:]
 
     /// Deduplicates concurrent explicit language-pack downloads per pair.
     @ObservationIgnored private var inFlightDownloads: [TranslationLanguagePair: Task<Void, Error>] = [:]
@@ -215,7 +229,7 @@ final class TranslationCoordinator {
     /// Latest state keyed by content-addressed lookup key
     /// `(SHA256(text), targetLanguage, glossaryHash)` so editing the source
     /// text immediately moves to a new key and drops stale state.
-    private(set) var statesByLookupKey: [String: TranslationItemState] = [:]
+    private(set) var statesByLookupKey: [TranslationLookupKey: TranslationItemState] = [:]
 
     /// Language pairs currently running an explicit user-triggered download.
     private(set) var downloadingPairs: Set<TranslationLanguagePair> = []
@@ -348,12 +362,15 @@ final class TranslationCoordinator {
 
     /// Stable content-addressed lookup key for `statesByLookupKey`.
     func lookupKey(
-        for text: String,
-        targetLanguage overrideTarget: TranslationLanguage? = nil,
-        glossary: TranslationGlossary = .empty
-    ) -> String {
-        let target = overrideTarget ?? targetLanguage
-        return "\(TranslationCacheKey.hashText(text))|\(target.canonicalCode)|\(glossary.fingerprint)"
+        for input: TranslationItemInput,
+        targetLanguage overrideTarget: TranslationLanguage? = nil
+    ) -> TranslationLookupKey {
+        TranslationLookupKey(
+            sourceText: input.text,
+            sourceKind: input.sourceKind,
+            targetLanguage: overrideTarget ?? targetLanguage,
+            glossary: input.glossary
+        )
     }
 
     // MARK: - L0 Synchronous Cache Lookup (0 ms)
@@ -375,9 +392,10 @@ final class TranslationCoordinator {
         }
         let target = overrideTarget ?? targetLanguage
         guard let entry = cache.bestEntry(
-            sourceText: input.cacheSource,
+            sourceText: input.text,
             targetLanguage: target,
             glossary: input.glossary,
+            sourceKind: input.sourceKind,
             now: clock()
         ) else {
             return nil
@@ -398,7 +416,7 @@ final class TranslationCoordinator {
             return .original
         }
         let target = overrideTarget ?? targetLanguage
-        let key = lookupKey(for: input.cacheSource, targetLanguage: target, glossary: input.glossary)
+        let key = lookupKey(for: input, targetLanguage: target)
         if let existing = statesByLookupKey[key] {
             return existing.rebindingID(input.id)
         }
@@ -427,7 +445,7 @@ final class TranslationCoordinator {
             return .original
         }
         let target = overrideTarget ?? targetLanguage
-        let key = lookupKey(for: input.cacheSource, targetLanguage: target, glossary: input.glossary)
+        let key = lookupKey(for: input, targetLanguage: target)
 
         if !forceRefresh, let cached = cachedTranslation(for: input, targetLanguage: target) {
             let state = TranslationItemState.translated(cached)
@@ -573,7 +591,7 @@ final class TranslationCoordinator {
 
         struct PlannedGroup {
             let representative: TranslationItemInput
-            let lookupKey: String
+            let lookupKey: TranslationLookupKey
             let generation: UUID
             let slot: TranslationInFlightSlot
             let plan: TranslationPlan
@@ -583,7 +601,7 @@ final class TranslationCoordinator {
         }
 
         var plannedGroups: [PlannedGroup] = []
-        var plannedIndexByLookupKey: [String: Int] = [:]
+        var plannedIndexByLookupKey: [TranslationLookupKey: Int] = [:]
         var awaitedExisting: [(input: TranslationItemInput, slot: TranslationInFlightSlot)] = []
         var requestsBySource: [TranslationLanguage: [TranslationRequest]] = [:]
         var sourceOrder: [TranslationLanguage] = []
@@ -616,7 +634,7 @@ final class TranslationCoordinator {
                 continue
             }
 
-            let key = lookupKey(for: item.cacheSource, targetLanguage: target, glossary: item.glossary)
+            let key = lookupKey(for: item, targetLanguage: target)
             if let hit = cachedTranslation(for: item, targetLanguage: target) {
                 let state = TranslationItemState.translated(hit)
                 statesByLookupKey[key] = state
@@ -780,8 +798,9 @@ final class TranslationCoordinator {
                         if isCurrentGeneration {
                             cache.store(
                                 result: finalResult,
-                                sourceText: group.representative.cacheSource,
+                                sourceText: group.representative.text,
                                 glossary: group.representative.glossary,
+                                sourceKind: group.representative.sourceKind,
                                 now: now
                             )
                         }
@@ -961,7 +980,7 @@ final class TranslationCoordinator {
         )
         let activeCloudEngine = cloudEngine ?? cloudEngineProvider()
         let refined = try await activeCloudEngine.translate(request)
-        storeOverride(refined, forSourceText: input.cacheSource, glossary: input.glossary)
+        storeOverride(refined, forSourceText: input.text, glossary: input.glossary, sourceKind: input.sourceKind)
         return refined
     }
 
@@ -972,10 +991,12 @@ final class TranslationCoordinator {
     func storeOverride(
         _ result: TranslationResult,
         forSourceText sourceText: String,
-        glossary: TranslationGlossary = .empty
+        glossary: TranslationGlossary = .empty,
+        sourceKind: TranslationSourceKind = .text
     ) {
-        let key = lookupKey(
-            for: sourceText,
+        let key = TranslationLookupKey(
+            sourceText: sourceText,
+            sourceKind: sourceKind,
             targetLanguage: result.targetLanguage,
             glossary: glossary
         )
@@ -989,6 +1010,7 @@ final class TranslationCoordinator {
             result: result,
             sourceText: sourceText,
             glossary: glossary,
+            sourceKind: sourceKind,
             now: clock()
         )
         statesByLookupKey[key] = .translated(result)
@@ -1020,7 +1042,7 @@ final class TranslationCoordinator {
         input: TranslationItemInput,
         target: TranslationLanguage,
         generation: UUID,
-        lookupKey: String
+        lookupKey: TranslationLookupKey
     ) async -> TranslationItemState {
         let buckets = plan.segmentsBySourceLanguage
         let orderedSources = Self.orderedSourceLanguages(in: plan)
@@ -1046,8 +1068,9 @@ final class TranslationCoordinator {
                     if generationByLookupKey[lookupKey] == generation {
                         cache.store(
                             result: result,
-                            sourceText: input.cacheSource,
+                            sourceText: input.text,
                             glossary: input.glossary,
+                            sourceKind: input.sourceKind,
                             now: clock()
                         )
                     }
@@ -1139,8 +1162,9 @@ final class TranslationCoordinator {
         if generationByLookupKey[lookupKey] == generation {
             cache.store(
                 result: finalResult,
-                sourceText: input.cacheSource,
+                sourceText: input.text,
                 glossary: input.glossary,
+                sourceKind: input.sourceKind,
                 now: clock()
             )
         }
