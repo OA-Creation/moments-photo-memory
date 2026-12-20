@@ -3818,6 +3818,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 slot.fetchBroughtShare = true
             }
             guard let type = SyncWireNames.decode(recordTypeName: deletion.type, in: slot.space) else { continue }
+            // Resolve hashed names before fetchedDeletion removes the base.
+            // A previous page may already have queued this arrival for flush.
+            if !slot.failedArrivals.isEmpty || !arrivals.isEmpty || !queuedFetchArrivals.isEmpty,
+               let key = slot.coordinator.localKey(type: type, recordName: deletion.id.recordName) {
+                slot.failedArrivals[key] = nil
+                arrivals.removeAll { $0.zoneID == slot.zoneID && $0.key == key }
+                queuedFetchArrivals.removeAll { $0.zoneID == slot.zoneID && $0.key == key }
+            }
             if !isCoupleRitualsEnabled {
                 if type.isCoupleRitualType { continue }
                 if slot.kind == .own,
@@ -3828,10 +3836,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
             if !isVoiceMemoriesEnabled && type.isVoiceMemoryType { continue }
-            if !slot.failedArrivals.isEmpty,
-               let key = slot.coordinator.localKey(type: type, recordName: deletion.id.recordName) {
-                slot.failedArrivals[key] = nil
-            }
             let deletedVoiceID: String? = (type == .voiceMemory)
                 ? slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id
                 : nil

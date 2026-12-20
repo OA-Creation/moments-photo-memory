@@ -2724,6 +2724,66 @@ final class OwnZoneEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testDeletionCancelsFailedCurrentAndQueuedArrivalsBeforeBatchFlush() async throws {
+        guard folder.standardizedFileURL.path.hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path + "/") else {
+            throw XCTSkip("synthetic test data must live below the temporary directory")
+        }
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let zone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [.init(space: .shared, zoneID: zone, stateFolder: folder.appending(path: "state"))],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews"))
+        )
+        func memory(_ id: String) throws -> CKRecord {
+            var record = SyncRecord(type: .memory, id: id)
+            record[SyncSchema.idField] = .string(id)
+            record[SyncSchema.formatField] = .int(1)
+            record["text"] = .string(id)
+            record["updatedAt"] = .date(t0)
+            record["authorAccountID"] = .string("_synthetic-partner")
+            return try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: record, space: .shared, recordName: SyncRecordName.make(type: .memory, id: id),
+                zoneID: zone, systemFields: nil, assetFile: { _ in nil }
+            ))
+        }
+        let queued = try memory("queued")
+        let hashedID = "failed / hashed"
+        let failed = try memory(hashedID)
+        XCTAssertTrue(SyncRecordName.isHashed(failed.recordID.recordName))
+        let current = try memory("current")
+        let survivor = try memory("survivor")
+        let ids = OSAllocatedUnfairLock(initialState: [String]())
+        await engine.setArrivalsHandler { batch in ids.withLock { $0.append(contentsOf: batch.map(\.recordID)) } }
+        await engine.testCompleteFetchPass(forZoneID: zone)
+        await engine.testSetInjectApplyErrorAfterWork { NSError(domain: "SyntheticApply", code: 7) }
+        let applied = await engine.testApplyFetched(modifications: [queued, failed], finishFetch: false)
+        XCTAssertFalse(applied)
+        let key = SyncRecordKey(.memory, hashedID)
+        let pending = await engine.testHasFailedArrival(key, zoneID: zone)
+        XCTAssertTrue(pending)
+        await engine.testSetInjectApplyErrorAfterWork(nil)
+        await engine.testBeginFetchArrivalBatch()
+        let replay = await engine.testApplyFetched(modifications: [queued, survivor], finishFetch: false)
+        XCTAssertTrue(replay)
+        let deleted = await engine.testApplyFetched(
+            modifications: [current],
+            deletions: [queued, failed, current].map { ($0.recordID, $0.recordType) },
+            finishFetch: false
+        )
+        XCTAssertTrue(deleted)
+        let stillPending = await engine.testHasFailedArrival(key, zoneID: zone)
+        XCTAssertFalse(stillPending)
+        XCTAssertTrue(ids.withLock { $0.isEmpty })
+        await engine.testEndFetchArrivalBatch()
+        XCTAssertEqual(ids.withLock { $0 }, ["survivor"])
+        let context = ModelContext(container)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Memory>()).map(\.id), ["survivor"])
+    }
+
+    @MainActor
     func testIncrementalReadDoesNotAdvancePastFailedPreviewApply() async throws {
         let tempRoot = FileManager.default.temporaryDirectory
         guard folder.standardizedFileURL.path.hasPrefix(tempRoot.standardizedFileURL.path + "/") else {
