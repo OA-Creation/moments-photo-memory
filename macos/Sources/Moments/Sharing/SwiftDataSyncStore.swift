@@ -133,6 +133,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
     /// Active batch accumulator for deferring per-photo `linkChildren` fetches
     /// across a fetched batch.
     private var activeMediaLinkBatch: SyncModelApplier.MediaChildLinkBatch?
+    private var activeBatchLookupIndex: SyncModelApplier.BatchLookupIndex?
     /// Scoped target `DailyMoment.circleID` while applying records fetched from
     /// a known sync zone (`.shared` or `.circle`).
     private var activeDailyCircleID: String?
@@ -157,6 +158,24 @@ final class SwiftDataSyncStore: SyncLocalStore {
         activeMediaLinkBatch = SyncModelApplier.MediaChildLinkBatch()
         defer {
             flushDeferredMediaLinks()
+            activeMediaLinkBatch = nil
+        }
+        work()
+    }
+
+    /// Runs a fetched-record batch after resolving its media and trip
+    /// references with one 400-ID-chunked fetch per model type.
+    func performRemoteBatch(records: [SyncRecord], _ work: () -> Void) {
+        if activeMediaLinkBatch != nil { work(); return }
+        activeMediaLinkBatch = SyncModelApplier.MediaChildLinkBatch()
+        do {
+            activeBatchLookupIndex = try SyncModelApplier.BatchLookupIndex(records: records, accounts: accounts, context: context)
+        } catch {
+            activeBatchLookupIndex = nil
+        }
+        defer {
+            flushDeferredMediaLinks()
+            activeBatchLookupIndex = nil
             activeMediaLinkBatch = nil
         }
         work()
@@ -389,6 +408,7 @@ final class SwiftDataSyncStore: SyncLocalStore {
             orphans: orphans,
             avatars: avatars,
             mediaChildLinkBatch: activeMediaLinkBatch,
+            batchLookupIndex: activeBatchLookupIndex,
             defaultDailyCircleID: activeDailyCircleID,
             dailyCirclesEnabled: dailyCirclesEnabled(),
             coupleRitualsEnabled: coupleRitualsEnabled()

@@ -3781,7 +3781,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var touchedOwnerSharingScope = false
         var touchedCircleMeta = false
         var touchedCircleMetaDeletion = false
-        store.performRemoteBatch {
+        let batchLookupRecords = modifications.compactMap { ckRecord -> SyncRecord? in
+            guard let slot = slotsByZoneID[ckRecord.recordID.zoneID],
+                  let type = SyncWireNames.decode(recordTypeName: ckRecord.recordType, in: slot.space),
+                  type == .mediaItem || type == .trip || type == .memory || type == .mediaTag || type == .favorite || type == .placeOverride else { return nil }
+            return CloudKitRecordCoding.syncRecord(from: ckRecord, expectedSpace: slot.space, storeAsset: { _, _, _ in nil })
+        }
+        store.performRemoteBatch(records: batchLookupRecords) {
             for ckRecord in modifications {
                 guard let slot = slotsByZoneID[ckRecord.recordID.zoneID] else { continue }
                 if slot.kind == .partnerShared, Self.isShare(recordType: ckRecord.recordType, zoneID: ckRecord.recordID.zoneID, of: slot.zoneID) {
