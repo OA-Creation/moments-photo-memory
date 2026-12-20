@@ -67,6 +67,17 @@ enum MacRecentPolicy {
     }
 }
 
+/// Mutate through the dictionary subscript so each chapter keeps its array buffer.
+private struct RecentChapterBucket<Photo> {
+    var latest: Date
+    var photos: [Photo] = []
+
+    mutating func append(_ photo: Photo, date: Date) {
+        if latest < date { latest = date }
+        photos.append(photo)
+    }
+}
+
 /// Pure, thread-safe builder for `MacRecentView`'s On This Day and unwritten
 /// chapter sections. Runs off `@MainActor` over `PhotoReplica` snapshots so
 /// launching on `Recent` faults zero SwiftData `MediaItem` or `Memory` rows on
@@ -133,19 +144,13 @@ enum MacRecentSectionBuilder {
         }
 
         // 2. Bounded unwritten chapters, excluding TimelineBuilder.unassignedTripID.
-        var grouped: [String: (latest: Date, photos: [PhotoSummary])] = [:]
+        var grouped: [String: RecentChapterBucket<PhotoSummary>] = [:]
         for photo in photos {
             guard let tripID = photo.tripID,
                   !tripID.isEmpty,
                   tripID != TimelineBuilder.unassignedTripID else { continue }
             let date = photo.effectiveCaptureDate ?? .distantPast
-            if var existing = grouped[tripID] {
-                if existing.latest < date { existing.latest = date }
-                existing.photos.append(photo)
-                grouped[tripID] = existing
-            } else {
-                grouped[tripID] = (latest: date, photos: [photo])
-            }
+            grouped[tripID, default: RecentChapterBucket(latest: date)].append(photo, date: date)
         }
         let sortedTripIDs = grouped.keys.sorted { lhs, rhs in
             let lDate = grouped[lhs]?.latest ?? .distantPast
@@ -933,19 +938,13 @@ private struct MacRecentContentView: View {
         }
 
         // 2. Bounded unwritten chapters, excluding unassignedTripID.
-        var grouped: [String: (latest: Date, items: [MediaItem])] = [:]
+        var grouped: [String: RecentChapterBucket<MediaItem>] = [:]
         for item in store.regularItems {
             guard let tripID = item.tripID,
                   !tripID.isEmpty,
                   tripID != TimelineBuilder.unassignedTripID else { continue }
             let date = item.effectiveCaptureDate ?? .distantPast
-            if var existing = grouped[tripID] {
-                if existing.latest < date { existing.latest = date }
-                existing.items.append(item)
-                grouped[tripID] = existing
-            } else {
-                grouped[tripID] = (latest: date, items: [item])
-            }
+            grouped[tripID, default: RecentChapterBucket(latest: date)].append(item, date: date)
         }
         let sortedTripIDs = grouped.keys.sorted { lhs, rhs in
             let lDate = grouped[lhs]?.latest ?? .distantPast
@@ -957,7 +956,7 @@ private struct MacRecentContentView: View {
         for tripID in sortedTripIDs {
             if chapterInputs.count >= MacRecentSectionBuilder.maxUnwrittenChapters { break }
             guard let bucket = grouped[tripID] else { continue }
-            let ordered = bucket.items.sorted { lhs, rhs in
+            let ordered = bucket.photos.sorted { lhs, rhs in
                 let lDate = lhs.effectiveCaptureDate ?? .distantPast
                 let rDate = rhs.effectiveCaptureDate ?? .distantPast
                 if lDate != rDate { return lDate < rDate }
@@ -973,7 +972,7 @@ private struct MacRecentContentView: View {
             }
             guard hasUnwritten else { continue }
             let name = tripNames[tripID]
-                ?? bucket.items.compactMap(\.namedPlace).first
+                ?? bucket.photos.compactMap(\.namedPlace).first
                 ?? fallbackChapterName
             chapterInputs.append(RecentChapterInput(chapterID: tripID, chapterName: name, photos: photos))
         }
