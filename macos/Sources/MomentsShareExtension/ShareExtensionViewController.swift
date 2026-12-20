@@ -22,7 +22,11 @@ final class ShareExtensionViewController: UIViewController {
                 self?.loadTask?.cancel()
                 self?.extensionContext?.cancelRequest(withError: CocoaError(.userCancelled))
             },
-            onSubmit: { [weak self] in self?.submitAndFinish() }
+            onRetry: { [weak self] in
+                guard let self, self.viewModel.canRetry else { return }
+                self.loadTask = Task { [weak self] in await self?.viewModel.retry() }
+            },
+            onSubmit: { [weak self] partial in self?.submitAndFinish(partial: partial) }
         )
         let host = UIHostingController(rootView: root)
         host.view.backgroundColor = .clear
@@ -43,12 +47,12 @@ final class ShareExtensionViewController: UIViewController {
         }
     }
 
-    private func submitAndFinish() {
+    private func submitAndFinish(partial: Bool) {
         guard let queue = Self.liveQueue() else {
             viewModel.errorKey = "Could not save to Moments. Open Moments and try again."; return
         }
         Task { @MainActor [weak self] in
-            guard let self, self.viewModel.stageToInbox(using: queue) else { return }
+            guard let self, self.viewModel.stageToInbox(using: queue, partial: partial) else { return }
             PaperAnnouncement.post(String(localized: "Saved to Moments", table: "Recent"))
             try? await Task.sleep(for: .seconds(ShareExtensionQueue.confirmationDurationSeconds))
             self.extensionContext?.completeRequest(returningItems: nil)
