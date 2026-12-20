@@ -2684,6 +2684,49 @@ final class OwnZoneEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testFailedArrivalKeysAreScopedToSlotAndClearedOnForgetRemovalAndSignOut() async throws {
+        guard folder.standardizedFileURL.path.hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path + "/") else {
+            throw XCTSkip("synthetic test data must live below the temporary directory")
+        }
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let shared = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let sharedFolder = folder.appending(path: "shared")
+        let key = SyncRecordKey(.dailyMoment, "same-id")
+        func seed(_ url: URL) throws {
+            try SyncStateStore(folder: url).saveFailedArrivals([key])
+        }
+        func pending(_ url: URL) throws -> Set<SyncRecordKey> {
+            try SyncStateStore(folder: url).loadFailedArrivals()
+        }
+        try seed(sharedFolder)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [.init(space: .shared, zoneID: shared, stateFolder: sharedFolder)],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")),
+            dailyCirclesEnabled: { true }
+        )
+        for id in ["reset", "remove", "signout"] {
+            let zone = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: id), ownerName: CKCurrentUserDefaultName)
+            let directory = folder.appending(path: id)
+            try seed(directory)
+            let registered = try await engine.registerCircleSlot(.init(kind: .circle(id: id), zoneID: zone, stateFolder: directory))
+            XCTAssertTrue(registered)
+            XCTAssertEqual(try pending(directory), [key])
+            switch id {
+            case "reset": try await engine.forget(zoneID: zone)
+            case "remove":
+                let removed = try await engine.unregisterCircleSlot(zoneID: zone)
+                XCTAssertTrue(removed)
+            default: try await engine.stopForAccountChange()
+            }
+            XCTAssertTrue(try pending(directory).isEmpty)
+            XCTAssertEqual(try pending(sharedFolder), id == "signout" ? [] : [key])
+        }
+    }
+
+    @MainActor
     func testIncrementalReadDoesNotAdvancePastFailedPreviewApply() async throws {
         let tempRoot = FileManager.default.temporaryDirectory
         guard folder.standardizedFileURL.path.hasPrefix(tempRoot.standardizedFileURL.path + "/") else {

@@ -308,6 +308,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let capsuleOpenedIDsRecordName: String?
         let state: SyncStateStore
         var failedArrivals: Set<SyncRecordKey>
+
+        func clearFailedArrivals() throws {
+            guard !failedArrivals.isEmpty else { return }
+            failedArrivals.removeAll()
+            try state.saveFailedArrivals([])
+        }
+
         let coordinator: SyncCoordinator
         let phonePushOnly: Bool
         let isPartner: Bool
@@ -1118,6 +1125,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     @discardableResult
     func unregisterCircleSlot(zoneID: CKRecordZone.ID, forgetState: Bool = false) throws -> Bool {
         guard let slot = slotsByZoneID[zoneID], case .circle = slot.kind else { return false }
+        try slot.clearFailedArrivals()
         if forgetState {
             try clearSlotRuntimeAndState(slot)
         } else {
@@ -2890,6 +2898,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         previewPresenceToken = nil
         for slot in slots {
             if isScaleEnabled, !libraryOwesASave { try? slot.coordinator.flush(force: true) }
+            try slot.clearFailedArrivals()
             slot.troubles.signedOut()
             try slot.state.clearEngineState(for: scope)
         }
@@ -2913,6 +2922,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         publishAll()
         for slot in slots {
+            slot.failedArrivals.removeAll()
             try slot.state.reset()
         }
     }
@@ -2998,6 +3008,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot.arrivalsSuppressed = false
         queuedFetchArrivals.removeAll { $0.zoneID == slot.zoneID }
         slot.troubles.reset()
+        slot.failedArrivals.removeAll()
         try slot.state.reset()
     }
 
@@ -3980,6 +3991,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
             if !isVoiceMemoriesEnabled && type.isVoiceMemoryType { continue }
+            if !slot.failedArrivals.isEmpty,
+               let key = slot.coordinator.localKey(type: type, recordName: deletion.id.recordName),
+               slot.failedArrivals.remove(key) != nil {
+                changedRetries.insert(slot.zoneID)
+            }
             let deletedVoiceID: String? = (type == .voiceMemory)
                 ? slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id
                 : nil
@@ -6303,6 +6319,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             sharedSlot.status.catchingUp = false
             sharedSlot.troubles.reset()
             publish(slot: sharedSlot)
+            sharedSlot.failedArrivals.removeAll()
             try? sharedSlot.state.reset()
             onShareEnded?()
         } else {
