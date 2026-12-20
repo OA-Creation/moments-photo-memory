@@ -156,6 +156,71 @@ final class SearchMapPeopleEvolutionP3Tests: XCTestCase {
         XCTAssertEqual(partnerHits.first?.title, "萨拉")
     }
 
+    func testCachedAutocompleteMatchesFreshBuildAcrossQueriesAndEntityEdits() throws {
+        let context = try makeContext()
+        let city = Place(id: "city", name: "München", kind: .city)
+        let spot = Place(id: "spot", name: "Café am See", parent: city)
+        context.insert(city)
+        context.insert(spot)
+        try context.save()
+        let store = makeStore(context: context)
+        let state = LibraryViewState()
+        let trip = Trip(id: "trip", name: "重庆之旅", startDate: .now, endDate: .now)
+        state.tripNames = LibraryTripNames(trips: [trip])
+        func person(_ name: String, _ count: Int, _ relation: PersonRelation) -> PeopleStripEntry {
+            PeopleStripEntry(id: "person.p", personID: "p", clusterID: nil, name: name, cover: nil,
+                             mediaIDs: Set((0..<count).map(String.init)), relation: relation)
+        }
+        let other = PeopleStripEntry(id: "person.q", personID: "q", clusterID: nil, name: "Élise",
+                                     cover: nil, mediaIDs: ["1", "2"], relation: .kind(.mother))
+        state.peopleEntries = [person("Élodie", 3, .kind(.mother)), other]
+        let cache = LibraryAutocompleteCache()
+        var builds = 0
+        func check(_ queries: [String], locale: Locale = Locale(identifier: "de_DE")) {
+            let before = builds
+            for query in queries {
+                let revision = LibraryAutocompleteCache.Revision(state: state, store: store, locale: locale)
+                func fresh() -> [SearchAutocomplete.Candidate] {
+                    LibraryView.buildAutocompleteCandidates(
+                        peopleEntries: state.peopleEntries, places: store.places,
+                        tripNames: state.tripNames!.names, realTripNames: state.tripNames!.realNames
+                    )
+                }
+                cache.refresh(for: revision) {
+                    builds += 1
+                    return fresh()
+                }
+                let expected = fresh()
+                XCTAssertEqual(cache.candidates(for: revision), expected)
+                XCTAssertEqual(cache.suggestions(for: query, revision: revision),
+                               SearchAutocomplete.suggestions(for: query, candidates: expected), query)
+            }
+            XCTAssertEqual(builds, before + 1)
+        }
+        check(["", "  ", "e", "el", "elo", "élod", "  Café am  ", "mun", "Mün", "Familie", "重庆", "重庆之旅"])
+        state.peopleEntries[0] = person("Élodie", 1, .kind(.mother))
+        check(["el", "el", "Familie"])
+        state.peopleEntries[0] = person("李梅", 1, .kind(.mother))
+        check(["elo", "李"])
+        state.peopleEntries[0].relation = .kind(.partner)
+        check(["partnerin", "家庭"])
+        state.peopleEntries[0] = person("李梅", 12, .kind(.partner))
+        check(["李"])
+        city.name = "Köln"
+        try context.save()
+        store.refreshNow()
+        check(["Mün", "kol"])
+        context.delete(spot)
+        try context.save()
+        store.refreshNow()
+        XCTAssertFalse(store.places.contains { $0.id == "spot" })
+        check(["cafe", "kö"])
+        trip.overrideName = "上海之旅"
+        state.tripNames = LibraryTripNames(trips: [trip])
+        check(["重庆", "上海"])
+        check(["上海"], locale: Locale(identifier: "zh_CN"))
+    }
+
     // MARK: - C-02: Zero-size Vision scene search & VisionLane sweep
 
     func testVisualSceneSweepRunsOnVisionLaneCachesAndMakesPhotosSearchableTrilingually() async throws {

@@ -764,12 +764,19 @@ final class LibraryPinchHydrationBatch {
 final class LibraryViewState {
     /// The people of the library for the row of faces and the small faces on
     /// section titles; worked out once per change to faces or names.
-    var peopleEntries: [PeopleStripEntry] = []
+    var peopleEntries: [PeopleStripEntry] = [] {
+        didSet { autocompleteRevision &+= 1 }
+    }
+    /// Includes relation and photo-count changes even when the same people
+    /// remain, and both displayed and real titles from the rows watcher.
+    private(set) var autocompleteRevision = 0
     /// Each trip's shown name, and a key over them, kept up to date by
     /// `LibraryRowsWatcher`: the Library groups by them without reading
     /// a trip in its own body, which every refresh of the trips (after any
     /// save) would otherwise run again, and the whole grid with it.
-    var tripNames: LibraryTripNames?
+    var tripNames: LibraryTripNames? {
+        didSet { autocompleteRevision &+= 1 }
+    }
     /// The day and trip memories, stack records, people and place notes, kept
     /// up to date by `LibraryRowsWatcher` so `LibraryView` itself holds zero
     /// SwiftData `@Query` controllers.

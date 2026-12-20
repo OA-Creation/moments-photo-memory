@@ -275,6 +275,22 @@ final class MacPrivateChapterNameTests: XCTestCase {
         let candidates = LibraryView.buildAutocompleteCandidates(
             peopleEntries: [], places: [], tripNames: partnerTripNames.names, realTripNames: partnerTripNames.realNames
         )
+        let state = LibraryViewState()
+        let cache = LibraryAutocompleteCache()
+        func checkCache(_ names: LibraryTripNames) {
+            state.tripNames = names
+            let revision = LibraryAutocompleteCache.Revision(state: state, store: store, locale: .current)
+            let fresh = LibraryView.buildAutocompleteCandidates(
+                peopleEntries: [], places: [], tripNames: names.names, realTripNames: names.realNames
+            )
+            XCTAssertTrue(cache.suggestions(for: "Secret", revision: revision).isEmpty)
+            cache.refresh(for: revision) { fresh }
+            for query in ["Secret", "Kyoto", "Maple"] {
+                XCTAssertEqual(cache.suggestions(for: query, revision: revision),
+                               SearchAutocomplete.suggestions(for: query, candidates: fresh))
+            }
+        }
+        checkCache(partnerTripNames)
         let chapterCandidate = try XCTUnwrap(candidates.first { $0.id == "chapter.shared-1" })
         XCTAssertEqual(chapterCandidate.title, "Secret Maple Hideaway")
         XCTAssertEqual(chapterCandidate.queryText, "Secret Maple Hideaway")
@@ -288,6 +304,7 @@ final class MacPrivateChapterNameTests: XCTestCase {
         // Owner: autocomplete and search NEVER see the partner's private alias.
         SharingController.current = owner
         let ownerTripNames = LibraryTripNames(trips: [trip])
+        checkCache(ownerTripNames)
         XCTAssertEqual(ownerTripNames.names["shared-1"], "Kyoto Autumn")
         XCTAssertFalse(LibraryFilterEngine.matchesSearch(photo, "Secret Maple Hideaway"))
         XCTAssertEqual(LibrarySearchIndex.matchingIDs(query: "Secret Maple Hideaway", store: store, people: [], personIndex: [:], context: ctx), Set())
