@@ -126,31 +126,33 @@ enum PhotosLibraryStore {
         }
         guard !items.isEmpty else { return [] }
         let protectedIDs = try protectedPhotoIDs(items, context: context)
-        var trashed: [String] = []
-        var changedAny = false
-        for item in items {
-            var changed = false
-            if item.photosAssetMissing != true {
-                item.photosAssetMissing = true
-                changed = true
+        return try PeopleScanWriteBarrier.withLock {
+            var trashed: [String] = []
+            var changedAny = false
+            for item in items {
+                var changed = false
+                if item.photosAssetMissing != true {
+                    item.photosAssetMissing = true
+                    changed = true
+                }
+                if item.deletedAt == nil, !protectedIDs.contains(item.id), let local = item.photosLocalIdentifier {
+                    item.deletedAt = now
+                    item.deletedBy = MomentsAccount.localID
+                    item.updatedBy = MomentsAccount.localID
+                    trashed.append(local)
+                    changed = true
+                }
+                guard changed else { continue }
+                item.updatedAt = now
+                changedAny = true
             }
-            if item.deletedAt == nil, !protectedIDs.contains(item.id), let local = item.photosLocalIdentifier {
-                item.deletedAt = now
-                item.deletedBy = MomentsAccount.localID
-                item.updatedBy = MomentsAccount.localID
-                trashed.append(local)
-                changed = true
-            }
-            guard changed else { continue }
-            item.updatedAt = now
-            changedAny = true
+            guard changedAny else { return [] }
+            // Remembered before the save, so a restore in Photos that arrives
+            // right after finds it.
+            PhotosDeletedWithPhotos.add(trashed)
+            try context.save()
+            return trashed
         }
-        guard changedAny else { return [] }
-        // Remembered before the save, so a restore in Photos that arrives
-        // right after finds it.
-        PhotosDeletedWithPhotos.add(trashed)
-        try context.save()
-        return trashed
     }
 
     /// Brings back photos that went to Recently Deleted because they were
