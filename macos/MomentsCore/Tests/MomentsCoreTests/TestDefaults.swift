@@ -72,8 +72,9 @@ private final class DefaultsLeakGuard: NSObject, XCTestObservation {
                   values.isEmpty else { continue }
             try? FileManager.default.removeItem(at: url)
         }
-        let leftover = tracked.first { FileManager.default.fileExists(atPath: $0.path) }
-        assert(leftover == nil, "Test suite survived teardown: \(leftover?.lastPathComponent ?? "")")
+        for url in tracked where FileManager.default.fileExists(atPath: url.path) {
+            XCTFail("Test suite survived teardown: \(url.lastPathComponent)")
+        }
     }
 }
 #endif
