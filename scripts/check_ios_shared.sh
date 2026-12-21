@@ -13,7 +13,7 @@ set -euo pipefail
 #   scripts/check_ios_shared.sh            check the listed files, fail on any error
 #   scripts/check_ios_shared.sh --survey   type-check every app file for iOS and
 #                                          print the errors per file (never fails)
-#   scripts/check_ios_shared.sh --build    build the full iPhone app scheme for iOS
+#   mac-ci-turn --build scripts/check_ios_shared.sh --build   build the full iPhone scheme
 #   scripts/check_ios_shared.sh --needed   print whether origin/main...HEAD needs --build
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -27,27 +27,33 @@ if [[ "$mode" == "--needed" ]]; then
     echo "usage: scripts/check_ios_shared.sh --needed" >&2
     exit 2
   fi
-  diff_paths="$(git -C "$root" diff --name-only origin/main...HEAD)"
-  while IFS= read -r path; do
-    case "$path" in
-      macos/ios-shared-sources.txt|macos/MomentsCore/*|macos/Sources/MomentsPhone/*)
-        echo "needed"
-        exit 0
-        ;;
-    esac
-  done <<< "$diff_paths"
-  while IFS= read -r line; do
-    line="${line%%#*}"
-    line="${line#"${line%%[![:space:]]*}"}"
-    line="${line%"${line##*[![:space:]]}"}"
-    [[ -z "$line" ]] && continue
-    shared_path="macos/Sources/Moments/$line"
-    if grep -F -x "$shared_path" <<< "$diff_paths" >/dev/null; then
-      echo "needed"
-      exit 0
-    fi
-  done < "$list"
-  echo "not needed"
+  python3 - "$root" <<'PY'
+from pathlib import Path
+import os
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+# Treat moves as deletion plus addition so both paths count. NUL separators
+# keep Git from quoting paths, including non-ASCII names.
+diff = subprocess.run(
+    ["git", "diff", "--name-only", "--no-renames", "-z", "origin/main...HEAD", "--"],
+    cwd=root, stdout=subprocess.PIPE)
+if diff.returncode:
+    sys.exit("Cannot compare origin/main...HEAD. Fetch origin/main and check the shared history.")
+
+manifest = "macos/ios-shared-sources.txt"
+paths = set(os.fsdecode(diff.stdout).split("\0"))
+needed = manifest in paths or any(
+    path.startswith(("macos/MomentsCore/", "macos/Sources/MomentsPhone/")) for path in paths)
+if not needed:
+    for line in (root / manifest).read_text(encoding="utf-8").splitlines():
+        name = line.partition("#")[0].strip()
+        if name and "macos/Sources/Moments/" + name in paths:
+            needed = True
+            break
+print("needed" if needed else "not needed")
+PY
   exit 0
 fi
 
@@ -57,13 +63,39 @@ if [[ "$mode" == "--build" ]]; then
     exit 2
   fi
   derived_data="$root/macos/DerivedData/MomentsPhone-Debug.noindex"
+  # Reject redirected output directories before creating anything in them.
+  for directory in "$root/macos" "$root/macos/DerivedData" "$derived_data" "$derived_data/project"; do
+    if [[ -L "$directory" ]]; then
+      echo "Refusing symlink in build output path: $directory" >&2
+      exit 1
+    fi
+  done
   mkdir -p "$derived_data/project"
-  if [[ ! -e "$derived_data/project/Config" ]]; then
-    ln -s "$root/macos/Config" "$derived_data/project/Config"
-  fi
-  if [[ ! -e "$derived_data/demo" ]]; then
-    ln -s "$root/demo" "$derived_data/demo"
-  fi
+
+  # The generated project refers to Config and ../demo relative to its root.
+  ensure_link() {
+    local link="$1" target="$2"
+    if [[ ! -d "$target" || -L "$target" ]]; then
+      echo "Expected a worktree directory at $target" >&2
+      exit 1
+    fi
+    if [[ -L "$link" && ! -e "$link" ]]; then
+      unlink "$link"
+    fi
+    if [[ -L "$link" ]]; then
+      if [[ ! "$link" -ef "$target" ]]; then
+        echo "Unexpected link at $link (expected $target)" >&2
+        exit 1
+      fi
+    elif [[ -e "$link" ]]; then
+      echo "Expected a symlink at $link" >&2
+      exit 1
+    else
+      ln -s "$target" "$link"
+    fi
+  }
+  ensure_link "$derived_data/project/Config" "$root/macos/Config"
+  ensure_link "$derived_data/demo" "$root/demo"
   SECONDS=0
   python3 "$root/scripts/ios_shared_sources.py" --check
   xcodegen generate --spec "$root/macos/project.yml" \
