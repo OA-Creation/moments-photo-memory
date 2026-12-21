@@ -140,25 +140,31 @@ enum RecentlyDeleted {
         _ items: [MediaItem],
         accountID: String = MomentsAccount.localID,
         context: ModelContext,
-        previewFiles: SharedPreviewFiles? = SharedPreviewFiles.standard
+        previewFiles: SharedPreviewFiles? = SharedPreviewFiles.standard,
+        thumbnailCache: ThumbnailCache? = nil
     ) -> Int {
-        purge(items.filter { canDelete($0, accountID: accountID) }, context: context, previewFiles: previewFiles)
+        purge(items.filter { canDelete($0, accountID: accountID) }, context: context,
+              previewFiles: previewFiles, thumbnailCache: thumbnailCache)
     }
 
     @MainActor
     private static func purge(
         _ candidates: [MediaItem],
         context: ModelContext,
-        previewFiles: SharedPreviewFiles? = SharedPreviewFiles.standard
+        previewFiles: SharedPreviewFiles? = SharedPreviewFiles.standard,
+        thumbnailCache: ThumbnailCache? = nil
     ) -> Int {
-        PeopleScanWriteBarrier.withLock { purgeLocked(candidates, context: context, previewFiles: previewFiles) }
+        PeopleScanWriteBarrier.withLock {
+            purgeLocked(candidates, context: context, previewFiles: previewFiles, thumbnailCache: thumbnailCache)
+        }
     }
 
     @MainActor
     private static func purgeLocked(
         _ candidates: [MediaItem],
         context: ModelContext,
-        previewFiles: SharedPreviewFiles?
+        previewFiles: SharedPreviewFiles?,
+        thumbnailCache: ThumbnailCache?
     ) -> Int {
         let items = candidates.filter { $0.deletedAt != nil }
         guard !items.isEmpty else { return 0 }
@@ -219,9 +225,7 @@ enum RecentlyDeleted {
             PhotosRemovedInMoments.add(removedAssets)
             PhotosDeletedWithPhotos.remove(removedAssets)
             previewFiles?.removeFiles(for: idSet)
-            #if os(macOS)
-            ThumbnailCache.shared.removeFiles(for: idSet)
-            #endif
+            (thumbnailCache ?? ThumbnailCache.shared).removeFiles(for: idSet)
             if !voiceIDs.isEmpty {
                 VoiceAudioStore.removeAudioFiles(
                     voiceIDs: voiceIDs,
