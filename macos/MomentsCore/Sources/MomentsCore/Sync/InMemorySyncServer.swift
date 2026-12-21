@@ -70,6 +70,10 @@ public final class InMemorySyncServer {
         stored[Self.slot(type, recordName)]?.record
     }
 
+    fileprivate func read(_ name: String) -> (record: SyncRecord, fields: Data)? {
+        stored[name].map { ($0.record, Self.systemFields($0.tag)) }
+    }
+
     public func save(_ record: SyncRecord, recordName: String, systemFields: Data?) -> SaveResult? {
         guard isReachable else { return nil }
         guard !isStorageFull else { return .storageFull }
@@ -222,6 +226,13 @@ public final class InMemorySyncDriver {
             if coordinator.pending.isEmpty { storageHold.saved() }
         }
         guard sendRegistration(now: now) else { return merges }
+        if server.isReachable {
+            for read in coordinator.unresolvedExitReads() {
+                let current = server.read(read.recordName)
+                coordinator.verifiedExit(read, record: current.map { receive($0.record, read.recordName) },
+                                         systemFields: current?.fields)
+            }
+        }
         while !coordinator.pending.isEmpty && rounds < 50 && !storageHold.holds(now: now) {
             rounds += 1
             let batch = coordinator.outgoingBatch(now: now)

@@ -422,7 +422,7 @@ final class TwoPersonSyncTests: XCTestCase {
         XCTAssertEqual(evidence.anchor, SyncRecordKey(.mediaItem, "m1"))
         XCTAssertEqual(sync.pending, owner.coordinator.pending)
         resolve([])
-        if drainParents { transport.send() }
+        if drainParents { sendParentDeletes(sync) }
         transport.fetch()
         resolve([])
         XCTAssertEqual(reopened.text(of: key.id), "private")
@@ -851,7 +851,7 @@ final class TwoPersonSyncTests: XCTestCase {
         XCTAssertNotEqual(first.fields, latest)
         if order != .stay {
             unshare()
-            if order != .fetchFirst { owner.driver.send() }
+            if order != .fetchFirst { sendParentDeletes(sync) }
         }
         let events = try XCTUnwrap(server.changes(since: token))
         let current = try XCTUnwrap(server.record(type: .memory, recordName: first.name))
@@ -922,6 +922,132 @@ final class TwoPersonSyncTests: XCTestCase {
         XCTAssertEqual(owner.text(of: first.change.key.id), "shared")
         XCTAssertEqual(server.record(type: .memory, recordName: first.name), first.record)
         XCTAssertNil(owner.coordinator.pending.pending(first.change.key))
+    }
+
+    // Deliver only the already queued deletes. A full send now also reads
+    // unresolved exits, which would consume the delayed-fetch scenario.
+    private func sendParentDeletes(_ sync: SyncCoordinator) {
+        for item in sync.outgoingBatch() {
+            guard case let .delete(type, name, change) = item,
+                  server.delete(type, recordName: name) else { return XCTFail("Expected parent deletion") }
+            sync.didDelete(change)
+        }
+    }
+
+    private enum ExitReadOrder { case preExit, batchLost, tagged, firstGone, restart }
+
+    private func checkExitRead(_ order: ExitReadOrder) throws {
+        let sync = owner.coordinator
+        let first = try uploadFirstMemory(on: owner)
+        let key = first.change.key
+        unshare()
+        if order == .firstGone {
+            XCTAssertTrue(server.delete(.memory, recordName: first.name))
+            XCTAssertFalse(sync.isInZone(key))
+            owner.driver.fetch()
+            XCTAssertNil(sync.pending.exitedWrites?[key])
+        } else {
+            sync.didSave(first.change, serverRecord: first.record, recordName: first.name,
+                         systemFields: first.fields, recordChangeTag: order == .tagged ? "old" : nil)
+        }
+        owner.driver.send()
+        owner.driver.fetch()
+        XCTAssertNil(server.record(type: .memory, recordName: first.name))
+        refresh(owner)
+        var replacement: Data?
+        for item in sync.outgoingBatch() {
+            guard case let .save(record, name, fields, change) = item,
+                  case let .saved(stored, tag)? = server.save(record, recordName: name, systemFields: fields)
+            else { return XCTFail("Expected replacement save") }
+            if change.key == key {
+                XCTAssertEqual(stored, first.record)
+                replacement = tag
+            } else if order != .batchLost {
+                sync.didSave(change, serverRecord: stored, recordName: name, systemFields: tag)
+            }
+        }
+        let tag = try XCTUnwrap(replacement)
+        XCTAssertNotEqual(tag, first.fields)
+        if order == .firstGone { unshare() }
+        if order == .tagged {
+            sync.fetched(first.record, recordName: first.name, systemFields: tag, recordChangeTag: "new")
+        } else {
+            owner.driver.fetch()
+            XCTAssertEqual(owner.driver.token, server.latestToken)
+        }
+        unshare()
+        XCTAssertNotNil(sync.pending.exitedWrites?[key])
+        owner.local.write(SyncFixtures.memory("draft", media: "m1", text: "private", at: 300))
+        let device: SimulatedDevice = order == .restart ? try reopenOwner() : owner
+        refresh(device, trips: [])
+        device.driver.send()
+        XCTAssertNil(server.record(type: .memory, recordName: first.name))
+        XCTAssertEqual(device.text(of: key.id), "private")
+        XCTAssertNil(device.coordinator.pending.exitedWrites?[key])
+        device.edit(SyncFixtures.memory("draft", media: "m1", text: "later", at: 400))
+        device.driver.fetch()
+        refresh(device, trips: [])
+        device.driver.send()
+        XCTAssertEqual(device.text(of: key.id), "later")
+        XCTAssertNil(server.record(type: .memory, recordName: first.name))
+    }
+
+    func testExitVerifiesReplacementAfterTokenAdvanced() throws {
+        try checkExitRead(.preExit)
+    }
+
+    func testExitVerifiesWholeLostBatchAfterTokenAdvanced() throws {
+        try checkExitRead(.batchLost)
+    }
+
+    func testExitVerifiesTaggedReplacementFetchedWhileShared() throws {
+        try checkExitRead(.tagged)
+    }
+
+    func testExitVerifiesReplacementAfterFirstDeletionWithoutBase() throws {
+        try checkExitRead(.firstGone)
+    }
+
+    func testRestartBetweenSecondExitAndVerification() throws {
+        try checkExitRead(.restart)
+    }
+
+    func testExitReadRetriesAfterNetworkFailureAndSettlesMissingRecord() throws {
+        let first = try uploadFirstMemory(on: owner)
+        unshare()
+        XCTAssertTrue(server.delete(.memory, recordName: first.name))
+        server.isReachable = false
+        owner.driver.send()
+        XCTAssertNotNil(owner.coordinator.pending.exitedWrites?[first.change.key])
+        server.isReachable = true
+        owner.driver.send()
+        XCTAssertNil(owner.coordinator.pending.exitedWrites?[first.change.key])
+        XCTAssertEqual(owner.text(of: "draft"), "shared")
+    }
+
+    func testExitReadOvertakenByReshareCannotRemoveLiveCopy() throws {
+        let first = try uploadFirstMemory(on: owner)
+        let sync = owner.coordinator
+        unshare()
+        let read = try XCTUnwrap(sync.unresolvedExitReads().first { $0.key == first.change.key })
+        refresh(owner)
+        sync.verifiedExit(read, record: first.record, systemFields: first.fields)
+        XCTAssertTrue(sync.pending.hasPendingSave(first.change.key))
+        owner.driver.send()
+        XCTAssertEqual(server.record(type: .memory, recordName: first.name)?["text"], .string("shared"))
+    }
+
+    func testExitReadCannotDeleteAnotherWritersVersion() throws {
+        let first = try uploadFirstMemory(on: owner)
+        unshare()
+        var other = first.record
+        other["authorAccountID"] = .string(SyncFixtures.partnerAccount)
+        other["text"] = .string("other writer")
+        guard case .saved? = server.save(other, recordName: first.name, systemFields: first.fields)
+        else { return XCTFail("Expected another writer's update") }
+        owner.driver.send()
+        XCTAssertEqual(server.record(type: .memory, recordName: first.name), other)
+        XCTAssertEqual(owner.text(of: "draft"), "shared")
     }
 
     func testFavoritesArePerPersonAndNeverConflict() {
