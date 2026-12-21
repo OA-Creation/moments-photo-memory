@@ -817,6 +817,113 @@ final class TwoPersonSyncTests: XCTestCase {
         try checkPendingReshare(.heldFetch, identical: true)
     }
 
+    private enum ReplacementOrder { case fetchFirst, parentsFirst, batchLost, changed, stay, tagged }
+
+    private func checkReplacement(_ order: ReplacementOrder) throws {
+        let sync = owner.coordinator
+        let first = try uploadFirstMemory(on: owner)
+        let key = first.change.key
+        unshare()
+        sync.didSave(first.change, serverRecord: first.record, recordName: first.name,
+                     systemFields: first.fields, recordChangeTag: order == .tagged ? "old" : nil)
+        owner.driver.send()
+        owner.driver.fetch()
+        XCTAssertNil(server.record(type: .memory, recordName: first.name))
+        let token = owner.driver.token
+        let text = order == .changed ? "current" : "shared"
+        if order == .changed {
+            owner.local.write(SyncFixtures.memory("draft", media: "m1", text: text, at: 700))
+        }
+        refresh(owner)
+        var replacement: Data?
+        for item in sync.outgoingBatch() {
+            guard case let .save(record, name, fields, change) = item,
+                  case let .saved(stored, tag)? = server.save(record, recordName: name, systemFields: fields)
+            else { return XCTFail("Expected a successful replacement batch") }
+            if change.key == key {
+                XCTAssertEqual(stored == first.record, order != .changed)
+                replacement = tag
+            } else if order != .batchLost {
+                sync.didSave(change, serverRecord: stored, recordName: name, systemFields: tag)
+            }
+        }
+        let latest = try XCTUnwrap(replacement)
+        XCTAssertNotEqual(first.fields, latest)
+        if order != .stay {
+            unshare()
+            if order != .fetchFirst { owner.driver.send() }
+        }
+        let events = try XCTUnwrap(server.changes(since: token))
+        let current = try XCTUnwrap(server.record(type: .memory, recordName: first.name))
+        XCTAssertTrue(events.changes.contains(.saved(current, recordName: first.name, systemFields: latest)))
+        if order == .tagged && sync.state.scaleEnabled {
+            // A held snapshot can have different encoded metadata but the same tag.
+            sync.fetched(first.record, recordName: first.name, systemFields: latest, recordChangeTag: "old")
+            XCTAssertFalse(sync.isInZone(key))
+            XCTAssertNil(sync.pending.pending(key))
+            sync.fetched(first.record, recordName: first.name, systemFields: first.fields, recordChangeTag: "new")
+        } else {
+            owner.driver.fetch()
+        }
+        let selection: Set<String> = order == .stay ? ["t1"] : []
+        refresh(owner, trips: selection)
+        if order != .stay {
+            XCTAssertTrue(sync.isInZone(key))
+            XCTAssertEqual(sync.pending.pending(key)?.operation, .delete)
+        }
+        owner.driver.send()
+        owner.driver.fetch()
+        refresh(owner, trips: selection)
+        owner.driver.send()
+        XCTAssertEqual(owner.text(of: key.id), text)
+        XCTAssertNil(sync.pending.pending(key))
+        if order == .stay {
+            XCTAssertEqual(server.record(type: .memory, recordName: first.name)?["text"], .string(text))
+        } else {
+            XCTAssertNil(server.record(type: .memory, recordName: first.name))
+            XCTAssertFalse(sync.isInZone(key))
+        }
+    }
+
+    func testLostIdenticalReplacementFetchedBeforeParentDeletes() throws {
+        try checkReplacement(.fetchFirst)
+    }
+
+    func testLostIdenticalReplacementFetchedAfterParentDeletes() throws {
+        try checkReplacement(.parentsFirst)
+    }
+
+    func testLostWholeReplacementBatchAfterSecondExit() throws {
+        try checkReplacement(.batchLost)
+    }
+
+    func testLostChangedReplacementAfterSecondExit() throws {
+        try checkReplacement(.changed)
+    }
+
+    func testLostIdenticalReplacementRemainsSharedWithoutSecondExit() throws {
+        try checkReplacement(.stay)
+    }
+
+    func testSecondExitDistinguishesHeldFetchByChangeTag() throws {
+        try checkReplacement(.tagged)
+    }
+
+    func testOrdinaryIdenticalReplacementAfterFirstExit() throws {
+        let first = try uploadFirstMemory(on: owner)
+        unshare()
+        owner.coordinator.didSave(first.change, serverRecord: first.record, recordName: first.name, systemFields: first.fields)
+        owner.driver.send()
+        owner.driver.fetch()
+        XCTAssertNil(server.record(type: .memory, recordName: first.name))
+        refresh(owner)
+        owner.driver.send()
+        owner.driver.fetch()
+        XCTAssertEqual(owner.text(of: first.change.key.id), "shared")
+        XCTAssertEqual(server.record(type: .memory, recordName: first.name), first.record)
+        XCTAssertNil(owner.coordinator.pending.pending(first.change.key))
+    }
+
     func testFavoritesArePerPersonAndNeverConflict() {
         partner.edit(SyncFixtures.favorite(media: "m1", on: true, at: 5))
         owner.edit(SyncFixtures.favorite(media: "m1", on: false, at: 6))
