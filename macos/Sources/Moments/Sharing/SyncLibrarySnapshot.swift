@@ -78,6 +78,17 @@ final class SyncLibrarySnapshot {
     private var keyFacesByPerson: [String: String] = [:]
     private var coverChoicesByTrip: [String: String] = [:]
     private var coverFocusesByTrip: [String: [String: CoverFocus]] = [:]
+    // Only a consecutive read of named memory/photo rows can use the
+    // previous comparison. A whole read, intervening flush or phone lookup
+    // breaks the chain, including when a read fails partway through.
+    private(set) var readID = UUID()
+    private(set) var memoryDelta: (previous: UUID, keys: Set<SyncRecordKey>)?
+
+    private func breakReadChain() {
+        readID = UUID()
+        memoryDelta = nil
+    }
+
     private var isLoaded = false
     private var cachedDailyCirclesEnabled: Bool?
     private var cachedCoupleRitualsEnabled: Bool?
@@ -97,6 +108,7 @@ final class SyncLibrarySnapshot {
 
     /// The next read is a whole one.
     func invalidate() {
+        breakReadChain()
         isLoaded = false
         cachedDailyCirclesEnabled = nil
         cachedCoupleRitualsEnabled = nil
@@ -125,6 +137,7 @@ final class SyncLibrarySnapshot {
     /// fails, so flushing after `save()` never forces an eager whole read.
     @discardableResult
     func flushPending(in context: ModelContext) -> Set<String> {
+        breakReadChain()
         guard isLoaded else { return [] }
         if context.hasChanges || flagsChanged {
             invalidate()
@@ -152,6 +165,8 @@ final class SyncLibrarySnapshot {
     }
 
     func read(in context: ModelContext) throws -> Read {
+        let previous = readID
+        breakReadChain()
         if context.hasChanges {
             invalidate()
             let whole = try readWhole(in: context)
@@ -172,6 +187,21 @@ final class SyncLibrarySnapshot {
                 // Half re-read: the copy is no longer known to be right.
                 invalidate()
                 throw error
+            }
+        }
+        if changes.deleted.isEmpty, !changes.saved.isEmpty {
+            var keys = Set<SyncRecordKey>()
+            for id in changes.saved {
+                guard let type = Self.recordType(of: id.entityName),
+                      type == .memory || type == .mediaItem,
+                      let row = rows[type]?[id] else {
+                    keys.removeAll()
+                    break
+                }
+                keys.insert(row.key)
+            }
+            if keys.contains(where: { $0.type == .memory }) {
+                memoryDelta = (previous, keys)
             }
         }
         return Read(records: ordered(), wasWhole: false, touchedMediaIDs: touched)
@@ -450,6 +480,7 @@ final class SyncLibrarySnapshot {
         for changes: SyncLocalChanges,
         in context: ModelContext
     ) throws -> (saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>, unknownRows: Bool) {
+        breakReadChain()
         guard changes.isKnown else {
             invalidate()
             return ([], [], true)

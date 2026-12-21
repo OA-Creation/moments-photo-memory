@@ -1656,8 +1656,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     }
                 }
                 sharedSlot.coordinator.releaseHolds(outside: sharedKeysValue)
-                sharedSlot.coordinator.updateSharedKeys(sharedKeysValue)
-                sharedSlot.coordinator.reconcile(localRecords: sharedRecords)
+                if isScaleEnabled {
+                    store.reconcileSharedSnapshot(sharedKeysValue, records: sharedRecords, scope: sharingScope,
+                                                  coordinator: sharedSlot.coordinator)
+                } else {
+                    sharedSlot.coordinator.updateSharedKeys(sharedKeysValue)
+                    sharedSlot.coordinator.reconcile(localRecords: sharedRecords)
+                }
             }
 
             if let ownSlot, !ownSlot.phonePushOnly {
