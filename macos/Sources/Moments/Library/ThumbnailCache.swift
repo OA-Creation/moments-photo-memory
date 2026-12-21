@@ -17,6 +17,7 @@ import Observation
 import os
 import UniformTypeIdentifiers
 import SwiftUI
+import SwiftData
 
 /// Renders synthetic thumbnails without touching the main thread or a photo file.
 private enum DeterministicThumbnailRenderer {
@@ -289,6 +290,7 @@ final class ThumbnailCache {
         }
     }
 
+    private nonisolated(unsafe) var mediaInsertObserver: NSObjectProtocol?
     private let directory: URL?
     private let photos: (any PhotosAssetSource)?
     /// On-demand fetcher for encrypted own-zone previews (`moments-own-previews`).
@@ -360,9 +362,21 @@ final class ThumbnailCache {
         if observeMemoryPressure {
             installMemoryPressureObserver()
         }
+        // Read models on the saving context's queue. A new row cannot own
+        // any previously cached pixels, even if it is now the only row.
+        mediaInsertObserver = NotificationCenter.default.addObserver(
+            forName: ModelContext.willSave, object: nil, queue: nil
+        ) { [weak self] notification in
+            guard let context = notification.object as? ModelContext else { return }
+            let ids = Set(context.insertedModelsArray.compactMap { ($0 as? MediaItem)?.id })
+            guard !ids.isEmpty else { return }
+            if Thread.isMainThread { MainActor.assumeIsolated { self?.removeFiles(for: ids) } }
+            else { Task { @MainActor in self?.removeFiles(for: ids) } }
+        }
     }
 
     deinit {
+        if let mediaInsertObserver { NotificationCenter.default.removeObserver(mediaInsertObserver) }
         #if os(macOS)
         memoryPressureSource?.cancel()
         #else
@@ -624,16 +638,7 @@ final class ThumbnailCache {
     /// Duplicate public IDs invalidate every shared-ID cache entry. Otherwise a
     /// later unique row could inherit the pixels left by the other row.
     func invalidateAmbiguousMediaIDs(_ ids: Set<String>) async {
-        guard !ids.isEmpty else { return }
-        if let directory {
-            _ = await Task.detached(priority: .utility) {
-                Self.removeFiles(in: directory, redo: ids, ifSavedBefore: [:])
-            }.value
-        }
-        editions.bump(ids)
-        bestVariantByID.withLock { map in
-            for id in ids { map.removeValue(forKey: id) }
-        }
+        removeFiles(for: ids)
     }
 
     /// For a non-unique media ID, neither the cache nor a preview or binding
@@ -643,7 +648,7 @@ final class ThumbnailCache {
         let photoKit = localIdentifier != nil && photos?.authorizationStatus.canRead == true ? photos : nil
         let original = ThumbnailSource(id: "", photosLocalIdentifier: localIdentifier, bookmark: bookmark)
         return await Self.load(source: original, photos: photoKit, diskURL: nil,
-                               width: width, height: height, writes: false)?.image
+                               width: width, height: height)?.image
     }
 
     func image(for item: MediaItem, width: Int, height: Int) async -> ThumbnailImage? {
@@ -720,9 +725,8 @@ final class ThumbnailCache {
                     #else
                     let preview = UIImage(cgImage: cgImage)
                     #endif
-                    if let self,
-                       self.editions.count(of: sourceID) == edition,
-                       max(cgImage.width, cgImage.height) < targetLongEdge {
+                    guard let self, self.editions.count(of: sourceID) == edition else { return }
+                    if max(cgImage.width, cgImage.height) < targetLongEdge {
                         self.registerHotTexture(
                             id: sourceID,
                             image: preview,
@@ -735,6 +739,10 @@ final class ThumbnailCache {
             }
         }
         let resolvedForLoad = resolved
+        let versions = self.editions
+        let writeIfCurrent: @Sendable (URL, Data) -> Bool = { url, bytes in
+            versions.writeIfCurrent(bytes, to: url, id: resolvedForLoad.id, edition: edition)
+        }
         let decodeGate = self.decodeGate
         let work = Task.detached(priority: priority) { () async -> (image: CGImage, isFinal: Bool)? in
             guard await decodeGate.acquire() else { return nil }
@@ -745,6 +753,7 @@ final class ThumbnailCache {
                 width: width,
                 height: height,
                 allowNetworkAccess: allowNetworkAccess,
+                writeIfCurrent: writeIfCurrent,
                 onOpportunisticPreview: deliverPreview
             )
             await decodeGate.release()
@@ -755,6 +764,8 @@ final class ThumbnailCache {
         } onCancel: {
             work.cancel()
         }
+
+        guard editions.count(of: resolved.id) == edition else { return nil }
 
         // On-demand encrypted preview fallback for own-zone synced photos (e.g.
         // fresh reinstall before Apple Photos permission or a second Mac without
@@ -797,7 +808,8 @@ final class ThumbnailCache {
                             diskURL: diskURL,
                             width: width,
                             height: height,
-                            allowNetworkAccess: false
+                            allowNetworkAccess: false,
+                            writeIfCurrent: writeIfCurrent
                         )
                     }
                     result = await withTaskCancellationHandler {
@@ -816,6 +828,7 @@ final class ThumbnailCache {
             return nil
         }
 
+        guard editions.count(of: resolved.id) == edition else { return nil }
         let wasMissing = missingSyncedPreviewIDs.remove(resolved.id) != nil
         if fetchedOwnPreviewNow, editions.count(of: resolved.id) == edition {
             // Notify sibling views mounted at other dimensions (such as chapter
@@ -879,17 +892,18 @@ final class ThumbnailCache {
     /// memory nor written to disk, so a pass over many photos pushes no
     /// cell's thumbnail out. Nil when no real picture could be read.
     func lookImage(for source: ThumbnailSource, width: Int, height: Int) async -> CGImage? {
+        let edition = editions.count(of: source.id)
         let photoKit = source.photosLocalIdentifier != nil && photos?.authorizationStatus.canRead == true ? photos : nil
         let diskURL = directory?.appending(path: "\(Self.fileName(for: source.id))-\(width)x\(height).jpg")
         let work = Task.detached(priority: .utility) { () async -> (image: CGImage, isFinal: Bool)? in
-            await Self.load(source: source, photos: photoKit, diskURL: diskURL, width: width, height: height, writes: false)
+            await Self.load(source: source, photos: photoKit, diskURL: diskURL, width: width, height: height)
         }
         let result = await withTaskCancellationHandler {
             await work.value
         } onCancel: {
             work.cancel()
         }
-        guard let result, result.isFinal else { return nil }
+        guard let result, result.isFinal, editions.count(of: source.id) == edition else { return nil }
         return result.image
     }
 
@@ -952,8 +966,8 @@ final class ThumbnailCache {
         diskURL: URL?,
         width: Int,
         height: Int,
-        writes: Bool = true,
         allowNetworkAccess: Bool = false,
+        writeIfCurrent: (@Sendable (URL, Data) -> Bool)? = nil,
         onOpportunisticPreview: (@Sendable (CGImage) -> Void)? = nil
     ) async -> (image: CGImage, isFinal: Bool)? {
         if let diskURL,
@@ -1018,7 +1032,7 @@ final class ThumbnailCache {
             }
         }
         if let made {
-            if writes, let diskURL { writeJPEG(made, to: diskURL) }
+            if let writeIfCurrent, let diskURL { writeJPEG(made, to: diskURL, writeIfCurrent: writeIfCurrent) }
             return (made, true)
         }
         // If iCloud Photos timed out or is offline, keep showing the local
@@ -1032,7 +1046,7 @@ final class ThumbnailCache {
         if source.hasOriginal || source.isSyncedPhoto { return nil }
         guard let generated = DeterministicThumbnailRenderer.image(id: source.id, width: width, height: height) else { return nil }
         // Demo items have nothing else to show.
-        if writes, let diskURL { writeJPEG(generated, to: diskURL) }
+        if let writeIfCurrent, let diskURL { writeJPEG(generated, to: diskURL, writeIfCurrent: writeIfCurrent) }
         return (generated, true)
     }
 
@@ -1198,7 +1212,7 @@ final class ThumbnailCache {
         ] as CFDictionary)
     }
 
-    nonisolated private static func writeJPEG(_ image: CGImage, to url: URL) {
+    nonisolated private static func writeJPEG(_ image: CGImage, to url: URL, writeIfCurrent: (URL, Data) -> Bool) {
         // Encoded in memory and written atomically: a reader never sees a
         // half-written file, and a killed app leaves none behind.
         let data = NSMutableData()
@@ -1210,7 +1224,7 @@ final class ThumbnailCache {
         // Register the size suffix BEFORE writing atomically so a concurrent
         // `removeFiles` / `invalidatePreviews` can never miss a brand-new size tier.
         registerSizeSuffix(fromFileName: url.lastPathComponent, in: directory)
-        guard (try? bytes.write(to: url, options: .atomic)) != nil else { return }
+        guard writeIfCurrent(url, bytes) else { return }
         recordWrittenBytes(Int64(bytes.count), in: directory)
         let shouldEvict = writeCounter.withLock { count -> Bool in
             count += 1
@@ -1270,8 +1284,17 @@ final class ThumbnailCache {
 
     /// Drops the saved thumbnails of photos purged from Moments, at every size.
     func removeFiles(for ids: Set<String>) {
-        guard let directory, !ids.isEmpty else { return }
-        Task.detached(priority: .utility) {
+        guard !ids.isEmpty else { return }
+        // Fence old loads before unlinking. Complete the indexed removal
+        // before a new request can read the same public-ID filename.
+        editions.bump(ids)
+        bestVariantByID.withLock { map in
+            for id in ids { map.removeValue(forKey: id) }
+        }
+        #if os(macOS)
+        PhotoViewerImageCache.shared.forget(ids)
+        #endif
+        if let directory {
             _ = Self.removeFiles(in: directory, redo: ids, ifSavedBefore: [:])
         }
     }
@@ -1567,6 +1590,15 @@ final class ThumbnailEditions {
     /// Thread-safe O(1) read of the current edition for nonisolated cache lookups.
     nonisolated func currentCount(of id: String) -> Int {
         snapshot.withLock { $0[id] ?? 0 }
+    }
+
+    // Encoding happens outside the lock. Only commit the finished JPEG
+    // while its edition is current, serialized with bump's publication.
+    nonisolated func writeIfCurrent(_ bytes: Data, to url: URL, id: String, edition: Int) -> Bool {
+        snapshot.withLock { counts in
+            guard (counts[id] ?? 0) == edition else { return false }
+            return (try? bytes.write(to: url, options: .atomic)) != nil
+        }
     }
 
     func bump(_ ids: Set<String>) {

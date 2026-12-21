@@ -360,9 +360,6 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
                                           defaults: defaults, defaultsSuiteName: defaultsSuiteName, reloadTimelines: {})
         let coordinator = WidgetSnapshotCoordinator(writer: writer, authorNamesDefaults: authorDefaults,
                                                     now: { now }, calendar: { calendar }, thumbnailCache: cache)
-        coordinator.configure(container: container, triggerInitialRefresh: false)
-        defer { coordinator.stop() }
-
         func pixel(_ filename: String?, line: UInt = #line) throws -> (red: CGFloat, blue: CGFloat) {
             let url = try XCTUnwrap(WidgetSnapshotStoreReader.thumbnailURL(filename: filename, in: try XCTUnwrap(writer.containerURL)), line: line)
             let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil), line: line)
@@ -380,18 +377,22 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
             XCTAssertLessThan(red ? color.blue : color.red, 0.12, line: line)
         }
 
-        func refresh() async throws {
+        // Observe only during explicit refreshes. A save-triggered refresh
+        // could otherwise purge the disk fixture between priming and checking it.
+        func refresh(in store: ModelContainer) async throws {
+            coordinator.configure(container: store, triggerInitialRefresh: false)
+            defer { coordinator.stop() }
             let wrote = await coordinator.refreshNow()
             XCTAssertTrue(wrote)
         }
-        try await refresh()
+        try await refresh(in: container)
         let first = try XCTUnwrap(writer.readSnapshot()?.onThisDay.first)
         try assertColor(first.thumbnailFilename, red: true)
 
         let note = Memory(text: "Partner note", author: .partner, mediaItem: partnerPhoto)
         context.insert(note)
         try context.save()
-        try await refresh()
+        try await refresh(in: container)
         let snapshot = try XCTUnwrap(writer.readSnapshot())
         let second = try XCTUnwrap(snapshot.latestFromPartner)
         XCTAssertEqual(second.memoryID, note.id)
@@ -408,14 +409,14 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         XCTAssertNil(cache.cachedImage(for: privatePhoto.id, width: 600, height: 450))
         let files = try FileManager.default.contentsOfDirectory(atPath: tempRoot.appendingPathComponent("thumbnail-cache").path)
         XCTAssertTrue(files.contains { $0.hasSuffix("-600x450.jpg") })
-        try await refresh()
+        try await refresh(in: container)
         let diskOnly = try XCTUnwrap(writer.readSnapshot()?.latestFromPartner)
         XCTAssertEqual(diskOnly.thumbnailFilename, second.thumbnailFilename)
         try assertColor(diskOnly.thumbnailFilename, red: false)
 
         note.mediaItem = privatePhoto
         try context.save()
-        try await refresh()
+        try await refresh(in: container)
         let changedWinner = try XCTUnwrap(writer.readSnapshot()?.latestFromPartner)
         try assertColor(changedWinner.thumbnailFilename, red: true)
         XCTAssertNotEqual(changedWinner.thumbnailFilename, second.thumbnailFilename)
@@ -424,7 +425,7 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         note.sealedUntilBothWritten = true
         context.insert(Memory(text: "Detached reply", mediaID: partnerPhoto.id))
         try context.save()
-        try await refresh()
+        try await refresh(in: container)
         let missing = try XCTUnwrap(writer.readSnapshot()?.latestFromPartner)
         XCTAssertEqual(missing.memoryID, note.id)
         XCTAssertTrue(missing.isBlindBoxMasked)
@@ -433,10 +434,68 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         note.mediaItem = privatePhoto
         context.delete(partnerPhoto)
         try context.save()
-        try await refresh()
+        try await refresh(in: container)
         let uniqueAgain = try XCTUnwrap(writer.readSnapshot()?.latestFromPartner)
         try assertColor(uniqueAgain.thumbnailFilename, red: true)
         XCTAssertEqual(uniqueAgain.thumbnailFilename, changedWinner.thumbnailFilename)
+
+        // A cached red row must be forgotten at permanent deletion even after
+        // the widget previously refreshed while both rows were present.
+        let survivor = MediaItem(id: privatePhoto.id, captureDate: past,
+                                 trip: Trip(id: "survivor", name: "Shared"), localDayKey: "2024-12-17")
+        survivor.ownerAccountID = "partner"
+        survivor.originalBookmarkData = try blueURL.bookmarkData()
+        context.insert(survivor)
+        note.mediaItem = survivor
+        note.sealedUntilBothWritten = false
+        try context.save()
+        try await refresh(in: container)
+        try assertColor(writer.readSnapshot()?.latestFromPartner?.thumbnailFilename, red: false)
+        _ = await cache.image(for: ThumbnailSource(item: privatePhoto), width: 600, height: 450)
+        XCTAssertNotNil(cache.cachedImage(for: privatePhoto.id, width: 600, height: 450))
+        _ = RecentlyDeleted.moveToTrash([privatePhoto], context: context)
+        XCTAssertEqual(RecentlyDeleted.deletePermanently([privatePhoto], context: context, previewFiles: nil,
+                                                         thumbnailCache: cache), 1)
+        try await refresh(in: container)
+        let afterPurge = try XCTUnwrap(writer.readSnapshot()?.latestFromPartner)
+        XCTAssertEqual(afterPurge.memoryID, note.id)
+        try assertColor(afterPurge.thumbnailFilename, red: false)
+
+        // A same-ID partner arrival invalidates an earlier unique private hit,
+        // even when the private row is purged before the next widget refresh.
+        // Isolate the second favorite from the first scenario's same-year highlight.
+        let burstContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        let burstContext = burstContainer.mainContext
+        let burstPrivate = MediaItem(id: "arrival-public-id", captureDate: past,
+                                     trip: Trip(id: "arrival-private", name: "Private"), localDayKey: "2024-12-17")
+        burstPrivate.ownerAccountID = MomentsAccount.localID
+        burstPrivate.originalBookmarkData = try redURL.bookmarkData()
+        burstContext.insert(burstPrivate)
+        burstContext.insert(Favorite(isFavorite: true, mediaItem: burstPrivate))
+        try burstContext.save()
+        try await refresh(in: burstContainer)
+        let warmUnique = try XCTUnwrap(writer.readSnapshot()?.onThisDay.first { $0.photoID == burstPrivate.id })
+        try assertColor(warmUnique.thumbnailFilename, red: true)
+        XCTAssertNotNil(cache.cachedImage(for: burstPrivate.id, width: 600, height: 450))
+        let arrivalNote = Memory(text: "Arrival note", author: .partner,
+                                 mediaItem: MediaItem(id: burstPrivate.id, captureDate: past,
+                                                      trip: Trip(id: "arrival-shared", name: "Shared"),
+                                                      localDayKey: "2024-12-17"))
+        let burstPartner = try XCTUnwrap(arrivalNote.mediaItem)
+        burstPartner.ownerAccountID = "partner"
+        burstPartner.originalBookmarkData = try blueURL.bookmarkData()
+        burstContext.insert(burstPartner)
+        burstContext.insert(arrivalNote)
+        try burstContext.save()
+        XCTAssertNil(cache.cachedImage(for: burstPrivate.id, width: 600, height: 450),
+                     "A same-ID row insertion must invalidate the earlier unique row's RAM pixels")
+        _ = RecentlyDeleted.moveToTrash([burstPrivate], context: burstContext)
+        XCTAssertEqual(RecentlyDeleted.deletePermanently([burstPrivate], context: burstContext, previewFiles: nil,
+                                                         thumbnailCache: cache), 1)
+        try await refresh(in: burstContainer)
+        let afterArrivalPurge = try XCTUnwrap(writer.readSnapshot()?.latestFromPartner)
+        XCTAssertEqual(afterArrivalPurge.memoryID, arrivalNote.id)
+        try assertColor(afterArrivalPurge.thumbnailFilename, red: false)
     }
 
     private func makeSolidTestImage(red: CGFloat, blue: CGFloat) throws -> CGImage {

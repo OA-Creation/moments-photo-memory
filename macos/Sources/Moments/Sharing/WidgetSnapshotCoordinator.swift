@@ -52,6 +52,8 @@ final class WidgetSnapshotCoordinator {
         if let authorNamesDefaults { self.authorNamesDefaults = authorNamesDefaults }
         stop(); self.container = container
         guard writer.isAvailable else { return }
+        // Observe insertions even before the first debounced thumbnail load.
+        if thumbnailLoader == nil, thumbnailCache == nil { _ = ThumbnailCache.shared }
         debouncer = WidgetRefreshDebouncer(minimumInterval: minimumInterval, now: now) { [weak self] in
             if let self { _ = await self.refreshNow() }
         }

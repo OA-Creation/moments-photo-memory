@@ -22,6 +22,32 @@ final class ThumbnailCacheTests: XCTestCase {
         try? FileManager.default.removeItem(at: folder)
     }
 
+    func testPurgeRejectsLatePreviewAndClearsEverySize() async throws {
+        let photo = folder.appending(path: "red.jpg")
+        try writeSolidJPEG(red: 255, green: 0, blue: 0, to: photo)
+        let directory = folder.appending(path: "cache", directoryHint: .isDirectory)
+        let cache = ThumbnailCache(directory: directory, photos: nil)
+        let source = ThumbnailSource(id: "reused", bookmark: try photo.bookmarkData())
+        for width in [120, 240] {
+            let image = await cache.image(for: source, width: width, height: 90)
+            XCTAssertNotNil(image)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 2)
+        cache.fetchOwnPreview = { [weak cache] id in
+            // Finish an old request only after its row has been purged.
+            await cache?.removeFiles(for: [id])
+            return photo
+        }
+        let pending = ThumbnailSource(id: source.id, photosLocalIdentifier: "synthetic")
+        let late = await cache.image(for: pending, width: 600, height: 450)
+        XCTAssertNil(late)
+        XCTAssertNil(cache.bestCachedImage(for: source.id))
+        for width in [120, 240] {
+            XCTAssertNil(cache.cachedImage(for: source.id, width: width, height: 90))
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+    }
+
     func testFolderItemShowsTheOriginalFile() async throws {
         let photo = folder.appending(path: "red.jpg")
         try writeSolidJPEG(red: 255, green: 0, blue: 0, to: photo)
