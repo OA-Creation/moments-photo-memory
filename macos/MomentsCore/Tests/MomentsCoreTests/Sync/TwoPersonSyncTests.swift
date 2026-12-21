@@ -647,6 +647,113 @@ final class TwoPersonSyncTests: XCTestCase {
         XCTAssertEqual(device.text(of: memory.id), "private")
     }
 
+    private enum MoveDelivery { case fetch, deferred, conflict }
+
+    private func checkCompetingMoves(_ delivery: MoveDelivery) throws {
+        let sync = owner.coordinator
+        owner.local.write(SyncFixtures.trip("t3"))
+        refresh(owner, trips: ["t1", "t2"])
+        owner.driver.send()
+        let photo = SyncFixtures.media("racing-photo", trip: "t1")
+        owner.local.write(photo)
+        refresh(owner, trips: ["t1", "t2"])
+        guard case let .save(record, name, fields, change)? = sync.outgoingBatch().first,
+              change.key == photo.key,
+              case let .saved(first, tag)? = server.save(record, recordName: name, systemFields: fields)
+        else { return XCTFail("Missing first photo upload") }
+        var remote = first
+        remote["tripID"] = .reference("t2")
+        remote["updatedAt"] = .date(SyncFixtures.at(200))
+        guard case let .saved(moved, nextTag)? = server.save(remote, recordName: name, systemFields: tag)
+        else { return XCTFail("Missing server move") }
+
+        var local = photo
+        local["tripID"] = .reference("t3")
+        local["updatedAt"] = .date(SyncFixtures.at(400))
+        owner.local.write(local)
+        let note = SyncFixtures.memory("local-child", media: photo.id, text: "private", at: 500)
+        owner.local.write(note)
+        refresh(owner, trips: delivery == .deferred ? [] : ["t2"])
+        if delivery == .conflict {
+            guard case let .conflict(current, currentTag)? = server.save(first, recordName: name, systemFields: nil)
+            else { return XCTFail("Retry should conflict") }
+            sync.saveConflicted(change, serverRecord: current, recordName: name, systemFields: currentTag)
+        } else {
+            sync.fetched(moved, recordName: name, systemFields: nextTag)
+        }
+        for _ in 0..<2 {
+            refresh(owner, trips: ["t2"])
+            XCTAssertEqual(owner.local.record(for: photo.key)?["tripID"], .reference("t3"))
+            XCTAssertEqual(owner.text(of: note.id), "private")
+            XCTAssertNil(sync.pending.pending(photo.key))
+            XCTAssertNil(sync.pending.pending(note.key))
+        }
+        owner.driver.send()
+        XCTAssertEqual(server.record(type: .mediaItem, recordName: name)?["tripID"], .reference("t2"))
+        XCTAssertFalse(server.records(of: .memory).contains { $0.key == note.key })
+    }
+
+    func testFetchKeepsNewerPrivateMoveAndChild() throws {
+        try checkCompetingMoves(.fetch)
+    }
+
+    func testDeferredFetchKeepsNewerPrivateMoveAndChild() throws {
+        try checkCompetingMoves(.deferred)
+    }
+
+    func testRetryConflictKeepsNewerPrivateMoveAndChild() throws {
+        try checkCompetingMoves(.conflict)
+    }
+
+    private enum LateDelivery { case heldFetch, heldFetchThenDelete, echoDeleteAckEcho }
+
+    private func checkLateDelivery(_ delivery: LateDelivery) throws {
+        let sync = owner.coordinator
+        owner.driver.fetch()
+        let first = try uploadFirstMemory(on: owner)
+        unshare()
+        owner.local.write(SyncFixtures.memory("draft", media: "m1", text: "private", at: 300))
+        func echo() {
+            sync.fetched(first.record, recordName: first.name, systemFields: first.fields)
+        }
+        func acknowledge() {
+            sync.didSave(first.change, serverRecord: first.record, recordName: first.name, systemFields: first.fields)
+        }
+        if delivery == .echoDeleteAckEcho { echo() } else { acknowledge() }
+        owner.driver.send()
+        XCTAssertNil(server.record(type: .memory, recordName: first.name))
+        if delivery == .echoDeleteAckEcho { acknowledge() }
+        XCTAssertFalse(sync.isInZone(first.change.key))
+        echo()
+        XCTAssertFalse(sync.isInZone(first.change.key))
+        XCTAssertEqual(owner.text(of: "draft"), "private")
+        if delivery == .heldFetchThenDelete { owner.driver.fetch() }
+        if delivery == .echoDeleteAckEcho { sync.saveFailedBecauseRecordIsGone(first.change) }
+        unshare()
+        XCTAssertNil(sync.pending.pending(first.change.key))
+        owner.driver.send()
+        XCTAssertEqual(owner.text(of: "draft"), "private")
+        XCTAssertFalse(owner.local.records.keys.contains { $0.type == .memoryRevision })
+        XCTAssertNil(server.record(type: .memory, recordName: first.name))
+
+        refresh(owner)
+        owner.driver.send()
+        XCTAssertTrue(sync.isInZone(first.change.key))
+        XCTAssertEqual(server.record(type: .memory, recordName: first.name)?["text"], .string("private"))
+    }
+
+    func testHeldFetchAfterZoneRemovalKeepsPrivateEdit() throws {
+        try checkLateDelivery(.heldFetch)
+    }
+
+    func testHeldFetchThenDeletionKeepsPrivateEdit() throws {
+        try checkLateDelivery(.heldFetchThenDelete)
+    }
+
+    func testEchoDeleteAckEchoAndGoneKeepPrivateEdit() throws {
+        try checkLateDelivery(.echoDeleteAckEcho)
+    }
+
     func testFavoritesArePerPersonAndNeverConflict() {
         partner.edit(SyncFixtures.favorite(media: "m1", on: true, at: 5))
         owner.edit(SyncFixtures.favorite(media: "m1", on: false, at: 6))
