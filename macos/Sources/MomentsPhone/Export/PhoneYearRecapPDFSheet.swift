@@ -61,7 +61,7 @@ final class PhoneYearRecapPDFModel {
         }
     }
 
-    func startExport(imageLoader: @escaping @Sendable (String) async -> (image: CGImage?, quality: MemoryBookImages.Quality)) {
+    func startExport(imageLoader: @escaping MemoryBookPDFImageLoader) {
         let snapYear = desiredYear, snapOpts = desiredOptions, snapLoc = desiredLocale, snapPolicy = policy
         guard !runner.isExporting, let data, data.year == snapYear else { return }
         let readyPlan = (plannedYear == snapYear && plannedOptions == snapOpts) ? plan : nil
@@ -117,7 +117,12 @@ public struct PhoneYearRecapPDFSheet: View {
                     statusMessage: model.loadError ?? model.runner.statusText, isError: model.loadError != nil || model.runner.isError,
                     actionDisabled: !model.canExport, privacyNote: PhoneExportStatus.privacyNote,
                     actionTitle: String(localized: "Share PDF…", table: "Review"), actionID: "phone.yearPDF.share",
-                    onAction: { if let sources = model.data?.sources { model.startExport(imageLoader: exportService.makePDFImageLoader(sources: sources)) } },
+                    onAction: {
+                        if let sources = model.data?.sources {
+                            let imageLoader: MemoryBookPDFImageLoader = exportService.makePDFImageLoader(sources: sources)
+                            model.startExport(imageLoader: imageLoader)
+                        }
+                    },
                     onStop: { model.runner.stop() }
                 )
             }

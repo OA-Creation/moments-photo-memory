@@ -12,6 +12,13 @@ import ImageIO
 import MomentsCore
 import UniformTypeIdentifiers
 
+/// A memory-book image loader may receive the print pixel size for a placed
+/// photo. A nil size is used when loading the cover for its focus point.
+typealias MemoryBookPDFImageLoader = @Sendable (
+    String,
+    (width: Int, height: Int)?
+) async -> (image: CGImage?, quality: MemoryBookImages.Quality)
+
 /// Draws a memory book's pages (laid out by `MemoryBookLayout`) into an A4
 /// PDF. Text is real text, so it can be searched and copied; photos are
 /// redrawn pixels, so nothing of the original files goes in.
@@ -493,7 +500,8 @@ extension MemoryBookImages {
     static func loadForPrint(
         _ source: Source,
         pixels: (width: Int, height: Int),
-        photoSource: any PhotosAssetSource = PhotoKitAssetSource.shared
+        photoSource: any PhotosAssetSource = PhotoKitAssetSource.shared,
+        fallbackImage: (@Sendable () async -> CGImage?)? = nil
     ) async -> (image: CGImage?, outcome: MemoryBookPrintSize.Outcome) {
         let needed = max(pixels.width, pixels.height)
         var full: CGImage?
@@ -513,8 +521,14 @@ extension MemoryBookImages {
             return (full, .full)
         }
         if Task.isCancelled { return (nil, .missing) }
-        // Retry the same library offline, including when the caller supplied a fake.
-        let fallback = await load(source, photoSource: photoSource).image
+        // A platform-specific fallback can resolve a photo through its own
+        // cache or binding before the shared local-copy path is tried.
+        let fallback: CGImage?
+        if let provided = await fallbackImage?() {
+            fallback = provided
+        } else {
+            fallback = await load(source, photoSource: photoSource).image
+        }
         let outcome = MemoryBookPrintSize.outcome(
             fullCopyLongEdge: nil,
             fallbackLongEdge: fallback.map { max($0.width, $0.height) },
@@ -926,7 +940,7 @@ extension MemoryBookPDF {
     static func exportYearRecap(
         _ plan: YearRecapPDFPlan, sources: [String: MemoryBookImages.Source], to destination: URL,
         coverFocus: CoverFocus? = nil,
-        imageLoader: (@Sendable (String) async -> (image: CGImage?, quality: MemoryBookImages.Quality))? = nil,
+        imageLoader: MemoryBookPDFImageLoader? = nil,
         progress: @escaping @Sendable (MemoryBookProgress) -> Void
     ) async throws -> MemoryBookExporter.Result {
         try Task.checkCancellation()
@@ -941,7 +955,7 @@ extension MemoryBookPDF {
         progress(MemoryBookProgress(done: 0, total: total, dayLabel: plan.title))
 
         let loadImage: @Sendable (String) async -> (image: CGImage?, quality: MemoryBookImages.Quality) = { id in
-            if let imageLoader { return await imageLoader(id) }
+            if let imageLoader { return await imageLoader(id, nil) }
             guard let source = sources[id] else { return (nil, .missing) }
             return await MemoryBookImages.load(source)
         }
@@ -965,7 +979,14 @@ extension MemoryBookPDF {
             image: { id, frame, fills in
                 let image: CGImage?
                 let lowerQuality: Bool
-                if imageLoader == nil, let source = sources[id] {
+                if let imageLoader, let source = sources[id] {
+                    let pixels = MemoryBookPrintSize.targetPixels(
+                        frameWidth: frame.width, frameHeight: frame.height, aspectRatio: source.aspectRatio, fills: fills
+                    )
+                    let loaded = await imageLoader(id, pixels)
+                    image = loaded.image
+                    lowerQuality = loaded.quality == .thumbnail || loaded.quality == .missing
+                } else if imageLoader == nil, let source = sources[id] {
                     let pixels = MemoryBookPrintSize.targetPixels(
                         frameWidth: frame.width, frameHeight: frame.height, aspectRatio: source.aspectRatio, fills: fills
                     )
