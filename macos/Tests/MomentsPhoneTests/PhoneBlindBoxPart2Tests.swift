@@ -330,7 +330,7 @@ final class PhoneBlindBoxPart2Tests: XCTestCase {
     // MARK: - Writer-Side AI Organize Guard (Mac PR #743 Must-Fix #4 Parity)
 
     func testFinishWritingAndRetryDoNotSendSealedOwnMemoryToAIWhileWaitingForPartner() async throws {
-        let (_, context, store) = try makeInMemoryStore()
+        let (container, context, store) = try makeInMemoryStore()
         let now = Date(timeIntervalSince1970: 1_732_200_000)
 
         let photoWaiting = MediaItem(id: "ai-photo-waiting", captureDate: now, kind: .photo)
@@ -391,7 +391,11 @@ final class PhoneBlindBoxPart2Tests: XCTestCase {
         ))
 
         let spy = SpyNoteOrganizer()
-        let notes = PhotoNoteService(makeOrganizers: { [spy] })
+        // Each pending task retains the service and its factory, so a late
+        // completion can still use SwiftData even if the test times out.
+        let notes = PhotoNoteService(makeOrganizers: { [container] in
+            withExtendedLifetime(container) { [spy] }
+        })
         let actions = PhoneActions(
             store: store,
             context: context,
@@ -423,9 +427,15 @@ final class PhoneBlindBoxPart2Tests: XCTestCase {
         let notesFlagOff = (try? context.fetch(FetchDescriptor<PhotoNote>())) ?? []
         XCTAssertTrue(notesFlagOff.contains(where: { $0.mediaID == photoWaiting.id }))
 
-        // The service still fetches and saves after the spy returns. Keep the
-        // in-memory container alive until both allowed requests have settled.
-        while !notes.runningNoteIDs.isEmpty { await Task.yield() }
+        // The service still fetches and saves after the spy returns.
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !notes.runningNoteIDs.isEmpty {
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Timed out waiting for note IDs: \(notes.runningNoteIDs.sorted())")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
         XCTAssertEqual(spy.calls.count, 2)
     }
 
