@@ -454,18 +454,27 @@ fileprivate final class SyntheticDiskImage {
         }
         if exited.wait(timeout: deadline) != .success { issues.append("Command did not exit") }
         var pending = tracked
+        // A dying process can disappear from proc_pidinfo while kill(pid, 0)
+        // still sees it until it is reaped. Keep checking that same identity
+        // through the grace period. Never signal again during verification.
+        var uncertain: [pid_t: String] = [:]
         repeat {
             pending = pending.filter { child in
-                do { return try child.current() != nil }
-                catch {
-                    issues.append(error.localizedDescription)
-                    return false
+                do {
+                    let current = try child.current()
+                    uncertain[child.pid] = nil
+                    return current != nil
+                } catch {
+                    uncertain[child.pid] = error.localizedDescription
+                    return true
                 }
             }
             if pending.isEmpty || DispatchTime.now() >= deadline { break }
             Thread.sleep(forTimeInterval: 0.02)
         } while true
-        if !pending.isEmpty { issues.append("Surviving PIDs \(pending.map(\.pid))") }
+        for child in pending {
+            issues.append(uncertain[child.pid] ?? "Surviving PID \(child.pid)")
+        }
         if !issues.isEmpty { return issues.joined(separator: " | ") }
         return tracked.isEmpty ? "stopped" : "stopped, \(tracked.count) descendants exited"
     }
