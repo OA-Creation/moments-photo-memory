@@ -2734,6 +2734,112 @@ final class OwnZoneEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testAutomaticSendRetryVerifiesHeldOwnerExitOnce() async throws {
+        let (engine, fake, coordinator, key, record) = try await makeUnresolvedExit()
+        let initiallyScheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(initiallyScheduled)
+        for _ in 0..<12 { let scheduled = await engine.testScheduleOwnerExitRetry(); XCTAssertTrue(scheduled) }
+        await engine.testRunOwnerExitRetryNow()
+        XCTAssertEqual(fake.recordLookupCount, 1)
+        XCTAssertEqual(coordinator.unresolvedExitReads().count, 0)
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).contains(key))
+        XCTAssertEqual(fake.records(in: record.recordID.zoneID).count, 1)
+        await engine.stop()
+    }
+
+    @MainActor
+    func testAutomaticSendRetrySettlesExitWhenServerRecordIsGone() async throws {
+        let (engine, fake, coordinator, _, record) = try await makeUnresolvedExit()
+        fake.removeSeededRecord(record.recordID)
+        let scheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(scheduled)
+        await engine.testRunOwnerExitRetryNow()
+        XCTAssertEqual(fake.recordLookupCount, 1)
+        XCTAssertTrue(coordinator.unresolvedExitReads().isEmpty)
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).isEmpty)
+        await engine.stop()
+    }
+
+    @MainActor
+    func testOwnerExitRateLimitHonorsRetryAfterWithoutImmediateRetry() async throws {
+        let (engine, fake, coordinator, _, _) = try await makeUnresolvedExit()
+        fake.nextRecordError.withLock { $0 = CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 120.0]) }
+        let scheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(scheduled)
+        await engine.testRunOwnerExitRetryNow()
+        let state = await engine.testOwnerExitRetryState()
+        XCTAssertEqual(fake.recordLookupCount, 1)
+        XCTAssertFalse(coordinator.unresolvedExitReads().isEmpty)
+        XCTAssertGreaterThanOrEqual(state.delay, 119.9)
+        XCTAssertTrue(state.scheduled)
+        await engine.stop()
+    }
+
+    @MainActor
+    func testOwnerExitRetryBurstCoalescesAutomaticSendWakeups() async throws {
+        let (engine, fake, coordinator, _, _) = try await makeUnresolvedExit()
+        for _ in 0..<100 { let scheduled = await engine.testScheduleOwnerExitRetry(); XCTAssertTrue(scheduled) }
+        let state = await engine.testOwnerExitRetryState()
+        XCTAssertTrue(state.scheduled)
+        XCTAssertEqual(fake.recordLookupCount, 0)
+        XCTAssertEqual(coordinator.unresolvedExitReads().count, 1)
+        await engine.stop()
+    }
+
+    @MainActor
+    func testOwnerExitRetrySurvivesRestartBeforeGateOpens() async throws {
+        let (engine, fake, coordinator, _, record) = try await makeUnresolvedExit()
+        await engine.stop()
+        XCTAssertEqual(coordinator.unresolvedExitReads().count, 1)
+        await engine.start()
+        let scheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(scheduled)
+        await engine.testRunOwnerExitRetryNow()
+        XCTAssertEqual(fake.recordLookupCount, 1)
+        XCTAssertTrue(coordinator.unresolvedExitReads().isEmpty)
+        await engine.stop()
+    }
+
+    @MainActor
+    func testPartnerAndPhonePushOnlyEnginesDoNotScheduleOwnerExitRetry() async throws {
+        let partner = try CloudSyncEngine.makeForTesting(
+            container: try MomentsPersistence.makeContainer(inMemory: true), scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: CKRecordZone.ID(zoneName: "shared-partner", ownerName: "_synthetic-owner"),
+                          stateFolder: folder.appending(path: "partner-state"), isPartner: true)],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-partner", partnerAccountID: "_synthetic-owner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "partner-previews")))
+        let partnerScheduled = await partner.testScheduleOwnerExitRetry()
+        XCTAssertFalse(partnerScheduled)
+        await partner.stop()
+        let phone = try CloudSyncEngine.makeForTesting(
+            container: try MomentsPersistence.makeContainer(inMemory: true), scope: .privateDatabase,
+            zones: [.init(space: .shared, zoneID: CKRecordZone.ID(zoneName: "shared-phone", ownerName: CKCurrentUserDefaultName),
+                          stateFolder: folder.appending(path: "phone-state"), phonePushOnly: true)],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "phone-previews")))
+        let phoneScheduled = await phone.testScheduleOwnerExitRetry()
+        XCTAssertFalse(phoneScheduled)
+        await phone.stop()
+    }
+
+    @MainActor
+    func testOwnerExitNonRateFailuresBackOffAndCapAtFifteenMinutes() async throws {
+        let (engine, fake, coordinator, _, _) = try await makeUnresolvedExit()
+        var delays: [TimeInterval] = []
+        for _ in 0..<8 {
+            fake.nextRecordError.withLock { $0 = CKError(.internalError) }
+            let scheduled = await engine.testScheduleOwnerExitRetry()
+            XCTAssertTrue(scheduled)
+            await engine.testRunOwnerExitRetryNow()
+            delays.append((await engine.testOwnerExitRetryState()).delay)
+        }
+        XCTAssertEqual(fake.recordLookupCount, 8)
+        XCTAssertEqual(coordinator.unresolvedExitReads().count, 1)
+        XCTAssertEqual(delays, [30, 60, 120, 240, 480, 900, 900, 900])
+        await engine.stop()
+    }
+
+    @MainActor
     private func checkOwnerExitAfterEmptyPage(recentRead: Bool) async throws {
         let (engine, zone) = try await makeArrivalEngine()
         let container = try XCTUnwrap(containers.last)
@@ -2798,6 +2904,42 @@ final class OwnZoneEngineTests: XCTestCase {
         let stored = try reader.fetch(FetchDescriptor<Memory>())
         XCTAssertEqual(stored.map(\.text), ["private"])
         await engine.stop()
+    }
+
+    @MainActor
+    private func makeUnresolvedExit() async throws -> (CloudSyncEngine, FakeCloudSyncBackend, SyncCoordinator, SyncRecordKey, CKRecord) {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let zone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [.init(space: .shared, zoneID: zone, stateFolder: folder.appending(path: "exit-state"))],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")))
+        await engine.testCompleteFetchPass(forZoneID: zone)
+        let fake = FakeCloudSyncBackend(initialZones: [zone])
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+        fake.removePendingZoneSaves(for: zone)
+        let context = container.mainContext
+        let memory = Memory(id: UUID().uuidString, text: "shared exit", authorAccountID: MomentsAccount.localID,
+                            createdAt: t0, updatedAt: t0, mediaID: "exit-photo")
+        context.insert(memory)
+        try context.save()
+        let optionalCoordinator = await engine.testCoordinator(for: .shared)
+        let coordinator = try XCTUnwrap(optionalCoordinator)
+        let key = SyncRecordKey(.memory, memory.id)
+        coordinator.updateSharedKeys([key], wholeLibrary: true)
+        guard case let .save(row, name, fields, change)? = coordinator.outgoingBatch().first, change.key == key else {
+            throw NSError(domain: "OwnerExitTest", code: 1)
+        }
+        let record = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: row, space: .shared, recordName: name, zoneID: zone, systemFields: fields, assetFile: { _ in nil }))
+        fake.seedRecord(record)
+        coordinator.updateSharedKeys([])
+        try coordinator.flush(force: true)
+        XCTAssertEqual(coordinator.unresolvedExitReads().map(\.key), [key])
+        return (engine, fake, coordinator, key, record)
     }
 
     @MainActor
@@ -3392,6 +3534,10 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
 
     func seedRecord(_ record: CKRecord) {
         state.withLock { $0.recordsByID[record.recordID] = record }
+    }
+
+    func removeSeededRecord(_ id: CKRecord.ID) {
+        state.withLock { $0.recordsByID.removeValue(forKey: id) }
     }
 
     var pendingZoneSaves: [CKRecordZone.ID] { state.withLock { $0.pendingZoneSaves } }
