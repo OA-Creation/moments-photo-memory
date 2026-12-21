@@ -3704,16 +3704,20 @@ final class SharingController {
     /// one reconcile-and-sync a moment later, so a burst of edits is sent
     /// together.
     private func observeSaves() {
-        guard saveObserver == nil else { return }
+        guard saveObserver == nil, let modelContainer else { return }
         let clock = ownerScopeClock
-        saveObserver = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self] note in
+        saveObserver = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self, weak modelContainer] note in
+            // Notifications are process-wide. Only the bound library has
+            // our schema and can invalidate this engine's selection.
+            guard self != nil, let modelContainer, let context = note.object as? ModelContext,
+                  context.container === modelContainer else { return }
             let spaces: Set<SyncSpace> = [.shared, .own, .circle]
             guard SyncSaveFilter.touchesSyncedRecords(note.userInfo, spaces: spaces) else { return }
             let source = note.object.map { ObjectIdentifier($0 as AnyObject) }
             if let source, clock.withLock({ $0.engineContexts.contains(source) }) { return }
             let changes = SyncSaveFilter.changes(in: note.userInfo, spaces: spaces)
             let selected = clock.withLock { $0.selected }
-            let invalidate = Self.affectsSelection(changes, context: note.object as? ModelContext, selected: selected)
+            let invalidate = Self.affectsSelection(changes, context: context, selected: selected)
             // If another pass published while we classified the save, its
             // selection may now contain the edited memory.
             let closed = clock.withLock { state in

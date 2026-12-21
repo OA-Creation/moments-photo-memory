@@ -121,6 +121,31 @@ final class OwnerScopeDecisionTests: XCTestCase {
         XCTAssertTrue(server.records(of: .memoryRevision).isEmpty)
     }
 
+    func testMovedPhotoKeepsChangedRestoredCopyAndIncomingWordsLocal() throws {
+        let root = F.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = SyncStateStore.accountFolder(root: root, accountID: F.ownerAccount)
+        let folder = SyncStateStore.engineFolder(accountFolder: account, role: .owner)
+        try SyncStateStore(folder: account).saveSettings(.init(scope: .selectedTrips([trip.id]), role: .owner))
+        try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: F.at(5))
+        let state = try SyncStateStore(folder: folder)
+        XCTAssertTrue(state.isCatchingUpAfterRestore)
+        try state.saveRestoredCopies([draft])
+        let device = try SimulatedDevice(account: F.ownerAccount, partner: F.partnerAccount,
+            server: InMemorySyncServer(), database: .privateDatabase, records: [trip, photo, draft], stateFolder: folder)
+        let sync = device.coordinator
+        sync.updateSharedKeys([trip.key, photo.key, draft.key])
+        device.local.write(F.media(photo.id, trip: "private"))
+        device.local.write(F.memory(draft.id, media: photo.id, text: "local later", at: 20))
+        let remote = F.memory(draft.id, media: photo.id, text: "remote earlier", at: 10)
+        sync.fetched(remote, recordName: SyncRecordName.make(type: .memory, id: draft.id), systemFields: nil)
+        XCTAssertEqual(device.text(of: draft.id), "local later")
+        let revisions = device.local.records.values.filter { $0.type == .memoryRevision }
+        XCTAssertEqual(revisions.compactMap { $0.string("text") }, ["remote earlier"])
+        XCTAssertTrue(sync.pendingRecordNames().isEmpty)
+        XCTAssertTrue(sync.outgoingBatch().isEmpty)
+    }
+
     func testFetchMergesUnqueuedEditWhenScopeGateRejectsUpload() throws {
         let server = InMemorySyncServer()
         let device = try SimulatedDevice(account: F.ownerAccount, partner: F.partnerAccount, server: server,

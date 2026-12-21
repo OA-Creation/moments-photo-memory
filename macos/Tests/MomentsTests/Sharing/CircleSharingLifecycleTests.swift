@@ -1707,6 +1707,188 @@ final class CircleSharingLifecycleTests: XCTestCase {
             "DailyCircle saves must invalidate the warm SyncLibrarySnapshot so lab-circle-2 CircleMeta syncs"
         )
     }
+
+    func testUnrelatedSavesCannotPostponeRegisteredSharedBatch() async throws {
+        let container = try makeContainer()
+        let chosen = Trip(id: "progress-chosen", name: "Chosen", updatedAt: t0)
+        let privateTrip = Trip(id: "progress-private", name: "Private", updatedAt: t0)
+        let sharedPhoto = MediaItem(id: "progress-shared-photo", captureDate: t0, tripID: chosen.id, updatedAt: t0)
+        let privatePhoto = MediaItem(id: "progress-private-photo", captureDate: t0, tripID: privateTrip.id, updatedAt: t0)
+        let sharedMemory = Memory(id: "progress-memory", text: "before", createdAt: t0, updatedAt: t0, mediaItem: sharedPhoto)
+        let unrelatedMemory = Memory(id: "progress-unrelated", text: "private", createdAt: t0, updatedAt: t0, mediaItem: privatePhoto)
+        for model in [chosen, privateTrip] { container.mainContext.insert(model) }
+        for model in [sharedPhoto, privatePhoto] { container.mainContext.insert(model) }
+        container.mainContext.insert(sharedMemory)
+        container.mainContext.insert(unrelatedMemory)
+        try container.mainContext.save()
+
+        let account = "_progress-owner"
+        let settings = SyncStateStore.Settings(scope: .selectedTrips([chosen.id]), role: .owner)
+        let store = try SyncStateStore(folder: dir("progress-settings"))
+        let zone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [.init(space: .shared, zoneID: zone, stateFolder: dir("progress-state"))],
+            accounts: SyncAccountMap(currentAccountID: account, partnerAccountID: "_progress-partner"),
+            previews: SharedPreviewFiles(folder: dir("progress-previews")),
+            scaleEnabled: { true }
+        )
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(container: container, accountID: account,
+            settingsStore: store, settings: settings, privateEngine: engine)
+        await controller.testWireConfiguredEngines()
+        controller.testObserveSaves()
+        await controller.labSyncNow(pressingSyncNow: false)
+        _ = await engine.testSendAndConfirmNextBatch(for: .shared)
+
+        sharedMemory.text = "authorized edit"
+        sharedMemory.revision += 1
+        sharedMemory.updatedAt = t0.addingTimeInterval(1)
+        try container.mainContext.save()
+        await controller.labSyncNow(pressingSyncNow: false)
+
+        let registrations = await engine.testMirrorPendingRegistrations(for: .shared)
+        XCTAssertEqual(registrations, [.save(recordName: SyncRecordName.make(type: .memory, id: sharedMemory.id))])
+        let burstStart = ContinuousClock.now
+        let deadline = burstStart.advanced(by: .seconds(10))
+        var sentAt: ContinuousClock.Instant?
+        var iteration = 0
+        while ContinuousClock.now < deadline {
+            unrelatedMemory.text = "private \(iteration)"
+            unrelatedMemory.updatedAt = t0.addingTimeInterval(Double(iteration + 2))
+            try container.mainContext.save()
+            try await Task.sleep(for: .milliseconds(500))
+            let sent = await engine.testSendAndConfirmNextBatch(for: .shared)
+            if sent.contains(SyncRecordName.make(type: .memory, id: sharedMemory.id)) {
+                sentAt = ContinuousClock.now
+            }
+            iteration += 1
+            if iteration >= 20 { break }
+        }
+        await controller.labSyncNow(pressingSyncNow: false)
+        XCTAssertGreaterThanOrEqual(iteration, 3, "the burst must contain repeated real save notifications")
+        XCTAssertNotNil(sentAt, "an actual encoded batch must send during the unrelated-save burst")
+        if let sentAt {
+            XCTAssertLessThanOrEqual(burstStart.duration(to: sentAt), .seconds(2), "bounded progress is two seconds")
+        }
+    }
+
+    func testFetchProtectsMovedOwnerEditAndReconsidersItAfterReopen() async throws {
+        for scaled in [false, true] {
+            let root = dir("fetch-reopen-\(scaled)")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let storeURL = root.appending(path: "library.sqlite")
+            let stateFolder = root.appending(path: "sync-state", directoryHint: .isDirectory)
+            let chosenID = "fetch-chosen-\(scaled)"
+            let privateID = "fetch-private-\(scaled)"
+            let photoID = "fetch-photo-\(scaled)"
+            let memoryID = "fetch-memory-\(scaled)"
+            let account = "_fetch-owner-\(scaled)"
+            let zone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+            let initial = try MomentsPersistence.makeContainer(url: storeURL)
+            containers.append(initial)
+            let ctx = initial.mainContext
+            let chosen = Trip(id: chosenID, name: "Chosen", updatedAt: t0)
+            let privateTrip = Trip(id: privateID, name: "Private", updatedAt: t0)
+            let photo = MediaItem(id: photoID, captureDate: t0, tripID: chosenID, updatedAt: t0)
+            let memory = Memory(id: memoryID, text: "original", createdAt: t0, updatedAt: t0, mediaItem: photo)
+            for model in [chosen, privateTrip] { ctx.insert(model) }
+            ctx.insert(photo)
+            ctx.insert(memory)
+            try ctx.save()
+            let settingsStore = try SyncStateStore(folder: root.appending(path: "settings", directoryHint: .isDirectory))
+            let ownerSettings = SyncStateStore.Settings(scope: .selectedTrips([chosenID]), role: .owner)
+            try settingsStore.saveSettings(ownerSettings)
+            let engine = try CloudSyncEngine.makeForTesting(
+                container: initial, scope: .privateDatabase,
+                zones: [.init(space: .shared, zoneID: zone, stateFolder: stateFolder)],
+                accounts: SyncAccountMap(currentAccountID: account, partnerAccountID: "_fetch-partner"),
+                previews: SharedPreviewFiles(folder: root.appending(path: "previews", directoryHint: .isDirectory)),
+                scaleEnabled: { scaled }
+            )
+            let controller = SharingController(phonePushOnly: false)
+            controller.testConfigureAccountSwitchState(container: initial, accountID: account,
+                settingsStore: settingsStore, settings: ownerSettings, privateEngine: engine)
+            await controller.testWireConfiguredEngines()
+            controller.testObserveSaves()
+            await controller.labSyncNow(pressingSyncNow: false)
+            let initialNames = await engine.testSendAndConfirmNextBatch(for: .shared)
+            let name = SyncRecordName.make(type: .memory, id: memoryID)
+            XCTAssertTrue(initialNames.contains(name))
+            let state = await engine.testStateStore(for: .shared)
+            let key = SyncRecordKey(.memory, memoryID)
+            let remote = try XCTUnwrap(state?.base(for: key))
+            XCTAssertEqual(remote.string("text"), "original")
+            var remoteEdit = remote
+            remoteEdit[SyncSchema.idField] = .string(memoryID)
+            remoteEdit["authorAccountID"] = .string(account)
+            remoteEdit["text"] = .string("remote earlier")
+            remoteEdit["updatedAt"] = .date(t0.addingTimeInterval(10))
+            remoteEdit["revision"] = .int(2)
+            guard let incoming = CloudKitRecordCoding.ckRecord(from: remoteEdit, space: .shared,
+                recordName: SyncRecordName.make(type: .memory, id: memoryID), zoneID: zone,
+                systemFields: nil, currentAccountID: account, assetFileByField: { _, _ in nil })
+            else { return XCTFail("could not encode synthetic fetch") }
+
+            photo.tripID = privateID
+            photo.updatedAt = t0.addingTimeInterval(20)
+            memory.text = "local later"
+            memory.revision = 3
+            memory.updatedAt = t0.addingTimeInterval(20)
+            try ctx.save() // Real ModelContext.didSave notification closes the owner gate synchronously.
+            _ = await engine.testApplyFetched(modifications: [incoming])
+            XCTAssertEqual(state?.base(for: key)?.string("text"), "remote earlier")
+            let check = ModelContext(initial)
+            XCTAssertEqual(try check.fetch(FetchDescriptor<Memory>()).map(\.text), ["local later"])
+            XCTAssertEqual(try check.fetch(FetchDescriptor<MemoryRevision>()).map(\.text), ["remote earlier"])
+            let blocked = await engine.testBuildOutgoingRecords(for: .shared)
+            XCTAssertTrue(blocked.saves.isEmpty)
+
+            // Drain the delayed task before opening a second engine on the same files.
+            await controller.labSyncNow(pressingSyncNow: false)
+            let afterMove = await engine.testBuildOutgoingRecords(for: .shared)
+            XCTAssertTrue(afterMove.saves.isEmpty)
+            containers.removeAll()
+            let reopened = try MomentsPersistence.makeContainer(url: storeURL)
+            containers.append(reopened)
+            let reopenedPhoto = try XCTUnwrap(reopened.mainContext.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == photoID })).first)
+            let reopenedMemory = try XCTUnwrap(reopened.mainContext.fetch(FetchDescriptor<Memory>(predicate: #Predicate { $0.id == memoryID })).first)
+            XCTAssertEqual(reopenedMemory.text, "local later")
+            XCTAssertTrue(reopenedMemory.revisions.contains { $0.text == "remote earlier" })
+
+            let reopenedEngine = try CloudSyncEngine.makeForTesting(
+                container: reopened, scope: .privateDatabase,
+                zones: [.init(space: .shared, zoneID: zone, stateFolder: stateFolder)],
+                accounts: SyncAccountMap(currentAccountID: account, partnerAccountID: "_fetch-partner"),
+                previews: SharedPreviewFiles(folder: root.appending(path: "previews", directoryHint: .isDirectory)),
+                scaleEnabled: { scaled }
+            )
+
+            let reopenedController = SharingController(phonePushOnly: false)
+            reopenedController.testConfigureAccountSwitchState(container: reopened, accountID: account,
+                settingsStore: settingsStore, settings: ownerSettings, privateEngine: reopenedEngine)
+            await reopenedController.testWireConfiguredEngines()
+            reopenedController.testObserveSaves()
+            await reopenedController.labSyncNow(pressingSyncNow: false)
+            let excludedWire = await reopenedEngine.testBuildOutgoingRecords(for: .shared)
+            XCTAssertTrue(excludedWire.saves.isEmpty)
+
+            reopenedPhoto.tripID = chosenID
+            reopenedPhoto.updatedAt = t0.addingTimeInterval(30)
+            try reopened.mainContext.save()
+            await reopenedController.labSyncNow(pressingSyncNow: false)
+            let batch = await reopenedEngine.testBuildOutgoingRecords(for: .shared)
+            let wire = try batch.saves.map { row in
+                try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: row, expectedSpace: .shared, storeAsset: { _, _, _ in nil }))
+            }
+            XCTAssertEqual(wire.filter { $0.type == .memory }.compactMap { $0.string("text") }, ["local later"])
+            XCTAssertEqual(wire.filter { $0.type == .memoryRevision }.compactMap { $0.string("text") }, ["remote earlier"])
+            let firstSend = await reopenedEngine.testSendAndConfirmNextBatch(for: .shared)
+            XCTAssertTrue(firstSend.contains(SyncRecordName.make(type: .memory, id: memoryID)))
+            let secondSend = await reopenedEngine.testSendAndConfirmNextBatch(for: .shared)
+            XCTAssertTrue(secondSend.isEmpty)
+        }
+    }
 }
 
 private func XCTAssertThrowsErrorAsync<T>(
