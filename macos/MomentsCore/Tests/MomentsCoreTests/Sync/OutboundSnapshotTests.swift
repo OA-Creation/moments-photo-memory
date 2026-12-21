@@ -242,7 +242,7 @@ extension OutboundSnapshotTests {
         if replaceBeforeReconcile { owner.local.write(partner) }
         owner.coordinator.reconcileSharedSnapshot(snapshot, keys: keys, memoryChanges: nil)
         if replaceBeforeReconcile {
-            XCTAssertEqual(owner.coordinator.pending.pending(memory.key), change)
+            XCTAssertNil(owner.coordinator.pending.pending(memory.key), "Unshare cancelled the retry and the partner row cannot requeue it")
         } else {
             XCTAssertNotEqual(owner.coordinator.pending.pending(memory.key)?.sequence, change.sequence)
             owner.local.write(partner)
@@ -656,5 +656,25 @@ extension OutboundSnapshotTests {
         XCTAssertEqual(Set(sync.pending.keys(for: .save)), [trip.key, photo.key, memory.key])
         local.apply(F.media("p", trip: "private"))
         XCTAssertEqual(sync.outgoingBatch().map(\.change.key), [trip.key])
+    }
+}
+
+extension OutboundSnapshotTests {
+    func testBlockedRetryKeepsFirstWriteEvidenceUntilResolvedExit() throws {
+        let owner = try device([trip, photo, F.trip("private")])
+        applySnapshot(owner)
+        _ = owner.driver.send()
+        owner.edit(memory)
+        let sync = owner.coordinator
+        guard case let .save(sent, name, fields, change) = try XCTUnwrap(sync.outgoingBatch().first) else {
+            return XCTFail("A direct addition on a selected photo should upload immediately")
+        }
+        owner.local.write(F.media(photo.id, trip: "private"))
+        XCTAssertTrue(sync.outgoingBatch().isEmpty)
+        applySnapshot(owner)
+        XCTAssertNil(sync.pending.pending(memory.key))
+        sync.didSave(change, serverRecord: sent, recordName: name, systemFields: fields)
+        XCTAssertEqual(sync.pending.pending(memory.key)?.operation, .delete)
+        XCTAssertEqual(owner.local.record(for: memory.key), memory)
     }
 }

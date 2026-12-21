@@ -216,8 +216,7 @@ final class FolderImportLineTests: XCTestCase {
         summaryShownFor: Duration = .seconds(10)
     ) throws -> ImportController {
         let name: String = "Moments-FolderImportLineTests-\(UUID().uuidString)"
-        let defaults: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        let defaults: UserDefaults = try XCTUnwrap(temporaryDefaults(name))
         // One store for every import, as in the app: a resumed import finds
         // what the stopped one read.
         let resumeStore = ImportResumeStore(directory: nil)

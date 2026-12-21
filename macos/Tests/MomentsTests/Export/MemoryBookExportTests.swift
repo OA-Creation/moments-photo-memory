@@ -85,11 +85,18 @@ final class MemoryBookExportTests: XCTestCase {
         XCTAssertFalse(text.contains(originalName))
         XCTAssertFalse(text.contains(folder.path))
 
-        let pictures = try FileManager.default.contentsOfDirectory(at: destination.appending(path: "Pictures"), includingPropertiesForKeys: nil)
+        let expectedFolder = switch Bundle.main.preferredLocalizations.first {
+        case "de": "Bilder"
+        case "zh-Hans": "图片"
+        default: "Pictures"
+        }
+        XCTAssertEqual(strings.picturesFolder, expectedFolder)
+        let directory = destination.appending(path: strings.picturesFolder, directoryHint: .isDirectory)
+        let pictures = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         XCTAssertEqual(pictures.map(\.lastPathComponent), ["001.jpg", "002.jpg", "003.jpg"])
         for picture in pictures {
-            XCTAssertTrue(text.contains("Pictures/\(picture.lastPathComponent)"))
+            XCTAssertTrue(text.contains("](\(strings.picturesFolder)/\(picture.lastPathComponent))"))
             let data = try Data(contentsOf: picture)
             try assertNothingOfTheOriginal(in: data)
             try assertNoMetadata(data)

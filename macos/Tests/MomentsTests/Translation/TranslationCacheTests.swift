@@ -283,8 +283,7 @@ final class TranslationCacheTests: XCTestCase {
 
         // Excluded from Moments daily LibraryBackup without modifying LibraryBackup.swift.
         let suiteName = "com.moments.tests.backup-exclude.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         let location = LibraryLocation(
             storeURL: storeURL,
@@ -305,8 +304,7 @@ final class TranslationCacheTests: XCTestCase {
         try Data("account-hash-A".utf8).write(to: ownerURL)
 
         let suiteName = "com.moments.tests.reconcile.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         let cache = TranslationCache(directoryURL: TranslationCache.directoryURL(storeFolder: storeFolder))
         let key = TranslationCacheKey(sourceText: "Sonnenuntergang", targetLanguage: .chineseSimplified, engineTier: .appleHighFidelity)

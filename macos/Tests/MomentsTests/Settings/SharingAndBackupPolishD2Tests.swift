@@ -20,11 +20,10 @@ final class SharingAndBackupPolishD2Tests: XCTestCase {
             correctionLogURL: folder.appending(path: "trip-corrections.jsonl")
         )
         suiteName = "moments-d2-\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults = try XCTUnwrap(temporaryDefaults(suiteName))
     }
 
     override func tearDownWithError() throws {
-        defaults.removePersistentDomain(forName: suiteName)
         try? FileManager.default.removeItem(at: folder)
     }
 

@@ -36,8 +36,7 @@ final class SyncScaleStep1Tests: XCTestCase {
     func testSyncScaleFlagDefaultsOnAndSupportsKillSwitchInIsolatedSuite() {
         XCTAssertTrue(SyncScaleFlag.defaultEnabled)
         let suiteName = "moments.tests.sync-scale.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         XCTAssertTrue(SyncScaleFlag.isEnabled(in: defaults))
         SyncScaleFlag.setEnabled(false, in: defaults)

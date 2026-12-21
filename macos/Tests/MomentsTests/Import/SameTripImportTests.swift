@@ -59,7 +59,11 @@ final class SameTripImportTests: XCTestCase {
         XCTAssertTrue(summary.trips.isEmpty, "The summary lists a chapter the joins emptied")
         XCTAssertEqual(
             FolderImportStatusRows.summary([], count: 8, alreadyThere: 0, joined: summary.joined),
-            "Imported 8 photos, 8 of them joined “Synthetic Trip”"
+            expectedSummary(
+                en: "Imported 8 photos, 8 of them joined “Synthetic Trip”",
+                de: "8 Fotos importiert, davon 8 zu „Synthetic Trip“ hinzugefügt",
+                zh: "导入了 8 张，其中 8 张并进了「Synthetic Trip」"
+            )
         )
         let joined = ModelContext(container)
         let camera: [MediaItem] = try cameraPhotos(in: joined)
@@ -583,26 +587,68 @@ final class SameTripImportTests: XCTestCase {
         XCTAssertTrue(imported.allSatisfy { (item: MediaItem) -> Bool in item.tripID == tripID })
         XCTAssertEqual(
             PhotosImportStatusRows.finishedText(importedCount: 8, skippedCount: 0, joined: summary.joined),
-            "8 imported · 0 already present · 8 joined “Synthetic Trip”"
+            expectedSummary(
+                en: "8 imported · 0 already present · 8 joined “Synthetic Trip”",
+                de: "8 importiert · 0 bereits vorhanden · 8 zu „Synthetic Trip“ hinzugefügt",
+                zh: "已导入 8 张 · 0 张已存在 · 8 张并进了「Synthetic Trip」"
+            )
         )
     }
 
     // MARK: - Words
 
+    // The app bundle can select a different language from the region's default.
+    private func expectedSummary(en: String, de: String, zh: String) -> String {
+        switch Bundle.main.preferredLocalizations.first {
+        case "zh-Hans": zh
+        case "de": de
+        default: en
+        }
+    }
+
     func testTheSummarySaysHowManyJoinedWhichChapters() {
         let first: SameTripJoin.Joined = joinedRecord(chapterID: "a", name: "Synthetic A", photoIDs: ["1", "2"])
         let second: SameTripJoin.Joined = joinedRecord(chapterID: "b", name: "Synthetic B", photoIDs: ["3"])
         XCTAssertNil(FolderImportStatusRows.joinedPart([]))
-        XCTAssertEqual(FolderImportStatusRows.joinedPart([first]), "2 of them joined “Synthetic A”")
-        XCTAssertEqual(FolderImportStatusRows.joinedPart([first, second]), "3 of them joined 2 chapters")
-        XCTAssertEqual(PhotosImportStatusRows.finishedText(importedCount: 5, skippedCount: 1, joined: []), "5 imported · 1 already present")
+        XCTAssertEqual(
+            FolderImportStatusRows.joinedPart([first]),
+            expectedSummary(
+                en: "2 of them joined “Synthetic A”",
+                de: "davon 2 zu „Synthetic A“ hinzugefügt",
+                zh: "其中 2 张并进了「Synthetic A」"
+            )
+        )
+        XCTAssertEqual(
+            FolderImportStatusRows.joinedPart([first, second]),
+            expectedSummary(
+                en: "3 of them joined 2 chapters",
+                de: "davon 3 zu 2 Kapiteln hinzugefügt",
+                zh: "其中 3 张并进了 2 个篇章"
+            )
+        )
+        XCTAssertEqual(
+            PhotosImportStatusRows.finishedText(importedCount: 5, skippedCount: 1, joined: []),
+            expectedSummary(
+                en: "5 imported · 1 already present",
+                de: "5 importiert · 1 bereits vorhanden",
+                zh: "已导入 5 张 · 1 张已存在"
+            )
+        )
         XCTAssertEqual(
             PhotosImportStatusRows.finishedText(importedCount: 5, skippedCount: 1, joined: [first]),
-            "5 imported · 1 already present · 2 joined “Synthetic A”"
+            expectedSummary(
+                en: "5 imported · 1 already present · 2 joined “Synthetic A”",
+                de: "5 importiert · 1 bereits vorhanden · 2 zu „Synthetic A“ hinzugefügt",
+                zh: "已导入 5 张 · 1 张已存在 · 2 张并进了「Synthetic A」"
+            )
         )
         XCTAssertEqual(
             PhotosImportStatusRows.finishedText(importedCount: 5, skippedCount: 1, joined: [first, second]),
-            "5 imported · 1 already present · 3 joined 2 chapters"
+            expectedSummary(
+                en: "5 imported · 1 already present · 3 joined 2 chapters",
+                de: "5 importiert · 1 bereits vorhanden · 3 zu 2 Kapiteln hinzugefügt",
+                zh: "已导入 5 张 · 1 张已存在 · 3 张并进了 2 个篇章"
+            )
         )
 
         // Several folders: the joins follow on their own, so they don't read
@@ -616,11 +662,19 @@ final class SameTripImportTests: XCTestCase {
         XCTAssertEqual(line.imported.count, 2)
         XCTAssertEqual(
             FolderImportStatusRows.summary(line.imported, count: line.importedCount, alreadyThere: 0, joined: line.joined),
-            "Imported 8 photos: 5 from “Weekend”, 3 from “Camera” · 2 joined “Synthetic A”"
+            expectedSummary(
+                en: "Imported 8 photos: 5 from “Weekend”, 3 from “Camera” · 2 joined “Synthetic A”",
+                de: "8 Fotos importiert: 5 aus „Weekend“, 3 aus „Camera“ · 2 zu „Synthetic A“ hinzugefügt",
+                zh: "导入了 8 张：「Weekend」5 张，「Camera」3 张 · 2 张并进了「Synthetic A」"
+            )
         )
         XCTAssertEqual(
             FolderImportStatusRows.summary(Array(line.imported.suffix(1)), count: 3, alreadyThere: 0, joined: [first]),
-            "Imported 3 photos, 2 of them joined “Synthetic A”"
+            expectedSummary(
+                en: "Imported 3 photos, 2 of them joined “Synthetic A”",
+                de: "3 Fotos importiert, davon 2 zu „Synthetic A“ hinzugefügt",
+                zh: "导入了 3 张，其中 2 张并进了「Synthetic A」"
+            )
         )
     }
 
@@ -817,8 +871,7 @@ final class SameTripImportTests: XCTestCase {
 
     private func makeDecisions() throws -> UserDefaults {
         let name = "Moments-SameTripImportTests-\(UUID().uuidString)"
-        let defaults: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        let defaults: UserDefaults = try XCTUnwrap(temporaryDefaults(name))
         return defaults
     }
 }

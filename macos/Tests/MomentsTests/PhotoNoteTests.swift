@@ -85,8 +85,7 @@ final class PhotoNoteTests: XCTestCase {
     /// A throwaway defaults domain, removed after the test.
     private func makeDefaults() throws -> UserDefaults {
         let name = "PhotoNoteTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        let defaults = try XCTUnwrap(temporaryDefaults(name))
         return defaults
     }
 

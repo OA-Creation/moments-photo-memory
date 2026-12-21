@@ -30,7 +30,7 @@ final class PeopleScreenshotTests: XCTestCase {
     /// only be moved by the items themselves. Returns the suite name for cleanup.
     private func currentDefaults() throws -> (defaults: UserDefaults, suiteName: String) {
         let suiteName = "PeopleScreenshotTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
         defaults.set(PeopleScanStore.groupingVersion, forKey: PeopleScanStore.groupingVersionKey)
         return (defaults, suiteName)
     }
@@ -38,7 +38,6 @@ final class PeopleScreenshotTests: XCTestCase {
     /// a) A screenshot with no scan record is not pending work.
     func testScreenshotWithoutScanRecordIsNotPendingWork() async throws {
         let (defaults, suiteName) = try currentDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let context = container.mainContext
@@ -55,7 +54,6 @@ final class PeopleScreenshotTests: XCTestCase {
     /// Control for a): a normal photo without a record is still pending work.
     func testNormalPhotoWithoutScanRecordIsStillPendingWork() async throws {
         let (defaults, suiteName) = try currentDefaults()
-        defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let context = container.mainContext

@@ -34,7 +34,7 @@ final class TripCorrectionLogTests: XCTestCase {
     override func setUp() {
         super.setUp()
         suiteName = "TripCorrectionLogTests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
+        defaults = temporaryDefaults(suiteName)
         logURL = FileManager.default.temporaryDirectory
             .appending(path: "trip-corrections-\(UUID().uuidString).jsonl")
         TripCorrectionRecorder.log = TripCorrectionLog(fileURL: logURL)
@@ -50,7 +50,6 @@ final class TripCorrectionLogTests: XCTestCase {
             GeocodeFileCache.result(for: coordinate)?.countryName
         }
         container = nil
-        defaults.removePersistentDomain(forName: suiteName)
         if let logURL {
             try? FileManager.default.removeItem(at: logURL)
         }

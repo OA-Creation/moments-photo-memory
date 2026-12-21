@@ -14,11 +14,10 @@ final class AppIdentityMigrationTests: XCTestCase {
 
     override func setUpWithError() throws {
         suiteName = "AppIdentityMigrationTests-\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults = try XCTUnwrap(temporaryDefaults(suiteName))
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
         defaults = nil
     }
 
@@ -105,6 +104,24 @@ final class AppIdentityMigrationTests: XCTestCase {
 
         XCTAssertNil(source)
         XCTAssertNil(defaults.object(forKey: "x"))
+    }
+
+    func testUnitTestHostNeverReadsLegacyPreferencesOrProbesThePreviewStore() {
+        let id = AppIdentityMigration.unitTestHostID
+        let source = AppIdentityMigration.importLegacyPreferences(into: defaults, ownDomain: id) { _ in
+            XCTFail("The test host must never read a legacy domain")
+            return nil
+        }
+        XCTAssertNil(source)
+        XCTAssertNil(defaults.object(forKey: AppIdentityMigration.importedFromKey))
+
+        defaults.set("Moments", forKey: AppIdentityMigration.storeFolderKey)
+        let folder = AppIdentityMigration.storeFolderName(bundleIdentifier: id, defaults: defaults) { _ in
+            XCTFail("The test host must never look for a real library")
+            return false
+        }
+        XCTAssertEqual(folder, "Moments Unit Tests")
+        XCTAssertEqual(defaults.string(forKey: AppIdentityMigration.storeFolderKey), "Moments")
     }
 
     func testReleaseBuildAdoptsThePreviewLibrary() {
@@ -200,8 +217,7 @@ final class AppIdentityMigrationTests: XCTestCase {
         // A second suite stands in for the preview build's domain, read the
         // way the app reads it: through persistentDomain(forName:).
         let legacyName: String = "AppIdentityMigrationTests-legacy-\(UUID().uuidString)"
-        let legacy: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: legacyName))
-        defer { legacy.removePersistentDomain(forName: legacyName) }
+        let legacy: UserDefaults = try XCTUnwrap(temporaryDefaults(legacyName))
         legacy.setPersistentDomain(["trip.cover": "photo-a"], forName: legacyName)
         let reader: (String) -> [String: Any]? = { (domain: String) -> [String: Any]? in
             domain == "org.example.Moments.peoplepreview" ? legacy.persistentDomain(forName: legacyName) : nil

@@ -24,8 +24,7 @@ final class PhoneYearRecapR4Tests: XCTestCase {
 
     func testDecJanHintShowsOnShelfOnlyAndRespectsDismissalPerYear() {
         let suiteName = "test.phone.recap.hint.\(UUID().uuidString)"
-        let store = UserDefaults(suiteName: suiteName)!
-        defer { store.removePersistentDomain(forName: suiteName) }
+        let store = temporaryDefaults(suiteName)!
 
         let available: Set<Int> = [2025, 2026]
 

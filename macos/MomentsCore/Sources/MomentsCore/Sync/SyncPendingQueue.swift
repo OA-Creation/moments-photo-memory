@@ -31,6 +31,37 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
     private var entries: [SyncRecordKey: SyncPendingChange] = [:]
     private var nextSequence = 1
 
+    /// An unresolved first write is evidence, never a transport operation.
+    /// Optional so queues written before this field still decode.
+    struct FirstWrite: Equatable, Sendable, Codable {
+        let sequence: Int
+        let anchor: SyncRecordKey?
+        let digest: UInt64
+
+        // A retry can read a new payload even under the same queue sequence.
+        // Keep distinct earlier versions, never the words or asset bytes.
+        struct Version: Hashable, Sendable, Codable {
+            let anchor: SyncRecordKey?
+            let digest: UInt64
+        }
+        var earlier: Set<Version>?
+        var removalRefused: Bool?
+
+        func retry(sequence: Int, anchor: SyncRecordKey?, digest: UInt64) -> Self {
+            var versions = earlier ?? []
+            versions.insert(Version(anchor: self.anchor, digest: self.digest))
+            versions.remove(Version(anchor: anchor, digest: digest))
+            return Self(sequence: sequence, anchor: anchor, digest: digest,
+                        earlier: versions.isEmpty ? nil : versions)
+        }
+
+        func matches(anchor: SyncRecordKey?, digest: UInt64) -> Bool {
+            (self.anchor == anchor && self.digest == digest)
+                || earlier?.contains(Version(anchor: anchor, digest: digest)) == true
+        }
+    }
+    var exitedWrites: [SyncRecordKey: FirstWrite]?
+
     public init() {}
 
     public var count: Int { entries.count }
@@ -95,5 +126,6 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
     /// Forget everything, for example after the person signs out of iCloud.
     public mutating func removeAll() {
         entries.removeAll()
+        exitedWrites = nil
     }
 }

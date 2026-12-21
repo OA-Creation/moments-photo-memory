@@ -16,11 +16,10 @@ final class PhoneBackgroundTests: XCTestCase {
 
     override func setUp() async throws {
         suiteName = "PhoneBackgroundTests-\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults = try XCTUnwrap(temporaryDefaults(suiteName))
     }
 
     override func tearDown() async throws {
-        defaults.removePersistentDomain(forName: suiteName)
         for folder in folders { try? FileManager.default.removeItem(at: folder) }
         folders = []
     }

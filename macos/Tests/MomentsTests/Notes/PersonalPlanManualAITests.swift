@@ -21,11 +21,10 @@ final class PersonalPlanManualAITests: XCTestCase {
     override func setUp() {
         super.setUp()
         suiteName = "PersonalPlanManualAITests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
+        defaults = temporaryDefaults(suiteName)
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
         container = nil
         super.tearDown()
     }
@@ -549,8 +548,7 @@ final class PersonalPlanManualAITests: XCTestCase {
 
     private func makeThrowawayDefaults() throws -> UserDefaults {
         let name = "PersonalPlanManualAITests.sub.\(UUID().uuidString)"
-        let suite = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { suite.removePersistentDomain(forName: name) }
+        let suite = try XCTUnwrap(temporaryDefaults(name))
         return suite
     }
 

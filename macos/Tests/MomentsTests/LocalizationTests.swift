@@ -19,8 +19,7 @@ final class LocalizationTests: XCTestCase {
 
     func testLanguageChoiceIsStoredForThisAppOnly() throws {
         let suite = "MomentsTests.AppLanguage.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
 
         XCTAssertEqual(AppLanguage.chosen(in: defaults, domain: suite), .system)
         AppLanguage.choose(.german, in: defaults)

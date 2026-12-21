@@ -560,7 +560,7 @@ final class LibraryPinchPerfTests: XCTestCase {
                 throw failure
             }
         }
-        let reminderDefaults = UserDefaults(suiteName: "LibraryPinchPerfTests.ai.\(UUID().uuidString)")!
+        let reminderDefaults = temporaryDefaults("LibraryPinchPerfTests.ai.\(UUID().uuidString)")!
         let savedAIEnabled = AISettings.store.object(forKey: AISettings.enabledKey)
         AISettings.store.set(true, forKey: AISettings.enabledKey)
         defer {
@@ -1229,8 +1229,7 @@ final class LibraryPinchPerfTests: XCTestCase {
     /// bi-directionally synchronized.
     func testUnrelatedUserDefaultsWriteDoesNotInvalidateLaunchOrFilterState() {
         let suiteName = "moments.test.defaults-isolation.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         let launch = LibraryLaunchDefaultsState(defaults: defaults)
         let filters = LibraryFilterState(defaults: defaults)

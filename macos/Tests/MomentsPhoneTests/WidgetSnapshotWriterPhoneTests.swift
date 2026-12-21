@@ -13,8 +13,7 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let suiteName = "moments-phone-widget-tests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
 
         let writer = WidgetSnapshotWriter(
             containerURL: tempRoot,
@@ -145,8 +144,7 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("moments-phone-coord-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
         let suiteName = "moments-phone-coord-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
 
         let writer = WidgetSnapshotWriter(containerURL: tempRoot, defaults: defaults, defaultsSuiteName: suiteName, reloadTimelines: { counter.inc() })
         let coord = WidgetSnapshotCoordinator(writer: writer, authorNamesDefaults: defaults, now: { now }, calendar: { cal }, thumbnailLoader: { _ in nil })
@@ -170,8 +168,7 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
             .appendingPathComponent("moments-phone-bg-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
         let suiteName = "moments-phone-bg-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
 
         final class Probe: @unchecked Sendable {
             private let lock = NSLock()
@@ -237,8 +234,7 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
             .appendingPathComponent("moments-phone-bg-exp-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: expRoot) }
         let expSuite = "moments-phone-bg-exp-\(UUID().uuidString)"
-        let expDefaults = try XCTUnwrap(UserDefaults(suiteName: expSuite))
-        defer { expDefaults.removePersistentDomain(forName: expSuite) }
+        let expDefaults = try XCTUnwrap(temporaryDefaults(expSuite))
         let expProbe = Probe()
         let expWriter = WidgetSnapshotWriter(
             containerURL: expRoot, defaults: expDefaults, defaultsSuiteName: expSuite,
@@ -309,8 +305,7 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
             .appendingPathComponent("moments-phone-bg-overlap-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: overlapRoot) }
         let overlapSuite = "moments-phone-bg-overlap-\(UUID().uuidString)"
-        let overlapDefaults = try XCTUnwrap(UserDefaults(suiteName: overlapSuite))
-        defer { overlapDefaults.removePersistentDomain(forName: overlapSuite) }
+        let overlapDefaults = try XCTUnwrap(temporaryDefaults(overlapSuite))
         let overlapProbe = Probe()
         let overlapWriter = WidgetSnapshotWriter(
             containerURL: overlapRoot, defaults: overlapDefaults, defaultsSuiteName: overlapSuite,
@@ -389,8 +384,7 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         // 1. Optimistic fast-open (owner == lastSeen == mark-A) followed by CloudKit answering mark-B (.otherAccount):
         //    must stop coordinator, wipe Account A's snapshot/thumbnails, and block foreground/background/save rewrites.
         let suite1 = "moments-phone-acct-1-\(UUID().uuidString)"
-        let defaults1 = try XCTUnwrap(UserDefaults(suiteName: suite1))
-        defer { defaults1.removePersistentDomain(forName: suite1) }
+        let defaults1 = try XCTUnwrap(temporaryDefaults(suite1))
         defaults1.set("mark-A", forKey: PhoneAccount.lastSeenKey)
         let lib1 = try makeOwnedLibrary(name: "lib1", owner: "mark-A", defaults: defaults1, memoryID: "acctA-m1", secret: "ACCOUNT_A_SECRET_1")
         let writer1 = WidgetSnapshotWriter(
@@ -454,8 +448,7 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         // 2. Mid-session connected session switches account via handleForeignAccountDetected(mark:):
         //    must clear active Account A snapshot and block further refreshes.
         let suite2 = "moments-phone-acct-2-\(UUID().uuidString)"
-        let defaults2 = try XCTUnwrap(UserDefaults(suiteName: suite2))
-        defer { defaults2.removePersistentDomain(forName: suite2) }
+        let defaults2 = try XCTUnwrap(temporaryDefaults(suite2))
         defaults2.set("mark-A", forKey: PhoneAccount.lastSeenKey)
         let lib2 = try makeOwnedLibrary(name: "lib2", owner: "mark-A", defaults: defaults2, memoryID: "acctA-m2", secret: "ACCOUNT_A_SECRET_2")
         let writer2 = WidgetSnapshotWriter(
@@ -491,8 +484,7 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
 
         // 3. Launch library move-aside (library.apply(.moveAside)) must clear prior Account A App Group snapshot immediately.
         let suite3 = "moments-phone-acct-3-\(UUID().uuidString)"
-        let defaults3 = try XCTUnwrap(UserDefaults(suiteName: suite3))
-        defer { defaults3.removePersistentDomain(forName: suite3) }
+        let defaults3 = try XCTUnwrap(temporaryDefaults(suite3))
         defaults3.set("mark-B", forKey: PhoneAccount.lastSeenKey)
         let lib3 = try makeOwnedLibrary(name: "lib3", owner: "mark-A", defaults: defaults3, memoryID: "acctA-m3", secret: "ACCOUNT_A_SECRET_3")
         let writer3 = WidgetSnapshotWriter(
@@ -531,8 +523,7 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
 
         // 1. Silent-push cold launch: openHoldingOn must await widget refresh BEFORE ending UIBackgroundTask.
         let suite1 = "moments-phone-push-1-\(UUID().uuidString)"
-        let defaults1 = try XCTUnwrap(UserDefaults(suiteName: suite1))
-        defer { defaults1.removePersistentDomain(forName: suite1) }
+        let defaults1 = try XCTUnwrap(temporaryDefaults(suite1))
         let writer1 = WidgetSnapshotWriter(
             containerURL: root.appendingPathComponent("push-ok", isDirectory: true),
             defaults: defaults1, defaultsSuiteName: suite1, reloadTimelines: {}
@@ -601,8 +592,7 @@ final class WidgetSnapshotWriterPhoneTests: XCTestCase {
         }
         let expProbe = ExpProbe()
         let suite2 = "moments-phone-push-2-\(UUID().uuidString)"
-        let defaults2 = try XCTUnwrap(UserDefaults(suiteName: suite2))
-        defer { defaults2.removePersistentDomain(forName: suite2) }
+        let defaults2 = try XCTUnwrap(temporaryDefaults(suite2))
         let writer2 = WidgetSnapshotWriter(
             containerURL: root.appendingPathComponent("push-exp", isDirectory: true),
             defaults: defaults2, defaultsSuiteName: suite2, reloadTimelines: { expProbe.incReload() }

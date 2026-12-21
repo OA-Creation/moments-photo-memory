@@ -13,12 +13,10 @@ final class PeopleScanStoreReleaseTests: XCTestCase {
     override func setUp() {
         super.setUp()
         suiteName = "PeopleScanStoreReleaseTests.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults = temporaryDefaults(suiteName)
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
         defaults = nil
         suiteName = ""
         super.tearDown()

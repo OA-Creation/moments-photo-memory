@@ -23,17 +23,15 @@ final class MacPrivateChapterNameTests: XCTestCase {
         tempRoot = base.appendingPathComponent("Moments-MacPrivateName-\(id)", isDirectory: true)
         precondition(tempRoot.standardizedFileURL.path.hasPrefix(base.path), "Temp dir must stay inside temporaryDirectory")
         defaultsSuiteName = "com.momentsphotomemory.tests.privname.\(id)"
-        defaults = UserDefaults(suiteName: defaultsSuiteName)
+        defaults = temporaryDefaults(defaultsSuiteName)
         authorSuiteName = "com.momentsphotomemory.tests.privname.authors.\(id)"
-        authorDefaults = UserDefaults(suiteName: authorSuiteName)
+        authorDefaults = temporaryDefaults(authorSuiteName)
     }
 
     override func tearDown() {
         SharingController.current = previousSharing
         LibraryFilterOptionsCache.resetForTests()
         if let tempRoot { try? FileManager.default.removeItem(at: tempRoot) }
-        if let defaultsSuiteName { defaults?.removePersistentDomain(forName: defaultsSuiteName) }
-        if let authorSuiteName { authorDefaults?.removePersistentDomain(forName: authorSuiteName) }
         defaults = nil
         authorDefaults = nil
         tempRoot = nil

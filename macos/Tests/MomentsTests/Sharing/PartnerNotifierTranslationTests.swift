@@ -14,14 +14,21 @@ final class PartnerNotifierTranslationTests: XCTestCase {
         tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("Moments-NotifierTranslationTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         suiteName = "com.moments.tests.partner-notifier-translation.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults = temporaryDefaults(suiteName)!
     }
 
     override func tearDownWithError() throws {
-        defaults.removePersistentDomain(forName: suiteName)
         if let tempRoot { try? FileManager.default.removeItem(at: tempRoot) }
         try super.tearDownWithError()
+    }
+
+    // The app language determines the notification text independently of the translation target.
+    private func expectedText(en: String, de: String, zh: String) -> String {
+        switch Bundle.main.preferredLocalizations.first {
+        case "zh-Hans": zh
+        case "de": de
+        default: en
+        }
     }
 
     private func makeBridge(engine: any TranslationEngine) -> TranslationSyncBridge {
@@ -41,7 +48,15 @@ final class PartnerNotifierTranslationTests: XCTestCase {
         let contents = await PartnerNotifier.prepareContents(
             for: [.single(arrival)], partner: "Sam", defaults: defaults, timeout: .seconds(1), bridge: bridge
         )
-        XCTAssertEqual(contents, [PartnerNotifier.Content(title: "Sam wrote a memory", body: "今天在湖边散步非常开心。", memoryID: "mem-1")])
+        XCTAssertEqual(contents, [PartnerNotifier.Content(
+            title: expectedText(
+                en: "Sam wrote a memory",
+                de: "Sam hat eine Erinnerung geschrieben",
+                zh: "Sam 写了一条回忆"
+            ),
+            body: "今天在湖边散步非常开心。",
+            memoryID: "mem-1"
+        )])
         XCTAssertEqual(engine.batchCallCount, 1)
 
         // Repeat hits L0 TranslationCache with zero additional engine calls.
@@ -101,7 +116,11 @@ final class PartnerNotifierTranslationTests: XCTestCase {
         let contents = await PartnerNotifier.prepareContents(
             for: [.single(arrival)], partner: "Lukas", defaults: defaults, timeout: .seconds(1), bridge: bridge
         )
-        XCTAssertEqual(contents.first?.title, "Lukas wrote a memory")
+        XCTAssertEqual(contents.first?.title, expectedText(
+            en: "Lukas wrote a memory",
+            de: "Lukas hat eine Erinnerung geschrieben",
+            zh: "Lukas 写了一条回忆"
+        ))
         let body = contents.first?.body ?? ""
         XCTAssertTrue(body.contains("Lukas") && body.contains("小满"))
         XCTAssertFalse(body.contains("WRONG-LUKAS") || body.contains("WRONG-NICK"))
@@ -124,7 +143,11 @@ final class PartnerNotifierTranslationTests: XCTestCase {
         let longEngine = T5StubEngine { _ in String(repeating: "在湖边喝咖啡看夕阳", count: 30) + "\n第二行" }
         let longBridge = makeBridge(engine: longEngine)
         let summary = await PartnerNotifier.prepareContents(for: [.summary(count: 6)], partner: "Sam", defaults: defaults, bridge: longBridge)
-        XCTAssertEqual(summary.first?.body, "Open Moments to see them.")
+        XCTAssertEqual(summary.first?.body, expectedText(
+            en: "Open Moments to see them.",
+            de: "Öffne Moments, um sie anzusehen.",
+            zh: "打开 Moments 查看。"
+        ))
         XCTAssertEqual(longEngine.batchCallCount, 0)
 
         let shortened = await PartnerNotifier.translatedBody(for: "Heute haben wir am See einen langen Spaziergang gemacht.", defaults: defaults, bridge: longBridge)
@@ -217,7 +240,11 @@ final class PartnerNotifierTranslationTests: XCTestCase {
             for: [.single(arrival)], partner: "Lina", defaults: defaults, bridge: bridge
         )
         XCTAssertEqual(contents, [PartnerNotifier.Content(
-            title: "Lina shared a photo",
+            title: expectedText(
+                en: "Lina shared a photo",
+                de: "Lina hat ein Foto geteilt",
+                zh: "Lina分享了一张照片"
+            ),
             body: "海边晚霞把整条街染暖了。",
             memoryID: nil,
             dailyMomentID: "dm-tr-1"

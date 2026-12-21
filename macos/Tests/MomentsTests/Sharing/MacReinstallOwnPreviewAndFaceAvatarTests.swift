@@ -232,7 +232,7 @@ final class MacReinstallOwnPreviewAndFaceAvatarTests: XCTestCase {
         photos.status = .authorized
         photos.cloudToLocal = ["cloud-rebind-xyz": "mac-local-xyz"]
 
-        let defaults = UserDefaults(suiteName: "MacReinstallTests-\(UUID().uuidString)")!
+        let defaults = temporaryDefaults("MacReinstallTests-\(UUID().uuidString)")!
         let controller = PhotosImportController(importer: PhotosImporter(source: photos), userDefaults: defaults)
         controller.configure(container: container)
 

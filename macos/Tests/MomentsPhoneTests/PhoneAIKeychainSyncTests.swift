@@ -10,8 +10,7 @@ import XCTest
 final class PhoneAIKeychainSyncTests: XCTestCase {
     private func makeDefaults() throws -> UserDefaults {
         let name = "PhoneAIKeychainSyncTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        let defaults = try XCTUnwrap(temporaryDefaults(name))
         return defaults
     }
 

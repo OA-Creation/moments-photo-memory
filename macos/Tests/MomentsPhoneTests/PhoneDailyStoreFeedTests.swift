@@ -11,19 +11,15 @@ import XCTest
 @MainActor
 final class PhoneDailyStoreFeedTests: XCTestCase {
     private var tempFolders: [URL] = []
-    private var suites: [String] = []
 
     override func tearDown() async throws {
         for folder in tempFolders { try? FileManager.default.removeItem(at: folder) }
-        for suite in suites { UserDefaults().removePersistentDomain(forName: suite) }
         tempFolders = []
-        suites = []
     }
 
     private func makeIsolatedDefaults() -> UserDefaults {
         let suite = "moments.test.daily.\(UUID().uuidString)"
-        suites.append(suite)
-        return UserDefaults(suiteName: suite)!
+        return temporaryDefaults(suite)!
     }
 
     private func makeTempPreviews() throws -> SharedPreviewFiles {
