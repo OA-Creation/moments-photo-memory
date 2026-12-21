@@ -329,7 +329,7 @@ final class PhoneBlindBoxPart2Tests: XCTestCase {
 
     // MARK: - Writer-Side AI Organize Guard (Mac PR #743 Must-Fix #4 Parity)
 
-    func testFinishWritingAndRetryDoNotSendSealedOwnMemoryToAIWhileWaitingForPartner() throws {
+    func testFinishWritingAndRetryDoNotSendSealedOwnMemoryToAIWhileWaitingForPartner() async throws {
         let (_, context, store) = try makeInMemoryStore()
         let now = Date(timeIntervalSince1970: 1_732_200_000)
 
@@ -391,10 +391,11 @@ final class PhoneBlindBoxPart2Tests: XCTestCase {
         ))
 
         let spy = SpyNoteOrganizer()
+        let notes = PhotoNoteService(makeOrganizers: { [spy] })
         let actions = PhoneActions(
             store: store,
             context: context,
-            notes: PhotoNoteService(makeOrganizers: { [spy] })
+            notes: notes
         )
 
         // Flag ON on sealed own memory waiting for partner: finishWriting saves locally
@@ -421,6 +422,11 @@ final class PhoneBlindBoxPart2Tests: XCTestCase {
         XCTAssertTrue(actions.finishWriting(for: photoWaiting.id, ritualsEnabled: false))
         let notesFlagOff = (try? context.fetch(FetchDescriptor<PhotoNote>())) ?? []
         XCTAssertTrue(notesFlagOff.contains(where: { $0.mediaID == photoWaiting.id }))
+
+        // The service still fetches and saves after the spy returns. Keep the
+        // in-memory container alive until both allowed requests have settled.
+        while !notes.runningNoteIDs.isEmpty { await Task.yield() }
+        XCTAssertEqual(spy.calls.count, 2)
     }
 
     // MARK: - Gap 5: Recent Feed ("What's new"), "On This Day", and Read-State Persistence
