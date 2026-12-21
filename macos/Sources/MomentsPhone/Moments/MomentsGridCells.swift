@@ -24,14 +24,14 @@ final class MomentsPhotoTileView: UIView {
 
     private let surface = UIView()
     private let imageView = UIImageView()
-    private let failedOverlay = UIView()
-    private let failedIcon = UIImageView()
-    private let retryButton = UIButton(type: .system)
-    private let selectionWash = UIView()
-    private let heart = UIImageView()
-    private let writerDot = MomentsWriterDotView()
-    private let mediaBadge = MomentsMediaBadgeView()
-    private let selectionBadge = MomentsSelectionBadgeView()
+    // Collection cells and both pinch layers reuse these views once installed.
+    // Insert in the original stacking order, whichever state arrives first.
+    private var failure: (overlay: UIView, icon: UIImageView, retry: UIButton)?
+    private var selectionWash: UIView?
+    private var heart: UIImageView?
+    private var writerDot: MomentsWriterDotView?
+    private var mediaBadge: MomentsMediaBadgeView?
+    private var selectionBadge: MomentsSelectionBadgeView?
 
     private(set) var photoID: String?
     private(set) var tier: MomentsGridZoomTier = .defaultTier
@@ -61,6 +61,17 @@ final class MomentsPhotoTileView: UIView {
         imageView.clipsToBounds = true
         surface.addSubview(imageView)
 
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (tile: MomentsPhotoTileView, _: UITraitCollection) in
+            if let heart = tile.heart { Self.dropShadow(on: heart, opacity: 0.45, radius: 2) }
+            tile.updateSelectionWashColor()
+            tile.updateFailedColors()
+        }
+    }
+
+    private func installFailureControls() {
+        let failedOverlay = UIView()
+        let failedIcon = UIImageView()
+        let retryButton = UIButton(type: .system)
         failedOverlay.isHidden = true
         failedOverlay.isUserInteractionEnabled = true
         failedIcon.image = UIImage(systemName: "arrow.clockwise.icloud")
@@ -91,30 +102,13 @@ final class MomentsPhotoTileView: UIView {
         retryButton.accessibilityIdentifier = "phone.tile.retry"
         retryButton.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
         failedOverlay.addSubview(retryButton)
-        surface.addSubview(failedOverlay)
-
-        selectionWash.isHidden = true
-        surface.addSubview(selectionWash)
-
-        heart.image = UIImage(systemName: "heart.fill")
-        heart.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption2)
-        heart.tintColor = .white
-        addSubview(heart)
-        addSubview(writerDot)
-        addSubview(mediaBadge)
-        selectionBadge.isHidden = true
-        addSubview(selectionBadge)
-        Self.dropShadow(on: heart, opacity: 0.45, radius: 2)
-        updateSelectionWashColor()
-        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (tile: MomentsPhotoTileView, _: UITraitCollection) in
-            Self.dropShadow(on: tile.heart, opacity: 0.45, radius: 2)
-            tile.updateSelectionWashColor()
-            tile.updateFailedColors()
-        }
+        surface.insertSubview(failedOverlay, aboveSubview: imageView)
+        failure = (failedOverlay, failedIcon, retryButton)
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard isShowingFailedState, !isSelecting, !retryButton.isHidden, bounds.contains(point) else {
+        guard isShowingFailedState, !isSelecting, let (failedOverlay, _, retryButton) = failure,
+              !retryButton.isHidden, bounds.contains(point) else {
             return nil
         }
         // Expand invisible hit target to 44×44 pt (`PhoneMetrics.control`) so
@@ -130,6 +124,7 @@ final class MomentsPhotoTileView: UIView {
     }
 
     private func updateFailedColors() {
+        guard let (_, failedIcon, retryButton) = failure else { return }
         failedIcon.tintColor = UIColor(Paper.muted)
         var config = retryButton.configuration
         config?.baseBackgroundColor = UIColor(Paper.raised)
@@ -192,21 +187,42 @@ final class MomentsPhotoTileView: UIView {
         surface.layer.cornerRadius = Self.tileCornerRadius(for: tier)
         layer.cornerCurve = .continuous
         layer.cornerRadius = Self.tileCornerRadius(for: tier)
-        heart.isHidden = !(tier.showsFavoriteHeart && photo.isFavorite)
-        if tier.showsWriterDot, let writers = photo.writers {
-            writerDot.isHidden = false
-            writerDot.writers = writers
-        } else {
-            writerDot.isHidden = true
+        let favorite = tier.showsFavoriteHeart && photo.isFavorite
+        if favorite, heart == nil {
+            let icon = UIImageView()
+            icon.image = UIImage(systemName: "heart.fill")
+            icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption2)
+            icon.tintColor = .white
+            insertSubview(icon, aboveSubview: surface)
+            Self.dropShadow(on: icon, opacity: 0.45, radius: 2)
+            heart = icon
         }
-        if tier.showsMediaBadge {
-            let duration: Double? = tier.showsMediaDurationText ? actions?.mediaDuration(for: photo.id) : nil
-            let isLive: Bool = actions?.isLivePhoto(for: photo.id) ?? false
-            hasMediaBadge = photo.isVideo || isLive
-            mediaBadge.show(isVideo: photo.isVideo, duration: duration, isLivePhoto: isLive)
+        heart?.isHidden = !favorite
+        if tier.showsWriterDot, let writers = photo.writers {
+            if writerDot == nil {
+                let dot = MomentsWriterDotView()
+                insertSubview(dot, aboveSubview: heart ?? surface)
+                writerDot = dot
+            }
+            writerDot?.isHidden = false
+            writerDot?.writers = writers
         } else {
-            hasMediaBadge = false
-            mediaBadge.show(isVideo: false, duration: nil, isLivePhoto: false)
+            writerDot?.isHidden = true
+        }
+        let duration: Double? = tier.showsMediaDurationText ? actions?.mediaDuration(for: photo.id) : nil
+        let isLive = tier.showsMediaBadge && (actions?.isLivePhoto(for: photo.id) ?? false)
+        hasMediaBadge = tier.showsMediaBadge && (photo.isVideo || isLive)
+        if hasMediaBadge {
+            if mediaBadge == nil {
+                let badge = MomentsMediaBadgeView()
+                if let selectionBadge {
+                    insertSubview(badge, belowSubview: selectionBadge)
+                } else {
+                    addSubview(badge)
+                }
+                mediaBadge = badge
+            }
+            mediaBadge?.show(isVideo: photo.isVideo, duration: duration, isLivePhoto: isLive)
         }
         setSelectionState(isSelecting: isSelecting, isSelected: isSelected)
         refreshPicture()
@@ -228,18 +244,32 @@ final class MomentsPhotoTileView: UIView {
         self.isSelecting = isSelecting
         self.isTileSelected = isSelected
         let showSelected: Bool = isSelecting && isSelected
-        selectionWash.isHidden = !showSelected
-        selectionBadge.isHidden = !showSelected
+        if showSelected, selectionBadge == nil {
+            let wash = UIView()
+            surface.addSubview(wash)
+            selectionWash = wash
+            updateSelectionWashColor()
+            let badge = MomentsSelectionBadgeView()
+            addSubview(badge)
+            selectionBadge = badge
+            setNeedsLayout()
+        }
+        selectionWash?.isHidden = !showSelected
+        selectionBadge?.isHidden = !showSelected
         // Hide the bottom-trailing media badge when the selection checkmark
         // occupies that corner, matching Apple Photos.
-        mediaBadge.isHidden = !hasMediaBadge || showSelected
+        let hideMedia = !hasMediaBadge || showSelected
+        if let mediaBadge, mediaBadge.isHidden != hideMedia {
+            mediaBadge.isHidden = hideMedia
+            setNeedsLayout()
+        }
         updateFailedState()
     }
 
     private func updateSelectionWashColor() {
         let isDark: Bool = traitCollection.userInterfaceStyle == .dark
         let alpha: CGFloat = isDark ? 0.18 : 0.26
-        selectionWash.backgroundColor = UIColor(Paper.printPaper).resolvedColor(with: traitCollection).withAlphaComponent(alpha)
+        selectionWash?.backgroundColor = UIColor(Paper.printPaper).resolvedColor(with: traitCollection).withAlphaComponent(alpha)
     }
 
     static func tileCornerRadius(for tier: MomentsGridZoomTier) -> CGFloat {
@@ -379,9 +409,10 @@ final class MomentsPhotoTileView: UIView {
     private func updateFailedState() {
         let showFailed: Bool = loadFailed && imageView.image == nil
         isShowingFailedState = showFailed
-        failedOverlay.isHidden = !showFailed
+        if showFailed, failure == nil { installFailureControls() }
+        failure?.overlay.isHidden = !showFailed
         let showRetryPill: Bool = showFailed && !isSelecting && (tier == .oneColumn || tier == .threeColumns)
-        retryButton.isHidden = !showRetryPill
+        failure?.retry.isHidden = !showRetryPill
         isUserInteractionEnabled = showRetryPill
         if showFailed {
             setNeedsLayout()
@@ -423,12 +454,20 @@ final class MomentsPhotoTileView: UIView {
 
     // MARK: Layout
 
+    // A reused plain tile often gets another layout pass at the same size.
+    // Keep measuring visible text, symbols and retry controls on trait changes.
+    private var lastPlainBounds: CGRect?
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        surface.frame = bounds
-        imageView.frame = surface.bounds
-        failedOverlay.frame = surface.bounds
-        if !failedOverlay.isHidden {
+        let plain = heart == nil && writerDot == nil && selectionBadge == nil
+            && mediaBadge == nil && !isShowingFailedState
+        if plain, lastPlainBounds == bounds { return }
+        lastPlainBounds = plain ? bounds : nil
+        if surface.frame != bounds { surface.frame = bounds }
+        if imageView.frame != surface.bounds { imageView.frame = surface.bounds }
+        if let (failedOverlay, failedIcon, retryButton) = failure, !failedOverlay.isHidden {
+            failedOverlay.frame = surface.bounds
             let iconSize = failedIcon.sizeThatFits(surface.bounds.size)
             if retryButton.isHidden {
                 failedIcon.frame = CGRect(
@@ -456,33 +495,43 @@ final class MomentsPhotoTileView: UIView {
                 )
             }
         }
-        selectionWash.frame = surface.bounds
-        let inset: CGFloat = tier == .fiveColumns ? 4 : 6
-        heart.sizeToFit()
-        heart.frame.origin = CGPoint(x: bounds.width - inset - heart.bounds.width, y: inset)
-
-        let dotPadding: CGFloat = tier == .fiveColumns ? 5 : 8
-        let dotSide = MomentsWriterDotView.side
-        writerDot.transform = .identity
-        writerDot.frame = CGRect(x: dotPadding, y: bounds.height - dotPadding - dotSide, width: dotSide, height: dotSide)
-        writerDot.transform = tier == .fiveColumns ? CGAffineTransform(scaleX: 0.8, y: 0.8) : .identity
-
-        let badge: CGSize = mediaBadge.sizeThatFits(bounds.size)
-        mediaBadge.frame = CGRect(
-            x: bounds.width - MomentsMediaBadgeView.margin - badge.width,
-            y: bounds.height - MomentsMediaBadgeView.margin - badge.height,
-            width: badge.width,
-            height: badge.height
-        )
-
-        let checkSide: CGFloat = MomentsSelectionBadgeView.side(for: tier)
-        let checkInset: CGFloat = MomentsSelectionBadgeView.inset(for: tier)
-        selectionBadge.frame = CGRect(
-            x: bounds.width - checkInset - checkSide,
-            y: bounds.height - checkInset - checkSide,
-            width: checkSide,
-            height: checkSide
-        )
+        if let selectionWash, selectionWash.frame != surface.bounds { selectionWash.frame = surface.bounds }
+        if let heart {
+            let inset: CGFloat = tier == .fiveColumns ? 4 : 6
+            heart.sizeToFit()
+            heart.frame.origin = CGPoint(x: bounds.width - inset - heart.bounds.width, y: inset)
+        }
+        if let writerDot {
+            let dotPadding: CGFloat = tier == .fiveColumns ? 5 : 8
+            let dotSide = MomentsWriterDotView.side
+            let center = CGPoint(x: dotPadding + dotSide / 2, y: bounds.height - dotPadding - dotSide / 2)
+            let size = CGSize(width: dotSide, height: dotSide)
+            let transform = tier == .fiveColumns ? CGAffineTransform(scaleX: 0.8, y: 0.8) : .identity
+            if writerDot.bounds.size != size { writerDot.bounds.size = size }
+            if writerDot.center != center { writerDot.center = center }
+            if writerDot.transform != transform { writerDot.transform = transform }
+        }
+        if let mediaBadge {
+            let badge: CGSize = mediaBadge.sizeThatFits(bounds.size)
+            let frame = CGRect(
+                x: bounds.width - MomentsMediaBadgeView.margin - badge.width,
+                y: bounds.height - MomentsMediaBadgeView.margin - badge.height,
+                width: badge.width,
+                height: badge.height
+            )
+            if mediaBadge.frame != frame { mediaBadge.frame = frame }
+        }
+        if let selectionBadge {
+            let checkSide: CGFloat = MomentsSelectionBadgeView.side(for: tier)
+            let checkInset: CGFloat = MomentsSelectionBadgeView.inset(for: tier)
+            let frame = CGRect(
+                x: bounds.width - checkInset - checkSide,
+                y: bounds.height - checkInset - checkSide,
+                width: checkSide,
+                height: checkSide
+            )
+            if selectionBadge.frame != frame { selectionBadge.frame = frame }
+        }
     }
 }
 
@@ -537,8 +586,12 @@ final class MomentsSelectionBadgeView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var laidOutBounds: CGRect?
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard laidOutBounds != bounds else { return }
+        laidOutBounds = bounds
         let box: CGRect = bounds
         ring.path = UIBezierPath(ovalIn: box).cgPath
         let stroke: CGFloat = box.width <= 15 ? 1.2 : 1.6
@@ -591,8 +644,12 @@ final class MomentsWriterDotView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var laidOutBounds: CGRect?
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard laidOutBounds != bounds else { return }
+        laidOutBounds = bounds
         let box: CGRect = bounds
         ring.path = UIBezierPath(ovalIn: box.insetBy(dx: -2, dy: -2)).cgPath
         fill.path = UIBezierPath(ovalIn: box).cgPath
@@ -755,7 +812,7 @@ final class MomentsPhotoCell: UICollectionViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        tile.frame = contentView.bounds
+        if tile.frame != contentView.bounds { tile.frame = contentView.bounds }
     }
 
     func applySelectionAccessibility(isSelecting: Bool, isSelected: Bool) {
