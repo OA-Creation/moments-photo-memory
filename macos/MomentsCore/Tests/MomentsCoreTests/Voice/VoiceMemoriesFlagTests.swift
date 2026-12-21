@@ -5,8 +5,7 @@ import XCTest
 final class VoiceMemoriesFlagTests: XCTestCase {
     func testFlagDefaultsFalseAndSupportsUserDefaultsOverrides() {
         let suiteName = "com.moments.tests.voice-memories-flag.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         XCTAssertEqual(VoiceMemoriesFlag.defaultsKey, "MomentsVoiceMemories")
         XCTAssertEqual(VoiceMemoriesFlag.launchArgumentKey, "-MomentsVoiceMemories")
@@ -31,8 +30,7 @@ final class VoiceMemoriesFlagTests: XCTestCase {
 
     func testLaunchArgumentOverrideTakesPrecedenceOverDefaults() {
         let suiteName = "com.moments.tests.voice-memories-flag-args.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         XCTAssertNil(VoiceMemoriesFlag.launchArgumentOverride(in: ["Moments"]))
         XCTAssertNil(VoiceMemoriesFlag.launchArgumentOverride(in: ["Moments", "-MomentsVoiceMemories"]))

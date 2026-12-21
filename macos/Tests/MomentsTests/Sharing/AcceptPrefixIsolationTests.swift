@@ -35,8 +35,7 @@ final class AcceptPrefixIsolationTests: XCTestCase {
 
     func testDailyCirclesFlagDefaultsOnAndSupportsIsolatedOverrides() throws {
         let suiteName = "AcceptPrefixIsolationTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
 
         XCTAssertTrue(DailyCirclesFlag.defaultEnabled, "dailyCircles must default on")
         XCTAssertTrue(DailyCirclesFlag.isEnabled, "dailyCircles must default on")

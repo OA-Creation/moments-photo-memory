@@ -27,8 +27,7 @@ final class PhotoKitAssetSourceSharedTests: XCTestCase {
         let source = PhotoKitAssetSource(imageRequester: nil, access: access)
         let importer = PhotosImporter(source: source)
         let suite = "Moments-PhotoKitIsolation-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
         let controller = PhotosImportController(importer: importer, userDefaults: defaults)
         controller.configure(container: try MomentsPersistence.makeContainer(inMemory: true))
         await controller.catchUpAtLaunch()

@@ -52,8 +52,7 @@ final class WritingAIPayloadPrivacyTests: XCTestCase {
         )
 
         let defaultsName = "WritingAIPayloadPrivacyTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        addTeardownBlock { defaults.removePersistentDomain(forName: defaultsName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(defaultsName))
 
         let notes = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: defaults)
         let session = try PhoneSession.openInMemory(
@@ -185,8 +184,7 @@ final class WritingAIPayloadPrivacyTests: XCTestCase {
             memoryScope: "photo"
         )))
         let defaultsName = "WritingAISettleUndoTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        addTeardownBlock { defaults.removePersistentDomain(forName: defaultsName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(defaultsName))
 
         let notes = PhotoNoteService(makeOrganizers: { [organizer] }, defaults: defaults)
         let session = try PhoneSession.openInMemory(
@@ -239,8 +237,7 @@ final class WritingAIPayloadPrivacyTests: XCTestCase {
 
     func testAINotSetUpDropsNoteAndFailuresMatchMacWording() async throws {
         let defaultsName = "WritingAINotSetUpTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        addTeardownBlock { defaults.removePersistentDomain(forName: defaultsName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(defaultsName))
 
         // 1. No model set up (no key): same as Mac — note is dropped cleanly, own memory stays saved.
         let unconfigured = PhotoNoteService(

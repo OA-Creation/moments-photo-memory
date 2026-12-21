@@ -342,8 +342,7 @@ final class UnreadableFilesImportTests: XCTestCase {
 
     private func makeController(_ container: ModelContainer) throws -> ImportController {
         let name: String = "Moments-UnreadableFilesImportTests-\(UUID().uuidString)"
-        let defaults: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        let defaults: UserDefaults = try XCTUnwrap(temporaryDefaults(name))
         let controller = ImportController(userDefaults: defaults, makeImporter: { () -> FolderImporter in UnreadableFilesImportTests.makeImporter() })
         controller.configure(container: container, startsBackgroundWork: false)
         return controller

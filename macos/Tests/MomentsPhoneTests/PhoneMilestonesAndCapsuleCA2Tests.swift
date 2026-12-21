@@ -19,9 +19,7 @@ final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
 
     private func makeSuite() -> UserDefaults {
         let suiteName = "moments.ca2.tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
         return defaults
     }
 

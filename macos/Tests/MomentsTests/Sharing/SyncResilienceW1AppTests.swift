@@ -374,8 +374,7 @@ final class SyncResilienceW1AppTests: XCTestCase {
     @MainActor
     func testLibraryBackupPreservesAndRestoresAuthorNamesOnCurrentSchema() throws {
         let suiteName = "moments-w1-author-names-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
 
         let location = LibraryLocation(
             storeURL: folder.appending(path: "Moments.store"),
@@ -392,8 +391,7 @@ final class SyncResilienceW1AppTests: XCTestCase {
 
         // Restore onto a fresh defaults domain (simulating a new Mac).
         let targetSuiteName = "moments-w1-author-names-target-\(UUID().uuidString)"
-        let targetDefaults = try XCTUnwrap(UserDefaults(suiteName: targetSuiteName))
-        defer { targetDefaults.removePersistentDomain(forName: targetSuiteName) }
+        let targetDefaults = try XCTUnwrap(temporaryDefaults(targetSuiteName))
 
         try LibraryBackup.scheduleRestore(from: backup, location: location)
         let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: targetDefaults, now: t0.addingTimeInterval(600)))

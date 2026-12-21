@@ -10,14 +10,13 @@ final class MediaCacheBudgetP11Tests: XCTestCase {
 
     override func setUpWithError() throws {
         suiteName = "moments.p11.cachebudget.\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults = try XCTUnwrap(temporaryDefaults(suiteName))
         tempFolder = FileManager.default.temporaryDirectory
             .appendingPathComponent("MediaCacheBudgetP11Tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempFolder, withIntermediateDirectories: true)
     }
 
     override func tearDownWithError() throws {
-        defaults.removePersistentDomain(forName: suiteName)
         try? FileManager.default.removeItem(at: tempFolder)
     }
 

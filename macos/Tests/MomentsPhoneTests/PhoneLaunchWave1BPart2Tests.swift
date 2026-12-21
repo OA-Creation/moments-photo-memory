@@ -13,13 +13,8 @@ import XCTest
 @MainActor
 final class PhoneLaunchWave1BPart2Tests: XCTestCase {
     private var folders: [URL] = []
-    private var suiteNames: [String] = []
 
     override func tearDown() async throws {
-        for suite in suiteNames {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        suiteNames = []
         for folder in folders {
             try? FileManager.default.removeItem(at: folder)
         }
@@ -470,8 +465,7 @@ final class PhoneLaunchWave1BPart2Tests: XCTestCase {
 
     private func makeDefaults() throws -> UserDefaults {
         let name = "PhoneLaunchWave1BPart2Tests-\(UUID().uuidString)"
-        suiteNames.append(name)
-        return try XCTUnwrap(UserDefaults(suiteName: name))
+        return try XCTUnwrap(temporaryDefaults(name))
     }
 
     private func temporaryFolder(_ label: String) -> URL {

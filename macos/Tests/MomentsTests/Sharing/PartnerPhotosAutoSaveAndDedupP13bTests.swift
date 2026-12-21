@@ -583,8 +583,7 @@ final class PartnerPhotosAutoSaveAndDedupP13bTests: XCTestCase {
 
         // 5b) MediaCacheBudget picker state & Option 2 Default-ON toggle.
         let suiteName = "moments.p13b.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
 
         XCTAssertTrue(PartnerPhotosAutoSaveController.readEnabled(from: defaults), "Option 2 must default ON")
         XCTAssertEqual(MediaCacheBudget.current(in: defaults), .gb1)

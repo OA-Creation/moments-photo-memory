@@ -23,7 +23,6 @@ import XCTest
 @MainActor
 final class PhoneDataAndSyncHardeningW6bTests: XCTestCase {
     private var folders: [URL] = []
-    private var suites: [String] = []
     private var wasReplicaEnabled = false
 
     override func setUp() async throws {
@@ -33,10 +32,6 @@ final class PhoneDataAndSyncHardeningW6bTests: XCTestCase {
 
     override func tearDown() async throws {
         PhotoReplica.isEnabled = wasReplicaEnabled
-        for suite in suites {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        suites.removeAll()
         for folder in folders {
             try? FileManager.default.removeItem(at: folder)
         }
@@ -52,8 +47,7 @@ final class PhoneDataAndSyncHardeningW6bTests: XCTestCase {
 
     private func makeIsolatedDefaults() -> UserDefaults {
         let name = "moments.test.w6b.\(UUID().uuidString)"
-        suites.append(name)
-        return UserDefaults(suiteName: name)!
+        return temporaryDefaults(name)!
     }
 
     private func makeSyntheticJPEGData(width: Int = 120, height: Int = 120) throws -> Data {

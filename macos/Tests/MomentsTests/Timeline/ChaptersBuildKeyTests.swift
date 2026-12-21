@@ -22,7 +22,7 @@ final class ChaptersBuildKeyTests: XCTestCase {
     override func setUp() {
         super.setUp()
         suiteName = "ChaptersBuildKeyTests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
+        defaults = temporaryDefaults(suiteName)
         // Renames and trip edits record corrections: to a temporary log,
         // never the app's own.
         logURL = FileManager.default.temporaryDirectory
@@ -40,7 +40,6 @@ final class ChaptersBuildKeyTests: XCTestCase {
             GeocodeFileCache.result(for: coordinate)?.countryName
         }
         try? FileManager.default.removeItem(at: logURL)
-        defaults.removePersistentDomain(forName: suiteName)
         container = nil
         super.tearDown()
     }

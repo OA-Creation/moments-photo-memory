@@ -9,8 +9,7 @@ import XCTest
 final class AIAdaptiveReasoningSettingsTests: XCTestCase {
     private func makeDefaults() throws -> UserDefaults {
         let name = "AIAdaptiveReasoningSettingsTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        let defaults = try XCTUnwrap(temporaryDefaults(name))
         return defaults
     }
 

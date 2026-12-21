@@ -207,12 +207,10 @@ final class TranslationCoordinatorTests: XCTestCase {
             .appendingPathComponent("Moments-TranslationCoordinatorTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         suiteName = "com.moments.tests.translation-coordinator.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults = temporaryDefaults(suiteName)!
     }
 
     override func tearDownWithError() throws {
-        defaults.removePersistentDomain(forName: suiteName)
         if let tempRoot {
             try? FileManager.default.removeItem(at: tempRoot)
         }

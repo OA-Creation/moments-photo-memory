@@ -72,8 +72,7 @@ final class LibraryFilterPeopleAndDateTests: XCTestCase {
 
     func testFilterStateTogglePersonAndDateQuickPresets() throws {
         let suiteName = "moments.test.fc2.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
 
         let state = LibraryFilterState(defaults: defaults)
         let calendar = makeCalendar()

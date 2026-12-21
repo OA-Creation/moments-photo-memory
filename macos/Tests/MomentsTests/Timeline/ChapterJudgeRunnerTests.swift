@@ -34,11 +34,10 @@ final class ChapterJudgeRunnerTests: XCTestCase {
     override func setUp() {
         super.setUp()
         suiteName = "ChapterJudgeRunnerTests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
+        defaults = temporaryDefaults(suiteName)
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
         container = nil
         super.tearDown()
     }

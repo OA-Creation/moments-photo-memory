@@ -31,7 +31,7 @@ final class TestDataIsolationGuardTests: XCTestCase {
                 TestDataIsolationGuard.assertSafeFileURL(url, purpose: "unit-test-real-url")
             }
             TestDataIsolationGuard.assertSafeUserDefaults(.standard, purpose: "unit-test-standard-defaults")
-            let isolatedDefaults = UserDefaults(suiteName: "test-suite-\(UUID().uuidString)")!
+            let isolatedDefaults = temporaryDefaults("test-suite-\(UUID().uuidString)")!
             TestDataIsolationGuard.assertSafeUserDefaults(
                 isolatedDefaults,
                 suiteName: "com.momentsphotomemory.Moments",
@@ -54,8 +54,7 @@ final class TestDataIsolationGuardTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let suiteName = "moments-guard-safe-\(UUID().uuidString)"
-        let isolatedDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { isolatedDefaults.removePersistentDomain(forName: suiteName) }
+        let isolatedDefaults = try XCTUnwrap(temporaryDefaults(suiteName))
 
         var failures: [String] = []
         try TestDataIsolationGuard.withFailureHandler({ message, _, _ in

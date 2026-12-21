@@ -111,6 +111,7 @@ targets:
     platform: macOS
     sources:
       - path: Tests/MomentsTests
+      - path: MomentsCore/Tests/MomentsCoreTests/TestDefaults.swift
     dependencies:
       - target: Moments
     preBuildScripts:
@@ -220,6 +221,7 @@ targets:
     platform: iOS
     sources:
       - path: Tests/MomentsPhoneTests
+      - path: MomentsCore/Tests/MomentsCoreTests/TestDefaults.swift
       - path: Sources/MomentsShareExtension/ShareExtensionImageProcessor.swift
     dependencies:
       - target: MomentsPhone

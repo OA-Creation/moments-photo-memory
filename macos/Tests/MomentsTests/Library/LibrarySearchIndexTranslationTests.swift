@@ -20,14 +20,12 @@ final class LibrarySearchIndexTranslationTests: XCTestCase {
             .appendingPathComponent("Moments-SearchTranslationTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         suiteName = "com.moments.tests.search-translation.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults = temporaryDefaults(suiteName)!
     }
 
     override func tearDown() async throws {
         TranslationSearchFeeder.shared.resetForTests()
         await LibrarySearchIndex.resetAndWaitForReadsForTests()
-        defaults.removePersistentDomain(forName: suiteName)
         if let tempRoot { try? FileManager.default.removeItem(at: tempRoot) }
         container = nil
     }

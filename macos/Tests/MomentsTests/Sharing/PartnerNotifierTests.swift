@@ -242,8 +242,7 @@ final class PartnerNotifierTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let suiteName = "com.moments.tests.partner-notifier-post.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
         TranslationSettings.setAutoTranslateEnabled(false, in: defaults)
 
         let bridge = TranslationSyncBridge(
@@ -322,8 +321,7 @@ final class PartnerNotifierTests: XCTestCase {
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let suiteName = "com.moments.tests.partner-notifier-sealed.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         let stubEngine = T5StubEngine { _ in "Should never translate sealed memory" }
         let bridge = TranslationSyncBridge(

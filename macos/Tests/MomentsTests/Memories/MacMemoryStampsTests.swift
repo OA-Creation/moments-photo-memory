@@ -13,8 +13,7 @@ final class MacMemoryStampsTests: XCTestCase {
 
     func testCoupleRitualsFlagDefaultsOnAndHonorsOverrides() {
         let suiteName = "org.example.MomentsTests.CoupleRitualsFlag.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         XCTAssertTrue(CoupleRitualsFlag.defaultEnabled)
         XCTAssertTrue(CoupleRitualsFlag.isEnabled(in: defaults))
@@ -434,8 +433,7 @@ final class MacMemoryStampsTests: XCTestCase {
 
         // 2. inFlightPartnerName honors configured partner name instead of hardcoding empty strings.
         let suiteName = "org.example.MomentsTests.InFlightPartnerName.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         XCTAssertEqual(
             PhotoInfoPanel.inFlightPartnerName(defaults: defaults),

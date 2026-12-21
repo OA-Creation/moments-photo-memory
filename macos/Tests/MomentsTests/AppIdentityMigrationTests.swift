@@ -14,11 +14,10 @@ final class AppIdentityMigrationTests: XCTestCase {
 
     override func setUpWithError() throws {
         suiteName = "AppIdentityMigrationTests-\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults = try XCTUnwrap(temporaryDefaults(suiteName))
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
         defaults = nil
     }
 
@@ -218,8 +217,7 @@ final class AppIdentityMigrationTests: XCTestCase {
         // A second suite stands in for the preview build's domain, read the
         // way the app reads it: through persistentDomain(forName:).
         let legacyName: String = "AppIdentityMigrationTests-legacy-\(UUID().uuidString)"
-        let legacy: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: legacyName))
-        defer { legacy.removePersistentDomain(forName: legacyName) }
+        let legacy: UserDefaults = try XCTUnwrap(temporaryDefaults(legacyName))
         legacy.setPersistentDomain(["trip.cover": "photo-a"], forName: legacyName)
         let reader: (String) -> [String: Any]? = { (domain: String) -> [String: Any]? in
             domain == "org.example.Moments.peoplepreview" ? legacy.persistentDomain(forName: legacyName) : nil
