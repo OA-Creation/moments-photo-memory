@@ -149,15 +149,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         case zoneDeleted
     }
 
-    private final class PartnerTripsBox {
+    final class PartnerTripsBox {
         var othersTrips: Set<String> = []
     }
 
-    private final class SharedCatchUpGate: @unchecked Sendable {
+    final class SharedCatchUpGate: @unchecked Sendable {
         var suppressOwnerSharedTrips = false
     }
 
-    private final class ZoneSlot {
+    final class ZoneSlot {
         let instanceID = UUID()
         let kind: ZoneSlotKind
         var space: SyncSpace { kind.space }
@@ -417,12 +417,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private let voiceMemoriesEnabledProvider: @Sendable () -> Bool
     private let scaleEnabledProvider: @Sendable () -> Bool
     private var slots: [ZoneSlot]
-    private var slotsByZoneID: [CKRecordZone.ID: ZoneSlot]
+    private(set) var slotsByZoneID: [CKRecordZone.ID: ZoneSlot]
     private var zoneIDByKind: [ZoneSlotKind: CKRecordZone.ID]
-    private var engine: CKSyncEngine?
+    private(set) var engine: CKSyncEngine?
     /// This engine stopped and forgot its sync state: whatever was still
     /// under way when that happened writes nothing back into the emptied folder.
-    private var forgotten = false
+    private(set) var forgotten = false
     private var onStatus: (@Sendable (Status) -> Void)?
     private var onSpaceStatus: (@Sendable (SyncSpace, Status) -> Void)?
     private var onZoneStatus: (@Sendable (CKRecordZone.ID, ZoneSlotKind, Status) -> Void)?
@@ -466,7 +466,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private let externalOtherZoneHoldsByZoneID = OSAllocatedUnfairLock<(@Sendable (CKRecordZone.ID, SyncRecordKey) -> Bool)?>(initialState: nil)
     private var onZoneMembershipChanged: (@Sendable (SyncSpace, Set<SyncRecordKey>) -> Void)?
     private var onZoneMembershipChangedByZone: (@Sendable (CKRecordZone.ID, ZoneSlotKind, Set<SyncRecordKey>) -> Void)?
-    private var fetchedBatches = 0
+    private(set) var fetchedBatches = 0
     private var ownZoneRemotelyDeletedCount = 0
     private var handlingOwnZoneRemoteDeletion = false
     private var ownZoneDeletedInCurrentFetch = false
@@ -508,16 +508,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var troubleRetry: Task<Void, Never>?
     private var troubleRetryNumber = 0
     private var directReading = false
-    private var ownerExitRetry: Task<Void, Never>?
-    private var ownerExitRetryGeneration: UInt64 = 0
-    private var ownerExitRetryFailures = 0
-    private var ownerExitRetryAfter: Date?
-    private var ownerExitRetryKeys: Set<String> = []
-    private var directReadSharedGate = ZoneDirectReadGate(minimumGap: 0, maxHold: ZoneDirectReadGate.maxWaitSeconds)
+    var ownerExitRetry: Task<Void, Never>?
+    var ownerExitRetryGeneration: UInt64 = 0
+    var ownerExitRetryFailures = 0
+    var ownerExitRetryAfter: Date?
+    var ownerExitRetryKeys: Set<String> = []
+    private(set) var directReadSharedGate = ZoneDirectReadGate(minimumGap: 0, maxHold: ZoneDirectReadGate.maxWaitSeconds)
     private var directReadBatchPolicy = ZoneDirectRead.BatchThrottlePolicy()
     private var batchedDirectReadWasTokenTake: [CKRecordZone.ID: Bool] = [:]
     private var batchedDirectReadSlotIDs: [CKRecordZone.ID: (id: UUID, reads: UInt64)] = [:]
-    private var engineGeneration: UInt64 = 0
+    private(set) var engineGeneration: UInt64 = 0
     #if DEBUG
     private var testDirectReadHandler: ((CKRecordZone.ID, Int) async -> Error?)?
     private var testDirectReadSleep: ((TimeInterval) async -> Void)?
@@ -532,7 +532,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var inSyncNowPass = false
     private var startedFromSavedState = false
     private var engineFetching = false
-    private var sentBatches = 0
+    private(set) var sentBatches = 0
     /// The engine's own context, so the app can tell its saves (fetched
     /// changes) from the person's edits.
     nonisolated let contextID: ObjectIdentifier
@@ -830,7 +830,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         )
     }
 
-    private var isDailyCirclesEnabled: Bool {
+    var isDailyCirclesEnabled: Bool {
         dailyCirclesEnabledProvider()
     }
 
@@ -842,7 +842,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         voiceMemoriesEnabledProvider()
     }
 
-    private var isScaleEnabled: Bool {
+    var isScaleEnabled: Bool {
         scaleEnabledProvider()
     }
 
@@ -850,7 +850,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot(kind: .partnerShared) ?? slots.first
     }
 
-    private var sharedSlot: ZoneSlot? {
+    var sharedSlot: ZoneSlot? {
         slot(kind: .partnerShared)
     }
 
@@ -2094,7 +2094,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Rejects cross-zone inbound daily records and flag-disabled own-zone
     /// recipient-binding records before they can enter `slot.state.base` or
     /// overwrite/link against local rows.
-    private func inboundRecordMatchesSlot(_ record: SyncRecord, slot: ZoneSlot) -> Bool {
+    func inboundRecordMatchesSlot(_ record: SyncRecord, slot: ZoneSlot) -> Bool {
         let wireID = record.fields[SyncSchema.idField]?.stringValue ?? record.id
         if !isCoupleRitualsEnabled {
             if record.type.isCoupleRitualType { return false }
@@ -2649,7 +2649,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return self.engine === engine
     }
 
-    private func readRecords(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
+    func readRecords(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
         #if DEBUG
         if database == nil, testFakeEngineActive, let backend = testFakeSyncBackend {
             return try await backend.fetchRecords(ids: ids)
@@ -2657,144 +2657,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         #endif
         guard let database else { return [:] }
         return try await database.records(for: ids)
-    }
-
-    /// Unlike incremental pages, this read also finds a replacement whose
-    /// fetch token advanced before the owner changed the selection.
-    private func verifyOwnerExits() async {
-        guard scope == .privateDatabase, let slot = sharedSlot, !slot.phonePushOnly,
-              !slot.coordinator.unresolvedExitReads().isEmpty else { return }
-        guard canRunDirectRead, slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion,
-              slot.directReadGate.isReady(now: directReadNow()),
-              !isDailyCirclesEnabled || directReadSharedGate.isReady(now: directReadNow()) else {
-            scheduleOwnerExitRetry(for: slot)
-            return
-        }
-        let reads = slot.coordinator.unresolvedExitReads().filter { slot.inFlight[$0.recordName] == nil }
-        let startEngine = engine
-        let generation = engineGeneration
-        for start in stride(from: 0, to: reads.count, by: 100) {
-            let batch = reads[start...].prefix(100)
-            let ids = batch.map { CKRecord.ID(recordName: $0.recordName, zoneID: slot.zoneID) }
-            let batches = (fetchedBatches, sentBatches)
-            let results: [CKRecord.ID: Result<CKRecord, Error>]
-            do {
-                results = try await readRecords(ids)
-            } catch {
-                recordOwnerExitFailure(error, slot: slot)
-                return
-            }
-            guard canContinueDirectRead(engineAtStart: startEngine, generationAtStart: generation),
-                  slotsByZoneID[slot.zoneID] === slot, batches == (fetchedBatches, sentBatches),
-                  slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion else { return }
-            for (read, id) in zip(batch, ids) {
-                guard slot.inFlight[read.recordName] == nil, let result = results[id] else { continue }
-                switch result {
-                case .success(let ckRecord):
-                    guard ckRecord.recordID == id, isReadable(ckRecord, in: slot),
-                          let record = CloudKitRecordCoding.syncRecord(
-                            from: ckRecord, expectedSpace: slot.space, storeAsset: { url, _, _ in
-                                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
-                                return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count,
-                                                    pixelWidth: 0, pixelHeight: 0)
-                            }), inboundRecordMatchesSlot(record, slot: slot) else { continue }
-                    slot.coordinator.verifiedExit(read, record: record,
-                        systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord),
-                        recordChangeTag: isScaleEnabled ? ckRecord.recordChangeTag : nil)
-                case .failure(let error):
-                    if (error as? CKError)?.code == .unknownItem {
-                        slot.coordinator.verifiedExit(read, record: nil, systemFields: nil)
-                    } else {
-                        recordOwnerExitFailure(error, slot: slot)
-                    }
-                }
-            }
-            if saveLocal() { mirrorPendingIntoEngine(for: slot) }
-        }
-        if slot.coordinator.unresolvedExitReads().isEmpty {
-            ownerExitRetryFailures = 0
-            ownerExitRetryAfter = nil
-            ownerExitRetryKeys = []
-            ownerExitRetry?.cancel()
-            ownerExitRetry = nil
-        } else {
-            scheduleOwnerExitRetry(for: slot)
-        }
-    }
-
-    private func recordOwnerExitFailure(_ error: Error, slot: ZoneSlot) {
-        ownerExitRetryFailures += 1
-        if let ckError = error as? CKError {
-            let retryAfter = (ckError.userInfo[CKErrorRetryAfterKey] as? NSNumber)?.doubleValue
-            if ckError.code == .requestRateLimited || ckError.code == .zoneBusy || retryAfter != nil {
-                let wait = max(15, retryAfter ?? 30)
-                slot.directReadGate.wait(wait, now: directReadNow())
-                ownerExitRetryAfter = max(ownerExitRetryAfter ?? .distantPast, directReadNow().addingTimeInterval(wait))
-            }
-            if ckError.code == .networkUnavailable || ckError.code == .notAuthenticated {
-                ownerExitRetry?.cancel()
-                ownerExitRetry = nil
-                return
-            }
-        }
-        scheduleOwnerExitRetry(for: slot)
-    }
-
-    private func scheduleOwnerExitRetry(for slot: ZoneSlot) {
-        guard scope == .privateDatabase, !slot.phonePushOnly, !forgotten else { return }
-        let keys = Set(slot.coordinator.unresolvedExitReads().map(\.recordName))
-        guard !keys.isEmpty else {
-            ownerExitRetry?.cancel()
-            ownerExitRetry = nil
-            ownerExitRetryKeys = []
-            ownerExitRetryFailures = 0
-            ownerExitRetryAfter = nil
-            return
-        }
-        if keys != ownerExitRetryKeys {
-            ownerExitRetry?.cancel()
-            ownerExitRetry = nil
-            ownerExitRetryKeys = keys
-            ownerExitRetryFailures = 0
-            ownerExitRetryAfter = nil
-        }
-        guard ownerExitRetry == nil else { return }
-        let now = directReadNow()
-        let deadline = max(slot.directReadGate.notBefore, directReadSharedGate.notBefore)
-        let backoff = min(900.0, 15.0 * pow(2.0, Double(min(ownerExitRetryFailures, 6))))
-        let retryDeadline = max(deadline, ownerExitRetryAfter ?? .distantPast)
-        let delay = max(backoff, retryDeadline.timeIntervalSince(now))
-        let generation = engineGeneration
-        ownerExitRetryGeneration = generation
-        ownerExitRetry = Task { [weak self] in
-            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-            guard !Task.isCancelled, let self else { return }
-            await self.ownerExitRetryFired(generation: generation)
-        }
-    }
-
-    private func cancelOwnerExitRetry(resetBackoff: Bool) {
-        ownerExitRetry?.cancel()
-        ownerExitRetry = nil
-        if resetBackoff {
-            ownerExitRetryFailures = 0
-            ownerExitRetryAfter = nil
-            ownerExitRetryKeys = []
-        }
-    }
-
-    private func ownerExitRetryFired(generation: UInt64) async {
-        guard ownerExitRetryGeneration == generation,
-              engineGeneration == generation, !forgotten,
-              canRunDirectRead,
-              let slot = sharedSlot, !slot.phonePushOnly,
-              !slot.state.isZonePendingDeletion, slot.formats?.needsUpdate != true,
-              !slot.coordinator.unresolvedExitReads().isEmpty else {
-            ownerExitRetry = nil
-            return
-        }
-        ownerExitRetry = nil
-        await verifyOwnerExits()
     }
 
     private var anySlotFormatsWaitForARead: Bool {
@@ -4248,7 +4110,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return engine != nil && database != nil && !forgotten
     }
 
-    private var canRunDirectRead: Bool {
+    var canRunDirectRead: Bool {
         hasActiveEngineForDirectRead && !engineFetching
     }
 
@@ -4259,7 +4121,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         engine === engineAtStart && engineGeneration == generationAtStart
     }
 
-    private func canContinueDirectRead(
+    func canContinueDirectRead(
         engineAtStart: CKSyncEngine?,
         generationAtStart: UInt64
     ) -> Bool {
@@ -4268,7 +4130,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             && isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart)
     }
 
-    private func directReadNow() -> Date {
+    func directReadNow() -> Date {
         #if DEBUG
         return testDirectReadNow?() ?? .now
         #else
@@ -5087,7 +4949,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         zoneReadToTheEnd(for: slot, fromStart: !startedFromSavedState && !slot.fetchedSinceStart)
     }
 
-    private func isReadable(_ ckRecord: CKRecord, in slot: ZoneSlot) -> Bool {
+    func isReadable(_ ckRecord: CKRecord, in slot: ZoneSlot) -> Bool {
         guard let formats = slot.formats else { return true }
         return formats.admits(format: CloudKitRecordCoding.format(of: ckRecord))
     }
@@ -5276,7 +5138,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         #endif
     }
 
-    private func mirrorPendingIntoEngine(for slot: ZoneSlot) {
+    func mirrorPendingIntoEngine(for slot: ZoneSlot) {
         if let engine {
             mirrorPendingIntoEngine(slots: [slot], on: engine)
             return
@@ -5895,25 +5757,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         testDirectReadHandler = handler
     }
 
-    func testScheduleOwnerExitRetry() -> Bool {
-        guard let sharedSlot else { return false }
-        scheduleOwnerExitRetry(for: sharedSlot)
-        return ownerExitRetry != nil
-    }
-
-    func testRunOwnerExitRetryNow() async {
-        ownerExitRetry?.cancel()
-        await ownerExitRetryFired(generation: ownerExitRetryGeneration)
-    }
-
-    func testOwnerExitRetryState() -> (scheduled: Bool, failures: Int, delay: TimeInterval) {
-        let now = directReadNow()
-        let gate = max(sharedSlot?.directReadGate.notBefore ?? .distantPast, directReadSharedGate.notBefore)
-        let retry = ownerExitRetryAfter ?? .distantPast
-        let backoff = min(900, 15 * pow(2, Double(min(ownerExitRetryFailures, 6))))
-        return (ownerExitRetry != nil, ownerExitRetryFailures, max(backoff, max(gate, retry).timeIntervalSince(now)))
-    }
-
     /// Test-only helper: sets `engineFetching` to simulate an overlapping
     /// `CKSyncEngine` `.willFetchChanges` / `.didFetchChanges` cycle.
     func testSetEngineFetching(_ fetching: Bool) {
@@ -6522,7 +6365,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     @discardableResult
-    private func saveLocal() -> Bool {
+    func saveLocal() -> Bool {
         guard !forgotten else { return false }
         do {
             try saveLibrary()
