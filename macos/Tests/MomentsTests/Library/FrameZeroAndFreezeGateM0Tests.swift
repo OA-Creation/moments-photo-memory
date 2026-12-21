@@ -115,49 +115,55 @@ final class FrameZeroAndFreezeGateM0Tests: XCTestCase {
         XCTAssertFalse(gate.isInFlight)
     }
 
+    // Continuations resume synchronously, but their tasks can run in any order.
+    @MainActor
+    private final class WaiterTrace {
+        var enqueued: [UUID] = []
+        var resumed: [UUID] = []
+
+        init(_ gate: TransitionFreezeGate) {
+            gate.observeWaiter = { event in
+                switch event {
+                case .enqueued(let id): self.enqueued.append(id)
+                case .resumed(let id): self.resumed.append(id)
+                }
+            }
+        }
+    }
+
     func testFreezeGateMultiTokenOverlapAndFIFOResumeOrder() async {
         let gate = TransitionFreezeGate()
         let t1 = gate.begin(maxDuration: .seconds(5))
         let t2 = gate.begin(maxDuration: .seconds(5))
         XCTAssertTrue(gate.isInFlight)
 
-        var started = 0
-        var resumedOrder: [Int] = []
-        let w1 = Task { @MainActor in
-            started += 1
-            await gate.waitUntilSettled()
-            resumedOrder.append(1)
+        let trace = WaiterTrace(gate)
+        var completed: [Int] = []
+        let tasks = (1...3).map { number in
+            Task { @MainActor in
+                await gate.waitUntilSettled()
+                completed.append(number)
+            }
         }
-        while started < 1 { await Task.yield() }
-        let w2 = Task { @MainActor in
-            started += 1
-            await gate.waitUntilSettled()
-            resumedOrder.append(2)
-        }
-        while started < 2 { await Task.yield() }
-        let w3 = Task { @MainActor in
-            started += 1
-            await gate.waitUntilSettled()
-            resumedOrder.append(3)
-        }
-        while started < 3 { await Task.yield() }
-        await Task.yield()
-        XCTAssertEqual(resumedOrder, [])
+        while trace.enqueued.count < 3 && gate.isInFlight { await Task.yield() }
+        XCTAssertEqual(Set(trace.enqueued).count, 3)
+        XCTAssertTrue(trace.resumed.isEmpty)
+        XCTAssertTrue(completed.isEmpty)
 
         // Ending only the first token keeps the gate frozen.
         gate.end(t1)
         gate.end(t1) // Idempotent duplicate end must be a safe no-op.
         for _ in 0..<5 { await Task.yield() }
         XCTAssertTrue(gate.isInFlight)
-        XCTAssertEqual(resumedOrder, [])
+        XCTAssertTrue(trace.resumed.isEmpty)
+        XCTAssertTrue(completed.isEmpty)
 
         // Ending the last token immediately resumes all waiters in FIFO order.
         gate.end(t2)
         XCTAssertFalse(gate.isInFlight)
-        await w1.value
-        await w2.value
-        await w3.value
-        XCTAssertEqual(resumedOrder, [1, 2, 3])
+        XCTAssertEqual(trace.resumed, trace.enqueued)
+        for task in tasks { await task.value }
+        XCTAssertEqual(completed.sorted(), [1, 2, 3])
     }
 
     func testFreezeGateEndAllClearsActiveTokensAndResumesWaiters() async {
@@ -166,34 +172,31 @@ final class FrameZeroAndFreezeGateM0Tests: XCTestCase {
         _ = gate.begin(maxDuration: .seconds(5))
         XCTAssertTrue(gate.isInFlight)
 
-        var started = 0
-        var resumed: [Int] = []
-        let w1 = Task { @MainActor in
-            started += 1
-            await gate.waitUntilSettled()
-            resumed.append(1)
+        let trace = WaiterTrace(gate)
+        var completed: [Int] = []
+        let tasks = (1...2).map { number in
+            Task { @MainActor in
+                await gate.waitUntilSettled()
+                completed.append(number)
+            }
         }
-        while started < 1 { await Task.yield() }
-        let w2 = Task { @MainActor in
-            started += 1
-            await gate.waitUntilSettled()
-            resumed.append(2)
-        }
-        while started < 2 { await Task.yield() }
-        await Task.yield()
-        XCTAssertEqual(resumed, [])
+        while trace.enqueued.count < 2 && gate.isInFlight { await Task.yield() }
+        XCTAssertEqual(Set(trace.enqueued).count, 2)
+        XCTAssertTrue(trace.resumed.isEmpty)
+        XCTAssertTrue(completed.isEmpty)
 
         gate.endAll()
         XCTAssertFalse(gate.isInFlight)
-        await w1.value
-        await w2.value
-        XCTAssertEqual(resumed, [1, 2])
+        XCTAssertEqual(trace.resumed, trace.enqueued)
+        for task in tasks { await task.value }
+        XCTAssertEqual(completed.sorted(), [1, 2])
     }
 
     func testFreezeGateCancellationResumesCancelledWaiterWithoutAffectingOthers() async {
         let gate = TransitionFreezeGate()
         let token = gate.begin(maxDuration: .seconds(10))
 
+        let trace = WaiterTrace(gate)
         var cancelledWaiterFinished = false
         var activeWaiterFinished = false
 
@@ -201,15 +204,19 @@ final class FrameZeroAndFreezeGateM0Tests: XCTestCase {
             await gate.waitUntilSettled()
             cancelledWaiterFinished = true
         }
+        while trace.enqueued.isEmpty && gate.isInFlight { await Task.yield() }
         let activeTask = Task { @MainActor in
             await gate.waitUntilSettled()
             activeWaiterFinished = true
         }
-        for _ in 0..<5 { await Task.yield() }
+        while trace.enqueued.count < 2 && gate.isInFlight { await Task.yield() }
+        XCTAssertEqual(Set(trace.enqueued).count, 2)
+        XCTAssertTrue(trace.resumed.isEmpty)
 
         // Cancelling the first waiter wakes it immediately while the gate stays frozen.
         cancelledTask.cancel()
         await cancelledTask.value
+        XCTAssertEqual(trace.resumed, Array(trace.enqueued.prefix(1)))
         XCTAssertTrue(cancelledWaiterFinished)
         XCTAssertTrue(gate.isInFlight)
         XCTAssertFalse(activeWaiterFinished)
@@ -226,6 +233,7 @@ final class FrameZeroAndFreezeGateM0Tests: XCTestCase {
 
         // Ending the token wakes the remaining active waiter cleanly.
         gate.end(token)
+        XCTAssertEqual(trace.resumed, trace.enqueued)
         await activeTask.value
         XCTAssertTrue(activeWaiterFinished)
         XCTAssertFalse(gate.isInFlight)
