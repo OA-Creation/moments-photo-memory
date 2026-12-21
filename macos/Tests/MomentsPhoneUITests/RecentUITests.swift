@@ -3,7 +3,7 @@ import XCTest
 /// UI tests for the iPhone Recent tab:
 /// - Stage 1 (mock-up A2): "What's new", "Not written yet", opening a photo
 ///   from either section, and empty/unshared states on synthetic data.
-/// - Stage 2 (mock-ups A1, B4, C4, C5): people strip, day-grouped collage with
+/// - Stage 2 (mock-ups A1, B4, C4, C5): collapsed people filter, day-grouped collage with
 ///   `+3` overflow and chapter chip navigation, "Write about this day…", and
 ///   the `.limited` / `.denied` Photos permission states.
 final class RecentUITests: PhoneUITestCase {
@@ -170,11 +170,20 @@ final class RecentUITests: PhoneUITestCase {
         expect("chapters.noShared", "unshared phone did not show the no-shared-chapters view on Recent")
     }
 
-    func testRecentStage2ShowsPeopleStripDayCollageOverflowAndOpensChapter() {
+    func testRecentStage2ShowsCollapsedPeopleFilterDayCollageOverflowAndOpensChapter() {
         launch(scenario: "threeChapters", more: ["-MomentsPhonePhotosAccess", "authorized"])
         expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
-        expect("recent.people.strip", "people strip did not appear below the Recent heading")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.people.strip").firstMatch.exists,
+            "Recent people should be collapsed by default"
+        )
+        let filterButton: XCUIElement = expect("recent.people.filter.open", "people filter button did not appear")
+        XCTAssertEqual(filterButton.label, "Filter", "unfiltered Recent should show the plain Filter label")
+        filterButton.tap()
+        _ = expect("recent.people.filter.sheet", "people filter sheet did not open")
+        expect("recent.people.strip", "people strip did not appear inside the filter sheet")
         expect("recent.people.all", "trailing 'N people / All' tile did not appear in the people strip")
+        expect("recent.people.filter.close", "filter sheet close button did not appear").tap()
         XCTAssertFalse(
             app.descendants(matching: .any).matching(identifier: "recent.photos.limited").firstMatch.exists,
             "limited Photos banner must not appear when access is authorized"
@@ -193,12 +202,91 @@ final class RecentUITests: PhoneUITestCase {
         )
     }
 
+    func testRecentPeopleFilterPanelSelectionAndClearing() {
+        launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.people.strip").firstMatch.exists,
+            "people row should be hidden until Filter is opened"
+        )
+
+        let filterButton: XCUIElement = expect("recent.people.filter.open", "people filter button did not appear")
+        XCTAssertEqual(filterButton.label, "Filter", "Recent should show Filter with no active person")
+        XCTAssertEqual(
+            app.descendants(matching: .any).matching(identifier: "recent.day.heading").count,
+            2,
+            "synthetic photos should show two day groups before filtering"
+        )
+
+        filterButton.tap()
+        _ = expect("recent.people.filter.sheet", "people filter panel did not open")
+        let robin: XCUIElement = expect("recent.people.avatar.synth-person-3", "synthetic Robin avatar missing from the filter panel")
+        attachScreen("recent-people-filter-panel")
+        robin.tap()
+
+        let activeFilter: XCUIElement = expect("recent.people.filter.open", "Filter button disappeared after selecting Robin")
+        XCTAssertEqual(activeFilter.label, "Filter (1)", "one selected person should be reflected in the toolbar")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.people.filter.sheet").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "choosing a person should close the filter panel"
+        )
+        let filteredHeadings = app.descendants(matching: .any).matching(identifier: "recent.day.heading")
+        XCTAssertEqual(filteredHeadings.count, 1, "Robin's synthetic photos should narrow Recent to one day")
+        XCTAssertTrue(filteredHeadings.firstMatch.label.contains("3 photos"), "the filtered day should show only Robin's three photos")
+
+        // Selecting the same person again clears the filter.
+        activeFilter.tap()
+        _ = expect("recent.people.filter.sheet", "filter panel did not reopen for clearing")
+        expect("recent.people.avatar.synth-person-3", "selected Robin avatar missing from the filter panel").tap()
+        let clearedFilter: XCUIElement = expect("recent.people.filter.open", "Filter button disappeared after clearing Robin")
+        XCTAssertEqual(clearedFilter.label, "Filter", "reselecting the same person should clear the active filter")
+        XCTAssertEqual(
+            app.descendants(matching: .any).matching(identifier: "recent.day.heading").count,
+            2,
+            "reselecting the same person should restore both day groups"
+        )
+
+        // The selected All tile also clears an active filter and closes the panel.
+        clearedFilter.tap()
+        _ = expect("recent.people.filter.sheet", "filter panel did not open for the All clear action")
+        expect("recent.people.avatar.synth-person-3", "Robin avatar missing before the All clear action").tap()
+        expect("recent.people.filter.open", "Filter button disappeared after selecting Robin again").tap()
+        _ = expect("recent.people.filter.sheet", "filter panel did not reopen for the All clear action")
+        expect("recent.people.all", "All tile missing in the filter panel").tap()
+        let allClearedFilter: XCUIElement = expect("recent.people.filter.open", "Filter button disappeared after selecting All")
+        XCTAssertEqual(allClearedFilter.label, "Filter", "All should clear the active person filter")
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "recent.people.filter.sheet").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "selecting All while a person is active should close the panel"
+        )
+    }
+
+    func testRecentPeopleFilterButtonIsHiddenWithoutPeople() {
+        launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized", "-MomentsPhoneNoRecentPeople"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        _ = expect("recent.days.list", "day-grouped photos did not appear in stage 2")
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.people.filter.open").firstMatch.exists,
+            "Recent should not offer a people filter when there are no visible people"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.people.filter.sheet").firstMatch.exists,
+            "Recent should not show an empty people filter panel"
+        )
+    }
+
     func testRecentStage2WriteDaySavesMemory() {
         launch(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized", "-MomentsPhoneNoRecentPeople"])
         expect("recent.days.list", "day-grouped photos did not appear in stage 2")
         XCTAssertFalse(
             app.descendants(matching: .any).matching(identifier: "recent.people.strip").firstMatch.exists,
             "people strip should hide cleanly when there are no people"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.people.filter.open").firstMatch.exists,
+            "people filter button should stay hidden when there are no people"
         )
 
         let writeButton: XCUIElement = expect("recent.day.writeButton", "Write about this day button did not appear")
@@ -355,6 +443,13 @@ final class RecentUITests: PhoneUITestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+        if let shotsDir = ProcessInfo.processInfo.environment["IT1_SHOTS_DIR"], !shotsDir.isEmpty {
+            let directory = URL(fileURLWithPath: shotsDir, isDirectory: true)
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? XCUIScreen.main.screenshot().pngRepresentation.write(
+                to: directory.appendingPathComponent("\(name).png")
+            )
+        }
     }
 
     func testRecentStage2PhotosLimitedBannerShowsActionsAndSelectedPhotos() {
@@ -602,6 +697,8 @@ final class RecentUITests: PhoneUITestCase {
         launch(scenario: "threeChapters", more: ["-MomentsPhonePhotosAccess", "authorized"])
         _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
 
+        expect("recent.people.filter.open", "people filter button did not appear").tap()
+        _ = expect("recent.people.filter.sheet", "people filter sheet did not open")
         let allPeopleTile: XCUIElement = expect("recent.people.all", "trailing 'N people / All' tile did not appear")
         allPeopleTile.tap()
 
@@ -624,7 +721,9 @@ final class RecentUITests: PhoneUITestCase {
             app.descendants(matching: .any).matching(identifier: "recent.daily.card").firstMatch.exists,
             "Recent daily preview card must stay hidden when DailyCirclesFlag is off"
         )
-        _ = expect("recent.people.strip", "people strip did not appear")
+        expect("recent.people.filter.open", "people filter button did not appear").tap()
+        _ = expect("recent.people.filter.sheet", "people filter sheet did not open")
+        _ = expect("recent.people.strip", "people strip did not appear inside the filter sheet")
 
         // Robin is a real seeded bindable Person (`relation: .mother`) in `PhonePeople.people`,
         // so reverting RecentPage's DailyCirclesFlag gate exposes the bind context menu and fails this test.
@@ -643,7 +742,9 @@ final class RecentUITests: PhoneUITestCase {
     func testRecentPeopleAvatarLongPressBindsAndUnbinds() {
         launch(scenario: "threeChapters", more: ["-MomentsDailyCircles", "YES", "-MomentsPhoneUITestPersonBindings"])
         _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
-        _ = expect("recent.people.strip", "people strip did not appear")
+        expect("recent.people.filter.open", "people filter button did not appear").tap()
+        _ = expect("recent.people.filter.sheet", "people filter sheet did not open")
+        _ = expect("recent.people.strip", "people strip did not appear inside the filter sheet")
 
         // 1. Long-press unbound person (Robin) -> bind to Family circle.
         let robinAvatar: XCUIElement = expect("recent.people.avatar.demo-person-robin", "Robin avatar missing")

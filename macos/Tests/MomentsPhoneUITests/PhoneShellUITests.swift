@@ -10,6 +10,7 @@ final class PhoneShellUITests: PhoneUITestCase {
             XCTAssertTrue(openTab(tab), "the tab bar has no \(tab)")
             _ = expectRootTitle(for: tab, "native navigation title missing on \(tab)")
             let settingsButton: XCUIElement = expect("settings.open", "the settings button is missing on \(tab)")
+            XCTAssertEqual(settingsButton.label, "Settings", "the gear button needs a clear Settings label on \(tab)")
             XCTAssertLessThan(
                 settingsButton.frame.midX,
                 windowFrame.midX,
@@ -53,6 +54,10 @@ final class PhoneShellUITests: PhoneUITestCase {
             let titleBefore: XCUIElement = expectRootTitle(for: tab, "large title missing on \(tab)")
             settle(0.6)
             let shortName: String = tab.replacingOccurrences(of: "tab.", with: "")
+            let rootShot = XCTAttachment(screenshot: app.screenshot())
+            rootShot.name = "settings-gear-\(shortName)-\(shotsAppearance)"
+            rootShot.lifetime = .keepAlways
+            add(rootShot)
             saveShot("\(shortName)-\(shotsAppearance)-large")
             let largeFrame: CGRect = titleBefore.frame
             XCTAssertGreaterThan(

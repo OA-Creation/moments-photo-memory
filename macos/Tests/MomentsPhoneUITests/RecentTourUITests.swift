@@ -17,10 +17,19 @@ final class RecentTourUITests: PhoneTourCase {
             missing("02", "最近（空的）", "底栏没有「最近」")
         }
 
-        // Stage 2: people strip + day-grouped phone photos (A1) & Write about this day (B4).
+        // Stage 2: collapsed people filter + day-grouped phone photos (A1) & Write about this day (B4).
         relaunchWithArgs(scenario: "empty", more: ["-MomentsPhonePhotosAccess", "authorized"])
         if openTab("tab.recent") {
             shot("03", "最近（按天照片与人物）", when: "recent.days.list", else: "阶段 2「最近」没有按天展示照片")
+            if let filterButton = find("recent.people.filter.open") {
+                filterButton.tap()
+                shot("18", "最近（人物筛选面板）", when: "recent.people.filter.sheet", else: "点「筛选」没打开人物筛选面板")
+                if let close = find("recent.people.filter.close", timeout: 3) {
+                    close.tap()
+                }
+            } else {
+                missing("18", "最近（人物筛选面板）", "有可见人物时顶部缺少「筛选」按钮")
+            }
             if let writeDay = find("recent.day.writeButton") {
                 writeDay.tap()
                 shot("04", "最近（写下这一天）", when: "recent.writeDay.editor", else: "点「写下这一天…」没打开编辑面板")
@@ -88,17 +97,21 @@ final class RecentTourUITests: PhoneTourCase {
 
         // S6-iOS: long-press bind menu on Recent people avatars.
         relaunchWithArgs(scenario: "threeChapters", more: ["-MomentsDailyCircles", "YES", "-MomentsPhoneUITestPersonBindings"])
-        if openTab("tab.recent"),
-           let avatar = find("recent.people.avatar.demo-person-alex", timeout: 8) {
-            avatar.press(forDuration: 1.2)
-            if app.buttons["Friends"].firstMatch.waitForExistence(timeout: timeout) {
-                shot("10", "最近（长按人物绑定菜单）")
-                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)).tap()
+        if openTab("tab.recent"), let filterButton = find("recent.people.filter.open", timeout: 8) {
+            filterButton.tap()
+            if let avatar = find("recent.people.avatar.demo-person-alex", timeout: 8) {
+                avatar.press(forDuration: 1.2)
+                if app.buttons["Friends"].firstMatch.waitForExistence(timeout: timeout) {
+                    shot("10", "最近（长按人物绑定菜单）")
+                    app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)).tap()
+                } else {
+                    missing("10", "最近（长按人物绑定菜单）", "长按人物头像没弹出绑定菜单")
+                }
             } else {
-                missing("10", "最近（长按人物绑定菜单）", "长按人物头像没弹出绑定菜单")
+                missing("10", "最近（长按人物绑定菜单）", "打开「筛选」后人物面板里没有 Alex")
             }
         } else {
-            missing("10", "最近（长按人物绑定菜单）", "「最近」顶部缺少人物头像条")
+            missing("10", "最近（长按人物绑定菜单）", "「最近」顶部缺少「筛选」按钮")
         }
 
         // Couple rituals: days-together capsule, Important Days, Time Capsule open & seal (CA2).

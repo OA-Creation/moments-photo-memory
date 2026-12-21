@@ -60,11 +60,18 @@ private struct RecentPageContent: View {
         [RecentSystemAsset]
     >()
     @State private var selectedPersonID: String?
+    @State private var isShowingPeopleFilter = false
+    @State private var pendingPeopleFilterDestination: PeopleFilterDestination?
     @State private var writingDayGroup: RecentDayGroup?
     @State private var browsingDayGroup: RecentDayGroup?
     @State private var pendingDaySheetPhoto: RecentLocalPhoto?
     @State private var confirmsHeldDiscard = false
     @State private var heldBatchIDsAwaitingDiscard: Set<String> = []
+
+    private enum PeopleFilterDestination {
+        case momentsPeople
+        case personBindings
+    }
 
     var body: some View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
@@ -132,7 +139,6 @@ private struct RecentPageContent: View {
             feed: feed,
             partnerName: partnerName,
             todaySlot: todaySlot,
-            peopleModel: peopleModel,
             dayGroups: dayGroups,
             videoPhotoIDs: videoPhotoIDs,
             videoDurationsByPhotoID: videoDurationsByPhotoID,
@@ -141,6 +147,26 @@ private struct RecentPageContent: View {
         .foregroundStyle(Paper.ink)
         .navigationTitle("Recent")
         .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            if peopleModel.isVisible {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        isShowingPeopleFilter = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "line.3.horizontal.decrease")
+                                .accessibilityHidden(true)
+                            Text(filterButtonTitle)
+                                .monospacedDigit()
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(selectedPersonID == nil ? Paper.ink : Paper.accent)
+                    }
+                    .accessibilityLabel(filterButtonTitle)
+                    .accessibilityIdentifier("recent.people.filter.open")
+                }
+            }
+        }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let inbox = shareInbox, !inbox.heldBatchIDs.isEmpty {
                 heldShareBanner
@@ -232,6 +258,9 @@ private struct RecentPageContent: View {
             }
             .presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $isShowingPeopleFilter, onDismiss: openPendingPeopleFilterDestination) {
+            peopleFilterSheet(model: peopleModel)
+        }
     }
 
     private var heldShareBanner: some View {
@@ -264,7 +293,6 @@ private struct RecentPageContent: View {
         feed: RecentFeed,
         partnerName: String,
         todaySlot: RecentTodaySlot?,
-        peopleModel: RecentPeopleStripModel,
         dayGroups: [RecentDayGroup],
         videoPhotoIDs: Set<String>,
         videoDurationsByPhotoID: [String: Double],
@@ -276,7 +304,6 @@ private struct RecentPageContent: View {
                 feed: feed,
                 partnerName: partnerName,
                 todaySlot: todaySlot,
-                peopleModel: peopleModel,
                 dayGroups: dayGroups,
                 videoPhotoIDs: videoPhotoIDs,
                 videoDurationsByPhotoID: videoDurationsByPhotoID,
@@ -287,8 +314,7 @@ private struct RecentPageContent: View {
                 shelfState: shelfState,
                 feed: feed,
                 partnerName: partnerName,
-                todaySlot: todaySlot,
-                peopleModel: peopleModel
+                todaySlot: todaySlot
             )
         }
     }
@@ -298,8 +324,7 @@ private struct RecentPageContent: View {
         shelfState: ChaptersShelfState,
         feed: RecentFeed,
         partnerName: String,
-        todaySlot: RecentTodaySlot?,
-        peopleModel: RecentPeopleStripModel
+        todaySlot: RecentTodaySlot?
     ) -> some View {
         if shelfState == .noSharedChapters {
             NoSharedChaptersView()
@@ -346,7 +371,6 @@ private struct RecentPageContent: View {
                         }
                         ritualOverlay?.daysCapsuleView()
                         ritualOverlay?.todayCardView(kind: todayKind, reduceMotion: reduceMotion)
-                        peopleStrip(model: peopleModel)
                         dailyPreviewSection(partnerName: partnerName)
                         if todayKind == .onThisDay {
                             todayCardSlot(todaySlot)
@@ -380,7 +404,6 @@ private struct RecentPageContent: View {
         feed: RecentFeed,
         partnerName: String,
         todaySlot: RecentTodaySlot?,
-        peopleModel: RecentPeopleStripModel,
         dayGroups: [RecentDayGroup],
         videoPhotoIDs: Set<String>,
         videoDurationsByPhotoID: [String: Double],
@@ -397,7 +420,6 @@ private struct RecentPageContent: View {
                     ritualOverlay?.daysCapsuleView()
                     ritualOverlay?.todayCardView(kind: todayKind, reduceMotion: reduceMotion)
 
-                    peopleStrip(model: peopleModel)
                     dailyPreviewSection(partnerName: partnerName)
                     if todayKind == .onThisDay {
                         todayCardSlot(todaySlot)
@@ -509,30 +531,51 @@ private struct RecentPageContent: View {
         }
     }
 
-    @ViewBuilder
-    private func peopleStrip(model: RecentPeopleStripModel) -> some View {
-        if model.isVisible {
-            RecentPeopleStripView(
-                model: model,
-                selectedPersonID: selectedPersonID,
-                photosController: photosController,
-                bindingMenu: makePersonBindingMenuState(),
-                onSelectPerson: { (person: RecentPersonItem) in
-                    withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-                        selectedPersonID = selectedPersonID == person.id ? nil : person.id
-                    }
-                },
-                onShowAll: {
-                    if selectedPersonID != nil {
+    private func peopleFilterSheet(model: RecentPeopleStripModel) -> some View {
+        PhoneNavigationSheet {
+            PhoneSheetPage {
+                RecentPeopleStripView(
+                    model: model,
+                    selectedPersonID: selectedPersonID,
+                    photosController: photosController,
+                    bindingMenu: makePersonBindingMenuState(),
+                    horizontalInset: 0,
+                    onSelectPerson: { (person: RecentPersonItem) in
                         withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
-                            selectedPersonID = nil
+                            selectedPersonID = selectedPersonID == person.id ? nil : person.id
                         }
-                    } else {
-                        router.showMomentsPeopleFilter()
+                        isShowingPeopleFilter = false
+                    },
+                    onShowAll: {
+                        if selectedPersonID != nil {
+                            withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
+                                selectedPersonID = nil
+                            }
+                            isShowingPeopleFilter = false
+                        } else {
+                            pendingPeopleFilterDestination = .momentsPeople
+                            isShowingPeopleFilter = false
+                        }
                     }
+                )
+            }
+            .navigationTitle(Text("People"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(role: .close) {
+                        isShowingPeopleFilter = false
+                    }
+                    .accessibilityIdentifier("recent.people.filter.close")
                 }
-            )
+            }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("recent.people.filter.sheet")
+    }
+
+    private var filterButtonTitle: String {
+        guard selectedPersonID != nil else { return String(localized: "Filter") }
+        return String(localized: "Filter (\(1))")
     }
 
     private func activeTodayCardKind(todaySlot: RecentTodaySlot?) -> TodayCardKind? {
@@ -574,8 +617,22 @@ private struct RecentPageContent: View {
             },
             onToggleAutoSend: { _ = try? daily.setPartnerAutoSend($1, for: $0, relation: relationByID[$0]) },
             onUnbind: { _ = daily.removePersonBinding(for: $0) },
-            onManageBindings: { router.showPersonBindingsSettings() }
+            onManageBindings: {
+                pendingPeopleFilterDestination = .personBindings
+                isShowingPeopleFilter = false
+            }
         )
+    }
+
+    private func openPendingPeopleFilterDestination() {
+        guard let destination = pendingPeopleFilterDestination else { return }
+        pendingPeopleFilterDestination = nil
+        switch destination {
+        case .momentsPeople:
+            router.showMomentsPeopleFilter()
+        case .personBindings:
+            router.showPersonBindingsSettings()
+        }
     }
 
     @ViewBuilder
