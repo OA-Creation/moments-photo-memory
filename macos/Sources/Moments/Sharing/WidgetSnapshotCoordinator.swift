@@ -26,7 +26,8 @@ final class WidgetSnapshotCoordinator {
     private let writer: WidgetSnapshotWriter; private var authorNamesDefaults: UserDefaults
     private let minimumInterval: TimeInterval
     private let now: @Sendable () -> Date; private let calendar: @Sendable () -> Calendar
-    private let thumbnailLoader: @Sendable (ThumbnailSource) async -> CGImage?
+    private let thumbnailLoader: (@Sendable (ThumbnailSource) async -> CGImage?)?
+    private let thumbnailCache: ThumbnailCache?
     private var container: ModelContainer?; private var debouncer: WidgetRefreshDebouncer?
     private var configGeneration: UInt64 = 0; private var nextRefreshID: UInt64 = 0
     private var activeRefresh: (id: UInt64, task: Task<Bool, Never>)?
@@ -38,17 +39,21 @@ final class WidgetSnapshotCoordinator {
         minimumInterval: TimeInterval = WidgetRefreshDebouncer.defaultMinimumInterval,
         now: @escaping @Sendable () -> Date = { Date() },
         calendar: @escaping @Sendable () -> Calendar = { .autoupdatingCurrent },
+        thumbnailCache: ThumbnailCache? = nil,
         thumbnailLoader: (@Sendable (ThumbnailSource) async -> CGImage?)? = nil
     ) {
         self.writer = writer; self.authorNamesDefaults = authorNamesDefaults
         self.minimumInterval = minimumInterval; self.now = now; self.calendar = calendar
-        self.thumbnailLoader = thumbnailLoader ?? { await Self.defaultThumbnailLoader($0) }
+        self.thumbnailLoader = thumbnailLoader
+        self.thumbnailCache = thumbnailCache
     }
 
     func configure(container: ModelContainer, authorNamesDefaults: UserDefaults? = nil, triggerInitialRefresh: Bool = true) {
         if let authorNamesDefaults { self.authorNamesDefaults = authorNamesDefaults }
         stop(); self.container = container
         guard writer.isAvailable else { return }
+        // Observe insertions even before the first debounced thumbnail load.
+        if thumbnailLoader == nil, thumbnailCache == nil { _ = ThumbnailCache.shared }
         debouncer = WidgetRefreshDebouncer(minimumInterval: minimumInterval, now: now) { [weak self] in
             if let self { _ = await self.refreshNow() }
         }
@@ -139,28 +144,40 @@ final class WidgetSnapshotCoordinator {
                                      partnerSharedTripIDs: partnerSharedTripIDs)
         }
         let built = await withTaskCancellationHandler { await buildTask.value } onCancel: { buildTask.cancel() }
-        guard !Task.isCancelled else { return false }
-        var loadedImages: [String: CGImage] = [:]
-        for (pid, src) in built.sourcesByPhotoID {
-            guard !Task.isCancelled else { return false }
-            if let cg = await loader(src) { loadedImages[pid] = cg }
+        guard !Task.isCancelled, writer.currentWriteEpoch == writeEpoch else { return false }
+        if loader == nil, !built.ambiguousIDs.isEmpty {
+            await (thumbnailCache ?? .shared).invalidateAmbiguousMediaIDs(built.ambiguousIDs)
         }
-        guard !Task.isCancelled else { return false }
+        var loadedImages: [String: CGImage] = [:]
+        // The epoch predates selection. Never let a queued bookmark start
+        // under a replacement row's cache edition after an earlier await.
+        for (pid, request) in built.sourcesByPhotoID {
+            guard !Task.isCancelled, writer.currentWriteEpoch == writeEpoch else { return false }
+            if let loader {
+                loadedImages[pid] = await loader(request.source)
+            } else {
+                loadedImages[pid] = await loadDefaultThumbnail(request)
+            }
+        }
+        guard !Task.isCancelled, writer.currentWriteEpoch == writeEpoch else { return false }
         // Re-encode stripped 4:3 JPEGs and write App Group files strictly off main thread.
         let writeTask = Task.detached(priority: .utility) { () -> Bool in
             var thumbs: [String: Data] = [:]
+            var filenames: [String: String] = [:]
             for (pid, cg) in loadedImages {
                 guard !Task.isCancelled else { return false }
-                if let name = WidgetSnapshotBuilder.thumbnailFilename(forPhotoID: pid),
-                   let jpeg = WidgetSnapshotWriter.prepareThumbnailJPEGData(from: cg) { thumbs[name] = jpeg }
+                if let request = built.sourcesByPhotoID[pid],
+                   let jpeg = WidgetSnapshotWriter.prepareThumbnailJPEGData(from: cg) {
+                    thumbs[request.filename] = jpeg
+                    filenames[pid] = request.filename
+                }
             }
             guard !Task.isCancelled else { return false }
-            let available = Set(thumbs.keys)
             let snapshot = WidgetSnapshotBuilder.build(
                 photos: built.selectedInputs, myDisplayName: myRaw, partnerDisplayName: partnerRaw,
                 defaultMyName: defaultMy, defaultPartnerName: defaultPartner,
                 now: currentNow, calendar: currentCalendar, privacyPolicy: policy,
-                thumbnailFilenameForPhotoID: { id in WidgetSnapshotBuilder.thumbnailFilename(forPhotoID: id).flatMap { available.contains($0) ? $0 : nil } }
+                thumbnailFilenameForPhotoID: { filenames[$0] }
             )
             return writer.write(snapshot: snapshot, thumbnailDataByFilename: thumbs, expectedEpoch: writeEpoch)
         }
@@ -169,10 +186,17 @@ final class WidgetSnapshotCoordinator {
 
     private func installObservers(for container: ModelContainer) {
         let center = NotificationCenter.default, targetID = ObjectIdentifier(container)
-        observers.append(center.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self] note in
+        // Invalidate on the saving queue before scheduling another refresh.
+        // The writer checks this same epoch under its publication lock.
+        observers.append(center.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self, writer] note in
             if let saved = note.object as? ModelContext, ObjectIdentifier(saved.container) != targetID { return }
             let changes = LibraryStore.changes(in: note.userInfo)
             guard !changes.isKnown || !changes.touchedEntities.isDisjoint(with: Self.watchedEntities) else { return }
+            let media = String(describing: MediaItem.self)
+            if !changes.isKnown || changes.deleted.contains(where: { $0.entityName == media })
+                || changes.inserted.contains(where: { $0.entityName == media }) {
+                writer.invalidatePendingWrites()
+            }
             Task { @MainActor [weak self] in self?.requestRefresh() }
         })
         observers.append(center.addObserver(forName: .libraryDecisionChanged, object: nil, queue: .main) { [weak self] note in
@@ -193,8 +217,25 @@ final class WidgetSnapshotCoordinator {
         }
     }
 
+    private struct ThumbnailRequest: Sendable {
+        let source: ThumbnailSource
+        let filename: String
+        let originalOnly: Bool
+    }
+
+    // An older entry may still read its filename after a new snapshot wins.
+    // Keep the persistent identifier private and give each row its own path.
+    nonisolated static func thumbnailFilename(for row: PersistentIdentifier) -> String? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        guard let data = try? encoder.encode(row) else { return nil }
+        return "thumb-\(SharedPreview.sha256(data)).jpg"
+    }
+
     private struct BuiltInputs: Sendable {
-        let selectedInputs: [WidgetSnapshotBuilder.PhotoInput]; let sourcesByPhotoID: [String: ThumbnailSource]
+        let selectedInputs: [WidgetSnapshotBuilder.PhotoInput]
+        let sourcesByPhotoID: [String: ThumbnailRequest]
+        let ambiguousIDs: Set<String>
     }
 
     private nonisolated static func buildSnapshotInputs(
@@ -225,40 +266,42 @@ final class WidgetSnapshotCoordinator {
             if lhs.updatedAt != rhs.updatedAt { return lhs.updatedAt < rhs.updatedAt ? rhs : lhs }
             return lhs.name <= rhs.name ? lhs : rhs
         })
-        var favoriteIDs: Set<String> = []; var itemsByID: [String: MediaItem] = [:]; var missingIDs: Set<String> = []
+        // Another record's link cannot establish which row a detached ID meant.
+        // Resolve detached references independently, even when a favorite or
+        // memory already links to one of the rows with that ID.
+        var detachedIDs = Set<String>()
+        for fav in favorites where fav.mediaItem == nil && fav.accountID == MomentsAccount.localID {
+            if let id = fav.mediaID, !id.isEmpty { detachedIDs.insert(id) }
+        }
+        for mem in memories where mem.mediaItem == nil {
+            if let id = mem.mediaID, !id.isEmpty { detachedIDs.insert(id) }
+        }
+        let live = ChunkedFetch.items(withIDs: detachedIDs, context: context).filter { $0.deletedAt == nil }
+        let uniqueItems = Dictionary(grouping: live, by: \.id).compactMapValues { $0.count == 1 ? $0.first : nil }
+
+        var favoriteIDs = Set<PersistentIdentifier>()
+        var itemsByID: [String: MediaItem] = [:]
         for fav in favorites {
-            if let item = fav.mediaItem {
-                guard item.deletedAt == nil else { continue }
-                if fav.accountID == MomentsAccount.localID { favoriteIDs.insert(item.id) }
-                itemsByID[item.id] = item
-            } else if fav.accountID == MomentsAccount.localID, let mid = fav.mediaID, !mid.isEmpty {
-                favoriteIDs.insert(mid)
-                if itemsByID[mid] == nil { missingIDs.insert(mid) }
-            }
-        }
-        var memoriesByPhoto: [String: [WidgetSnapshotBuilder.MemoryInput]] = [:]
-        for mem in memories {
-            let text = mem.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
-            let pid: String?
-            if let item = mem.mediaItem { guard item.deletedAt == nil else { continue }; itemsByID[item.id] = item; pid = item.id }
-            else if let mid = mem.mediaID, !mid.isEmpty { if itemsByID[mid] == nil { missingIDs.insert(mid) }; pid = mid }
-            else { continue }
-            guard let pid else { continue }
-            memoriesByPhoto[pid, default: []].append(.init(id: mem.id, text: text, isOwn: mem.isOwn, createdAt: mem.createdAt,
-                                                           updatedAt: mem.updatedAt, isSealedUntilBothWritten: mem.isSealedUntilBothWritten))
-        }
-        // Resolve only detached IDs by ID. Linked objects remain authoritative even
-        // when another row shares their public string ID.
-        var detachedItems: [MediaItem] = []
-        for chunk in ChunkedFetch.chunks(missingIDs) {
-            var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) })
-            descriptor.relationshipKeyPathsForPrefetching = [\.trip, \.place, \.placeOverrides]
-            detachedItems += (try? context.fetch(descriptor)) ?? []
-        }
-        for item in detachedItems where item.deletedAt == nil && itemsByID[item.id] == nil {
+            guard let item = fav.mediaItem ?? fav.mediaID.flatMap({ uniqueItems[$0] }), item.deletedAt == nil else { continue }
+            if fav.accountID == MomentsAccount.localID { favoriteIDs.insert(item.persistentModelID) }
             itemsByID[item.id] = item
         }
+        var memoriesByPhoto: [String: [WidgetSnapshotBuilder.MemoryInput]] = [:]
+        var conflictingIDs = Set<String>()
+        for mem in memories {
+            let text = mem.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, let item = mem.mediaItem ?? mem.mediaID.flatMap({ uniqueItems[$0] }),
+                  item.deletedAt == nil else { continue }
+            // A memory wins over a favorite. Two different linked photos cannot
+            // share one widget thumbnail or safely combine their memory text.
+            if memoriesByPhoto[item.id] != nil, itemsByID[item.id]?.persistentModelID != item.persistentModelID {
+                conflictingIDs.insert(item.id)
+            }
+            itemsByID[item.id] = item
+            memoriesByPhoto[item.id, default: []].append(.init(id: mem.id, text: text, isOwn: mem.isOwn, createdAt: mem.createdAt,
+                                                               updatedAt: mem.updatedAt, isSealedUntilBothWritten: mem.isSealedUntilBothWritten))
+        }
+        for id in conflictingIDs { itemsByID.removeValue(forKey: id) }
         let linkedPersistentIDs = Set(itemsByID.values.map(\.persistentModelID))
         var prefetchedByPersistentID: [PersistentIdentifier: MediaItem] = [:]
         let persistentIDList = Array(linkedPersistentIDs)
@@ -276,7 +319,7 @@ final class WidgetSnapshotCoordinator {
             return (item.id, .init(
                 photoID: item.id, tripID: item.tripID, chapterName: chapter, placeName: item.namedPlace,
                 coarseCity: strictCoarseCity(of: item.place), captureDate: item.effectiveCaptureDate,
-                localDayKey: item.localDayKey, isFavorite: favoriteIDs.contains(item.id),
+                localDayKey: item.localDayKey, isFavorite: favoriteIDs.contains(item.persistentModelID),
                 isScreenshot: item.isScreenshot, memories: memoriesByPhoto[item.id] ?? []
             ))
         }, uniquingKeysWith: { first, _ in first })
@@ -286,8 +329,23 @@ final class WidgetSnapshotCoordinator {
         )
         var selectedIDs = Set(preview.onThisDay.map(\.photoID))
         if let pid = preview.latestFromPartner?.photoID { selectedIDs.insert(pid) }
-        let sources = Dictionary(selectedIDs.compactMap { pid in resolvedItems.first(where: { $0.id == pid }).map { (pid, ThumbnailSource(item: $0)) } }, uniquingKeysWith: { first, _ in first })
-        return BuiltInputs(selectedInputs: selectedIDs.compactMap { inputByID[$0] }, sourcesByPhotoID: sources)
+        // Check even linked selections. Deleted rows can still have cached
+        // pixels, and a failed lookup cannot prove uniqueness.
+        let rows = Dictionary(grouping: ChunkedFetch.items(withIDs: selectedIDs, context: context), by: \.id)
+        var sources: [String: ThumbnailRequest] = [:]
+        var ambiguousIDs = Set<String>()
+        for pid in selectedIDs {
+            guard let item = itemsByID[pid], let filename = thumbnailFilename(for: item.persistentModelID) else { continue }
+            let unique = rows[pid]?.count == 1 && rows[pid]?.first?.persistentModelID == item.persistentModelID
+            if !unique { ambiguousIDs.insert(pid) }
+            let source = unique ? ThumbnailSource(item: item) : ThumbnailSource(
+                id: pid, photosLocalIdentifier: item.photosLocalIdentifier, bookmark: item.originalBookmarkData,
+                isOwnPhoto: SyncModelCoding.isOwnPhoto(item)
+            )
+            sources[pid] = ThumbnailRequest(source: source, filename: filename, originalOnly: !unique)
+        }
+        return BuiltInputs(selectedInputs: selectedIDs.compactMap { inputByID[$0] },
+                           sourcesByPhotoID: sources, ambiguousIDs: ambiguousIDs)
     }
 
     /// City-level name only (`PlaceKind.city`) so lock-screen summaries never leak spot/street names.
@@ -300,14 +358,15 @@ final class WidgetSnapshotCoordinator {
         return nil
     }
 
-    private nonisolated static func defaultThumbnailLoader(_ source: ThumbnailSource) async -> CGImage? {
-        await loadDefaultThumbnail(source)
-    }
-
-    private static func loadDefaultThumbnail(_ source: ThumbnailSource) async -> CGImage? {
-        guard let image = await ThumbnailCache.shared.image(
-            for: source, width: WidgetSnapshotWriter.maxThumbnailDimension,
-            height: (WidgetSnapshotWriter.maxThumbnailDimension * 3) / 4, allowNetworkAccess: false, priority: .utility
+    private func loadDefaultThumbnail(_ request: ThumbnailRequest) async -> CGImage? {
+        let cache = thumbnailCache ?? .shared
+        let width = WidgetSnapshotWriter.maxThumbnailDimension, height = width * 3 / 4
+        if request.originalOnly {
+            return await cache.uncachedOriginal(localIdentifier: request.source.photosLocalIdentifier,
+                                                bookmark: request.source.bookmark, width: width, height: height)
+        }
+        guard let image = await cache.image(
+            for: request.source, width: width, height: height, allowNetworkAccess: false, priority: .utility
         ) else { return nil }
         #if os(macOS)
         return image.cgImage(forProposedRect: nil, context: nil, hints: nil)
