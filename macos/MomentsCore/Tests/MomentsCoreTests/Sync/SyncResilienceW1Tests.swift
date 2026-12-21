@@ -130,10 +130,12 @@ final class SyncResilienceW1Tests: XCTestCase {
         for record in [trip, photo, memory, placeNote, collectionMemory, comment] {
             owner.local.apply(record)
         }
-        owner.coordinator.updateSharedKeys(Set([trip, photo, memory, placeNote, collectionMemory, comment].map(\.key)))
+        owner.coordinator.updateSharedKeys(Set([trip, photo, memory, placeNote, collectionMemory, comment].map(\.key)), wholeLibrary: true)
         owner.coordinator.reconcile(localRecords: Array(owner.local.records.values))
         owner.driver.send()
         laptop.driver.fetch()
+
+        laptop.coordinator.updateSharedKeys(Set(laptop.local.records.keys), wholeLibrary: true)
 
         // Laptop edits all four authored text types offline.
         var editedMemory = laptop.local.record(for: memory.key)!
@@ -286,6 +288,7 @@ final class SyncResilienceW1Tests: XCTestCase {
         owner.driver.send()
         laptop.driver.fetch()
 
+        laptop.coordinator.updateSharedKeys(Set(laptop.local.records.keys))
         var ownerEdit = owner.local.record(for: comment.key)!
         ownerEdit["text"] = .string("desktop comment")
         ownerEdit["updatedAt"] = .date(SyncFixtures.at(100))

@@ -61,7 +61,7 @@ public enum SyncOutgoing: Equatable, Sendable {
 /// Both devices filter what they send through ``updateSharedKeys(_:)``: the
 /// owner's set comes from the trips they chose, the partner's from the trips
 /// that arrived in the shared zone, so neither sends the rest of their own
-/// library. Until the first call, nothing is filtered (tests rely on that).
+/// library. Owner saves wait for the first scope decision.
 public final class SyncCoordinator {
     public let accounts: SyncAccountMap
     public let state: SyncStateStore
@@ -100,7 +100,7 @@ public final class SyncCoordinator {
     /// Persisted keys explicitly authorized for removal from the owner's `.shared` zone.
     public private(set) var authorizedZoneRemovals: Set<SyncRecordKey>
     private var authorizedZoneRemovalsDirty = false
-    /// What belongs in the shared zone. Nil sends everything.
+    /// What belongs in the shared zone. Nil means the resolver has not run yet.
     public private(set) var sharedKeys: Set<SyncRecordKey>?
     /// Changes to records outside the shared set, checked again on the next
     /// ``updateSharedKeys(_:)`` (a new memory on a shared photo is outside
@@ -111,6 +111,11 @@ public final class SyncCoordinator {
     private var appliedMoves = Set<SyncRecordKey>()
     /// The last resolved scope plus direct additions on its selected anchors.
     private var scopeKeys: Set<SyncRecordKey>?
+    // Partial restore decisions can authorize edits but must never seed
+    // the first full exit diff, which needs all the recovered bases.
+    private var restoringKeys: Set<SyncRecordKey>?
+    private var ownerSaveKeys: Set<SyncRecordKey>? { restoringKeys ?? scopeKeys }
+    private var keyOnlyScope = false
     // Keep only the resolver inputs, never a second copy of the words or assets.
     // A missing or ambiguous key cannot authorize a replacement. The next
     // full scope resolution rebuilds these inputs from the new relationships.
@@ -158,14 +163,22 @@ public final class SyncCoordinator {
         }
     }
 
-    private func matchesResolvedScope(_ record: SyncRecord) -> Bool {
+    private func matchesResolvedScope(_ record: SyncRecord, directAddition: Bool = false) -> Bool {
         guard let resolvedLinks else { return true }
         var visiting = Set<SyncRecordKey>()
         func belongs(_ row: SyncRecord) -> Bool {
-            guard let expected = resolvedLinks[row.key], !isIgnored(row.key),
-                  visiting.insert(row.key).inserted else { return false }
+            guard !isIgnored(row.key), visiting.insert(row.key).inserted else { return false }
             defer { visiting.remove(row.key) }
-            if row.type.spec.ownership != .shared && expected != Self.scopeLinks(row) { return false }
+            if let expected = resolvedLinks[row.key] {
+                if row.type.spec.ownership != .shared && expected != Self.scopeLinks(row) { return false }
+            } else if !directAddition || row.key != record.key {
+                // A partner photo or memory fetched since the key-only pass
+                // may anchor a new reply. Never select the fetched row itself
+                // or let a fetch nominate a trip.
+                guard keyOnlyScope, row.key != record.key, row.type == .mediaItem || row.type == .memory,
+                      sharedKeys?.contains(row.key) == true, let base = state.base(for: row.key),
+                      Self.scopeLinks(base) == Self.scopeLinks(row) else { return false }
+            }
 
             func follows(_ type: SyncRecordType, _ id: String?) -> Bool {
                 guard let id, let parent = liveRow(SyncRecordKey(type, id)) else { return false }
@@ -794,16 +807,21 @@ public final class SyncCoordinator {
         keys.insert(record.key)
         // Direct additions on a selected anchor participate in the next
         // scope diff. Fetch-only additions remain unplaced.
-        if ownerShare, anchors.contains(where: { scopeKeys?.contains($0) == true }) {
-            scopeKeys?.insert(record.key)
-            // A new child (including a kept conflict revision) may join a
-            // selected live anchor between snapshots. Validate the full path
-            // at enqueue and send just like a snapshot candidate.
+        func include(_ row: SyncRecord) {
+            scopeKeys?.insert(row.key)
             if resolvedLinks != nil {
-                resolvedLinks?[record.key] = record.type.spec.ownership == .shared ? [:] : Self.scopeLinks(record)
-                indexWitnesses(record)
+                resolvedLinks?[row.key] = row.type.spec.ownership == .shared ? [:] : Self.scopeLinks(row)
+                indexWitnesses(row)
             }
         }
+        var selected = ownerShare && (joinsByDailyMembership || joinsAsStandaloneCoupleRitual
+            || anchors.contains { scopeKeys?.contains($0) == true })
+        if keyOnlyScope, !selected, !anchors.isEmpty {
+            // A fetched photo or memory may be a live path to a selected
+            // trip without itself having appeared in the last scope diff.
+            selected = matchesResolvedScope(record, directAddition: true)
+        }
+        if selected { include(record) }
         let pulledIn: [SyncRecordType] = [.place, .tag, .userGroup]
         for field in record.type.spec.references {
             guard let target = field.target, pulledIn.contains(target),
@@ -811,6 +829,9 @@ public final class SyncCoordinator {
             var next: SyncRecordKey? = SyncRecordKey(target, id)
             while let key = next, !keys.contains(key), let parent = local.record(for: key) {
                 keys.insert(key)
+                // Dependencies need the same reverse witnesses and exit
+                // accounting as if the resolver had already seen this row.
+                if selected { include(parent) }
                 if !state.hasBase(for: key), pushOnly?(parent) ?? true, !waitsForCatchUp(key) { enqueuePendingSave(key) }
                 next = target == .place ? ref(parent, "parentID").map { SyncRecordKey(.place, $0) } : nil
             }
@@ -1175,7 +1196,7 @@ public final class SyncCoordinator {
             }
             // Keep the resolved row for membership. Only the current author
             // may authorize it, and only while its scope inputs still match.
-            if let resolvedLinks {
+            if let resolvedLinks, !keyOnlyScope {
                 guard resolvedLinks[record.key] != nil else {
                     deferred.insert(record.key)
                     continue
@@ -1256,9 +1277,20 @@ public final class SyncCoordinator {
     /// left the shared trips, with what hangs off them. Zone records the
     /// resolver never placed (for example a note about a place name the
     /// owner's Mac does not know) are left alone.
-    public func updateSharedKeys(_ keys: Set<SyncRecordKey>) {
+    public func updateSharedKeys(_ keys: Set<SyncRecordKey>, wholeLibrary: Bool = false) {
         resolvedLinks = nil
         witnesses.removeAll()
+        keyOnlyScope = ownerShare && !wholeLibrary
+        if keyOnlyScope {
+            // The key-only caller has no snapshot to retain. Capture live
+            // edges now, then recheck the same paths before sending.
+            resolvedLinks = [:]
+            for key in keys {
+                guard let row = liveRow(key) else { continue }
+                resolvedLinks?[key] = row.type.spec.ownership == .shared ? [:] : Self.scopeLinks(row)
+                indexWitnesses(row)
+            }
+        }
         updateSharedKeys(keys, snapshot: [], memoryChanges: nil, unchanged: nil)
     }
 
@@ -1277,6 +1309,7 @@ public final class SyncCoordinator {
     ) {
         resolvedLinks = nil
         witnesses.removeAll()
+        keyOnlyScope = false
         if space == .shared && !isPhoneMode && !wholeLibrary {
             var links: [SyncRecordKey: [String: SyncValue]] = [:]
             var ambiguous = Set<SyncRecordKey>()
@@ -1333,6 +1366,7 @@ public final class SyncCoordinator {
             // (``finishCatchingUpAfterRestore(localRecords:sharedKeys:saveLibrary:)``).
             // The scope is then worked out afresh against the whole zone, as
             // at launch, so a trip unshared before the restore still leaves.
+            if ownerShare { restoringKeys = keys }
             sharedKeys = keys.union(state.allBaseKeys().filter { $0.type.spaces.contains(space) && !isIgnored($0) })
             waitedForWholeZone = true
             return
@@ -1360,6 +1394,7 @@ public final class SyncCoordinator {
             }
             return
         }
+        restoringKeys = nil
         let oldScope = scopeKeys ?? initialScope(newKeys: keys)
         let unplaced = (sharedKeys ?? []).subtracting(oldScope).filter { state.hasBase(for: $0) }
         scopeKeys = keys
@@ -2135,15 +2170,27 @@ public final class SyncCoordinator {
 
     // MARK: Sending
 
+    /// The Mac can invalidate the current selection from outside the
+    /// engine actor while a new snapshot is still being prepared.
+    public var ownerScopeIsCurrent: (() -> Bool)?
+
+    private var awaitingOwnerScope: Bool {
+        ownerShare && (ownerSaveKeys == nil || ownerScopeIsCurrent?() == false)
+    }
+
     private func sendableChanges(limit: Int, deletesOnly: Bool) -> [SyncPendingChange] {
         let held = removalWriter?.heldRemovalSaves
-        return pending.nextBatch(limit: limit, holding: {
-            deletesOnly || waitsForCatchUp($0) || holdLocalSave?($0) == true || held?.contains($0) == true
+        let waiting = awaitingOwnerScope
+        // Scope checks below can hold a whole prefix. Count only eligible
+        // owner operations against the limit so a delete behind it can run.
+        return pending.nextBatch(limit: ownerShare ? .max : limit, holding: {
+            deletesOnly || (waiting && $0.type.spaces.contains(space) && !heldBackKeys.contains($0))
+                || waitsForCatchUp($0) || holdLocalSave?($0) == true || held?.contains($0) == true
         })
     }
 
-    /// Pending record names for `CKSyncEngine` registration without touching
-    /// `local.record(for:)` or wire encoding.
+    /// Selected owner saves require live ancestry even for registration.
+    /// No path needs wire encoding here.
     public func pendingRecordNames(limit: Int = 500, now: Date = Date(), deletesOnly: Bool = false) -> [PendingRecordRegistration] {
         guard !state.isRebuildingEmptyLibrary else { return [] }
         if let formats, formats.writeFormat(now: now) == nil { return [] }
@@ -2153,15 +2200,27 @@ public final class SyncCoordinator {
             let saves = queued.filter { $0.operation == .save }.sorted { PhoneWriteRule.wordsFirst($0.key, $1.key) }
             queued = saves + queued.filter { $0.operation == .delete }
         }
+        if ownerShare, resolvedLinks != nil { phaseRows = [:] }
+        defer { phaseRows = nil }
         var result: [PendingRecordRegistration] = []
-        result.reserveCapacity(queued.count)
+        result.reserveCapacity(min(queued.count, max(0, limit)))
         for change in queued {
+            if result.count >= limit { break }
             let valid = change.key.type.spaces.contains(space) && !isIgnored(change.key)
                 && (change.operation == .delete || !heldBackKeys.contains(change.key))
             guard valid else { discardPending(change.key); continue }
+            if ownerShare, change.operation == .save {
+                guard !awaitingOwnerScope, ownerSaveKeys?.contains(change.key) == true else { continue }
+                if resolvedLinks != nil {
+                    guard let live = liveRow(change.key), accounts.canEdit(live), matchesResolvedScope(live) else { continue }
+                }
+            }
             let name = state.baseRecordName(for: change.key)
                 ?? makeRecordName(type: change.key.type, wireID: accounts.wireID(change.key.id, type: change.key.type))
             result.append(change.operation == .save ? .save(recordName: name) : .delete(recordName: name))
+        }
+        if awaitingOwnerScope {
+            result.removeAll { if case .save = $0 { return true }; return false }
         }
         return result
     }
@@ -2202,6 +2261,7 @@ public final class SyncCoordinator {
         if resolvedLinks != nil { phaseRows = [:] }
         defer { phaseRows = nil }
         for change in queued {
+            if batch.count >= limit { break }
             switch change.operation {
             case .save:
                 guard change.key.type.spaces.contains(space), !heldBackKeys.contains(change.key), !isIgnored(change.key) else {
@@ -2210,7 +2270,8 @@ public final class SyncCoordinator {
                 }
                 // A queued first upload may have outlived the selected-trip
                 // scope that originally authorized it.
-                if ownerShare, sharedKeys?.contains(change.key) == false {
+                if awaitingOwnerScope { continue }
+                if ownerShare, ownerSaveKeys?.contains(change.key) != true {
                     discardPending(change.key)
                     continue
                 }
@@ -2240,11 +2301,18 @@ public final class SyncCoordinator {
                         record = kept
                     }
                 }
-                // The author or parent can change after queueing. Check the
-                // live shared Mac payload before translating it to wire IDs.
-                if !isPhoneMode, space == .shared, !accounts.canEdit(record) || !matchesResolvedScope(record) {
-                    discardPendingSaveIfCurrent(change)
-                    continue
+                // The author or parent can change after queueing. A key-only
+                // decision cannot settle a changed relationship. Keep that
+                // edit for the next resolver pass.
+                if !isPhoneMode, space == .shared {
+                    guard accounts.canEdit(record) else {
+                        discardPendingSaveIfCurrent(change)
+                        continue
+                    }
+                    guard matchesResolvedScope(record) else {
+                        if !keyOnlyScope && !awaitingOwnerScope { discardPendingSaveIfCurrent(change) }
+                        continue
+                    }
                 }
                 // In phone mode, re-check the rule as the batch leaves: what
                 // the words rested on may have left the zone since they were
@@ -2307,6 +2375,7 @@ public final class SyncCoordinator {
                 savesInFlight[change.key] = (sequence: change.sequence, record: record)
             }
         }
+        if awaitingOwnerScope { batch.removeAll { $0.change.operation == .save } }
         if ownerShare, markInFlight {
             for item in batch {
                 if case .save(let wire, _, _, let change) = item, scopeKeys?.contains(change.key) == true,
@@ -2665,15 +2734,18 @@ public final class SyncCoordinator {
         // copy (``restoredCopies``): only what it changed goes over the
         // zone's copy.
         var mergeBase: SyncRecord? = base
+        // A local edit needs a merge even when its live parent no longer
+        // authorizes a save. Keep the value independent of queue admission.
+        var localEdit: SyncRecord?
         if base == nil, catchingUp {
             if pending.pending(key) == nil,
                let mine, accounts.canEdit(mine), pushOnly?(mine) ?? true,
                Self.comparable(mine).digest != Self.comparable(server).digest {
                 if let restored = restoredCopy(ofAChanged: mine) {
                     mergeBase = restored
-                    enqueuePendingSave(key)
+                    localEdit = mine
                 } else if Self.changedLater(mine, than: server) {
-                    enqueuePendingSave(key)
+                    localEdit = mine
                 }
             }
             forgetRestoredCopy(key)
@@ -2682,19 +2754,13 @@ public final class SyncCoordinator {
         // saves settle): treat it as a pending edit, so the fetch merges
         // instead of overwriting it. Checked against the zone's copy from
         // before this fetch, like any other edit.
-        var editedHere = false
-        var mineToMergeHere: SyncRecord?
-        if !pending.hasPendingSave(key), pending.pending(key) == nil, let base,
+        if pending.pending(key) == nil, let base,
            let mine = local.record(for: key), accounts.canEdit(mine),
            Self.comparable(mine).digest != Self.comparable(base).digest {
             let kept = ownersChoices(mine, keptFrom: base)
-            editedHere = !Self.sameApartFromStamp(kept, base)
-            if editedHere, kept != mine { local.apply(kept) }
-            // A device that only pushes may not send this one: it merges
-            // it here and leaves the zone's copy to the devices that may.
-            if editedHere, let pushOnly, !pushOnly(kept) {
-                editedHere = false
-                mineToMergeHere = kept
+            if !Self.sameApartFromStamp(kept, base) {
+                if kept != mine { local.apply(kept) }
+                localEdit = kept
             }
         }
         state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
@@ -2704,21 +2770,20 @@ public final class SyncCoordinator {
         // it there): it comes back, and the next scope update brings back
         // what was set aside with it.
         if setAsideKeys.remove(key) != nil, key.type == .mediaItem { photosBack.insert(key) }
-        if editedHere { enqueuePendingSave(key) }
-        if let mine = mineToMergeHere {
-            let result = merged(base: base, local: mine, server: server)
-            local.apply(result.merged)
-            // Losing words stay on this device, unsent like the record.
-            for revision in result.keptRevisions where local.record(for: revision.key) == nil {
-                local.apply(revision)
-            }
-            return result
-        }
-        if pending.hasPendingSave(key), let mine = local.record(for: key) {
+        if let localEdit, pushOnly?(localEdit) ?? true { enqueuePendingSave(key) }
+        if let mine = localEdit ?? (pending.hasPendingSave(key) ? local.record(for: key) : nil) {
             let result = merged(base: mergeBase, local: mine, server: server)
             local.apply(result.merged)
-            keep(result.keptRevisions)
-            if !result.needsUpload { discardPending(key) }
+            if pending.hasPendingSave(key) {
+                keep(result.keptRevisions)
+                if !result.needsUpload { discardPending(key) }
+            } else {
+                // The next inclusive reconciliation can reconsider both the
+                // merged row and its history. Neither is authorized here.
+                for revision in result.keptRevisions where local.record(for: revision.key) == nil {
+                    local.apply(revision)
+                }
+            }
             return result
         }
         if pending.pending(key)?.operation == .delete {

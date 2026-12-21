@@ -458,7 +458,7 @@ final class CircleSyncSchemaAndWireTests: XCTestCase {
         XCTAssertNil(ownerCoord.pending.pending(newFriendMoment.key))
 
         // With membership predicate installed, couple DailyMoment and its reply join sharedKeys and enqueue saves; friend-circle stays blocked.
-        ownerCoord.dailyBelongsToZone = { $0.id == "dm-mac-couple-new" }
+        ownerCoord.dailyBelongsToZone = { ($0.string("dailyMomentID") ?? $0.id) == "dm-mac-couple-new" }
         ownerCoord.localRecordChanged(newCoupleMoment.key)
         ownerCoord.localRecordChanged(newCoupleReply.key)
         ownerCoord.localRecordChanged(newFriendMoment.key)

@@ -2764,7 +2764,7 @@ final class OwnZoneEngineTests: XCTestCase {
         let coordinator = await engine.testCoordinator(for: .shared)
         let sync = try XCTUnwrap(coordinator)
         let key = SyncRecordKey(.memory, memory.id)
-        sync.updateSharedKeys([key])
+        sync.updateSharedKeys([key], wholeLibrary: true)
         guard case let .save(row, name, fields, change)? = sync.outgoingBatch().first,
               change.key == key else { return XCTFail("Expected first upload") }
         let uploaded = try XCTUnwrap(CloudKitRecordCoding.ckRecord(

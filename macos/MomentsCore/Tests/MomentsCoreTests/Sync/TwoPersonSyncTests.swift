@@ -325,6 +325,7 @@ final class TwoPersonSyncTests: XCTestCase {
         let second = try SimulatedDevice(account: SyncFixtures.ownerAccount, partner: SyncFixtures.partnerAccount,
                                          server: server, database: .privateDatabase)
         second.driver.fetch()
+        second.coordinator.updateSharedKeys(sharedKeys(of: second, trips: ["t1"]))
         second.edit(SyncFixtures.memory("mem1", media: "m1", text: "winning edit", at: 120))
         second.driver.send()
         owner.edit(SyncFixtures.memory("mem1", media: "m1", text: "lost words", at: 60))
@@ -1068,6 +1069,7 @@ final class TwoPersonSyncTests: XCTestCase {
     func testOfflineEditsOnTheOwnersTwoMacsKeepBothTexts() throws {
         let laptop = try SimulatedDevice(account: SyncFixtures.ownerAccount, partner: SyncFixtures.partnerAccount, server: server, database: .privateDatabase)
         laptop.driver.fetch()
+        laptop.coordinator.updateSharedKeys(sharedKeys(of: laptop, trips: ["t1"]))
         XCTAssertEqual(laptop.text(of: "mem1"), "his words")
 
         var onDesktop: SyncRecord = owner.local.record(for: SyncRecordKey(.memory, "mem1"))!
@@ -1097,6 +1099,7 @@ final class TwoPersonSyncTests: XCTestCase {
     func testAnOfflineEditDoesNotBringBackADeletedRecord() throws {
         let laptop = try SimulatedDevice(account: SyncFixtures.ownerAccount, partner: SyncFixtures.partnerAccount, server: server, database: .privateDatabase)
         laptop.driver.fetch()
+        laptop.coordinator.updateSharedKeys(sharedKeys(of: laptop, trips: ["t1"]))
         var edited: SyncRecord = laptop.local.record(for: SyncRecordKey(.memory, "mem1"))!
         edited["text"] = .string("edited offline")
         edited["updatedAt"] = .date(SyncFixtures.at(300))
@@ -1273,6 +1276,7 @@ final class TwoPersonSyncTests: XCTestCase {
         )
         XCTAssertEqual(relaunched.pending.count, 1)
         server.isReachable = true
+        relaunched.updateSharedKeys(sharedKeys(of: owner, trips: ["t1"]))
         InMemorySyncDriver(coordinator: relaunched, server: server).send()
         partner.driver.fetch()
         XCTAssertEqual(partner.local.record(for: SyncRecordKey(.trip, "t1"))?["overrideName"], .string("Renamed offline"))

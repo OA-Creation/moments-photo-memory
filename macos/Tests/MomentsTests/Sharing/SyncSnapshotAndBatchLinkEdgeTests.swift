@@ -1057,6 +1057,7 @@ final class SyncSnapshotAndBatchLinkEdgeTests: XCTestCase {
         XCTAssertEqual(hisSync.pending.count, ownerPendingCount)
         XCTAssertEqual(herSync.pending.count, 3)
 
+        hisSync.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: hisAfterOffline))
         // Reconnect: catch up in one pass while keeping snapshots incremental.
         server.isReachable = true
         hisDriver.send()

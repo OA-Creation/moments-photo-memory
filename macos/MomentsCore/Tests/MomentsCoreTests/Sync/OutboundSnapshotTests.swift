@@ -206,6 +206,7 @@ extension OutboundSnapshotTests {
             state: state, database: .privateDatabase, local: local
         )
         state.setBase(memory, recordName: "m", systemFields: nil)
+        coordinator.updateSharedKeys([memory.key], wholeLibrary: true)
         local.apply(F.memory("m", media: "p", text: "edited", at: 1))
         coordinator.localRecordChanged(memory.key)
         XCTAssertEqual(coordinator.pending.pending(memory.key)?.operation, .save)

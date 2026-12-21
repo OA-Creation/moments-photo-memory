@@ -91,7 +91,7 @@ final class OrganizingDevice {
         let state: SyncStateStore = try SyncStateStore(folder: folder)
         let local = InMemorySyncLocalStore()
         let accounts = SyncAccountMap(currentAccountID: SyncFixtures.ownerAccount, partnerAccountID: nil)
-        let coordinator = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, local: local)
+        let coordinator = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, space: .own, local: local)
         self.folder = folder
         self.local = local
         self.coordinator = coordinator

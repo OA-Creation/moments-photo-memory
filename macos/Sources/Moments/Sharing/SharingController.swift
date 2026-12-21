@@ -226,6 +226,9 @@ final class SharingController {
     private var settingsStore: SyncStateStore?
     private var settings = SyncStateStore.Settings() {
         didSet {
+            if settings.scope != oldValue.scope || settings.role != oldValue.role {
+                ownerScopeClock.withLock { $0.version &+= 1 }
+            }
             if settings.role != oldValue.role || settings.partnerAccountID != oldValue.partnerAccountID
                 || settings.zoneOwnerName != oldValue.zoneOwnerName || settings.zoneName != oldValue.zoneName
                 || settings.sharingSince != oldValue.sharingSince {
@@ -244,7 +247,107 @@ final class SharingController {
     /// this account is the partner).
     private var sharedEngine: CloudSyncEngine?
     /// The engines' own contexts: their saves are fetched changes, not edits.
-    private var engineContextIDs: Set<ObjectIdentifier> = []
+    private var engineContextIDs: Set<ObjectIdentifier> = [] {
+        didSet {
+            let ids = engineContextIDs
+            ownerScopeClock.withLock { $0.engineContexts = ids }
+        }
+    }
+
+    // didSave runs on the saving context. Close the gate there, before
+    // hopping to the main actor to coalesce edits. An intervening pass
+    // cannot claim a version whose changes have not been delivered yet.
+    private struct ScopeClock {
+        var engineContexts = Set<ObjectIdentifier>()
+        var selected: ScopeInputs?
+        var version: UInt64 = 0
+        var undelivered = 0
+    }
+    @ObservationIgnored private let ownerScopeClock = OSAllocatedUnfairLock(initialState: ScopeClock())
+
+    private func ownerScopeCheck() -> (@Sendable () -> Bool)? {
+        guard settings.role == .owner, !phonePushOnly else { return nil }
+        let clock = ownerScopeClock
+        let version = clock.withLock { $0.undelivered == 0 ? $0.version : nil }
+        return { clock.withLock { $0.version == version } }
+    }
+    // didSave lists rows, not fields. Compare the same links and ownership
+    // used by the resolver and encoder, including unselected photos, without
+    // retaining words or hashes. This makes hash backfills scope-neutral.
+    private final class ScopeInputs: Sendable {
+        enum Anchor: Equatable, Sendable {
+            case memory(media: String?, author: String?, sealed: Bool)
+            case photo(trip: String?, place: String?, day: String?, owner: String?, deleted: Date?)
+            case revision(memory: String?, editor: String?)
+        }
+        let anchors: [SyncRecordKey: Anchor]
+        let keys: Set<SyncRecordKey>
+
+        init(_ records: [SyncRecord], keys: Set<SyncRecordKey>) {
+            self.keys = keys
+            var anchors = [SyncRecordKey: Anchor]()
+            for row in records {
+                switch row.type {
+                case .memory:
+                    anchors[row.key] = .memory(media: row.string("mediaID"), author: row.string("authorAccountID"),
+                                               sealed: row.bool("sealedUntilBothWritten") == true)
+                case .memoryRevision:
+                    anchors[row.key] = .revision(memory: row.string("memoryID"), editor: row.string("editedBy"))
+                case .mediaItem:
+                    anchors[row.key] = .photo(trip: row.string("tripID"), place: row.string("placeID"),
+                                              day: row.string("localDayKey"), owner: row.string("ownerAccountID"),
+                                              deleted: row.date("deletedAt"))
+                default: break
+                }
+            }
+            self.anchors = anchors
+        }
+    }
+
+    private func ownerSelectionObserver() -> (@Sendable ([SyncRecord], Set<SyncRecordKey>) -> Void)? {
+        guard settings.role == .owner, !phonePushOnly else { return nil }
+        let clock = ownerScopeClock
+        let version = clock.withLock { $0.version }
+        return { records, keys in
+            let inputs = ScopeInputs(records, keys: keys)
+            clock.withLock { if $0.version == version { $0.selected = inputs } }
+        }
+    }
+
+    private nonisolated static func affectsSelection(
+        _ changes: SyncLocalChanges, context: ModelContext, selected: ScopeInputs?
+    ) -> Bool {
+        guard changes.isKnown else { return true }
+        let independent = [String(describing: FaceObservation.self), String(describing: Person.self)]
+        if changes.deleted.contains(where: { !independent.contains($0.entityName) }) { return true }
+        for id in changes.saved where !independent.contains(id.entityName) {
+            switch id.entityName {
+            case String(describing: Memory.self):
+                guard let row: Memory = context.registeredModel(for: id),
+                      selected?.anchors[SyncRecordKey(.memory, row.id)] == .memory(
+                        media: row.mediaItem?.id ?? row.mediaID, author: row.authorAccountID,
+                        sealed: row.isSealedUntilBothWritten) else { return true }
+            case String(describing: MediaItem.self):
+                guard let row: MediaItem = context.registeredModel(for: id),
+                      selected?.anchors[SyncRecordKey(.mediaItem, row.id)] == .photo(
+                        trip: row.trip?.id ?? row.tripID, place: row.place?.id, day: row.localDayKey,
+                        owner: row.ownerAccountID, deleted: row.deletedAt) else { return true }
+            case String(describing: MemoryRevision.self):
+                guard let row: MemoryRevision = context.registeredModel(for: id),
+                      selected?.anchors[SyncRecordKey(.memoryRevision, row.id)] == .revision(
+                        memory: row.memory?.id ?? row.memoryID, editor: row.editedBy) else { return true }
+            case String(describing: LocalDecision.self):
+                // Scope, cover and private chapter decisions affect sharing.
+                guard let row: LocalDecision = context.registeredModel(for: id),
+                      row.key == CrossDeviceSyncKeys.recentReadActivityIDs
+                        || row.key.hasPrefix(CrossDeviceSyncKeys.recentDraftPrefix)
+                        || row.key.hasPrefix(CrossDeviceSyncKeys.photosCloudIDShardPrefix) else { return true }
+            default: return true
+            }
+        }
+        return false
+    }
+
     /// Per-account 32-byte HMAC key for `moments-own` and `moments-own-previews`.
     @ObservationIgnored private var ownZoneKey: Data?
     /// Latest background preview upload/cleanup task on ``OwnPreviewTransport``.
@@ -279,6 +382,7 @@ final class SharingController {
     /// replaces it before it ran.
     private var readZoneOnNextPass = false
     private var pendingReconcile: Task<Void, Never>?
+    private var reconcileDeadline: ContinuousClock.Instant?
     /// True on the iPhone app: syncs push-only through `PhoneSyncWriter`, never
     /// reconciling or creating a zone.
     @ObservationIgnored let phonePushOnly: Bool
@@ -2795,7 +2899,9 @@ final class SharingController {
             )
         } else {
             if settings.role == .owner { _ = reloadOwnerSharingScopeFromStore() }
-            await shareEngine.reconcile(sharingScope: settings.role == .owner ? settings.scope : nil, localChanges: changes)
+            await shareEngine.reconcile(sharingScope: settings.role == .owner ? settings.scope : nil,
+                                        ownerScopeIsCurrent: ownerScopeCheck(),
+                                        ownerSelection: ownerSelectionObserver(), localChanges: changes)
         }
         reconcilesInFlight -= 1
         await reconcilesFinished()
@@ -3563,9 +3669,16 @@ final class SharingController {
             await eng.setOwnerSharedTripsFetchedHandler { [weak self] trips in
                 Task { @MainActor [weak self] in _ = self?.adoptRemoteOwnerSharedTrips(trips) }
             }
+            let clock = ownerScopeClock
             await eng.setOwnerSharingScopeChangedHandler { [weak self] in
+                clock.withLock { $0.version &+= 1; $0.undelivered += 1 }
                 Task { @MainActor [weak self] in
-                    if let self, self.reloadOwnerSharingScopeFromStore() { self.scheduleSync(after: 0) }
+                    let changed = self?.reloadOwnerSharingScopeFromStore() == true
+                    clock.withLock { $0.undelivered -= 1 }
+                    guard let self else { return }
+                    if changed || (!self.phonePushOnly && self.settings.role == .owner) {
+                        self.scheduleSync(after: 0)
+                    }
                 }
             }
         }
@@ -3631,12 +3744,33 @@ final class SharingController {
     /// one reconcile-and-sync a moment later, so a burst of edits is sent
     /// together.
     private func observeSaves() {
-        guard saveObserver == nil else { return }
-        saveObserver = SyncSaveFilter.observeSaves(spaces: [.shared, .own, .circle]) { [weak self] changes, source in
-            guard let self else { return }
-            if let source, self.engineContextIDs.contains(source) { return }
-            self.unsyncedChanges.merge(changes)
-            self.scheduleSync(after: 2)
+        guard saveObserver == nil, let modelContainer else { return }
+        let clock = ownerScopeClock
+        saveObserver = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self, weak modelContainer] note in
+            // Notifications are process-wide. Only the bound library has
+            // our schema and can invalidate this engine's selection.
+            guard self != nil, let modelContainer, let context = note.object as? ModelContext,
+                  context.container === modelContainer else { return }
+            let spaces: Set<SyncSpace> = [.shared, .own, .circle]
+            guard SyncSaveFilter.touchesSyncedRecords(note.userInfo, spaces: spaces) else { return }
+            let source = note.object.map { ObjectIdentifier($0 as AnyObject) }
+            if let source, clock.withLock({ $0.engineContexts.contains(source) }) { return }
+            let changes = SyncSaveFilter.changes(in: note.userInfo, spaces: spaces)
+            let selected = clock.withLock { $0.selected }
+            let invalidate = Self.affectsSelection(changes, context: context, selected: selected)
+            // If another pass published while we classified the save, its
+            // selection may now contain the edited memory.
+            let closed = clock.withLock { state in
+                guard invalidate || state.selected !== selected else { return false }
+                state.version &+= 1
+                state.undelivered += 1
+                return true
+            }
+            Task(priority: .userInitiated) { @MainActor [weak self] in
+                self?.unsyncedChanges.merge(changes)
+                if closed { clock.withLock { $0.undelivered -= 1 } }
+                self?.scheduleSync(after: 2)
+            }
         }
     }
 
@@ -3844,9 +3978,17 @@ final class SharingController {
         guard capturedPrivate != nil || capturedShared != nil else { return false }
         if readZone { readZoneOnNextPass = true }
         let isPartner = settings.role == .participant
+        // An owner's first save sets the deadline. Later saves join that
+        // pass without postponing it. Immediate work can still advance it.
+        let coalesce = settings.role == .owner && !phonePushOnly
+        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
+        if coalesce, seconds > 0, let due = reconcileDeadline, due <= deadline,
+           pendingReconcile?.isCancelled == false { return true }
+        reconcileDeadline = coalesce ? deadline : nil
         pendingReconcile?.cancel()
         pendingReconcile = Task {
-            if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
+            if seconds > 0 { try? await Task.sleep(until: deadline, clock: .continuous) }
+            if !Task.isCancelled { self.reconcileDeadline = nil }
             guard !Task.isCancelled,
                   !self.lockedForAccountSwitch,
                   self.privateEngine === capturedPrivate,
@@ -3879,6 +4021,8 @@ final class SharingController {
                 }
             } else {
                 if self.settings.role == .owner { _ = self.reloadOwnerSharingScopeFromStore() }
+                let scopeCheck = self.ownerScopeCheck()
+                let selection = self.ownerSelectionObserver()
                 let liveScope: SharingScope? = self.settings.role == .owner ? self.settings.scope : nil
                 if let shared = capturedShared {
                     await shared.reconcile(sharingScope: nil, localChanges: changes)
@@ -3887,6 +4031,7 @@ final class SharingController {
                     let partnerShared = await self.partnerSharedZoneSnapshot(isPartner: isPartner, shared: capturedShared)
                     ownPreviewOutput = await priv.reconcile(
                         sharingScope: liveScope,
+                        ownerScopeIsCurrent: scopeCheck, ownerSelection: selection,
                         localChanges: changes,
                         isPartner: isPartner,
                         partnerOthersTrips: partnerShared.trips,

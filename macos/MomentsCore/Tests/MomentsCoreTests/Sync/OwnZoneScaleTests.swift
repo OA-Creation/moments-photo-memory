@@ -42,7 +42,7 @@ final class OwnZoneScaleTests: XCTestCase {
         let folder: URL = SyncFixtures.temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let state: SyncStateStore = try SyncStateStore(folder: folder)
-        let coordinator = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, local: local)
+        let coordinator = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, space: .own, local: local)
         let server = InMemorySyncServer()
         let driver = InMemorySyncDriver(coordinator: coordinator, server: server)
         let uploadSeconds: Double = try timed {
@@ -120,7 +120,7 @@ final class OwnZoneScaleTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: phoneFolder) }
         let phoneLocal = InMemorySyncLocalStore()
         let phoneCoordinator = SyncCoordinator(
-            accounts: accounts, state: try SyncStateStore(folder: phoneFolder), database: .privateDatabase, local: phoneLocal
+            accounts: accounts, state: try SyncStateStore(folder: phoneFolder), database: .privateDatabase, space: .own, local: phoneLocal
         )
         phoneCoordinator.pushOnly = { (_: SyncRecord) -> Bool in false }
         let phoneDriver = InMemorySyncDriver(coordinator: phoneCoordinator, server: server)
