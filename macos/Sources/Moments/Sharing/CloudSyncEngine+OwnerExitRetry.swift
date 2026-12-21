@@ -16,6 +16,7 @@ extension CloudSyncEngine {
             return
         }
         let reads = slot.coordinator.unresolvedExitReads().filter { slot.inFlight[$0.recordName] == nil }
+        var stopRetrying = false
         let startEngine = engine
         let generation = engineGeneration
         for start in stride(from: 0, to: reads.count, by: 100) {
@@ -26,8 +27,9 @@ extension CloudSyncEngine {
             do {
                 results = try await readRecords(ids)
             } catch {
-                recordOwnerExitFailure(error, slot: slot)
-                return
+                guard engineGeneration == generation, slotsByZoneID[slot.zoneID] === slot else { return }
+                stopRetrying = shouldStopOwnerExitRetry(after: error, slot: slot)
+                break
             }
             guard canContinueDirectRead(engineAtStart: startEngine, generationAtStart: generation),
                   slotsByZoneID[slot.zoneID] === slot, batches == (fetchedBatches, sentBatches),
@@ -49,26 +51,25 @@ extension CloudSyncEngine {
                 case .failure(let error):
                     if (error as? CKError)?.code == .unknownItem {
                         slot.coordinator.verifiedExit(read, record: nil, systemFields: nil)
-                    } else {
-                        recordOwnerExitFailure(error, slot: slot)
+                    } else if shouldStopOwnerExitRetry(after: error, slot: slot) {
+                        stopRetrying = true
                     }
                 }
             }
             if saveLocal() { mirrorPendingIntoEngine(for: slot) }
+            if stopRetrying { break }
         }
-        if slot.coordinator.unresolvedExitReads().isEmpty {
-            ownerExitRetryFailures = 0
-            ownerExitRetryAfter = nil
-            ownerExitRetryKeys = []
-            ownerExitRetry?.cancel()
-            ownerExitRetry = nil
-        } else {
-            scheduleOwnerExitRetry(for: slot)
+        if stopRetrying {
+            cancelOwnerExitRetry(resetBackoff: false)
+            return
         }
+        // Count an attempted pass once, including missing or rejected results.
+        // Scheduling resets the backoff when the unresolved keys change or disappear.
+        if !reads.isEmpty { ownerExitRetryFailures += 1 }
+        scheduleOwnerExitRetry(for: slot)
     }
 
-    private func recordOwnerExitFailure(_ error: Error, slot: ZoneSlot) {
-        ownerExitRetryFailures += 1
+    private func shouldStopOwnerExitRetry(after error: Error, slot: ZoneSlot) -> Bool {
         if let ckError = error as? CKError {
             let retryAfter = (ckError.userInfo[CKErrorRetryAfterKey] as? NSNumber)?.doubleValue
             if ckError.code == .requestRateLimited || ckError.code == .zoneBusy || retryAfter != nil {
@@ -76,24 +77,16 @@ extension CloudSyncEngine {
                 slot.directReadGate.wait(wait, now: directReadNow())
                 ownerExitRetryAfter = max(ownerExitRetryAfter ?? .distantPast, directReadNow().addingTimeInterval(wait))
             }
-            if ckError.code == .networkUnavailable || ckError.code == .notAuthenticated {
-                ownerExitRetry?.cancel()
-                ownerExitRetry = nil
-                return
-            }
+            return ckError.code == .networkUnavailable || ckError.code == .notAuthenticated
         }
-        scheduleOwnerExitRetry(for: slot)
+        return false
     }
 
     func scheduleOwnerExitRetry(for slot: ZoneSlot) {
         guard scope == .privateDatabase, !slot.phonePushOnly, !forgotten else { return }
         let keys = Set(slot.coordinator.unresolvedExitReads().map(\.recordName))
         guard !keys.isEmpty else {
-            ownerExitRetry?.cancel()
-            ownerExitRetry = nil
-            ownerExitRetryKeys = []
-            ownerExitRetryFailures = 0
-            ownerExitRetryAfter = nil
+            cancelOwnerExitRetry(resetBackoff: true)
             return
         }
         if keys != ownerExitRetryKeys {
@@ -104,11 +97,7 @@ extension CloudSyncEngine {
             ownerExitRetryAfter = nil
         }
         guard ownerExitRetry == nil else { return }
-        let now = directReadNow()
-        let deadline = max(slot.directReadGate.notBefore, directReadSharedGate.notBefore)
-        let backoff = min(900.0, 15.0 * pow(2.0, Double(min(ownerExitRetryFailures, 6))))
-        let retryDeadline = max(deadline, ownerExitRetryAfter ?? .distantPast)
-        let delay = max(backoff, retryDeadline.timeIntervalSince(now))
+        let delay = ownerExitRetryDelay(for: slot)
         let generation = engineGeneration
         ownerExitRetryGeneration = generation
         ownerExitRetry = Task { [weak self] in
@@ -116,6 +105,14 @@ extension CloudSyncEngine {
             guard !Task.isCancelled, let self else { return }
             await self.ownerExitRetryFired(generation: generation)
         }
+    }
+
+    private func ownerExitRetryDelay(for slot: ZoneSlot) -> TimeInterval {
+        let now = directReadNow()
+        let deadline = max(slot.directReadGate.notBefore, directReadSharedGate.notBefore)
+        let backoff = min(900.0, 15.0 * pow(2.0, Double(min(ownerExitRetryFailures, 6))))
+        let retryDeadline = max(deadline, ownerExitRetryAfter ?? .distantPast)
+        return max(backoff, retryDeadline.timeIntervalSince(now))
     }
 
     func cancelOwnerExitRetry(resetBackoff: Bool) {
@@ -155,11 +152,7 @@ extension CloudSyncEngine {
     }
 
     func testOwnerExitRetryState() -> (scheduled: Bool, failures: Int, delay: TimeInterval) {
-        let now = directReadNow()
-        let gate = max(sharedSlot?.directReadGate.notBefore ?? .distantPast, directReadSharedGate.notBefore)
-        let retry = ownerExitRetryAfter ?? .distantPast
-        let backoff = min(900, 15 * pow(2, Double(min(ownerExitRetryFailures, 6))))
-        return (ownerExitRetry != nil, ownerExitRetryFailures, max(backoff, max(gate, retry).timeIntervalSince(now)))
+        (ownerExitRetry != nil, ownerExitRetryFailures, sharedSlot.map { ownerExitRetryDelay(for: $0) } ?? 0)
     }
     #endif
 }

@@ -2736,14 +2736,29 @@ final class OwnZoneEngineTests: XCTestCase {
     @MainActor
     func testAutomaticSendRetryVerifiesHeldOwnerExitOnce() async throws {
         let (engine, fake, coordinator, key, record) = try await makeUnresolvedExit()
-        let initiallyScheduled = await engine.testScheduleOwnerExitRetry()
-        XCTAssertTrue(initiallyScheduled)
-        for _ in 0..<12 { let scheduled = await engine.testScheduleOwnerExitRetry(); XCTAssertTrue(scheduled) }
+        for _ in 0..<12 { _ = await engine.nextRecordZoneChangeBatch(scope: .all) }
+        let state = await engine.testOwnerExitRetryState()
+        XCTAssertTrue(state.scheduled)
+        XCTAssertEqual(fake.recordLookupCount, 0)
         await engine.testRunOwnerExitRetryNow()
         XCTAssertEqual(fake.recordLookupCount, 1)
         XCTAssertEqual(coordinator.unresolvedExitReads().count, 0)
         XCTAssertTrue(coordinator.pending.keys(for: .delete).contains(key))
         XCTAssertEqual(fake.records(in: record.recordID.zoneID).count, 1)
+        await engine.stop()
+    }
+
+    @MainActor
+    func testDirectZoneReadSchedulesOwnerExitRetry() async throws {
+        let (engine, fake, coordinator, _, _) = try await makeUnresolvedExit()
+        await engine.testConfigureDirectRead { _, _ in nil }
+        let before = await engine.testOwnerExitRetryState()
+        XCTAssertFalse(before.scheduled)
+        await engine.readZoneDirectly()
+        let after = await engine.testOwnerExitRetryState()
+        XCTAssertTrue(after.scheduled)
+        XCTAssertEqual(fake.recordLookupCount, 0)
+        XCTAssertEqual(coordinator.unresolvedExitReads().count, 1)
         await engine.stop()
     }
 
@@ -2778,7 +2793,7 @@ final class OwnZoneEngineTests: XCTestCase {
     @MainActor
     func testOwnerExitRetryBurstCoalescesAutomaticSendWakeups() async throws {
         let (engine, fake, coordinator, _, _) = try await makeUnresolvedExit()
-        for _ in 0..<100 { let scheduled = await engine.testScheduleOwnerExitRetry(); XCTAssertTrue(scheduled) }
+        for _ in 0..<100 { _ = await engine.nextRecordZoneChangeBatch(scope: .all) }
         let state = await engine.testOwnerExitRetryState()
         XCTAssertTrue(state.scheduled)
         XCTAssertEqual(fake.recordLookupCount, 0)
@@ -2836,6 +2851,46 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertEqual(fake.recordLookupCount, 8)
         XCTAssertEqual(coordinator.unresolvedExitReads().count, 1)
         XCTAssertEqual(delays, [30, 60, 120, 240, 480, 900, 900, 900])
+        await engine.stop()
+    }
+
+    @MainActor
+    func testMissingAndUnreadableExitResultsBackOffUntilVerified() async throws {
+        let (engine, fake, coordinator, key, record) = try await makeUnresolvedExit()
+        _ = await engine.nextRecordZoneChangeBatch(scope: .all)
+        let initial = await engine.testOwnerExitRetryState()
+        XCTAssertEqual(initial.delay, 15)
+        fake.seedRecord(CKRecord(recordType: record.recordType, recordID: record.recordID))
+        for (index, delay) in [30.0, 60, 120, 240, 480, 900, 900].enumerated() {
+            fake.omitPointReads(index.isMultiple(of: 2))
+            await engine.testRunOwnerExitRetryNow()
+            let state = await engine.testOwnerExitRetryState()
+            XCTAssertTrue(state.scheduled)
+            XCTAssertEqual(state.delay, delay)
+            XCTAssertEqual(coordinator.unresolvedExitReads().map(\.key), [key])
+            XCTAssertTrue(coordinator.pending.keys(for: .delete).isEmpty)
+        }
+        fake.omitPointReads(false)
+        fake.seedRecord(record)
+        await engine.testRunOwnerExitRetryNow()
+        let settled = await engine.testOwnerExitRetryState()
+        XCTAssertFalse(settled.scheduled)
+        XCTAssertEqual(settled.failures, 0)
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).contains(key))
+        await engine.stop()
+    }
+
+    @MainActor
+    func testOwnerExitNetworkAndAccountFailuresStopRetrying() async throws {
+        let (engine, fake, coordinator, _, _) = try await makeUnresolvedExit()
+        for code in [CKError.Code.networkUnavailable, .notAuthenticated] {
+            fake.nextRecordError.withLock { $0 = CKError(code) }
+            _ = await engine.nextRecordZoneChangeBatch(scope: .all)
+            await engine.testRunOwnerExitRetryNow()
+            let state = await engine.testOwnerExitRetryState()
+            XCTAssertFalse(state.scheduled)
+            XCTAssertEqual(coordinator.unresolvedExitReads().count, 1)
+        }
         await engine.stop()
     }
 
@@ -3496,6 +3551,7 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
     private struct State {
         var zones: Set<CKRecordZone.ID> = []
         var zoneSaveCounts: [CKRecordZone.ID: Int] = [:]
+        var omitPointReads = false
         var recordLookups = 0
         var directReadAttempts: [CKRecordZone.ID: Int] = [:]
         var recordsByID: [CKRecord.ID: CKRecord] = [:]
@@ -3616,11 +3672,14 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
         }
     }
 
+    func omitPointReads(_ omit: Bool) { state.withLock { $0.omitPointReads = omit } }
+
     var recordLookupCount: Int { state.withLock { $0.recordLookups } }
 
     func fetchRecords(ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
         state.withLock { s in
             s.recordLookups += ids.count
+            if s.omitPointReads { return [:] }
             var results: [CKRecord.ID: Result<CKRecord, Error>] = [:]
             for id in ids {
                 if let error = nextRecordError.withLock({ value in defer { value = nil }; return value }) {
