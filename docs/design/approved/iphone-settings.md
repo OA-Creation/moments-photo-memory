@@ -4,7 +4,7 @@ maple 12-03 23:14 认可手机样稿 v2，12-04 00:24 全部定稿（含写完�
 样稿：/mnt/project-files/design/iphone-mock-2026-12-03/v2/iphone-mock-v2.html。
 文案以 `docs/design/copy.md` 第 4 节的现行叫法为准（样稿上的「一起记录」已改名「结伴的人」，「导出诊断文件」沿用 Mac 现行叫法「发送诊断…」）。
 
-<!-- approved: macos/Sources/MomentsPhone/Settings/*.swift -->
+<!-- approved: macos/Sources/MomentsPhone/Settings/*.swift macos/Sources/MomentsPhone/App/PhoneRootView.swift -->
 
 | 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
 |---|---|---|---|---|---|---|
