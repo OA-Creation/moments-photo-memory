@@ -2178,6 +2178,53 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertEqual(projection.debouncedSearchText, "")
     }
 
+    func testTileCreatesOverlaysOnDemandAndReusesThemInStackingOrder() throws {
+        let tile = MomentsPhotoTileView(frame: CGRect(x: 0, y: 0, width: 124, height: 124))
+        let thumbnails = try makeThumbnails()
+        let plain = makeSection(id: "plain", count: 1).photos[0]
+        let marked = MomentsPhotoEntry(
+            id: "marked", chapterID: "c", chapterName: "Trip", title: "", date: nil,
+            isVideo: true, isFavorite: true, writers: .me, placeNames: [], memoryTexts: [], commentTexts: []
+        )
+        func configure(_ photo: MomentsPhotoEntry, tier: MomentsGridZoomTier) {
+            tile.configure(photo: photo, tier: tier, thumbnails: thumbnails, actions: nil,
+                           displayScale: 3, reduceMotion: true)
+            tile.layoutIfNeeded()
+        }
+        configure(plain, tier: .threeColumns)
+        let surface = try XCTUnwrap(tile.subviews.first)
+        XCTAssertEqual(tile.subviews.count, 1)
+        XCTAssertEqual(surface.subviews.count, 1)
+        tile.setSelectionState(isSelecting: true, isSelected: true)
+        tile.layoutIfNeeded()
+        let check = try XCTUnwrap(tile.subviews.last as? MomentsSelectionBadgeView)
+        XCTAssertEqual(check.frame, CGRect(x: 96, y: 96, width: 22, height: 22))
+        configure(marked, tier: .threeColumns)
+        XCTAssertEqual(tile.subviews.count, 5)
+        XCTAssertTrue(tile.subviews[1] is UIImageView)
+        XCTAssertTrue(tile.subviews[2] is MomentsWriterDotView)
+        let media = try XCTUnwrap(tile.subviews[3] as? MomentsMediaBadgeView)
+        XCTAssertTrue(tile.subviews.last === check)
+        XCTAssertFalse(media.isHidden)
+        XCTAssertTrue(check.isHidden)
+        tile.setSelectionState(isSelecting: true, isSelected: true)
+        tile.layoutIfNeeded()
+        XCTAssertTrue(media.isHidden)
+        tile.setSelectionState(isSelecting: false, isSelected: false)
+        tile.layoutIfNeeded()
+        XCTAssertFalse(media.isHidden)
+        XCTAssertGreaterThan(media.bounds.width, 0)
+        XCTAssertNil(tile.hitTest(CGPoint(x: 110, y: 110), with: nil))
+        configure(marked, tier: .nineColumns)
+        XCTAssertTrue(tile.subviews.dropFirst().allSatisfy { $0.isHidden })
+        configure(plain, tier: .threeColumns)
+        XCTAssertTrue(tile.subviews.dropFirst().allSatisfy { $0.isHidden })
+        configure(marked, tier: .threeColumns)
+        XCTAssertTrue(tile.subviews[3] === media)
+        XCTAssertTrue(tile.subviews.last === check)
+        tile.cancelLoad()
+    }
+
     // MARK: Helpers
 
     private func makeGrid(
