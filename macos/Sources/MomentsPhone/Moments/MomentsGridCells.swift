@@ -454,10 +454,18 @@ final class MomentsPhotoTileView: UIView {
 
     // MARK: Layout
 
+    // A reused plain tile often gets another layout pass at the same size.
+    // Keep measuring visible text, symbols and retry controls on trait changes.
+    private var lastPlainBounds: CGRect?
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        surface.frame = bounds
-        imageView.frame = surface.bounds
+        let plain = heart == nil && writerDot == nil && selectionBadge == nil
+            && mediaBadge == nil && !isShowingFailedState
+        if plain, lastPlainBounds == bounds { return }
+        lastPlainBounds = plain ? bounds : nil
+        if surface.frame != bounds { surface.frame = bounds }
+        if imageView.frame != surface.bounds { imageView.frame = surface.bounds }
         if let (failedOverlay, failedIcon, retryButton) = failure, !failedOverlay.isHidden {
             failedOverlay.frame = surface.bounds
             let iconSize = failedIcon.sizeThatFits(surface.bounds.size)
@@ -487,7 +495,7 @@ final class MomentsPhotoTileView: UIView {
                 )
             }
         }
-        selectionWash?.frame = surface.bounds
+        if let selectionWash, selectionWash.frame != surface.bounds { selectionWash.frame = surface.bounds }
         if let heart {
             let inset: CGFloat = tier == .fiveColumns ? 4 : 6
             heart.sizeToFit()
@@ -496,28 +504,33 @@ final class MomentsPhotoTileView: UIView {
         if let writerDot {
             let dotPadding: CGFloat = tier == .fiveColumns ? 5 : 8
             let dotSide = MomentsWriterDotView.side
-            writerDot.transform = .identity
-            writerDot.frame = CGRect(x: dotPadding, y: bounds.height - dotPadding - dotSide, width: dotSide, height: dotSide)
-            writerDot.transform = tier == .fiveColumns ? CGAffineTransform(scaleX: 0.8, y: 0.8) : .identity
+            let center = CGPoint(x: dotPadding + dotSide / 2, y: bounds.height - dotPadding - dotSide / 2)
+            let size = CGSize(width: dotSide, height: dotSide)
+            let transform = tier == .fiveColumns ? CGAffineTransform(scaleX: 0.8, y: 0.8) : .identity
+            if writerDot.bounds.size != size { writerDot.bounds.size = size }
+            if writerDot.center != center { writerDot.center = center }
+            if writerDot.transform != transform { writerDot.transform = transform }
         }
         if let mediaBadge {
             let badge: CGSize = mediaBadge.sizeThatFits(bounds.size)
-            mediaBadge.frame = CGRect(
+            let frame = CGRect(
                 x: bounds.width - MomentsMediaBadgeView.margin - badge.width,
                 y: bounds.height - MomentsMediaBadgeView.margin - badge.height,
                 width: badge.width,
                 height: badge.height
             )
+            if mediaBadge.frame != frame { mediaBadge.frame = frame }
         }
         if let selectionBadge {
             let checkSide: CGFloat = MomentsSelectionBadgeView.side(for: tier)
             let checkInset: CGFloat = MomentsSelectionBadgeView.inset(for: tier)
-            selectionBadge.frame = CGRect(
+            let frame = CGRect(
                 x: bounds.width - checkInset - checkSide,
                 y: bounds.height - checkInset - checkSide,
                 width: checkSide,
                 height: checkSide
             )
+            if selectionBadge.frame != frame { selectionBadge.frame = frame }
         }
     }
 }
@@ -573,8 +586,12 @@ final class MomentsSelectionBadgeView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var laidOutBounds: CGRect?
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard laidOutBounds != bounds else { return }
+        laidOutBounds = bounds
         let box: CGRect = bounds
         ring.path = UIBezierPath(ovalIn: box).cgPath
         let stroke: CGFloat = box.width <= 15 ? 1.2 : 1.6
@@ -627,8 +644,12 @@ final class MomentsWriterDotView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var laidOutBounds: CGRect?
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard laidOutBounds != bounds else { return }
+        laidOutBounds = bounds
         let box: CGRect = bounds
         ring.path = UIBezierPath(ovalIn: box.insetBy(dx: -2, dy: -2)).cgPath
         fill.path = UIBezierPath(ovalIn: box).cgPath
@@ -791,7 +812,7 @@ final class MomentsPhotoCell: UICollectionViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        tile.frame = contentView.bounds
+        if tile.frame != contentView.bounds { tile.frame = contentView.bounds }
     }
 
     func applySelectionAccessibility(isSelecting: Bool, isSelected: Bool) {

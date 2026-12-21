@@ -2225,6 +2225,34 @@ final class MomentsGridViewTests: XCTestCase {
         tile.cancelLoad()
     }
 
+    func testRepeatedTileLayoutKeepsBadgeGeometryUntilSizeOrTierChanges() throws {
+        let tile = MomentsPhotoTileView(frame: CGRect(x: 0, y: 0, width: 124, height: 124))
+        let thumbnails = try makeThumbnails()
+        let photo = makeSection(id: "resize", count: 1).photos[0]
+        func layout(_ tier: MomentsGridZoomTier, selected: Bool) {
+            tile.configure(photo: photo, tier: tier, thumbnails: thumbnails, actions: nil,
+                           displayScale: 3, reduceMotion: true, isSelecting: selected, isSelected: selected)
+            tile.layoutIfNeeded()
+        }
+        layout(.threeColumns, selected: false)
+        layout(.threeColumns, selected: false)
+        tile.bounds.size = CGSize(width: 84, height: 84)
+        layout(.fiveColumns, selected: false)
+        XCTAssertEqual(tile.subviews.first?.frame, tile.bounds)
+        layout(.fiveColumns, selected: true)
+        let badge = try XCTUnwrap(tile.subviews.last as? MomentsSelectionBadgeView)
+        let ring = try XCTUnwrap(badge.layer.sublayers?.first as? CAShapeLayer)
+        let path = try XCTUnwrap(ring.path)
+        badge.setNeedsLayout()
+        badge.layoutIfNeeded()
+        XCTAssertTrue(ring.path === path)
+        XCTAssertEqual(badge.frame, CGRect(x: 62, y: 62, width: 18, height: 18))
+        layout(.nineColumns, selected: true)
+        XCTAssertEqual(badge.frame, CGRect(x: 68, y: 68, width: 14, height: 14))
+        XCTAssertEqual(ring.path?.boundingBox, badge.bounds)
+        tile.cancelLoad()
+    }
+
     // MARK: Helpers
 
     private func makeGrid(
