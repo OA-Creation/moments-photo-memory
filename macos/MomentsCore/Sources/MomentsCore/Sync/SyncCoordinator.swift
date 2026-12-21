@@ -103,24 +103,28 @@ public final class SyncCoordinator {
     private var deferred = Set<SyncRecordKey>()
     /// What the resolver produced last time.
     private var scopeKeys: Set<SyncRecordKey>?
-    private var validatesPhotoScope = false
+    // Keep only the resolver inputs, never a second copy of the words or assets.
+    // A missing or ambiguous key cannot authorize a replacement. The next
+    // full scope resolution rebuilds these inputs from the new relationships.
+    private var resolvedLinks: [SyncRecordKey: [String: SyncValue]]?
 
-    /// The resolver saw a snapshot. A replacement can reuse a shared key
-    /// after moving to another photo, or its photo can move to another trip.
-    /// Only resolver keys count here, never unplaced bases in sharedKeys.
-    private func hasSharedPhotoParent(_ record: SyncRecord) -> Bool {
-        guard validatesPhotoScope else { return true }
-        switch record.type {
-        case .memory, .photoNote, .voiceMemory, .favorite:
-            break
-        case .timeCapsule, .placeOverride:
-            if record.string("mediaID") == nil { return true }
-        default:
-            return true
+    private static func scopeLinks(_ record: SyncRecord) -> [String: SyncValue] {
+        // Collection and place scopes are scalar fields, unlike schema links.
+        var links = record.fields.filter { field in
+            field.key == "scopeRaw" || field.key == "scopeKey" || field.key == "placeKey"
         }
-        guard let scopeKeys, let id = record.string("mediaID") else { return false }
+        for field in record.type.spec.references { links[field.name] = record[field.name] }
+        return links
+    }
+
+    private func matchesResolvedScope(_ record: SyncRecord) -> Bool {
+        guard let resolvedLinks, record.type.spec.ownership != .shared else { return true }
+        guard let links = resolvedLinks[record.key], links == Self.scopeLinks(record) else { return false }
+        // A photo can move without changing its ID. Recheck the live trip
+        // against resolver keys, never unplaced bases in sharedKeys.
+        guard let id = record.string("mediaID") else { return true }
         let photo = SyncRecordKey(.mediaItem, id)
-        guard scopeKeys.contains(photo), let current = local.record(for: photo),
+        guard let scopeKeys, scopeKeys.contains(photo), let current = local.record(for: photo),
               let trip = current.string("tripID") else { return false }
         return scopeKeys.contains(SyncRecordKey(.trip, trip))
     }
@@ -388,9 +392,9 @@ public final class SyncCoordinator {
         consider(record)
     }
 
-    private func consider(_ record: SyncRecord) {
+    private func consider(_ record: SyncRecord, authorizingWith live: SyncRecord? = nil) {
         guard record.type.spaces.contains(space), !heldBackKeys.contains(record.key), !isIgnored(record.key) else { return }
-        guard holdLocalSave?(record.key) != true, accounts.canEdit(record), pushOnly?(record) ?? true else { return }
+        guard holdLocalSave?(record.key) != true, accounts.canEdit(live ?? record), pushOnly?(record) ?? true else { return }
         guard !waitsForCatchUp(record.key) else { return }
         guard let record = keepingOwnersChoices(record) else { return }
         guard joinSharedSet(record) else {
@@ -921,12 +925,12 @@ public final class SyncCoordinator {
                       Self.comparable(record).digest == Self.comparable(base).digest {
                 continue
             }
-            // A rejected scope addition can reach this loop with a stale
-            // snapshot and no pending entry. Do not undo the live decision.
-            if validatesPhotoScope, record.type.spec.ownership != .shared {
-                if let live = local.record(for: record.key), accounts.canEdit(live), hasSharedPhotoParent(live) {
-                    consider(live)
-                }
+            // Keep the resolved row for membership. Only the current author
+            // may authorize it, and only while its scope inputs still match.
+            if resolvedLinks != nil, record.type.spec.ownership != .shared {
+                guard let live = local.record(for: record.key), live.key == record.key,
+                      matchesResolvedScope(live) else { continue }
+                consider(record, authorizingWith: live)
             } else {
                 consider(record)
             }
@@ -1002,7 +1006,7 @@ public final class SyncCoordinator {
     /// resolver never placed (for example a note about a place name the
     /// owner's Mac does not know) are left alone.
     public func updateSharedKeys(_ keys: Set<SyncRecordKey>) {
-        validatesPhotoScope = false
+        resolvedLinks = nil
         updateSharedKeys(keys, snapshot: [], memoryChanges: nil, unchanged: nil)
     }
 
@@ -1019,7 +1023,18 @@ public final class SyncCoordinator {
         _ snapshot: [SyncRecord], keys: Set<SyncRecordKey>, memoryChanges: Set<SyncRecordKey>?,
         wholeLibrary: Bool = false, didResolveScope: () -> Void = {}
     ) {
-        validatesPhotoScope = space == .shared && !isPhoneMode && !wholeLibrary
+        resolvedLinks = nil
+        if space == .shared && !isPhoneMode && !wholeLibrary {
+            var links: [SyncRecordKey: [String: SyncValue]] = [:]
+            var ambiguous = Set<SyncRecordKey>()
+            for row in snapshot where keys.contains(row.key) && row.type.spec.ownership != .shared {
+                if links.updateValue(Self.scopeLinks(row), forKey: row.key) != nil {
+                    ambiguous.insert(row.key)
+                }
+            }
+            for key in ambiguous { links[key] = nil }
+            resolvedLinks = links
+        }
         let previouslyDeferred: Set<SyncRecordKey> = memoryChanges == nil ? [] : deferred
         var matching: [SyncRecordKey: UInt64]?
         updateSharedKeys(keys, snapshot: snapshot, memoryChanges: memoryChanges) { matching = $0 }
@@ -1119,7 +1134,7 @@ public final class SyncCoordinator {
             // contents. Every other addition needs the current author.
             if sharedAdditions.contains(key) {
                 enqueuePendingSave(key)
-            } else if let record = local.record(for: key), accounts.canEdit(record), hasSharedPhotoParent(record) {
+            } else if let record = local.record(for: key), accounts.canEdit(record), matchesResolvedScope(record) {
                 enqueuePendingSave(key)
             }
         }
@@ -1224,7 +1239,7 @@ public final class SyncCoordinator {
             }
         }
         for key in deferred where keys.contains(key) {
-            if let record = local.record(for: key), accounts.canEdit(record), hasSharedPhotoParent(record) {
+            if let record = local.record(for: key), accounts.canEdit(record), matchesResolvedScope(record) {
                 enqueuePendingSave(key)
             }
         }
@@ -1924,7 +1939,7 @@ public final class SyncCoordinator {
                 }
                 // The author or parent can change after queueing. Check the
                 // live shared Mac payload before translating it to wire IDs.
-                if !isPhoneMode, space == .shared, !accounts.canEdit(record) || !hasSharedPhotoParent(record) {
+                if !isPhoneMode, space == .shared, !accounts.canEdit(record) || !matchesResolvedScope(record) {
                     discardPendingSaveIfCurrent(change)
                     continue
                 }

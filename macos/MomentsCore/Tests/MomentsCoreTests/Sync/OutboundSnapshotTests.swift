@@ -335,3 +335,86 @@ extension OutboundSnapshotTests {
         XCTAssertTrue(owner.coordinator.outgoingBatch().contains { $0.change.key == memory.key })
     }
 }
+
+extension OutboundSnapshotTests {
+    func testReplacementRequiresResolvedReferencesBeforeQueueing() throws {
+        try checkReplacementReferences(afterQueueing: false)
+    }
+
+    func testReplacementRequiresResolvedReferencesWhenBuildingBatch() throws {
+        try checkReplacementReferences(afterQueueing: true)
+    }
+
+    private func checkReplacementReferences(afterQueueing: Bool) throws {
+        for type in [SyncRecordType.comment, .memoryRevision, .collectionMemory] {
+            let owner = try device([
+                trip, photo, memory, F.trip("private"), F.media("hidden", trip: "private"),
+                F.memory("secret", media: "hidden", text: "hidden memory")
+            ])
+            applySnapshot(owner)
+            _ = owner.driver.send()
+
+            func row(_ author: String, _ text: String, hidden: Bool = false) -> SyncRecord {
+                let parent = hidden ? "secret" : memory.id
+                if type == .comment { return F.comment("c", memory: parent, text: text, author: author) }
+                if type == .memoryRevision {
+                    return SyncRecord(type: type, id: "c", fields: [
+                        "memoryID": .reference(parent), "text": .string(text),
+                        "editedBy": .string(author), "editedAt": .date(F.at(1))
+                    ])
+                }
+                return SyncRecord(type: type, id: "c", fields: [
+                    "scopeRaw": .string("trip"), "scopeKey": .string(hidden ? "private" : trip.id),
+                    "authorAccountID": .string(author), "text": .string(text), "updatedAt": .date(F.at(1))
+                ])
+            }
+
+            let base = row(F.partnerAccount, "base")
+            owner.coordinator.state.setBase(base, recordName: "c", systemFields: nil)
+            owner.local.write(row(F.partnerAccount, "partner edit"))
+            applySnapshot(owner)
+            XCTAssertTrue(owner.coordinator.pending.isEmpty, type.rawValue)
+            let snapshot = Array(owner.local.records.values)
+            let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(["t"]), records: snapshot)
+            XCTAssertTrue(keys.contains(base.key))
+            let allowed = row(SyncAccountMap.localAlias, "shared edit")
+            let privateRow = row(SyncAccountMap.localAlias, "private edit", hidden: true)
+            let sync = owner.coordinator
+            if afterQueueing {
+                owner.local.write(allowed)
+                sync.reconcileSharedSnapshot(snapshot, keys: keys, memoryChanges: nil)
+                XCTAssertEqual(sync.pending.pending(base.key)?.operation, .save, type.rawValue)
+            }
+            owner.local.write(privateRow)
+            if !afterQueueing {
+                sync.reconcileSharedSnapshot(snapshot, keys: keys, memoryChanges: nil)
+                XCTAssertNil(sync.pending.pending(base.key), type.rawValue)
+            }
+            XCTAssertTrue(sync.outgoingBatch().isEmpty, type.rawValue)
+            XCTAssertNil(sync.pending.pending(base.key), type.rawValue)
+
+            owner.local.write(allowed)
+            sync.reconcileSharedSnapshot(snapshot, keys: keys, memoryChanges: nil)
+            guard case let .save(sent, _, _, _) = try XCTUnwrap(sync.outgoingBatch().first) else {
+                return XCTFail(type.rawValue)
+            }
+            XCTAssertEqual(sent["text"]?.stringValue, "shared edit", type.rawValue)
+        }
+    }
+
+    func testChangedReferenceWaitsEvenWhenBothParentsAreShared() throws {
+        let second = F.memory("second", media: "p", text: "second")
+        let owner = try device([trip, photo, memory, second])
+        applySnapshot(owner)
+        _ = owner.driver.send()
+        let first = F.comment("c", memory: memory.id, text: "first")
+        owner.local.write(first)
+        let snapshot = Array(owner.local.records.values)
+        let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(["t"]), records: snapshot)
+        owner.local.write(F.comment("c", memory: second.id, text: "moved"))
+        owner.coordinator.reconcileSharedSnapshot(snapshot, keys: keys, memoryChanges: nil)
+        XCTAssertTrue(owner.coordinator.outgoingBatch().isEmpty)
+        applySnapshot(owner)
+        XCTAssertEqual(owner.coordinator.outgoingBatch().map(\.change.key), [first.key])
+    }
+}
