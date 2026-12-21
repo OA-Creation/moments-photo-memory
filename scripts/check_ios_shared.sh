@@ -13,6 +13,8 @@ set -euo pipefail
 #   scripts/check_ios_shared.sh            check the listed files, fail on any error
 #   scripts/check_ios_shared.sh --survey   type-check every app file for iOS and
 #                                          print the errors per file (never fails)
+#   mac-ci-turn --build scripts/check_ios_shared.sh --build   build the full iPhone scheme
+#   scripts/check_ios_shared.sh --needed   print whether origin/main...HEAD needs --build
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -20,8 +22,102 @@ app="$root/macos/Sources/Moments"
 core="$root/macos/MomentsCore/Sources/MomentsCore"
 list="$root/macos/ios-shared-sources.txt"
 mode="${1:-check}"
+if [[ "$mode" == "--needed" ]]; then
+  if [[ $# -ne 1 ]]; then
+    echo "usage: scripts/check_ios_shared.sh --needed" >&2
+    exit 2
+  fi
+  python3 - "$root" <<'PY'
+from pathlib import Path
+import os
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+# Treat moves as deletion plus addition so both paths count. NUL separators
+# keep Git from quoting paths, including non-ASCII names.
+diff = subprocess.run(
+    ["git", "diff", "--name-only", "--no-renames", "-z", "origin/main...HEAD", "--"],
+    cwd=root, stdout=subprocess.PIPE)
+if diff.returncode:
+    sys.exit("Cannot compare origin/main...HEAD. Fetch origin/main and check the shared history.")
+
+manifest = "macos/ios-shared-sources.txt"
+paths = set(os.fsdecode(diff.stdout).split("\0"))
+needed = manifest in paths or any(
+    path.startswith(("macos/MomentsCore/", "macos/Sources/MomentsPhone/")) for path in paths)
+if not needed:
+    for line in (root / manifest).read_text(encoding="utf-8").splitlines():
+        name = line.partition("#")[0].strip()
+        if name and "macos/Sources/Moments/" + name in paths:
+            needed = True
+            break
+print("needed" if needed else "not needed")
+PY
+  exit 0
+fi
+
+if [[ "$mode" == "--build" ]]; then
+  if [[ $# -ne 1 ]]; then
+    echo "usage: scripts/check_ios_shared.sh --build" >&2
+    exit 2
+  fi
+  derived_data="$root/macos/DerivedData/MomentsPhone-Debug.noindex"
+  # Reject redirected output directories before creating anything in them.
+  for directory in "$root/macos" "$root/macos/DerivedData" "$derived_data" "$derived_data/project"; do
+    if [[ -L "$directory" ]]; then
+      echo "Refusing symlink in build output path: $directory" >&2
+      exit 1
+    fi
+  done
+  mkdir -p "$derived_data/project"
+
+  # The generated project refers to Config and ../demo relative to its root.
+  ensure_link() {
+    local link="$1" target="$2"
+    if [[ ! -d "$target" || -L "$target" ]]; then
+      echo "Expected a worktree directory at $target" >&2
+      exit 1
+    fi
+    if [[ -L "$link" && ! -e "$link" ]]; then
+      unlink "$link"
+    fi
+    if [[ -L "$link" ]]; then
+      if [[ ! "$link" -ef "$target" ]]; then
+        echo "Unexpected link at $link (expected $target)" >&2
+        exit 1
+      fi
+    elif [[ -e "$link" ]]; then
+      echo "Expected a symlink at $link" >&2
+      exit 1
+    else
+      ln -s "$target" "$link"
+    fi
+  }
+  ensure_link "$derived_data/project/Config" "$root/macos/Config"
+  ensure_link "$derived_data/demo" "$root/demo"
+  SECONDS=0
+  python3 "$root/scripts/ios_shared_sources.py" --check
+  xcodegen generate --spec "$root/macos/project.yml" \
+    --project "$derived_data/project" \
+    --project-root "$root/macos" \
+    --cache-path "$derived_data/xcodegen-cache.json" \
+    --quiet
+  xcodebuild \
+    -project "$derived_data/project/Moments.xcodeproj" \
+    -scheme MomentsPhone \
+    -configuration Debug \
+    -destination 'generic/platform=iOS' \
+    -derivedDataPath "$derived_data" \
+    CODE_SIGNING_ALLOWED=NO \
+    -quiet \
+    build
+  echo "iPhone build: MomentsPhone built for generic iOS in ${SECONDS}s"
+  exit 0
+fi
+
 if [[ "$mode" != "check" && "$mode" != "--survey" ]]; then
-  echo "usage: scripts/check_ios_shared.sh [--survey]" >&2
+  echo "usage: scripts/check_ios_shared.sh [--survey|--build|--needed]" >&2
   exit 2
 fi
 
