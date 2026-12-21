@@ -13,6 +13,8 @@ set -euo pipefail
 #   scripts/check_ios_shared.sh            check the listed files, fail on any error
 #   scripts/check_ios_shared.sh --survey   type-check every app file for iOS and
 #                                          print the errors per file (never fails)
+#   scripts/check_ios_shared.sh --build    build the full iPhone app scheme for iOS
+#   scripts/check_ios_shared.sh --needed   print whether origin/main...HEAD needs --build
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -20,8 +22,70 @@ app="$root/macos/Sources/Moments"
 core="$root/macos/MomentsCore/Sources/MomentsCore"
 list="$root/macos/ios-shared-sources.txt"
 mode="${1:-check}"
+if [[ "$mode" == "--needed" ]]; then
+  if [[ $# -ne 1 ]]; then
+    echo "usage: scripts/check_ios_shared.sh --needed" >&2
+    exit 2
+  fi
+  diff_paths="$(git -C "$root" diff --name-only origin/main...HEAD)"
+  while IFS= read -r path; do
+    case "$path" in
+      macos/ios-shared-sources.txt|macos/MomentsCore/*|macos/Sources/MomentsPhone/*)
+        echo "needed"
+        exit 0
+        ;;
+    esac
+  done <<< "$diff_paths"
+  while IFS= read -r line; do
+    line="${line%%#*}"
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ -z "$line" ]] && continue
+    shared_path="macos/Sources/Moments/$line"
+    if grep -F -x "$shared_path" <<< "$diff_paths" >/dev/null; then
+      echo "needed"
+      exit 0
+    fi
+  done < "$list"
+  echo "not needed"
+  exit 0
+fi
+
+if [[ "$mode" == "--build" ]]; then
+  if [[ $# -ne 1 ]]; then
+    echo "usage: scripts/check_ios_shared.sh --build" >&2
+    exit 2
+  fi
+  derived_data="$root/macos/DerivedData/MomentsPhone-Debug.noindex"
+  mkdir -p "$derived_data/project"
+  if [[ ! -e "$derived_data/project/Config" ]]; then
+    ln -s "$root/macos/Config" "$derived_data/project/Config"
+  fi
+  if [[ ! -e "$derived_data/demo" ]]; then
+    ln -s "$root/demo" "$derived_data/demo"
+  fi
+  SECONDS=0
+  python3 "$root/scripts/ios_shared_sources.py" --check
+  xcodegen generate --spec "$root/macos/project.yml" \
+    --project "$derived_data/project" \
+    --project-root "$root/macos" \
+    --cache-path "$derived_data/xcodegen-cache.json" \
+    --quiet
+  xcodebuild \
+    -project "$derived_data/project/Moments.xcodeproj" \
+    -scheme MomentsPhone \
+    -configuration Debug \
+    -destination 'generic/platform=iOS' \
+    -derivedDataPath "$derived_data" \
+    CODE_SIGNING_ALLOWED=NO \
+    -quiet \
+    build
+  echo "iPhone build: MomentsPhone built for generic iOS in ${SECONDS}s"
+  exit 0
+fi
+
 if [[ "$mode" != "check" && "$mode" != "--survey" ]]; then
-  echo "usage: scripts/check_ios_shared.sh [--survey]" >&2
+  echo "usage: scripts/check_ios_shared.sh [--survey|--build|--needed]" >&2
   exit 2
 fi
 

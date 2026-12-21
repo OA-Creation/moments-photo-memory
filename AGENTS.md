@@ -356,6 +356,13 @@ The owner gets a signed build when a release is ready (see Releases); what they 
 
 ## iPhone
 
+Before merging a pull request that changes `macos/MomentsCore/`, a file listed in
+`macos/ios-shared-sources.txt`, or a source in `macos/Sources/MomentsPhone/`,
+run `mac-ci-turn --build scripts/check_ios_shared.sh --build`. The build uses
+the worktree's `macos/DerivedData/MomentsPhone-Debug.noindex` folder and reuses
+it between runs. Run `scripts/check_ios_shared.sh --needed` to print whether
+the current `origin/main...HEAD` diff needs the build.
+
 - One code base, two sets of pages: new code goes into the package if it can be pure logic, into a shared file (listed in `macos/ios-shared-sources.txt`) if it needs the store or the system, and into a page only if it is layout. iPhone pages never read or write the store, iCloud or Photos, hold business rules, define colour values or show text the String Catalog lacks; they show what the shared layer works out, and when it lacks something, it is extended for both apps (`docs/architecture.md`, "Where iPhone code goes").
 - **The iPhone only pushes (stages 1 and 2 of the iPhone plan).** Every zone the iPhone app syncs must follow `PhoneWriteRule` through `PhoneSyncWriter` (both in `macos/MomentsCore/Sources/MomentsCore/Sync/PhoneWriteRule.swift`), the same objects its tests use.
   The phone sends only its person's own words and choices (memories, comments, notes, favorites, personal place names), new ones into the shared zone only when the zone holds what they rest on, and deletes only what its person deleted by hand (a memory takes its earlier versions with it).
