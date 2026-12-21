@@ -754,6 +754,69 @@ final class TwoPersonSyncTests: XCTestCase {
         try checkLateDelivery(.echoDeleteAckEcho)
     }
 
+    private enum ReshareDelivery { case ordinary, heldFetch, lateAck, lateAckThenEcho }
+
+    private func checkPendingReshare(_ delivery: ReshareDelivery, identical: Bool = false) throws {
+        let sync = owner.coordinator
+        let first = try uploadFirstMemory(on: owner)
+        func acknowledge() {
+            sync.didSave(first.change, serverRecord: first.record, recordName: first.name, systemFields: first.fields)
+        }
+        func echo() {
+            sync.fetched(first.record, recordName: first.name, systemFields: first.fields)
+        }
+        unshare()
+        if !identical {
+            owner.local.write(SyncFixtures.memory("draft", media: "m1", text: "private", at: 300))
+        }
+        let lateAck = delivery == .lateAck || delivery == .lateAckThenEcho
+        if lateAck { echo() } else { acknowledge() }
+        owner.driver.send()
+        XCTAssertNil(server.record(type: .memory, recordName: first.name))
+
+        refresh(owner)
+        let text = identical ? "shared" : "reshared-edit"
+        if !identical {
+            owner.edit(SyncFixtures.memory("draft", media: "m1", text: text, at: 600))
+        }
+        XCTAssertTrue(sync.pending.hasPendingSave(first.change.key))
+        if lateAck { acknowledge() }
+        if delivery == .heldFetch || delivery == .lateAckThenEcho { echo() }
+        XCTAssertFalse(sync.isInZone(first.change.key))
+        refresh(owner)
+        owner.driver.send()
+        XCTAssertTrue(sync.isInZone(first.change.key))
+        XCTAssertEqual(owner.text(of: "draft"), text)
+        XCTAssertEqual(server.record(type: .memory, recordName: first.name)?["text"], .string(text))
+        XCTAssertFalse(owner.local.records.keys.contains { $0.type == .memoryRevision })
+
+        owner.edit(SyncFixtures.memory("draft", media: "m1", text: "later", at: 700))
+        owner.driver.send()
+        owner.driver.fetch()
+        XCTAssertEqual(owner.text(of: "draft"), "later")
+        XCTAssertEqual(server.record(type: .memory, recordName: first.name)?["text"], .string("later"))
+    }
+
+    func testOrdinaryReshareAfterCompletedRemoval() throws {
+        try checkPendingReshare(.ordinary)
+    }
+
+    func testHeldFetchBeforeReshareSend() throws {
+        try checkPendingReshare(.heldFetch)
+    }
+
+    func testLateAckBeforeReshareSend() throws {
+        try checkPendingReshare(.lateAck)
+    }
+
+    func testLateAckThenEchoBeforeReshareSend() throws {
+        try checkPendingReshare(.lateAckThenEcho)
+    }
+
+    func testIdenticalReshareAfterHeldFetch() throws {
+        try checkPendingReshare(.heldFetch, identical: true)
+    }
+
     func testFavoritesArePerPersonAndNeverConflict() {
         partner.edit(SyncFixtures.favorite(media: "m1", on: true, at: 5))
         owner.edit(SyncFixtures.favorite(media: "m1", on: false, at: 6))

@@ -1053,9 +1053,6 @@ public final class SyncCoordinator {
         scopeKeys = keys
         sharedKeys = keys.union(unplaced)
         let diff = SharingScopeResolver.difference(old: oldScope, new: keys)
-        if !removedWrites.isEmpty {
-            for key in diff.upload { removedWrites[key] = nil }
-        }
         for (key, sent) in exitedSaves {
             if keys.contains(key) {
                 exitedSaves[key] = nil
@@ -1967,7 +1964,10 @@ public final class SyncCoordinator {
     /// The server stored the record. `serverRecord` is what it now holds.
     public func didSave(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) {
         if let removed = removedWrites[change.key], change.sequence <= removed.sequence { return }
+        // Re-selection alone cannot retire the old version. Only a newer
+        // send establishes fresh system fields, even for identical content.
         let accepted = accounts.fromWire(decodeID(serverRecord))
+        if accepted.key == change.key { removedWrites[change.key] = nil }
         if firstSaves[change.key]?.sequence == change.sequence { firstSaves.removeValue(forKey: change.key) }
         if let sent = savesInFlight[change.key], sent.sequence == change.sequence {
             // Only this phone's confirmed edit may advance a pinned removal.
@@ -2048,6 +2048,7 @@ public final class SyncCoordinator {
             markPendingSent(change, allowThrottle: false)
             return nil
         }
+        removedWrites[change.key] = nil
         removalWriter?.recordServerLearned(server)
         let base = state.base(for: change.key)
         state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
