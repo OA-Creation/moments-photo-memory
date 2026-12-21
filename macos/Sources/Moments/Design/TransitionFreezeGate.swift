@@ -34,6 +34,14 @@ final class TransitionFreezeGate {
     @ObservationIgnored private var waiters: [Waiter] = []
     @ObservationIgnored private var safetyTimers: [UUID: Task<Void, Never>] = [:]
 
+    #if DEBUG
+    enum WaiterEvent {
+        case enqueued(UUID)
+        case resumed(UUID)
+    }
+    @ObservationIgnored var observeWaiter: ((WaiterEvent) -> Void)?
+    #endif
+
     var isInFlight: Bool { !activeTokens.isEmpty }
 
     init() {}
@@ -95,6 +103,9 @@ final class TransitionFreezeGate {
                     return
                 }
                 waiters.append(Waiter(id: waiterID, continuation: continuation))
+                #if DEBUG
+                observeWaiter?(.enqueued(waiterID))
+                #endif
             }
         } onCancel: {
             let shouldCancelRegistered = state.withLock { current -> Bool in
@@ -120,6 +131,9 @@ final class TransitionFreezeGate {
     private func cancelWaiter(id: UUID) {
         guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
         let waiter = waiters.remove(at: index)
+        #if DEBUG
+        observeWaiter?(.resumed(waiter.id))
+        #endif
         waiter.continuation.resume()
     }
 
@@ -128,6 +142,9 @@ final class TransitionFreezeGate {
         let pending = waiters
         waiters.removeAll()
         for waiter in pending {
+            #if DEBUG
+            observeWaiter?(.resumed(waiter.id))
+            #endif
             waiter.continuation.resume()
         }
     }

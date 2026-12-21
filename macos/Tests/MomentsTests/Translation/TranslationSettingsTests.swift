@@ -58,7 +58,13 @@ final class TranslationSettingsTests: XCTestCase {
         XCTAssertTrue(model.isAutoTranslateEnabled)
     }
 
-    func testViewerTargetLanguagePrefersExplicitThenFourthSystemThenBundle() {
+    private final class ExplicitLanguageDefaults: UserDefaults {
+        override func stringArray(forKey key: String) -> [String]? {
+            key == "AppleLanguages" ? ["de"] : super.stringArray(forKey: key)
+        }
+    }
+
+    func testViewerTargetLanguagePrefersExplicitThenFourthSystemThenBundle() throws {
         // Explicit app language always wins.
         XCTAssertEqual(
             TranslationSettings.resolveViewerTargetLanguage(
@@ -89,14 +95,19 @@ final class TranslationSettingsTests: XCTestCase {
             .chineseSimplified
         )
 
-        // Custom test UserDefaults suite reads its own AppleLanguages override.
-        defaults.set(["de"], forKey: "AppleLanguages")
+        // Launch arguments take precedence over stored values in a merged defaults lookup.
+        let explicitDefaults = try XCTUnwrap(ExplicitLanguageDefaults(suiteName: suiteName))
         XCTAssertEqual(
             TranslationSettings.resolveViewerTargetLanguage(
-                defaults: defaults,
+                defaults: explicitDefaults,
                 systemPreferredLanguages: ["fr-FR"]
             ),
             .german
         )
+    }
+
+    func testExplicitLanguageIsStoredInTheSuite() {
+        defaults.set(["de"], forKey: "AppleLanguages")
+        XCTAssertEqual(defaults.persistentDomain(forName: suiteName)?["AppleLanguages"] as? [String], ["de"])
     }
 }
