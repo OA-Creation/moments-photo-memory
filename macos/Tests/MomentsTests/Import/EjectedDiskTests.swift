@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SwiftData
 import XCTest
@@ -252,6 +253,31 @@ fileprivate final class SyntheticDiskImage {
         ])
     }
 
+    // During create, diskimages-helper can spawn another helper and newfs_apfs
+    // in separate process groups. Killing only hdiutil leaves the formatter
+    // holding the deleted image. Follow only this create's own child tree.
+    private static func stopCreateChildren(of parent: pid_t) {
+        var children = [pid_t](repeating: 0, count: 16)
+        let count = children.withUnsafeMutableBytes { buffer in
+            proc_listchildpids(parent, buffer.baseAddress, Int32(buffer.count))
+        }
+        guard count > 0 else { return }
+        for child in children where child > 1 {
+            var path = [CChar](repeating: 0, count: 4096)
+            let length = path.withUnsafeMutableBytes { buffer in
+                proc_pidpath(child, buffer.baseAddress, UInt32(buffer.count))
+            }
+            guard length > 0 else { continue }
+            let executable = String(cString: path)
+            if executable.hasSuffix("/diskimages-helper") {
+                stopCreateChildren(of: child)
+            } else if !executable.hasSuffix("/newfs_apfs") && !executable.hasSuffix("/newfs_hfs") {
+                continue
+            }
+            kill(child, SIGKILL)
+        }
+    }
+
     static func runOnce(
         _ arguments: [String],
         executable: String = "/usr/bin/hdiutil",
@@ -261,10 +287,15 @@ fileprivate final class SyntheticDiskImage {
         // An unlinked regular file needs neither pipe draining nor an EOF wait.
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data().write(to: url, options: .withoutOverwriting)
-        defer { try? FileManager.default.removeItem(at: url) }
-        let output = try FileHandle(forUpdating: url)
+        let output: FileHandle
+        do {
+            output = try FileHandle(forUpdating: url)
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
         defer { try? output.close() }
-        try FileManager.default.removeItem(at: url)
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -276,12 +307,15 @@ fileprivate final class SyntheticDiskImage {
         process.terminationHandler = { _ in exited.signal() }
         try process.run()
         if exited.wait(timeout: .now() + timeout) == .timedOut {
+            if process.isRunning && arguments.first == "create" {
+                stopCreateChildren(of: process.processIdentifier)
+            }
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
             let stopped = exited.wait(timeout: .now() + 2) == .success
             let command = ([URL(fileURLWithPath: executable).lastPathComponent] + arguments).joined(separator: " ")
-            throw NSError(domain: "hdiutil", code: Int(ETIMEDOUT), userInfo: [
-                NSLocalizedDescriptionKey: "\(command) timed out after \(timeout)s (\(stopped ? "stopped" : "still running after SIGKILL"))"
-            ])
+            let reason = "\(command) timed out after \(timeout)s (\(stopped ? "stopped" : "still running after SIGKILL"))"
+            if executable == "/usr/bin/hdiutil" { print(reason) }
+            throw NSError(domain: "hdiutil", code: Int(ETIMEDOUT), userInfo: [NSLocalizedDescriptionKey: reason])
         }
         try output.seek(toOffset: 0)
         let data = try output.readToEnd() ?? Data()
