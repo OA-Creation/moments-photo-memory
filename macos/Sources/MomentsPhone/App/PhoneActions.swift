@@ -291,7 +291,7 @@ final class PhoneActions {
     @ObservationIgnored private(set) var lastVoiceDeleteTask: Task<Void, Never>?
     @ObservationIgnored private var writingSessions: [String: WritingSession] = [:]
     @ObservationIgnored private var contextSaveGeneration = 0
-    @ObservationIgnored private var mediaSaveGeneration = 0
+    private var mediaSaveGeneration = 0
     @ObservationIgnored private var nonMediaLocalSaveDepth = 0
     /// Tracks re-entrant `saveNonMediaLocally()` depth while saving favorites so
     /// our own `ModelContext.didSave` notification does not double-flush while
@@ -363,7 +363,8 @@ final class PhoneActions {
     @ObservationIgnored private var cachedFavoritePhotoIDs: Set<String> = []
     @ObservationIgnored private var cachedPartnerFavoritesKey: FavoritesCacheKey?
     @ObservationIgnored private var cachedPartnerFavoritePhotoIDs: Set<String> = []
-    @ObservationIgnored private var cachedRecentMediaIndexKey: RecentMediaIndexVersion?
+    private(set) var cachedRecentMediaIndexKey: RecentMediaIndexVersion?
+    @ObservationIgnored private var pendingMediaIndex: (key: RecentMediaIndexVersion, task: Task<Void, Never>)?
     @ObservationIgnored private var cachedRecentMediaIndexValue: PhoneRecentMediaIndex?
     @ObservationIgnored private var cachedRecentDayMemoriesKey: CollectionMemoriesCacheKey?
     @ObservationIgnored private var cachedRecentDayMemories: [String: String] = [:]
@@ -1891,15 +1892,48 @@ final class PhoneActions {
 
     // MARK: Recent pre-import synced drafts, day memories & read state (A-11)
 
-    /// Builds a unified revision-cached lookup linking Apple Photos local and
-    /// cloud identifiers to live synced `MediaItem` IDs and media badges
-    /// (shared with `mediaBadgesByPhotoID()`).
-    func recentMediaIndex() -> PhoneRecentMediaIndex {
-        let key: RecentMediaIndexVersion = mediaIndexVersion
-        if cachedRecentMediaIndexKey == key, let cached = cachedRecentMediaIndexValue {
-            return cached
-        }
+    /// Recent reads only completed snapshots during rendering. Observing the small
+    /// key publishes readiness without comparing the dictionaries on every save.
+    func cachedRecentMediaIndex(for key: RecentMediaIndexVersion) -> PhoneRecentMediaIndex? {
+        guard cachedRecentMediaIndexKey == key, mediaIndexVersion == key else { return nil }
+        return cachedRecentMediaIndexValue
+    }
+
+    /// A tab can disappear and return during the fetch. All callers for this
+    /// revision join one task, independent of the lifetime of the first view.
+    func prepareRecentMediaIndex(for key: RecentMediaIndexVersion) -> Task<Void, Never>? {
+        guard key == mediaIndexVersion, cachedRecentMediaIndexKey != key else { return nil }
+        if let pendingMediaIndex, pendingMediaIndex.key == key { return pendingMediaIndex.task }
+
+        let container = context.container
         mediaIndexFetchCount &+= 1
+        let fetch = Task.detached(priority: .userInitiated) {
+            Self.buildRecentMediaIndex(in: ModelContext(container))
+        }
+        let task = Task { @MainActor [weak self] in
+            let index = await fetch.value
+            guard let self, pendingMediaIndex?.key == key else { return }
+            pendingMediaIndex = nil
+            guard mediaIndexVersion == key, cachedRecentMediaIndexKey != key else { return }
+            cachedRecentMediaIndexValue = index
+            cachedRecentMediaIndexKey = key
+        }
+        pendingMediaIndex = (key, task)
+        return task
+    }
+
+    /// The synchronous badge callers still share the same revision cache.
+    func recentMediaIndex() -> PhoneRecentMediaIndex {
+        let key = mediaIndexVersion
+        if let cached = cachedRecentMediaIndex(for: key) { return cached }
+        mediaIndexFetchCount &+= 1
+        let index = Self.buildRecentMediaIndex(in: context)
+        cachedRecentMediaIndexValue = index
+        cachedRecentMediaIndexKey = key
+        return index
+    }
+
+    nonisolated private static func buildRecentMediaIndex(in context: ModelContext) -> PhoneRecentMediaIndex {
         var descriptor = FetchDescriptor<MediaItem>(
             predicate: #Predicate<MediaItem> { $0.deletedAt == nil }
         )
@@ -1918,14 +1952,11 @@ final class PhoneActions {
                 byCloud[cloud] = row.id
             }
         }
-        let built = PhoneRecentMediaIndex(
+        return PhoneRecentMediaIndex(
             mediaIDByLocalID: byLocal,
             mediaIDByCloudID: byCloud,
             badgesByMediaID: badges
         )
-        cachedRecentMediaIndexKey = key
-        cachedRecentMediaIndexValue = built
-        return built
     }
 
     /// Reads own day-level memories persisted as real synced `CollectionMemory`

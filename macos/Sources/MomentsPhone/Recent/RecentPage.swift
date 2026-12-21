@@ -53,12 +53,7 @@ private struct RecentPageContent: View {
     @State private var dayMemoryStore = RecentDayMemoryStore.liveOrInMemory()
     @State private var todayDismissStore = RecentTodayCardDismissStore.liveOrInMemory()
     @State private var todayClockTick = 0
-    @State private var derivedCache = RecentPageDerivedCache<
-        RecentInputsSnapshot,
-        RecentFeed,
-        RecentDayGroupsSnapshot,
-        [RecentSystemAsset]
-    >()
+    @State private var cache = RecentRenderCache()
     @State private var selectedPersonID: String?
     @State private var writingDayGroup: RecentDayGroup?
     @State private var browsingDayGroup: RecentDayGroup?
@@ -75,8 +70,13 @@ private struct RecentPageContent: View {
             mediaIndexVersion: actions.mediaIndexVersion,
             partnerBindingCount: PartnerAssetBindingStore.shared.savedBindingCount()
         )
+        // The inactive and pre-authorization feeds have no Photos assets to
+        // link. Avoid rebuilding those inputs when the prefetch completes.
+        let mediaIndex = photosController.assets.isEmpty ? nil : actions.cachedRecentMediaIndex(for: inputsKey.mediaIndexVersion)
+        let waitingForLinks = mediaIndex == nil && !photosController.assets.isEmpty
+        let derivedCache = cache.derived(hasLinks: mediaIndex != nil)
         let inputsResult: (value: RecentInputsSnapshot, version: Int) = derivedCache.inputs(for: inputsKey) {
-            buildInputs()
+            buildInputs(mediaIndex: mediaIndex ?? .empty)
         }
         let inputs: RecentInputsSnapshot = inputsResult.value
         let feedKey = RecentPageFeedCacheKey(
@@ -115,7 +115,9 @@ private struct RecentPageContent: View {
             selectedPersonID: selectedPersonID,
             calendarKey: MomentsGridCalendarKey(calendar)
         )
-        let dayResult: RecentDayGroupsSnapshot = derivedCache.dayGroups(for: dayGroupsKey) {
+        let dayResult = cache.dayGroups(
+            for: dayGroupsKey, serial: inputsKey.mediaIndexVersion.serial, waitingForLinks: waitingForLinks
+        ) {
             buildDayGroups(
                 chapterLookup: inputs.chapterByDayKey,
                 libraryPhotoByLocalID: inputs.libraryPhotoByLocalID,
@@ -167,7 +169,15 @@ private struct RecentPageContent: View {
         .task {
             await photosController.prepareIfNeeded()
         }
-        .task(id: "\(shelf.revision)|\(photosController.assets.count)") {
+        .task(id: inputsKey.mediaIndexVersion) {
+            // A store refresh can also advance the unobserved live-items
+            // generation while a fetch is in flight.
+            while !Task.isCancelled, let task = actions.prepareRecentMediaIndex(for: actions.mediaIndexVersion) {
+                await task.value
+            }
+        }
+        .task(id: "\(shelf.revision)|\(photosController.assets.count)|\(waitingForLinks)") {
+            guard !waitingForLinks else { return }
             let graduated: [String] = actions.reconcilePendingRecentDrafts(
                 localToCloudID: photosController.localToCloudIdentifiers
             )
@@ -492,7 +502,8 @@ private struct RecentPageContent: View {
             }
             .padding(.horizontal, PhoneMetrics.screenInset)
             .accessibilityIdentifier("recent.days.list")
-        } else if photosController.isLoading && !photosController.hasLoadedOnce {
+        } else if (photosController.isLoading && !photosController.hasLoadedOnce)
+                    || (!photosController.assets.isEmpty && actions.cachedRecentMediaIndex(for: actions.mediaIndexVersion) == nil) {
             HStack {
                 Spacer(minLength: 0)
                 WaitingIndicator()
@@ -836,7 +847,7 @@ private struct RecentPageContent: View {
         )
     }
 
-    private func buildInputs() -> RecentInputsSnapshot {
+    private func buildInputs(mediaIndex: PhoneRecentMediaIndex) -> RecentInputsSnapshot {
         var activities: [RecentActivityInput] = []
         var chapters: [RecentChapterInput] = []
         var onThisDayCandidates: [OnThisDayPicker.Candidate] = []
@@ -847,7 +858,6 @@ private struct RecentPageContent: View {
         let commentsByMemory: [String: [PhoneComment]] = actions.commentsByMemoryID()
         let voicesByPhoto: [String: [PhoneActions.PhoneVoiceRecord]] = actions.voiceRecordsByPhotoID()
         let voiceEnabled: Bool = actions.isVoiceMemoriesEnabled
-        let mediaIndex: PhoneRecentMediaIndex = actions.recentMediaIndex()
         var localIDsByMediaID: [String: [String]] = [:]
         localIDsByMediaID.reserveCapacity(mediaIndex.mediaIDByLocalID.count)
         for (localID, mediaID) in mediaIndex.mediaIDByLocalID where !localID.isEmpty {
@@ -959,7 +969,47 @@ private struct RecentTodaySlot {
     let selection: OnThisDayPicker.Selection; let now: Date; let myName: String; let partnerName: String
 }
 
-/// Cached output of `RecentPage.buildInputs()` held in `RecentPageDerivedCache`.
+private extension PhoneRecentMediaIndex {
+    static let empty = PhoneRecentMediaIndex(mediaIDByLocalID: [:], mediaIDByCloudID: [:], badgesByMediaID: [:])
+}
+
+/// The feed and today card do not depend on media links. They can render
+/// immediately, but a provisional lookup must never reach the day collages.
+private final class RecentRenderCache {
+    typealias Derived = RecentPageDerivedCache<RecentInputsSnapshot, RecentFeed, RecentDayGroupsSnapshot, [RecentSystemAsset]>
+    typealias DayKey = RecentPageDayGroupsCacheKey<[RecentSystemAsset]>
+    private let stages = Derived()
+    private var hasLinks = false
+    private var lastDays: (serial: Int, key: DayKey, snapshot: RecentDayGroupsSnapshot)?
+
+    func derived(hasLinks: Bool) -> Derived {
+        if self.hasLinks != hasLinks {
+            stages.invalidate()
+            self.hasLinks = hasLinks
+        }
+        return stages
+    }
+
+    func dayGroups(
+        for key: DayKey, serial: Int, waitingForLinks: Bool,
+        compute: () -> RecentDayGroupsSnapshot
+    ) -> RecentDayGroupsSnapshot {
+        if waitingForLinks {
+            // Keep the last complete frame on a refresh, never across a
+            // permission change, a different Photos selection or a filter.
+            if let lastDays, lastDays.serial == serial, lastDays.key.authorization == key.authorization,
+               lastDays.key.assetsKey == key.assetsKey, lastDays.key.selectedPersonID == key.selectedPersonID {
+                return lastDays.snapshot
+            }
+            return RecentDayGroupsSnapshot(groups: [], videoPhotoIDs: [], videoDurationsByPhotoID: [:], livePhotoIDs: [])
+        }
+        let snapshot = stages.dayGroups(for: key, compute: compute)
+        lastDays = (serial, key, snapshot)
+        return snapshot
+    }
+}
+
+/// Cached output of `RecentPageContent.buildInputs(mediaIndex:)` held in `RecentPageDerivedCache`.
 private struct RecentInputsSnapshot {
     let activities: [RecentActivityInput]
     let chapters: [RecentChapterInput]
