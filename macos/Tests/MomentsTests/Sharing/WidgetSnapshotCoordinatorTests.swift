@@ -358,19 +358,8 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
                                           defaults: defaults, defaultsSuiteName: defaultsSuiteName, reloadTimelines: {})
         let coordinator = WidgetSnapshotCoordinator(writer: writer, authorNamesDefaults: authorDefaults,
                                                     now: { now }, calendar: { calendar }, thumbnailCache: cache)
-        func pixel(_ filename: String?, line: UInt = #line) throws -> (red: CGFloat, blue: CGFloat) {
-            let url = try XCTUnwrap(WidgetSnapshotStoreReader.thumbnailURL(filename: filename, in: try XCTUnwrap(writer.containerURL)), line: line)
-            let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil), line: line)
-            let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil), line: line)
-            let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), line: line)
-            context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-            let bytes = context.data!.assumingMemoryBound(to: UInt8.self)
-            return (CGFloat(bytes[0]) / 255, CGFloat(bytes[2]) / 255)
-        }
         func assertColor(_ filename: String?, red: Bool, line: UInt = #line) throws {
-            let color = try pixel(filename, line: line)
+            let color = try pixel(filename, writer: writer, line: line)
             XCTAssertGreaterThan(red ? color.red : color.blue, 0.85, line: line)
             XCTAssertLessThan(red ? color.blue : color.red, 0.12, line: line)
         }
@@ -496,13 +485,124 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         try assertColor(afterArrivalPurge.thumbnailFilename, red: false)
     }
 
-    private func makeSolidTestImage(red: CGFloat, blue: CGFloat) throws -> CGImage {
+    private func pixel(_ filename: String?, writer: WidgetSnapshotWriter, line: UInt = #line) throws -> (red: CGFloat, blue: CGFloat) {
+        let url = try XCTUnwrap(WidgetSnapshotStoreReader.thumbnailURL(filename: filename, in: try XCTUnwrap(writer.containerURL)), line: line)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil), line: line)
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil), line: line)
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                              space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), line: line)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let bytes = context.data!.assumingMemoryBound(to: UInt8.self)
+        return (CGFloat(bytes[0]) / 255, CGFloat(bytes[2]) / 255)
+    }
+
+    private final class ReplacingPhotos: PhotosAssetSource, DirectThumbnailImageSource, Sendable {
+        final class Observation: PhotosChangeObservation {
+            func invalidate() {}
+        }
+
+        let authorizationStatus: PhotosAuthorizationStatus = .authorized
+        @MainActor var replace: (() throws -> Void)?
+        @MainActor var requests: [String] = []
+
+        func requestAuthorization() async -> PhotosAuthorizationStatus { .authorized }
+        func fetchAssets(selection: PhotosImportSelection) async throws -> [PhotosAssetDescriptor] { [] }
+        func observeChanges(_ handler: @escaping @Sendable (PhotosChangeEvent) -> Void) -> any PhotosChangeObservation {
+            Observation()
+        }
+        func thumbnailData(forLocalIdentifier id: String, targetSize: CGSize, networkAccessAllowed: Bool) async throws -> Data? {
+            XCTFail("Unexpected data fallback")
+            return nil
+        }
+        func thumbnailImage(forLocalIdentifier id: String, targetSize: CGSize, networkAccessAllowed: Bool) async -> CGImage? {
+            XCTAssertFalse(networkAccessAllowed)
+            await MainActor.run {
+                requests.append(id)
+                let action = replace
+                replace = nil
+                do { try action?() } catch { XCTFail("Replacement failed: \(error)") }
+            }
+            return nil // Let the real cache fall back to the captured bookmark.
+        }
+    }
+
+    func testPendingSourceSurvivesPurgeAndReplacementDuringRefresh() async throws {
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let calendar = utc
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 12)))
+        func bookmark(_ name: String, red: CGFloat, blue: CGFloat) throws -> Data {
+            let url = tempRoot.appendingPathComponent(name)
+            let image = try makeSolidTestImage(red: red, blue: blue, width: 600, height: 450)
+            try XCTUnwrap(WidgetSnapshotWriter.prepareThumbnailJPEGData(from: image)).write(to: url)
+            return try url.bookmarkData()
+        }
+        let red = try bookmark("private.jpg", red: 1, blue: 0)
+        let blue = try bookmark("partner.jpg", red: 0, blue: 1)
+        func photo(_ index: Int, shared: Bool) -> MediaItem {
+            let year = 2024 - index
+            let trip = Trip(id: shared ? "shared-\(index)" : "private-\(index)", name: shared ? "Shared" : "Private")
+            let item = MediaItem(id: "reused-\(index)", captureDate: calendar.date(byAdding: .year, value: year - 2026, to: now),
+                                 trip: trip, localDayKey: "\(year)-12-17")
+            item.ownerAccountID = shared ? "partner" : MomentsAccount.localID
+            item.originalBookmarkData = shared ? blue : red
+            item.photosLocalIdentifier = shared ? nil : "synthetic-\(index)"
+            context.insert(item)
+            return item
+        }
+        let originals = [photo(0, shared: false), photo(1, shared: false)]
+        for item in originals { context.insert(Favorite(isFavorite: true, mediaItem: item)) }
+        try context.save()
+
+        let photos = ReplacingPhotos()
+        let cache = ThumbnailCache(directory: tempRoot.appendingPathComponent("cache"), photos: photos)
+        photos.replace = {
+            // Both bookmarks are captured. Only the first has entered the cache.
+            for item in originals { item.photosLocalIdentifier = nil }
+            XCTAssertEqual(RecentlyDeleted.moveToTrash(originals, context: context).count, 2)
+            XCTAssertEqual(RecentlyDeleted.deletePermanently(originals, context: context, previewFiles: nil,
+                                                             thumbnailCache: cache), 2)
+            for index in 0..<2 {
+                let replacement = photo(index, shared: true)
+                context.insert(Memory(text: "Partner \(index)", author: .partner, mediaItem: replacement))
+            }
+            try context.save()
+        }
+        defer { photos.replace = nil }
+        let writer = WidgetSnapshotWriter(containerURL: tempRoot.appendingPathComponent("widget"), defaults: defaults,
+                                          defaultsSuiteName: defaultsSuiteName, reloadTimelines: {})
+        let coordinator = WidgetSnapshotCoordinator(writer: writer, authorNamesDefaults: authorDefaults,
+                                                    now: { now }, calendar: { calendar }, thumbnailCache: cache)
+        coordinator.configure(container: container, triggerInitialRefresh: false)
+        defer { coordinator.stop() }
+        let obsolete = await coordinator.refreshNow()
+        XCTAssertFalse(obsolete, "The obsolete selection must not commit")
+        let current = await coordinator.refreshNow()
+        XCTAssertTrue(current)
+        XCTAssertEqual(photos.requests.count, 1, "The queued private source must never start")
+        let entries = try XCTUnwrap(writer.readSnapshot()).onThisDay
+        XCTAssertEqual(entries.count, 2)
+        for index in 0..<2 {
+            let entry = try XCTUnwrap(entries.first { $0.photoID == "reused-\(index)" })
+            XCTAssertEqual(entry.tripID, "shared-\(index)")
+            XCTAssertEqual(entry.partnerMemory?.snippet, "Partner \(index)")
+            let color = try pixel(entry.thumbnailFilename, writer: writer)
+            XCTAssertGreaterThan(color.blue, 0.85)
+            XCTAssertLessThan(color.red, 0.12)
+        }
+    }
+
+    private func makeSolidTestImage(red: CGFloat, blue: CGFloat, width: Int = 240, height: Int = 180) throws -> CGImage {
         let cs = CGColorSpace(name: CGColorSpace.sRGB)!
-        let context = try XCTUnwrap(CGContext(data: nil, width: 240, height: 180, bitsPerComponent: 8,
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                               bytesPerRow: 0, space: cs,
                                               bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         context.setFillColor(red: red, green: 0.02, blue: blue, alpha: 1)
-        context.fill(CGRect(x: 0, y: 0, width: 240, height: 180))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         return try XCTUnwrap(context.makeImage())
     }
 

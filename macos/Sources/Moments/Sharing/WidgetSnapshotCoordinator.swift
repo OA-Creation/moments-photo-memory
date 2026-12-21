@@ -144,20 +144,22 @@ final class WidgetSnapshotCoordinator {
                                      partnerSharedTripIDs: partnerSharedTripIDs)
         }
         let built = await withTaskCancellationHandler { await buildTask.value } onCancel: { buildTask.cancel() }
-        guard !Task.isCancelled else { return false }
+        guard !Task.isCancelled, writer.currentWriteEpoch == writeEpoch else { return false }
         if loader == nil, !built.ambiguousIDs.isEmpty {
             await (thumbnailCache ?? .shared).invalidateAmbiguousMediaIDs(built.ambiguousIDs)
         }
         var loadedImages: [String: CGImage] = [:]
+        // The epoch predates selection. Never let a queued bookmark start
+        // under a replacement row's cache edition after an earlier await.
         for (pid, request) in built.sourcesByPhotoID {
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled, writer.currentWriteEpoch == writeEpoch else { return false }
             if let loader {
                 loadedImages[pid] = await loader(request.source)
             } else {
                 loadedImages[pid] = await loadDefaultThumbnail(request)
             }
         }
-        guard !Task.isCancelled else { return false }
+        guard !Task.isCancelled, writer.currentWriteEpoch == writeEpoch else { return false }
         // Re-encode stripped 4:3 JPEGs and write App Group files strictly off main thread.
         let writeTask = Task.detached(priority: .utility) { () -> Bool in
             var thumbs: [String: Data] = [:]
@@ -184,10 +186,17 @@ final class WidgetSnapshotCoordinator {
 
     private func installObservers(for container: ModelContainer) {
         let center = NotificationCenter.default, targetID = ObjectIdentifier(container)
-        observers.append(center.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self] note in
+        // Invalidate on the saving queue before scheduling another refresh.
+        // The writer checks this same epoch under its publication lock.
+        observers.append(center.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self, writer] note in
             if let saved = note.object as? ModelContext, ObjectIdentifier(saved.container) != targetID { return }
             let changes = LibraryStore.changes(in: note.userInfo)
             guard !changes.isKnown || !changes.touchedEntities.isDisjoint(with: Self.watchedEntities) else { return }
+            let media = String(describing: MediaItem.self)
+            if !changes.isKnown || changes.deleted.contains(where: { $0.entityName == media })
+                || changes.inserted.contains(where: { $0.entityName == media }) {
+                writer.invalidatePendingWrites()
+            }
             Task { @MainActor [weak self] in self?.requestRefresh() }
         })
         observers.append(center.addObserver(forName: .libraryDecisionChanged, object: nil, queue: .main) { [weak self] note in
