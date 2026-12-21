@@ -88,7 +88,8 @@ final class EjectedDiskTests: XCTestCase {
         var triedAgain = 0
         try SyntheticDiskImage.run(create, beforeTryingAgain: {
             triedAgain += 1
-            try? FileManager.default.removeItem(at: image)
+            try SyntheticDiskImage.detachRemaining(image)
+            try FileManager.default.removeItem(at: image)
         })
         XCTAssertEqual(triedAgain, 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: image.path))
@@ -107,6 +108,79 @@ final class EjectedDiskTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("(stopped)"), error.localizedDescription)
         }
         XCTAssertLessThan(DispatchTime.now(), start + 5)
+    }
+
+    func testTimeoutVerifiesNestedChildrenHoldingOutput() {
+        let command = "/bin/sh -c '/bin/sleep 20 & wait' & wait"
+        XCTAssertThrowsError(try SyntheticDiskImage.runOnce(["-c", command], executable: "/bin/sh", timeout: 0.5)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("stopped, 2 descendants exited"), error.localizedDescription)
+        }
+    }
+
+    func testCleanupRecoversFromInspectionAndDetachTimeoutsAndChecksOwnership() throws {
+        let image = URL(fileURLWithPath: "/synthetic/test.dmg")
+        var devices = ["/dev/disk91", "/dev/disk92", "/dev/disk93"]
+        var first = true
+        var attempts: [String] = []
+        let timeout = NSError(domain: "hdiutil", code: Int(ETIMEDOUT))
+        try SyntheticDiskImage.cleanup(image, inspect: {
+            if first {
+                first = false
+                throw timeout
+            }
+            return devices.map { SyntheticDiskImage.Attachment(device: $0, mounts: []) }
+        }, detach: { device in
+            attempts.append(device)
+            if attempts.count == 1 {
+                // disk92 has since been reused by an unrelated image.
+                devices.removeAll { $0 == "/dev/disk92" }
+                throw timeout
+            }
+            devices.removeAll { $0 == device }
+        })
+        XCTAssertEqual(attempts, ["/dev/disk91", "/dev/disk93", "/dev/disk91"])
+        XCTAssertTrue(devices.isEmpty)
+    }
+
+    func testCleanupReportsTheOriginalInspectionErrorWhenRecoveryFails() {
+        let image = URL(fileURLWithPath: "/synthetic/test.dmg")
+        var calls = 0
+        XCTAssertThrowsError(try SyntheticDiskImage.cleanup(image, inspect: {
+            calls += 1
+            throw NSError(domain: "hdiutil", code: 1, userInfo: [NSLocalizedDescriptionKey: "inspection \(calls)"])
+        }, detach: { _ in XCTFail("No verified device") })) { error in
+            XCTAssertTrue(error.localizedDescription.contains("inspection 1"))
+            XCTAssertTrue(error.localizedDescription.contains("inspection 4"))
+            XCTAssertTrue(error.localizedDescription.contains(image.path))
+        }
+    }
+
+    func testUnresolvedImageIsNotTreatedAsDetached() {
+        let image = URL(fileURLWithPath: "/synthetic/test.dmg")
+        let records = SyntheticDiskImage.attachments(image, records: [
+            ["image-path": image.path, "system-entities": [["dev-entry": "/dev/disk91s1"]]]
+        ])
+        XCTAssertThrowsError(try SyntheticDiskImage.cleanup(image, inspect: { records }, detach: { _ in
+            XCTFail("Cannot detach a slice")
+        })) { error in
+            XCTAssertTrue(error.localizedDescription.contains(image.path))
+            XCTAssertTrue(error.localizedDescription.contains("No whole device"))
+        }
+    }
+
+    func testMountMustBelongToTheExactBackingImage() throws {
+        let image = URL(fileURLWithPath: "/synthetic/test.dmg")
+        let path = "/Volumes/Synthetic"
+        let records = SyntheticDiskImage.attachments(image, records: [
+            ["image-path": "/other/test.dmg", "system-entities": [
+                ["dev-entry": "/dev/disk91", "mount-point": path]
+            ]],
+            ["image-path": image.path, "system-entities": [
+                ["dev-entry": "/dev/disk92"], ["dev-entry": "/dev/disk93s1", "mount-point": path + " 1"]
+            ]]
+        ])
+        XCTAssertThrowsError(try SyntheticDiskImage.mountedDevice(records, at: path))
+        XCTAssertEqual(try SyntheticDiskImage.mountedDevice(records, at: path + " 1"), "/dev/disk92")
     }
 
     private func makeImporter() -> FolderImporter {
@@ -151,59 +225,99 @@ fileprivate final class SyntheticDiskImage {
             }
         )
         try attach()
-        XCTAssertFalse(try Self.attachedDevices(image).isEmpty, "Teardown cannot identify the attached image")
     }
 
     static func makeImageURL(test: XCTestCase, filename: String) throws -> URL {
         let folder = try SyntheticMediaFixture.makeFolder()
         let image = folder.appendingPathComponent(filename)
         test.addTeardownBlock {
-            defer {
-                do { try FileManager.default.removeItem(at: folder) }
-                catch { XCTFail("Could not remove synthetic disk folder: \(error)") }
-            }
             try Self.detachRemaining(image)
+            try FileManager.default.removeItem(at: folder)
         }
         return image
     }
 
-    // An interrupted create can leave a whole disk without a mounted volume.
-    // Only take device nodes from the record for this fixture's backing file.
-    private static func attachedDevices(_ image: URL) throws -> [String] {
-        let result = try runOnce(["info", "-plist"])
-        guard result.status == 0,
-              let plist = try PropertyListSerialization.propertyList(from: Data(result.text.utf8), format: nil) as? [String: Any],
-              let images = plist["images"] as? [[String: Any]] else {
-            throw NSError(domain: "hdiutil", code: Int(result.status), userInfo: [
-                NSLocalizedDescriptionKey: "Could not inspect attached disk images (exit \(result.status))"
-            ])
-        }
+    struct Attachment {
+        let device: String?
+        let mounts: [String]
+    }
+
+    static func attachments(_ image: URL, records: [[String: Any]]) -> [Attachment] {
         let expected = [image.path, image.resolvingSymlinksInPath().path]
-        return images.compactMap { entry in
-            guard let path = entry["image-path"] as? String,
-                  expected.contains(path),
-                  let entities = entry["system-entities"] as? [[String: Any]] else { return nil }
-            return entities.compactMap { $0["dev-entry"] as? String }.first {
+        return records.compactMap { record in
+            guard let path = record["image-path"] as? String, expected.contains(path) else { return nil }
+            let entities = record["system-entities"] as? [[String: Any]] ?? []
+            let device = entities.compactMap { $0["dev-entry"] as? String }.first {
                 $0.range(of: #"^/dev/disk[0-9]+$"#, options: .regularExpression) != nil
             }
+            // A matching record without a whole device is still an attachment.
+            return Attachment(device: device, mounts: entities.compactMap { $0["mount-point"] as? String })
         }
     }
 
-    private static func detachRemaining(_ image: URL) throws {
+    private static func failure(_ reason: String) -> NSError {
+        NSError(domain: "hdiutil", code: Int(EBUSY), userInfo: [NSLocalizedDescriptionKey: reason])
+    }
+
+    private static func inspect(_ image: URL, timeout: TimeInterval = 60) throws -> [Attachment] {
+        let result = try runOnce(["info", "-plist"], timeout: timeout)
+        guard result.status == 0,
+              let plist = try PropertyListSerialization.propertyList(from: Data(result.text.utf8), format: nil) as? [String: Any],
+              let images = plist["images"] as? [[String: Any]] else {
+            throw failure("Could not inspect disk images (exit \(result.status))")
+        }
+        return attachments(image, records: images)
+    }
+
+    static func detachRemaining(_ image: URL) throws {
+        try cleanup(image, inspect: { try inspect(image, timeout: 5) }, detach: { device in
+            let result = try runOnce(["detach", "-force", device], timeout: 10)
+            if result.status != 0 { throw failure("detach \(device): \(result.text)") }
+        })
+    }
+
+    // Never unlink before a successful empty inspection. A stalled device must
+    // not starve the others, and a disk number may be reused between attempts.
+    static func cleanup(
+        _ image: URL, inspect: () throws -> [Attachment], detach: (String) throws -> Void
+    ) throws {
+        var failures: [String] = []
+        // Three passes, each with bounded inspection and detach commands.
         for attempt in 1...3 {
-            let devices = try attachedDevices(image)
-            if devices.isEmpty { return }
-            for device in devices {
-                let result = try runOnce(["detach", "-force", device])
-                if result.status != 0 { print("hdiutil detach \(device): \(result.text)") }
+            do {
+                let records = try inspect()
+                if records.isEmpty { return }
+                if records.contains(where: { $0.device == nil }) {
+                    failures.append("No whole device for matching image")
+                }
+                for device in Set(records.compactMap(\.device)).sorted() {
+                    do {
+                        guard try inspect().contains(where: { $0.device == device }) else { continue }
+                        try detach(device)
+                    } catch {
+                        failures.append("\(device): \(error.localizedDescription)")
+                    }
+                }
+            } catch {
+                failures.append(error.localizedDescription)
             }
             Thread.sleep(forTimeInterval: 0.1 * Double(attempt))
         }
-        guard try attachedDevices(image).isEmpty else {
-            throw NSError(domain: "hdiutil", code: Int(EBUSY), userInfo: [
-                NSLocalizedDescriptionKey: "Could not detach \(image.lastPathComponent) after three attempts"
-            ])
+        do {
+            if try inspect().isEmpty { return }
+            failures.append("Image still attached")
+        } catch {
+            failures.append(error.localizedDescription)
         }
+        throw failure("Keeping \(image.path) for recovery. \(failures.joined(separator: " | "))")
+    }
+
+    static func mountedDevice(_ records: [Attachment], at path: String) throws -> String {
+        guard records.count == 1, let record = records.first, let device = record.device,
+              record.mounts.contains(path) else {
+            throw failure("Cannot verify the synthetic image owns \(path)")
+        }
+        return device
     }
 
     func attach() throws {
@@ -212,12 +326,18 @@ fileprivate final class SyntheticDiskImage {
             ["attach", "-nobrowse", "-noautoopen", "-noverify", image.path],
             until: { FileManager.default.fileExists(atPath: path) }
         )
+        _ = try Self.mountedDevice(Self.inspect(image), at: path)
         XCTAssertTrue(FileManager.default.fileExists(atPath: path), "the disk image is not at \(path)")
     }
 
     func eject() throws {
         let path = volume.path
-        try Self.run(["detach", path], until: { !FileManager.default.fileExists(atPath: path) })
+        let device = try Self.mountedDevice(Self.inspect(image), at: path)
+        try Self.run(["detach", device], until: { try Self.inspect(image).isEmpty }, validate: {
+            guard try Self.mountedDevice(Self.inspect(image), at: path) == device else {
+                throw Self.failure("Synthetic device changed before eject")
+            }
+        })
         XCTAssertFalse(isAttached)
     }
 
@@ -230,18 +350,20 @@ fileprivate final class SyntheticDiskImage {
         _ arguments: [String],
         attempts: Int = 5,
         pause: TimeInterval = 1,
-        until done: () -> Bool = { false },
+        until done: () throws -> Bool = { false },
+        validate: () throws -> Void = {},
         beforeTryingAgain: () throws -> Void = {}
     ) throws -> String {
         var failures: [String] = []
         for attempt in 1...attempts {
+            try validate()
             let result: (status: Int32, text: String) = try runOnce(arguments)
             if result.status == 0 { return result.text }
             let output: String = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
             let failure = "attempt \(attempt): exit \(result.status): \(output)"
             failures.append(failure)
             print("hdiutil \(arguments.first ?? "") failed, \(failure)")
-            if done() { return result.text }
+            if try done() { return result.text }
             guard attempt < attempts else { break }
             try beforeTryingAgain()
             Thread.sleep(forTimeInterval: pause * Double(attempt))
@@ -253,29 +375,99 @@ fileprivate final class SyntheticDiskImage {
         ])
     }
 
-    // During create, diskimages-helper can spawn another helper and newfs_apfs
-    // in separate process groups. Killing only hdiutil leaves the formatter
-    // holding the deleted image. Follow only this create's own child tree.
-    private static func stopCreateChildren(of parent: pid_t) {
-        var children = [pid_t](repeating: 0, count: 16)
-        let count = children.withUnsafeMutableBytes { buffer in
-            proc_listchildpids(parent, buffer.baseAddress, Int32(buffer.count))
-        }
-        guard count > 0 else { return }
-        for child in children where child > 1 {
-            var path = [CChar](repeating: 0, count: 4096)
-            let length = path.withUnsafeMutableBytes { buffer in
-                proc_pidpath(child, buffer.baseAddress, UInt32(buffer.count))
+    // DiskImages helpers and formatters can each have their own process
+    // group. Follow parent links for every command, never names or groups.
+    private struct Child {
+        let pid: pid_t
+        let parent: pid_t
+        let seconds: UInt64
+        let microseconds: UInt64
+
+        static func read(_ pid: pid_t) throws -> Child? {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            let bytes = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+            guard bytes == size else {
+                let code = errno
+                if kill(pid, 0) == -1 && errno == ESRCH { return nil }
+                throw SyntheticDiskImage.failure("Cannot identify PID \(pid), errno \(code)")
             }
-            guard length > 0 else { continue }
-            let executable = String(cString: path)
-            if executable.hasSuffix("/diskimages-helper") {
-                stopCreateChildren(of: child)
-            } else if !executable.hasSuffix("/newfs_apfs") && !executable.hasSuffix("/newfs_hfs") {
-                continue
-            }
-            kill(child, SIGKILL)
+            return Child(pid: pid, parent: pid_t(info.pbi_ppid),
+                         seconds: info.pbi_start_tvsec, microseconds: info.pbi_start_tvusec)
         }
+
+        func current() throws -> Child? {
+            guard let now = try Self.read(pid), seconds == now.seconds,
+                  microseconds == now.microseconds else { return nil }
+            return now
+        }
+    }
+
+    private static func childPIDs(_ pid: pid_t) throws -> [pid_t] {
+        var capacity = 16
+        while capacity <= 4096 {
+            var children = [pid_t](repeating: 0, count: capacity)
+            errno = 0
+            let count = children.withUnsafeMutableBytes { buffer in
+                proc_listchildpids(pid, buffer.baseAddress, Int32(buffer.count))
+            }
+            guard count >= 0, count != 0 || errno == 0 else {
+                throw failure("Cannot enumerate children of PID \(pid), errno \(errno)")
+            }
+            if Int(count) < capacity { return Array(children.prefix(Int(count))) }
+            capacity *= 2
+        }
+        throw failure("Incomplete child list for PID \(pid)")
+    }
+
+    private static func stopTree(_ process: Process, exited: DispatchSemaphore) -> String {
+        let deadline = DispatchTime.now() + 2
+        var issues: [String] = []
+        var tracked: [Child] = []
+        func stopChildren(_ parent: pid_t) {
+            do {
+                for pid in try childPIDs(parent) where pid > 1 {
+                    do {
+                        guard let child = try Child.read(pid) else { continue }
+                        guard child.parent == parent else {
+                            issues.append("PID \(pid) changed parent during enumeration")
+                            continue
+                        }
+                        tracked.append(child)
+                        stopChildren(pid)
+                        guard let current = try child.current() else { continue }
+                        guard current.parent == parent else {
+                            issues.append("PID \(pid) no longer belongs to PID \(parent)")
+                            continue
+                        }
+                        if kill(pid, SIGKILL) != 0 && errno != ESRCH {
+                            issues.append("Cannot kill PID \(pid), errno \(errno)")
+                        }
+                    } catch { issues.append(error.localizedDescription) }
+                }
+            } catch { issues.append(error.localizedDescription) }
+        }
+
+        if process.isRunning { stopChildren(process.processIdentifier) }
+        if process.isRunning && kill(process.processIdentifier, SIGKILL) != 0 && errno != ESRCH {
+            issues.append("Cannot kill command PID \(process.processIdentifier), errno \(errno)")
+        }
+        if exited.wait(timeout: deadline) != .success { issues.append("Command did not exit") }
+        var pending = tracked
+        repeat {
+            pending = pending.filter { child in
+                do { return try child.current() != nil }
+                catch {
+                    issues.append(error.localizedDescription)
+                    return false
+                }
+            }
+            if pending.isEmpty || DispatchTime.now() >= deadline { break }
+            Thread.sleep(forTimeInterval: 0.02)
+        } while true
+        if !pending.isEmpty { issues.append("Surviving PIDs \(pending.map(\.pid))") }
+        if !issues.isEmpty { return issues.joined(separator: " | ") }
+        return tracked.isEmpty ? "stopped" : "stopped, \(tracked.count) descendants exited"
     }
 
     static func runOnce(
@@ -307,13 +499,9 @@ fileprivate final class SyntheticDiskImage {
         process.terminationHandler = { _ in exited.signal() }
         try process.run()
         if exited.wait(timeout: .now() + timeout) == .timedOut {
-            if process.isRunning && arguments.first == "create" {
-                stopCreateChildren(of: process.processIdentifier)
-            }
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-            let stopped = exited.wait(timeout: .now() + 2) == .success
+            let outcome = stopTree(process, exited: exited)
             let command = ([URL(fileURLWithPath: executable).lastPathComponent] + arguments).joined(separator: " ")
-            let reason = "\(command) timed out after \(timeout)s (\(stopped ? "stopped" : "still running after SIGKILL"))"
+            let reason = "\(command) timed out after \(timeout)s (\(outcome))"
             if executable == "/usr/bin/hdiutil" { print(reason) }
             throw NSError(domain: "hdiutil", code: Int(ETIMEDOUT), userInfo: [NSLocalizedDescriptionKey: reason])
         }
