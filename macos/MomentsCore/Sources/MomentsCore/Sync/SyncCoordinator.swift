@@ -464,6 +464,48 @@ public final class SyncCoordinator {
         return true
     }
 
+    /// A token may already have advanced past an unacknowledged save.
+    /// Read by name without relying on another incremental delivery.
+    public struct ExitRead: Sendable {
+        public let key: SyncRecordKey
+        public let recordName: String
+        fileprivate let sequence: Int
+    }
+
+    private func needsExitRead(_ key: SyncRecordKey, _ write: SyncPendingQueue.FirstWrite) -> Bool {
+        ownerShare && scopeKeys?.contains(key) == false && write.removalRefused != true
+            && !isIgnored(key) && pending.pending(key) == nil && !state.hasBase(for: key)
+    }
+
+    public func unresolvedExitReads() -> [ExitRead] {
+        exitedSaves.compactMap { key, write in
+            guard needsExitRead(key, write) else { return nil }
+            let name = makeRecordName(type: key.type, wireID: accounts.wireID(key.id, type: key.type))
+            return ExitRead(key: key, recordName: name, sequence: write.sequence)
+        }
+    }
+
+    /// Only a current point read can bypass the held-snapshot filter.
+    /// Pass nil solely for confirmed absence. Failures leave the exit durable.
+    public func verifiedExit(_ read: ExitRead, record: SyncRecord?, systemFields: Data?, recordChangeTag: String? = nil) {
+        let key = read.key
+        guard let write = exitedSaves[key], write.sequence == read.sequence,
+              needsExitRead(key, write) else { return }
+        guard let record else {
+            _ = finishExit(key)
+            return
+        }
+        guard formats?.admits(record) != false else { return }
+        let server = accounts.fromWire(decodeID(record))
+        // Never apply a point read to the library, or remove a different
+        // writer's version or a photo that has moved to another trip.
+        guard server.key == key, accounts.canEdit(server), !isOnOthersPhoto(server),
+              write.matches(anchor: anchorKeys(of: server).first,
+                            digest: Self.comparableDigest(SyncSchema.sanitized(server))) else { return }
+        state.setBase(server, recordName: read.recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
+        enqueuePendingDelete(key)
+    }
+
     /// Server removal settles a zone-only exit. The private library copy
     /// must survive even when a fetch or a gone callback beats didDelete.
     private func finishExit(_ key: SyncRecordKey) -> Bool {

@@ -2579,6 +2579,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             publishAll()
             return false
         }
+        // Give unresolved exits the first open slot. Even an empty
+        // incremental read below renews the zone cooldown.
+        let generation = engineGeneration
+        await verifyOwnerExits()
+        guard generation == engineGeneration, !forgotten else { return false }
         #if DEBUG
         if engine == nil, testFakeEngineActive, let fakeBackend = testFakeSyncBackend {
             return await syncNowWithFakeBackend(fakeBackend, readZone: readZone)
@@ -2644,6 +2649,58 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         publishAll()
         return self.engine === engine
+    }
+
+    private func readRecords(_ ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
+        #if DEBUG
+        if database == nil, testFakeEngineActive, let backend = testFakeSyncBackend {
+            return try await backend.fetchRecords(ids: ids)
+        }
+        #endif
+        guard let database else { return [:] }
+        return try await database.records(for: ids)
+    }
+
+    /// Unlike incremental pages, this read also finds a replacement whose
+    /// fetch token advanced before the owner changed the selection.
+    private func verifyOwnerExits() async {
+        guard scope == .privateDatabase, let slot = sharedSlot, !slot.phonePushOnly,
+              canRunDirectRead, slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion,
+              slot.directReadGate.isReady(now: directReadNow()),
+              !isDailyCirclesEnabled || directReadSharedGate.isReady(now: directReadNow()) else { return }
+        let reads = slot.coordinator.unresolvedExitReads().filter { slot.inFlight[$0.recordName] == nil }
+        let startEngine = engine
+        let generation = engineGeneration
+        for start in stride(from: 0, to: reads.count, by: 100) {
+            let batch = reads[start...].prefix(100)
+            let ids = batch.map { CKRecord.ID(recordName: $0.recordName, zoneID: slot.zoneID) }
+            let batches = (fetchedBatches, sentBatches)
+            guard let results = try? await readRecords(ids) else { return }
+            guard canContinueDirectRead(engineAtStart: startEngine, generationAtStart: generation),
+                  slotsByZoneID[slot.zoneID] === slot, batches == (fetchedBatches, sentBatches),
+                  slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion else { return }
+            for (read, id) in zip(batch, ids) {
+                guard slot.inFlight[read.recordName] == nil, let result = results[id] else { continue }
+                switch result {
+                case .success(let ckRecord):
+                    guard ckRecord.recordID == id, isReadable(ckRecord, in: slot),
+                          let record = CloudKitRecordCoding.syncRecord(
+                            from: ckRecord, expectedSpace: slot.space, storeAsset: { url, _, _ in
+                                guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+                                return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count,
+                                                    pixelWidth: 0, pixelHeight: 0)
+                            }), inboundRecordMatchesSlot(record, slot: slot) else { continue }
+                    slot.coordinator.verifiedExit(read, record: record,
+                        systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord),
+                        recordChangeTag: isScaleEnabled ? ckRecord.recordChangeTag : nil)
+                case .failure(let error):
+                    if (error as? CKError)?.code == .unknownItem {
+                        slot.coordinator.verifiedExit(read, record: nil, systemFields: nil)
+                    }
+                }
+            }
+            if saveLocal() { mirrorPendingIntoEngine(for: slot) }
+        }
     }
 
     private var anySlotFormatsWaitForARead: Bool {
@@ -4787,22 +4844,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             var recordFailure: Error?
             for start in stride(from: 0, to: changed.count, by: 200) {
                 let ids = Array(changed[start..<min(start + 200, changed.count)])
-                let results: [CKRecord.ID: Result<CKRecord, Error>]
-                #if DEBUG
-                if database == nil, testFakeEngineActive, let fakeBackend = testFakeSyncBackend {
-                    results = try await fakeBackend.fetchRecords(ids: ids)
-                } else if let database {
-                    results = try await database.records(for: ids)
-                } else {
-                    results = [:]
-                }
-                #else
-                if let database {
-                    results = try await database.records(for: ids)
-                } else {
-                    results = [:]
-                }
-                #endif
+                let results = try await readRecords(ids)
                 for id in ids {
                     guard let result = results[id] else {
                         failed.append(id)

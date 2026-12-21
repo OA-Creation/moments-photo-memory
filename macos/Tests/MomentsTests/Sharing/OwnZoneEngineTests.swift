@@ -2724,6 +2724,83 @@ final class OwnZoneEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testManualSyncVerifiesOwnerExitBeforeEmptyPageRenewsCooldown() async throws {
+        try await checkOwnerExitAfterEmptyPage(recentRead: false)
+    }
+
+    @MainActor
+    func testManualSyncVerifiesOwnerExitAtFirstOpenGateAfterRecentRead() async throws {
+        try await checkOwnerExitAfterEmptyPage(recentRead: true)
+    }
+
+    @MainActor
+    private func checkOwnerExitAfterEmptyPage(recentRead: Bool) async throws {
+        let (engine, zone) = try await makeArrivalEngine()
+        let container = try XCTUnwrap(containers.last)
+        let context = container.mainContext
+        let memory = Memory(id: "exit-memory", text: "shared", authorAccountID: MomentsAccount.localID,
+                            createdAt: t0, updatedAt: t0, mediaID: "exit-photo")
+        context.insert(memory)
+        try context.save()
+        let fake = FakeCloudSyncBackend(initialZones: [zone])
+        await engine.testAttachFakeSyncBackend(fake)
+        await engine.start()
+        fake.removePendingZoneSaves(for: zone) // The existing zone already has a token.
+        await engine.testCompleteFetchPass(forZoneID: zone)
+        let clock = OSAllocatedUnfairLock(initialState: Date.now)
+        let pages = OSAllocatedUnfairLock(initialState: 0)
+        // A warm incremental reader advances its token without replaying
+        // the missing acknowledgement or returning the server copy.
+        let warmed = await engine.testApplyDirectReadPage(zoneID: zone, modifications: [], tokenData: Data([0]))
+        XCTAssertTrue(warmed)
+        await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: { [weak engine] id, _ in
+            guard let engine else { return CKError(.operationCancelled) }
+            let page = pages.withLock { count in count += 1; return count }
+            let applied = await engine.testApplyDirectReadPage(zoneID: id, modifications: [], tokenData: Data([UInt8(page)]))
+            guard applied else { return CKError(.internalError) }
+            await engine.testFinishEmptyIncrementalRead()
+            return nil
+        })
+        let coordinator = await engine.testCoordinator(for: .shared)
+        let sync = try XCTUnwrap(coordinator)
+        let key = SyncRecordKey(.memory, memory.id)
+        sync.updateSharedKeys([key])
+        guard case let .save(row, name, fields, change)? = sync.outgoingBatch().first,
+              change.key == key else { return XCTFail("Expected first upload") }
+        let uploaded = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: row, space: .shared, recordName: name, zoneID: zone, systemFields: fields, assetFile: { _ in nil }
+        ))
+        fake.seedRecord(uploaded) // The server saved it but the response was lost.
+        if recentRead {
+            _ = await engine.syncNow(readZone: true)
+            clock.withLock { $0 = $0.addingTimeInterval(1) }
+        }
+        sync.updateSharedKeys([])
+        try sync.flush(force: true)
+        XCTAssertTrue(sync.pending.isEmpty)
+        XCTAssertEqual(sync.unresolvedExitReads().map(\.key), [key])
+        memory.text = "private"
+        try context.save()
+        if recentRead {
+            _ = await engine.syncNow(readZone: true)
+            XCTAssertEqual(pages.withLock { $0 }, 1)
+            XCTAssertEqual(fake.records(in: zone).map(\.recordID), [uploaded.recordID])
+            XCTAssertEqual(fake.recordLookupCount, 0)
+            clock.withLock { $0 = $0.addingTimeInterval(19) }
+        }
+        _ = await engine.syncNow(readZone: true)
+        XCTAssertEqual(pages.withLock { $0 }, recentRead ? 2 : 1)
+        XCTAssertEqual(fake.recordLookupCount, 1)
+        XCTAssertTrue(fake.records(in: zone).isEmpty)
+        XCTAssertTrue(sync.unresolvedExitReads().isEmpty)
+        XCTAssertTrue(sync.pending.isEmpty)
+        let reader = ModelContext(container)
+        let stored = try reader.fetch(FetchDescriptor<Memory>())
+        XCTAssertEqual(stored.map(\.text), ["private"])
+        await engine.stop()
+    }
+
+    @MainActor
     private func makeArrivalEngine() async throws -> (CloudSyncEngine, CKRecordZone.ID) {
         guard folder.standardizedFileURL.path.hasPrefix(FileManager.default.temporaryDirectory.standardizedFileURL.path + "/") else {
             throw XCTSkip("synthetic test data must live below the temporary directory")
@@ -3277,6 +3354,7 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
     private struct State {
         var zones: Set<CKRecordZone.ID> = []
         var zoneSaveCounts: [CKRecordZone.ID: Int] = [:]
+        var recordLookups = 0
         var directReadAttempts: [CKRecordZone.ID: Int] = [:]
         var recordsByID: [CKRecord.ID: CKRecord] = [:]
         var pendingZoneSaves: [CKRecordZone.ID] = []
@@ -3392,8 +3470,11 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
         }
     }
 
+    var recordLookupCount: Int { state.withLock { $0.recordLookups } }
+
     func fetchRecords(ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
         state.withLock { s in
+            s.recordLookups += ids.count
             var results: [CKRecord.ID: Result<CKRecord, Error>] = [:]
             for id in ids {
                 if let error = nextRecordError.withLock({ value in defer { value = nil }; return value }) {
