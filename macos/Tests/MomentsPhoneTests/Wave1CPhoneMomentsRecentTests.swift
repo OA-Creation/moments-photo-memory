@@ -659,7 +659,7 @@ final class Wave1CPhoneMomentsRecentTests: XCTestCase {
         let session = try PhoneSession.openInMemory(scenario: nil, startsStore: true)
         let context = session.container.mainContext
 
-        // 1. Bounded single-fetch concurrency (<= 6) + offscreen cancellation
+        // 1. Bounded single-fetch concurrency (<= 4) + offscreen cancellation
         let ids = (0..<24).map { "gate-\($0)" }
         for id in ids {
             let item = MediaItem(id: id, source: .file)
@@ -695,11 +695,15 @@ final class Wave1CPhoneMomentsRecentTests: XCTestCase {
             cache: ThumbnailCache(directory: makeTempDir("s12-gate-cache"), photos: nil),
             fetchOwnPreview: { mediaID in
                 await gateMetrics.startSingle()
-                defer { Task { await gateMetrics.endSingle() } }
                 try? await Task.sleep(for: .milliseconds(30))
-                guard !Task.isCancelled else { return nil }
+                // Finish counting before the scheduler can start a replacement.
+                guard !Task.isCancelled else {
+                    await gateMetrics.endSingle()
+                    return nil
+                }
                 let url = previewDir.appendingPathComponent("\(mediaID).jpg")
                 try? jpeg.write(to: url)
+                await gateMetrics.endSingle()
                 return url
             },
             maxOwnPreviewConcurrency: 4
