@@ -259,7 +259,7 @@ final class SharingController {
     // cannot claim a version whose changes have not been delivered yet.
     private struct ScopeClock {
         var engineContexts = Set<ObjectIdentifier>()
-        var selected: Set<SyncRecordKey>?
+        var selected: ScopeInputs?
         var version: UInt64 = 0
         var undelivered = 0
     }
@@ -271,19 +271,51 @@ final class SharingController {
         let version = clock.withLock { $0.undelivered == 0 ? $0.version : nil }
         return { clock.withLock { $0.version == version } }
     }
-    // Publish only a current result. Unrelated typing need not invalidate
-    // selected rows. Unknown IDs, deletions and all structural changes do.
-    private func ownerSelectionObserver() -> (@Sendable (Set<SyncRecordKey>) -> Void)? {
+    // didSave lists rows, not fields. Compare the same links and ownership
+    // used by the resolver and encoder, including unselected photos, without
+    // retaining words or hashes. This makes hash backfills scope-neutral.
+    private final class ScopeInputs: Sendable {
+        enum Anchor: Equatable, Sendable {
+            case memory(media: String?, author: String?, sealed: Bool)
+            case photo(trip: String?, place: String?, day: String?, owner: String?, deleted: Date?)
+            case revision(memory: String?, editor: String?)
+        }
+        let anchors: [SyncRecordKey: Anchor]
+        let keys: Set<SyncRecordKey>
+
+        init(_ records: [SyncRecord], keys: Set<SyncRecordKey>) {
+            self.keys = keys
+            var anchors = [SyncRecordKey: Anchor]()
+            for row in records {
+                switch row.type {
+                case .memory:
+                    anchors[row.key] = .memory(media: row.string("mediaID"), author: row.string("authorAccountID"),
+                                               sealed: row.bool("sealedUntilBothWritten") == true)
+                case .memoryRevision:
+                    anchors[row.key] = .revision(memory: row.string("memoryID"), editor: row.string("editedBy"))
+                case .mediaItem:
+                    anchors[row.key] = .photo(trip: row.string("tripID"), place: row.string("placeID"),
+                                              day: row.string("localDayKey"), owner: row.string("ownerAccountID"),
+                                              deleted: row.date("deletedAt"))
+                default: break
+                }
+            }
+            self.anchors = anchors
+        }
+    }
+
+    private func ownerSelectionObserver() -> (@Sendable ([SyncRecord], Set<SyncRecordKey>) -> Void)? {
         guard settings.role == .owner, !phonePushOnly else { return nil }
         let clock = ownerScopeClock
         let version = clock.withLock { $0.version }
-        return { keys in
-            clock.withLock { if $0.version == version { $0.selected = keys } }
+        return { records, keys in
+            let inputs = ScopeInputs(records, keys: keys)
+            clock.withLock { if $0.version == version { $0.selected = inputs } }
         }
     }
 
     private nonisolated static func affectsSelection(
-        _ changes: SyncLocalChanges, context: ModelContext?, selected: Set<SyncRecordKey>?
+        _ changes: SyncLocalChanges, context: ModelContext, selected: ScopeInputs?
     ) -> Bool {
         guard changes.isKnown else { return true }
         let independent = [String(describing: FaceObservation.self), String(describing: Person.self)]
@@ -291,14 +323,22 @@ final class SharingController {
         for id in changes.saved where !independent.contains(id.entityName) {
             switch id.entityName {
             case String(describing: Memory.self):
-                guard let row: Memory = context?.registeredModel(for: id),
-                      selected?.contains(SyncRecordKey(.memory, row.id)) == false else { return true }
+                guard let row: Memory = context.registeredModel(for: id),
+                      selected?.anchors[SyncRecordKey(.memory, row.id)] == .memory(
+                        media: row.mediaItem?.id ?? row.mediaID, author: row.authorAccountID,
+                        sealed: row.isSealedUntilBothWritten) else { return true }
+            case String(describing: MediaItem.self):
+                guard let row: MediaItem = context.registeredModel(for: id),
+                      selected?.anchors[SyncRecordKey(.mediaItem, row.id)] == .photo(
+                        trip: row.trip?.id ?? row.tripID, place: row.place?.id, day: row.localDayKey,
+                        owner: row.ownerAccountID, deleted: row.deletedAt) else { return true }
             case String(describing: MemoryRevision.self):
-                guard let row: MemoryRevision = context?.registeredModel(for: id),
-                      selected?.contains(SyncRecordKey(.memoryRevision, row.id)) == false else { return true }
+                guard let row: MemoryRevision = context.registeredModel(for: id),
+                      selected?.anchors[SyncRecordKey(.memoryRevision, row.id)] == .revision(
+                        memory: row.memory?.id ?? row.memoryID, editor: row.editedBy) else { return true }
             case String(describing: LocalDecision.self):
                 // Scope, cover and private chapter decisions affect sharing.
-                guard let row: LocalDecision = context?.registeredModel(for: id),
+                guard let row: LocalDecision = context.registeredModel(for: id),
                       row.key == CrossDeviceSyncKeys.recentReadActivityIDs
                         || row.key.hasPrefix(CrossDeviceSyncKeys.recentDraftPrefix)
                         || row.key.hasPrefix(CrossDeviceSyncKeys.photosCloudIDShardPrefix) else { return true }
@@ -3633,9 +3673,9 @@ final class SharingController {
             await eng.setOwnerSharingScopeChangedHandler { [weak self] in
                 clock.withLock { $0.version &+= 1; $0.undelivered += 1 }
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    let changed = self.reloadOwnerSharingScopeFromStore()
+                    let changed = self?.reloadOwnerSharingScopeFromStore() == true
                     clock.withLock { $0.undelivered -= 1 }
+                    guard let self else { return }
                     if changed || (!self.phonePushOnly && self.settings.role == .owner) {
                         self.scheduleSync(after: 0)
                     }
@@ -3721,16 +3761,15 @@ final class SharingController {
             // If another pass published while we classified the save, its
             // selection may now contain the edited memory.
             let closed = clock.withLock { state in
-                guard invalidate || state.selected != selected else { return false }
+                guard invalidate || state.selected !== selected else { return false }
                 state.version &+= 1
                 state.undelivered += 1
                 return true
             }
             Task(priority: .userInitiated) { @MainActor [weak self] in
-                guard let self else { return }
-                self.unsyncedChanges.merge(changes)
+                self?.unsyncedChanges.merge(changes)
                 if closed { clock.withLock { $0.undelivered -= 1 } }
-                self.scheduleSync(after: 2)
+                self?.scheduleSync(after: 2)
             }
         }
     }

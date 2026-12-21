@@ -1708,6 +1708,80 @@ final class CircleSharingLifecycleTests: XCTestCase {
         )
     }
 
+    func testOwnerScopeResolutionSurvivesEditsToOtherSelectedMemory() async throws {
+        let container = try makeContainer()
+        let chosen = Trip(id: "overlap-chosen", name: "Chosen", updatedAt: t0)
+        let photoA = MediaItem(id: "overlap-photo-a", captureDate: t0, tripID: chosen.id, updatedAt: t0)
+        let photoB = MediaItem(id: "overlap-photo-b", captureDate: t0, tripID: chosen.id, updatedAt: t0)
+        let memoryA = Memory(id: "overlap-memory-a", text: "a0", createdAt: t0, updatedAt: t0, mediaItem: photoA)
+        let memoryB = Memory(id: "overlap-memory-b", text: "b0", createdAt: t0, updatedAt: t0, mediaItem: photoB)
+        container.mainContext.insert(chosen)
+        container.mainContext.insert(photoA)
+        container.mainContext.insert(photoB)
+        container.mainContext.insert(memoryA)
+        container.mainContext.insert(memoryB)
+        try container.mainContext.save()
+        let account = "_overlap-owner"
+        let scope = SyncStateStore.Settings(scope: .selectedTrips([chosen.id]), role: .owner)
+        let settingsStore = try SyncStateStore(folder: dir("overlap-settings"))
+        let zone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [.init(space: .shared, zoneID: zone, stateFolder: dir("overlap-state"))],
+            accounts: SyncAccountMap(currentAccountID: account, partnerAccountID: "_overlap-partner"),
+            previews: SharedPreviewFiles(folder: dir("overlap-previews")), scaleEnabled: { true }
+        )
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(container: container, accountID: account,
+            settingsStore: settingsStore, settings: scope, privateEngine: engine)
+        await controller.testWireConfiguredEngines()
+        controller.testObserveSaves()
+        await controller.labSyncNow(pressingSyncNow: false)
+        _ = await engine.testSendAndConfirmNextBatch(for: .shared)
+        memoryA.text = "a-authorized"
+        memoryA.revision = 2
+        memoryA.updatedAt = t0.addingTimeInterval(1)
+        try container.mainContext.save()
+        await controller.labSyncNow(pressingSyncNow: false)
+        let aName = SyncRecordName.make(type: .memory, id: memoryA.id)
+        let registrations = await engine.testMirrorPendingRegistrations(for: .shared)
+        XCTAssertEqual(registrations, [.save(recordName: aName)])
+
+        let delayLock = NSLock()
+        var delays = 0
+        await engine.testSetSharedDailyFetchError {
+            delayLock.lock(); delays += 1; delayLock.unlock()
+            usleep(650_000)
+            return nil
+        }
+        let resolver = Task { @MainActor in await controller.labSyncNow(pressingSyncNow: false) }
+        try await Task.sleep(for: .milliseconds(100))
+        let start = ContinuousClock.now
+        var attempts = 0
+        var sentAt: ContinuousClock.Instant?
+        var aSendCount = 0
+        while start.duration(to: ContinuousClock.now) < .seconds(10) {
+            memoryB.text = "b-\(attempts)"
+            memoryB.revision += 1
+            memoryB.updatedAt = t0.addingTimeInterval(Double(attempts + 2))
+            try container.mainContext.save()
+            let names = await engine.testSendAndConfirmNextBatch(for: .shared)
+            if names.contains(aName) { aSendCount += 1; sentAt = sentAt ?? ContinuousClock.now }
+            attempts += 1
+            try await Task.sleep(for: .milliseconds(670))
+        }
+        await resolver.value
+        await controller.labSyncNow(pressingSyncNow: false)
+        await engine.testSetSharedDailyFetchError(nil)
+        XCTAssertGreaterThanOrEqual(delays, 1)
+        XCTAssertGreaterThanOrEqual(attempts, 5)
+        XCTAssertNotNil(sentAt, "A must send while B edits overlap the delayed resolver")
+        XCTAssertEqual(aSendCount, 1, "the actual batch request must send A exactly once")
+        if let sentAt { XCTAssertLessThanOrEqual(start.duration(to: sentAt), .seconds(10)) }
+        let duplicate = await engine.testSendAndConfirmNextBatch(for: .shared)
+        XCTAssertFalse(duplicate.contains(aName))
+    }
+
     func testUnrelatedSavesCannotPostponeRegisteredSharedBatch() async throws {
         let container = try makeContainer()
         let chosen = Trip(id: "progress-chosen", name: "Chosen", updatedAt: t0)
