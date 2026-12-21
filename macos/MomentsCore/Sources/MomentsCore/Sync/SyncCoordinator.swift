@@ -220,7 +220,25 @@ public final class SyncCoordinator {
     private var firstSaves: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
     // A read started before a zone-only removal can finish after it. Keep
     // the removed versions for this session, separate from durable work.
-    private var removedWrites: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
+    private struct RemovedWrite {
+        let write: SyncPendingQueue.FirstWrite
+        let changeTag: String?
+        let systemFields: Data?
+
+        init(_ write: SyncPendingQueue.FirstWrite, base: SyncStateStore.BaseEntry?) {
+            self.write = write
+            changeTag = base?.recordChangeTag
+            systemFields = changeTag == nil ? base?.systemFields : nil
+        }
+
+        func differs(from tag: String?, fields: Data?) -> Bool {
+            if let changeTag { return tag.map { $0 != changeTag } ?? false }
+            // Transports without a separate tag encode it in their system fields.
+            guard let systemFields, let fields else { return false }
+            return fields != systemFields
+        }
+    }
+    private var removedWrites: [SyncRecordKey: RemovedWrite] = [:]
     private var exitedSaves: [SyncRecordKey: SyncPendingQueue.FirstWrite] {
         get { ownerShare ? pending.exitedWrites ?? [:] : [:] }
         set {
@@ -326,7 +344,7 @@ public final class SyncCoordinator {
     /// must survive even when a fetch or a gone callback beats didDelete.
     private func finishExit(_ key: SyncRecordKey) -> Bool {
         guard let sent = exitedSaves[key] else { return false }
-        removedWrites[key] = sent
+        removedWrites[key] = RemovedWrite(sent, base: state.baseEntry(for: key))
         exitedSaves[key] = nil
         if pending.pending(key)?.operation == .delete { discardPending(key) }
         state.removeBase(key)
@@ -1963,7 +1981,7 @@ public final class SyncCoordinator {
 
     /// The server stored the record. `serverRecord` is what it now holds.
     public func didSave(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) {
-        if let removed = removedWrites[change.key], change.sequence <= removed.sequence { return }
+        if let removed = removedWrites[change.key], change.sequence <= removed.write.sequence { return }
         // Re-selection alone cannot retire the old version. Only a newer
         // send establishes fresh system fields, even for identical content.
         let accepted = accounts.fromWire(decodeID(serverRecord))
@@ -1997,7 +2015,7 @@ public final class SyncCoordinator {
         if pending.pending(change.key) == change {
             firstSaves.removeValue(forKey: change.key)
             if let sent = exitedSaves[change.key] {
-                removedWrites[change.key] = sent
+                removedWrites[change.key] = RemovedWrite(sent, base: state.baseEntry(for: change.key))
                 exitedSaves[change.key] = nil
             }
         }
@@ -2021,7 +2039,7 @@ public final class SyncCoordinator {
     /// Merge, keep the losing words, and queue the result again.
     @discardableResult
     public func saveConflicted(_ change: SyncPendingChange, serverRecord: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) -> SyncMergeResult? {
-        if let removed = removedWrites[change.key], change.sequence <= removed.sequence { return nil }
+        if let removed = removedWrites[change.key], change.sequence <= removed.write.sequence { return nil }
         removalWriter?.noteRemovalInput(change.key, record: serverRecord)
         if isIgnored(change.key) {
             if savesInFlight[change.key]?.sequence == change.sequence {
@@ -2123,7 +2141,7 @@ public final class SyncCoordinator {
     /// words locally as a `MemoryRevision` so offline writing is never lost.
     public func saveFailedBecauseRecordIsGone(_ change: SyncPendingChange) {
         // An excluded first upload is already absent. Keep the private row.
-        if let removed = removedWrites[change.key], change.sequence <= removed.sequence { return }
+        if let removed = removedWrites[change.key], change.sequence <= removed.write.sequence { return }
         if finishExit(change.key) { return }
         if isIgnored(change.key) {
             savesInFlight.removeValue(forKey: change.key)
@@ -2229,8 +2247,11 @@ public final class SyncCoordinator {
         let server = accounts.fromWire(decodeID(serverRecord))
         let key = server.key
         if let removed = removedWrites[key],
-           removed.matches(anchor: anchorKeys(of: server).first, digest: Self.comparableDigest(SyncSchema.sanitized(server))) {
-            return nil
+           removed.write.matches(anchor: anchorKeys(of: server).first, digest: Self.comparableDigest(SyncSchema.sanitized(server))) {
+            // An identical replacement can land without an acknowledgement.
+            // Only a later exit and a distinct server version justify cleanup.
+            guard let exit = exitedSaves[key], exit.sequence > removed.write.sequence,
+                  removed.differs(from: recordChangeTag, fields: systemFields) else { return nil }
         }
         removalWriter?.noteRemovalInput(key, record: server)
         removalWriter?.recordServerLearned(server)
