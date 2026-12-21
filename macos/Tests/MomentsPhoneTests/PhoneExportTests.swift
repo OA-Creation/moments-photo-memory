@@ -119,13 +119,22 @@ struct PhoneExportTests {
                 MemoryBookMemory(text: "Partner note", isOwn: false),
             ]
         )
+        let source = MemoryBookImages.Source(
+            id: "p1",
+            original: PeopleMediaDescriptor(id: "p1", bookmarkData: nil, photosLocalIdentifier: nil),
+            sharedPreview: nil,
+            thumbnail: ThumbnailSource(id: "p1"),
+            aspectRatio: 4.0 / 3.0
+        )
         let data = YearRecapPDFData(
             year: 2026, recap: recap, moments: moments, collections: [],
-            photosByID: ["p1": photo], sources: [:], photoTimeZoneOffsets: [:],
+            photosByID: ["p1": photo], sources: ["p1": source], photoTimeZoneOffsets: [:],
             routeStops: [], myName: "Alex", partnerName: "Sam"
         )
 
-        let withPartner = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(includesPartnerWriting: true), locale: Locale(identifier: "en_US"), calendar: cal)
+        var partnerOptions = YearRecapPDFOptions(includesPartnerWriting: true)
+        partnerOptions.pageSize = .a4
+        let withPartner = MemoryBookPDF.yearRecapPlan(data: data, options: partnerOptions, locale: Locale(identifier: "en_US"), calendar: cal)
         let ownOnly = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(includesPartnerWriting: false), locale: Locale(identifier: "en_US"), calendar: cal)
         #expect(withPartner.pageCount >= 2)
         #expect(withPartner.previewLines.count == 2)
@@ -135,14 +144,37 @@ struct PhoneExportTests {
         let tempURL = try PhoneExportService.makeTemporaryExportURL(fileName: "Our 2026", ext: "pdf")
         #expect(tempURL.path.hasPrefix(FileManager.default.temporaryDirectory.path))
         let synthetic = Self.makeSyntheticImage()
+        let requests = PDFPrintPixelRequests()
         let result = try await MemoryBookPDF.exportYearRecap(
-            withPartner, sources: [:], to: tempURL,
-            imageLoader: { _ in (synthetic, .sharedPreview) },
+            withPartner, sources: data.sources, to: tempURL,
+            imageLoader: { _, pixels in
+                if let pixels { requests.record(pixels) }
+                return (synthetic, .sharedPreview)
+            },
             progress: { _ in }
         )
+        defer { PhoneExportService.cleanupTemporaryFile(result.url) }
         #expect(FileManager.default.fileExists(atPath: result.url.path))
         let pdfData = try Data(contentsOf: result.url)
         #expect(pdfData.count > 1_000)
+
+        let firstPhoto = try #require(withPartner.pages.lazy.flatMap(\.pieces).first { piece in
+            if case .photo(id: "p1", fills: _) = piece.content { return true }
+            return false
+        })
+        guard case let .photo(id, fills) = firstPhoto.content, let source = data.sources[id] else {
+            Issue.record("Expected the A4 plan to place p1 on a photo frame")
+            return
+        }
+        let expected = MemoryBookPrintSize.targetPixels(
+            frameWidth: firstPhoto.frame.width,
+            frameHeight: firstPhoto.frame.height,
+            aspectRatio: source.aspectRatio,
+            fills: fills
+        )
+        #expect(requests.values.contains(PDFPrintPixelSize(width: expected.width, height: expected.height)))
+        let capped = MemoryBookPrintSize.targetPixels(frameWidth: 2_000, frameHeight: 2_000, aspectRatio: 2, fills: true)
+        #expect(max(capped.width, capped.height) == MemoryBookPrintSize.maxLongEdge)
 
         PhoneExportService.cleanupTemporaryFile(result.url)
         #expect(!FileManager.default.fileExists(atPath: result.url.path))
@@ -310,7 +342,7 @@ struct PhoneExportTests {
         #expect(model.plannedOptions == nil)
         #expect(model.canExport == false)
 
-        model.startExport { _ in (synthetic, .sharedPreview) }
+        model.startExport { _, _ in (synthetic, .sharedPreview) }
         await model.waitForCurrentTasksForTesting()
 
         let payload = try #require(model.sharePayload)
@@ -562,7 +594,7 @@ struct PhoneExportTests {
         let outcome = await PhoneExportService.runTempPDFExport(fileName: "Lisbon Walk") { destination in
             try await MemoryBookExporter.export(
                 prepared, sources: [:], format: .pdf, strings: words, to: destination,
-                imageLoader: { _ in (synthetic, .sharedPreview) }, progress: { _ in }
+                imageLoader: { _, _ in (synthetic, .sharedPreview) }, progress: { _ in }
             ).url
         }
         guard case let .success(url) = outcome else {
@@ -588,7 +620,7 @@ struct PhoneExportTests {
             await PhoneExportService.runTempPDFExport(fileName: "Cancelled Book") { destination in
                 try await MemoryBookExporter.export(
                     prepared, sources: [:], format: .pdf, strings: words, to: destination,
-                    imageLoader: { _ in
+                    imageLoader: { _, _ in
                         enteredCont.yield(); enteredCont.finish()
                         for await _ in release { break }
                         return (synthetic, .sharedPreview)
@@ -607,5 +639,27 @@ struct PhoneExportTests {
             Issue.record("Expected CancellationError when chapter PDF export is cancelled")
         }
         #expect(Self.currentExportTempEntries().subtracting(before).isEmpty)
+    }
+}
+
+private struct PDFPrintPixelSize: Equatable {
+    let width: Int
+    let height: Int
+}
+
+private final class PDFPrintPixelRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [PDFPrintPixelSize] = []
+
+    func record(_ pixels: (width: Int, height: Int)) {
+        lock.lock()
+        defer { lock.unlock() }
+        recorded.append(PDFPrintPixelSize(width: pixels.width, height: pixels.height))
+    }
+
+    var values: [PDFPrintPixelSize] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
     }
 }

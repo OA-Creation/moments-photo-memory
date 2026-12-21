@@ -24,9 +24,30 @@ final class PhoneExportService {
         return thumbnails.bestCachedImage(for: photoID)?.cgImage
     }
 
-    func makePDFImageLoader(sources: [String: MemoryBookImages.Source]) -> @Sendable (String) async -> (image: CGImage?, quality: MemoryBookImages.Quality) {
+    func makePDFImageLoader(sources: [String: MemoryBookImages.Source]) -> MemoryBookPDFImageLoader {
         let thumbnails = self.thumbnails
-        return { @Sendable id in
+        return { @Sendable id, printPixels in
+            if let printPixels, let source = sources[id] {
+                let fallbackImage: @Sendable () async -> CGImage? = {
+                    if let image = await thumbnails.image(for: id, width: printPixels.width, height: printPixels.height)?.cgImage {
+                        return image
+                    }
+                    if let url = source.sharedPreview,
+                       let image = MemoryBookImages.decoded(url: url, maxPixelSize: max(printPixels.width, printPixels.height)) {
+                        return image
+                    }
+                    return await MainActor.run { thumbnails.bestCachedImage(for: id)?.cgImage }
+                }
+                let loaded = await MemoryBookImages.loadForPrint(source, pixels: printPixels, fallbackImage: fallbackImage)
+                let quality: MemoryBookImages.Quality
+                switch loaded.outcome {
+                case .full: quality = .original
+                case .fallbackGoodEnough: quality = .sharedPreview
+                case .fallbackLowQuality: quality = .thumbnail
+                case .missing: quality = .missing
+                }
+                return (loaded.image, quality)
+            }
             if let url = sources[id]?.sharedPreview, let img = MemoryBookImages.decoded(url: url, maxPixelSize: 2_000) { return (img, .sharedPreview) }
             if let ui = await thumbnails.image(for: id, longEdgePixels: 2_000)?.cgImage { return (ui, .sharedPreview) }
             if let cached = await MainActor.run(body: { thumbnails.bestCachedImage(for: id)?.cgImage }) { return (cached, .thumbnail) }

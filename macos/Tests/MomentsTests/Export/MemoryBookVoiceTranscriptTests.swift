@@ -142,7 +142,7 @@ final class MemoryBookVoiceTranscriptTests: XCTestCase {
         let pdfURL = folder.appending(path: "HarborDays-with-partner.pdf")
         _ = try await MemoryBookExporter.export(
             preparedWithPartner, sources: flagOnBook.sources, format: .pdf, strings: strings, to: pdfURL,
-            imageLoader: { _ in (image, .original) }, progress: { _ in }
+            imageLoader: { _, _ in (image, .original) }, progress: { _ in }
         )
         let pdfText = try XCTUnwrap(PDFDocument(url: pdfURL)?.string)
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -164,7 +164,7 @@ final class MemoryBookVoiceTranscriptTests: XCTestCase {
         let ownOnlyPDFURL = folder.appending(path: "HarborDays-own-only.pdf")
         _ = try await MemoryBookExporter.export(
             preparedOwnOnly, sources: flagOnBook.sources, format: .pdf, strings: strings, to: ownOnlyPDFURL,
-            imageLoader: { _ in (image, .original) }, progress: { _ in }
+            imageLoader: { _, _ in (image, .original) }, progress: { _ in }
         )
         let ownOnlyPDFText = try XCTUnwrap(PDFDocument(url: ownOnlyPDFURL)?.string)
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
