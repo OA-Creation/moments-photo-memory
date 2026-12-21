@@ -119,6 +119,9 @@ public final class SyncCoordinator {
 
     private func matchesResolvedScope(_ record: SyncRecord) -> Bool {
         guard let resolvedLinks, record.type.spec.ownership != .shared else { return true }
+        if record.type == .comment || record.type == .memoryRevision || record.type == .memoryStamp {
+            return hasLiveSharedPath(record, links: resolvedLinks)
+        }
         guard let links = resolvedLinks[record.key], links == Self.scopeLinks(record) else { return false }
         // A photo can move without changing its ID. Recheck the live trip
         // against resolver keys, never unplaced bases in sharedKeys.
@@ -127,6 +130,55 @@ public final class SyncCoordinator {
         guard let scopeKeys, scopeKeys.contains(photo), let current = local.record(for: photo),
               let trip = current.string("tripID") else { return false }
         return scopeKeys.contains(SyncRecordKey(.trip, trip))
+    }
+
+    // Follow only live rows, never zone bases. A revision's untyped ID
+    // must identify exactly one parent, including outside the shared set.
+    private func hasLiveSharedPath(_ row: SyncRecord, links: [SyncRecordKey: [String: SyncValue]]) -> Bool {
+        func live(_ key: SyncRecordKey) -> SyncRecord? {
+            guard links[key] != nil, let current = local.record(for: key), current.key == key else { return nil }
+            return current
+        }
+        func follows(_ key: SyncRecordKey) -> Bool {
+            guard let parent = live(key) else { return false }
+            return hasLiveSharedPath(parent, links: links)
+        }
+        guard let expected = links[row.key] else { return false }
+        if row.type.spec.ownership != .shared && expected != Self.scopeLinks(row) { return false }
+        switch row.type {
+        case .trip:
+            return true
+        case .memoryRevision:
+            let parents = row.anchorKeys().compactMap { local.record(for: $0) }
+            guard parents.count == 1, let parent = parents.first,
+                  row.anchorKeys().contains(parent.key) else { return false }
+            return hasLiveSharedPath(parent, links: links)
+        case .comment, .memoryStamp, .memory, .photoNote, .mediaItem:
+            guard let parent = row.anchorKeys().first else { return false }
+            return follows(parent)
+        case .collectionMemory, .placeNote:
+            if row.type == .collectionMemory, row.string("scopeRaw") == "trip" {
+                guard let trip = row.string("scopeKey") else { return false }
+                return follows(SyncRecordKey(.trip, trip))
+            }
+            let day = row.type == .collectionMemory && row.string("scopeRaw") == "day"
+            if !day, let source = row.string("sourceNoteID"), follows(SyncRecordKey(.photoNote, source)) {
+                return true
+            }
+            guard day || row.type == .placeNote else { return false }
+            // Day and place membership can have many witnesses. Only these
+            // revisions need the resolver over live selected photos and places.
+            var records = [row]
+            var trips = Set<String>()
+            for key in links.keys where key.type == .trip || key.type == .mediaItem || (!day && key.type == .place) {
+                guard let current = live(key) else { continue }
+                records.append(current)
+                if key.type == .trip { trips.insert(key.id) }
+            }
+            return SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: records).contains(row.key)
+        default:
+            return false
+        }
     }
 
     /// Whether this Mac holds the whole zone as of its last fetch. While a
@@ -389,6 +441,12 @@ public final class SyncCoordinator {
     public func localRecordChanged(_ key: SyncRecordKey) {
         guard key.type.spaces.contains(space), !isIgnored(key) else { return }
         guard let record = local.record(for: key) else { return }
+        if key.type == .comment || key.type == .memoryRevision || key.type == .memoryStamp {
+            guard matchesResolvedScope(record) else {
+                deferred.insert(key)
+                return
+            }
+        }
         consider(record)
     }
 
@@ -1027,9 +1085,29 @@ public final class SyncCoordinator {
         if space == .shared && !isPhoneMode && !wholeLibrary {
             var links: [SyncRecordKey: [String: SyncValue]] = [:]
             var ambiguous = Set<SyncRecordKey>()
-            for row in snapshot where keys.contains(row.key) && row.type.spec.ownership != .shared {
-                if links.updateValue(Self.scopeLinks(row), forKey: row.key) != nil {
+            var revisionParents = Set<SyncRecordKey>()
+            for row in snapshot where keys.contains(row.key) {
+                if row.type == .memoryRevision { revisionParents.formUnion(row.anchorKeys()) }
+                // A presence marker suffices for shared ancestors. Their
+                // current relationships are checked on the way to the trip.
+                let shared = row.type.spec.ownership == .shared
+                if shared && row.type != .trip && row.type != .mediaItem && row.type != .place { continue }
+                if links.updateValue(shared ? [:] : Self.scopeLinks(row), forKey: row.key) != nil {
                     ambiguous.insert(row.key)
+                }
+            }
+            if !revisionParents.isEmpty {
+                var seen = Set<String>()
+                var collisions = Set<String>()
+                for row in snapshot where revisionParents.contains(row.key) && !seen.insert(row.id).inserted {
+                    collisions.insert(row.id)
+                }
+                // Only the untyped revision link is ambiguous. A comment
+                // can still identify its memory by type.
+                if !collisions.isEmpty {
+                    for row in snapshot where row.type == .memoryRevision {
+                        if let id = row.string("memoryID"), collisions.contains(id) { ambiguous.insert(row.key) }
+                    }
                 }
             }
             for key in ambiguous { links[key] = nil }
