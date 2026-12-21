@@ -13,11 +13,6 @@ struct PhoneMilestoneItem: Identifiable, Codable, Equatable, Sendable {
     var kind: MilestoneDate.Kind { get { MilestoneDate.Kind(rawValue: kindRaw) ?? .custom } set { kindRaw = newValue.rawValue } }
 }
 
-struct PhoneTimeCapsuleItem: Identifiable, Codable, Equatable, Sendable {
-    let id: String; var groupID, mediaID, tripID: String?; var authorAccountID: String
-    var title: String?; var text, unlockDayKey: String; var sealedAt, createdAt, updatedAt: Date
-}
-
 struct PhonePlannedMilestoneReminder: Equatable, Hashable, Sendable {
     let id, title: String; let occurrenceDay, triggerDay: CalendarDay; let triggerDate: Date
 }
@@ -63,7 +58,7 @@ protocol PhoneCoupleRitualsStoring: AnyObject {
     func upsertTogetherStart(_ day: CalendarDay, now: Date)
     @discardableResult func addMilestone(title: String, kind: MilestoneDate.Kind, day: CalendarDay, repeatsYearly: Bool, note: String?, now: Date) -> PhoneMilestoneItem?
     func deleteMilestone(id: String)
-    func loadCapsules() -> [PhoneTimeCapsuleItem]
+    func loadCapsules(now: Date, calendar: Calendar) -> [PhoneTimeCapsuleItem]
     @discardableResult func sealCapsule(editingID: String?, title: String?, text: String, unlockDay: CalendarDay, now: Date, calendar: Calendar, policy: CoupleRitualPolicy) -> PhoneTimeCapsuleItem?
     @discardableResult func deleteRetractableCapsule(id: String, now: Date, calendar: Calendar, policy: CoupleRitualPolicy) -> Bool
     func openedCapsuleIDs() -> Set<String>
@@ -72,23 +67,31 @@ protocol PhoneCoupleRitualsStoring: AnyObject {
     func dismissTodayCard(_ kind: TodayCardKind, now: Date, calendar: Calendar)
 }
 
-/// Default iPhone couple-rituals store backed by `DecisionStore` (`LibraryDecisions.shared` in live app,
-/// `InMemoryDecisionStore` in tests/UI tests). Per-person opened IDs use `SyncMerger.capsuleOpenedIDsDecisionKey`.
+/// Milestones and opened IDs are decisions. Letters use the same library models as the Mac.
 @MainActor
 final class LocalDecisionCoupleRitualsStore: PhoneCoupleRitualsStoring {
     static let milestonesDecisionKey = "moments.milestones.localItems"
-    static let capsulesDecisionKey = "moments.capsules.localItems"
     private let store: any DecisionStore
+    private let capsules: TimeCapsuleStore
 
-    init(store: any DecisionStore = LibraryDecisions.shared, seedMilestones: [PhoneMilestoneItem] = [], seedCapsules: [PhoneTimeCapsuleItem] = []) {
+    init(store: any DecisionStore, capsules: TimeCapsuleStore, seedMilestones: [PhoneMilestoneItem] = [], seedCapsules: [PhoneTimeCapsuleItem] = []) {
         self.store = store
+        self.capsules = capsules
+        #if DEBUG
         if !seedMilestones.isEmpty, loadMilestones().isEmpty { save(seedMilestones, key: Self.milestonesDecisionKey) }
-        if !seedCapsules.isEmpty, loadCapsules().isEmpty { save(seedCapsules, key: Self.capsulesDecisionKey) }
+        if !seedCapsules.isEmpty { capsules.seedIfEmpty(seedCapsules) }
+        #endif
     }
     private func load<T: Decodable>(_ type: T.Type, key: String) -> T? { store.string(forKey: key).flatMap { $0.data(using: .utf8) }.flatMap { try? JSONDecoder().decode(type, from: $0) } }
     private func save<T: Encodable>(_ value: T, key: String) { let e = JSONEncoder(); e.outputFormatting = [.sortedKeys]; if let d = try? e.encode(value) { store.set(String(decoding: d, as: UTF8.self), forKey: key) } }
     func loadMilestones() -> [PhoneMilestoneItem] { load([PhoneMilestoneItem].self, key: Self.milestonesDecisionKey) ?? [] }
-    func loadCapsules() -> [PhoneTimeCapsuleItem] { load([PhoneTimeCapsuleItem].self, key: Self.capsulesDecisionKey) ?? [] }
+    func loadCapsules(now: Date = .now, calendar: Calendar = .autoupdatingCurrent) -> [PhoneTimeCapsuleItem] {
+        // Retry a failed start-up migration when Recent next reads the library.
+        if let decisions = store as? LibraryDecisions, decisions.object(forKey: TimeCapsuleStore.legacyKey) != nil {
+            capsules.migrateLegacyLetters(decisions: decisions)
+        }
+        return capsules.load(now: now, calendar: calendar)
+    }
     func upsertTogetherStart(_ day: CalendarDay, now: Date = .now) {
         var items = loadMilestones(); let key = day.isoString
         if let i = items.firstIndex(where: { $0.id == PhoneMilestoneItem.togetherStartID || $0.kind == .togetherStart }) {
@@ -106,22 +109,10 @@ final class LocalDecisionCoupleRitualsStore: PhoneCoupleRitualsStoring {
     }
     func deleteMilestone(id: String) { var items = loadMilestones(); items.removeAll { $0.id == id }; save(items, key: Self.milestonesDecisionKey) }
     @discardableResult func sealCapsule(editingID: String?, title: String?, text: String, unlockDay: CalendarDay, now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default) -> PhoneTimeCapsuleItem? {
-        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty, case .valid = TimeCapsuleRules.validateUnlockDay(unlockDay, sealedAt: now, calendar: calendar) else { return nil }
-        let t = title?.trimmingCharacters(in: .whitespacesAndNewlines); let resolved = t?.isEmpty == false ? t : nil
-        var items = loadCapsules()
-        if let editingID {
-            guard let i = items.firstIndex(where: { $0.id == editingID }), PhoneCoupleRitualsStore.capsuleState(for: items[i], openedIDs: [], now: now, calendar: calendar, policy: policy).canUndoSeal else { return nil }
-            items[i].title = resolved; items[i].text = body; items[i].unlockDayKey = unlockDay.isoString; items[i].sealedAt = now; items[i].updatedAt = now
-            save(items, key: Self.capsulesDecisionKey); return items[i]
-        }
-        let created = PhoneTimeCapsuleItem(id: UUID().uuidString, groupID: nil, mediaID: nil, tripID: nil, authorAccountID: MomentsAccount.localID, title: resolved, text: body, unlockDayKey: unlockDay.isoString, sealedAt: now, createdAt: now, updatedAt: now)
-        items.append(created); save(items, key: Self.capsulesDecisionKey); return created
+        capsules.seal(editingID: editingID, title: title, text: text, unlockDay: unlockDay, now: now, calendar: calendar, policy: policy)
     }
     @discardableResult func deleteRetractableCapsule(id: String, now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default) -> Bool {
-        var items = loadCapsules()
-        guard let i = items.firstIndex(where: { $0.id == id }), PhoneCoupleRitualsStore.capsuleState(for: items[i], openedIDs: [], now: now, calendar: calendar, policy: policy).canUndoSeal else { return false }
-        items.remove(at: i); save(items, key: Self.capsulesDecisionKey); return true
+        capsules.withdraw(id: id, now: now, calendar: calendar, policy: policy)
     }
     func openedCapsuleIDs() -> Set<String> { PhoneCoupleRitualsStore.openedCapsuleIDs(store: store) }
     @discardableResult func markCapsulesOpened(_ ids: [String]) -> Set<String> { PhoneCoupleRitualsStore.markCapsulesOpened(ids, store: store) }
@@ -135,13 +126,13 @@ enum PhoneCoupleRitualsStore {
     static let reminderPrefix = "moments.milestone."
 
     @MainActor
-    static func makeStore(arguments: [String] = ProcessInfo.processInfo.arguments, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) -> any PhoneCoupleRitualsStoring {
+    static func makeStore(capsules: TimeCapsuleStore, arguments: [String] = ProcessInfo.processInfo.arguments, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) -> any PhoneCoupleRitualsStoring {
         #if DEBUG
         if arguments.contains("-MomentsUITestCoupleRitualsSeed") {
             let today = CalendarDay(date: now, in: calendar), yearAgo = now.addingTimeInterval(-365 * 86_400), twoHoursAgo = now.addingTimeInterval(-7_200)
             let start = CalendarDay.clamped(year: today.year - 3, month: today.month, day: today.day).addingDays(5)
             let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
-            return LocalDecisionCoupleRitualsStore(store: InMemoryDecisionStore(), seedMilestones: [
+            return LocalDecisionCoupleRitualsStore(store: InMemoryDecisionStore(), capsules: capsules, seedMilestones: [
                 .init(id: PhoneMilestoneItem.togetherStartID, title: "", kindRaw: MilestoneDate.Kind.togetherStart.rawValue, dayKey: start.isoString, repeatsYearly: true, note: nil, createdAt: now, updatedAt: now, updatedBy: MomentsAccount.localID),
                 .init(id: "seed-birthday", title: zh ? "对方的生日" : "Partner’s Birthday", kindRaw: MilestoneDate.Kind.birthday.rawValue, dayKey: today.addingDays(42).isoString, repeatsYearly: true, note: nil, createdAt: now, updatedAt: now, updatedBy: MomentsAccount.localID),
             ], seedCapsules: [
@@ -149,9 +140,9 @@ enum PhoneCoupleRitualsStore {
                 .init(id: "seed-sealed", groupID: nil, mediaID: nil, tripID: nil, authorAccountID: MomentsAccount.localID, title: zh ? "写给明年的约定" : "Next Year Note", text: zh ? "到期前不准偷看的秘密正文。" : "Secret body that must stay hidden until unlock day.", unlockDayKey: CalendarDay.clamped(year: today.year + 1, month: today.month, day: today.day).isoString, sealedAt: twoHoursAgo, createdAt: twoHoursAgo, updatedAt: twoHoursAgo),
             ])
         }
-        if arguments.contains("-MomentsUITesting") { return LocalDecisionCoupleRitualsStore(store: InMemoryDecisionStore()) }
+        if arguments.contains("-MomentsUITesting") { return LocalDecisionCoupleRitualsStore(store: InMemoryDecisionStore(), capsules: capsules) }
         #endif
-        return LocalDecisionCoupleRitualsStore(store: LibraryDecisions.shared)
+        return LocalDecisionCoupleRitualsStore(store: LibraryDecisions.shared, capsules: capsules)
     }
 
     static func parseDayKey(_ key: String) -> CalendarDay? { CalendarDay(isoString: key.trimmingCharacters(in: .whitespacesAndNewlines)) }
@@ -206,7 +197,7 @@ enum PhoneCoupleRitualsStore {
         s.isAnniversaryToday ? String(localized: "Year \(s.nextAnniversaryNumber) today", table: "Recent") : String(localized: "\(s.daysUntilNextAnniversary) days to year \(s.nextAnniversaryNumber)", table: "Recent")
     }
     static func capsuleState(for c: PhoneTimeCapsuleItem, openedIDs: Set<String>, now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default) -> TimeCapsuleState {
-        TimeCapsuleRules.evaluate(unlockDay: parseDayKey(c.unlockDayKey), sealedAt: c.sealedAt, isOpened: openedIDs.contains(c.id), author: AuthorNames.isLocal(c.authorAccountID) ? .me : .partner, viewer: .me, now: now, calendar: calendar, policy: policy)
+        c.state(openedIDs: openedIDs, now: now, calendar: calendar, policy: policy)
     }
     static func dueCapsules(in capsules: [PhoneTimeCapsuleItem], openedIDs: Set<String>, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) -> [PhoneTimeCapsuleItem] {
         capsules.filter { if case .readyToOpen = capsuleState(for: $0, openedIDs: openedIDs, now: now, calendar: calendar) { return true }; return false }
@@ -290,14 +281,20 @@ struct PhoneRecentRitualsHost<Content: View>: View {
     let onOpenChapter: (String) -> Void; let nowProvider: () -> Date; let content: (PhoneRecentRitualOverlay) -> Content
     @AppStorage(AuthorNames.myNameKey) private var storedMyName = ""; @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
     @Environment(\.calendar) private var calendar; @Environment(\.scenePhase) private var scenePhase
-    @State private var store: any PhoneCoupleRitualsStoring
+    @Environment(PhoneActions.self) private var actions: PhoneActions?
+    private let injectedStore: (any PhoneCoupleRitualsStoring)?
+    private var store: any PhoneCoupleRitualsStoring {
+        if let injectedStore { return injectedStore }
+        guard let actions else { preconditionFailure("Missing phone session") }
+        return actions.rituals
+    }
     @State private var milestones: [PhoneMilestoneItem] = []; @State private var capsules: [PhoneTimeCapsuleItem] = []
     @State private var openedIDs: Set<String> = []; @State private var dismissedKinds: Set<TodayCardKind> = []
     @State private var activeSheet: PhoneRecentRitualSheet?; @State private var hasLoaded = false; @State private var clockTick = 0
 
     init(store: (any PhoneCoupleRitualsStoring)? = nil, nowProvider: @escaping () -> Date = { .now }, onOpenChapter: @escaping (String) -> Void, @ViewBuilder content: @escaping (PhoneRecentRitualOverlay) -> Content) {
         self.onOpenChapter = onOpenChapter; self.nowProvider = nowProvider; self.content = content
-        _store = State(initialValue: store ?? PhoneCoupleRitualsStore.makeStore())
+        self.injectedStore = store
     }
     var body: some View {
         let _ = clockTick; let now = nowProvider()
@@ -311,6 +308,7 @@ struct PhoneRecentRitualsHost<Content: View>: View {
         )
         content(overlay)
             .onAppear { if !hasLoaded { hasLoaded = true; reload() } }
+            .onChange(of: actions?.capsuleRevision) { _, _ in reload() }
             .onChange(of: scenePhase) { _, phase in if phase == .active, hasLoaded { clockTick &+= 1; reload() } }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in clockTick &+= 1; reload() }
             .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in clockTick &+= 1; reload() }
@@ -323,9 +321,12 @@ struct PhoneRecentRitualsHost<Content: View>: View {
                 }
             }
     }
-    private func reload() { let now = nowProvider(); milestones = store.loadMilestones(); capsules = store.loadCapsules(); openedIDs = store.openedCapsuleIDs(); dismissedKinds = store.dismissedTodayRitualKinds(now: now, calendar: calendar) }
+    private func reload() { let now = nowProvider(); milestones = store.loadMilestones(); capsules = store.loadCapsules(now: now, calendar: calendar); openedIDs = store.openedCapsuleIDs(); dismissedKinds = store.dismissedTodayRitualKinds(now: now, calendar: calendar) }
     private func openCapsule(_ c: PhoneTimeCapsuleItem) {
-        let letters = PhoneCoupleRitualsStore.unlockedLettersToOpen(for: c, in: capsules, openedIDs: openedIDs, now: nowProvider(), calendar: calendar)
+        let now = nowProvider()
+        let current = store.loadCapsules(now: now, calendar: calendar)
+        guard let target = current.first(where: { $0.id == c.id }) else { return }
+        let letters = PhoneCoupleRitualsStore.unlockedLettersToOpen(for: target, in: current, openedIDs: openedIDs, now: now, calendar: calendar)
         guard !letters.isEmpty else { return }; openedIDs = store.markCapsulesOpened(letters.map(\.id)); activeSheet = .readCapsule(letters)
     }
 }
