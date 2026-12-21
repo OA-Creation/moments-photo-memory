@@ -2574,6 +2574,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             publishAll()
             return false
         }
+        // Give unresolved exits the first open slot. Even an empty
+        // incremental read below renews the zone cooldown.
+        let generation = engineGeneration
+        await verifyOwnerExits()
+        guard generation == engineGeneration, !forgotten else { return false }
         #if DEBUG
         if engine == nil, testFakeEngineActive, let fakeBackend = testFakeSyncBackend {
             return await syncNowWithFakeBackend(fakeBackend, readZone: readZone)
@@ -2600,8 +2605,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         let previewSeqBeforePass = sharedPreviewEnqueueSequence
         do {
-            await verifyOwnerExits()
-            guard self.engine === engine else { return false }
             try await Self.runPass(on: engine)
             if self.engine === engine, onDemandOwnZoneCreatedInPass {
                 onDemandOwnZoneCreatedInPass = false
@@ -2658,7 +2661,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func verifyOwnerExits() async {
         guard scope == .privateDatabase, let slot = sharedSlot, !slot.phonePushOnly,
               canRunDirectRead, slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion,
-              slot.directReadGate.isReady(now: .now) else { return }
+              slot.directReadGate.isReady(now: directReadNow()),
+              !isDailyCirclesEnabled || directReadSharedGate.isReady(now: directReadNow()) else { return }
         let reads = slot.coordinator.unresolvedExitReads().filter { slot.inFlight[$0.recordName] == nil }
         let startEngine = engine
         let generation = engineGeneration
@@ -2669,7 +2673,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             guard let results = try? await readRecords(ids) else { return }
             guard canContinueDirectRead(engineAtStart: startEngine, generationAtStart: generation),
                   slotsByZoneID[slot.zoneID] === slot, batches == (fetchedBatches, sentBatches),
-                  slot.formats?.needsUpdate != true else { return }
+                  slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion else { return }
             for (read, id) in zip(batch, ids) {
                 guard slot.inFlight[read.recordName] == nil, let result = results[id] else { continue }
                 switch result {
@@ -6020,8 +6024,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             onDemandOwnZoneCreatedInPass = false
         }
         let previewSeqBeforePass = sharedPreviewEnqueueSequence
-        await verifyOwnerExits()
-        guard testFakeEngineActive, engineGeneration == generationAtStart, !forgotten else { return false }
         await runFakeSendPass(on: fakeBackend, generationAtStart: generationAtStart)
         if testFakeEngineActive,
            engineGeneration == generationAtStart,
