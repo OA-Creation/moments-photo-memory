@@ -85,8 +85,7 @@ final class PhotoInfoEditingTests: XCTestCase {
         let item = MediaItem(id: "a", trip: spring)
         context.insert(item)
 
-        let locks = try XCTUnwrap(UserDefaults(suiteName: "PhotoInfoEditingTests.locks"))
-        locks.removePersistentDomain(forName: "PhotoInfoEditingTests.locks")
+        let locks = try XCTUnwrap(temporaryDefaults("PhotoInfoEditingTests.locks.\(UUID().uuidString)"))
         PhotoInfoEditing.setTrip(summer, on: item, defaults: locks)
         XCTAssertTrue(TripAssignmentLocks.isLocked("a", defaults: locks), "A photo placed by hand stays put when dates change")
         XCTAssertEqual(item.trip?.id, "t2")
@@ -106,7 +105,7 @@ final class PhotoInfoEditingTests: XCTestCase {
         let context = try makeContext()
         let item = MediaItem(id: "a", captureDate: base)
         context.insert(item)
-        let locks = try XCTUnwrap(UserDefaults(suiteName: "PhotoInfoEditingTests.locks"))
+        let locks = try XCTUnwrap(temporaryDefaults("PhotoInfoEditingTests.locks.\(UUID().uuidString)"))
         XCTAssertNil(PhotoInfoEditing.moveToNewTrip(named: "  ", item: item, context: context, defaults: locks))
         let trip = try XCTUnwrap(PhotoInfoEditing.moveToNewTrip(named: "Fes Aug 21", item: item, context: context, defaults: locks))
         XCTAssertEqual(item.trip?.id, trip.id)

@@ -189,8 +189,7 @@ final class FolderImportFollowUpTests: XCTestCase {
 
     private func makeDefaults() throws -> UserDefaults {
         let name = "Moments-FolderImportFollowUpTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        let defaults = try XCTUnwrap(temporaryDefaults(name))
         return defaults
     }
 

@@ -666,8 +666,7 @@ final class PhoneChapterSlideshowTests: XCTestCase {
             maxBytes: 20 * 1_024 * 1_024
         )
         let suiteName = "sl3-title-test-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        addTeardownBlock { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
         let coordinator = TranslationCoordinator(
             engine: StubTitleTranslationEngine(output: translatedTitle),
             cache: cache,

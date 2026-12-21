@@ -103,8 +103,7 @@ final class SettingsTopTabsAndLanguageTests: XCTestCase {
 
     func testLanguagePickerPersistsChoiceAndClearsBannerWhenRevertedToLaunch() throws {
         let suite = "MomentsTests.SettingsLanguagePicker.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suite))
 
         let launch: AppLanguage = AppLanguage.chosen(in: defaults, domain: suite)
         XCTAssertEqual(launch, .system)

@@ -16,13 +16,10 @@ final class WidgetSnapshotWriterTests: XCTestCase {
             .appendingPathComponent("moments-widget-writer-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         suiteName = "moments-widget-writer-tests-\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults = try XCTUnwrap(temporaryDefaults(suiteName))
     }
 
     override func tearDownWithError() throws {
-        if let suiteName {
-            defaults?.removePersistentDomain(forName: suiteName)
-        }
         if let tempRoot {
             try? FileManager.default.removeItem(at: tempRoot)
         }

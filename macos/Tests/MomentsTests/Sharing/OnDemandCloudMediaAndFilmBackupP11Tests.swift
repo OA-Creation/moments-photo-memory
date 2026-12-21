@@ -32,11 +32,10 @@ final class OnDemandCloudMediaAndFilmBackupP11Tests: XCTestCase {
             .appending(path: "OnDemandP11Tests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         suiteName = "moments.p11.app.\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults = try XCTUnwrap(temporaryDefaults(suiteName))
     }
 
     override func tearDownWithError() throws {
-        defaults.removePersistentDomain(forName: suiteName)
         try? FileManager.default.removeItem(at: folder)
     }
 

@@ -58,8 +58,7 @@ final class MomentsCalendarTests: XCTestCase {
 
     func testBrowseModePersistenceAndUITestingReset() throws {
         let suiteName = "moments.test.fc4.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
 
         XCTAssertEqual(PhoneMomentsBrowseModePersistence.loadInitialMode(defaults: defaults, arguments: []), .grid)
         PhoneMomentsBrowseModePersistence.save(.calendar, defaults: defaults, arguments: [])

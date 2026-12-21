@@ -14,7 +14,6 @@ import XCTest
 @MainActor
 final class PhoneEmpiricalBugsW5Tests: XCTestCase {
     private var wasReplicaEnabled = false
-    private var suites: [String] = []
 
     override func setUp() async throws {
         wasReplicaEnabled = PhotoReplica.isEnabled
@@ -23,16 +22,11 @@ final class PhoneEmpiricalBugsW5Tests: XCTestCase {
 
     override func tearDown() async throws {
         PhotoReplica.isEnabled = wasReplicaEnabled
-        for suite in suites {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-        }
-        suites = []
     }
 
     private func makeIsolatedDefaults() -> UserDefaults {
         let name = "moments.test.w5.\(UUID().uuidString)"
-        suites.append(name)
-        return UserDefaults(suiteName: name)!
+        return temporaryDefaults(name)!
     }
 
     // MARK: V3-A1 — Unedited-session poisoning

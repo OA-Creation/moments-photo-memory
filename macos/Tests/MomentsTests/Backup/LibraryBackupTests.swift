@@ -25,11 +25,10 @@ final class LibraryBackupTests: XCTestCase {
         folder = candidate
         location = LibraryLocation(storeURL: folder.appending(path: "Moments.store"), correctionLogURL: folder.appending(path: "trip-corrections.jsonl"))
         suiteName = "moments-backup-\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults = try XCTUnwrap(temporaryDefaults(suiteName))
     }
 
     override func tearDownWithError() throws {
-        if let suiteName { defaults?.removePersistentDomain(forName: suiteName) }
         if let folder { try? FileManager.default.removeItem(at: folder) }
     }
 

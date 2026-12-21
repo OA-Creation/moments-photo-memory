@@ -31,11 +31,10 @@ final class SchemaMigrationV13ToV14Tests: XCTestCase {
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         suiteName = "moments-v13-v14-\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults = try XCTUnwrap(temporaryDefaults(suiteName))
     }
 
     override func tearDownWithError() throws {
-        defaults?.removePersistentDomain(forName: suiteName)
         if let folder {
             try? FileManager.default.removeItem(at: folder)
         }

@@ -357,8 +357,7 @@ final class PeopleEngineTests: XCTestCase {
     /// every pass would try them in vain and People would always have work.
     func testThePartnersPhotosAreNoScanWork() async throws {
         let suiteName = "moments-grouping-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
         defaults.set(PeopleScanStore.groupingVersion, forKey: PeopleScanStore.groupingVersionKey)
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let context = container.mainContext
@@ -451,8 +450,9 @@ final class PeopleEngineTests: XCTestCase {
         context.insert(target)
         context.insert(group)
         context.insert(observation)
+        let previousPerson = UserDefaults.standard.object(forKey: "moments.library.person")
         UserDefaults.standard.set(source.id, forKey: "moments.library.person")
-        defer { UserDefaults.standard.removeObject(forKey: "moments.library.person") }
+        defer { UserDefaults.standard.set(previousPerson, forKey: "moments.library.person") }
         PeopleStoreActions.merge(sourceID: source.id, into: target.id, people: [source, target], observations: [observation], context: context)
         XCTAssertEqual(observation.personID, target.id)
         XCTAssertEqual(observation.rejectedPersonIDs, target.id)
@@ -598,8 +598,7 @@ final class PeopleEngineTests: XCTestCase {
         // scan record and every face has a person, so only the grouping
         // version can ask for work. It must regroup once, not on every launch.
         let suiteName = "moments-grouping-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
         XCTAssertEqual(PeopleScanStore.groupingVersion, 2)
         XCTAssertNil(defaults.object(forKey: PeopleScanStore.groupingVersionKey), "An old library has no version yet")
 
@@ -634,8 +633,7 @@ final class PeopleEngineTests: XCTestCase {
         // The version is current, so only the face itself can ask for a scan:
         // a "pending-" cluster means it was never placed.
         let suiteName = "moments-grouping-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
         defaults.set(PeopleScanStore.groupingVersion, forKey: PeopleScanStore.groupingVersionKey)
 
         let container = try MomentsPersistence.makeContainer(inMemory: true)

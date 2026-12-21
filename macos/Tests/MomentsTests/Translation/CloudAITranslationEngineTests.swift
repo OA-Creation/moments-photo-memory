@@ -15,12 +15,10 @@ final class CloudAITranslationEngineTests: XCTestCase {
             .appendingPathComponent("Moments-CloudAITranslationEngineTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         suiteName = "com.moments.tests.cloud-ai-translation.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults = temporaryDefaults(suiteName)!
     }
 
     override func tearDownWithError() throws {
-        defaults.removePersistentDomain(forName: suiteName)
         try? FileManager.default.removeItem(at: tempRoot)
         try super.tearDownWithError()
     }

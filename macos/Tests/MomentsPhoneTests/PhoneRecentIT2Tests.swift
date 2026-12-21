@@ -6,20 +6,10 @@ import XCTest
 
 @MainActor
 final class PhoneRecentIT2Tests: XCTestCase {
-    private var tempSuiteNames: [String] = []
-
-    override func tearDown() {
-        for suiteName in tempSuiteNames {
-            UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName)
-        }
-        tempSuiteNames.removeAll()
-        super.tearDown()
-    }
 
     private func makeTempDefaults() -> UserDefaults {
         let suiteName = "moments.test.it2.dismiss.\(UUID().uuidString)"
-        tempSuiteNames.append(suiteName)
-        return UserDefaults(suiteName: suiteName)!
+        return temporaryDefaults(suiteName)!
     }
 
     private static func utcCalendar() -> Calendar {

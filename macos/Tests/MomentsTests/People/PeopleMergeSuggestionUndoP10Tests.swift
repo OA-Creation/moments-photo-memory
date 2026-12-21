@@ -20,11 +20,10 @@ final class PeopleMergeSuggestionUndoP10Tests: XCTestCase {
     override func setUp() {
         super.setUp()
         suiteName = "PeopleMergeSuggestionUndoP10Tests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
+        defaults = temporaryDefaults(suiteName)
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
         defaults = nil
         container = nil
         super.tearDown()

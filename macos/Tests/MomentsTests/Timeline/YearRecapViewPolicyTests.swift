@@ -17,8 +17,7 @@ final class YearRecapViewPolicyTests: XCTestCase {
 
     private func makeDefaults() -> UserDefaults {
         let suite = "moments.test.recapHint.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let defaults = temporaryDefaults(suite)!
         return defaults
     }
 

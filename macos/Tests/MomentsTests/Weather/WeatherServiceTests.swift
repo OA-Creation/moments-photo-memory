@@ -43,14 +43,10 @@ final class WeatherServiceTests: XCTestCase {
             .appending(path: "MomentsWeatherTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defaultsSuiteName = "com.momentsphotomemory.Moments.tests.weather.\(UUID().uuidString)"
-        defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsSuiteName))
-        defaults.removePersistentDomain(forName: defaultsSuiteName)
+        defaults = try XCTUnwrap(temporaryDefaults(defaultsSuiteName))
     }
 
     override func tearDownWithError() throws {
-        if let suite = defaultsSuiteName {
-            defaults?.removePersistentDomain(forName: suite)
-        }
         if let tempDir {
             try? FileManager.default.removeItem(at: tempDir)
         }

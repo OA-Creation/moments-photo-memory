@@ -264,8 +264,7 @@ final class LibraryCluesTests: XCTestCase {
     /// and on a chapter, not the sharpest one.
     func testThePickedKeyFaceStandsForThePersonInTheRowAndOnAChapter() throws {
         let suiteName: String = "LibraryCluesTests.keyFace.\(UUID().uuidString)"
-        let decisions: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { decisions.removePersistentDomain(forName: suiteName) }
+        let decisions: UserDefaults = try XCTUnwrap(temporaryDefaults(suiteName))
         let anna = Person(id: "anna", name: "Anna")
         let sharp: FaceObservation = face("anna-sharp", photo: "p1", personID: "anna")
         sharp.quality = 0.95
@@ -287,8 +286,7 @@ final class LibraryCluesTests: XCTestCase {
     /// A group nobody has named yet keeps the face picked for it, too.
     func testThePickedKeyFaceStandsForAnUnnamedGroup() throws {
         let suiteName: String = "LibraryCluesTests.groupKeyFace.\(UUID().uuidString)"
-        let decisions: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { decisions.removePersistentDomain(forName: suiteName) }
+        let decisions: UserDefaults = try XCTUnwrap(temporaryDefaults(suiteName))
         let all: [FaceObservation] = faces("group", count: 5, clusterID: "cluster-big")
         all[0].quality = 0.95
         let itemsByID: [String: MediaItem] = items(for: all)

@@ -555,8 +555,7 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
 
     private func makeDefaults() throws -> UserDefaults {
         let name = "Moments-PhotosLaunchCatchUpTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        addTeardownBlock { UserDefaults(suiteName: name)?.removePersistentDomain(forName: name) }
+        let defaults = try XCTUnwrap(temporaryDefaults(name))
         // What is offered at launch is checked with the automatic import
         // turned off; the test that turns it on says so.
         defaults.set(false, forKey: PhotosImportController.automaticDefaultsKey)

@@ -147,8 +147,7 @@ final class PhoneWishlistCB2Tests: XCTestCase {
 
     func testShowsPinsPersistenceAndUITestIsolation() {
         let suiteName = "PhoneWishlistCB2Tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         XCTAssertTrue(PhoneWishlistDefaults.initialShowsPins(defaults: defaults, arguments: []))
         PhoneWishlistDefaults.saveShowsPins(false, defaults: defaults, arguments: [])

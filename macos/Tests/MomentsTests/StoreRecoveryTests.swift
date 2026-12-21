@@ -26,8 +26,7 @@ final class StoreRecoveryTests: XCTestCase {
 
     func testCorruptLibraryRestartsWithoutDeletingUnchangedOwnZone() throws {
         let url = folder.appending(path: "Moments.store")
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: folder.lastPathComponent))
-        defer { defaults.removePersistentDomain(forName: folder.lastPathComponent) }
+        let defaults = try XCTUnwrap(temporaryDefaults(folder.lastPathComponent))
         let accounts = SyncAccountMap(currentAccountID: "_owner", partnerAccountID: "_partner")
         let account = SyncStateStore.accountFolder(root: folder.appending(path: "Sync"), accountID: "_owner")
         let own = SyncStateStore.engineFolder(accountFolder: account, space: .own)
@@ -107,8 +106,7 @@ final class StoreRecoveryTests: XCTestCase {
         }
         let url = folder.appending(path: "Moments.store")
         let blocked = folder.appending(path: "Backups")
-        let notices = try XCTUnwrap(UserDefaults(suiteName: folder.lastPathComponent))
-        defer { notices.removePersistentDomain(forName: folder.lastPathComponent) }
+        let notices = try XCTUnwrap(temporaryDefaults(folder.lastPathComponent))
         try Data("broken".utf8).write(to: url)
         try Data().write(to: blocked)
         XCTAssertThrowsError(try MomentsPersistence.openWithRecovery(url: url, notices: notices))
@@ -426,7 +424,7 @@ final class StoreRecoveryTests: XCTestCase {
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         try Data("synthetic blob".utf8).write(to: support.appending(path: "blob"))
 
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "moments-recovery-\(UUID().uuidString)"))
+        let defaults = try XCTUnwrap(temporaryDefaults("moments-recovery-\(UUID().uuidString)"))
         XCTAssertTrue(MomentsPersistence.isProvablyCorrupt(storeURL))
         let opened = try MomentsPersistence.openWithRecovery(url: storeURL, now: Date(timeIntervalSince1970: 1_767_225_600), notices: defaults)
         let recovery = try XCTUnwrap(opened.recovery)
@@ -452,7 +450,7 @@ final class StoreRecoveryTests: XCTestCase {
             legacy.mainContext.insert(SchemaV1.MediaItem(id: "synthetic-legacy-real", source: .file))
             try legacy.mainContext.save()
         }
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "moments-recovery-\(UUID().uuidString)"))
+        let defaults = try XCTUnwrap(temporaryDefaults("moments-recovery-\(UUID().uuidString)"))
         XCTAssertFalse(MomentsPersistence.isProvablyCorrupt(storeURL))
         XCTAssertThrowsError(try MomentsPersistence.openWithRecovery(url: storeURL, notices: defaults)) { error in
             XCTAssertEqual(error as? MomentsStoreError, .protectedLegacyStore)
@@ -463,7 +461,7 @@ final class StoreRecoveryTests: XCTestCase {
     }
 
     func testNoticeKeepsEveryPendingBackup() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "moments-recovery-\(UUID().uuidString)"))
+        let defaults = try XCTUnwrap(temporaryDefaults("moments-recovery-\(UUID().uuidString)"))
         StoreRecoveryNotice.record(StoreRecovery(backupFolder: folder.appending(path: "Backups/one")), in: defaults)
         StoreRecoveryNotice.record(StoreRecovery(backupFolder: folder.appending(path: "Backups/two")), in: defaults)
         let paths = defaults.string(forKey: StoreRecoveryNotice.defaultsKey)?.split(separator: "\n").map(String.init) ?? []

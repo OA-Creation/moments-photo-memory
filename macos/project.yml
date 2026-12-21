@@ -1,5 +1,10 @@
 name: Moments
 
+configs:
+  Debug: debug
+  DebugUnitTests: debug
+  Release: release
+
 # The iPhone app's shared sources, generated from ios-shared-sources.txt by
 # scripts/ios_shared_sources.py (the list stays the only list).
 include:
@@ -43,6 +48,8 @@ targets:
     type: application
     platform: macOS
     configFiles:
+      # DebugUnitTests deliberately inherits only the unsigned project
+      # defaults, never Signing.xcconfig or a developer's Local.xcconfig.
       Debug: Config/Signing.xcconfig
       Release: Config/Signing.xcconfig
     sources:
@@ -65,6 +72,9 @@ targets:
       - path: Sources/Moments/Resources/Translation.xcstrings
       - path: Sources/Moments/Resources/Voice.xcstrings
     settings:
+      configs:
+        DebugUnitTests:
+          PRODUCT_BUNDLE_IDENTIFIER: com.momentsphotomemory.Moments.unittests
       base:
         INFOPLIST_KEY_CFBundleDisplayName: Moments
         # Version shown in Moments › About Moments. Bump MARKETING_VERSION by
@@ -92,20 +102,27 @@ targets:
       - name: Copy synthetic demo seed
         basedOnDependencyAnalysis: false
         script: |
-          if [ "${CONFIGURATION}" = "Debug" ]; then
+          if [ "${CONFIGURATION}" = "Debug" ] || [ "${CONFIGURATION}" = "DebugUnitTests" ]; then
             mkdir -p "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}"
             cp "${SRCROOT}/../demo/sample-data.json" "${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/sample-data.json"
           fi
-    scheme:
-      testTargets:
-        - MomentsTests
   MomentsTests:
     type: bundle.unit-test
     platform: macOS
     sources:
       - path: Tests/MomentsTests
+      - path: MomentsCore/Tests/MomentsCoreTests/TestDefaults.swift
     dependencies:
       - target: Moments
+    preBuildScripts:
+      - name: Require the isolated unit-test host
+        basedOnDependencyAnalysis: false
+        script: |
+          # An explicit -configuration can override the scheme's Test action.
+          if [ "$CONFIGURATION" != DebugUnitTests ]; then
+            echo "error: MomentsTests requires DebugUnitTests. Omit -configuration to use the scheme default."
+            exit 1
+          fi
   MomentsUITests:
     type: bundle.ui-testing
     platform: macOS
@@ -175,6 +192,7 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Config/MomentsPhone-Info.plist
         CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_ENTITLEMENTS)
+        PROVISIONING_PROFILE_SPECIFIER: $(MOMENTS_PHONE_PROFILE)
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.photography
@@ -203,6 +221,7 @@ targets:
     platform: iOS
     sources:
       - path: Tests/MomentsPhoneTests
+      - path: MomentsCore/Tests/MomentsCoreTests/TestDefaults.swift
       - path: Sources/MomentsShareExtension/ShareExtensionImageProcessor.swift
     dependencies:
       - target: MomentsPhone
@@ -256,6 +275,7 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Config/MomentsShareExtension-Info.plist
         CODE_SIGN_ENTITLEMENTS: $(MOMENTS_SHARE_EXT_ENTITLEMENTS)
+        PROVISIONING_PROFILE_SPECIFIER: $(MOMENTS_SHARE_PROFILE)
         SKIP_INSTALL: "YES"
 
   # Mac Desktop WidgetKit extension (4:3 print-paper cards, sandboxed, App Group only).
@@ -276,6 +296,9 @@ targets:
       - sdk: WidgetKit.framework
       - sdk: SwiftUI.framework
     settings:
+      configs:
+        DebugUnitTests:
+          MOMENTS_BUNDLE_ID: com.momentsphotomemory.Moments.unittests
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(MOMENTS_BUNDLE_ID).MacWidgets
         MARKETING_VERSION: "1.1.1"
@@ -317,6 +340,7 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_FILE: Config/MomentsPhoneWidgets-Info.plist
         CODE_SIGN_ENTITLEMENTS: $(MOMENTS_PHONE_WIDGET_ENTITLEMENTS)
+        PROVISIONING_PROFILE_SPECIFIER: $(MOMENTS_WIDGET_PROFILE)
         SKIP_INSTALL: "YES"
         LD_RUNPATH_SEARCH_PATHS:
           - $(inherited)
@@ -330,6 +354,7 @@ schemes:
         Moments: all
         MomentsTests: [test]
     test:
+      config: DebugUnitTests
       targets:
         - name: MomentsTests
   MomentsUITests:

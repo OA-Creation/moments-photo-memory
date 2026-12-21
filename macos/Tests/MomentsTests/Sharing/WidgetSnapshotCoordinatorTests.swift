@@ -20,16 +20,14 @@ final class WidgetSnapshotCoordinatorTests: XCTestCase {
         let id = UUID().uuidString
         tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("Moments-WidgetCoord-\(id)", isDirectory: true)
         defaultsSuiteName = "com.momentsphotomemory.tests.widgetcoord.\(id)"
-        defaults = UserDefaults(suiteName: defaultsSuiteName)
+        defaults = temporaryDefaults(defaultsSuiteName)
         authorSuiteName = "com.momentsphotomemory.tests.widgetauthors.\(id)"
-        authorDefaults = UserDefaults(suiteName: authorSuiteName)
+        authorDefaults = temporaryDefaults(authorSuiteName)
     }
 
     override func tearDown() {
         _ = MacNotificationRouter.shared.consumePendingLink()
         if let tempRoot { try? FileManager.default.removeItem(at: tempRoot) }
-        if let defaultsSuiteName { defaults?.removePersistentDomain(forName: defaultsSuiteName) }
-        if let authorSuiteName { authorDefaults?.removePersistentDomain(forName: authorSuiteName) }
         defaults = nil
         authorDefaults = nil
         tempRoot = nil

@@ -208,8 +208,7 @@ final class CircleSharingLifecycleTests: XCTestCase {
 
     func testAllCircleLifecycleAPIsRefusedWithZeroSideEffectsWhenFlagIsOff() async throws {
         let suiteName = "circle-flag-off-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
         XCTAssertTrue(DailyCirclesFlag.isEnabled(in: defaults))
         DailyCirclesFlag.setEnabled(false, in: defaults)
         XCTAssertFalse(DailyCirclesFlag.isEnabled(in: defaults))

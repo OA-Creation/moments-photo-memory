@@ -440,8 +440,7 @@ final class PhoneChaptersEvolutionP8Tests: XCTestCase {
 
     private func makeTestDefaults() -> UserDefaults {
         let suiteName = "PhoneChaptersEvolutionP8Tests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
+        let defaults = temporaryDefaults(suiteName)!
         return defaults
     }
 

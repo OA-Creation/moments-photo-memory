@@ -24,8 +24,7 @@ final class UpgradeBackupTimingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: folder) }
         let location = LibraryLocation(storeURL: folder.appending(path: "Moments.store"), correctionLogURL: folder.appending(path: "trip-corrections.jsonl"))
         let suiteName: String = "moments-backup-timing-\(UUID().uuidString)"
-        let defaults: UserDefaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults: UserDefaults = try XCTUnwrap(temporaryDefaults(suiteName))
 
         // The library as the page probe makes it: the real import with a
         // synthetic source, then faces, notes and chapters.

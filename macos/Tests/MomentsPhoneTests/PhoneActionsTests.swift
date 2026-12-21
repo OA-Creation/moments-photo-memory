@@ -471,8 +471,7 @@ final class PhoneActionsTests: XCTestCase {
         // S3 regression test: tapping Retry while Settings is half-edited (.notSetUp -> .noModel)
         // must keep the queued PhotoNote and failure intact instead of dropping it permanently.
         let defaultsName = "PhoneActionsRetryNoModelTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        addTeardownBlock { defaults.removePersistentDomain(forName: defaultsName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(defaultsName))
 
         let organizer = ScriptedPhoneOrganizer(outcomes: [
             .failure(AIFailure(.offline)),
@@ -522,8 +521,7 @@ final class PhoneActionsTests: XCTestCase {
 
     func testOfflineQueueAutoRetriesWhenNetworkReturnsAndManualRetryClearsFailureReasons() async throws {
         let defaultsName = "PhoneActionsOfflineRetryTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsName))
-        addTeardownBlock { defaults.removePersistentDomain(forName: defaultsName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(defaultsName))
 
         // Part A: Offline queues the note and automatically retries when network returns.
         let offlineOrganizer = ScriptedPhoneOrganizer(outcomes: [

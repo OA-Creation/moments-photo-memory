@@ -28,13 +28,12 @@ final class CoverAestheticsV2BenchmarkTests: XCTestCase {
             .appending(path: "CoverAestheticsV2Bench-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: tempFolder, withIntermediateDirectories: true)
         suiteName = "CoverAestheticsV2Bench-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
+        defaults = temporaryDefaults(suiteName)
         ChapterCoverLooks.resetScoringStateForTesting()
     }
 
     override func tearDownWithError() throws {
         try? FileManager.default.removeItem(at: tempFolder)
-        defaults.removePersistentDomain(forName: suiteName)
     }
 
     // MARK: - Synthetic CoreGraphics Image Generators

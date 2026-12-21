@@ -289,8 +289,7 @@ final class LibraryFilterParityP5Tests: XCTestCase {
 
     func testColdStartResetClearsPersistedFiltersAndSyncsState() throws {
         let suiteName = "moments.test.filterReset.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
 
         let state = LibraryFilterState(defaults: defaults)
         state.query = "Lisbon"

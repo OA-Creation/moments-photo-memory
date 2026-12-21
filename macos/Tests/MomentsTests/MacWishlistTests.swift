@@ -13,9 +13,7 @@ final class MacWishlistTests: XCTestCase {
 
     private func makeThrowawayDefaults() -> UserDefaults {
         let suite = "org.example.MomentsTests.wishlist.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let defaults = temporaryDefaults(suite)!
         return defaults
     }
 

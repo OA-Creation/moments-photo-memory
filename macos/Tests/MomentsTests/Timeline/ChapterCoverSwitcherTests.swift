@@ -23,11 +23,7 @@ final class ChapterCoverSwitcherTests: XCTestCase {
 
     override func setUp() async throws {
         suiteName = "ChapterCoverSwitcherTests-\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
-    }
-
-    override func tearDown() async throws {
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults = temporaryDefaults(suiteName)
     }
 
     // MARK: - TripCoverFocusChoice storage

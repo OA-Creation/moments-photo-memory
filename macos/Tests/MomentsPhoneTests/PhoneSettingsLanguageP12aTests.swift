@@ -58,9 +58,7 @@ final class PhoneSettingsLanguageP12aTests: XCTestCase {
         var openedSettings = false
         var openedAISettings = false
         let suiteName = "com.moments.phone.tests.settings-page.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         let page = SettingsPage(
             onOpenAppSettings: {
@@ -80,9 +78,7 @@ final class PhoneSettingsLanguageP12aTests: XCTestCase {
 
     func testLanguageDefaultEngineDisablesMyAIWhenCloudAIUnconfiguredAndEnablesWhenConfigured() {
         let suiteName = "com.moments.phone.tests.language-engine.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = temporaryDefaults(suiteName)!
 
         var cloudAIConfigured = false
         let model = TranslationSettingsModel(

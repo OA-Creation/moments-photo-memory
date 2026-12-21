@@ -5,6 +5,13 @@ import SwiftData
 @main
 struct MomentsApp: App {
     #if DEBUG
+    // This must precede the delegate and all @State initializers. Several
+    // read standard defaults before the first statement of init() runs.
+    private let hostIdentityCheck: Void = {
+        let isolatedHost = Bundle.main.bundleIdentifier == AppIdentityMigration.unitTestHostID
+        precondition(UnitTestHostDelegate.isUnitTestHost == isolatedHost,
+                     "MomentsTests must run only in the dedicated unit-test host.")
+    }()
     @NSApplicationDelegateAdaptor(UnitTestHostDelegate.self) private var unitTestHostDelegate
     #else
     @NSApplicationDelegateAdaptor(MomentsAppDelegate.self) private var appDelegate
@@ -157,8 +164,8 @@ struct MomentsApp: App {
         }
         #endif
         // The AI key kept before keys were tied to a host stays with the
-        // address it was used with (12-05 review, item 25). Not in the unit
-        // tests' host, whose settings are the Mac's own.
+        // address it was used with (12-05 review, item 25). Skip migrations
+        // in the unit-test host.
         #if DEBUG
         if !UnitTestHostDelegate.isUnitTestHost {
             AISettings.tieKeptKey()

@@ -256,8 +256,7 @@ final class PhoneChapterAliasTests: XCTestCase {
         try FileManager.default.createDirectory(at: widgetRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: widgetRoot) }
         let suiteName = "moments-alias-widget-tests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let defaults = try XCTUnwrap(temporaryDefaults(suiteName))
 
         // Seed a fresh in-memory store with a single On This Day photo inside a shared trip.
         let widgetContainer = try MomentsPersistence.makeContainer(inMemory: true)

@@ -191,12 +191,10 @@ final class TranslatedTextBlockTests: XCTestCase {
         try super.setUpWithError()
         tempRoot = try SyntheticAudioFixture.makeVerifiedTempDirectory(name: "Moments-TranslatedTextBlockTests")
         suiteName = "com.moments.tests.translatedTextBlock.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)!
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults = temporaryDefaults(suiteName)!
     }
 
     override func tearDownWithError() throws {
-        defaults.removePersistentDomain(forName: suiteName)
         if let tempRoot {
             try? FileManager.default.removeItem(at: tempRoot)
         }
