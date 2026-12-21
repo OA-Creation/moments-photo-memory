@@ -508,6 +508,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var troubleRetry: Task<Void, Never>?
     private var troubleRetryNumber = 0
     private var directReading = false
+    private var ownerExitRetry: Task<Void, Never>?
+    private var ownerExitRetryGeneration: UInt64 = 0
     private var directReadSharedGate = ZoneDirectReadGate(minimumGap: 0, maxHold: ZoneDirectReadGate.maxWaitSeconds)
     private var directReadBatchPolicy = ZoneDirectRead.BatchThrottlePolicy()
     private var batchedDirectReadWasTokenTake: [CKRecordZone.ID: Bool] = [:]
@@ -2658,9 +2660,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// fetch token advanced before the owner changed the selection.
     private func verifyOwnerExits() async {
         guard scope == .privateDatabase, let slot = sharedSlot, !slot.phonePushOnly,
-              canRunDirectRead, slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion,
+              !slot.coordinator.unresolvedExitReads().isEmpty else { return }
+        guard canRunDirectRead, slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion,
               slot.directReadGate.isReady(now: directReadNow()),
-              !isDailyCirclesEnabled || directReadSharedGate.isReady(now: directReadNow()) else { return }
+              !isDailyCirclesEnabled || directReadSharedGate.isReady(now: directReadNow()) else {
+            scheduleOwnerExitRetry(for: slot)
+            return
+        }
         let reads = slot.coordinator.unresolvedExitReads().filter { slot.inFlight[$0.recordName] == nil }
         let startEngine = engine
         let generation = engineGeneration
@@ -2668,7 +2674,19 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             let batch = reads[start...].prefix(100)
             let ids = batch.map { CKRecord.ID(recordName: $0.recordName, zoneID: slot.zoneID) }
             let batches = (fetchedBatches, sentBatches)
-            guard let results = try? await readRecords(ids) else { return }
+            let results: [CKRecord.ID: Result<CKRecord, Error>]
+            do {
+                results = try await readRecords(ids)
+            } catch {
+                if let ckError = error as? CKError {
+                    let retryAfter = (ckError.userInfo[CKErrorRetryAfterKey] as? NSNumber)?.doubleValue
+                    if ckError.code == .requestRateLimited || ckError.code == .zoneBusy || retryAfter != nil {
+                        slot.directReadGate.wait(retryAfter ?? 30, now: directReadNow())
+                    }
+                }
+                scheduleOwnerExitRetry(for: slot)
+                return
+            }
             guard canContinueDirectRead(engineAtStart: startEngine, generationAtStart: generation),
                   slotsByZoneID[slot.zoneID] === slot, batches == (fetchedBatches, sentBatches),
                   slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion else { return }
@@ -2694,6 +2712,32 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             if saveLocal() { mirrorPendingIntoEngine(for: slot) }
         }
+        scheduleOwnerExitRetry(for: slot)
+    }
+
+    private func scheduleOwnerExitRetry(for slot: ZoneSlot) {
+        guard scope == .privateDatabase, !slot.phonePushOnly,
+              !slot.coordinator.unresolvedExitReads().isEmpty,
+              !forgotten, ownerExitRetry == nil else { return }
+        let now = directReadNow()
+        let deadline = max(slot.directReadGate.notBefore, directReadSharedGate.notBefore)
+        // A successful point read does not consume the zone-read token, so
+        // keep retries spaced even when the gate is already open.
+        let delay = max(15, deadline.timeIntervalSince(now))
+        let generation = engineGeneration
+        ownerExitRetryGeneration = generation
+        ownerExitRetry = Task { [weak self] in
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard !Task.isCancelled, let self else { return }
+            await self.ownerExitRetryFired(generation: generation)
+        }
+    }
+
+    private func ownerExitRetryFired(generation: UInt64) async {
+        guard ownerExitRetryGeneration == generation,
+              engineGeneration == generation, !forgotten else { return }
+        ownerExitRetry = nil
+        await verifyOwnerExits()
     }
 
     private var anySlotFormatsWaitForARead: Bool {
@@ -2749,6 +2793,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     /// Stops syncing and keeps every zone's sync state on disk.
     func stop() {
+        ownerExitRetry?.cancel()
+        ownerExitRetry = nil
         cancelSharedPreviewStream()
         if let engine {
             let ownedZones = Set(slotsByZoneID.keys)
@@ -3321,6 +3367,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
         guard syncEngine === engine else { return nil }
+        await verifyOwnerExits()
         let now = Date.now
         // When iCloud storage is full, hold saves back but still allow deletes
         // through so removing photos or unsharing chapters can free space.
@@ -4263,6 +4310,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     @discardableResult
     func readZoneDirectly() async -> ZoneDirectRead.BatchRunReport {
         guard canRunDirectRead, !directReading else { return ZoneDirectRead.BatchRunReport() }
+        await verifyOwnerExits()
         let engineAtStart = engine
         let generationAtStart = engineGeneration
         if !isDailyCirclesEnabled {
