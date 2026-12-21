@@ -105,7 +105,7 @@ enum MemoryBookExporter {
         coverFocus: CoverFocus? = nil,
         photoTimeZoneOffsets: [String: Int] = [:],
         routeStops: [TripRouteStop] = [],
-        imageLoader: (@Sendable (String) async -> (image: CGImage?, quality: MemoryBookImages.Quality))? = nil,
+        imageLoader: MemoryBookPDFImageLoader? = nil,
         progress: @escaping @Sendable (MemoryBookProgress) -> Void
     ) async throws -> Result {
         let fileManager = FileManager.default
@@ -126,7 +126,7 @@ enum MemoryBookExporter {
         progress(MemoryBookProgress(done: 0, total: total, dayLabel: book.days.first.map(strings.heading(for:)) ?? ""))
 
         let loadImage: @Sendable (String) async -> (image: CGImage?, quality: MemoryBookImages.Quality) = { id in
-            if let imageLoader { return await imageLoader(id) }
+            if let imageLoader { return await imageLoader(id, nil) }
             guard let source = sources[id] else { return (nil, .missing) }
             return await MemoryBookImages.load(source)
         }
@@ -180,7 +180,14 @@ enum MemoryBookExporter {
                 image: { id, frame, fills in
                 let image: CGImage?
                 let lowerQuality: Bool
-                if imageLoader == nil, let source = sources[id] {
+                if let imageLoader, let source = sources[id] {
+                    let pixels = MemoryBookPrintSize.targetPixels(
+                        frameWidth: frame.width, frameHeight: frame.height, aspectRatio: source.aspectRatio, fills: fills
+                    )
+                    let loaded = await imageLoader(id, pixels)
+                    image = loaded.image
+                    lowerQuality = loaded.quality == .thumbnail || loaded.quality == .missing
+                } else if imageLoader == nil, let source = sources[id] {
                     // At print size, from iCloud Photos when only an optimized copy is here.
                     let pixels = MemoryBookPrintSize.targetPixels(
                         frameWidth: frame.width, frameHeight: frame.height, aspectRatio: source.aspectRatio, fills: fills
