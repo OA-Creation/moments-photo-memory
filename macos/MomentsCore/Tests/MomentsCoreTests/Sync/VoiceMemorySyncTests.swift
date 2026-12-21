@@ -276,6 +276,7 @@ final class VoiceMemorySyncTests: XCTestCase {
 
         // Flag ON: sends own voice, receives partner voice, emits `.voiceMemory` arrival in V14-5a.
         flagEnabled = true
+        coordinator.updateSharedKeys([photo.key, voice.key], wholeLibrary: true)
         coordinator.reconcile(localRecords: [photo, voice])
         XCTAssertEqual(coordinator.pending.pending(voice.key)?.operation, SyncPendingChange.Operation.save)
         let batch = coordinator.outgoingBatch(limit: 20)

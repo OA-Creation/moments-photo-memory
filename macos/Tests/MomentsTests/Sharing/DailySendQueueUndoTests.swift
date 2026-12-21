@@ -294,6 +294,7 @@ final class DailySendQueueUndoTests: XCTestCase {
     func testAfterFiveSecondsEnqueuesScrubbedPreviewIntoExactZoneSlot() async throws {
         for phonePushOnly in [false, true] {
             let (container, previews, engine) = try makeMultiZoneEngine(phonePushOnly: phonePushOnly)
+            if !phonePushOnly { await engine.reconcile(sharingScope: .selectedTrips([])) }
             let clock = ManualClock(now: t0, monotonic: 20)
             let sensitiveBytes = try makeSensitiveJPEGData()
             let queue = DailySendQueue(
@@ -381,6 +382,7 @@ final class DailySendQueueUndoTests: XCTestCase {
     @MainActor
     func testMultiRecipientFanOutDispatchesDistinctMomentsToEachZoneSlot() async throws {
         let (container, previews, engine) = try makeMultiZoneEngine()
+        await engine.reconcile(sharingScope: .selectedTrips([]))
         let clock = ManualClock(now: t0, monotonic: 50)
         let sensitiveBytes = try makeSensitiveJPEGData()
         let queue = DailySendQueue(

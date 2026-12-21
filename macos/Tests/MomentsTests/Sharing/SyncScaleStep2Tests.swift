@@ -145,10 +145,50 @@ final class SyncScaleStep2Tests: XCTestCase {
         XCTAssertTrue(onDeletesOnly.isEmpty)
     }
 
+    func testOwnerScopeInvalidationStopsRegistrationAndEncodingUntilFreshPass() async throws {
+        for scaled in [false, true] {
+            let container = try makeInMemoryContainer()
+            let trip = Trip(id: "chosen", name: "Synthetic", updatedAt: t0)
+            container.mainContext.insert(trip)
+            try container.mainContext.save()
+            let zone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+            let engine = try CloudSyncEngine.makeForTesting(
+                container: container, scope: .privateDatabase,
+                zones: [.init(space: .shared, zoneID: zone, stateFolder: folder.appending(path: "scope-\(scaled)"))],
+                accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+                previews: SharedPreviewFiles(folder: folder.appending(path: "scope-previews")),
+                scaleEnabled: { scaled }
+            )
+            let current = OSAllocatedUnfairLock(initialState: true)
+            let scope = SharingScope.selectedTrips([trip.id])
+            await engine.reconcile(sharingScope: scope, ownerScopeIsCurrent: { current.withLock { $0 } })
+            let before = await engine.testMirrorPendingRegistrations(for: .shared)
+            XCTAssertEqual(before.count, 1)
+            current.withLock { $0 = false }
+            let held = await engine.testMirrorPendingRegistrations(for: .shared)
+            XCTAssertTrue(held.isEmpty)
+            // A stale pass finishing after invalidation must leave the gate shut.
+            await engine.reconcile(sharingScope: scope, ownerScopeIsCurrent: { false })
+            let blocked = await engine.testEncodeNextBatch(for: .shared)
+            XCTAssertTrue(blocked.saves.isEmpty)
+            XCTAssertTrue(blocked.deletes.isEmpty)
+            await engine.reconcile(sharingScope: scope, ownerScopeIsCurrent: { true })
+            let after = await engine.testMirrorPendingRegistrations(for: .shared)
+            XCTAssertEqual(after, before)
+            let batch = await engine.testEncodeNextBatch(for: .shared)
+            XCTAssertEqual(batch.saves.map { $0.recordType }, ["Trip"])
+        }
+    }
+
     // MARK: 2. buildBatch fallback save when ownersChoices reverts pending edit
 
     func testBuildBatchSavesOwnersChoicesCorrectionWhenOutgoingIsEmpty() async throws {
-        let container = try makeDiskContainer(name: "owners-choices")
+        try await checkOwnersChoicesCorrection(wholeLibrary: true)
+        try await checkOwnersChoicesCorrection(wholeLibrary: false)
+    }
+
+    private func checkOwnersChoicesCorrection(wholeLibrary: Bool) async throws {
+        let container = try makeDiskContainer(name: "owners-choices-\(wholeLibrary)")
         let ctx = container.mainContext
         let sharedTrip = Trip(id: "t-shared", name: "Shared", updatedAt: t0)
         let otherTrip = Trip(id: "t-other", name: "Other", updatedAt: t0)
@@ -178,7 +218,7 @@ final class SyncScaleStep2Tests: XCTestCase {
                 CloudSyncEngine.ZoneRegistration(
                     space: .shared,
                     zoneID: sharedZoneID,
-                    stateFolder: folder.appending(path: "owners-state", directoryHint: .isDirectory)
+                    stateFolder: folder.appending(path: "owners-state-\(wholeLibrary)", directoryHint: .isDirectory)
                 )
             ],
             accounts: accounts,
@@ -195,8 +235,14 @@ final class SyncScaleStep2Tests: XCTestCase {
         let baseRecord = SyncModelCoding.record(partnerPhoto)
         let baseName = SyncRecordName.make(type: .mediaItem, id: partnerPhoto.id)
         state.setBase(baseRecord, recordName: baseName, systemFields: nil, recordChangeTag: "tag-1")
+        var selected: Set<SyncRecordKey> = [baseTrip.key, baseRecord.key]
+        if wholeLibrary {
+            let other = SyncModelCoding.record(otherTrip)
+            state.setBase(other, recordName: SyncRecordName.make(type: .trip, id: otherTrip.id), systemFields: nil)
+            selected.insert(other.key)
+        }
         try state.flushBases()
-        coordinator.updateSharedKeys([SyncRecordKey(.trip, "t-shared"), SyncRecordKey(.mediaItem, "m-partner")])
+        coordinator.updateSharedKeys(selected, wholeLibrary: wholeLibrary)
 
         // Step A: Legitimate title edit queues a pending save for m-partner.
         partnerPhoto.title = "Edited"
@@ -212,12 +258,17 @@ final class SyncScaleStep2Tests: XCTestCase {
         partnerPhoto.updatedAt = t0.addingTimeInterval(60)
         try ctx.save()
 
-        // Mirroring with scale ON does 0 local lookups and leaves the edit untouched until buildBatch.
+        // Only whole-library registration needs no live ancestry check.
         let lookupsBeforeMirror = await engine.testStoreRecordLookupCount()
         let mirrored = await engine.testMirrorPendingRegistrations(for: .shared)
         let lookupsAfterMirror = await engine.testStoreRecordLookupCount()
-        XCTAssertEqual(mirrored, [.save(recordName: baseName)])
-        XCTAssertEqual(lookupsAfterMirror, lookupsBeforeMirror)
+        if wholeLibrary {
+            XCTAssertEqual(mirrored, [.save(recordName: baseName)])
+            XCTAssertEqual(lookupsAfterMirror, lookupsBeforeMirror)
+        } else {
+            XCTAssertTrue(mirrored.isEmpty)
+            XCTAssertGreaterThan(lookupsAfterMirror, lookupsBeforeMirror)
+        }
 
         // buildBatch runs outgoingBatch -> ownersChoices reverts partner photo back to t-shared ->
         // outgoing is empty -> scale-on fallback saveLocal() persists the reversion to SwiftData.

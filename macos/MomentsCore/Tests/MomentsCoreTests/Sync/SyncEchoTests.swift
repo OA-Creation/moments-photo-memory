@@ -20,6 +20,7 @@ final class SyncEchoTests: XCTestCase {
         let local = CountingLocalStore(records)
         let accounts = SyncAccountMap(currentAccountID: SyncFixtures.ownerAccount, partnerAccountID: SyncFixtures.partnerAccount)
         let coordinator = SyncCoordinator(accounts: accounts, state: try SyncStateStore(folder: folder), database: .privateDatabase, local: local)
+        coordinator.updateSharedKeys(Set(records.map(\.key)))
         return (local, coordinator, InMemorySyncDriver(coordinator: coordinator, server: server))
     }
 

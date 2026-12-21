@@ -547,7 +547,13 @@ final class VoiceSyncCodingTests: XCTestCase {
             coordinator.voiceMemoriesEnabled = { true }
 
             // 1. Initial upload establishes server CKRecord + archived systemFields in SyncStateStore.
-            coordinator.reconcile(localRecords: try store.allRecords())
+            let rows = try store.allRecords()
+            if space == .shared {
+                coordinator.updateSharedKeys(SharingScopeResolver.includedKeys(
+                    scope: .selectedTrips([trip.id]), records: rows, voiceMemoriesEnabled: true
+                ))
+            }
+            coordinator.reconcile(localRecords: rows)
             let initialBatch = coordinator.outgoingBatch(limit: 20)
             var serverVoiceCK: CKRecord?
             for item in initialBatch {
@@ -764,7 +770,13 @@ final class VoiceSyncCodingTests: XCTestCase {
             let commentKey = SyncRecordKey(.comment, siblingComment.id)
 
             // Queue Trip, MediaItem, VoiceMemory (missing .m4a), Memory (rank 3), and Comment (rank 4) in one pass.
-            coordinator.reconcile(localRecords: try store.allRecords())
+            let rows = try store.allRecords()
+            if space == .shared {
+                coordinator.updateSharedKeys(SharingScopeResolver.includedKeys(
+                    scope: .selectedTrips([trip.id]), records: rows, voiceMemoriesEnabled: true
+                ))
+            }
+            coordinator.reconcile(localRecords: rows)
             let batch1 = coordinator.outgoingBatch(limit: 20)
             var refusedKeys: [SyncRecordKey] = []
             var savedKeys: [SyncRecordKey] = []

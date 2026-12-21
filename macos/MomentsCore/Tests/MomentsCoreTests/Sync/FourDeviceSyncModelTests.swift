@@ -50,7 +50,7 @@ final class ZoneLink {
         let state: SyncStateStore = try SyncStateStore(folder: folder)
         let accounts = SyncAccountMap(currentAccountID: account, partnerAccountID: partner)
         let library = ZoneSharedLocalStore(library: local)
-        let coordinator = SyncCoordinator(accounts: accounts, state: state, database: database, local: library)
+        let coordinator = SyncCoordinator(accounts: accounts, state: state, database: database, space: isOwnZone ? .own : .shared, local: library)
         self.folder = folder
         self.server = server
         self.isOwnZone = isOwnZone

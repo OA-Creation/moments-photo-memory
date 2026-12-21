@@ -408,6 +408,7 @@ final class SyncSnapshotAndOfflineEdgeTests: XCTestCase {
 
         XCTAssertEqual(ownerSync.pending.count, ownerQueuedBeforeOfflineSend, "owner backlog must survive relaunch")
         XCTAssertEqual(partnerSync.pending.count, partnerQueuedBeforeOfflineSend, "partner backlog must survive relaunch")
+        ownerSync.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(["t1"]), records: Array(ownerLocal.records.values)))
 
         // Back online: one catch-up pass drains both backlogs and converges all state.
         server.isReachable = true

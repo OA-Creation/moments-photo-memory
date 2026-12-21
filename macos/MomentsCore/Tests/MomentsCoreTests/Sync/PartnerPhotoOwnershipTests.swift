@@ -863,7 +863,7 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         try owner.coordinator.flush()
 
         // She changes her photo meanwhile; his Mac relaunches and hears of
-        // it, then sends, all before its first scope update.
+        // it before its first scope update. The merge waits for selection.
         var edited: SyncRecord = media(partner, "her-1")!
         edited["timeZoneIdentifier"] = .string("Etc/GMT-1")
         edited["updatedAt"] = .date(SyncFixtures.at(95))
@@ -878,6 +878,9 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         let driver = InMemorySyncDriver(coordinator: relaunched, server: server)
         driver.fetch()
         XCTAssertEqual(media(owner, "her-1")?["tripID"], .reference("t3"), "the merge is not undone by her change")
+        XCTAssertFalse(relaunched.outgoingBatch().contains { $0.change.operation == .save })
+        relaunched.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips(sharedTrips),
+                                                                     records: Array(owner.local.records.values)))
         driver.send()
 
         let zone: SyncRecord? = server.record(type: .mediaItem, recordName: SyncRecordName.make(type: .mediaItem, id: "her-1"))

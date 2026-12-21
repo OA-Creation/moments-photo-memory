@@ -112,6 +112,7 @@ final class SyncScaleStep1Tests: XCTestCase {
         // didSave / fetched with recordChangeTag when OFF still omit recordChangeTag.
         let rec = SyncFixtures.trip("tag-off-trip")
         local.write(rec)
+        coordinator.updateSharedKeys([rec.key])
         coordinator.localRecordChanged(rec.key)
         let batch = coordinator.outgoingBatch(limit: 10)
         guard case .save(let wire, let name, _, let change) = batch.first else {
@@ -453,6 +454,7 @@ final class SyncScaleStep1Tests: XCTestCase {
             local.write(rec)
             coord.localRecordChanged(rec.key)
         }
+        coord.updateSharedKeys(Set(local.records.keys))
         try coord.flush()
         XCTAssertEqual(coord.pendingFlushWriteCount, 1)
 
@@ -470,6 +472,7 @@ final class SyncScaleStep1Tests: XCTestCase {
         // New save inside throttle window MUST flush immediately (0 throttle).
         let extra = SyncFixtures.trip("p-extra")
         local.write(extra)
+        coord.updateSharedKeys(Set(local.records.keys))
         coord.localRecordChanged(extra.key)
         try coord.flush()
         XCTAssertEqual(coord.pendingFlushWriteCount, 2, "enqueueSave must flush immediately")
@@ -543,6 +546,7 @@ final class SyncScaleStep1Tests: XCTestCase {
                 local.write(rec)
                 coord.localRecordChanged(rec.key)
             }
+            coord.updateSharedKeys(Set(local.records.keys))
             try coord.flush()
             let initialWrites = coord.pendingFlushWriteCount
             while !coord.pending.isEmpty {
@@ -579,6 +583,7 @@ final class SyncScaleStep1Tests: XCTestCase {
             let state = try SyncStateStore(folder: folder, scaleEnabled: true)
             let coord = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, local: local, scaleEnabled: true, now: { clock })
             coord.reconcile(localRecords: Array(local.records.values))
+            coord.updateSharedKeys(Set(local.records.keys))
             try coord.flush()
             XCTAssertEqual(coord.pendingFlushWriteCount, 1)
 
@@ -626,6 +631,7 @@ final class SyncScaleStep1Tests: XCTestCase {
 
         // Finish draining remaining saves idempotently to server.
         let driver = InMemorySyncDriver(coordinator: afterDeleteCoord, server: server)
+        afterDeleteCoord.updateSharedKeys(Set(local.records.keys))
         while !afterDeleteCoord.pending.isEmpty {
             driver.send()
         }
@@ -662,6 +668,7 @@ final class SyncScaleStep1Tests: XCTestCase {
             countingLocal.write(rec)
             coord.localRecordChanged(rec.key)
         }
+        coord.updateSharedKeys([trip.key, photo.key, mem.key, comment.key, fav.key, ignoredTrip.key], wholeLibrary: true)
         state.setBase(deletedTrip, recordName: makeKeyedName(.trip, deletedTrip.id), systemFields: nil)
         coord.localRecordDeleted(deletedTrip.key)
 
@@ -759,6 +766,7 @@ final class SyncScaleStep1Tests: XCTestCase {
         t1Edited["name"] = .string("Renamed")
         t1Edited["updatedAt"] = .date(SyncFixtures.at(10))
         local.write(t1Edited)
+        coord.updateSharedKeys([t1.key])
         coord.localRecordChanged(t1.key)
         let saveItem = try XCTUnwrap(coord.outgoingBatch(limit: 10).first)
         if case .save(let wire, let name, _, let change) = saveItem {
@@ -1157,6 +1165,7 @@ final class SyncScaleStep1Tests: XCTestCase {
 
         // Part A: while catching up after restore, saves without base stay held while edits with base & deletes go out.
         let coord2 = SyncCoordinator(accounts: accounts, state: try SyncStateStore(folder: engineFolder, scaleEnabled: true), database: .privateDatabase, space: .shared, local: local, scaleEnabled: true)
+        coord2.updateSharedKeys([withBase.key], wholeLibrary: true)
         local.recordLookupCount = 0
         let regs = coord2.pendingRecordNames(limit: 500)
         XCTAssertEqual(local.recordLookupCount, 0)
@@ -1440,6 +1449,7 @@ final class SyncScaleStep1Tests: XCTestCase {
         edited["localDayKey"] = .string("2026-02-02")
         edited["updatedAt"] = .date(SyncFixtures.at(200))
         local.write(edited)
+        coord.updateSharedKeys([edited.key], wholeLibrary: true)
         coord.localRecordChanged(edited.key)
         let out = try XCTUnwrap(coord.outgoingBatch(limit: 10).first)
         if case .save(let wire, let name, _, let change) = out {

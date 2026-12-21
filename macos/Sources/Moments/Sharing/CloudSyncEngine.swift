@@ -1585,19 +1585,19 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     @discardableResult
     func reconcile(
         sharingScope: SharingScope?,
+        ownerScopeIsCurrent: (@Sendable () -> Bool)? = nil,
         localChanges: SyncLocalChanges = SyncLocalChanges(),
         isPartner: Bool = false,
         partnerOthersTrips: Set<String> = [],
         sharedZoneReady: Bool = true
     ) async -> ReconcileOutput {
-        let macSlots = slots.filter { !$0.phonePushOnly }
-        guard !macSlots.isEmpty else { return ReconcileOutput() }
+        guard slots.contains(where: { !$0.phonePushOnly }) else { return ReconcileOutput() }
         store.noteLocalChanges(localChanges)
         updateVerifiedPreviewCache(for: localChanges)
         if isScaleEnabled && Self.localChangesTouchPartnerTrips(localChanges) {
             clearLocalPartnerOthersTripsCache()
         }
-        guard !forgotten else { return ReconcileOutput() }
+        guard !forgotten, ownerScopeIsCurrent?() != false else { return ReconcileOutput() }
         reconciles += 1
         let this = reconciles
         var output = ReconcileOutput()
@@ -1605,49 +1605,37 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         do {
             previewOverflowMidReconcile = false
             var records = try allRecords()
-            var sharedKeysValue: Set<SyncRecordKey> = []
 
             if let sharedSlot, !sharedSlot.phonePushOnly {
-                sharedKeysValue = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records)
-                var sharedRecords = records
+                let sync = sharedSlot.coordinator
+                var keys = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records)
+                var retake = false
                 if !isScaleEnabled {
                     let batches = fetchedBatches
-                    let made = await producePreviews(for: sharedKeysValue)
-                    guard this == reconciles, !forgotten else { return ReconcileOutput() }
-                    var retake = made > 0 || batches != fetchedBatches
+                    let made = await producePreviews(for: keys)
+                    guard this == reconciles, !forgotten, ownerScopeIsCurrent?() != false else { return ReconcileOutput() }
+                    retake = made > 0 || batches != fetchedBatches
                     if retake { records = try allRecords() }
-                    if sharedSlot.coordinator.putBackMoves(in: records) {
-                        try saveLibrary()
-                        records = try allRecords()
-                        retake = true
-                    }
-                    if retake { sharedKeysValue = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records) }
-                    sharedRecords = records
-                } else {
-                    if sharedSlot.coordinator.putBackMoves(in: records) {
-                        try saveLibrary()
-                        records = try allRecords()
-                        sharedKeysValue = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records)
-                    }
-                    let phase1 = prepareSharedPhase1Records(records: records, sharedKeys: &sharedKeysValue, slot: sharedSlot)
-                    sharedRecords = phase1.records
-                    phase1SharedPlan = (phase1.sharedMediaIDs, phase1.missingSources)
                 }
+                if sync.putBackMoves(in: records) {
+                    try saveLibrary()
+                    records = try allRecords()
+                    retake = true
+                }
+                func prepare(_ refresh: Bool) throws -> [SyncRecord] {
+                    if refresh { keys = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records) }
+                    guard isScaleEnabled else { return records }
+                    let plan = prepareSharedPhase1Records(records: records, sharedKeys: &keys, slot: sharedSlot)
+                    phase1SharedPlan = (plan.sharedMediaIDs, plan.missingSources)
+                    return plan.records
+                }
+                var sharedRecords = try prepare(retake)
                 if sharedSlot.state.isCatchingUpAfterRestore {
-                    if try sharedSlot.coordinator.finishCatchingUpAfterRestore(
-                        localRecords: sharedRecords,
-                        sharedKeys: sharedKeysValue,
-                        saveLibrary: { try self.saveLibrary() }
+                    if try sync.finishCatchingUpAfterRestore(
+                        localRecords: sharedRecords, sharedKeys: keys, saveLibrary: { try self.saveLibrary() }
                     ) {
                         records = try allRecords()
-                        sharedKeysValue = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: records)
-                        if isScaleEnabled {
-                            let phase1 = prepareSharedPhase1Records(records: records, sharedKeys: &sharedKeysValue, slot: sharedSlot)
-                            sharedRecords = phase1.records
-                            phase1SharedPlan = (phase1.sharedMediaIDs, phase1.missingSources)
-                        } else {
-                            sharedRecords = records
-                        }
+                        sharedRecords = try prepare(true)
                     }
                     if !sharedSlot.state.isCatchingUpAfterRestore {
                         sharedSlot.status.catchingUp = false
@@ -1655,13 +1643,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         if sharedSlot.state.isConfirmingShareAfterRestore { onConfirmShare?() }
                     }
                 }
-                sharedSlot.coordinator.releaseHolds(outside: sharedKeysValue)
+                // Only the pass for the latest save can reopen registration.
+                guard ownerScopeIsCurrent?() != false else { return ReconcileOutput() }
+                sync.ownerScopeIsCurrent = ownerScopeIsCurrent
+                sync.releaseHolds(outside: keys)
                 if isScaleEnabled {
-                    store.reconcileSharedSnapshot(sharedKeysValue, records: sharedRecords, scope: sharingScope,
-                                                  coordinator: sharedSlot.coordinator)
+                    store.reconcileSharedSnapshot(keys, records: sharedRecords, scope: sharingScope,
+                                                  coordinator: sync)
                 } else {
-                    sharedSlot.coordinator.updateSharedKeys(sharedKeysValue)
-                    sharedSlot.coordinator.reconcile(localRecords: sharedRecords)
+                    sync.updateSharedKeys(keys, wholeLibrary: sharingScope == .wholeLibrary)
+                    sync.reconcile(localRecords: sharedRecords)
                 }
             }
 
@@ -3468,6 +3459,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
         }
         #endif
+        if slot.coordinator.ownerScopeIsCurrent?() == false {
+            for row in toSave.dropFirst(registrationCount) { slot.inFlight[row.recordID.recordName] = nil }
+            toSave.removeLast(toSave.count - registrationCount)
+        }
         return (toSave, toDelete, refusedPending)
     }
 
@@ -5243,6 +5238,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     if !known.contains(id) { additions.append(.deleteRecord(id)) }
                 }
             }
+        }
+        if let sharedSlot, sharedSlot.coordinator.ownerScopeIsCurrent?() == false {
+            additions.removeAll { if case .saveRecord(let id) = $0 { return id.zoneID == sharedSlot.zoneID }; return false }
         }
         if !additions.isEmpty { engine.state.add(pendingRecordZoneChanges: additions) }
     }
