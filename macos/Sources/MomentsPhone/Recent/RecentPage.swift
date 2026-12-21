@@ -57,34 +57,22 @@ private struct RecentPageContent: View {
     @State private var selectedPersonID: String?
     @State private var writingDayGroup: RecentDayGroup?
     @State private var browsingDayGroup: RecentDayGroup?
+    @State private var pendingNavigation: Task<Void, Never>?
     @State private var pendingDaySheetPhoto: RecentLocalPhoto?
     @State private var confirmsHeldDiscard = false
     @State private var heldBatchIDsAwaitingDiscard: Set<String> = []
 
     var body: some View {
         let shelfState: ChaptersShelfState = status.shelf(hasChapters: shelf.mayHoldChapters)
-        let inputsKey = RecentPageInputsCacheKey(
-            shelfRevision: shelf.revision,
-            cardCount: shelf.cards.count,
-            activityVersion: actions.recentActivityVersion,
-            mediaIndexVersion: actions.mediaIndexVersion,
-            partnerBindingCount: PartnerAssetBindingStore.shared.savedBindingCount()
-        )
-        // The inactive and pre-authorization feeds have no Photos assets to
-        // link. Avoid rebuilding those inputs when the prefetch completes.
-        let mediaIndex = photosController.assets.isEmpty ? nil : actions.cachedRecentMediaIndex(for: inputsKey.mediaIndexVersion)
-        let waitingForLinks = mediaIndex == nil && !photosController.assets.isEmpty
-        let derivedCache = cache.derived(hasLinks: mediaIndex != nil)
-        let inputsResult: (value: RecentInputsSnapshot, version: Int) = derivedCache.inputs(for: inputsKey) {
-            buildInputs(mediaIndex: mediaIndex ?? .empty)
-        }
-        let inputs: RecentInputsSnapshot = inputsResult.value
+        let projection = self.projection
+        let inputsResult = projection.inputs()
+        let inputs = inputsResult.value
         let feedKey = RecentPageFeedCacheKey(
             inputsVersion: inputsResult.version,
             dayMemoryStoreRevision: dayMemoryStore.revision,
             readStateVersion: actions.recentReadStateVersion
         )
-        let feed: RecentFeed = derivedCache.feed(for: feedKey) {
+        let feed: RecentFeed = cache.stages.feed(for: feedKey) {
             let mergedReadIDs: Set<String> = dayMemoryStore.readIDs.union(actions.syncedReadActivityIDs())
             return RecentFeed.build(
                 activities: inputs.activities,
@@ -104,26 +92,7 @@ private struct RecentPageContent: View {
         let peopleModel: RecentPeopleStripModel = RecentPeopleStripModel.build(
             from: injectedPeople.isEmpty ? photosController.syntheticPeople : injectedPeople
         )
-        let dayGroupsKey = RecentPageDayGroupsCacheKey<[RecentSystemAsset]>(
-            inputsVersion: inputsResult.version,
-            isActive: photosController.isActive,
-            authorization: photosController.authorization,
-            assetsKey: photosController.assets,
-            dayMemoryStoreRevision: dayMemoryStore.revision,
-            dayDraftVersion: actions.recentDayDraftVersion,
-            peopleRevision: people?.revision ?? 0,
-            selectedPersonID: selectedPersonID,
-            calendarKey: MomentsGridCalendarKey(calendar)
-        )
-        let dayResult = cache.dayGroups(
-            for: dayGroupsKey, serial: inputsKey.mediaIndexVersion.serial, waitingForLinks: waitingForLinks
-        ) {
-            buildDayGroups(
-                chapterLookup: inputs.chapterByDayKey,
-                libraryPhotoByLocalID: inputs.libraryPhotoByLocalID,
-                libraryPhotoByCloudID: inputs.libraryPhotoByCloudID
-            )
-        }
+        let dayResult = projection.days(inputsResult)
         let dayGroups: [RecentDayGroup] = dayResult.groups
         let videoPhotoIDs: Set<String> = dayResult.videoPhotoIDs
         let videoDurationsByPhotoID: [String: Double] = dayResult.videoDurationsByPhotoID
@@ -169,29 +138,13 @@ private struct RecentPageContent: View {
         .task {
             await photosController.prepareIfNeeded()
         }
-        .task(id: inputsKey.mediaIndexVersion) {
-            // A store refresh can also advance the unobserved live-items
-            // generation while a fetch is in flight.
-            while !Task.isCancelled, let task = actions.prepareRecentMediaIndex(for: actions.mediaIndexVersion) {
-                await task.value
-            }
+        .task(id: actions.mediaIndexVersion) {
+            await actions.withCurrentRecentMediaIndex { _ in }
         }
-        .task(id: "\(shelf.revision)|\(photosController.assets.count)|\(waitingForLinks)") {
-            guard !waitingForLinks else { return }
-            let graduated: [String] = actions.reconcilePendingRecentDrafts(
-                localToCloudID: photosController.localToCloudIdentifiers
-            )
-            if !graduated.isEmpty {
-                let graduatedSet = Set(graduated)
-                for asset in photosController.assets {
-                    if let matched = inputs.libraryPhotoByLocalID[asset.localIdentifier]
-                        ?? asset.cloudIdentifier.flatMap({ inputs.libraryPhotoByCloudID[$0] }),
-                       graduatedSet.contains(matched.photoID) {
-                        dayMemoryStore.saveLocalPhotoMemory("", for: asset.id)
-                    }
-                }
-            }
+        .task(id: "\(shelf.revision)|\(photosController.assets.count)") {
+            await self.projection.reconcileDrafts(localToCloudID: photosController.localToCloudIdentifiers)
         }
+        .onDisappear { pendingNavigation?.cancel() }
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             if phase == .active {
                 todayClockTick &+= 1
@@ -221,13 +174,7 @@ private struct RecentPageContent: View {
         .sheet(item: $browsingDayGroup, onDismiss: {
             if let pending = pendingDaySheetPhoto {
                 pendingDaySheetPhoto = nil
-                openDayPhoto(
-                    pending,
-                    in: dayGroups,
-                    videoPhotoIDs: videoPhotoIDs,
-                    videoDurationsByPhotoID: videoDurationsByPhotoID,
-                    livePhotoIDs: livePhotoIDs
-                )
+                openDayPhoto(pending)
             }
         }) { (group: RecentDayGroup) in
             RecentDayAllPhotosSheet(
@@ -485,25 +432,20 @@ private struct RecentPageContent: View {
                         videoPhotoIDs: videoPhotoIDs,
                         videoDurationsByPhotoID: videoDurationsByPhotoID,
                         livePhotoIDs: livePhotoIDs,
-                        onOpenPhoto: {
-                            openDayPhoto(
-                                $0,
-                                in: dayGroups,
-                                videoPhotoIDs: videoPhotoIDs,
-                                videoDurationsByPhotoID: videoDurationsByPhotoID,
-                                livePhotoIDs: livePhotoIDs
-                            )
+                        onOpenPhoto: openDayPhoto,
+                        onOpenChapter: { _ in
+                            withCurrentGroup(group) { current in
+                                if let id = current.chapterID { router.recentPath.append(.chapter(id)) }
+                            }
                         },
-                        onOpenChapter: { openChapter(id: $0) },
-                        onWriteDay: { writingDayGroup = $0 },
-                        onOpenDayGrid: { browsingDayGroup = $0 }
+                        onWriteDay: { group in withCurrentGroup(group) { writingDayGroup = $0 } },
+                        onOpenDayGrid: { group in withCurrentGroup(group) { browsingDayGroup = $0 } }
                     )
                 }
             }
             .padding(.horizontal, PhoneMetrics.screenInset)
             .accessibilityIdentifier("recent.days.list")
-        } else if (photosController.isLoading && !photosController.hasLoadedOnce)
-                    || (!photosController.assets.isEmpty && actions.cachedRecentMediaIndex(for: actions.mediaIndexVersion) == nil) {
+        } else if photosController.isLoading && !photosController.hasLoadedOnce {
             HStack {
                 Spacer(minLength: 0)
                 WaitingIndicator()
@@ -744,31 +686,132 @@ private struct RecentPageContent: View {
         }
     }
 
-    private func openChapter(id chapterID: String) {
-        router.recentPath.append(.chapter(chapterID))
+    private var projection: RecentProjection {
+        RecentProjection(
+            actions: actions, shelf: shelf, people: people, dayMemoryStore: dayMemoryStore,
+            assets: photosController.assets, isActive: photosController.isActive,
+            authorization: photosController.authorization, selectedPersonID: selectedPersonID,
+            calendar: calendar, cache: cache
+        )
     }
 
-    private func openDayPhoto(
-        _ photo: RecentLocalPhoto,
-        in dayGroups: [RecentDayGroup],
-        videoPhotoIDs: Set<String>,
-        videoDurationsByPhotoID: [String: Double],
-        livePhotoIDs: Set<String>
-    ) {
-        var ordered: [RecentLocalPhoto] = dayGroups.flatMap(\.photos)
-        if !ordered.contains(where: { $0.id == photo.id }) {
-            ordered.insert(photo, at: 0)
+    private func withCurrentDays(_ open: @escaping (RecentDayGroupsSnapshot) -> Void) {
+        pendingNavigation?.cancel()
+        pendingNavigation = RecentProjection.navigate(actions: actions, projection: { projection }, open: open)
+    }
+
+    private func withCurrentGroup(_ group: RecentDayGroup, open: @escaping (RecentDayGroup) -> Void) {
+        withCurrentDays { days in
+            if let current = days.groups.first(where: { $0.dayKey == group.dayKey }) { open(current) }
         }
-        let deck = PhoneRecentPhotoDeck(
-            photos: ordered,
-            videoPhotoIDs: videoPhotoIDs,
-            videoDurationsByPhotoID: videoDurationsByPhotoID,
-            livePhotoIDs: livePhotoIDs,
-            photosController: photosController,
-            dayMemoryStore: dayMemoryStore,
-            actions: actions
+    }
+
+    private func openDayPhoto(_ photo: RecentLocalPhoto) {
+        withCurrentDays { days in
+            let ordered = days.groups.flatMap(\.photos)
+            guard ordered.contains(where: { $0.id == photo.id }) else { return }
+            let deck = PhoneRecentPhotoDeck(
+                photos: ordered,
+                videoPhotoIDs: days.videoPhotoIDs,
+                videoDurationsByPhotoID: days.videoDurationsByPhotoID,
+                livePhotoIDs: days.livePhotoIDs,
+                photosController: photosController,
+                dayMemoryStore: dayMemoryStore,
+                actions: actions
+            )
+            router.openRecentLocalPhoto(photo.id, deck: deck)
+        }
+    }
+}
+
+@MainActor
+struct RecentProjection {
+    let actions: PhoneActions
+    let shelf: ChapterShelf
+    let people: PhonePeople?
+    let dayMemoryStore: RecentDayMemoryStore
+    let assets: [RecentSystemAsset]
+    let isActive: Bool
+    let authorization: RecentPhotoAuthorization
+    let selectedPersonID: String?
+    let calendar: Calendar
+    let cache: RecentRenderCache
+
+    /// A tap never copies a display-only link into the writing deck or a sheet.
+    static func navigate(
+        actions: PhoneActions, projection: @escaping () -> RecentProjection,
+        open: @escaping (RecentDayGroupsSnapshot) -> Void
+    ) -> Task<Void, Never>? {
+        if actions.cachedRecentMediaIndex(for: actions.mediaIndexVersion) != nil {
+            open(projection().displayedDays())
+            return nil
+        }
+        return Task { @MainActor in
+            await actions.withCurrentRecentMediaIndex { _ in
+                guard !Task.isCancelled else { return }
+                // Read Photos permission, selection and person filter after the await.
+                open(projection().displayedDays())
+            }
+        }
+    }
+
+    fileprivate func inputs() -> (value: RecentInputsSnapshot, version: Int) {
+        let inputsKey = RecentPageInputsCacheKey(
+            shelfRevision: shelf.revision,
+            cardCount: shelf.cards.count,
+            activityVersion: actions.recentActivityVersion,
+            mediaIndexVersion: actions.mediaIndexVersion,
+            partnerBindingCount: PartnerAssetBindingStore.shared.savedBindingCount()
         )
-        router.openRecentLocalPhoto(photo.id, deck: deck)
+        // Reuse only media metadata. Regroup the current Photos selection
+        // with the current permission and filter, even during a refresh.
+        let index = assets.isEmpty ? nil : actions.recentDisplayIndex
+        cache.display(index == nil ? nil : actions.cachedRecentMediaIndexKey)
+        return cache.stages.inputs(for: inputsKey) {
+            buildInputs(mediaIndex: index ?? .empty)
+        }
+    }
+
+    func displayedDays() -> RecentDayGroupsSnapshot { days(inputs()) }
+
+    fileprivate func days(_ inputsResult: (value: RecentInputsSnapshot, version: Int)) -> RecentDayGroupsSnapshot {
+        let inputs = inputsResult.value
+        let dayGroupsKey = RecentPageDayGroupsCacheKey<[RecentSystemAsset]>(
+            inputsVersion: inputsResult.version,
+            isActive: isActive,
+            authorization: authorization,
+            assetsKey: assets,
+            dayMemoryStoreRevision: dayMemoryStore.revision,
+            dayDraftVersion: actions.recentDayDraftVersion,
+            peopleRevision: people?.revision ?? 0,
+            selectedPersonID: selectedPersonID,
+            calendarKey: MomentsGridCalendarKey(calendar)
+        )
+        return cache.stages.dayGroups(for: dayGroupsKey) {
+            buildDayGroups(
+                chapterLookup: inputs.chapterByDayKey,
+                libraryPhotoByLocalID: inputs.libraryPhotoByLocalID,
+                libraryPhotoByCloudID: inputs.libraryPhotoByCloudID
+            )
+        }
+    }
+
+    func reconcileDrafts(localToCloudID: [String: String]) async {
+        let graduated = Set(actions.reconcilePendingRecentDrafts(localToCloudID: localToCloudID))
+        guard !graduated.isEmpty, !assets.isEmpty else { return }
+        let copies = dayMemoryStore.localPhotoMemories
+        // The write and sync have already happened. Finish cleanup even when
+        // the view task is cancelled, preserving any newer local edits.
+        await actions.withCurrentRecentMediaIndex { index in
+            let links = buildInputs(mediaIndex: index)
+            for asset in assets {
+                guard let copy = copies[asset.id], dayMemoryStore.localPhotoMemory(for: asset.id) == copy,
+                      let match = links.libraryPhotoByLocalID[asset.localIdentifier]
+                        ?? asset.cloudIdentifier.flatMap({ links.libraryPhotoByCloudID[$0] }),
+                      graduated.contains(match.photoID) else { continue }
+                dayMemoryStore.saveLocalPhotoMemory("", for: asset.id)
+            }
+        }
     }
 
     private func buildDayGroups(
@@ -776,7 +819,7 @@ private struct RecentPageContent: View {
         libraryPhotoByLocalID: [String: RecentLibraryPhotoLink],
         libraryPhotoByCloudID: [String: RecentLibraryPhotoLink]
     ) -> RecentDayGroupsSnapshot {
-        guard photosController.isActive, photosController.authorization.canShowPhotos else {
+        guard isActive, authorization.canShowPhotos else {
             return RecentDayGroupsSnapshot(groups: [], videoPhotoIDs: [], videoDurationsByPhotoID: [:], livePhotoIDs: [])
         }
         _ = dayMemoryStore.revision
@@ -790,7 +833,7 @@ private struct RecentPageContent: View {
         var videoDurationsByPhotoID: [String: Double] = [:]
         var livePhotoIDs: Set<String> = []
 
-        let photos: [RecentLocalPhoto] = photosController.assets.map { (asset: RecentSystemAsset) -> RecentLocalPhoto in
+        let photos: [RecentLocalPhoto] = assets.map { (asset: RecentSystemAsset) -> RecentLocalPhoto in
             let dayKey: String? = asset.creationDate.map { RecentStage2Feed.dayKey(for: $0, calendar: calendar) }
             let shelfChapter: (id: String, name: String)? = dayKey.flatMap { chapterLookup[$0] }
             let matchedLibrary: RecentLibraryPhotoLink? = libraryPhotoByLocalID[asset.localIdentifier]
@@ -973,43 +1016,23 @@ private extension PhoneRecentMediaIndex {
     static let empty = PhoneRecentMediaIndex(mediaIDByLocalID: [:], mediaIDByCloudID: [:], badgesByMediaID: [:])
 }
 
-/// The feed and today card do not depend on media links. They can render
-/// immediately, but a provisional lookup must never reach the day collages.
-private final class RecentRenderCache {
-    typealias Derived = RecentPageDerivedCache<RecentInputsSnapshot, RecentFeed, RecentDayGroupsSnapshot, [RecentSystemAsset]>
-    typealias DayKey = RecentPageDayGroupsCacheKey<[RecentSystemAsset]>
-    private let stages = Derived()
-    private var hasLinks = false
-    private var lastDays: (serial: Int, key: DayKey, snapshot: RecentDayGroupsSnapshot)?
+/// The displayed index can advance independently of the store revision.
+@MainActor
+final class RecentRenderCache {
+    fileprivate let stages = RecentPageDerivedCache<
+        RecentInputsSnapshot, RecentFeed, RecentDayGroupsSnapshot, [RecentSystemAsset]
+    >()
+    private var displayedRevision: RecentMediaIndexVersion?
 
-    func derived(hasLinks: Bool) -> Derived {
-        if self.hasLinks != hasLinks {
+    fileprivate func display(_ revision: RecentMediaIndexVersion?) {
+        if displayedRevision != revision {
             stages.invalidate()
-            self.hasLinks = hasLinks
+            displayedRevision = revision
         }
-        return stages
-    }
-
-    func dayGroups(
-        for key: DayKey, serial: Int, waitingForLinks: Bool,
-        compute: () -> RecentDayGroupsSnapshot
-    ) -> RecentDayGroupsSnapshot {
-        if waitingForLinks {
-            // Keep the last complete frame on a refresh, never across a
-            // permission change, a different Photos selection or a filter.
-            if let lastDays, lastDays.serial == serial, lastDays.key.authorization == key.authorization,
-               lastDays.key.assetsKey == key.assetsKey, lastDays.key.selectedPersonID == key.selectedPersonID {
-                return lastDays.snapshot
-            }
-            return RecentDayGroupsSnapshot(groups: [], videoPhotoIDs: [], videoDurationsByPhotoID: [:], livePhotoIDs: [])
-        }
-        let snapshot = stages.dayGroups(for: key, compute: compute)
-        lastDays = (serial, key, snapshot)
-        return snapshot
     }
 }
 
-/// Cached output of `RecentPageContent.buildInputs(mediaIndex:)` held in `RecentPageDerivedCache`.
+/// Cached output of `RecentProjection.buildInputs(mediaIndex:)` held in `RecentPageDerivedCache`.
 private struct RecentInputsSnapshot {
     let activities: [RecentActivityInput]
     let chapters: [RecentChapterInput]
@@ -1019,8 +1042,8 @@ private struct RecentInputsSnapshot {
     let libraryPhotoByCloudID: [String: RecentLibraryPhotoLink]
 }
 
-/// Cached output of `RecentPage.buildDayGroups(...)` held in `RecentPageDerivedCache`.
-private struct RecentDayGroupsSnapshot {
+/// Cached output of `RecentProjection.buildDayGroups(...)` held in `RecentPageDerivedCache`.
+struct RecentDayGroupsSnapshot {
     let groups: [RecentDayGroup]
     let videoPhotoIDs: Set<String>
     let videoDurationsByPhotoID: [String: Double]

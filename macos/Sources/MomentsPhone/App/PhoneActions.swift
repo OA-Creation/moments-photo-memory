@@ -1899,16 +1899,36 @@ final class PhoneActions {
         return cachedRecentMediaIndexValue
     }
 
+    /// Display only. Regroup the current Photos selection using the last
+    /// complete mapping while the next one loads. Never navigate with it.
+    var recentDisplayIndex: PhoneRecentMediaIndex? {
+        guard cachedRecentMediaIndexKey?.serial == store.serial else { return nil }
+        return cachedRecentMediaIndexValue
+    }
+
+    /// Recheck after each suspension, including a store refresh that only
+    /// advanced the unobserved live-items generation.
+    func withCurrentRecentMediaIndex(_ use: (PhoneRecentMediaIndex) -> Void) async {
+        while let task = prepareRecentMediaIndex(for: mediaIndexVersion) {
+            await task.value
+        }
+        if let current = cachedRecentMediaIndex(for: mediaIndexVersion) { use(current) }
+    }
+
     /// A tab can disappear and return during the fetch. All callers for this
     /// revision join one task, independent of the lifetime of the first view.
-    func prepareRecentMediaIndex(for key: RecentMediaIndexVersion) -> Task<Void, Never>? {
+    func prepareRecentMediaIndex(
+        for key: RecentMediaIndexVersion,
+        load: (@Sendable () async -> PhoneRecentMediaIndex)? = nil
+    ) -> Task<Void, Never>? {
         guard key == mediaIndexVersion, cachedRecentMediaIndexKey != key else { return nil }
         if let pendingMediaIndex, pendingMediaIndex.key == key { return pendingMediaIndex.task }
 
         let container = context.container
         mediaIndexFetchCount &+= 1
         let fetch = Task.detached(priority: .userInitiated) {
-            Self.buildRecentMediaIndex(in: ModelContext(container))
+            if let load { return await load() }
+            return Self.buildRecentMediaIndex(in: ModelContext(container))
         }
         let task = Task { @MainActor [weak self] in
             let index = await fetch.value
