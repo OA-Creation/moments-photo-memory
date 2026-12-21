@@ -786,6 +786,10 @@ final class RecentUITests: PhoneUITestCase {
         )
 
         // 4. Long-press Alex (partner) -> Manage people bindings opens Settings › Who photos auto-send to.
+        // The Me avatar has no binding menu, so its long press also selects it
+        // and closes the panel. Reopen the panel before testing Alex's menu.
+        expect("recent.people.filter.open", "filter button disappeared after long-pressing Me").tap()
+        _ = expect("recent.people.filter.sheet", "filter panel did not reopen for Alex's binding menu")
         let alexAvatar: XCUIElement = expect("recent.people.avatar.demo-person-alex", "Alex avatar missing")
         alexAvatar.press(forDuration: 1.2)
         let manageButton: XCUIElement = app.buttons["Manage people bindings…"].firstMatch
