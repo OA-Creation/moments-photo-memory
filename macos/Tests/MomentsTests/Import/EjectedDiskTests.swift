@@ -80,9 +80,7 @@ final class EjectedDiskTests: XCTestCase {
     /// (A create over an existing file always fails, so it stands in for
     /// that moment here.)
     func testAFailedHdiutilStepIsTriedAgainAndSaysWhy() throws {
-        let folder = try SyntheticMediaFixture.makeFolder()
-        defer { SyntheticMediaFixture.removeFolder(folder) }
-        let image = folder.appendingPathComponent("synthetic-retry.dmg")
+        let image = try SyntheticDiskImage.makeImageURL(test: self, filename: "synthetic-retry.dmg")
         let create: [String] = ["create", "-size", "1m", "-fs", "HFS+", "-volname", "Moments Retry", image.path]
 
         try Data("in the way".utf8).write(to: image)
@@ -99,6 +97,15 @@ final class EjectedDiskTests: XCTestCase {
             XCTAssertTrue(message.contains("failed 2 times"), message)
             XCTAssertTrue(message.contains("create failed - "), "hdiutil's own reason is missing: \(message)")
         }
+    }
+
+    func testHungStepIsKilledWithoutWaitingForOutput() {
+        let start = DispatchTime.now()
+        XCTAssertThrowsError(try SyntheticDiskImage.runOnce(["10"], executable: "/bin/sleep", timeout: 0.2)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("sleep 10 timed out"), error.localizedDescription)
+            XCTAssertTrue(error.localizedDescription.contains("(stopped)"), error.localizedDescription)
+        }
+        XCTAssertLessThan(DispatchTime.now(), start + 5)
     }
 
     private func makeImporter() -> FolderImporter {
@@ -130,24 +137,72 @@ fileprivate final class SyntheticDiskImage {
     }
 
     init(test: XCTestCase) throws {
-        let folder = try SyntheticMediaFixture.makeFolder()
-        let image = folder.appendingPathComponent("synthetic.dmg")
-        self.image = image
-        let name = name
-        test.addTeardownBlock {
-            for entry in (try? FileManager.default.contentsOfDirectory(atPath: "/Volumes")) ?? [] where entry.hasPrefix(name) {
-                let path = "/Volumes/\(entry)"
-                _ = try? Self.run(["detach", "-force", path], until: { !FileManager.default.fileExists(atPath: path) })
-            }
-            SyntheticMediaFixture.removeFolder(folder)
-        }
+        image = try Self.makeImageURL(test: test, filename: "synthetic.dmg")
         try Self.run(
             ["create", "-size", "8m", "-fs", "APFS", "-volname", name, "-layout", "GPTSPUD", image.path],
             // A create that failed half way can leave the file behind, and
             // hdiutil won't create over it.
-            beforeTryingAgain: { try? FileManager.default.removeItem(at: image) }
+            beforeTryingAgain: {
+                try Self.detachRemaining(image)
+                if FileManager.default.fileExists(atPath: image.path) {
+                    try FileManager.default.removeItem(at: image)
+                }
+            }
         )
         try attach()
+        XCTAssertFalse(try Self.attachedDevices(image).isEmpty, "Teardown cannot identify the attached image")
+    }
+
+    static func makeImageURL(test: XCTestCase, filename: String) throws -> URL {
+        let folder = try SyntheticMediaFixture.makeFolder()
+        let image = folder.appendingPathComponent(filename)
+        test.addTeardownBlock {
+            defer {
+                do { try FileManager.default.removeItem(at: folder) }
+                catch { XCTFail("Could not remove synthetic disk folder: \(error)") }
+            }
+            try Self.detachRemaining(image)
+        }
+        return image
+    }
+
+    // An interrupted create can leave a whole disk without a mounted volume.
+    // Only take device nodes from the record for this fixture's backing file.
+    private static func attachedDevices(_ image: URL) throws -> [String] {
+        let result = try runOnce(["info", "-plist"])
+        guard result.status == 0,
+              let plist = try PropertyListSerialization.propertyList(from: Data(result.text.utf8), format: nil) as? [String: Any],
+              let images = plist["images"] as? [[String: Any]] else {
+            throw NSError(domain: "hdiutil", code: Int(result.status), userInfo: [
+                NSLocalizedDescriptionKey: "Could not inspect attached disk images (exit \(result.status))"
+            ])
+        }
+        let expected = [image.path, image.resolvingSymlinksInPath().path]
+        return images.compactMap { entry in
+            guard let path = entry["image-path"] as? String,
+                  expected.contains(path),
+                  let entities = entry["system-entities"] as? [[String: Any]] else { return nil }
+            return entities.compactMap { $0["dev-entry"] as? String }.first {
+                $0.range(of: #"^/dev/disk[0-9]+$"#, options: .regularExpression) != nil
+            }
+        }
+    }
+
+    private static func detachRemaining(_ image: URL) throws {
+        for attempt in 1...3 {
+            let devices = try attachedDevices(image)
+            if devices.isEmpty { return }
+            for device in devices {
+                let result = try runOnce(["detach", "-force", device])
+                if result.status != 0 { print("hdiutil detach \(device): \(result.text)") }
+            }
+            Thread.sleep(forTimeInterval: 0.1 * Double(attempt))
+        }
+        guard try attachedDevices(image).isEmpty else {
+            throw NSError(domain: "hdiutil", code: Int(EBUSY), userInfo: [
+                NSLocalizedDescriptionKey: "Could not detach \(image.lastPathComponent) after three attempts"
+            ])
+        }
     }
 
     func attach() throws {
@@ -175,7 +230,7 @@ fileprivate final class SyntheticDiskImage {
         attempts: Int = 5,
         pause: TimeInterval = 1,
         until done: () -> Bool = { false },
-        beforeTryingAgain: () -> Void = {}
+        beforeTryingAgain: () throws -> Void = {}
     ) throws -> String {
         var failures: [String] = []
         for attempt in 1...attempts {
@@ -187,7 +242,7 @@ fileprivate final class SyntheticDiskImage {
             print("hdiutil \(arguments.first ?? "") failed, \(failure)")
             if done() { return result.text }
             guard attempt < attempts else { break }
-            beforeTryingAgain()
+            try beforeTryingAgain()
             Thread.sleep(forTimeInterval: pause * Double(attempt))
         }
         let command: String = arguments.joined(separator: " ")
@@ -197,16 +252,39 @@ fileprivate final class SyntheticDiskImage {
         ])
     }
 
-    private static func runOnce(_ arguments: [String]) throws -> (status: Int32, text: String) {
+    static func runOnce(
+        _ arguments: [String],
+        executable: String = "/usr/bin/hdiutil",
+        timeout: TimeInterval = 60
+    ) throws -> (status: Int32, text: String) {
+        // A helper can inherit the output descriptor and outlive hdiutil.
+        // An unlinked regular file needs neither pipe draining nor an EOF wait.
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data().write(to: url, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let output = try FileHandle(forUpdating: url)
+        defer { try? output.close() }
+        try FileManager.default.removeItem(at: url)
+
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
-        let output = Pipe()
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
-        process.standardError = output
+        process.standardError = arguments.first == "info" ? FileHandle.nullDevice : output
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        if exited.wait(timeout: .now() + timeout) == .timedOut {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            let stopped = exited.wait(timeout: .now() + 2) == .success
+            let command = ([URL(fileURLWithPath: executable).lastPathComponent] + arguments).joined(separator: " ")
+            throw NSError(domain: "hdiutil", code: Int(ETIMEDOUT), userInfo: [
+                NSLocalizedDescriptionKey: "\(command) timed out after \(timeout)s (\(stopped ? "stopped" : "still running after SIGKILL"))"
+            ])
+        }
+        try output.seek(toOffset: 0)
+        let data = try output.readToEnd() ?? Data()
         return (process.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 }
