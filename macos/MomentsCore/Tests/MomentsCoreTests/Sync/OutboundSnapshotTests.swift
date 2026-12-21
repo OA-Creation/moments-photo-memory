@@ -146,10 +146,10 @@ extension OutboundSnapshotTests {
         let rows = [trip, photo, memory]
         for row in rows { local.apply(row) }
         coordinator.reconcileSharedSnapshot(rows, keys: Set(rows.map(\.key)), memoryChanges: nil)
-        XCTAssertEqual(local.lookups, 2, "Check the memory author and its live parent photo")
+        XCTAssertEqual(local.lookups, rows.count, "Read each live row once, including the trip")
         local.apply(F.memory("m", media: "p", text: "updated before send", at: 2))
         let outgoing = coordinator.outgoingBatch()
-        XCTAssertEqual(local.lookups, rows.count + 3, "Recheck the parent when reading the payload")
+        XCTAssertEqual(local.lookups, rows.count * 2, "Reuse live ancestors only within one batch")
         guard case let .save(sent, _, _, _) = try XCTUnwrap(outgoing.first { $0.change.key == memory.key }) else {
             return XCTFail()
         }
@@ -177,6 +177,11 @@ extension OutboundSnapshotTests {
 private final class LookupStore: SyncLocalStore {
     var beforeRead: (() -> Void)?
     var lookups = 0
+    var bulkReads = 0
+    func livePhotos(ids: [String]) -> [SyncRecord] {
+        bulkReads += 1
+        return ids.compactMap { rows[SyncRecordKey(.mediaItem, $0)] }
+    }
     var rows: [SyncRecordKey: SyncRecord] = [:]
     func record(for key: SyncRecordKey) -> SyncRecord? {
         lookups += 1
@@ -504,5 +509,152 @@ extension OutboundSnapshotTests {
         }
         applySnapshot(owner)
         XCTAssertTrue(owner.coordinator.outgoingBatch().contains { $0.change.key == revision.key })
+    }
+}
+
+extension OutboundSnapshotTests {
+    private enum ScopeMutation: CaseIterable {
+        case unchanged, photoPrivate, photoDeleted, tripDeleted, dayChanged, placeRenamed, photoMovedPlace
+        case placeDeleted, placeReparented, memoryPrivate, memoryDeleted, sourceDeleted, sourcePrivate
+        case tagLinkDeleted, groupLinkDeleted, dailyPrivate, dailyDeleted, flagsOff
+        case alternatePhoto, alternatePlace, alternateSource
+    }
+
+    func testSchemaMatrixBeforeQueueing() throws {
+        try checkSchemaMatrix(afterQueueing: false)
+    }
+
+    func testSchemaMatrixBeforeBatching() throws {
+        try checkSchemaMatrix(afterQueueing: true)
+    }
+
+    private func checkSchemaMatrix(afterQueueing: Bool) throws {
+        for change in ScopeMutation.allCases {
+            let rows = matrixRows(change)
+            let owner = try device(rows)
+            let sync = owner.coordinator
+            let store = owner.local
+            var daily: Set<String> = ["post"]
+            var flags = true
+            sync.coupleRitualsEnabled = { flags }
+            sync.voiceMemoriesEnabled = { flags }
+            sync.dailyBelongsToZone = { row in
+                daily.contains(row.string("dailyMomentID") ?? row.id)
+            }
+            func resolve(_ records: [SyncRecord]) -> Set<SyncRecordKey> {
+                SharingScopeResolver.includedKeys(scope: .selectedTrips(["t"]), records: records,
+                    sharedDailyMomentIDs: daily, coupleRitualsEnabled: flags, voiceMemoriesEnabled: flags)
+            }
+            let keys = resolve(rows)
+            let context = "\(change), after queueing = \(afterQueueing)"
+            XCTAssertEqual(Set(rows.map(\.type)), Set(SyncRecordType.allCases), context)
+            XCTAssertEqual(Set(keys.map(\.type)), Set(SyncRecordType.allCases.filter { $0.spaces.contains(.shared) }), context)
+            if afterQueueing {
+                sync.reconcileSharedSnapshot(rows, keys: keys, memoryChanges: nil)
+                XCTAssertEqual(Set(sync.pending.keys(for: .save)), keys, context)
+            }
+            switch change {
+            case .unchanged: break
+            case .photoPrivate, .alternatePhoto, .alternatePlace, .alternateSource:
+                store.write(F.media("p", trip: "private", place: "spot"))
+            case .photoDeleted: store.remove(photo.key)
+            case .tripDeleted: store.remove(trip.key)
+            case .dayChanged: store.write(F.media("p", trip: "t", place: "spot", day: "another"))
+            case .placeRenamed: store.write(F.place("spot", name: "Hill", parent: "area"))
+            case .photoMovedPlace: store.write(F.media("p", trip: "t", place: "elsewhere"))
+            case .placeDeleted: store.remove(SyncRecordKey(.place, "spot"))
+            case .placeReparented: store.write(F.place("spot", name: "Lake"))
+            case .memoryPrivate: store.write(F.memory("m", media: "hidden", text: "private"))
+            case .memoryDeleted: store.remove(memory.key)
+            case .sourceDeleted: store.remove(SyncRecordKey(.photoNote, "source"))
+            case .sourcePrivate:
+                var source = try XCTUnwrap(store.record(for: SyncRecordKey(.photoNote, "source")))
+                source["mediaID"] = .reference("hidden")
+                store.write(source)
+            case .tagLinkDeleted: store.remove(F.mediaTag(media: "p", tag: "tag").key)
+            case .groupLinkDeleted: store.remove(F.groupItem(group: "group", media: "p").key)
+            case .dailyPrivate: daily.removeAll()
+            case .dailyDeleted:
+                daily.removeAll()
+                store.remove(SyncRecordKey(.dailyMoment, "post"))
+            case .flagsOff: flags = false
+            }
+            let live = resolve(Array(store.records.values))
+            if !afterQueueing {
+                sync.reconcileSharedSnapshot(rows, keys: keys, memoryChanges: nil)
+                XCTAssertEqual(Set(sync.pending.keys(for: .save)), live, context)
+            }
+            let sent = Set(sync.outgoingBatch().filter { $0.change.operation == .save }.map(\.change.key))
+            XCTAssertEqual(sent, live, "\(context) extra \(sent.subtracting(live)), missing \(live.subtracting(sent))")
+        }
+    }
+
+    private func matrixRows(_ change: ScopeMutation) -> [SyncRecord] {
+        func row(_ type: SyncRecordType, _ id: String, _ fields: [String: SyncValue] = [:]) -> SyncRecord {
+            var result = SyncRecord(type: type, id: id, fields: fields)
+            switch type.spec.ownership {
+            case .perAccount(let field), .authored(let field): result[field] = .string(SyncAccountMap.localAlias)
+            case .shared, .appendOnly: break
+            }
+            return result
+        }
+        let media: [String: SyncValue] = ["mediaID": .reference("p")]
+        let daily: [String: SyncValue] = ["dailyMomentID": .reference("post")]
+        var rows = [
+            trip, F.trip("private"), F.media("p", trip: "t", place: "spot"), F.media("hidden", trip: "private"),
+            F.place("spot", name: " Lake ", parent: "area"), F.place("area", name: "Area"),
+            F.tag("tag", name: "Tag"), F.mediaTag(media: "p", tag: "tag"),
+            F.group("group", name: "Group"), F.groupItem(group: "group", media: "p"),
+            memory, F.comment("comment", memory: "m", text: "comment"), F.favorite(media: "p", on: true),
+            row(.previewAsset, "preview", media), row(.placeOverride, "override", media),
+            row(.placeOverride, "areaOverride", ["placeID": .reference("area")]),
+            row(.photoNote, "source", media), row(.placeNote, "lake", ["placeKey": .string("lake")]),
+            row(.placeNote, "areaNote", ["placeKey": .string("area")]),
+            row(.placeNote, "bySource", ["sourceNoteID": .reference("source")]),
+            row(.collectionMemory, "day", ["scopeRaw": .string("day"), "scopeKey": .string("2023-11-14")]),
+            row(.collectionMemory, "chapter", ["scopeRaw": .string("trip"), "scopeKey": .string("t")]),
+            row(.collectionMemory, "fromPhoto", ["sourceNoteID": .reference("source")]),
+            row(.dailyMoment, "post"), row(.dailyReply, "reply", daily), row(.dailyReaction, "reaction", daily),
+            row(.memoryStamp, "stamp", ["memoryID": .reference("m")]), row(.voiceMemory, "voice", media),
+            row(.timeCapsule, "letter", media), row(.timeCapsule, "standalone"),
+            row(.milestoneDate, "milestone"), row(.wishlistPlace, "wish"),
+            row(.person, "person"), row(.peopleGroup, "people"), row(.knownPlaceBook, "book"),
+            row(.faceObservation, "face", media), row(.circleMeta, "circle")
+        ]
+        if change == .alternatePhoto || change == .alternatePlace || change == .alternateSource {
+            let place = change == .alternatePhoto ? "spot" : "second"
+            rows.append(F.media("q", trip: "t", place: place))
+            rows.append(F.mediaTag(media: "q", tag: "tag"))
+            rows.append(F.groupItem(group: "group", media: "q"))
+            if change == .alternatePlace { rows.append(F.place("second", name: "LAKE", parent: "area")) }
+            if change == .alternateSource {
+                rows.append(row(.photoNote, "otherSource", ["mediaID": .reference("q")]))
+                rows.append(row(.placeNote, "both", ["placeKey": .string("lake"), "sourceNoteID": .reference("otherSource")]))
+            }
+        }
+        for parent in ["m", "comment", "lake", "day", "source", "chapter", "fromPhoto", "areaNote", "bySource"] {
+            rows.append(row(.memoryRevision, "revision-" + parent, ["memoryID": .reference(parent)]))
+        }
+        return rows
+    }
+}
+
+extension OutboundSnapshotTests {
+    func testBulkLivePhotosExpireBeforeBatching() throws {
+        let folder = F.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let local = LookupStore()
+        let sync = SyncCoordinator(
+            accounts: SyncAccountMap(currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount),
+            state: try SyncStateStore(folder: folder), database: .privateDatabase, local: local, scaleEnabled: true
+        )
+        let rows = [trip, photo, F.media("q", trip: "t"), memory]
+        for row in rows { local.apply(row) }
+        local.apply(F.media("q", trip: "private"))
+        sync.reconcileSharedSnapshot(rows, keys: Set(rows.map(\.key)), memoryChanges: nil)
+        XCTAssertEqual(local.bulkReads, 1)
+        XCTAssertEqual(Set(sync.pending.keys(for: .save)), [trip.key, photo.key, memory.key])
+        local.apply(F.media("p", trip: "private"))
+        XCTAssertEqual(sync.outgoingBatch().map(\.change.key), [trip.key])
     }
 }

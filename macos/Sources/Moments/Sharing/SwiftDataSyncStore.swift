@@ -134,6 +134,17 @@ final class SwiftDataSyncStore: SyncLocalStore {
         self.accounts = accounts
     }
 
+    func livePhotos(ids: [String]) -> [SyncRecord] {
+        var photos: [SyncRecord] = []
+        for start in stride(from: 0, to: ids.count, by: 500) {
+            let chunk = Array(ids[start..<min(start + 500, ids.count)])
+            let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) })
+            guard let items = try? context.fetch(descriptor) else { continue }
+            photos.append(contentsOf: items.map { attachLocalExtras(SyncModelCoding.record($0)) })
+        }
+        return photos
+    }
+
     func record(for key: SyncRecordKey) -> SyncRecord? {
         #if DEBUG
         recordLookupCount += 1

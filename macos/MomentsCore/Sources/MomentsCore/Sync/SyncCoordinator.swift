@@ -7,6 +7,9 @@ import Foundation
 /// The Mac app implements it over SwiftData; tests use ``InMemorySyncLocalStore``.
 public protocol SyncLocalStore: AnyObject {
     func record(for key: SyncRecordKey) -> SyncRecord?
+    /// Optional bulk live lookup for a large scope addition. Missing results
+    /// still go through record(for:) and no result survives the queue pass.
+    func livePhotos(ids: [String]) -> [SyncRecord]
     /// Insert or update from the server. Must not report the write back as a
     /// local change (the coordinator would send it again).
     func apply(_ record: SyncRecord)
@@ -23,6 +26,8 @@ public protocol SyncLocalStore: AnyObject {
 }
 
 public extension SyncLocalStore {
+    func livePhotos(ids: [String]) -> [SyncRecord] { [] }
+
     func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
         apply(incoming)
         return record(for: incoming.key) != nil
@@ -117,68 +122,105 @@ public final class SyncCoordinator {
         return links
     }
 
-    private func matchesResolvedScope(_ record: SyncRecord) -> Bool {
-        guard let resolvedLinks, record.type.spec.ownership != .shared else { return true }
-        if record.type == .comment || record.type == .memoryRevision || record.type == .memoryStamp {
-            return hasLiveSharedPath(record, links: resolvedLinks)
-        }
-        guard let links = resolvedLinks[record.key], links == Self.scopeLinks(record) else { return false }
-        // A photo can move without changing its ID. Recheck the live trip
-        // against resolver keys, never unplaced bases in sharedKeys.
-        guard let id = record.string("mediaID") else { return true }
-        let photo = SyncRecordKey(.mediaItem, id)
-        guard let scopeKeys, scopeKeys.contains(photo), let current = local.record(for: photo),
-              let trip = current.string("tripID") else { return false }
-        return scopeKeys.contains(SyncRecordKey(.trip, trip))
+    // Only the snapshot can nominate a path. At each boundary its edges
+    // must still exist in the live store, including reverse links (a place
+    // is shared because a shared photo points at it, not vice versa).
+    private enum Witness: Hashable {
+        case target(SyncRecordKey), day(String), placeName(String)
+    }
+    private var witnesses: [Witness: [SyncRecordKey]] = [:]
+    private var phaseRows: [SyncRecordKey: SyncRecord]?
+
+    private func liveRow(_ key: SyncRecordKey) -> SyncRecord? {
+        if let row = phaseRows?[key] { return row }
+        guard let row = local.record(for: key), row.key == key else { return nil }
+        phaseRows?[key] = row
+        return row
     }
 
-    // Follow only live rows, never zone bases. A revision's untyped ID
-    // must identify exactly one parent, including outside the shared set.
-    private func hasLiveSharedPath(_ row: SyncRecord, links: [SyncRecordKey: [String: SyncValue]]) -> Bool {
-        func live(_ key: SyncRecordKey) -> SyncRecord? {
-            guard links[key] != nil, let current = local.record(for: key), current.key == key else { return nil }
-            return current
+    private func indexWitnesses(_ row: SyncRecord) {
+        func add(_ field: String, _ make: (String) -> Witness) {
+            if let id = row.string(field) { witnesses[make(id), default: []].append(row.key) }
         }
-        func follows(_ key: SyncRecordKey) -> Bool {
-            guard let parent = live(key) else { return false }
-            return hasLiveSharedPath(parent, links: links)
-        }
-        guard let expected = links[row.key] else { return false }
-        if row.type.spec.ownership != .shared && expected != Self.scopeLinks(row) { return false }
         switch row.type {
-        case .trip:
-            return true
-        case .memoryRevision:
-            let parents = row.anchorKeys().compactMap { local.record(for: $0) }
-            guard parents.count == 1, let parent = parents.first,
-                  row.anchorKeys().contains(parent.key) else { return false }
-            return hasLiveSharedPath(parent, links: links)
-        case .comment, .memoryStamp, .memory, .photoNote, .mediaItem:
-            guard let parent = row.anchorKeys().first else { return false }
-            return follows(parent)
-        case .collectionMemory, .placeNote:
-            if row.type == .collectionMemory, row.string("scopeRaw") == "trip" {
-                guard let trip = row.string("scopeKey") else { return false }
-                return follows(SyncRecordKey(.trip, trip))
-            }
-            let day = row.type == .collectionMemory && row.string("scopeRaw") == "day"
-            if !day, let source = row.string("sourceNoteID"), follows(SyncRecordKey(.photoNote, source)) {
-                return true
-            }
-            guard day || row.type == .placeNote else { return false }
-            // Day and place membership can have many witnesses. Only these
-            // revisions need the resolver over live selected photos and places.
-            var records = [row]
-            var trips = Set<String>()
-            for key in links.keys where key.type == .trip || key.type == .mediaItem || (!day && key.type == .place) {
-                guard let current = live(key) else { continue }
-                records.append(current)
-                if key.type == .trip { trips.insert(key.id) }
-            }
-            return SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: records).contains(row.key)
-        default:
-            return false
+        case .mediaItem:
+            add("localDayKey", Witness.day)
+            add("placeID") { .target(SyncRecordKey(.place, $0)) }
+        case .place:
+            add("name") { .placeName(SharingScopeResolver.placeNoteKey($0)) }
+            add("parentID") { .target(SyncRecordKey(.place, $0)) }
+        case .mediaTag: add("tagID") { .target(SyncRecordKey(.tag, $0)) }
+        case .userGroupItem: add("groupID") { .target(SyncRecordKey(.userGroup, $0)) }
+        default: break
         }
+    }
+
+    private func matchesResolvedScope(_ record: SyncRecord) -> Bool {
+        guard let resolvedLinks else { return true }
+        var visiting = Set<SyncRecordKey>()
+        func belongs(_ row: SyncRecord) -> Bool {
+            guard let expected = resolvedLinks[row.key], !isIgnored(row.key),
+                  visiting.insert(row.key).inserted else { return false }
+            defer { visiting.remove(row.key) }
+            if row.type.spec.ownership != .shared && expected != Self.scopeLinks(row) { return false }
+
+            func follows(_ type: SyncRecordType, _ id: String?) -> Bool {
+                guard let id, let parent = liveRow(SyncRecordKey(type, id)) else { return false }
+                return belongs(parent)
+            }
+            func witnessed(_ link: Witness, by matches: (SyncRecord) -> Bool) -> Bool {
+                for key in witnesses[link] ?? [] {
+                    if let current = liveRow(key), matches(current), belongs(current) { return true }
+                }
+                return false
+            }
+
+            // Exhaustive counterpart of SharingScopeResolver.includedKeys.
+            // Roots must also have been selected in the resolved snapshot.
+            switch row.type {
+            case .trip, .milestoneDate, .wishlistPlace:
+                return true
+            case .dailyMoment, .dailyReply, .dailyReaction:
+                return dailyBelongsToZone?(row) == true
+            case .mediaItem:
+                return follows(.trip, row.string("tripID"))
+            case .place:
+                return witnessed(.target(row.key)) {
+                    $0.string($0.type == .place ? "parentID" : "placeID") == row.id
+                }
+            case .tag, .userGroup:
+                let field = row.type == .tag ? "tagID" : "groupID"
+                return witnessed(.target(row.key)) { $0.string(field) == row.id }
+            case .placeOverride:
+                if let media = row.string("mediaID") { return follows(.mediaItem, media) }
+                return follows(.place, row.string("placeID"))
+            case .timeCapsule:
+                return row.string("mediaID").map { follows(.mediaItem, $0) } ?? true
+            case .memory, .previewAsset, .photoNote, .mediaTag, .favorite, .userGroupItem, .voiceMemory:
+                return follows(.mediaItem, row.string("mediaID"))
+            case .comment, .memoryStamp:
+                return follows(.memory, row.string("memoryID"))
+            case .memoryRevision:
+                // Multiple live parent types are ambiguous even if only one is shared.
+                let parents = row.anchorKeys().compactMap(liveRow)
+                return parents.count == 1 && belongs(parents[0])
+            case .collectionMemory:
+                switch row.string("scopeRaw") {
+                case "trip": return follows(.trip, row.string("scopeKey"))
+                case "day":
+                    guard let day = row.string("scopeKey") else { return false }
+                    return witnessed(.day(day)) { $0.string("localDayKey") == day }
+                default: return follows(.photoNote, row.string("sourceNoteID"))
+                }
+            case .placeNote:
+                if follows(.photoNote, row.string("sourceNoteID")) { return true }
+                guard let name = row.string("placeKey") else { return false }
+                return witnessed(.placeName(name)) { $0.string("name").map(SharingScopeResolver.placeNoteKey) == name }
+            case .person, .peopleGroup, .knownPlaceBook, .faceObservation, .circleMeta:
+                return false
+            }
+        }
+        return belongs(record)
     }
 
     /// Whether this Mac holds the whole zone as of its last fetch. While a
@@ -332,6 +374,10 @@ public final class SyncCoordinator {
     }
 
     private func enqueuePendingSave(_ key: SyncRecordKey) {
+        if let resolvedLinks {
+            guard resolvedLinks[key] != nil, let live = liveRow(key), accounts.canEdit(live),
+                  matchesResolvedScope(live) else { return }
+        }
         if authorizedZoneRemovals.remove(key) != nil { authorizedZoneRemovalsDirty = true }
         removalWriter?.noteRemovalInput(key)
         pending.enqueueSave(key)
@@ -441,12 +487,6 @@ public final class SyncCoordinator {
     public func localRecordChanged(_ key: SyncRecordKey) {
         guard key.type.spaces.contains(space), !isIgnored(key) else { return }
         guard let record = local.record(for: key) else { return }
-        if key.type == .comment || key.type == .memoryRevision || key.type == .memoryStamp {
-            guard matchesResolvedScope(record) else {
-                deferred.insert(key)
-                return
-            }
-        }
         consider(record)
     }
 
@@ -505,9 +545,11 @@ public final class SyncCoordinator {
         if kept != record {
             if Self.sameApartFromStamp(kept, base) {
                 local.apply(base)
+                phaseRows?[record.key] = base
                 return nil
             }
             local.apply(kept)
+            phaseRows?[record.key] = kept
         }
         // Her photo left the share with its trip: nothing to send, the scope
         // update takes it out of the zone (``updateSharedKeys(_:)``).
@@ -985,9 +1027,12 @@ public final class SyncCoordinator {
             }
             // Keep the resolved row for membership. Only the current author
             // may authorize it, and only while its scope inputs still match.
-            if resolvedLinks != nil, record.type.spec.ownership != .shared {
-                guard let live = local.record(for: record.key), live.key == record.key,
-                      matchesResolvedScope(live) else { continue }
+            if let resolvedLinks {
+                guard resolvedLinks[record.key] != nil else {
+                    deferred.insert(record.key)
+                    continue
+                }
+                guard let live = liveRow(record.key) else { continue }
                 consider(record, authorizingWith: live)
             } else {
                 consider(record)
@@ -1065,6 +1110,7 @@ public final class SyncCoordinator {
     /// owner's Mac does not know) are left alone.
     public func updateSharedKeys(_ keys: Set<SyncRecordKey>) {
         resolvedLinks = nil
+        witnesses.removeAll()
         updateSharedKeys(keys, snapshot: [], memoryChanges: nil, unchanged: nil)
     }
 
@@ -1082,16 +1128,15 @@ public final class SyncCoordinator {
         wholeLibrary: Bool = false, didResolveScope: () -> Void = {}
     ) {
         resolvedLinks = nil
+        witnesses.removeAll()
         if space == .shared && !isPhoneMode && !wholeLibrary {
             var links: [SyncRecordKey: [String: SyncValue]] = [:]
             var ambiguous = Set<SyncRecordKey>()
             var revisionParents = Set<SyncRecordKey>()
             for row in snapshot where keys.contains(row.key) {
                 if row.type == .memoryRevision { revisionParents.formUnion(row.anchorKeys()) }
-                // A presence marker suffices for shared ancestors. Their
-                // current relationships are checked on the way to the trip.
+                indexWitnesses(row)
                 let shared = row.type.spec.ownership == .shared
-                if shared && row.type != .trip && row.type != .mediaItem && row.type != .place { continue }
                 if links.updateValue(shared ? [:] : Self.scopeLinks(row), forKey: row.key) != nil {
                     ambiguous.insert(row.key)
                 }
@@ -1113,10 +1158,13 @@ public final class SyncCoordinator {
             for key in ambiguous { links[key] = nil }
             resolvedLinks = links
         }
+        if resolvedLinks != nil { phaseRows = [:] }
+        defer { phaseRows = nil }
         let previouslyDeferred: Set<SyncRecordKey> = memoryChanges == nil ? [] : deferred
         var matching: [SyncRecordKey: UInt64]?
         updateSharedKeys(keys, snapshot: snapshot, memoryChanges: memoryChanges) { matching = $0 }
         didResolveScope()
+        phaseRows?.removeAll()
         reconcile(localRecords: snapshot, unchanged: matching, previouslyDeferred: previouslyDeferred)
     }
 
@@ -1169,7 +1217,6 @@ public final class SyncCoordinator {
         scopeKeys = keys
         sharedKeys = keys.union(unplaced)
         let diff = SharingScopeResolver.difference(old: oldScope, new: keys)
-        var sharedAdditions = Set<SyncRecordKey>()
         if reuse {
             let uploads = Set(diff.upload)
             let incremental = memoryChanges.map { changed in
@@ -1181,12 +1228,6 @@ public final class SyncCoordinator {
             var duplicates = Set<SyncRecordKey>()
             for record in snapshot where keys.contains(record.key) {
                 let key = record.key
-                // Previews can be substituted zone bases. Never use those
-                // as evidence that a local file exists.
-                if uploads.contains(key), key.type != .previewAsset, key.type.spec.ownership == .shared,
-                   !sharedAdditions.insert(key).inserted {
-                    duplicates.insert(key)
-                }
                 // Other types can be derived from decisions or external
                 // files independently of the saved rows.
                 guard key.type == .mediaItem || key.type == .memory || key.type == .trip else { continue }
@@ -1201,18 +1242,23 @@ public final class SyncCoordinator {
             // Two rows can share an ID. Preserve point lookup semantics
             // and compare both rows whenever the snapshot is ambiguous.
             for key in duplicates {
-                sharedAdditions.remove(key)
                 comparedRows[key] = nil
                 unchanged[key] = nil
             }
             if incremental { report?(unchanged) }
         }
+        if phaseRows != nil && diff.upload.count > 1 {
+            let ids = diff.upload.compactMap { $0.type == .mediaItem ? $0.id : nil }
+            if ids.count > 1 {
+                for photo in local.livePhotos(ids: ids) where photo.type == .mediaItem {
+                    if phaseRows?.updateValue(photo, forKey: photo.key) != nil {
+                        resolvedLinks?[photo.key] = nil
+                    }
+                }
+            }
+        }
         for key in diff.upload where !state.hasBase(for: key) {
-            // Only schema-level shared ownership is independent of row
-            // contents. Every other addition needs the current author.
-            if sharedAdditions.contains(key) {
-                enqueuePendingSave(key)
-            } else if let record = local.record(for: key), accounts.canEdit(record), matchesResolvedScope(record) {
+            if resolvedLinks != nil || local.record(for: key).map(accounts.canEdit) == true {
                 enqueuePendingSave(key)
             }
         }
@@ -1317,7 +1363,7 @@ public final class SyncCoordinator {
             }
         }
         for key in deferred where keys.contains(key) {
-            if let record = local.record(for: key), accounts.canEdit(record), matchesResolvedScope(record) {
+            if resolvedLinks != nil || local.record(for: key).map(accounts.canEdit) == true {
                 enqueuePendingSave(key)
             }
         }
@@ -1984,6 +2030,8 @@ public final class SyncCoordinator {
             let deletes = queued.filter { $0.operation == .delete }
             queued = saves + deletes
         }
+        if resolvedLinks != nil { phaseRows = [:] }
+        defer { phaseRows = nil }
         for change in queued {
             switch change.operation {
             case .save:
@@ -1991,7 +2039,7 @@ public final class SyncCoordinator {
                     discardPending(change.key)
                     continue
                 }
-                guard var record = local.record(for: change.key) else {
+                guard var record = liveRow(change.key) else {
                     discardPending(change.key)
                     // His trip vanished here with an edit still queued: it comes back.
                     _ = keepsTripInZone(change.key)
@@ -2008,10 +2056,12 @@ public final class SyncCoordinator {
                     if kept != record {
                         if Self.sameApartFromStamp(kept, base) {
                             local.apply(base)
+                            phaseRows?[change.key] = base
                             discardPending(change.key)
                             continue
                         }
                         local.apply(kept)
+                        phaseRows?[change.key] = kept
                         record = kept
                     }
                 }
