@@ -121,6 +121,26 @@ final class OwnerScopeDecisionTests: XCTestCase {
         XCTAssertTrue(server.records(of: .memoryRevision).isEmpty)
     }
 
+    func testFetchMergesUnqueuedEditWhenScopeGateRejectsUpload() throws {
+        let server = InMemorySyncServer()
+        let device = try SimulatedDevice(account: F.ownerAccount, partner: F.partnerAccount, server: server,
+                                         database: .privateDatabase, records: [trip, photo, draft])
+        resolve(device, trips: [trip.id])
+        device.driver.send()
+        let sync = device.coordinator
+        device.local.write(F.memory(draft.id, media: photo.id, text: "local later", at: 20))
+        sync.ownerScopeIsCurrent = { false }
+        let remote = F.memory(draft.id, media: photo.id, text: "remote earlier", at: 10)
+        let merged = sync.fetched(remote, recordName: SyncRecordName.make(type: .memory, id: draft.id),
+                                  systemFields: nil)
+        XCTAssertEqual(device.text(of: draft.id), "local later")
+        XCTAssertEqual(merged?.keptRevisions.map { $0.string("text") }, ["remote earlier"])
+        XCTAssertTrue(sync.pendingRecordNames().isEmpty)
+        XCTAssertTrue(sync.outgoingBatch().isEmpty)
+        XCTAssertTrue(server.records(of: .memory).contains { $0.string("text") == "first" })
+        XCTAssertTrue(server.records(of: .memoryRevision).isEmpty)
+    }
+
     func testRestartBeforeResolvedExitDoesNotLetDelayedFetchAuthorizePrivateText() throws {
         let server = InMemorySyncServer()
         let device = try SimulatedDevice(account: F.ownerAccount, partner: F.partnerAccount, server: server,

@@ -2734,15 +2734,18 @@ public final class SyncCoordinator {
         // copy (``restoredCopies``): only what it changed goes over the
         // zone's copy.
         var mergeBase: SyncRecord? = base
+        // A local edit needs a merge even when its live parent no longer
+        // authorizes a save. Keep the value independent of queue admission.
+        var localEdit: SyncRecord?
         if base == nil, catchingUp {
             if pending.pending(key) == nil,
                let mine, accounts.canEdit(mine), pushOnly?(mine) ?? true,
                Self.comparable(mine).digest != Self.comparable(server).digest {
                 if let restored = restoredCopy(ofAChanged: mine) {
                     mergeBase = restored
-                    enqueuePendingSave(key)
+                    localEdit = mine
                 } else if Self.changedLater(mine, than: server) {
-                    enqueuePendingSave(key)
+                    localEdit = mine
                 }
             }
             forgetRestoredCopy(key)
@@ -2751,19 +2754,13 @@ public final class SyncCoordinator {
         // saves settle): treat it as a pending edit, so the fetch merges
         // instead of overwriting it. Checked against the zone's copy from
         // before this fetch, like any other edit.
-        var editedHere = false
-        var mineToMergeHere: SyncRecord?
-        if !pending.hasPendingSave(key), pending.pending(key) == nil, let base,
+        if pending.pending(key) == nil, let base,
            let mine = local.record(for: key), accounts.canEdit(mine),
            Self.comparable(mine).digest != Self.comparable(base).digest {
             let kept = ownersChoices(mine, keptFrom: base)
-            editedHere = !Self.sameApartFromStamp(kept, base)
-            if editedHere, kept != mine { local.apply(kept) }
-            // A device that only pushes may not send this one: it merges
-            // it here and leaves the zone's copy to the devices that may.
-            if editedHere, let pushOnly, !pushOnly(kept) {
-                editedHere = false
-                mineToMergeHere = kept
+            if !Self.sameApartFromStamp(kept, base) {
+                if kept != mine { local.apply(kept) }
+                localEdit = kept
             }
         }
         state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
@@ -2773,21 +2770,20 @@ public final class SyncCoordinator {
         // it there): it comes back, and the next scope update brings back
         // what was set aside with it.
         if setAsideKeys.remove(key) != nil, key.type == .mediaItem { photosBack.insert(key) }
-        if editedHere { enqueuePendingSave(key) }
-        if let mine = mineToMergeHere {
-            let result = merged(base: base, local: mine, server: server)
-            local.apply(result.merged)
-            // Losing words stay on this device, unsent like the record.
-            for revision in result.keptRevisions where local.record(for: revision.key) == nil {
-                local.apply(revision)
-            }
-            return result
-        }
-        if pending.hasPendingSave(key), let mine = local.record(for: key) {
+        if let localEdit, pushOnly?(localEdit) ?? true { enqueuePendingSave(key) }
+        if let mine = localEdit ?? (pending.hasPendingSave(key) ? local.record(for: key) : nil) {
             let result = merged(base: mergeBase, local: mine, server: server)
             local.apply(result.merged)
-            keep(result.keptRevisions)
-            if !result.needsUpload { discardPending(key) }
+            if pending.hasPendingSave(key) {
+                keep(result.keptRevisions)
+                if !result.needsUpload { discardPending(key) }
+            } else {
+                // The next inclusive reconciliation can reconsider both the
+                // merged row and its history. Neither is authorized here.
+                for revision in result.keptRevisions where local.record(for: revision.key) == nil {
+                    local.apply(revision)
+                }
+            }
             return result
         }
         if pending.pending(key)?.operation == .delete {

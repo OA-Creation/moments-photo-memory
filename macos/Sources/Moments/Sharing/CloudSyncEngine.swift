@@ -1586,6 +1586,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func reconcile(
         sharingScope: SharingScope?,
         ownerScopeIsCurrent: (@Sendable () -> Bool)? = nil,
+        ownerSelection: (@Sendable (Set<SyncRecordKey>) -> Void)? = nil,
         localChanges: SyncLocalChanges = SyncLocalChanges(),
         isPartner: Bool = false,
         partnerOthersTrips: Set<String> = [],
@@ -1645,6 +1646,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 // Only the pass for the latest save can reopen registration.
                 guard ownerScopeIsCurrent?() != false else { return ReconcileOutput() }
+                ownerSelection?(keys)
                 sync.ownerScopeIsCurrent = ownerScopeIsCurrent
                 sync.releaseHolds(outside: keys)
                 if isScaleEnabled {
