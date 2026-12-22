@@ -42,7 +42,7 @@ paths:
 ## Comparing screens with the mock-up
 
 1. After the self-test and before the review, take real screenshots at a fixed window size, with fixed synthetic data, language and appearance.
-   A session on the owner's Mac takes them in the simulator or the virtual machine, in one batch.
+   A session on the owner's Mac takes them in the simulator or the virtual machine, in one batch, never of the Mac's own screen; how they get a link is in `docs/design/approved/README.md`.
    Pick the 2 or 3 most changed screens, one phone and one desktop each.
 2. Give `ui-check` (`.claude/agents/ui-check.md`) one screenshot and one approved mock-up at a time.
 3. Fix what differs, take the screenshots once more, check once more, then hand the diff to the reviewer.

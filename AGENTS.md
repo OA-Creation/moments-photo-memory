@@ -136,7 +136,7 @@ Every PR is reviewed, never by whoever wrote it.
 
 - **Ordinary PR:** the thread that wrote it saves the brief and `git diff origin/main...HEAD` to two temporary files and gives their paths to the read-only `reviewer` (`.claude/agents/reviewer.md`), without explanations of its own.
   The reviewer's answer goes into the PR unchanged, except for anything Privacy forbids.
-- **High-risk PR:** sync and sharing, database migrations, backup and restore, import and export, deletion, secrets and privacy, signing and releases, or a change to a test threshold or CI.
+- **High-risk PR:** sync and sharing, the database and other stored data (schema, migrations, how it is read and written), backup and restore, import and export, deletion, secrets and privacy, signing and releases, or a change to a test threshold or CI; also any PR for which `python3 scripts/check_high_risk.py changes origin/main HEAD` prints a reason.
   The coordinator opens a separate Opus high thread for the review.
 - At most one full review and one second look at the fixes only.
   More than five must-fix findings, or a second look that does not pass, moves the work up a tier.
