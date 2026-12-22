@@ -90,6 +90,10 @@ public final class SyncCoordinator {
     /// zone keeps the local record until ``settleDroppedAfterFetch(wasDeleted:)``
     /// decides whether it left the library or is held back from this zone.
     public var otherZonesHold: ((SyncRecordKey) -> Bool)?
+    /// For the owner's shared zone: this person's own zone's version of `key`
+    /// as this device last saw it. It says what was changed here when the
+    /// shared zone brings a record of theirs for the first time.
+    public var ownZoneVersion: ((SyncRecordKey) -> SyncRecord?)?
     /// Records dropped by this zone during the current fetch while another
     /// zone held them; settled by ``settleDroppedAfterFetch(wasDeleted:)``.
     private var droppedDuringFetch = Set<SyncRecordKey>()
@@ -3134,7 +3138,21 @@ public final class SyncCoordinator {
             movedHere = true
             if pending.pending(key) == nil { localEdit = mine }
         }
-        if ownFirstSave || movedHere, scopeKeys?.contains(key) == false { recoveredFirstSaves.insert(key) }
+        // Shared for the first time by this person's other device, and
+        // changed here since their own zone last had it: an edit of that
+        // version, not something for the shared copy to replace.
+        var editedInOwnZone = false
+        if ownerShare, base == nil, sent == nil, !catchingUp, pending.pending(key) == nil,
+           let known = ownZoneVersion?(key), let mine = local.record(for: key), accounts.canEdit(mine), accounts.canEdit(known) {
+            // Already in the own zone: the later version counts.
+            let edited = Self.comparable(mine).digest != Self.comparable(known).digest
+            if edited || Self.changedLater(mine, than: server) {
+                mergeBase = edited ? known : server
+                localEdit = mine
+                editedInOwnZone = true
+            }
+        }
+        if ownFirstSave || movedHere || editedInOwnZone, scopeKeys?.contains(key) == false { recoveredFirstSaves.insert(key) }
         state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
         if staysSetAside(server) { return nil }
         sharedKeys?.insert(key)
