@@ -1,11 +1,13 @@
 import Foundation
 import MomentsCore
 import SwiftData
+import UserNotifications
 import XCTest
 @testable import MomentsPhone
 
-/// How a line written on a notification reaches the library once and only
-/// once. Temporary folders and defaults; nothing reaches iCloud.
+/// A line written on a notification: what the system is told, what it hands
+/// back, and how the words reach the library once and only once. Temporary
+/// folders and defaults; nothing reaches iCloud or the notification center.
 @MainActor
 final class PhoneNotificationReplyTests: XCTestCase {
     private var folder = URL(fileURLWithPath: "/")
@@ -20,6 +22,61 @@ final class PhoneNotificationReplyTests: XCTestCase {
 
     override func tearDown() async throws {
         try? FileManager.default.removeItem(at: folder)
+    }
+
+    // MARK: What the system is told
+
+    func testCategoriesFromSeveralPlacesAreAllRegistered() throws {
+        var last: Set<UNNotificationCategory> = []
+        let other = UNNotificationCategory(identifier: "test.other", actions: [], intentIdentifiers: [])
+        NotificationCategories.add(NotificationCategories.partnerCategories()) { last = $0 }
+        NotificationCategories.add([other]) { last = $0 }
+        XCTAssertTrue(last.map(\.identifier).contains("moments.reply"))
+        XCTAssertTrue(last.map(\.identifier).contains("test.other"))
+
+        let reply = try XCTUnwrap(last.first { $0.identifier == NotificationCategories.reply })
+        let action = try XCTUnwrap(reply.actions.first as? UNTextInputNotificationAction)
+        XCTAssertEqual(reply.actions.count, 1)
+        XCTAssertEqual(action.options, [.authenticationRequired], "unlocking comes first, and no page opens")
+        let words = try XCTUnwrap(last.first { $0.identifier == NotificationCategories.words })
+        XCTAssertTrue(words.actions.isEmpty)
+        for category in [reply, words] {
+            XCTAssertFalse(category.hiddenPreviewsBodyPlaceholder.isEmpty)
+            XCTAssertFalse(category.options.contains(.hiddenPreviewsShowTitle), "the title has a name in it")
+        }
+    }
+
+    func testOnlyWhatCanBeAnsweredGetsTheButton() {
+        let open = SyncArrival(kind: .memory, recordID: "m", memoryID: "m", text: "Hi")
+        let sealed = SyncArrival(kind: .memory, recordID: "m", memoryID: "m", text: "Hi", isSealed: true)
+        func category(_ notice: SyncArrivalNotices.Notice, enabled: Bool = true) -> UNMutableNotificationContent {
+            let note = UNMutableNotificationContent()
+            note.userInfo = [PageLink.notificationMemoryKey: "m"]
+            NotificationCategories.apply(to: note, for: notice, repliesEnabled: enabled)
+            return note
+        }
+        XCTAssertEqual(category(.single(open)).categoryIdentifier, "moments.reply")
+        XCTAssertEqual(NotificationReplyTarget(notification: category(.single(open)).userInfo), .memory(id: "m"))
+        XCTAssertEqual(PageLink(notification: category(.single(open)).userInfo), .memory("m"), "a tap still opens the photo")
+        XCTAssertEqual(category(.single(sealed)).categoryIdentifier, "moments.words")
+        XCTAssertNil(NotificationReplyTarget(notification: category(.single(sealed)).userInfo))
+        XCTAssertEqual(category(.summary(count: 5)).categoryIdentifier, "moments.words")
+        XCTAssertEqual(category(.single(open), enabled: false).categoryIdentifier, "", "off: as before")
+    }
+
+    func testATapOpensAndAnAnswerDoesNot() {
+        let target = NotificationReplyTarget.memory(id: "m")
+        var info: [AnyHashable: Any] = [PageLink.notificationMemoryKey: "m"]
+        for (key, value) in target.userInfo { info[key] = value }
+        XCTAssertEqual(
+            PhoneNotificationDelegate.reading(action: UNNotificationDefaultActionIdentifier, text: nil, userInfo: info, notification: "n"),
+            .open(.memory("m"))
+        )
+        XCTAssertEqual(
+            PhoneNotificationDelegate.reading(action: "moments.reply.write", text: "Yes", userInfo: info, notification: "n"),
+            .answer(.init(text: "Yes", target: target, notification: "n"))
+        )
+        XCTAssertNil(PhoneNotificationDelegate.reading(action: "moments.reply.write", text: "Yes", userInfo: [:], notification: "n"))
     }
 
     // MARK: Into the library
@@ -123,5 +180,33 @@ final class PhoneNotificationReplyTests: XCTestCase {
         let late = try keep("Too late", .dailyMoment(id: momentID), in: session)
         await session.fileNotificationReplies()
         XCTAssertEqual(session.notificationReplies?.all().first { $0.id == late.id }?.state, .undeliverable(.targetGone))
+    }
+
+    // MARK: A launch made for the answer
+
+    func testTheWordsAreKeptBeforeALibraryThatCannotOpenAndFiledAtTheNextLaunch() async throws {
+        let library = PhoneLibrary(folder: folder)
+        let defaults: UserDefaults = defaults
+        let seeded = try await PhoneSession.openOwn(library: library, defaults: defaults, lookUp: { .noICloudInThisBuild })
+        let photo = MediaItem(id: "photo", captureDate: writtenAt)
+        seeded.container.mainContext.insert(photo)
+        seeded.container.mainContext.insert(Memory(id: "mem", text: "Hi", author: .partner, authorAccountID: "partner", mediaItem: photo))
+        try seeded.container.mainContext.save()
+
+        let launch = PhoneLaunch(library: .own, scenario: nil, link: nil, isUnitTestHost: true)
+        let answer = PhoneNotificationDelegate.Answer(text: "Yes", target: .memory(id: "mem"), notification: "n")
+        let stopped = PhoneApp(launch: launch, replyLibrary: library, openSession: { _ in throw CocoaError(.fileReadNoPermission) })
+        await stopped.answer(answer)
+        XCTAssertNil(stopped.session)
+        XCTAssertEqual(NotificationReplyInbox(library: library).all().map(\.text), ["Yes"])
+
+        // The next launch, and the system handing the same answer over again.
+        let next = PhoneApp(launch: launch, replyLibrary: library, openSession: { _ in
+            try await PhoneSession.openOwn(library: library, defaults: defaults, lookUp: { .noICloudInThisBuild })
+        })
+        await next.answer(answer)
+        await next.answer(answer)
+        let session = try XCTUnwrap(next.session)
+        XCTAssertEqual(session.actions.comments(for: "mem").map(\.text), ["Yes"])
     }
 }

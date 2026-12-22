@@ -115,8 +115,12 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
         if launch.isUnitTestHost {
             notifications = nil
         } else {
-            let delegate = PhoneNotificationDelegate { (link: PageLink) in app.open(link) }
+            let delegate = PhoneNotificationDelegate(
+                open: { (link: PageLink) in app.open(link) },
+                answer: { (answer: PhoneNotificationDelegate.Answer) in await app.holdingOnToAnswer(answer) }
+            )
             UNUserNotificationCenter.current().delegate = delegate
+            NotificationCategories.add(NotificationReplyFlag.isEnabled() ? NotificationCategories.partnerCategories() : [])
             notifications = delegate
         }
         super.init()

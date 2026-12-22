@@ -1,6 +1,7 @@
 import Foundation
 import MomentsCore
 import SwiftData
+import UIKit
 
 /// Lines written on a notification: first into a small file, then into the
 /// library as an ordinary comment or daily reply, then out with the
@@ -13,6 +14,61 @@ extension NotificationReplyInbox {
     @MainActor
     init(library: PhoneLibrary) {
         self.init(folder: library.folder.appending(path: Self.folderName, directoryHint: .isDirectory))
+    }
+}
+
+extension PhoneApp {
+    /// How long one answer may wait for a sync pass before the system's
+    /// time runs out; what is not sent by then goes with the next pass.
+    static let answerSyncBudget: Duration = .seconds(15)
+
+    /// Answers with time asked of the system, as a launch for a push does.
+    func holdingOnToAnswer(_ answer: PhoneNotificationDelegate.Answer) async {
+        let work: Task<Void, Never> = Task { @MainActor in await self.answer(answer) }
+        let hold = BackgroundHold()
+        hold.begin(named: "Moments answering") { work.cancel() }
+        await work.value
+        hold.end()
+    }
+
+    /// Keeps the words before anything can wait or fail, then opens the
+    /// library (this launch may have been made for the answer alone).
+    func answer(_ answer: PhoneNotificationDelegate.Answer) async {
+        guard let replyLibrary else { return }
+        do {
+            let kept: NotificationReply? = try NotificationReplyInbox(library: replyLibrary).keep(
+                answer.text, for: answer.target, notification: answer.notification, library: replyLibrary.owner
+            )
+            guard kept != nil else { return }
+        } catch {
+            MomentsLog.error(.sharing, "notification-reply-not-kept", error: error)
+        }
+        await reopenIfFailed()
+        await start()
+        await session?.fileNotificationReplies()
+        guard !Task.isCancelled else { return }
+        await session?.syncOnce(within: Self.answerSyncBudget)
+    }
+}
+
+/// Time asked of the system for one piece of work, given back once.
+@MainActor
+private final class BackgroundHold {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    func begin(named name: String, onExpire: @escaping @MainActor () -> Void) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) {
+            MainActor.assumeIsolated {
+                onExpire()
+                self.end()
+            }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }
 

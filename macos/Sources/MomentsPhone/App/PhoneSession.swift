@@ -1809,15 +1809,20 @@ final class PhoneApp {
     @ObservationIgnored private let openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)?
     /// Optional widget snapshot refresh hook for tests; nil awaits `WidgetSnapshotCoordinator.shared.refreshNow()`.
     @ObservationIgnored private let refreshWidgetSnapshot: (@MainActor () async -> Bool)?
+    /// The library a line written on a notification is kept beside, before
+    /// it opens; nil when this launch has only one in memory.
+    @ObservationIgnored let replyLibrary: PhoneLibrary?
 
     init(
         launch: PhoneLaunch,
+        replyLibrary: PhoneLibrary? = nil,
         openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)? = nil,
         refreshWidgetSnapshot: (@MainActor () async -> Bool)? = nil
     ) {
         self.launch = launch
         self.openSession = openSession
         self.refreshWidgetSnapshot = refreshWidgetSnapshot
+        self.replyLibrary = replyLibrary ?? (launch.library == .own ? .live() : nil)
         if let link = launch.link { router.hold(link) }
     }
 

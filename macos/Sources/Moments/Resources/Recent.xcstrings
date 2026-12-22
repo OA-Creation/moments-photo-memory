@@ -4979,6 +4979,28 @@
         }
       }
     },
+    "There’s something new" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es gibt etwas Neues"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "There’s something new"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有新的内容"
+          }
+        }
+      }
+    },
     "These photos haven't been imported yet" : {
       "localizations" : {
         "de" : {
@@ -5775,6 +5797,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写几句留给未来的话…"
+          }
+        }
+      }
+    },
+    "Write a Line" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kurz antworten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Write a Line"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回一句"
           }
         }
       }
