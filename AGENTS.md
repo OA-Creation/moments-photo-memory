@@ -3,7 +3,7 @@
 This file holds the rules every change must follow; `CLAUDE.md` only imports it.
 The rules for one area live in `.claude/rules/`, one file per area, and nowhere else.
 Claude Code loads an area's file when it opens a matching file; that can miss new files and shell edits, so **open the files the table below names before you start**, as any other tool must.
-Change a rule by redesigning the section it belongs to; add no patches elsewhere, and keep this file under 200 lines.
+Change a rule by redesigning the section it belongs to; add no patches elsewhere, and keep this file within 200 lines.
 How things work in detail is in `docs/`; progress, plans and status belong to the project threads, not to the repository.
 
 ## Read first
