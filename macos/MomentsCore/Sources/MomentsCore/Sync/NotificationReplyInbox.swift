@@ -67,6 +67,7 @@ public struct NotificationReplyInbox: Sendable {
 
     /// Every reply that can be read, in the order they were written.
     public func all() -> [NotificationReply] {
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "NotificationReplyInbox")
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         return files
             .filter { $0.pathExtension == "json" }
@@ -134,6 +135,7 @@ public struct NotificationReplyInbox: Sendable {
 
     /// Removes one reply for good: the person let it go, or it is done with.
     public func discard(id: String) {
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "NotificationReplyInbox")
         try? FileManager.default.removeItem(at: url(id))
     }
 
