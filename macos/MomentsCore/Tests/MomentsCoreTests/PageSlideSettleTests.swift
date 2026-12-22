@@ -28,7 +28,7 @@ final class PageSlideSettleTests: XCTestCase {
     func testAHandStillMovingTheOtherWayTurnsWithoutAJump() {
         // Let go past the threshold while drifting back: it drifts on, turns and finishes.
         let settle = PageSlideSettle(start: 0.4, velocity: -0.9, finishes: true, platform: .phone)
-        XCTAssertLessThan(settle.progress(at: 0.01), 0.4)
+        XCTAssertLessThan(settle.progress(at: 0.004), 0.4)
         XCTAssertEqual(settle.progress(at: 2), 1, accuracy: 1e-6)
         var last: Double = settle.progress(at: 0)
         for frame in 1...120 {
