@@ -395,7 +395,7 @@ final class PhoneDailyStore {
     @discardableResult
     func addReply(
         momentID: String, text: String, parentReplyID: String? = nil,
-        authorDisplayName: String? = nil, now: Date = .now
+        authorDisplayName: String? = nil, id: String = UUID().uuidString, now: Date = .now
     ) -> PhoneDailyReply? {
         guard isDailyCirclesEnabled, !momentID.isEmpty else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -431,7 +431,7 @@ final class PhoneDailyStore {
         }
         let resolvedName = Self.trimmedNonEmpty(authorDisplayName) ?? AuthorNames.label(isOwn: true, defaults: defaults)
         let reply = DailyReply(
-            dailyMomentID: momentID, parentReplyID: normalizedParentID,
+            id: id, dailyMomentID: momentID, parentReplyID: normalizedParentID,
             authorAccountID: MomentsAccount.localID, authorDisplayName: resolvedName,
             text: trimmed, createdAt: now, updatedAt: now
         )

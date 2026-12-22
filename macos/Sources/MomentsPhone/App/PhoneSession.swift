@@ -51,6 +51,12 @@ final class PhoneSession {
     private var library: PhoneLibrary?
     private var defaults: UserDefaults = .standard
     var shareInbox: ShareExtensionInbox?
+    /// Lines written on notifications, waiting for the library; nil for an
+    /// in-memory library.
+    var notificationReplies: NotificationReplyInbox?
+    /// The account mark the open library carries, if any.
+    var libraryOwner: String? { library?.owner }
+    var isOffline: Bool { network?.isOnline == false }
     private var inboxLibraryGeneration: String?
     private var inboxNeedsAccountConfirmation = false
     private var sharePreviews: SharedPreviewFiles?
@@ -451,6 +457,7 @@ final class PhoneSession {
         #endif
         session.library = library
         session.defaults = defaults
+        session.notificationReplies = NotificationReplyInbox(library: library)
         session.shareInbox = inbox
         if inbox != nil {
             sharing.onInboxVerification = { [weak session] token in
@@ -1841,6 +1848,8 @@ final class PhoneApp {
                     self?.pendingInvitation = nil
                     session.acceptInvitation(invitation)
                 }
+                // What an earlier launch was stopped over.
+                Task { await session.fileNotificationReplies() }
             } catch {
                 MomentsLog.error(.app, "phone-store-unavailable", error: error)
                 self?.lastOpenErrorCode = DiagnosticSanitizer.errorChain(of: error)
@@ -1887,6 +1896,7 @@ final class PhoneApp {
     func cameToFront() async {
         await reopenIfFailed()
         await session?.drainShareInbox()
+        await session?.fileNotificationReplies()
         await session?.sharing?.appBecameActive()
         if !launch.isUnitTestHost, let session {
             session.requestWidgetSnapshotRefresh()

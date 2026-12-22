@@ -1492,17 +1492,22 @@ final class PhoneActions {
 
     /// Adds a local comment under `memoryID` (optionally replying to
     /// `parentCommentID`). Returns the saved comment, or nil when the text is
-    /// blank, the memory does not exist, or saving failed.
+    /// blank, the memory does not exist, or saving failed. A line written on
+    /// a notification brings the `id` it was given before the app opened and
+    /// leaves the draft under that comment alone.
     @discardableResult
     func addComment(
         _ text: String,
         to memoryID: String,
         replyingTo parentCommentID: String? = nil,
+        id: String = UUID().uuidString,
+        clearsDraft: Bool = true,
         now: Date = .now
     ) -> PhoneComment? {
         let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, memoryExists(id: memoryID) else { return nil }
         let comment = Comment(
+            id: id,
             memoryID: memoryID,
             parentCommentID: parentCommentID,
             text: trimmed,
@@ -1516,8 +1521,10 @@ final class PhoneActions {
             return nil
         }
         onLocalSave([SyncRecordKey(.comment, comment.id)], [])
-        commentDrafts.removeValue(forKey: Self.commentDraftKey(memoryID: memoryID, parentCommentID: parentCommentID))
-        persistCommentDrafts()
+        if clearsDraft {
+            commentDrafts.removeValue(forKey: Self.commentDraftKey(memoryID: memoryID, parentCommentID: parentCommentID))
+            persistCommentDrafts()
+        }
         commentsRevision &+= 1
         return PhoneComment(comment)
     }
