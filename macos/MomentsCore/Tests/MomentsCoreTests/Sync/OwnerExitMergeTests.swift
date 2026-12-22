@@ -529,6 +529,247 @@ final class OwnerExitMergeTests: XCTestCase {
             }
         }
     }
+
+    // MARK: Moved here, read before the first scope
+
+    private enum Order: CaseIterable {
+        /// The scope first; a fetch first; a fetch first, then quit before
+        /// the scope; a fetch first with the queue lost when the app quit.
+        case scopeFirst, fetchFirst, fetchTwiceAndQuit, queueLost
+    }
+
+    /// Opens the library `rows` on the state `lost` left, reads the zone and
+    /// works out the scope in `order`, until nothing changes any more.
+    private func reopen(_ rows: [SyncRecord], after lost: SimulatedDevice, trips: Set<String>,
+                        order: Order, snapshot: Bool) throws -> SimulatedDevice {
+        var settings = lost.coordinator.state.loadSettings()
+        settings.scope = .selectedTrips(trips)
+        try lost.coordinator.state.saveSettings(settings)
+        if order == .queueLost { try lost.coordinator.state.savePending(SyncPendingQueue()) }
+        var device = try open(rows, folder: lost.folder)
+        if order != .scopeFirst { device.driver.fetch() }
+        if order == .fetchTwiceAndQuit {
+            device.coordinator.librarySaved()
+            try device.coordinator.flush(force: true)
+            device = try open(self.rows(of: device), folder: device.folder)
+            device.driver.fetch()
+        }
+        // Offline once: nothing may be lost, or go out, on the retry.
+        resolve(device, trips: trips, snapshot: snapshot)
+        server.isReachable = false
+        device.driver.sync()
+        server.isReachable = true
+        settle(device, trips: trips, snapshot: snapshot)
+        return device
+    }
+
+    private func eachOrder(_ body: (Order, Bool, String) throws -> Void) rethrows {
+        for order in Order.allCases {
+            try eachMode { try body(order, $0, "\(order), snapshot \($0)") }
+        }
+    }
+
+    private func moved(_ row: SyncRecord, to trip: String, at seconds: Double = 200) -> SyncRecord {
+        var row = row
+        row["tripID"] = .reference(trip)
+        row["updatedAt"] = .date(F.at(seconds))
+        return row
+    }
+
+    private func setDay(at seconds: Double) -> (inout SyncRecord) -> Void {
+        { $0["localDayKey"] = .string("2023-11-15"); $0["updatedAt"] = .date(F.at(seconds)) }
+    }
+
+    /// A photo taken out of a trip that stays shared: a later change of its
+    /// day on another device comes in, and does not bring it back.
+    func testAPhotoMovedOutHereStaysOutInEveryOrder() throws {
+        let secret = F.trip("secret"), words = F.memory("words", media: photo.id, text: "private", at: 210)
+        for seconds in [100.0, 200, 300] {
+            try eachOrder { order, snapshot, name in
+                let lost = try reopenAfterLostUpload([trip, secret, photo], trips: [trip.id], snapshot: snapshot)
+                try changeElsewhere(photo.key, setDay(at: seconds))
+                let device = try reopen([trip, secret, moved(photo, to: secret.id), words], after: lost,
+                                        trips: [trip.id], order: order, snapshot: snapshot)
+                let here = device.local.record(for: photo.key)
+                XCTAssertEqual(here?.string("tripID"), secret.id, "\(name), at \(seconds)")
+                if seconds != 200 {
+                    XCTAssertEqual(here?.string("localDayKey") == "2023-11-15", seconds > 200, "\(name), at \(seconds)")
+                }
+                XCTAssertFalse(inZone(photo.key), "\(name), at \(seconds)")
+                XCTAssertTrue(server.records(of: .memory).isEmpty, "\(name), at \(seconds)")
+                XCTAssertTrue(inZone(trip.key), name)
+                XCTAssertTrue(device.coordinator.pending.isEmpty, name)
+            }
+        }
+    }
+
+    /// Words moved to a photo outside the share, and a comment moved to
+    /// words there (`mediaID` and `memoryID`).
+    func testWordsMovedOutHereStayOutInEveryOrder() throws {
+        let secret = F.trip("secret"), other = F.media("other", trip: "secret")
+        let apart = F.memory("apart", media: other.id, text: "apart")
+        let comment = F.comment("comment", memory: draft.id, text: "first")
+        let rows = [trip, secret, photo, other, apart]
+        try eachOrder { order, snapshot, name in
+            let lost = try reopenAfterLostUpload(rows + [draft, comment], trips: [trip.id], snapshot: snapshot)
+            try changeElsewhere(draft.key, setText("other Mac", at: 300))
+            try changeElsewhere(comment.key, setText("other Mac", at: 300))
+            let device = try reopen(
+                rows + [F.memory(draft.id, media: other.id, text: "private", at: 200),
+                        F.comment(comment.id, memory: apart.id, text: "private", at: 200)],
+                after: lost, trips: [trip.id], order: order, snapshot: snapshot
+            )
+            XCTAssertEqual(device.local.record(for: draft.key)?.string("mediaID"), other.id, name)
+            XCTAssertEqual(device.local.record(for: comment.key)?.string("memoryID"), apart.id, name)
+            XCTAssertEqual(device.text(of: draft.id), "other Mac", name)
+            XCTAssertEqual(keptWords(device), ["private", "private"], name)
+            XCTAssertFalse(inZone(draft.key), name)
+            XCTAssertFalse(inZone(comment.key), name)
+            XCTAssertTrue(server.records(of: .memoryRevision).isEmpty, name)
+        }
+    }
+
+    /// Really moved elsewhere, not here: it follows, as before.
+    func testAPhotoMovedOnlyElsewhereStillFollowsInEveryOrder() throws {
+        let next = F.trip("next")
+        for shared in [false, true] {
+            try eachOrder { order, snapshot, name in
+                let trips: Set<String> = shared ? [trip.id, next.id] : [trip.id]
+                let lost = try reopenAfterLostUpload([trip, next, photo], trips: [trip.id, next.id], snapshot: snapshot)
+                try changeElsewhere(photo.key) { $0 = self.moved($0, to: next.id, at: 100) }
+                let device = try reopen([trip, next, photo], after: lost, trips: trips, order: order, snapshot: snapshot)
+                XCTAssertEqual(device.local.record(for: photo.key)?.string("tripID"), next.id, "\(name), shared \(shared)")
+                XCTAssertEqual(inZone(photo.key), shared, "\(name), shared \(shared)")
+            }
+        }
+    }
+
+    /// Moved on both sides: out of a private trip here nothing goes back into
+    /// the share. Between shared trips the later move wins, as before.
+    func testMovedOnBothSidesNeverSendsPrivateWords() throws {
+        let next = F.trip("next"), secret = F.trip("secret"), third = F.trip("third")
+        let words = F.memory("words", media: photo.id, text: "private", at: 210)
+        for seconds in [100.0, 300] {
+            try eachOrder { order, snapshot, name in
+                let trips: Set<String> = [trip.id, next.id, third.id]
+                let rows = [trip, next, secret, third]
+                var lost = try reopenAfterLostUpload(rows + [photo], trips: trips, snapshot: snapshot)
+                try changeElsewhere(photo.key) { $0 = self.moved($0, to: next.id, at: seconds) }
+                var device = try reopen(rows + [moved(photo, to: secret.id), words], after: lost,
+                                        trips: trips, order: order, snapshot: snapshot)
+                XCTAssertEqual(device.local.record(for: photo.key)?.string("tripID"), secret.id, "\(name), at \(seconds)")
+                XCTAssertTrue(server.records(of: .memory).isEmpty, "\(name), at \(seconds)")
+
+                guard order != .queueLost else { return }
+                server = InMemorySyncServer()
+                lost = try reopenAfterLostUpload(rows + [photo], trips: trips, snapshot: snapshot)
+                try changeElsewhere(photo.key) { $0 = self.moved($0, to: next.id, at: seconds) }
+                device = try reopen(rows + [moved(photo, to: third.id)], after: lost,
+                                    trips: trips, order: order, snapshot: snapshot)
+                let winner = seconds > 200 ? next.id : third.id
+                XCTAssertEqual(device.local.record(for: photo.key)?.string("tripID"), winner, "\(name), at \(seconds)")
+                XCTAssertEqual(zoneCopy(photo.key)?.row.string("tripID"), winner, "\(name), at \(seconds)")
+            }
+        }
+    }
+
+    /// Moved on both sides, and elsewhere to a trip that is not shared
+    /// either: the later move wins, as before.
+    func testMovedOnBothSidesToPrivateTripsTakesTheLater() throws {
+        let secret = F.trip("secret"), apart = F.trip("apart"), rows = [trip, secret, apart]
+        for (seconds, winner) in [(100.0, secret.id), (300, apart.id)] {
+            try eachMode { snapshot in
+                let lost = try reopenAfterLostUpload(rows + [photo], trips: [trip.id], snapshot: snapshot)
+                try changeElsewhere(photo.key) { $0 = self.moved($0, to: apart.id, at: seconds) }
+                let device = try reopen(rows + [moved(photo, to: secret.id)], after: lost,
+                                        trips: [trip.id], order: .scopeFirst, snapshot: snapshot)
+                XCTAssertEqual(device.local.record(for: photo.key)?.string("tripID"), winner, "at \(seconds), snapshot \(snapshot)")
+                XCTAssertFalse(inZone(photo.key), "at \(seconds), snapshot \(snapshot)")
+            }
+        }
+    }
+
+    /// The library had lost the photo when the scope was worked out. It comes
+    /// back in a private trip (from this person's own zone) before the
+    /// shared zone's changed copy is read.
+    func testAPhotoBackInAPrivateTripAfterTheScopeLeavesTheZone() throws {
+        let secret = F.trip("secret"), words = F.memory("words", media: photo.id, text: "private", at: 210)
+        try eachMode { snapshot in
+            let lost = try reopenAfterLostUpload([trip, secret, photo], trips: [trip.id], snapshot: snapshot)
+            try changeElsewhere(photo.key, setDay(at: 300))
+            try lost.coordinator.state.savePending(SyncPendingQueue())
+            let device = try open([trip, secret], folder: lost.folder)
+            resolve(device, trips: [trip.id], snapshot: snapshot)
+            device.local.write(moved(photo, to: secret.id))
+            device.local.write(words)
+            settle(device, trips: [trip.id], snapshot: snapshot)
+            XCTAssertEqual(device.local.record(for: photo.key)?.string("tripID"), secret.id, "snapshot \(snapshot)")
+            XCTAssertFalse(inZone(photo.key), "snapshot \(snapshot)")
+            XCTAssertTrue(server.records(of: .memory).isEmpty, "snapshot \(snapshot)")
+        }
+    }
+
+    /// Moved between two shared trips and sent again, but refused, for a
+    /// change elsewhere or for good. Then the new trip leaves the share.
+    func testMovedBetweenSharedTripsAndRefusedStaysInEveryOrder() throws {
+        let next = F.trip("next"), words = F.memory("words", media: photo.id, text: "private", at: 210)
+        for forGood in [false, true] {
+            try eachOrder { order, snapshot, name in
+                let name = "\(name), for good \(forGood)"
+                let both: Set<String> = [trip.id, next.id]
+                let rows = [trip, next, moved(photo, to: next.id)]
+                let lost = try reopenAfterLostUpload([trip, next, photo], trips: both, snapshot: snapshot)
+                try changeElsewhere(photo.key, setDay(at: 300))
+                let again = try open(rows, folder: lost.folder)
+                resolve(again, trips: both, snapshot: snapshot)
+                let sent = try XCTUnwrap(again.coordinator.outgoingBatch().first { $0.change.key == photo.key }, name)
+                if forGood { again.coordinator.sendRefused(sent.change) }
+                try again.coordinator.flush(force: true)
+                let device = try reopen(rows + [words], after: again, trips: [trip.id], order: order, snapshot: snapshot)
+                XCTAssertEqual(device.local.record(for: photo.key)?.string("tripID"), next.id, name)
+                XCTAssertEqual(device.local.record(for: photo.key)?.string("localDayKey"), "2023-11-15", name)
+                XCTAssertFalse(inZone(photo.key), name)
+                XCTAssertTrue(server.records(of: .memory).isEmpty, name)
+            }
+        }
+    }
+
+    /// The answer is that the zone has another version: the photo stays in
+    /// the shared trip it was moved to here, and the change comes in.
+    func testAConflictDoesNotMoveThePhotoBack() throws {
+        let next = F.trip("next"), both: Set<String> = [trip.id, next.id]
+        try eachMode { snapshot in
+            let lost = try reopenAfterLostUpload([trip, next, photo], trips: both, snapshot: snapshot)
+            try changeElsewhere(photo.key, setDay(at: 300))
+            let device = try open([trip, next, moved(photo, to: next.id)], folder: lost.folder)
+            resolve(device, trips: both, snapshot: snapshot)
+            device.driver.send()
+            settle(device, trips: both, snapshot: snapshot)
+            for row in [device.local.record(for: photo.key), zoneCopy(photo.key)?.row] {
+                XCTAssertEqual(row?.string("tripID"), next.id, "snapshot \(snapshot)")
+                XCTAssertEqual(row?.string("localDayKey"), "2023-11-15", "snapshot \(snapshot)")
+            }
+        }
+    }
+
+    /// The other person's photo is where they put it.
+    func testHerPhotoIsNotHeldByAMoveHere() throws {
+        let next = F.trip("next"), both: Set<String> = [trip.id, next.id]
+        try eachOrder { order, snapshot, name in
+            var hers = photo
+            hers["ownerAccountID"] = .string(F.partnerAccount)
+            let lost = try reopenAfterLostUpload([trip, next, hers], trips: both, snapshot: snapshot)
+            try changeElsewhere(photo.key, setDay(at: 300))
+            let rows = [trip, next, moved(hers, to: next.id)]
+            // Right after the fetch, before a scope pass puts moves back.
+            let early = try open(rows, folder: lost.folder)
+            early.driver.fetch()
+            XCTAssertEqual(early.local.record(for: photo.key)?.string("tripID"), trip.id, name)
+            let device = try reopen(rows, after: lost, trips: both, order: order, snapshot: snapshot)
+            XCTAssertEqual(device.local.record(for: photo.key)?.string("tripID"), trip.id, name)
+            XCTAssertEqual(zoneCopy(photo.key)?.row.string("tripID"), trip.id, name)
+        }
+    }
 }
 
 /// A library that cannot take one kind of record.
