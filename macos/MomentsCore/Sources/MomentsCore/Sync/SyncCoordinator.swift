@@ -594,14 +594,15 @@ public final class SyncCoordinator {
     /// deleted here.
     private func takeLateChange(_ server: SyncRecord) -> Bool {
         let key = server.key
-        guard ownerShare, exitedSaves[key] == nil, !state.isCatchingUpAfterRestore,
+        guard mergesBeforeRemoving(key), exitedSaves[key] == nil, !state.isCatchingUpAfterRestore,
               let removal = pending.pending(key), removal.operation == .delete,
               let base = state.base(for: key), exitVersion(base) != exitVersion(server),
               let mine = local.record(for: key), accounts.canEdit(mine), accounts.canEdit(server), !isOnOthersPhoto(server)
         else { return false }
         var merge = merged(base: base, local: mine, server: server)
         if anchorKeys(of: merge.merged).first != anchorKeys(of: mine).first,
-           key.type != .mediaItem || isInASharedTrip(merge.merged) {
+           key.type != .mediaItem || isInASharedTrip(merge.merged)
+               || (isPhoneMode && anchorKeys(of: mine).first != anchorKeys(of: base).first) {
             Self.keepPlace(of: mine, in: &merge.merged)
         }
         // A file that could not be stored here arrives as a missing field.
@@ -614,12 +615,57 @@ public final class SyncCoordinator {
         } && (exitVersion(merge.merged) == exitVersion(mine) || local.applyCheckingPresence(merge.merged))
         if taken {
             unsavedExitMerges[key] = exitVersion(server)
+        } else if !ownerShare {
+            untakenLateChanges.insert(key)
         } else {
             discardPending(key)
             let known = exitVersion(base)
             exitedSaves[key] = .init(sequence: removal.sequence, anchor: known.anchor, digest: known.digest)
         }
         return true
+    }
+
+    /// Whether the removal of this record from the share waits for what
+    /// others changed in it. On the owner's phone only the removals it was
+    /// told to make (``authorizedZoneRemovals``), not a deletion by hand.
+    private func mergesBeforeRemoving(_ key: SyncRecordKey) -> Bool {
+        ownerShare || (isPhoneMode && space == .shared && database == .privateDatabase && authorizedZoneRemovals.contains(key))
+    }
+
+    /// Late changes the library here could not take, where no exit is kept:
+    /// the last known version stays the old one, so another read finds them.
+    private var untakenLateChanges = Set<SyncRecordKey>()
+
+    /// The owner moved the photo on another device to a trip that is still in
+    /// the share, and this phone changed nothing: the phone follows, and the
+    /// removal is worked out again.
+    private func followsMoveOnPhone(_ server: SyncRecord) -> Bool {
+        guard removalWriter != nil, server.type == .mediaItem, authorizedZoneRemovals.contains(server.key),
+              let base = state.base(for: server.key), base.string("tripID") != server.string("tripID"),
+              let trip = server.string("tripID"), let mine = local.record(for: server.key) else { return false }
+        let tripKey = SyncRecordKey(.trip, trip)
+        guard isInASharedTrip(server) || (state.hasBase(for: tripKey) && !authorizedZoneRemovals.contains(tripKey)) else { return false }
+        return Self.comparable(mine) == Self.comparable(base)
+    }
+
+    /// The zone's copy as the phone's removal rule should know it once a late
+    /// change is merged. Which photos leave is worked out from the trip in
+    /// the last known version, so a move that is not followed must not call
+    /// the removal off: the private words here would go out with the photo.
+    /// Only a read made for the removal keeps a photo moved here on its way
+    /// out (`readForRemoval`): after a fetch the rule decides again, as before.
+    private func leavingBase(_ server: SyncRecord, readForRemoval: Bool = false) -> SyncRecord {
+        let key = server.key
+        guard isPhoneMode, key.type == .mediaItem, authorizedZoneRemovals.contains(key),
+              let base = state.base(for: key) else { return server }
+        var known = server
+        known.fields["tripID"] = base.fields["tripID"]
+        if readForRemoval, removalLinks.moveSources?[key.id] == Self.comparableDigest(base) {
+            var links = removalLinks
+            links.moveSources?[key.id] = Self.comparableDigest(known)
+            updateRemovalLinks(links)
+        }
+        return known
     }
 
     private static func keepPlace(of mine: SyncRecord, in result: inout SyncRecord) {
@@ -632,7 +678,9 @@ public final class SyncCoordinator {
     /// shared trip. Before the first scope the saved settings say which are.
     private func isInASharedTrip(_ mine: SyncRecord) -> Bool {
         let photo = mine.type == .mediaItem ? mine : photoKey(of: mine).flatMap { local.record(for: $0) }
-        return photo.flatMap { ref($0, "tripID") }.map(isSharedTrip) ?? false
+        guard let trip = photo.flatMap({ ref($0, "tripID") }) else { return false }
+        if let removalWriter { return removalWriter.rule.libraryWritePolicy.ownerSharedTripIDs.contains(trip) }
+        return isSharedTrip(trip)
     }
 
     /// The library is on disk: what ``mergeExit(_:sent:)`` took in may now
@@ -643,6 +691,7 @@ public final class SyncCoordinator {
         guard !unsavedExitMerges.isEmpty else { return }
         let merges = unsavedExitMerges
         unsavedExitMerges.removeAll()
+        guard ownerShare else { return }
         let used = usedByOthersPhotos(ifAnyOf: merges.keys)
         for (key, version) in merges {
             guard var sent = exitedSaves[key], let server = state.base(for: key), version == exitVersion(server) else { continue }
@@ -713,7 +762,7 @@ public final class SyncCoordinator {
     }
 
     private func needsRemovalRead(_ change: SyncPendingChange) -> Bool {
-        guard readsBeforeRemoving, ownerShare, change.operation == .delete, !isIgnored(change.key),
+        guard readsBeforeRemoving, change.operation == .delete, mergesBeforeRemoving(change.key), !isIgnored(change.key),
               state.hasBase(for: change.key) else { return false }
         let read = removalRead(change)
         guard read.staysHere, read.refusals < Self.removalReadRefusals else { return false }
@@ -757,7 +806,22 @@ public final class SyncCoordinator {
         // A point read does not bring files.
         for field in key.type.spec.fields where field.kind == .asset { server.fields[field.name] = base.fields[field.name] }
         if exitVersion(server) != exitVersion(base) {
-            if !takeLateChange(server) { _ = settleExit(server) }
+            removalWriter?.recordServerLearned(server)
+            if key.type == .place || key.type == .tag || key.type == .userGroup {
+                // Changed by someone else, it may not be this phone's to remove.
+                removalWriter?.noteRemovalInput(key, record: server)
+            }
+            if followsMoveOnPhone(server) {
+                guard local.applyCheckingPresence(server) else { return exitReadRefused(read) }
+                removalWriter?.noteRemovalInput(key, record: server)
+                discardPending(key)
+            } else if !takeLateChange(server) {
+                _ = settleExit(server)
+            } else if untakenLateChanges.remove(key) != nil {
+                return exitReadRefused(read)
+            } else {
+                server = leavingBase(server, readForRemoval: true)
+            }
             state.setBase(server, recordName: read.recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
         }
         noteRemovalRead(key)
@@ -919,6 +983,7 @@ public final class SyncCoordinator {
         recoveredFirstSaves.removeAll()
         removedWrites.removeAll()
         removalReads.removeAll()
+        untakenLateChanges.removeAll()
         unsavedExitMerges.removeAll()
         if let removalWriter {
             removalWriter.resetRemovalEvidence()
@@ -2908,7 +2973,11 @@ public final class SyncCoordinator {
         removalWriter?.recordServerLearned(server)
         let base = state.base(for: change.key)
         let late = takeLateChange(server)
-        state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
+        if untakenLateChanges.remove(change.key) != nil {
+            removalReads[change.key] = nil
+            return nil
+        }
+        state.setBase(late ? leavingBase(server) : server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
         if late { return nil }
         if exitedSaves[change.key] != nil {
             markPendingSent(change, allowThrottle: false)
@@ -3120,8 +3189,12 @@ public final class SyncCoordinator {
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }
         let removingFromShare = ownerShare && exitedSaves[key] == nil && pending.pending(key)?.operation == .delete
             && sharedKeys?.contains(key) == false
-        if takeLateChange(server) || settleExit(server) || removingFromShare {
-            state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
+        if !followsMoveOnPhone(server), takeLateChange(server) || settleExit(server) || removingFromShare {
+            if untakenLateChanges.remove(key) != nil {
+                removalReads[key] = nil
+                return nil
+            }
+            state.setBase(leavingBase(server), recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
             return nil
         }
         if isDeletedFirstSave(server) {
@@ -3152,11 +3225,7 @@ public final class SyncCoordinator {
         // A zone-only removal is not a local deletion. Let a remote move
         // update an unchanged phone copy through the normal fetch path.
         // The writer rechecks the new membership before the next send.
-        if removalWriter != nil, key.type == .mediaItem, authorizedZoneRemovals.contains(key),
-           let base, base.string("tripID") != server.string("tripID"),
-           let mine = local.record(for: key), Self.comparable(mine) == Self.comparable(base) {
-            discardPending(key)
-        }
+        if followsMoveOnPhone(server) { discardPending(key) }
         let catchingUp = state.isCatchingUpAfterRestore
         let mine: SyncRecord? = catchingUp ? local.record(for: key) : nil
         // Gone from here with something the zone took out while catching

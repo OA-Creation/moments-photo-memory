@@ -295,7 +295,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             coordinator.formats = formats
             // ``verifyOwnerExits()`` reads what is about to leave the share.
-            coordinator.readsBeforeRemoving = scope == .privateDatabase && kind == .partnerShared && !registration.phonePushOnly
+            coordinator.readsBeforeRemoving = scope == .privateDatabase && kind == .partnerShared
 
             let partnerTripsBox = PartnerTripsBox()
             let sharedCatchUpGate = SharedCatchUpGate()

@@ -7,11 +7,13 @@ extension CloudSyncEngine {
     /// Unlike incremental pages, this read also finds a replacement whose
     /// fetch token advanced before the owner changed the selection.
     func verifyOwnerExits() async {
-        guard scope == .privateDatabase, let slot = sharedSlot, !slot.phonePushOnly,
+        guard let slot = sharedSlot, slot.coordinator.readsBeforeRemoving,
               !slot.coordinator.unresolvedExitReads().isEmpty else { return }
         guard canRunDirectRead, slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion,
               slot.directReadGate.isReady(now: directReadNow()),
               !isDailyCirclesEnabled || directReadSharedGate.isReady(now: directReadNow()) else {
+            // The phone's first try has no delay: do not spin while blocked.
+            if slot.phonePushOnly { ownerExitRetryFailures += 1 }
             scheduleOwnerExitRetry(for: slot)
             return
         }
@@ -110,7 +112,7 @@ extension CloudSyncEngine {
     }
 
     func scheduleOwnerExitRetry(for slot: ZoneSlot) {
-        guard scope == .privateDatabase, !slot.phonePushOnly, !forgotten else { return }
+        guard slot.coordinator.readsBeforeRemoving, !forgotten else { return }
         let unresolved = slot.coordinator.unresolvedExitReads()
         guard !unresolved.isEmpty else {
             cancelOwnerExitRetry(resetBackoff: true)
@@ -139,7 +141,9 @@ extension CloudSyncEngine {
     private func ownerExitRetryDelay(for slot: ZoneSlot) -> TimeInterval {
         let now = directReadNow()
         let deadline = max(slot.directReadGate.notBefore, directReadSharedGate.notBefore)
-        let backoff = min(900.0, 15.0 * pow(2.0, Double(min(ownerExitRetryFailures, 6))))
+        // The phone may be put away right after unsharing: read at once.
+        let backoff = slot.phonePushOnly && ownerExitRetryFailures == 0
+            ? 0 : min(900.0, 15.0 * pow(2.0, Double(min(ownerExitRetryFailures, 6))))
         let retryDeadline = max(deadline, ownerExitRetryAfter ?? .distantPast)
         return max(backoff, retryDeadline.timeIntervalSince(now))
     }
@@ -158,7 +162,7 @@ extension CloudSyncEngine {
         // A fetch in progress is not checked here: verifyOwnerExits() reschedules.
         guard ownerExitRetryGeneration == generation,
               engineGeneration == generation, !forgotten,
-              let slot = sharedSlot, !slot.phonePushOnly,
+              let slot = sharedSlot, slot.coordinator.readsBeforeRemoving,
               !slot.state.isZonePendingDeletion, slot.formats?.needsUpdate != true,
               !slot.coordinator.unresolvedExitReads().isEmpty else {
             ownerExitRetry = nil
