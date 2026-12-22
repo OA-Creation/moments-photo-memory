@@ -54,14 +54,21 @@ extension PhoneSession {
         switch sharing.phase {
         case .unavailable, .checking, .signedOut: return .unknown
         case .notShared: return .ended
-        case .invited, .shared: return .chapters(status.sharedTripIDs)
+        case .invited, .shared:
+            return .chapters(status.sharedTripIDs, isComplete: sharing.ownerSharesChosenChapters)
         }
+    }
+
+    /// The shared zone was read to its end since this launch.
+    private var hasReadZone: Bool {
+        guard let sync = sharing?.sync else { return false }
+        return sync.lastSync != nil && !sync.isInitialFetch && !sync.catchingUp
     }
 
     /// What is missing may still be on its way into a library that fills.
     private var missing: NotificationReplyInbox.Outcome {
         guard sharing != nil else { return .targetGone }
-        return replyShare == .unknown || status.isInitialSyncInProgress ? .notYet : .targetGone
+        return NotificationReplyReach.missingIsGone(share: replyShare, hasReadZone: hasReadZone) ? .targetGone : .notYet
     }
 
     func file(_ reply: NotificationReply) -> NotificationReplyInbox.Outcome {

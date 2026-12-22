@@ -12,8 +12,10 @@ public enum NotificationReplyReach {
         case unknown
         /// Nothing is shared any more.
         case ended
-        /// Shared, with these chapters.
-        case chapters(Set<String>)
+        /// Shared, with these chapters. `isComplete` when the list can be
+        /// relied on, also when it is empty: the person can take the last
+        /// chapter out and stay connected.
+        case chapters(Set<String>, isComplete: Bool)
     }
 
     /// For a memory or a comment, by the photo it is under. A photo of the
@@ -23,8 +25,19 @@ public enum NotificationReplyReach {
         switch share {
         case .unknown: true
         case .ended: false
-        // No chapters yet: the zone has not been read since the launch.
-        case .chapters(let ids): !isOwnPhoto || ids.isEmpty || chapterID.map(ids.contains) == true
+        case .chapters(let ids, let isComplete):
+            !isOwnPhoto || (ids.isEmpty && !isComplete) || chapterID.map(ids.contains) == true
+        }
+    }
+
+    /// Whether something missing here is really gone. A new library is empty
+    /// before its first read, so only a zone read to its end since the
+    /// launch can say so; until then the words wait.
+    public static func missingIsGone(share: Share, hasReadZone: Bool) -> Bool {
+        switch share {
+        case .unknown: false
+        case .ended: true
+        case .chapters: hasReadZone
         }
     }
 
