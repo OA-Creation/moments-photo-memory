@@ -166,6 +166,16 @@ final class PhoneNotificationReplyTests: XCTestCase {
         XCTAssertEqual(session.actions.commentCount(for: memoryID), before)
     }
 
+    func testNothingIsWrittenUnderAMemoryWithoutItsPhoto() async throws {
+        let session = try makeSession()
+        session.container.mainContext.insert(Memory(id: "alone", text: "Hi", author: .partner, authorAccountID: "partner"))
+        try session.container.mainContext.save()
+        let kept = try keep("Lovely", .memory(id: "alone"), in: session)
+        await session.fileNotificationReplies()
+        XCTAssertEqual(session.actions.comments(for: "alone"), [])
+        XCTAssertEqual(session.notificationReplies?.all().first { $0.id == kept.id }?.text, "Lovely")
+    }
+
     func testADailyAnswerGoesUnderThePhotoAndADeletedOneTakesNone() async throws {
         let session = try makeSession()
         let momentID = DemoSeeder.demoOwnDailyMomentID

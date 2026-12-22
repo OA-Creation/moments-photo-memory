@@ -110,14 +110,21 @@ extension PhoneSession {
         switch sharing.phase {
         case .unavailable, .checking, .signedOut: return .unknown
         case .notShared: return .ended
-        case .invited, .shared: return .chapters(status.sharedTripIDs)
+        case .invited, .shared:
+            return .chapters(status.sharedTripIDs, isComplete: sharing.ownerSharesChosenChapters)
         }
+    }
+
+    /// The shared zone was read to its end since this launch.
+    private var hasReadZone: Bool {
+        guard let sync = sharing?.sync else { return false }
+        return sync.lastSync != nil && !sync.isInitialFetch && !sync.catchingUp
     }
 
     /// What is missing may still be on its way into a library that fills.
     private var missing: NotificationReplyInbox.Outcome {
         guard sharing != nil else { return .targetGone }
-        return replyShare == .unknown || status.isInitialSyncInProgress ? .notYet : .targetGone
+        return NotificationReplyReach.missingIsGone(share: replyShare, hasReadZone: hasReadZone) ? .targetGone : .notYet
     }
 
     func file(_ reply: NotificationReply) -> NotificationReplyInbox.Outcome {
@@ -146,14 +153,14 @@ extension PhoneSession {
         }
         guard let memory = try SyncModelCoding.find(Memory.self, #Predicate { $0.id == memoryID }, in: context) else { return missing }
         if let parentID, try SyncModelCoding.find(Comment.self, #Predicate { $0.id == parentID }, in: context) == nil { return missing }
-        if let photo = memory.mediaItem {
-            guard photo.deletedAt == nil, NotificationReplyReach.reaches(
-                share: replyShare, isOwnPhoto: AuthorNames.isLocal(photo.ownerAccountID), chapterID: photo.trip?.id ?? photo.tripID
-            ) else { return .targetGone }
-        }
+        // The photo says whether the memory is still shared, and may come later.
+        guard let photo = memory.mediaItem else { return missing }
+        guard photo.deletedAt == nil, NotificationReplyReach.reaches(
+            share: replyShare, isOwnPhoto: AuthorNames.isLocal(photo.ownerAccountID), chapterID: photo.trip?.id ?? photo.tripID
+        ) else { return .targetGone }
         // Sealed since the notification came: nothing is written under words
         // this person cannot read yet. It goes in once both have written.
-        guard !BlindBoxVisibility.shouldMask(memory, among: memory.mediaItem?.writtenMemories ?? [memory], surface: .detail) else {
+        guard !BlindBoxVisibility.shouldMask(memory, among: photo.writtenMemories, surface: .detail) else {
             return .notYet
         }
         let saved: PhoneComment? = actions.addComment(
