@@ -163,11 +163,34 @@ final class PhoneTabSwipePan: UIPanGestureRecognizer {
 /// release that comes before it is played one turn of the run loop later,
 /// once UIKit has finished starting the transition (finishing it from
 /// inside the start left it paused just the same).
+///
+/// After the release the slide goes on at the hand's speed
+/// (`PageSlideSettle`). UIKit's own `finish()` cannot: it leaves at the same
+/// speed however slow the hand was, about 5.4 screen widths a second. So the
+/// slide stays interactive and a display link moves it, and UIKit gets its
+/// `finish()` or `cancel()` for the last point. Until then a new swipe can
+/// take hold of it (`hold()`).
 final class PhoneTabSwipeInteraction: UIPercentDrivenInteractiveTransition {
     private(set) var hasStarted = false
     private var earlyProgress: CGFloat?
-    /// `true` to finish, `false` to go back.
-    private var earlyEnd: Bool?
+    /// A release that came before the start.
+    private var earlyEnd: Release?
+    /// Where the slide is, `0...1`.
+    private(set) var progress: CGFloat = 0
+    private var landsAtOnce = false
+    private var settle: PageSlideSettle?
+    private var settleStart: CFTimeInterval = 0
+    private var settleTolerance: Double = 0
+    private var displayLink: CADisplayLink?
+
+    private struct Release {
+        let finishing: Bool
+        let velocity: CGFloat
+        let width: CGFloat
+    }
+
+    /// The finger has lifted and the slide is on its way to its end.
+    var isSettling: Bool { displayLink != nil }
 
     override func startInteractiveTransition(_ transitionContext: any UIViewControllerContextTransitioning) {
         super.startInteractiveTransition(transitionContext)
@@ -179,16 +202,13 @@ final class PhoneTabSwipeInteraction: UIPercentDrivenInteractiveTransition {
         if let earlyEnd {
             self.earlyEnd = nil
             DispatchQueue.main.async { [weak self] in
-                if earlyEnd {
-                    self?.finish()
-                } else {
-                    self?.cancel()
-                }
+                self?.startSettling(earlyEnd)
             }
         }
     }
 
     override func update(_ percentComplete: CGFloat) {
+        progress = percentComplete
         guard hasStarted else {
             earlyProgress = percentComplete
             return
@@ -196,17 +216,80 @@ final class PhoneTabSwipeInteraction: UIPercentDrivenInteractiveTransition {
         super.update(percentComplete)
     }
 
-    /// The fingers lifted: finish the slide, or go back.
-    func end(finishing: Bool) {
+    /// The finger lifted: go on to the new tab, or go back, from the speed
+    /// of the hand (`velocity`, in slides a second, positive towards the new
+    /// tab).
+    func end(finishing: Bool, velocity: CGFloat, width: CGFloat) {
+        let release = Release(finishing: finishing, velocity: velocity, width: width)
         guard hasStarted else {
-            earlyEnd = finishing
+            earlyEnd = release
             return
         }
+        startSettling(release)
+    }
+
+    /// Stops the slide where it is, for a finger that takes hold of it again.
+    func hold() {
+        stopDisplayLink()
+        settle = nil
+    }
+
+    /// Ends the slide without waiting for the slow last part, because the
+    /// next touch is already there.
+    func land() {
+        landsAtOnce = true
+        guard isSettling, let settle else { return }
+        complete(finishing: settle.finishes)
+    }
+
+    private func startSettling(_ release: Release) {
+        let settle = PageSlideSettle(
+            start: Double(progress),
+            velocity: Double(release.velocity),
+            finishes: release.finishing,
+            platform: .phone
+        )
+        // One point is too little to see; UIKit plays it.
+        settleTolerance = 1 / Double(max(release.width, 1))
+        guard !landsAtOnce, !settle.isSettled(at: 0, tolerance: settleTolerance) else {
+            complete(finishing: release.finishing)
+            return
+        }
+        self.settle = settle
+        settleStart = CACurrentMediaTime()
+        stopDisplayLink()
+        // The link keeps this object until the slide has ended.
+        let link = CADisplayLink(target: self, selector: #selector(settleTick(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    @objc
+    private func settleTick(_ link: CADisplayLink) {
+        guard let settle else {
+            stopDisplayLink()
+            return
+        }
+        let time: Double = max(link.targetTimestamp - settleStart, 0)
+        guard !settle.isSettled(at: time, tolerance: settleTolerance) else {
+            complete(finishing: settle.finishes)
+            return
+        }
+        update(min(max(CGFloat(settle.progress(at: time)), 0.001), 0.999))
+    }
+
+    private func complete(finishing: Bool) {
+        hold()
         if finishing {
             finish()
         } else {
             cancel()
         }
+    }
+
+    private func stopDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
     }
 }
 
@@ -223,7 +306,9 @@ enum PhoneNativeTabSwipePolicy {
     /// Minimum projected horizontal velocity (pt/s) toward the target tab that
     /// commits even before `commitProgressThreshold` is reached.
     static let commitVelocityThreshold: CGFloat = 420
-    /// Duration for the interactive slide animator (`UIPercentDrivenInteractiveTransition`).
+    /// The whole slide's length for UIKit. The hand drives the slide and
+    /// `PageSlideSettle` ends it, so it only shows in the last point, or when
+    /// the slide lands early for the next touch.
     static let transitionDuration: TimeInterval = 0.32
 
     /// Evaluates whether a touch may be tracked by the root horizontal tab-swipe
@@ -309,6 +394,28 @@ enum PhoneNativeTabSwipePolicy {
         }
         let travelTowardTarget: CGFloat = -visualSlideSign * translationX
         return min(max(travelTowardTarget / containerWidth, 0), 1)
+    }
+
+    /// Finger speed (points a second) as slides a second, positive towards
+    /// the target tab.
+    static func slideVelocity(
+        velocityX: CGFloat,
+        containerWidth: CGFloat,
+        visualSlideSign: CGFloat
+    ) -> CGFloat {
+        guard velocityX.isFinite, containerWidth.isFinite, containerWidth > 1 else { return 0 }
+        return -visualSlideSign * velocityX / containerWidth
+    }
+
+    /// What to add to a new finger's translation so that a slide it takes
+    /// hold of at `progress` stays where it is.
+    static func heldTranslationX(
+        progress: CGFloat,
+        translationX: CGFloat,
+        containerWidth: CGFloat,
+        visualSlideSign: CGFloat
+    ) -> CGFloat {
+        -visualSlideSign * progress * containerWidth - translationX
     }
 
     /// Decides whether releasing an interactive horizontal tab drag should finish
@@ -480,6 +587,21 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
     private var pendingTargetIndex: Int?
     private var transitionDidStart = false
     private var isFinishingTransition = false
+    /// The released slide while it comes to rest, its direction, and whether
+    /// it goes on to the new tab.
+    private var settlingInteraction: PhoneTabSwipeInteraction?
+    private var settlingSlideSign: CGFloat = 1
+    private var settlingFinishes = false
+    /// A swipe to a further tab, begun while the last slide came to rest.
+    private var waitingSwipe: WaitingSwipe?
+
+    private struct WaitingSwipe {
+        let targetIndex: Int
+        var translationX: CGFloat
+        /// Set once its finger has lifted.
+        var releaseVelocityX: CGFloat?
+    }
+
     /// What the pan showed when it was allowed to begin.
     private var seenTranslation: CGPoint?
     private var seenVelocity: CGPoint?
@@ -649,7 +771,7 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
         interactionControllerFor animationController: any UIViewControllerAnimatedTransitioning
     ) -> (any UIViewControllerInteractiveTransitioning)? {
         if animationController is PhoneNativeTabSlideAnimator {
-            return interactionController
+            return interactionController ?? settlingInteraction
         }
         return originalDelegate?.tabBarController?(
             tabBarController,
@@ -686,10 +808,17 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
         let isModalOrSettings: Bool = tabBarController.presentedViewController != nil
             || activeNav?.presentedViewController != nil
             || !isAtRoot()
+        // A slide coming to rest can be taken hold of; a touch on the tab bar
+        // ends it, so the tap finds the tabs at rest.
+        if isInsideTabBar {
+            settlingInteraction?.land()
+        }
         let isTransitioning: Bool = interactionController != nil
-            || isFinishingTransition
-            || tabBarController.transitionCoordinator != nil
-            || activeNav?.transitionCoordinator != nil
+            || waitingSwipe != nil
+            || (settlingInteraction == nil
+                && (isFinishingTransition
+                    || tabBarController.transitionCoordinator != nil
+                    || activeNav?.transitionCoordinator != nil))
 
         return PhoneNativeTabSwipePolicy.isTouchAllowed(
             leadingEdgeDistance: leadingDistance,
@@ -708,18 +837,21 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
               let tabBarController,
               let hostView = tabBarController.view,
               interactionController == nil,
-              !isFinishingTransition,
-              tabBarController.transitionCoordinator == nil,
+              waitingSwipe == nil,
+              settlingInteraction != nil
+                || (!isFinishingTransition && tabBarController.transitionCoordinator == nil),
               tabBarController.presentedViewController == nil,
               isAtRoot() else {
             return false
         }
         if let activeNav = activeNavigationController(in: tabBarController),
-           activeNav.viewControllers.count > 1 || activeNav.transitionCoordinator != nil || activeNav.presentedViewController != nil {
+           activeNav.viewControllers.count > 1
+            || (settlingInteraction == nil && activeNav.transitionCoordinator != nil)
+            || activeNav.presentedViewController != nil {
             return false
         }
         let tabCount: Int = self.tabCount(in: tabBarController)
-        let currentIndex: Int = tabBarController.selectedIndex
+        let currentIndex: Int = restingIndex(in: tabBarController)
         let velocity: CGPoint = pan.velocity(in: hostView)
         let translation: CGPoint = pan.translation(in: hostView)
         let effectiveVX: CGFloat = abs(velocity.x) > 1 ? velocity.x : translation.x
@@ -774,7 +906,7 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
 
         switch pan.state {
         case .began:
-            let currentIndex: Int = tabBarController.selectedIndex
+            let currentIndex: Int = restingIndex(in: tabBarController)
             let count: Int = tabCount(in: tabBarController)
             let start = PhoneNativeTabSwipeStart.resolve(
                 beganTranslation: translation,
@@ -799,47 +931,27 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
                 return
             }
 
-            let slideSign: CGFloat = PhoneNativeTabSwipePolicy.visualSlideSign(
-                fromIndex: currentIndex,
-                toIndex: targetIndex,
-                isRightToLeft: isRTL
-            )
-            let interaction = PhoneTabSwipeInteraction()
-            interaction.completionCurve = UIView.AnimationCurve.easeOut
-
-            interactionController = interaction
-            activeVisualSlideSign = slideSign
-            pendingSourceIndex = currentIndex
-            pendingTargetIndex = targetIndex
-            transitionDidStart = false
-            isFinishingTransition = false
-
-            selectTab(at: targetIndex, in: tabBarController)
-
-            if !transitionDidStart && tabBarController.transitionCoordinator == nil {
-                // Fallback if UIKit switched synchronously without invoking custom transition.
-                finishInteractiveTransitionCleanup(
-                    committed: true,
-                    targetIndex: targetIndex,
-                    sourceIndex: currentIndex
-                )
+            if let settling = settlingInteraction {
+                takeOver(settling, targetIndex: targetIndex, translationX: translation.x, width: width)
                 return
             }
-
-            let initialProgress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
-                translationX: translation.x + carriedTranslationX,
-                containerWidth: width,
-                visualSlideSign: slideSign
+            beginSlide(
+                from: currentIndex,
+                to: targetIndex,
+                translationX: translation.x,
+                width: width,
+                isRightToLeft: isRTL,
+                in: tabBarController
             )
-            interaction.update(min(max(initialProgress, 0.001), 0.999))
 
         case .changed:
+            if abs(velocity.x) > 1 {
+                lastVelocityX = velocity.x
+            }
+            waitingSwipe?.translationX = translation.x
             guard let interaction = interactionController,
                   let slideSign = activeVisualSlideSign else {
                 return
-            }
-            if abs(velocity.x) > 1 {
-                lastVelocityX = velocity.x
             }
             let progress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
                 translationX: translation.x + carriedTranslationX,
@@ -849,44 +961,174 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
             interaction.update(min(max(progress, 0.001), 0.999))
 
         case .ended:
-            guard let interaction = interactionController,
-                  let slideSign = activeVisualSlideSign else {
+            let releaseVelocityX: CGFloat = PhoneNativeTabSwipeStart.releaseVelocityX(
+                read: velocity.x,
+                lastSeen: lastVelocityX,
+                startWasMadeUp: startWasMadeUp,
+                stillBeforeLift: (pan as? PhoneTabSwipePan)?.stillBeforeLift
+            )
+            if waitingSwipe != nil {
+                waitingSwipe?.translationX = translation.x
+                waitingSwipe?.releaseVelocityX = releaseVelocityX
                 return
             }
-            let progress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
-                translationX: translation.x + carriedTranslationX,
-                containerWidth: width,
-                visualSlideSign: slideSign
-            )
-            let shouldFinish: Bool = PhoneNativeTabSwipePolicy.shouldFinishTransition(
-                progress: progress,
-                velocityX: PhoneNativeTabSwipeStart.releaseVelocityX(
-                    read: velocity.x,
-                    lastSeen: lastVelocityX,
-                    startWasMadeUp: startWasMadeUp,
-                    stillBeforeLift: (pan as? PhoneTabSwipePan)?.stillBeforeLift
-                ),
-                visualSlideSign: slideSign
-            )
-            isFinishingTransition = true
-            interactionController = nil
-            activeVisualSlideSign = nil
-            interaction.completionSpeed = 1.0
-            interaction.end(finishing: shouldFinish)
+            releaseSlide(translationX: translation.x, velocityX: releaseVelocityX, width: width)
 
         case .cancelled, .failed:
-            guard let interaction = interactionController else {
-                return
-            }
-            isFinishingTransition = true
-            interactionController = nil
-            activeVisualSlideSign = nil
-            interaction.completionSpeed = 1.0
-            interaction.end(finishing: false)
+            waitingSwipe = nil
+            endSlide(finishing: false, velocityX: 0, width: width)
 
         default:
             break
         }
+    }
+
+    /// The tab the pages rest on, or will once the released slide is done.
+    private func restingIndex(in tabBarController: UITabBarController) -> Int {
+        guard settlingInteraction != nil,
+              let index = settlingFinishes ? pendingTargetIndex : pendingSourceIndex else {
+            return tabBarController.selectedIndex
+        }
+        return index
+    }
+
+    /// A new swipe while the last slide comes to rest. Back the way it came,
+    /// it takes hold of the slide where it is; on to a further tab, it lets
+    /// the slide land and starts from there.
+    private func takeOver(
+        _ settling: PhoneTabSwipeInteraction,
+        targetIndex: Int,
+        translationX: CGFloat,
+        width: CGFloat
+    ) {
+        let otherEnd: Int? = settlingFinishes ? pendingSourceIndex : pendingTargetIndex
+        guard settling.isSettling, targetIndex == otherEnd else {
+            waitingSwipe = WaitingSwipe(targetIndex: targetIndex, translationX: translationX)
+            settling.land()
+            return
+        }
+        settling.hold()
+        settlingInteraction = nil
+        isFinishingTransition = false
+        interactionController = settling
+        activeVisualSlideSign = settlingSlideSign
+        carriedTranslationX = PhoneNativeTabSwipePolicy.heldTranslationX(
+            progress: settling.progress,
+            translationX: translationX,
+            containerWidth: width,
+            visualSlideSign: settlingSlideSign
+        )
+    }
+
+    /// Starts the swipe that waited for the last slide to land. The page sets
+    /// off from its place, not from where the finger has got to meanwhile.
+    private func startWaitingSwipe() {
+        guard let swipe = waitingSwipe else { return }
+        waitingSwipe = nil
+        guard let tabBarController,
+              let hostView = tabBarController.view,
+              interactionController == nil,
+              !isFinishingTransition,
+              tabBarController.transitionCoordinator == nil,
+              tabBarController.presentedViewController == nil,
+              isAtRoot(),
+              abs(swipe.targetIndex - tabBarController.selectedIndex) == 1 else {
+            return
+        }
+        let width: CGFloat = max(hostView.bounds.width, 1)
+        carriedTranslationX = -swipe.translationX
+        beginSlide(
+            from: tabBarController.selectedIndex,
+            to: swipe.targetIndex,
+            translationX: swipe.translationX,
+            width: width,
+            isRightToLeft: hostView.effectiveUserInterfaceLayoutDirection == .rightToLeft,
+            in: tabBarController
+        )
+        if let velocityX = swipe.releaseVelocityX {
+            releaseSlide(translationX: swipe.translationX, velocityX: velocityX, width: width)
+        }
+    }
+
+    private func beginSlide(
+        from currentIndex: Int,
+        to targetIndex: Int,
+        translationX: CGFloat,
+        width: CGFloat,
+        isRightToLeft: Bool,
+        in tabBarController: UITabBarController
+    ) {
+        let slideSign: CGFloat = PhoneNativeTabSwipePolicy.visualSlideSign(
+            fromIndex: currentIndex,
+            toIndex: targetIndex,
+            isRightToLeft: isRightToLeft
+        )
+        let interaction = PhoneTabSwipeInteraction()
+        interaction.completionCurve = UIView.AnimationCurve.easeOut
+
+        interactionController = interaction
+        activeVisualSlideSign = slideSign
+        pendingSourceIndex = currentIndex
+        pendingTargetIndex = targetIndex
+        transitionDidStart = false
+        isFinishingTransition = false
+
+        selectTab(at: targetIndex, in: tabBarController)
+
+        if !transitionDidStart && tabBarController.transitionCoordinator == nil {
+            // Fallback if UIKit switched synchronously without invoking custom transition.
+            finishInteractiveTransitionCleanup(
+                committed: true,
+                targetIndex: targetIndex,
+                sourceIndex: currentIndex
+            )
+            return
+        }
+
+        let initialProgress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
+            translationX: translationX + carriedTranslationX,
+            containerWidth: width,
+            visualSlideSign: slideSign
+        )
+        interaction.update(min(max(initialProgress, 0.001), 0.999))
+    }
+
+    private func releaseSlide(translationX: CGFloat, velocityX: CGFloat, width: CGFloat) {
+        guard let slideSign = activeVisualSlideSign else { return }
+        let progress: CGFloat = PhoneNativeTabSwipePolicy.interactiveProgress(
+            translationX: translationX + carriedTranslationX,
+            containerWidth: width,
+            visualSlideSign: slideSign
+        )
+        let shouldFinish: Bool = PhoneNativeTabSwipePolicy.shouldFinishTransition(
+            progress: progress,
+            velocityX: velocityX,
+            visualSlideSign: slideSign
+        )
+        endSlide(finishing: shouldFinish, velocityX: velocityX, width: width)
+    }
+
+    private func endSlide(finishing: Bool, velocityX: CGFloat, width: CGFloat) {
+        guard let interaction = interactionController,
+              let slideSign = activeVisualSlideSign else {
+            return
+        }
+        isFinishingTransition = true
+        settlingInteraction = interaction
+        settlingSlideSign = slideSign
+        settlingFinishes = finishing
+        interactionController = nil
+        activeVisualSlideSign = nil
+        interaction.completionSpeed = 1.0
+        interaction.end(
+            finishing: finishing,
+            velocity: PhoneNativeTabSwipePolicy.slideVelocity(
+                velocityX: velocityX,
+                containerWidth: width,
+                visualSlideSign: slideSign
+            ),
+            width: width
+        )
     }
 
     private func finishInteractiveTransitionCleanup(
@@ -900,10 +1142,20 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
         pendingTargetIndex = nil
         transitionDidStart = false
         isFinishingTransition = false
+        settlingInteraction = nil
         carriedTranslationX = 0
-        lastVelocityX = 0
-        startWasMadeUp = false
+        if waitingSwipe == nil {
+            lastVelocityX = 0
+            startWasMadeUp = false
+        }
         onTabCommitted(committed ? targetIndex : sourceIndex)
+        if waitingSwipe != nil {
+            // Two frames later, once SwiftUI has taken in the committed tab;
+            // its update would otherwise select that tab over the new slide.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0 / 60) { [weak self] in
+                self?.startWaitingSwipe()
+            }
+        }
     }
 
     private func tabCount(in tabBarController: UITabBarController) -> Int {
