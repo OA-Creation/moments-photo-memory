@@ -513,6 +513,175 @@ final class OwnerScopeRestartTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: evidence(phone.folder).path))
     }
 
+    // MARK: Deleted here, or sent again, around the restart
+
+    /// Deleted after opening again, before the first pass. The app finds the
+    /// deletion in its library; the sync layer may also be told of it. In
+    /// both, the landed copy leaves the zone and does not come back, whether
+    /// or not the trip is still shared.
+    func testRestartDeletedBeforeTheFirstPassTakesTheLandedCopyOut() throws {
+        for snapshot in [false, true] {
+            for told in [false, true] {
+                for fetchFirst in [false, true] {
+                    for trips in [[], [trip.id]] as [Set<String>] {
+                        server = InMemorySyncServer()
+                        let name = "snapshot \(snapshot), told \(told), fetch first \(fetchFirst), \(trips)"
+                        let (device, fetches) = try reopenAfterLostAnswer(draft, snapshot: snapshot)
+                        if told { device.delete(draft.key) } else { device.local.remove(draft.key) }
+                        if fetchFirst { fetches.fetch() }
+                        resolve(device, trips: trips, snapshot: snapshot)
+                        for _ in 0..<2 {
+                            fetches.sync()
+                            resolve(device, trips: trips, snapshot: snapshot)
+                        }
+                        XCTAssertFalse(inZone(draft.key), name)
+                        XCTAssertNil(device.local.record(for: draft.key), name)
+                        XCTAssertEqual(inZone(photo.key), !trips.isEmpty, name)
+                        XCTAssertNotNil(device.local.record(for: photo.key), name)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The deletion is written down: another launch still takes the copy out.
+    func testADeletionBeforeTheFirstPassSurvivesAnotherRestart() throws {
+        for snapshot in [false, true] {
+            for fetchFirst in [false, true] {
+                server = InMemorySyncServer()
+                let name = "snapshot \(snapshot), fetch first \(fetchFirst)"
+                let (device, fetches) = try reopenAfterLostAnswer(draft, snapshot: snapshot)
+                device.delete(draft.key)
+                if fetchFirst { fetches.fetch() }
+                try device.coordinator.flush(force: true)
+                let again = try open(Array(device.local.records.values), folder: device.folder)
+                let last = driver(for: again, token: fetches.token)
+                for _ in 0..<2 {
+                    resolve(again, trips: [], snapshot: snapshot)
+                    last.sync()
+                }
+                XCTAssertFalse(inZone(draft.key), name)
+                XCTAssertNil(again.local.record(for: draft.key), name)
+            }
+        }
+    }
+
+    /// The same within one session, with the answer still missing.
+    func testDeletedWhileTheAnswerIsMissingTakesTheLandedCopyOut() throws {
+        for snapshot in [false, true] {
+            for told in [false, true] {
+                for fetchFirst in [false, true] {
+                    server = InMemorySyncServer()
+                    let name = "snapshot \(snapshot), told \(told), fetch first \(fetchFirst)"
+                    let device = try waiting(draft, snapshot: snapshot)
+                    XCTAssertEqual(land(device).count, 1, name)
+                    if told { device.delete(draft.key) } else { device.local.remove(draft.key) }
+                    if fetchFirst { device.driver.fetch() }
+                    for _ in 0..<2 {
+                        resolve(device, trips: [trip.id], snapshot: snapshot)
+                        device.driver.sync()
+                    }
+                    XCTAssertFalse(inZone(draft.key), name)
+                    XCTAssertNil(device.local.record(for: draft.key), name)
+                }
+            }
+        }
+    }
+
+    /// Deleted and put back before the first pass: it is shared as before.
+    func testADeletionUndoneBeforeTheFirstPassKeepsTheCopy() throws {
+        for snapshot in [false, true] {
+            for fetchFirst in [false, true] {
+                server = InMemorySyncServer()
+                let name = "snapshot \(snapshot), fetch first \(fetchFirst)"
+                let (device, fetches) = try reopenAfterLostAnswer(draft, snapshot: snapshot)
+                device.delete(draft.key)
+                if fetchFirst { fetches.fetch() }
+                device.edit(draft)
+                for _ in 0..<2 {
+                    resolve(device, trips: [trip.id], snapshot: snapshot)
+                    fetches.sync()
+                }
+                XCTAssertTrue(inZone(draft.key), name)
+                XCTAssertEqual(device.text(of: draft.id), "first", name)
+            }
+        }
+    }
+
+    /// Deleted here, but the zone holds words from another device: they are
+    /// not what this Mac sent, so they stay.
+    func testADeletionNeverRemovesAnotherDevicesVersion() throws {
+        for snapshot in [false, true] {
+            for fetchFirst in [false, true] {
+                server = InMemorySyncServer()
+                let (device, fetches) = try reopenAfterLostAnswer(draft, snapshot: snapshot)
+                for case let .saved(row, name, fields) in server.changes(since: 0)?.changes ?? [] where row.type == .memory {
+                    var theirs = row
+                    theirs.fields["text"] = .string("from the other Mac")
+                    guard case .saved? = server.save(theirs, recordName: name, systemFields: fields)
+                    else { return XCTFail("The server should store the edit") }
+                }
+                device.delete(draft.key)
+                if fetchFirst { fetches.fetch() }
+                for _ in 0..<2 {
+                    resolve(device, trips: [trip.id], snapshot: snapshot)
+                    fetches.sync()
+                }
+                XCTAssertTrue(server.records(of: .memory).contains { $0.string("text") == "from the other Mac" },
+                              "snapshot \(snapshot), fetch first \(fetchFirst)")
+            }
+        }
+    }
+
+    /// Sent, but the app quit before the library was saved: the zone holds
+    /// the only copy, so the fetch brings it back.
+    func testWordsTheLibraryNeverSavedComeBackFromTheZone() throws {
+        for snapshot in [false, true] {
+            server = InMemorySyncServer()
+            let device = try open([trip, photo], folder: newFolder())
+            resolve(device, trips: [trip.id], snapshot: snapshot)
+            device.driver.sync()
+            try device.coordinator.flush(force: true)
+            device.edit(draft)
+            XCTAssertEqual(land(device).count, 1)
+            let again = try open([trip, photo], folder: device.folder)
+            let fetches = driver(for: again, token: device.driver.token)
+            fetches.fetch()
+            for _ in 0..<2 {
+                resolve(again, trips: [trip.id], snapshot: snapshot)
+                fetches.sync()
+            }
+            XCTAssertEqual(again.text(of: draft.id), "first", "snapshot \(snapshot)")
+            XCTAssertTrue(inZone(draft.key), "snapshot \(snapshot)")
+        }
+    }
+
+    /// The first version was answered and a second one landed, and the app
+    /// quit before writing any of it down. The zone holds this Mac's own
+    /// second version, so it leaves with the trip.
+    func testRestartTakesOutASecondVersionSentBeforeTheAnswerWasWrittenDown() throws {
+        for snapshot in [false, true] {
+            for answered in [false, true] {
+                server = InMemorySyncServer()
+                let name = "snapshot \(snapshot), second answered \(answered)"
+                let device = try waiting(draft, snapshot: snapshot)
+                let token = device.driver.token
+                device.driver.send()
+                device.edit(F.memory(draft.id, media: photo.id, text: "second", at: 50))
+                if answered { device.driver.send() } else { XCTAssertEqual(land(device).count, 1, name) }
+                XCTAssertTrue(server.records(of: .memory).contains { $0.string("text") == "second" }, name)
+                let again = try open(Array(device.local.records.values), folder: device.folder)
+                let fetches = driver(for: again, token: token)
+                for _ in 0..<2 {
+                    resolve(again, trips: [], snapshot: snapshot)
+                    fetches.sync()
+                }
+                XCTAssertFalse(inZone(draft.key), name)
+                XCTAssertEqual(again.text(of: draft.id), "second", name)
+            }
+        }
+    }
+
     // MARK: A place pulled in by a directly added photo
 
     private enum Answer: CaseIterable { case saved, fetched, savedAfterThePass, fetchedAfterThePass }
