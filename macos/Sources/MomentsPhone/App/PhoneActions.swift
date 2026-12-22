@@ -295,6 +295,10 @@ final class PhoneActions {
     @ObservationIgnored private var writingSessions: [String: WritingSession] = [:]
     @ObservationIgnored private var contextSaveGeneration = 0
     @ObservationIgnored private var mediaSaveGeneration = 0
+    /// Moves with each save that may change the memories, comments or voice
+    /// memories Recent lists. Other saves (a favorite, a read mark, a draft)
+    /// leave it, so they do not read the whole library again.
+    @ObservationIgnored private var activitySaveGeneration = 0
     @ObservationIgnored private var nonMediaLocalSaveDepth = 0
     /// Tracks re-entrant `saveNonMediaLocally()` depth while saving favorites so
     /// our own `ModelContext.didSave` notification does not double-flush while
@@ -460,6 +464,7 @@ final class PhoneActions {
         let capsuleEntityName = String(describing: TimeCapsule.self)
         let stampEntityName = String(describing: MemoryStamp.self)
         let voiceEntityName = String(describing: VoiceMemory.self)
+        let activityEntityNames: Set<String> = [String(describing: Memory.self), String(describing: Comment.self), voiceEntityName]
         contextSaveObserver = NotificationCenter.default.addObserver(
             forName: ModelContext.didSave,
             object: nil,
@@ -476,6 +481,7 @@ final class PhoneActions {
             let touchesCapsules = !changes.isKnown || changes.touchedEntities.contains(capsuleEntityName)
             let touchesStamps: Bool = !changes.isKnown || changes.touchedEntities.contains(stampEntityName)
             let touchesVoice: Bool = !changes.isKnown || changes.touchedEntities.contains(voiceEntityName)
+            let touchesActivity: Bool = !changes.isKnown || !changes.touchedEntities.isDisjoint(with: activityEntityNames)
             let hasInsertedOrDeletedMedia: Bool = !changes.isKnown
                 || changes.inserted.contains(where: { $0.entityName == mediaEntityName })
                 || changes.deleted.contains(where: { $0.entityName == mediaEntityName })
@@ -483,6 +489,7 @@ final class PhoneActions {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.contextSaveGeneration &+= 1
+                    if touchesActivity { self.activitySaveGeneration &+= 1 }
                     if touchesCapsules { self.capsuleRevision &+= 1 }
                     if touchesStamps && self.nonMediaLocalSaveDepth == 0 { self.stampsRevision &+= 1 }
                     if touchesVoice && self.nonMediaLocalSaveDepth == 0 { self.voiceRevision &+= 1 }
@@ -501,6 +508,7 @@ final class PhoneActions {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.contextSaveGeneration &+= 1
+                    if touchesActivity { self.activitySaveGeneration &+= 1 }
                     if touchesCapsules { self.capsuleRevision &+= 1 }
                     if touchesStamps { self.stampsRevision &+= 1 }
                     if touchesVoice { self.voiceRevision &+= 1 }
@@ -1316,7 +1324,7 @@ final class PhoneActions {
         let key = CommentsCacheKey(
             commentsRevision: commentsRevision,
             writtenTextRevision: store.writtenTextRevision,
-            saveGeneration: contextSaveGeneration
+            saveGeneration: activitySaveGeneration
         )
         if cachedCommentsKey == key {
             return cachedCommentsByMemoryID
@@ -1342,7 +1350,7 @@ final class PhoneActions {
         let key = MemoryDatesCacheKey(
             writtenTextRevision: store.writtenTextRevision,
             chapterSourcesRevision: store.chapterSourcesRevision,
-            saveGeneration: contextSaveGeneration
+            saveGeneration: activitySaveGeneration
         )
         if cachedMemoryDatesKey == key {
             return cachedMemoryDates
@@ -1797,7 +1805,7 @@ final class PhoneActions {
             commentsRevision: commentsRevision,
             writtenTextRevision: store.writtenTextRevision,
             chapterSourcesRevision: store.chapterSourcesRevision,
-            saveGeneration: contextSaveGeneration
+            saveGeneration: activitySaveGeneration
         )
     }
 
@@ -2296,7 +2304,7 @@ final class PhoneActions {
     func voiceRecordsByPhotoID() -> [String: [PhoneVoiceRecord]] {
         guard isVoiceMemoriesEnabled else { return [:] }
         _ = voiceRevision; _ = store.writtenTextRevision
-        let key = VoiceCacheKey(voiceRevision: voiceRevision, writtenTextRevision: store.writtenTextRevision, saveGeneration: contextSaveGeneration)
+        let key = VoiceCacheKey(voiceRevision: voiceRevision, writtenTextRevision: store.writtenTextRevision, saveGeneration: activitySaveGeneration)
         if cachedVoiceKey == key { return cachedVoiceRecordsByPhotoID }
         let rows = (try? context.fetch(FetchDescriptor<VoiceMemory>(sortBy: [SortDescriptor(\VoiceMemory.createdAt), SortDescriptor(\VoiceMemory.id)]))) ?? []
         var grouped: [String: [PhoneVoiceRecord]] = [:]
