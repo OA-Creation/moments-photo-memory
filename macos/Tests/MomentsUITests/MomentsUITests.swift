@@ -1671,6 +1671,22 @@ final class MomentsUITests: XCTestCase {
             return String(format: "%.2f", luminance(x, row))
         }
         log("\(name) globe \(globe.frame) px \(width)x\(height) row x=\(bright.first ?? -1)...\(bright.last ?? -1) column y=\(brightRows.first ?? -1)...\(brightRows.last ?? -1) row samples \(samples)")
+        // Black space shows beside the globe, above and below its middle. A map
+        // bright there on both sides is no globe with a side cut off: MapKit
+        // drew its flat map (seen on a machine without Apple's map resources), or
+        // the camera is far too close.
+        func isBright(_ x: Int, _ y: Int) -> Bool {
+            var sum = 0.0
+            for dy in 0..<8 {
+                for dx in 0..<8 { sum += luminance(x + dx, y + dy) }
+            }
+            return sum / 64 > threshold
+        }
+        let inset = width / 50
+        let coversTheMap = [height / 4, height * 3 / 4].allSatisfy { y in
+            isBright(inset, y) && isBright(width - inset - 8, y)
+        }
+        XCTAssertFalse(coversTheMap, "No globe with space around it: the map fills its whole frame. MapKit shows its flat map (are Apple's map resources on this Mac? see .claude/rules/mac.md), or the camera is far too close", file: file, line: line)
         guard let left = bright.first, let right = bright.last, let top = brightRows.first, let bottom = brightRows.last else {
             XCTFail("The globe did not render", file: file, line: line)
             return
