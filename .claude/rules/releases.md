@@ -9,7 +9,7 @@ paths:
 
 # Releases
 
-- Tagging and publishing need the owner's explicit go-ahead for each step, and no handover item may be pending.
+- Tagging, publishing, notarizing and uploading to TestFlight need the owner's explicit go-ahead for each step, and no handover item may be pending.
 - **Before every release, `python3 scripts/preflight.py`** on the commit to release; it must pass.
 - Every formal release is built, signed, notarized and published by GitHub Actions when a `v*` tag is pushed: one tag releases the Mac app and uploads the iPhone app to TestFlight.
   The tag must match the version of every target in `macos/project.yml`.

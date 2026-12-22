@@ -35,8 +35,7 @@ Moments is a private app for two people to organize photos, places and shared me
   It builds the package and the files listed in `macos/ios-shared-sources.txt` with the Mac app and adds only its own pages; both apps ship together, one version from one commit.
 - The first web prototype is kept on the branch `archive/first-web-prototype` as a memento: never build, check, refer to or merge it.
 - A cloud sandbox can run Python, the repository checks and the `MomentsCore` package tests (Linux), not the apps.
-- The owner's Mac runs a newer macOS than GitHub's images and has no Apple Intelligence, so some problems appear only there.
-  Reproduce with automated tests first; if impossible, say the fix is a guess and put the check on the owner's handover list (see Verification).
+- The owner's Mac runs a newer macOS than GitHub's images and has no Apple Intelligence, so some problems appear only there. Reproduce with automated tests first; if impossible, say the fix is a guess and put the check on the owner's handover list (see Verification).
 
 ## Who decides
 
@@ -44,10 +43,11 @@ Moments is a private app for two people to organize photos, places and shared me
   Test: would the owner notice it and possibly disagree? If so, ask once, with a recommendation.
 - **Everything else is technical** (bug fixes, optimizations, refactors, tests, CI) and goes ahead once evidence and checks pass.
   Never ask "can I merge?" for these.
+- Learning from open source: MIT, Apache and BSD code may be used with credit (`docs/third-party-notices.md`); from GPL code take only ideas.
 - Never invent a product-level acceptance threshold (for example a performance target). Propose one with evidence and let the owner confirm it.
-- A feature that is unfinished or not yet decided stays behind a flag that is off; once it is decided, finished and tested it is on by default.
+- A feature that is unfinished or not yet decided may merge behind a flag that is off; once it is decided, finished and tested it is on by default.
 - If a request can be read two ways, start on the most likely reading and say which one you chose.
-- Release tags, publishing, and any external write need explicit owner approval. Preserve originals and unrelated work; start file organization read-only.
+- Release tags, releases, notarization, TestFlight uploads, and any external write need explicit owner approval. Preserve originals and unrelated work; start file organization read-only.
 - Reply to the owner in concise Chinese: lead with the outcome, then what is done, in progress, and waiting on them. Keep long material in a file.
 
 ## Privacy (hard rules)
@@ -101,7 +101,7 @@ Three tiers only: Sonnet medium, then Opus low, then Opus high. The brief names 
 - The same problem fixed for the third time within 72 hours: stop patching, and an Opus low thread finds the root cause first.
 - The coordinator talks with the owner and writes the brief, at most one screen: the goal and the owner's words; files that may and may not change; done criteria and test commands; each edge case on its own line (cancel, retry, stale result, simultaneous changes, offline, resume after restart, empty data, old data); for UI, the approved mock-up and the states to screenshot; where similar code is.
 - A large request gets a planning thread first, which only plans packages that do not overlap.
-- Each thread writes, tests and finishes its own code; work is not handed to coding agents or services outside the project.
+- Each thread writes, tests and finishes its own code; work is not handed to coding agents or services outside the project (no Antigravity, no Codex).
   Should any outside service ever see project content, it may only receive what is already in this public repository, never anything Privacy forbids and never gitignored files such as `macos/Config/Local.xcconfig`.
 - Write, self-test, review and fix in one go, within an hour where possible; fixes go back to the thread that wrote the code.
   A thread idle for over an hour with more than about 70K tokens is not woken: a new one gets the brief, the PR link and the open findings.
@@ -127,7 +127,8 @@ Three tiers only: Sonnet medium, then Opus low, then Opus high. The brief names 
 - The commit title is the PR title with its number; before it merges, the PR gets one line: `model/effort | total lines | review rounds | must-fix findings | threads | moved up a tier?`.
 - A PR with no checks yet, or whose checks were skipped, is not green; never say otherwise.
 - Never skip, disable, delete or quarantine a test, or loosen a check, to get green; a PR that changes an existing test's expectation says why.
-  Never push an empty commit or close and reopen a PR to re-run CI; never rewrite history on someone else's branch.
+  Never push an empty commit or close and reopen a PR to re-run CI; never rewrite history on someone else's branch; never reformat the whole repository.
+- After the merge, look for uncommitted files first, then remove your own worktree; the local branch stays.
 
 ## Review
 
