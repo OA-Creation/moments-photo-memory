@@ -23,7 +23,7 @@ The PR description gets this table (rows of every list the PR touches):
   | first-launch.empty | 没碰 | why this PR leaves it alone | |
   | first-launch.done | 没做 | why | https://… link to his answer |
 
-结果 is 做了 (with a screenshot from a GitHub Mac), 没碰 (a row whose look
+结果 is 做了 (with a screenshot from the virtual machine or the simulator), 没碰 (a row whose look
 this PR leaves alone, with the reason: a list covers whole files, so a PR
 that changes one state of a page still answers for the page's other
 states), 改了 or 没做 (with the reason and the link to the owner's answer on
@@ -331,7 +331,7 @@ def check_pull_request(root: Path, base: str, body: str, lists: list[ApprovedLis
             elif result in (DONE, 'done'):
                 if not SCREENSHOT.search(rest):
                     problems.append(Problem(approved.path, row.line, (
-                        f'对照表里 {head} 写了「做了」，要附 GitHub 托管 Mac 上的截图（图片或链接），'
+                        f'对照表里 {head} 写了「做了」，要附虚拟机或模拟器里的截图（图片或链接），'
                         '让人能对着样稿看：截图要是 https:// 开头的图片或链接。')))
             else:
                 reason_cell = cells[2] if len(cells) > 2 else ''

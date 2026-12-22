@@ -178,6 +178,17 @@ class CheckDocsTests(unittest.TestCase):
         self.assertTrue(any("testGone" in m for m in messages))
         self.assertTrue(any("MomentsPhone/Gone" in m for m in messages))
 
+    def test_the_area_rules_are_checked_like_the_documents(self):
+        self.repo.write(
+            "docs/architecture.md",
+            ARCHITECTURE.replace("| `.github` |", "| `.claude` | rules |\n| `.github` |"),
+        )
+        self.repo.write(".claude/rules/ui.md", "# UI\n\nRun `scripts/gone.py`.\n")
+        self.repo.commit("rules")
+        problems = self.repo.problems()
+        self.assertEqual([(p.file, p.line) for p in problems], [(".claude/rules/ui.md", 3)])
+        self.assertIn("scripts/gone.py", problems[0].message)
+
     def test_archived_documents_are_not_checked(self):
         self.repo.write("docs/archive/old.md", "# Old\n\n`scripts/gone.py`\n")
         self.assertEqual(self.messages(), [])

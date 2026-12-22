@@ -288,7 +288,7 @@ class PullRequestTests(unittest.TestCase):
                      ('first-launch.empty', '做了', 'https://example.invalid/b.png', ''))
         code, out = self.fixture.run('--base', 'main', body=body)
         self.assertEqual(code, 1)
-        self.assertIn('要附 GitHub 托管 Mac 上的截图', out)
+        self.assertIn('要附虚拟机或模拟器里的截图', out)
 
     def test_not_done_needs_a_reason_and_the_owners_answer(self):
         self.change_page()

@@ -4,7 +4,7 @@ Where everything in this repository lives, which shared paths every change
 goes through, and which file to open for a given kind of change, so that
 nobody has to read the whole repository first. Open only the section you
 need (`grep -n '^##' docs/architecture.md` lists them). Rules live in
-`AGENTS.md`; this file says where things are and how they work in detail. `scripts/check_docs.py` keeps it
+`AGENTS.md` and `.claude/rules/`; this file says where things are and how they work in detail. `scripts/check_docs.py` keeps it
 true: every path named here must exist, and the directory tables below must
 list exactly the directories that hold Swift sources.
 
@@ -80,7 +80,7 @@ code goes:
 - Colours are defined only in `Paper.swift`, as light and dark pairs; the iPhone's shared components (glass controls, tab bar, bottom panels) live in the iPhone app's Design folder, and changing them updates the iPhone section of `docs/design/ui.md`.
 - Strings: shared catalogs for both apps under `macos/Sources/Moments/Resources/`; reuse existing entries in `Localizable.xcstrings` where the words fit, and put new keys into their feature catalog (`MainWindow.xcstrings`, `Recent.xcstrings`, `Review.xcstrings`, `Settings.xcstrings`, `Translation.xcstrings`, `Voice.xcstrings`) with `table:` / `tableName:`.
 - Each iPhone page has its own folder, its own tests and its own release-tour file (in macos/Tests/MomentsPhoneUITests/, with `Tour` in the name; `scripts/check_tour.py`), and its approved list `docs/design/approved/iphone-<page>.md`.
-  A page thread changes only those; the App and Design folders, the shared layer and the package's sync folder have owner threads (`AGENTS.md`, Threads and work split).
+  A page thread changes only those; the App and Design folders, the shared layer and the package's sync folder have owner threads (`.claude/rules/iphone.md`, Who changes what).
 
 (Paths without backticks above are folders that are not built yet; the thread that creates one puts its backticks back so `scripts/check_docs.py` checks it.)
 
@@ -123,9 +123,9 @@ code goes:
 | Importing | `macos/Sources/Moments/Import/` (folders) and `macos/Sources/Moments/Import/Photos/` (Apple Photos) |
 | Settings | `macos/Sources/Moments/Settings/SettingsView.swift` (one page) and the section's own file |
 | The Mac app's built-in updates (Sparkle 2; the iPhone app has none) | `macos/Sources/Moments/Settings/AppUpdates.swift`, the `SU` keys in `macos/Config/Moments-Info.plist`, the Sparkle package in `macos/project.yml`, and the appcast step of `.github/workflows/release-mac.yml` (`scripts/sparkle_appcast.py`) |
-| A stored field | `macos/Sources/Moments/Models.swift`: a new schema version, a migration stage and a test that opens the previous version's store (see Data compatibility in `AGENTS.md`) |
+| A stored field | `macos/Sources/Moments/Models.swift`: a new schema version, a migration stage and a test that opens the previous version's store (see `.claude/rules/data.md`) |
 | A field that is shared with the partner | `macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift`, then regenerate `macos/Config/CloudKitSchema.ckdb` (deployed to Production with the owner's go-ahead before a build that writes it ships) |
-| What a synced field means, or who may write it | raise the sync format in `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift` (see Data compatibility in `AGENTS.md`) |
+| What a synced field means, or who may write it | raise the sync format in `macos/MomentsCore/Sources/MomentsCore/Sync/SyncFormat.swift` (see `.claude/rules/data.md`) |
 | What goes into each person's own zone, and which spaces a record type may reach | `macos/MomentsCore/Sources/MomentsCore/Sync/OwnZoneScope.swift` |
 | A new file that keeps people's data (a store, a file beside it, a backup) | the file itself: a line `// high-risk: <what it keeps>`, so the PRs that change it run the whole UI suite (`scripts/check_high_risk.py`) |
 | A user-visible string | the view, then `scripts/add_translations.py` for German and Chinese; the words to use in `docs/design/copy.md` |
@@ -163,7 +163,7 @@ gets a row here (checked).
 ### How the checks work
 
 - `guard.yml` runs `scripts/check_docs.py` on every PR and on `main`, in about a second.
-  It fails when a current document (`AGENTS.md` and `docs/`) names a path, file or test that does not exist; when the CI table in `AGENTS.md` or a checked table in this file (directories, checks) no longer matches the repository; when the tempo or number tables in `docs/design/motion.md` no longer match the code (`MotionTempo.swift`, `Motion` in `Paper.swift`, `MotionTiming`, `RemovalMotion`, `ViewerZoomPath`, the paper plane); when the colour, type, corner or rule tables, the spacing steps or the named insets in `docs/design/ui.md` no longer match `Paper.swift` and `scripts/check_design.py`; or when a PR changes code that a document describes without changing that document (workflows: the CI section of `AGENTS.md`; the sharing lab: `docs/sharing-lab.md`; the tempos in `MotionTempo.swift`: `docs/design/motion.md`; `Paper.swift`: `docs/design/ui.md`).
+  It fails when a current document (`AGENTS.md`, `.claude/rules/` and `docs/`) names a path, file or test that does not exist; when the CI table in `AGENTS.md` or a checked table in this file (directories, checks) no longer matches the repository; when the tempo or number tables in `docs/design/motion.md` no longer match the code (`MotionTempo.swift`, `Motion` in `Paper.swift`, `MotionTiming`, `RemovalMotion`, `ViewerZoomPath`, the paper plane); when the colour, type, corner or rule tables, the spacing steps or the named insets in `docs/design/ui.md` no longer match `Paper.swift` and `scripts/check_design.py`; or when a PR changes code that a document describes without changing that document (workflows: the CI section of `AGENTS.md`; the sharing lab: `docs/sharing-lab.md`; the tempos in `MotionTempo.swift`: `docs/design/motion.md`; `Paper.swift`: `docs/design/ui.md`).
   If the document truly needs no change, add a line `Docs-not-needed: <reason>` to the PR description or to a commit message; editing the description runs the check again.
   This and the other guard checks read a commit message only while that commit's change is still in the PR (`scripts/pr_commits.py`): a branch used again after a squash merge keeps its old commits, and their reasons no longer count.
 - `guard.yml` also runs `scripts/check_design.py`, in about a second, on the Swift sources and String Catalogs.
@@ -183,10 +183,10 @@ gets a row here (checked).
 - The same checks hold in the iPhone app (`macos/Sources/MomentsPhone/`), outside its `Design/` folder, with three more (`ui-alert` outside `Design/`, the other two in every folder they name): an iPhone page (any folder but `App/` and `Debug/`) that imports SwiftData, CoreData, CloudKit or Photos, or uses a model context or container, `@Query`, a fetch descriptor or a CloudKit or Photos object (`phone-data`); a `UIAlertController` (`ui-alert`); and text written as a literal in `Text`, `Button`, `Label`, a navigation title and the like that its String Catalog (`macos/Sources/Moments/Resources/Localizable.xcstrings` by default, or the `<Name>.xcstrings` named by `table:` / `tableName:`) does not have as a key (`phone-copy`; `Text(verbatim:)` for text nobody reads).
   Colours are stopped in the iPhone's `Design/` folder too. iPhone sheets may use `PaperSheet` or the iPhone's `PhoneSheet` (`PhoneNavigationSheet` when its rows push subpages).
   `--update` refuses to list any iPhone case.
-- `guard.yml` also runs `scripts/check_tour.py`: a PR whose app files gain a `.sheet`, `.alert`, `.confirmationDialog`, `.popover`, `.contextMenu`, `Menu`, `.fileImporter`/`.fileExporter`, `.inspector`, `.fullScreenCover`, `ContentUnavailableView` or a new `struct …Screen`/`…Page` view (comments do not count) fails unless it also changes that app's release tour (`AGENTS.md`, UI; an iPhone file needs an iPhone tour file).
+- `guard.yml` also runs `scripts/check_tour.py`: a PR whose app files gain a `.sheet`, `.alert`, `.confirmationDialog`, `.popover`, `.contextMenu`, `Menu`, `.fileImporter`/`.fileExporter`, `.inspector`, `.fullScreenCover`, `ContentUnavailableView` or a new `struct …Screen`/`…Page` view (comments do not count) fails unless it also changes that app's release tour (`.claude/rules/ui.md`; an iPhone file needs an iPhone tour file).
   When no new stop is needed, a line `Tour-not-needed: <reason>` in the PR description or a commit message lets it through.
-  The same surfaces need an `Other-app:` line once that rule is on (`AGENTS.md`, iPhone).
-- `guard.yml` also runs `scripts/check_mockups.py`: the lists in `docs/design/approved/` stay well-formed (the files they cover, the tour stops and the tests they name exist; an `iphone-` list's stops are the iPhone tour's), and a PR that changes a file a list covers has the row-by-row comparison in its description (`AGENTS.md`, UI): a done row needs a screenshot, an untouched row its reason, and a changed or not-done row the owner's answer linked.
+  The same surfaces need an `Other-app:` line once that rule is on (`.claude/rules/ui.md`).
+- `guard.yml` also runs `scripts/check_mockups.py`: the lists in `docs/design/approved/` stay well-formed (the files they cover, the tour stops and the tests they name exist; an `iphone-` list's stops are the iPhone tour's), and a PR that changes a file a list covers has the row-by-row comparison in its description (`.claude/rules/ui.md`): a done row needs a screenshot, an untouched row its reason, and a changed or not-done row the owner's answer linked.
   When the PR changes those files without touching anything the owner approved, a line `Mockups-not-affected: <reason>` in the PR description or a commit message lets it through; dropping or rewriting a row needs `Approved-list-change: <link to the owner's answer>`.
 
 ## Test-only code inside the app
@@ -302,7 +302,7 @@ screens from here together with the shared app files listed in
 <!-- directories: . -->
 | Directory | What lives here |
 |---|---|
-| `.agents` | Antigravity coordinator rules (companion entrypoint to `AGENTS.md`) |
+| `.claude` | Rules for one area each, loaded with the files they cover (`.claude/rules/`), and the read-only reviewer and screenshot checker (`.claude/agents/`) |
 | `.github` | CI workflows and their shared setup actions (see CI in `AGENTS.md`) |
 | `demo` | The app's synthetic sample data |
 | `docs` | This map, design rules, the sharing lab and bilingual release notes (`docs/release-notes/`); `docs/archive/` keeps finished plans and records (history, never a reason to change code) |
@@ -322,7 +322,7 @@ screens from here together with the shared app files listed in
 
 ## What each flow sends off the device
 
-These are the owner's decisions, flow by flow; `AGENTS.md` (Privacy) holds the short form and the rules that hold for all of them.
+These are the owner's decisions, flow by flow; `.claude/rules/outgoing.md` holds the short form and `AGENTS.md` (Privacy) the rules that hold for all of them.
 Change one only with the owner's answer.
 
 - **What the app sends to an AI or any other third party** is the owner's decision, one flow at a time (the people's own iCloud and the partner are not third parties here).
@@ -395,7 +395,7 @@ Change one only with the owner's answer.
 
 ## High-risk files
 
-A change to one of these runs the whole UI suite (`AGENTS.md`, Verification).
+A change to one of these runs the whole UI suite (`.claude/rules/mac.md`).
 
 - A file says it is high-risk in a comment line of its own, `// high-risk: <what it keeps>` (`#` in scripts, `<!-- … -->` in plists), so the list moves with the files: stored data and its migrations (`Models.swift`, the frozen schemas, `AppIdentityMigration.swift`), the library's decisions and the files kept beside the store, sharing and the sync format (`Sharing/`, `MomentsCore` `Sync/`), backups, and the app's identity and signing (`Signing.xcconfig`, `Moments-Info.plist`, entitlements, `scripts/release_mac.sh`); `python3 scripts/check_high_risk.py list` shows them all.
   Any file declaring a SwiftData `@Model`, a version bump and the two CloudKit schema files (`macos/Config/CloudKitSchema.ckdb` and `CloudKitSchema.deployed.ckdb`, which cannot hold a comment and are listed in the script) count without a line.
@@ -412,24 +412,24 @@ A change to one of these runs the whole UI suite (`AGENTS.md`, Verification).
 
 ## How CI and releases work
 
-The rules are in `AGENTS.md` (CI, Merging, Releases); this is how the parts behave.
+The rules are in `AGENTS.md` (CI, Pull requests and merging), `.claude/rules/ci.md` and `.claude/rules/releases.md`; this is how the parts behave.
 
 ### Checks on GitHub
 
 - A new push cancels the older run of the same PR, so each PR head is checked once.
 - GitHub's merge queue waits only on the three required checks.
   The old `macci` self-hosted runner is gone; do not wait for or set up a self-hosted Mac runner.
-- `macos.yml`, `ui-tests.yml`, `ios.yml` and `main-batch.yml` have been disabled in Actions since 12-09: enable one before a manual run.
+- `macos.yml`, `ui-tests.yml`, `ios.yml` and `main-batch.yml` have been disabled in Actions since 12-09: only the owner asks for a manual run, and the workflow is enabled for it first.
   Their pull-request jobs (`pick`/`plan`, `passed`, `scripts/already_passed.py`) are still in the files but never start.
   Manual runs are never cancelled.
-- A quick UI probe in the virtual machine runs one test with `xcodebuild`'s `-only-testing:` (for example `MomentsUITests/MomentsUITests/testDoubleClickRenamesATripInPlace`); on a GitHub Mac, dispatch `ui-tests.yml` with `only_testing`.
+- A quick UI probe in the virtual machine runs one test with `xcodebuild`'s `-only-testing:` (for example `MomentsUITests/MomentsUITests/testDoubleClickRenamesATripInPlace`).
 - The log API returns only about the last 5,000 lines: look for the `FAILURES-BEGIN`/`FAILURES-END` block, and rerun a single test with `only_testing`.
   Artifact zips may fail to download.
 - GitHub's `macos-latest` compiles `AppIcon.icon` with Xcode 26, while `macos-15` leaves the icon out (`.github/actions/newest-xcode`).
 - **If `main-batch.yml` is turned back on**, `main` is checked in batches, not after every merge, on the files listed in `.github/ci-paths/`.
   Nobody is mailed when a batch fails (the bot starts it), so the `batch-checks` status on `main` is where a red batch shows.
   A red batch blocks further merges until it is located; when it died before any test ran or the failure is not reproducible, re-run its failed run once (as for a PR), and the next hourly check turns it green if the re-run passes.
-  Otherwise locate it: run the failing check on the merges in between, halving the range each time (dispatch on your own branch reset to that commit, or on the owner's Mac at night), then fix it in its own small PR.
+  Otherwise locate it: run the failing check on the merges in between, halving the range each time (on the owner's Mac), then fix it in its own small PR.
 - **What CI runs is pinned and read-only.**
   Every action from outside the repository is pinned to a commit, with its version beside it (`actions/checkout@<commit> # v4`); `.github/dependabot.yml` proposes newer ones once a month (Actions only): minor and patch versions in one PR, a new major version in its own, since it can need a newer runner on the owner's Mac.
   A workflow's token only reads the repository unless the workflow or one of its jobs asks for more in its own `permissions`: `main-batch.yml` starts the batch's runs and sets its status, the legacy runner-pick jobs (`pick` in `macos.yml` and `ios.yml`, `plan` in `ui-tests.yml`) still carry `actions: write` for `scripts/mac_pick.py`, and `release-mac.yml`'s `release` job creates or updates the GitHub Release and its assets.
