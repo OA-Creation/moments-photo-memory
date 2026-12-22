@@ -132,7 +132,8 @@ extension SyncTrouble {
 ///
 /// What could not be saved on this device is kept apart too, so that a
 /// problem that passes never hides it: a save that failed, until a save
-/// here goes through; something that came in and could not be put into the
+/// here goes through; the note of what is about to be sent, without which
+/// nothing new goes out, until that note is written; something that came in and could not be put into the
 /// library, until a later batch that came in is put in and saved.
 ///
 /// The most serious of all these shows (``SyncTrouble``'s order); of two
@@ -173,6 +174,8 @@ public struct SyncTroubleState: Equatable, Sendable {
     /// Something that came in could not be put into the library, and no
     /// batch that came in since was put in and saved.
     private var applyFailure: Report?
+    /// What must be on disk before changes go out could not be written.
+    private var sendRecordFailure: Report?
     /// The passes under way whose latest outcome was a failure (cleared if a
     /// later batch in the same pass answers cleanly).
     private var failing: Set<Pass> = []
@@ -210,7 +213,7 @@ public struct SyncTroubleState: Equatable, Sendable {
     }
 
     private var showing: Report? {
-        let local: [Report?] = [signedOutOfAccount, saveFailure, applyFailure]
+        let local: [Report?] = [signedOutOfAccount, saveFailure, applyFailure, sendRecordFailure]
         var candidates: [Report] = local.compactMap { (report: Report?) -> Report? in report }
         for byTrouble in reported.values {
             candidates.append(contentsOf: byTrouble.values)
@@ -224,8 +227,8 @@ public struct SyncTroubleState: Equatable, Sendable {
     }
 
     /// Whether the app should try a pass by itself now and then: something
-    /// a fetch reported, or no connection or a busy iCloud while sending,
-    /// which such a pass can end, also under a more serious problem that
+    /// a fetch reported, no connection or a busy iCloud while sending, or
+    /// changes held back because this device could not note them down, which such a pass can end, also under a more serious problem that
     /// shows. Not while this device is signed out, which waits for the
     /// person, nor for a change iCloud refused alone: only a later send
     /// ends that, and CloudKit sends what is left by itself.
@@ -234,7 +237,7 @@ public struct SyncTroubleState: Equatable, Sendable {
         let fetches: [SyncTrouble: Report] = reported[.fetch] ?? [:]
         let sends: [SyncTrouble: Report] = reported[.send] ?? [:]
         if fetches[.signedOut] != nil || sends[.signedOut] != nil { return false }
-        if !fetches.isEmpty { return true }
+        if !fetches.isEmpty || sendRecordFailure != nil { return true }
         return sends[.offline] != nil || sends[.busy] != nil
     }
 
@@ -329,6 +332,16 @@ public struct SyncTroubleState: Equatable, Sendable {
         saveFailure = nil
         if applied { applyFailure = nil }
         settle()
+    }
+
+    /// Whether changes wait because what must be on disk before they go out
+    /// could not be written (``SyncCoordinator/sendBlockedByDisk``). Other
+    /// saves here that go through say nothing about it. True when it changed.
+    public mutating func sendRecord(blocked: Bool, code: String? = nil) -> Bool {
+        guard blocked != (sendRecordFailure != nil) || sendRecordFailure?.code != code else { return false }
+        sendRecordFailure = blocked ? newReport(.notSavedHere, code: code, message: nil) : nil
+        settle()
+        return true
     }
 
     /// How long to wait before the next pass the app tries by itself, while
