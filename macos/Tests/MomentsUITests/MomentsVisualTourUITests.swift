@@ -80,7 +80,7 @@ final class MomentsVisualTourUITests: XCTestCase {
     }
 
     /// Recent couple rituals (CA1b): days-together capsule, Important Days sheet,
-    /// time capsule seal / 24-hour retract sheet, and open-letter reader sheet.
+    /// the ⋯ menu, the time capsule list, its seal sheet, and the letter reader.
     func test00bRecentCoupleRituals() {
         begin("00b", "最近：天数与时光胶囊", arguments: ["-MomentsCoupleRituals", "YES", "-MomentsUITestCoupleRitualsSeed"])
         guard find("recent.daysTogether", timeout: 20) != nil else {
@@ -102,16 +102,37 @@ final class MomentsVisualTourUITests: XCTestCase {
             }
         }
 
-        if let compose = find("recent.capsule.compose", timeout: 4) {
-            compose.click()
-            if find("capsule.seal.sheet", timeout: 5) != nil {
-                settle(0.6)
-                shot("03", "封进时光胶囊弹窗")
-                escape()
-                settle(0.4)
+        if let more = find("recent.more", timeout: 4) {
+            more.click()
+            if let item = find("recent.more.capsules", timeout: 5) {
+                settle(0.3)
+                shot("05", "最近「⋯」菜单")
+                item.click()
+                if find("capsules.list.sheet", timeout: 5) != nil {
+                    settle(0.6)
+                    shot("06", "时光胶囊列表")
+                    if let compose = find("recent.capsules.compose", timeout: 4) {
+                        compose.click()
+                        if find("capsule.seal.sheet", timeout: 5) != nil {
+                            settle(0.6)
+                            shot("03", "封进时光胶囊弹窗")
+                            escape()
+                            settle(0.4)
+                        } else {
+                            missing("03", "封进时光胶囊弹窗", "列表里点封进时光胶囊没有弹出封存页")
+                        }
+                    }
+                    find("capsules.list.close", timeout: 4)?.click()
+                    settle(0.4)
+                } else {
+                    missing("06", "时光胶囊列表", "菜单里点「时光胶囊」没有打开列表")
+                }
             } else {
-                missing("03", "封进时光胶囊弹窗", "点封进时光胶囊没有弹出封存页")
+                missing("05", "最近「⋯」菜单", "点「⋯」没有出菜单")
+                escape()
             }
+        } else {
+            missing("05", "最近「⋯」菜单", "「最近」右上角没有「⋯」")
         }
 
         if let openDue = find("recent.todayCapsule.open", timeout: 4) {
