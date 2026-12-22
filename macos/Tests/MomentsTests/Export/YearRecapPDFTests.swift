@@ -195,9 +195,10 @@ final class YearRecapPDFTests: XCTestCase {
         XCTAssertEqual(monthPlan.document.days.map(\.id), ["month-2026-2", "month-2026-10"])
         XCTAssertTrue(monthPlan.pages.contains { page in page.pieces.contains { if case .routeMap = $0.content { return true }; return false } })
         assertPagesWithinBounds(monthPlan.pages, metrics: monthPlan.metrics)
-        let february = try XCTUnwrap(monthPlan.pages.firstIndex { $0.photoIDs.contains("feb-1") && $0.text.contains("February") })
+        let february = try XCTUnwrap(monthPlan.pages.firstIndex { $0.text.contains("February") })
         XCTAssertFalse(february.isMultiple(of: 2))
-        XCTAssertTrue(monthPlan.pages[february + 1].text.contains("October"))
+        XCTAssertEqual(monthPlan.pages[february + 1].photoIDs, ["feb-1"])
+        XCTAssertTrue(monthPlan.pages[february + 2].text.contains("October"))
 
         // Turning off footprints summary removes both chapterMemories and route map.
         var noFootprints = onlyMonths
@@ -888,7 +889,12 @@ final class YearRecapPDFTests: XCTestCase {
                     XCTAssertEqual(page.pieces.count, 1)
                     continue
                 }
-                XCTAssertTrue(bounds.contains(piece.frame), "Piece \(piece.frame) escaped page bounds \(bounds)", file: file, line: line)
+                // A large sideways photo spans the paper, above the footer.
+                if case .photo(_, false) = piece.content, piece.frame.x == 0, piece.frame.width == metrics.pageWidth {
+                    XCTAssertTrue(piece.frame.y >= 0 && piece.frame.maxY <= bounds.maxY, file: file, line: line)
+                } else {
+                    XCTAssertTrue(bounds.contains(piece.frame), "Piece \(piece.frame) escaped page bounds \(bounds)", file: file, line: line)
+                }
                 for other in page.pieces[(i + 1)...] {
                     XCTAssertFalse(piece.frame.intersects(other.frame), "Overlapping pieces \(piece.frame) and \(other.frame)", file: file, line: line)
                 }

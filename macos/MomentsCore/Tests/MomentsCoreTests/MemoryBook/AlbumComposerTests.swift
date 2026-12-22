@@ -134,6 +134,15 @@ final class AlbumComposerTests: XCTestCase {
         XCTAssertFalse(blank.contains { if case .text = $0.content { return true }; return false })
     }
 
+    func testAPageIsFilledOnlyWhenNoKnownFaceIsCut() {
+        let page = CoverCrop.Size(width: 419.53, height: 595.28), photo = CoverCrop.Size(width: 0.85, height: 1)
+        func face(_ x: Double) -> CoverCrop.Rect { CoverCrop.Rect(x: x, y: 0.3, width: 0.1, height: 0.1) }
+        XCTAssertFalse(CoverCrop.cutsFace([], imageSize: photo, boxSize: page))
+        XCTAssertFalse(CoverCrop.cutsFace([face(0)], imageSize: photo, boxSize: page))
+        XCTAssertFalse(CoverCrop.cutsFace([face(0.2), face(0.7)], imageSize: photo, boxSize: page))
+        XCTAssertTrue(CoverCrop.cutsFace([face(0), face(0.9)], imageSize: photo, boxSize: page))
+    }
+
     func testAThousandPhotosWithWords() {
         let month = (0..<84).map { Shot(ratio: $0 % 3 == 0 ? 0.7 : 1.5, own: $0 % 7 * 30, theirs: $0 % 11) }
         let start = ContinuousClock.now
