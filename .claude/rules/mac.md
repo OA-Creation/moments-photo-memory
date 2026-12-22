@@ -12,8 +12,8 @@ paths:
 Everything that needs macOS runs here, not on GitHub's Macs: builds, unit tests, simulator tests, UI tests, timing.
 A session that runs anything on this Mac reads this file first.
 
-- Work in a separate `git worktree`, never in the main clone, with build products in a `.noindex` folder inside the worktree.
-  Queue every build and test through `mac-ci-turn`, at most 3 heavy tasks at a time:
+- Keep build products in a `.noindex` folder inside your worktree.
+  Queue every build and test through `mac-ci-turn`:
 
 | What | Command |
 |---|---|
@@ -35,7 +35,7 @@ A session that runs anything on this Mac reads this file first.
 Every Swift change gets these on its final commit:
 
 - The Mac build, `MomentsTests` and `MomentsCore`; the iPhone build when `scripts/check_ios_shared.sh --needed` asks for it (`.claude/rules/iphone.md`), and the iPhone unit and UI tests for changes that touch the iPhone app.
-  It runs once, on the final commit after the review's fixes, not on every small push; several small topics may share a run, reported per commit.
+  Several small topics may share a run, reported per commit.
   UI tests: the core list in `scripts/ui_core_tests.txt` when the change touches anything a window shows; the **whole suite** when it is high-risk (`python3 scripts/check_high_risk.py changes origin/main HEAD` prints why) or changes the UI tests, that list or `ui-tests.yml` (not when the only test files it changes are the page probe or the release tour).
   Two-person sharing is checked only with the sharing lab (`scripts/sharing_lab.py`, `docs/sharing-lab.md`) and its own test accounts, against CloudKit's development environment.
   The report names the commit, each command, and pass or fail with the failing tests.
