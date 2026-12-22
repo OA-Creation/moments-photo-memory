@@ -3287,6 +3287,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
         guard syncEngine === engine else { return nil }
+        return nextRecordZoneChangeBatch(scope: context.options.scope)
+    }
+
+    // CloudKit constructs SendChangesContext. The fake backend supplies the scope directly.
+    func nextRecordZoneChangeBatch(scope: CKSyncEngine.SendChangesOptions.Scope) -> CKSyncEngine.RecordZoneChangeBatch? {
         if let sharedSlot { scheduleOwnerExitRetry(for: sharedSlot) }
         let now = Date.now
         // When iCloud storage is full, hold saves back but still allow deletes
@@ -3295,8 +3300,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
         for slot in slots {
             guard slot.formats?.needsUpdate != true else { continue }
-            guard Self.sendScope(context.options.scope, allows: slot.zoneID) else { continue }
-            if let batch = buildBatch(for: slot, now: now, syncEngine: syncEngine, deletesOnly: deletesOnly) {
+            guard Self.sendScope(scope, allows: slot.zoneID) else { continue }
+            if let batch = buildBatch(for: slot, now: now, syncEngine: engine, deletesOnly: deletesOnly) {
                 return batch
             }
         }
@@ -3323,7 +3328,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func buildBatch(
         for slot: ZoneSlot,
         now: Date,
-        syncEngine: CKSyncEngine,
+        syncEngine: CKSyncEngine?,
         deletesOnly: Bool = false
     ) -> CKSyncEngine.RecordZoneChangeBatch? {
         let built = encodeNextBatch(for: slot, now: now, syncEngine: syncEngine, deletesOnly: deletesOnly)
