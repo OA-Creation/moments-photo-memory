@@ -3042,6 +3042,13 @@ public final class SyncCoordinator {
             mergeBase = server
             localEdit = mine
         }
+        // Words can reach the phone's library without being queued here (the
+        // phone's rule holds them back), so a zone's first copy of them can
+        // be older than what is here.
+        if isPhoneMode, base == nil, !catchingUp, localEdit == nil, pending.pending(key) == nil,
+           let mine = local.record(for: key), accounts.canEdit(mine), Self.changedLater(mine, than: server) {
+            localEdit = mine
+        }
         if ownFirstSave, scopeKeys?.contains(key) == false { recoveredFirstSaves.insert(key) }
         state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
         if staysSetAside(server) { return nil }
