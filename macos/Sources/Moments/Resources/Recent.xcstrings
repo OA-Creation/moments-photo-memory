@@ -607,6 +607,28 @@
         }
       }
     },
+    "About a chapter" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zu einem Kapitel"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "About a chapter"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关于哪个篇章"
+          }
+        }
+      }
+    },
     "Add Day" : {
       "localizations" : {
         "de" : {
@@ -3189,6 +3211,28 @@
         }
       }
     },
+    "None" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keins"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "None"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不选"
+          }
+        }
+      }
+    },
     "Not added to chapters" : {
       "localizations" : {
         "de" : {
@@ -3251,6 +3295,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "默认关闭 · 仅在这台 Mac 本机提醒"
+          }
+        }
+      }
+    },
+    "On the day you open the letter, you can go straight to this chapter." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Am Öffnungstag kommt ihr vom Brief direkt zu diesem Kapitel."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On the day you open the letter, you can go straight to this chapter."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拆信那天，可以从信里直接翻到这个篇章。"
           }
         }
       }
@@ -3387,6 +3453,28 @@
         }
       }
     },
+    "Only shared chapters are listed, so your partner can open it too." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hier stehen nur gemeinsame Kapitel, damit dein Partner es auch öffnen kann."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only shared chapters are listed, so your partner can open it too."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这里只列结伴的篇章，对方拆开时也能翻到。"
+          }
+        }
+      }
+    },
     "Only the first 9 photos are included." : {
       "localizations" : {
         "de" : {
@@ -3448,7 +3536,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开对应篇章"
+            "value" : "打开篇章"
           }
         }
       }
@@ -4351,6 +4439,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索城市或地方"
+          }
+        }
+      }
+    },
+    "Search chapters" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kapitel suchen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search chapters"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索篇章"
           }
         }
       }
