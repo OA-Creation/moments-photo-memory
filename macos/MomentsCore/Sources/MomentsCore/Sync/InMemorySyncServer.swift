@@ -233,6 +233,7 @@ public final class InMemorySyncDriver {
                                          systemFields: current?.fields)
             }
         }
+        coordinator.librarySaved()
         while !coordinator.pending.isEmpty && rounds < 50 && !storageHold.holds(now: now) {
             rounds += 1
             let batch = coordinator.outgoingBatch(now: now)

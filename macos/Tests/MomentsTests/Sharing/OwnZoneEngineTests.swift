@@ -2838,6 +2838,29 @@ final class OwnZoneEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// Changed on another device before it was read: the library on disk has
+    /// the new words before the zone's copy is queued to leave.
+    @MainActor
+    func testExitReadSavesAChangeFromElsewhereBeforeRemovingIt() async throws {
+        let (engine, fake, coordinator, key, record) = try await makeUnresolvedExit()
+        let container = try XCTUnwrap(containers.last)
+        let photo = MediaItem(id: "exit-photo-0", captureDate: t0, width: 100, height: 100, title: "", updatedAt: t0)
+        container.mainContext.insert(photo)
+        try container.mainContext.save()
+        record["text"] = "other device" as NSString
+        fake.seedRecord(record)
+        let scheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(scheduled)
+        await engine.testRunOwnerExitRetryNow()
+        let reader = ModelContext(container)
+        XCTAssertEqual(try reader.fetch(FetchDescriptor<Memory>()).map(\.text), ["other device"])
+        XCTAssertEqual(try reader.fetch(FetchDescriptor<MemoryRevision>()).map(\.text), ["shared exit"])
+        XCTAssertTrue(coordinator.unresolvedExitReads().isEmpty)
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).contains(key))
+        XCTAssertEqual(fake.records(in: record.recordID.zoneID).count, 1)
+        await engine.stop()
+    }
+
     @MainActor
     func testOwnerExitRateLimitHonorsRetryAfterWithoutImmediateRetry() async throws {
         let (engine, fake, coordinator, _, _) = try await makeUnresolvedExit()

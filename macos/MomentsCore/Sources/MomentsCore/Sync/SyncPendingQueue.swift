@@ -40,6 +40,7 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
 
         // A retry can read a new payload even under the same queue sequence.
         // Keep distinct earlier versions, never the words or asset bytes.
+        // After the record left the share, also those merged in from elsewhere.
         struct Version: Hashable, Sendable, Codable {
             let anchor: SyncRecordKey?
             let digest: UInt64
@@ -58,6 +59,11 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
         func matches(anchor: SyncRecordKey?, digest: UInt64) -> Bool {
             (self.anchor == anchor && self.digest == digest)
                 || earlier?.contains(Version(anchor: anchor, digest: digest)) == true
+        }
+
+        /// Whether a version this Mac knows hangs off `anchor`.
+        func knows(anchor: SyncRecordKey?) -> Bool {
+            self.anchor == anchor || earlier?.contains(where: { $0.anchor == anchor }) == true
         }
     }
     var exitedWrites: [SyncRecordKey: FirstWrite]?

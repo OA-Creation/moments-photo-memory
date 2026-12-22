@@ -422,7 +422,10 @@ final class OwnerScopeRestartTests: XCTestCase {
         }
     }
 
-    func testAnotherDevicesVersionIsNeverRemoved() throws {
+    /// Changed on another device while the answer was missing: the library
+    /// takes that version in, and only then does it leave the zone, as when
+    /// the fetch comes before the scope pass.
+    func testAnotherDevicesVersionIsMergedHereThenRemoved() throws {
         for snapshot in [false, true] {
             server = InMemorySyncServer()
             let (device, fetches) = try reopenAfterLostAnswer(draft, snapshot: snapshot)
@@ -439,8 +442,8 @@ final class OwnerScopeRestartTests: XCTestCase {
                 fetches.sync()
                 resolve(device, trips: [], snapshot: snapshot)
             }
-            XCTAssertTrue(server.records(of: .memory).contains { $0.string("text") == "from the other Mac" },
-                          "snapshot \(snapshot)")
+            XCTAssertFalse(inZone(draft.key), "snapshot \(snapshot)")
+            XCTAssertEqual(device.text(of: draft.id), "from the other Mac", "snapshot \(snapshot)")
         }
     }
 

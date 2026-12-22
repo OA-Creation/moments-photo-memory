@@ -387,6 +387,9 @@ public final class SyncCoordinator {
         }
     }
     private var removedWrites: [SyncRecordKey: RemovedWrite] = [:]
+    // Versions from elsewhere merged into the library on their way out of
+    // the share. They leave the zone only once ``librarySaved()`` says so.
+    private var unsavedExitMerges: [SyncRecordKey: SyncPendingQueue.FirstWrite.Version] = [:]
     private var exitedSaves: [SyncRecordKey: SyncPendingQueue.FirstWrite] {
         get { ownerShare ? pending.exitedWrites ?? [:] : [:] }
         set {
@@ -462,17 +465,18 @@ public final class SyncCoordinator {
     }
 
     /// A fresh parent in the remaining selection supersedes the exit.
-    /// An unknown destination or a different version is not proof that
-    /// this Mac's first write landed. Hold it until scope resolves it.
-    private func settleExit(_ server: SyncRecord) -> Bool {
+    /// An unknown destination is held until scope resolves it: a scope pass
+    /// does, and brings what is ``usedByOthersPhotos(sharedTrips:)``. A
+    /// version changed elsewhere is merged into the library first and leaves
+    /// once that is saved.
+    private func settleExit(_ server: SyncRecord, inPassWith used: Set<SyncRecordKey>? = nil) -> Bool {
         let key = server.key
         guard let sent = exitedSaves[key] else { return false }
         let anchors = anchorKeys(of: server)
         // The old trip can still be selected after the local photo moved
         // away. Only a destination we never sent proves a remote move.
         let destination = anchors.first
-        let changedParent = destination != sent.anchor
-            && sent.earlier?.contains(where: { $0.anchor == destination }) != true
+        let changedParent = !sent.knows(anchor: destination)
         let editable = accounts.canEdit(server) && !isOnOthersPhoto(server)
         // The server and the owner may both have moved this photo since
         // dispatch. Resolve tripID before letting a fetch restore membership,
@@ -490,12 +494,130 @@ public final class SyncCoordinator {
         }
         let echo = scopeKeys != nil && editable && sent.removalRefused != true
             && sent.matches(anchor: destination, digest: Self.comparableDigest(SyncSchema.sanitized(server)))
-        if !echo {
+        if !echo || used?.contains(key) == true {
             if pending.pending(key)?.operation == .delete { discardPending(key) }
+            let unplaced = changedParent && !(used != nil && isOutsideTheShare(destination))
+            if !echo, !unplaced { mergeExit(server, sent: sent) }
         } else if pending.pending(key) == nil {
-            enqueuePendingDelete(key)
+            if used == nil, Self.pulledInTypes.contains(key.type) {
+                // ``librarySaved()`` looks at the other person's photos once
+                // for all of them, not once per record.
+                unsavedExitMerges[key] = exitVersion(server)
+            } else {
+                enqueuePendingDelete(key)
+            }
         }
         return true
+    }
+
+    private func exitVersion(_ record: SyncRecord) -> SyncPendingQueue.FirstWrite.Version {
+        .init(anchor: anchorKeys(of: record).first, digest: Self.comparableDigest(SyncSchema.sanitized(record)))
+    }
+
+    /// Whether a record changed elsewhere may be merged here and then leave
+    /// the zone: this person may change it, the library still has it (when
+    /// deleted here, the zone may hold the only copy of someone's words),
+    /// and it is not the other person's photo or anything on one.
+    private func canMergeExit(_ server: SyncRecord) -> Bool {
+        let key = server.key
+        guard scopeKeys?.contains(key) == false, exitedSaves[key]?.removalRefused != true, !isIgnored(key),
+              accounts.canEdit(server), !isOnOthersPhoto(server),
+              let mine = local.record(for: key), accounts.canEdit(mine),
+              !lostWhatItHangsOff(server, isHere: { local.record(for: $0) != nil }) else { return false }
+        // Their photo may not be fetched yet: go by the copy here too.
+        guard let photo = photoKey(of: server), !state.hasBase(for: photo),
+              let owner = local.record(for: photo)?.fields["ownerAccountID"]?.stringValue else { return true }
+        return accounts.role(of: owner) == .me
+    }
+
+    /// Takes a version changed elsewhere into the library. There is no
+    /// common version to compare with, and sent does not mean stored: the
+    /// zone may have refused the words here because it had others. A copy
+    /// unchanged since it was sent is replaced whole unless it is the later
+    /// one, otherwise the later change wins. Words that lose are always kept
+    /// as an earlier version. A record only this Mac moved stays where it is
+    /// here: another change elsewhere does not bring it back into the share.
+    private func mergeExit(_ server: SyncRecord, sent: SyncPendingQueue.FirstWrite) {
+        let key = server.key
+        unsavedExitMerges[key] = nil
+        guard canMergeExit(server), let mine = local.record(for: key) else { return }
+        // A file that could not be stored here arrives as a missing field.
+        guard !key.type.spec.fields.contains(where: {
+            $0.kind == .asset && server.fields[$0.name] == nil && mine.fields[$0.name] != nil
+        }) else { return }
+        let theirs = exitVersion(server), ours = exitVersion(mine)
+        if ours != theirs {
+            var result = server
+            var kept: [SyncRecord] = []
+            if !sent.matches(anchor: ours.anchor, digest: ours.digest) || Self.changedLater(mine, than: server) {
+                let merge = merged(base: nil, local: mine, server: server)
+                kept = merge.keptRevisions
+                result = merge.merged
+            } else {
+                for field in key.type.spec.fields where field.isAuthoredText {
+                    guard let text = mine.string(field.name), !text.isEmpty, text != server.string(field.name) else { continue }
+                    kept.append(SyncMerger.keptRevision(of: mine, text: text))
+                }
+            }
+            if theirs.anchor != ours.anchor, sent.knows(anchor: theirs.anchor) {
+                for name in key.type == .mediaItem ? ["tripID"] : ["mediaID", "memoryID"] {
+                    result.fields[name] = mine.fields[name]
+                }
+            }
+            // The words that lose come first: without them, nothing changes.
+            for revision in kept where local.record(for: revision.key) == nil {
+                guard local.applyCheckingPresence(revision) else { return }
+            }
+            if exitVersion(result) != ours, !local.applyCheckingPresence(result) { return }
+        }
+        unsavedExitMerges[key] = theirs
+    }
+
+    /// The library is on disk: what ``mergeExit(_:sent:)`` took in may now
+    /// leave the zone. The version counts as one this Mac knows from here on,
+    /// also after a restart, so reading it again changes nothing here.
+    /// Call right after every successful save, before ``flush(force:)``.
+    public func librarySaved() {
+        guard !unsavedExitMerges.isEmpty else { return }
+        let merges = unsavedExitMerges
+        unsavedExitMerges.removeAll()
+        let used = usedByOthersPhotos(ifAnyOf: merges.keys)
+        for (key, version) in merges {
+            guard var sent = exitedSaves[key], let server = state.base(for: key), version == exitVersion(server) else { continue }
+            if !sent.matches(anchor: version.anchor, digest: version.digest) {
+                guard canMergeExit(server) else { continue }
+                sent.earlier = (sent.earlier ?? []).union([version])
+                exitedSaves[key] = sent
+            }
+            if pending.pending(key) == nil, scopeKeys?.contains(key) == false, sent.removalRefused != true, !used.contains(key) {
+                enqueuePendingDelete(key)
+            }
+        }
+    }
+
+    /// A parent this Mac knows and does not share, or none at all.
+    private func isOutsideTheShare(_ parent: SyncRecordKey?) -> Bool {
+        guard let parent else { return true }
+        return local.record(for: parent) != nil && scopeKeys?.contains(parent) == false
+    }
+
+    /// Reads every zone record, so callers do it once per round, and only
+    /// when a place, tag or chapter is among `keys`.
+    private func usedByOthersPhotos(ifAnyOf keys: some Sequence<SyncRecordKey>) -> Set<SyncRecordKey> {
+        guard let scopeKeys, keys.contains(where: { Self.pulledInTypes.contains($0.type) }) else { return [] }
+        return usedByOthersPhotos(sharedTrips: Set(scopeKeys.filter { $0.type == .trip }.map(\.id)))
+    }
+
+    /// The places, tags and chapters that the other person's photos still in
+    /// a shared trip point at. They stay in the zone.
+    private func usedByOthersPhotos(sharedTrips: Set<String>) -> Set<SyncRecordKey> {
+        var used = Set<SyncRecordKey>()
+        guard !scaleEnabled || state.hasNonLocalMedia else { return used }
+        for key in orderedBaseKeys() {
+            guard let base = state.base(for: key), hangsOffOthersPhotoStillShared(base, sharedTrips: sharedTrips) else { continue }
+            used.formUnion(pointedAt(by: base))
+        }
+        return used
     }
 
     /// A token may already have advanced past an unacknowledged save.
@@ -531,13 +653,18 @@ public final class SyncCoordinator {
         }
         guard formats?.admits(record) != false else { return }
         let server = accounts.fromWire(decodeID(record))
-        // Never apply a point read to the library, or remove a different
-        // writer's version or a photo that has moved to another trip.
-        guard server.key == key, accounts.canEdit(server), !isOnOthersPhoto(server),
-              write.matches(anchor: anchorKeys(of: server).first,
-                            digest: Self.comparableDigest(SyncSchema.sanitized(server))) else { return }
+        // Never remove a different writer's version or a photo that has
+        // moved to another trip.
+        guard server.key == key, accounts.canEdit(server), !isOnOthersPhoto(server) else { return }
+        let anchor = anchorKeys(of: server).first
+        if !write.matches(anchor: anchor, digest: Self.comparableDigest(SyncSchema.sanitized(server))) {
+            // Changed elsewhere since. A point read does not bring files,
+            // so a record that carries one is left to a fetch.
+            guard write.knows(anchor: anchor),
+                  !key.type.spec.fields.contains(where: { $0.kind == .asset }), canMergeExit(server) else { return }
+        }
         state.setBase(server, recordName: read.recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
-        enqueuePendingDelete(key)
+        _ = settleExit(server)
     }
 
     /// The zone's copy of a record deleted here before its first save was
@@ -636,6 +763,7 @@ public final class SyncCoordinator {
         firstSaves.removeAll()
         recoveredFirstSaves.removeAll()
         removedWrites.removeAll()
+        unsavedExitMerges.removeAll()
         if let removalWriter {
             removalWriter.resetRemovalEvidence()
             updateRemovalLinks(.init(epoch: 0, byTrip: [:]))
@@ -1501,11 +1629,12 @@ public final class SyncCoordinator {
         scopeKeys = keys
         sharedKeys = keys.union(unplaced)
         let diff = SharingScopeResolver.difference(old: oldScope, new: keys)
+        let usedByOthers = usedByOthersPhotos(ifAnyOf: exitedSaves.keys)
         for (key, sent) in exitedSaves {
             if keys.contains(key) {
                 exitedSaves[key] = nil
                 if !state.hasBase(for: key) { firstSaves[key] = sent }
-            } else if let server = state.base(for: key), !settleExit(server) {
+            } else if let server = state.base(for: key), !settleExit(server, inPassWith: usedByOthers) {
                 // A deferred destination is now known to be shared.
                 local.apply(server)
                 appliedMoves.insert(key)
@@ -1578,13 +1707,7 @@ public final class SyncCoordinator {
             // What the other person's photos still in a shared trip point at
             // (their places, tags and chapters) stays in the zone, even when
             // this Mac's copy of the photo is gone.
-            var stillUsed = Set<SyncRecordKey>()
-            if !scaleEnabled || state.hasNonLocalMedia {
-                for key in orderedBaseKeys() {
-                    guard let base = state.base(for: key), hangsOffOthersPhotoStillShared(base, sharedTrips: sharedTrips) else { continue }
-                    stillUsed.formUnion(pointedAt(by: base))
-                }
-            }
+            let stillUsed = usedByOthersPhotos(sharedTrips: sharedTrips)
             // What left the scope, and the other person's photos with what
             // hangs off them, which follow the trip they are in whether or
             // not a scope here placed them.
@@ -2259,13 +2382,14 @@ public final class SyncCoordinator {
         return seed.subtracting(protected)
     }
 
+    private static let pulledInTypes: Set<SyncRecordType> = [.place, .tag, .userGroup]
+
     /// The places (with the places they lie in), tags and chapters a zone
     /// record points at.
     private func pointedAt(by record: SyncRecord) -> Set<SyncRecordKey> {
-        let pulledIn: Set<SyncRecordType> = [.place, .tag, .userGroup]
         var found = Set<SyncRecordKey>()
         for field in record.type.spec.references {
-            guard let target = field.target, pulledIn.contains(target),
+            guard let target = field.target, Self.pulledInTypes.contains(target),
                   let id = ref(record, field.name) else { continue }
             var next: SyncRecordKey? = SyncRecordKey(target, id)
             while let current = next, found.insert(current).inserted {

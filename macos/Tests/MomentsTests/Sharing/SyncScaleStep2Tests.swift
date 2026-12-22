@@ -549,6 +549,39 @@ final class SyncScaleStep2Tests: XCTestCase {
         XCTAssertEqual(storeOn.recordLookupCount - beforeConditional, 2)
     }
 
+    /// A row that was already here says nothing about a write that failed: a
+    /// caller that takes the zone's copy away would lose the new words.
+    func testApplyCheckingPresenceIsFalseWhenAChangeToAnExistingRowFails() throws {
+        struct SyntheticApplyError: Error {}
+        for scaleOn in [false, true] {
+            let store = SwiftDataSyncStore(
+                context: ModelContext(try makeInMemoryContainer()),
+                accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+                orphans: SyncOrphanLinks(file: nil),
+                coupleRitualsEnabled: { true },
+                scaleEnabled: { scaleOn }
+            )
+            let milestone = SyncRecord(type: .milestoneDate, id: "ms-apply", fields: [
+                "title": .string("Old"), "kindRaw": .string("anniversary"), "dayKey": .string("2022-06-15"),
+                "repeatsYearly": .bool(true), "createdByAccountID": .string(partnerAccount),
+                "createdAt": .date(t0), "updatedAt": .date(t0)
+            ])
+            let trip = SyncRecord(type: .trip, id: "t-apply", fields: ["name": .string("Old"), "updatedAt": .date(t0)])
+            for (old, field) in [(milestone, "title"), (trip, "name")] {
+                XCTAssertTrue(store.applyCheckingPresence(old), "\(old.type), scale \(scaleOn)")
+                var changed = old
+                changed[field] = .string("New")
+                changed["updatedAt"] = .date(t0.addingTimeInterval(60))
+                store.injectApplyError = { SyntheticApplyError() }
+                XCTAssertFalse(store.applyCheckingPresence(changed), "\(old.type), scale \(scaleOn)")
+                store.injectApplyError = nil
+                XCTAssertEqual(store.record(for: old.key)?.string(field), "Old", "\(old.type), scale \(scaleOn)")
+                XCTAssertTrue(store.applyCheckingPresence(changed), "\(old.type), scale \(scaleOn)")
+                XCTAssertEqual(store.record(for: old.key)?.string(field), "New", "\(old.type), scale \(scaleOn)")
+            }
+        }
+    }
+
     // MARK: 6. SyncLibrarySnapshot.resolveKeys avoids ordered() rebuild when scale ON
 
     func testSyncLibrarySnapshotResolveKeysSkipsOrderedRebuildWhenScaleOn() throws {
