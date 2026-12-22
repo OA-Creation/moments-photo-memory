@@ -47,7 +47,7 @@ Moments is a private app for two people to organize photos, places and shared me
 - Never invent a product-level acceptance threshold (for example a performance target). Propose one with evidence and let the owner confirm it.
 - A feature that is unfinished or not yet decided stays behind a flag that is off; once it is decided, finished and tested it is on by default.
 - If a request can be read two ways, start on the most likely reading and say which one you chose.
-- Release tags, publishing, and any external write need explicit owner approval. Preserve originals and unrelated work.
+- Release tags, publishing, and any external write need explicit owner approval. Preserve originals and unrelated work; start file organization read-only.
 - Reply to the owner in concise Chinese: lead with the outcome, then what is done, in progress, and waiting on them. Keep long material in a file.
 
 ## Privacy (hard rules)

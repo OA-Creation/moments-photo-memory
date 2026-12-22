@@ -6,6 +6,7 @@ paths:
   - "macos/MomentsCore/**"
   - "macos/Tests/MomentsPhoneTests/**"
   - "macos/Tests/MomentsPhoneUITests/**"
+  - "macos/Sources/Moments/**/*.swift"
   - "macos/ios-shared-sources.txt"
   - "macos/project.yml"
   - "docs/design/approved/iphone-*.md"

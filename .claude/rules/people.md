@@ -1,6 +1,6 @@
 ---
 paths:
-  - "macos/Sources/Moments/{People,Stacks,Import,Film,Library}/**"
+  - "macos/Sources/Moments/{People,Corrections,Stacks,Import,Film,Library}/**"
   - "macos/Sources/MomentsPhone/**"
   - "macos/MomentsCore/**/{People,Media,MemoryBook,Film,Import}/**"
 ---

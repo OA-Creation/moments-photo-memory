@@ -1,10 +1,9 @@
 ---
 paths:
-  - "macos/Sources/Moments/*.swift"
-  - "macos/Sources/Moments/{Sharing,Backup,Decisions,Import,Export,Library,Memories,Notes,People,Places,Stacks,Timeline,Translation,Voice,Weather,Footprints}/**"
-  - "macos/Sources/MomentsPhone/App/**"
+  - "macos/Sources/Moments/**/*.swift"
+  - "macos/Sources/MomentsPhone/**/*.swift"
   - "macos/Sources/MomentsShareExtension/**"
-  - "macos/MomentsCore/**/{Sync,Sharing,SharingLab,Backup}/**"
+  - "macos/MomentsCore/**/{Sync,Sharing,SharingLab,Backup,Film}/**"
   - "macos/Config/**"
   - "scripts/cloudkit_schema.py"
   - "scripts/sharing_lab.py"

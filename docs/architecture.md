@@ -163,7 +163,7 @@ gets a row here (checked).
 ### How the checks work
 
 - `guard.yml` runs `scripts/check_docs.py` on every PR and on `main`, in about a second.
-  It fails when a current document (`AGENTS.md` and `docs/`) names a path, file or test that does not exist; when the CI table in `AGENTS.md` or a checked table in this file (directories, checks) no longer matches the repository; when the tempo or number tables in `docs/design/motion.md` no longer match the code (`MotionTempo.swift`, `Motion` in `Paper.swift`, `MotionTiming`, `RemovalMotion`, `ViewerZoomPath`, the paper plane); when the colour, type, corner or rule tables, the spacing steps or the named insets in `docs/design/ui.md` no longer match `Paper.swift` and `scripts/check_design.py`; or when a PR changes code that a document describes without changing that document (workflows: the CI section of `AGENTS.md`; the sharing lab: `docs/sharing-lab.md`; the tempos in `MotionTempo.swift`: `docs/design/motion.md`; `Paper.swift`: `docs/design/ui.md`).
+  It fails when a current document (`AGENTS.md`, `.claude/rules/` and `docs/`) names a path, file or test that does not exist; when the CI table in `AGENTS.md` or a checked table in this file (directories, checks) no longer matches the repository; when the tempo or number tables in `docs/design/motion.md` no longer match the code (`MotionTempo.swift`, `Motion` in `Paper.swift`, `MotionTiming`, `RemovalMotion`, `ViewerZoomPath`, the paper plane); when the colour, type, corner or rule tables, the spacing steps or the named insets in `docs/design/ui.md` no longer match `Paper.swift` and `scripts/check_design.py`; or when a PR changes code that a document describes without changing that document (workflows: the CI section of `AGENTS.md`; the sharing lab: `docs/sharing-lab.md`; the tempos in `MotionTempo.swift`: `docs/design/motion.md`; `Paper.swift`: `docs/design/ui.md`).
   If the document truly needs no change, add a line `Docs-not-needed: <reason>` to the PR description or to a commit message; editing the description runs the check again.
   This and the other guard checks read a commit message only while that commit's change is still in the PR (`scripts/pr_commits.py`): a branch used again after a squash merge keeps its old commits, and their reasons no longer count.
 - `guard.yml` also runs `scripts/check_design.py`, in about a second, on the Swift sources and String Catalogs.
@@ -322,7 +322,7 @@ screens from here together with the shared app files listed in
 
 ## What each flow sends off the device
 
-These are the owner's decisions, flow by flow; `AGENTS.md` (Privacy) holds the short form and the rules that hold for all of them.
+These are the owner's decisions, flow by flow; `.claude/rules/outgoing.md` holds the short form and `AGENTS.md` (Privacy) the rules that hold for all of them.
 Change one only with the owner's answer.
 
 - **What the app sends to an AI or any other third party** is the owner's decision, one flow at a time (the people's own iCloud and the partner are not third parties here).

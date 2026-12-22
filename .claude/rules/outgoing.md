@@ -3,6 +3,7 @@ paths:
   - "macos/Sources/Moments/{Film,Notes,Translation,Voice,Weather,Diagnostics}/**"
   - "macos/Sources/Moments/Timeline/{ChapterCoverPicking,ChapterJudging,SlideshowAudioPlayer}.swift"
   - "macos/Sources/Moments/Settings/{AppUpdates,SendDiagnosticsSheet,WeatherSettingsSection}.swift"
+  - "macos/Sources/MomentsPhone/{Settings,Writing,Recent,Moments,ChapterRead,Chapters}/**"
   - "macos/MomentsCore/**/{AI,Chapters,Film,Translation,Voice,Weather,Diagnostics}/**"
 ---
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Keep the documents agents read true to the repository.
 
-The current documents are AGENTS.md and the Markdown files in docs/, except
-docs/archive/ (history, never a reason to change code). In about a second:
+The current documents are AGENTS.md, the area rules in .claude/rules/ and the
+Markdown files in docs/, except docs/archive/ (history, never a reason to
+change code). In about a second:
 
 paths        every repository path, source file name or test a current
              document names exists (gitignored local files count as existing);
@@ -179,7 +180,8 @@ def current_docs(repo: Repo) -> list[str]:
     docs = ['AGENTS.md'] if 'AGENTS.md' in repo.files else []
     docs += sorted(
         name for name in repo.files
-        if name.startswith('docs/') and name.endswith('.md') and not name.startswith('docs/archive/')
+        if name.endswith('.md') and not name.startswith('docs/archive/')
+        and name.startswith(('docs/', '.claude/rules/'))
     )
     return docs
 
@@ -1352,7 +1354,7 @@ def main(argv: list[str] | None = None) -> int:
     for problem in problems:
         print(problem.show())
     if problems:
-        print(f'文档检查：{len(problems)} 处要改（规则见 AGENTS.md 的「Docs and design checks」）。')
+        print(f'文档检查：{len(problems)} 处要改（规则见 `.claude/rules/docs.md`）。')
         return 1
     print(f'文档检查通过：{len(current_docs(repo))} 份现行文档。')
     return 0
