@@ -38,6 +38,17 @@ final class CoverCropFacesTests: XCTestCase {
         for face in faces { XCTAssertTrue(holds(visible, face), "\(face)") }
     }
 
+    func testFacesThatFitWithoutTheirHairStayWhole() throws {
+        // Two people side by side, 3:4, next to a 9:16 photo in a pair.
+        let two = [Rect(x: 0.08, y: 0.30, width: 0.35, height: 0.27), Rect(x: 0.56, y: 0.32, width: 0.34, height: 0.26)]
+        let pair = try shown(two, Size(width: 750, height: 1000), Size(width: 160, height: 244))
+        for face in two { XCTAssertTrue(holds(pair, face), "\(face) in \(pair)") }
+        // One large face in a landscape photo made lower for its words.
+        let one = Rect(x: 0.3, y: 0.25, width: 0.36, height: 0.5)
+        let low = try shown([one], Size(width: 1333, height: 1000), Size(width: 338, height: 152))
+        XCTAssertTrue(holds(low, one), "\(low)")
+    }
+
     func testTheLargestFaceWinsWhenTheyDoNotFit() throws {
         let image = Size(width: 1500, height: 1000), box = Size(width: 170, height: 260)
         let small = Rect(x: 0.02, y: 0.3, width: 0.06, height: 0.09), large = Rect(x: 0.75, y: 0.3, width: 0.15, height: 0.22)

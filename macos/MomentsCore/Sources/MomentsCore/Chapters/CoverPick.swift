@@ -228,21 +228,24 @@ public enum CoverCrop {
         }
         let largest = faces.sorted { $0.width * $0.height > $1.width * $1.height }
         guard let first = largest.first else { return nil }
-        // The three largest faces draw the eye, as on a cover; the others
-        // only have to stay inside.
-        var subject = first, heads = head(first), subjects = 1
+        // The faces themselves decide who fits; hair and chin come along
+        // where there is room. The three largest draw the eye, as on a cover.
+        var subject = first, kept = first, heads = head(first), subjects = 1
         for face in largest.dropFirst() {
-            let wider = union(heads, head(face))
+            let wider = union(kept, face)
             guard wider.width <= shown.width, wider.height <= shown.height else { continue }
-            heads = wider
+            kept = wider
+            heads = union(heads, head(face))
             if subjects < 3 { subject = union(subject, face); subjects += 1 }
         }
         var focus = faceFocus(unionTopLeftBox: subject)
-        if heads.width <= shown.width {
-            focus.x = min(max(focus.x, heads.maxX - shown.width / 2), heads.x + shown.width / 2)
+        let across = heads.width <= shown.width ? heads : kept
+        let down = heads.height <= shown.height ? heads : kept
+        if across.width <= shown.width {
+            focus.x = min(max(focus.x, across.maxX - shown.width / 2), across.x + shown.width / 2)
         }
-        if heads.height <= shown.height {
-            focus.y = min(max(focus.y, heads.maxY - shown.height / 2), heads.y + shown.height / 2)
+        if down.height <= shown.height {
+            focus.y = min(max(focus.y, down.maxY - shown.height / 2), down.y + shown.height / 2)
         }
         return focus
     }
