@@ -363,9 +363,19 @@ public final class SyncCoordinator {
     // First saves the library had lost, brought back by a fetch after a scope
     // pass. That pass could not place them, so the next one compares them.
     private var recoveredFirstSaves = Set<SyncRecordKey>()
+    /// What must be on disk before a batch may leave and could not be
+    /// written. `atDispatch`: only the next real batch can show it is over.
+    private var unwrittenSendRecord: (error: any Error, atDispatch: Bool)?
+    /// Why changes wait here although iCloud could take them: this device's
+    /// disk. Nil when nothing waits, or once that write went through.
+    public var sendBlockedByDisk: (any Error)? { pending.isEmpty ? nil : unwrittenSendRecord?.error }
     // Queued deletes that may have reached the server without an answer:
     // those of an earlier launch, and those handed out in this one.
     private var maybeSentDeletes = Set<SyncRecordKey>()
+    /// Deletes the queue on disk names. In the owner's share only these may
+    /// leave: after a restart, the zone's news of any other one would read as
+    /// deleted elsewhere and take the record out of this library.
+    private var savedDeletes = Set<SyncRecordKey>()
     // A read started before a zone-only removal can finish after it. Keep
     // the removed versions for this session, separate from durable work.
     private struct RemovedWrite {
@@ -434,6 +444,7 @@ public final class SyncCoordinator {
         self.now = now
         self.pending = state.loadPending()
         self.maybeSentDeletes = Set(pending.keys(for: .delete))
+        self.savedDeletes = maybeSentDeletes
         self.heldBackKeys = state.loadHeldBackKeys()
         self.authorizedZoneRemovals = state.loadAuthorizedZoneRemovals()
         if database == .privateDatabase, space == .shared {
@@ -2495,7 +2506,10 @@ public final class SyncCoordinator {
         removalWriter?.refreshRemovals(force: false)
         // Persist a server-learned boundary before a retry can be handed back
         // to the transport and mistaken for first-upload ownership evidence.
-        do { try removalWriter?.flushRemovalEvidence() } catch { return [] }
+        do { try removalWriter?.flushRemovalEvidence() } catch {
+            unwrittenSendRecord = (error, atDispatch: false)
+            return []
+        }
         // Nothing leaves before the zone's formats are known, or once this
         // device met one it cannot read: what waits stays queued.
         var format: Int?
@@ -2626,22 +2640,38 @@ public final class SyncCoordinator {
         if batch.contains(where: { if case .delete = $0 { return true }; return false }) {
             // The cleanup intent must reach disk before a deletion can reach
             // CloudKit, even when this callback is the first observed flush.
-            do { try removalWriter?.flushRemovalEvidence() } catch { return [] }
+            do { try removalWriter?.flushRemovalEvidence() } catch {
+                unwrittenSendRecord = (error, atDispatch: false)
+                return []
+            }
         }
         if !sending.isEmpty {
             // A failed write leaves the queue intact and nothing in flight.
-            do { try removalWriter?.recordDispatch(sending) } catch { return [] }
+            do { try removalWriter?.recordDispatch(sending) } catch {
+                unwrittenSendRecord = (error, atDispatch: true)
+                return []
+            }
             for (change, record) in sending {
                 savesInFlight[change.key] = (sequence: change.sequence, record: record)
             }
         }
         if awaitingOwnerScope { batch.removeAll { $0.change.operation == .save } }
+        var deletesHeld = false
+        if ownerShare, markInFlight,
+           batch.contains(where: { $0.change.operation == .delete && !savedDeletes.contains($0.change.key) }) {
+            do { try saveDeletes() } catch {
+                unwrittenSendRecord = (error, atDispatch: true)
+                deletesHeld = true
+                batch.removeAll { $0.change.operation == .delete }
+            }
+        }
         if markInFlight {
             for item in batch { if case .delete(_, _, let change) = item { maybeSentDeletes.insert(change.key) } }
         }
         if ownerShare, markInFlight {
             // Later versions of a first save whose answer is not on disk yet.
             var later: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
+            let sentBefore = firstSaves
             for item in batch {
                 if case .save(let wire, _, _, let change) = item, scopeKeys?.contains(change.key) == true {
                     let answered = state.hasBase(for: change.key)
@@ -2667,11 +2697,35 @@ public final class SyncCoordinator {
                 .merging(firstSaves.filter { !state.hasBase(for: $0.key) }) { _, new in new }
                 .merging(later) { _, new in new }
             if evidence != writtenFirstSaves {
-                do { try state.saveFirstSaves(evidence) } catch { return [] }
-                writtenFirstSaves = evidence
+                do {
+                    try state.saveFirstSaves(evidence)
+                    writtenFirstSaves = evidence
+                } catch {
+                    // These saves stay here, so nothing may count them as
+                    // sent. Deletes need no such record, only the queue on
+                    // disk: what left the share still leaves the zone, as
+                    // when iCloud is full.
+                    firstSaves = sentBefore
+                    unwrittenSendRecord = (error, atDispatch: true)
+                    if deletesOnly { return batch }
+                    return outgoingBatch(limit: limit, now: now, markInFlight: true, deletesOnly: true)
+                }
             }
         }
+        // Saves held for the next scope pass tried no write, so they do not
+        // show that it is over.
+        let tried = markInFlight && !deletesOnly && !awaitingOwnerScope && !deletesHeld
+        if tried || unwrittenSendRecord?.atDispatch == false { unwrittenSendRecord = nil }
         return batch
+    }
+
+    /// Puts the queued deletes on disk before they leave. One answered since
+    /// the last ``flush(force:)`` stays listed: its version is still on disk.
+    private func saveDeletes() throws {
+        var queue = pending
+        for key in savedDeletes where queue.pending(key) == nil && !state.hasBase(for: key) { queue.enqueueDelete(key) }
+        try state.savePending(queue)
+        savedDeletes = Set(queue.keys(for: .delete))
     }
 
     /// The server stored the record. `serverRecord` is what it now holds.
@@ -3262,6 +3316,7 @@ public final class SyncCoordinator {
         }
         if shouldWritePending(force: force) {
             try state.savePending(pending)
+            savedDeletes = Set(pending.keys(for: .delete))
             pendingDirty = false
             pendingMustFlushImmediately = false
             pendingDrainedSinceFlush = 0

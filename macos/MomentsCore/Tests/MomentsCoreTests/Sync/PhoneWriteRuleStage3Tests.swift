@@ -938,8 +938,10 @@ final class PhoneWriteRuleStage3Tests: XCTestCase {
         XCTAssertTrue(coord.outgoingBatch().isEmpty)
         XCTAssertTrue(coord.inFlightSaveRecords.isEmpty)
         XCTAssertEqual(coord.pending.count, 4)
+        XCTAssertNotNil(coord.sendBlockedByDisk)
         coord.state.beforeWriteFile = nil
         XCTAssertEqual(coord.outgoingBatch().count, 4)
+        XCTAssertNil(coord.sendBlockedByDisk)
     }
 
     func testUnresolvedPlaceDoesNotRebuildForUnrelatedPhotos() throws {

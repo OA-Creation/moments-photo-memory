@@ -430,6 +430,28 @@ final class SyncTroubleTests: XCTestCase {
         XCTAssertNil(state.shown)
     }
 
+    func testChangesHeldBackByTheDiskShowAndAreTriedAgainUntilTheyCanGo() {
+        var state = SyncTroubleState()
+        XCTAssertFalse(state.sendRecord(blocked: false))
+        XCTAssertTrue(state.sendRecord(blocked: true, code: "NSCocoaErrorDomain/640"))
+        XCTAssertFalse(state.sendRecord(blocked: true, code: "NSCocoaErrorDomain/640"), "the same problem is news once")
+        XCTAssertEqual(state.shown, .notSavedHere)
+        XCTAssertEqual(state.shownCode, "NSCocoaErrorDomain/640")
+        XCTAssertEqual(state.nextRetry(), 30)
+        // Other files saved, and a pass with nothing sent, say nothing about it.
+        state.savedHere(applied: true)
+        answeredPass(.fetch, &state)
+        answeredPass(.send, &state)
+        XCTAssertEqual(state.shown, .notSavedHere)
+        XCTAssertEqual(state.nextRetry(), 60, "tried less and less often")
+        state.signedOut()
+        XCTAssertFalse(state.wantsRetry)
+        state.signedIn()
+        XCTAssertTrue(state.sendRecord(blocked: false))
+        XCTAssertNil(state.shown)
+        XCTAssertFalse(state.wantsRetry)
+    }
+
     func testSigningOutShowsUntilSigningInAndWaitsForThePerson() {
         var state = SyncTroubleState()
         state.began(.send)
