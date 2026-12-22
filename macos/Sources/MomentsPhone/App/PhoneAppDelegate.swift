@@ -121,6 +121,9 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
                 unsent: { (carried: NotificationReply?) in await app.openUnsentReply(carried: carried) }
             )
             UNUserNotificationCenter.current().delegate = delegate
+            #if DEBUG
+            NotificationReplyFlag.rememberLaunchArgument()
+            #endif
             NotificationCategories.add(NotificationReplyFlag.isEnabled() ? NotificationCategories.partnerCategories() : [])
             notifications = delegate
         }

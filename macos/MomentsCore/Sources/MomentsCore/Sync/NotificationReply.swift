@@ -12,6 +12,17 @@ public enum NotificationReplyFlag {
         guard defaults.object(forKey: defaultsKey) != nil else { return defaultEnabled }
         return defaults.bool(forKey: defaultsKey)
     }
+
+    /// Keeps the launch argument as a setting, for a test build on a phone:
+    /// a launch the system makes for an answer has no arguments, and would
+    /// take the button away.
+    public static func rememberLaunchArgument(
+        _ arguments: [String: Any] = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain),
+        in defaults: UserDefaults = .standard
+    ) {
+        guard let value = arguments[defaultsKey] as? String else { return }
+        defaults.set((value as NSString).boolValue, forKey: defaultsKey)
+    }
 }
 
 /// What a line written on a notification is written under.

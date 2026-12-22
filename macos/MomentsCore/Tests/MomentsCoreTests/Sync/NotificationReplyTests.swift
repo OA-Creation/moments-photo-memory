@@ -32,6 +32,17 @@ final class NotificationReplyTests: XCTestCase {
         XCTAssertTrue(NotificationReplyFlag.isEnabled(in: defaults))
     }
 
+    func testTheLaunchArgumentStaysForLaunchesWithoutOne() throws {
+        let name = "NotificationReplyTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        NotificationReplyFlag.rememberLaunchArgument([NotificationReplyFlag.defaultsKey: "YES"], in: defaults)
+        NotificationReplyFlag.rememberLaunchArgument([:], in: defaults)
+        XCTAssertTrue(NotificationReplyFlag.isEnabled(in: defaults))
+        NotificationReplyFlag.rememberLaunchArgument([NotificationReplyFlag.defaultsKey: "NO"], in: defaults)
+        XCTAssertFalse(NotificationReplyFlag.isEnabled(in: defaults))
+    }
+
     func testWordsGoUnderWhatTheNotificationIsAbout() {
         XCTAssertEqual(target(SyncArrival(kind: .memory, recordID: "m", memoryID: "m", text: "Hi")), .memory(id: "m"))
         XCTAssertEqual(
