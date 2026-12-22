@@ -22,11 +22,12 @@ not match that key would ship updates nobody can install, so it stops.
 The appcast holds one item: GitHub's releases/latest/download/appcast.xml
 always serves the newest published release's file, and never a draft's or a
 pre-release's. The release notes are docs/release-notes/<version>.md, split
-into its Chinese and English halves; Sparkle shows the one in the person's
-language (xml:lang), English when neither matches.
+into its Chinese, English and German sections; Sparkle shows the one in the
+person's language (xml:lang), English when none matches. German is required
+from 1.2.0; earlier notes have none and German readers get the English.
 
 With --require-key (a release is being made) a missing secret, or release
-notes that are missing or lack a half, is an error. Without it (a build-only
+notes that are missing or lack a language, is an error. Without it (a build-only
 run) a missing secret writes nothing and missing notes write the appcast
 without them, each with a warning, so a build of a commit whose notes are
 not written yet still finishes.
@@ -48,6 +49,10 @@ from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 KEY_ENV = "SPARKLE_ED_PRIVATE_KEY"
+# Heading in the notes -> appcast language, English first (Sparkle's fallback).
+HEADINGS = {"## English": "en", "## 中文": "zh-Hans", "## Deutsch": "de"}
+# The first release whose notes must have German.
+GERMAN_SINCE = (1, 2, 0)
 TAG_PATTERN = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 
@@ -242,36 +247,41 @@ def markdown_to_html(markdown):
 
 
 def read_notes(path):
-    """A release's notes, as HTML halves; an error says what is missing."""
+    """A release's notes, as one HTML text per language; an error says what is missing."""
     path = Path(path)
     if not path.is_file():
         raise AppcastError(f"No release notes at {path}; every release that updates people needs them "
-                           "(a '## 中文' and a '## English' half).")
+                           "(a '## 中文', a '## English' and a '## Deutsch' section).")
     return split_notes(path.read_text(encoding="utf-8"), path)
 
 
+def needs_german(path):
+    """Notes are named <version>.md; anything else is held to today's rule."""
+    version = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", Path(path).stem)
+    return version is None or tuple(map(int, version.groups())) >= GERMAN_SINCE
+
+
 def split_notes(text, path="the release notes"):
-    """{'zh-Hans': ..., 'en': ...} from the '## 中文' and '## English' halves."""
-    halves, current = {}, None
+    """{'en': ..., 'zh-Hans': ..., 'de': ...} from the sections under HEADINGS."""
+    sections, current = {}, None
     for line in text.splitlines():
-        stripped = line.strip()
-        if stripped == "## 中文":
-            current = "zh-Hans"
-            halves[current] = []
-            continue
-        if stripped == "## English":
-            current = "en"
-            halves[current] = []
-            continue
-        if current:
-            halves[current].append(line)
-    if set(halves) != {"zh-Hans", "en"}:
-        raise AppcastError(f"{path} needs a '## 中文' and a '## English' section, headed exactly so.")
+        language = HEADINGS.get(line.strip())
+        if language:
+            current = language
+            sections[current] = []
+        elif current:
+            sections[current].append(line)
+    required = ["## 中文", "## English"] + (["## Deutsch"] if needs_german(path) else [])
+    if any(HEADINGS[heading] not in sections for heading in required):
+        names = " and ".join(f"a '{heading}'" for heading in required)
+        raise AppcastError(f"{path} needs {names} section, headed exactly so.")
     result = {}
-    for language, lines in halves.items():
-        body = "\n".join(lines).strip()
+    for language in HEADINGS.values():
+        if language not in sections:
+            continue
+        body = "\n".join(sections[language]).strip()
         if not body:
-            raise AppcastError(f"The {language} half of {path} is empty.")
+            raise AppcastError(f"The {language} section of {path} is empty.")
         result[language] = markdown_to_html(body)
     return result
 
@@ -322,8 +332,8 @@ def build_appcast(*, info, url, length, signature, notes, published):
         f"      <sparkle:minimumSystemVersion>{escape(minimum)}</sparkle:minimumSystemVersion>",
     ]
     # English first: Sparkle falls back to it for a language with no notes.
-    for language in ("en", "zh-Hans") if notes else ():
-        lines.append(f'      <description sparkle:format="html" xml:lang="{language}"><![CDATA[{notes[language]}]]></description>')
+    for language, body in (notes or {}).items():
+        lines.append(f'      <description sparkle:format="html" xml:lang="{language}"><![CDATA[{body}]]></description>')
     lines += [
         f"      <enclosure url={quoteattr(url)} length=\"{length}\" type=\"application/octet-stream\" sparkle:edSignature={quoteattr(signature)}/>",
         "    </item>",
@@ -410,11 +420,11 @@ def main(argv=None, environ=None):
             print("usage: sparkle_appcast.py --check-notes docs/release-notes/X.Y.Z.md", file=sys.stderr)
             return 2
         try:
-            read_notes(argv[1])
+            notes = read_notes(argv[1])
         except AppcastError as error:
             print(f"::error::{error}", file=sys.stderr)
             return 1
-        print(f"Release notes {argv[1]} have a Chinese and an English half.")
+        print(f"Release notes {argv[1]} have these languages: {', '.join(notes)}.")
         return 0
     args = parse(argv)
     try:

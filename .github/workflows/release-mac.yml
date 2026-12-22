@@ -216,7 +216,7 @@ jobs:
           fi
 
           # 5. A release's notes go into the appcast, so they must be there,
-          # with a Chinese and an English half, before the Mac spends half an
+          # in Chinese, English and German, before the Mac spends half an
           # hour building and notarizing (and before the iPhone's TestFlight
           # upload of the same tag gets ahead of it). A build-only run does not
           # need them.
