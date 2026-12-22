@@ -356,6 +356,9 @@ final class SharingController {
     /// partner engines (`sharedCloudDatabase` + `privateCloudDatabase`) still
     /// honor cross-zone holds.
     @ObservationIgnored private let zoneMembership = OSAllocatedUnfairLock<[SyncSpace: Set<SyncRecordKey>]>(initialState: [:])
+    /// What the own zone dropped, for the shared zone's engine to tell a real
+    /// deletion from this Mac's own.
+    @ObservationIgnored private let ownZoneDrops = OSAllocatedUnfairLock<Set<SyncRecordKey>>(initialState: [])
     @ObservationIgnored private let partnerSharedZoneReadyLock = OSAllocatedUnfairLock<Bool>(initialState: false)
     @ObservationIgnored private let ownerSharedTripIDsLock = OSAllocatedUnfairLock<Set<String>>(initialState: [])
     /// Cross-engine generation bumped synchronously whenever `sharedEngine` or
@@ -1905,6 +1908,7 @@ final class SharingController {
         privateEngine = nil
         engineContextIDs.removeAll()
         zoneMembership.withLock { $0.removeAll() }
+        ownZoneDrops.withLock { $0.removeAll() }
         await oldShared?.stop()
         await oldPrivate?.stop()
         await settleReconcile()
@@ -3338,6 +3342,7 @@ final class SharingController {
         sharedEngine = nil
         engineContextIDs.removeAll()
         zoneMembership.withLock { $0.removeAll() }
+        ownZoneDrops.withLock { $0.removeAll() }
         await oldShared?.stop()
         await oldPrivate?.stop()
         await settleReconcile()
@@ -3557,6 +3562,8 @@ final class SharingController {
         let previous = runningSync
         runningSync = Task {
             await previous?.value
+            // Both first: the shared zone may fetch before the own zone starts.
+            for eng in enginesToStart { await eng.setOwnZoneDrops(self.ownZoneDrops) }
             for eng in enginesToStart {
                 await self.wireAndStartEngine(eng, isSharedDB: eng === self.sharedEngine, startLive: true)
             }
@@ -3650,6 +3657,7 @@ final class SharingController {
         }
         await eng.setSpaceStatusHandler(spaceStatusHandler)
         await eng.setExternalZoneHold(externalHoldCheck)
+        await eng.setOwnZoneDrops(ownZoneDrops)
         await eng.setZoneMembershipHandler(membershipUpdate)
         await eng.setShareEndedHandler(ended)
         await eng.setCircleZoneEndedHandler(circleZoneEnded)
@@ -3892,6 +3900,7 @@ final class SharingController {
         ownPreviewSyncTask?.cancel()
         ownPreviewSyncTask = nil
         zoneMembership.withLock { $0.removeAll() }
+        ownZoneDrops.withLock { $0.removeAll() }
         pendingReconcile?.cancel()
         // Serialize sibling-engine sign-out teardown ahead of the account
         // check so it can never race with a newly rebuilt engine on the same
@@ -4352,6 +4361,7 @@ extension SharingController {
         privateEngine = nil
         engineContextIDs.removeAll()
         zoneMembership.withLock { $0.removeAll() }
+        ownZoneDrops.withLock { $0.removeAll() }
         await oldShared?.stop()
         await oldPrivate?.stop()
         await settleReconcile()

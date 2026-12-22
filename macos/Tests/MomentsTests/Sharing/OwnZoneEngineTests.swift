@@ -2626,6 +2626,69 @@ final class OwnZoneEngineTests: XCTestCase {
         }
     }
 
+    /// On the partner's Mac the two zones have an engine each: the shared
+    /// one hears of a record the own zone dropped as soon as it is dropped.
+    @MainActor
+    func testTheSharedEngineHearsWhatTheOwnZoneDropped() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let key = Data(repeating: 0x6D, count: 32)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_synthetic-owner")
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-partner", partnerAccountID: "_synthetic-owner")
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "drops-previews", directoryHint: .isDirectory))
+        let shared = try CloudSyncEngine.makeForTesting(
+            container: modelContainer, scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: sharedZoneID,
+                          stateFolder: folder.appending(path: "drops-shared", directoryHint: .isDirectory), isPartner: true)],
+            accounts: accounts, previews: previews)
+        let own = try CloudSyncEngine.makeForTesting(
+            container: modelContainer, scope: .privateDatabase,
+            zones: [.init(space: .own, zoneID: ownZoneID,
+                          stateFolder: folder.appending(path: "drops-own", directoryHint: .isDirectory), recordNameKey: key)],
+            accounts: accounts, previews: previews)
+        let membership = OSAllocatedUnfairLock<[SyncSpace: Set<SyncRecordKey>]>(initialState: [:])
+        let drops = OSAllocatedUnfairLock<Set<SyncRecordKey>>(initialState: [])
+        for engine in [shared, own] {
+            await engine.setZoneMembershipHandler { space, keys in membership.withLock { $0[space] = keys } }
+            await engine.setExternalZoneHold { space, key in
+                membership.withLock { map in map.contains { $0.key != space && $0.value.contains(key) } }
+            }
+            await engine.setOwnZoneDrops(drops)
+        }
+
+        let trip = SyncRecordKey(.trip, "t-dropped")
+        func seed(space: SyncSpace, zoneID: CKRecordZone.ID, name: String) throws -> CKRecord {
+            var record = SyncRecord(type: .trip, id: trip.id)
+            record["name"] = .string("Dropped Trip")
+            record["updatedAt"] = .date(t0)
+            record[SyncSchema.idField] = .string(trip.id)
+            record[SyncSchema.formatField] = .int(1)
+            return try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: record, space: space, recordName: name, zoneID: zoneID, systemFields: nil, assetFile: { _ in nil }))
+        }
+        let ownName = OwnZoneRecordName.make(type: .trip, wireID: trip.id, key: key)
+        let ownSeed = try seed(space: .own, zoneID: ownZoneID, name: ownName)
+        let sharedSeed = try seed(space: .shared, zoneID: sharedZoneID, name: SyncRecordName.make(type: .trip, id: trip.id))
+        await own.testApplyFetched(modifications: [ownSeed])
+        await shared.testApplyFetched(modifications: [sharedSeed])
+        let maybeShared = await shared.testCoordinator(for: .shared)
+        let sharedCoordinator = try XCTUnwrap(maybeShared)
+        XCTAssertEqual(sharedCoordinator.ownZoneDropped?(trip), false)
+
+        let ownType = try XCTUnwrap(SyncWireNames.recordTypeName(.trip, in: .own))
+        await own.testApplyFetched(modifications: [], deletions: [(id: ownSeed.recordID, type: ownType)], finishFetch: false)
+        XCTAssertEqual(drops.withLock { $0 }, [trip])
+        XCTAssertEqual(sharedCoordinator.ownZoneDropped?(trip), true)
+
+        // Known from the start when the app opens again.
+        let reopened = OSAllocatedUnfairLock<Set<SyncRecordKey>>(initialState: [])
+        await own.setOwnZoneDrops(reopened)
+        XCTAssertEqual(reopened.withLock { $0 }, [trip])
+        await shared.stop()
+        await own.stop()
+    }
+
     @MainActor
     func testCompleteDirectReadTokenListingClearsWaitedForWholeZoneOnZeroChangeCompleteListing() async throws {
         let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)

@@ -61,6 +61,10 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
         }
     }
     var exitedWrites: [SyncRecordKey: FirstWrite]?
+    /// Records shared again after their deletion may have reached the server.
+    /// Until a save says what the zone holds, their deletion there is this
+    /// device's own. Optional so queues written before this field still decode.
+    var withdrawnDeletes: Set<SyncRecordKey>?
 
     public init() {}
 
@@ -127,5 +131,6 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
     public mutating func removeAll() {
         entries.removeAll()
         exitedWrites = nil
+        withdrawnDeletes = nil
     }
 }
