@@ -304,7 +304,17 @@ final class CloudSyncEngineZoneSlotRefactorTests: XCTestCase {
             accounts: accounts, previews: SharedPreviewFiles(folder: dir("ph-z-p"))
         )
 
+        // A shared photo is always in a chapter its zone holds too.
+        var tripRec = SyncRecord(type: .trip, id: "t-phone-1")
+        tripRec["name"] = .string("Phone chapter")
+        tripRec["updatedAt"] = .date(t0)
+        tripRec["updatedBy"] = .string("_owner")
+        tripRec[SyncSchema.idField] = .string("t-phone-1")
+        tripRec[SyncSchema.formatField] = .int(1)
+        let sharedTripCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: tripRec, space: .shared, recordName: SyncRecordName.make(type: .trip, id: "t-phone-1"), zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil }))
+        let ownTripCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: tripRec, space: .own, recordName: OwnZoneRecordName.make(type: .trip, wireID: "t-phone-1", key: ownKey), zoneID: ownZoneID, systemFields: nil, assetFile: { _ in nil }))
         var photoRec = SyncRecord(type: .mediaItem, id: "m-phone-1")
+        photoRec["tripID"] = .reference("t-phone-1")
         photoRec["kindRaw"] = .string("photo")
         photoRec["width"] = .int(600)
         photoRec["height"] = .int(400)
@@ -316,8 +326,8 @@ final class CloudSyncEngineZoneSlotRefactorTests: XCTestCase {
         photoRec[SyncSchema.formatField] = .int(1)
         let sharedPhotoCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: photoRec, space: .shared, recordName: SyncRecordName.make(type: .mediaItem, id: "m-phone-1"), zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil }))
         let ownPhotoCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: photoRec, space: .own, recordName: OwnZoneRecordName.make(type: .mediaItem, wireID: "m-phone-1", key: ownKey), zoneID: ownZoneID, systemFields: nil, assetFile: { _ in nil }))
-        await legacyEngine.testApplyFetched(modifications: [sharedPhotoCK, ownPhotoCK])
-        await zoneEngine.testApplyFetched(modifications: [sharedPhotoCK, ownPhotoCK])
+        await legacyEngine.testApplyFetched(modifications: [sharedTripCK, sharedPhotoCK, ownTripCK, ownPhotoCK])
+        await zoneEngine.testApplyFetched(modifications: [sharedTripCK, sharedPhotoCK, ownTripCK, ownPhotoCK])
 
         for container in [legacyContainer, zoneContainer] {
             let photo = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == "m-phone-1" })).first)

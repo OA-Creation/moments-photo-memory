@@ -386,7 +386,7 @@ final class OwnerScopeRestartTests: XCTestCase {
         }
     }
 
-    func testAFailedWriteSendsNothingAndKeepsTheQueue() throws {
+    func testAFailedWriteSendsOnlyDeletesAndKeepsTheQueue() throws {
         let other = F.media("other", trip: trip.id)
         let device = try open([trip, photo, other], folder: newFolder())
         resolve(device, trips: [trip.id], snapshot: true)
@@ -398,7 +398,8 @@ final class OwnerScopeRestartTests: XCTestCase {
         // A folder in the file's place: the write fails.
         try FileManager.default.createDirectory(at: evidence(device.folder), withIntermediateDirectories: true)
         try Data().write(to: evidence(device.folder).appendingPathComponent("in-the-way"))
-        XCTAssertTrue(device.coordinator.outgoingBatch().isEmpty)
+        // A delete needs no such note: what goes away still leaves the zone.
+        XCTAssertEqual(device.coordinator.outgoingBatch().map { $0.change.key }, [other.key])
         XCTAssertEqual(device.coordinator.pending.pending(draft.key), queued.pending(draft.key))
         XCTAssertEqual(device.coordinator.pending.pending(other.key)?.operation, .delete)
         try FileManager.default.removeItem(at: evidence(device.folder))

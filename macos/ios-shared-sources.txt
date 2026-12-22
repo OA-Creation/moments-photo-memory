@@ -149,6 +149,7 @@ Postcards/StoryCardRenderer.swift
 Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift
 Sharing/CloudSyncEngine+OwnerExitRetry.swift
+Sharing/CloudSyncEngine+SendRecord.swift
 Sharing/CloudSyncEngine.swift
 Sharing/CloudSyncZoneRegistration.swift
 Sharing/DailyCirclesFlag.swift

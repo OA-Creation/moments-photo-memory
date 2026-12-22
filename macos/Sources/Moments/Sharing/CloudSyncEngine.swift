@@ -3399,6 +3399,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 syncEngine: syncEngine,
                 hasRegistration: registrationCount > 0
             )
+            noteSendRecord(for: slot)
             if outgoing.isEmpty { break }
             var refusedInPass = 0
             for item in outgoing {
@@ -5254,6 +5255,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             return slot.coordinator.pendingRecordNames(limit: 500, deletesOnly: deletesOnly)
         }
         let outgoing = slot.coordinator.outgoingBatch(limit: 500, markInFlight: false, deletesOnly: deletesOnly)
+        noteSendRecord(for: slot)
         if context.hasChanges { saveLocal() }
         return outgoing.map { item in
             switch item {
@@ -6534,7 +6536,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    private func publish(slot: ZoneSlot) {
+    func publish(slot: ZoneSlot) {
         slot.status.pendingCount = slot.coordinator.pending.count
         slot.status.pendingMemoryIDs = Set(
             slot.coordinator.pending.keys(for: .save).filter { $0.type == .memory }.map(\.id)

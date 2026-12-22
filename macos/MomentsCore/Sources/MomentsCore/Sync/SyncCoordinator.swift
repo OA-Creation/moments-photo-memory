@@ -367,9 +367,19 @@ public final class SyncCoordinator {
     // First saves the library had lost, brought back by a fetch after a scope
     // pass. That pass could not place them, so the next one compares them.
     private var recoveredFirstSaves = Set<SyncRecordKey>()
+    /// What must be on disk before a batch may leave and could not be
+    /// written. `atDispatch`: only the next real batch can show it is over.
+    private var unwrittenSendRecord: (error: any Error, atDispatch: Bool)?
+    /// Why changes wait here although iCloud could take them: this device's
+    /// disk. Nil when nothing waits, or once that write went through.
+    public var sendBlockedByDisk: (any Error)? { pending.isEmpty ? nil : unwrittenSendRecord?.error }
     // Queued deletes that may have reached the server without an answer:
     // those of an earlier launch, and those handed out in this one.
     private var maybeSentDeletes = Set<SyncRecordKey>()
+    /// Deletes the queue on disk names. In the owner's share only these may
+    /// leave: after a restart, the zone's news of any other one would read as
+    /// deleted elsewhere and take the record out of this library.
+    private var savedDeletes = Set<SyncRecordKey>()
     // A read started before a zone-only removal can finish after it. Keep
     // the removed versions for this session, separate from durable work.
     private struct RemovedWrite {
@@ -438,6 +448,7 @@ public final class SyncCoordinator {
         self.now = now
         self.pending = state.loadPending()
         self.maybeSentDeletes = Set(pending.keys(for: .delete))
+        self.savedDeletes = maybeSentDeletes
         self.heldBackKeys = state.loadHeldBackKeys()
         self.authorizedZoneRemovals = state.loadAuthorizedZoneRemovals()
         if database == .privateDatabase, space == .shared {
@@ -906,7 +917,7 @@ public final class SyncCoordinator {
         guard holdLocalSave?(record.key) != true, accounts.canEdit(live ?? record), pushOnly?(record) ?? true else { return }
         guard !waitsForCatchUp(record.key) else { return }
         guard let record = keepingOwnersChoices(record) else { return }
-        guard joinSharedSet(record) else {
+        guard !isOnPartnersPrivatePhoto(record), joinSharedSet(record) else {
             deferred.insert(record.key)
             return
         }
@@ -1044,6 +1055,22 @@ public final class SyncCoordinator {
         guard database == .sharedDatabase, key.type == .trip, let base = state.base(for: key) else { return false }
         local.apply(base)
         return true
+    }
+
+    /// On the partner's Mac: their own photo that `record` is, or hangs off.
+    private func partnersOwnPhoto(of record: SyncRecord) -> SyncRecord? {
+        guard database == .sharedDatabase, !isPhoneMode, let key = photoKey(of: record),
+              let photo = key == record.key ? record : local.record(for: key),
+              accounts.role(of: photo.fields["ownerAccountID"]?.stringValue) == .me, !isOthersPhoto(key) else { return nil }
+        return photo
+    }
+
+    /// On the partner's Mac: their own photo, or something on it, while the
+    /// photo is here in no trip the zone has. The zone may still hold it
+    /// until its removal is sent; what is written meanwhile is private.
+    private func isOnPartnersPrivatePhoto(_ record: SyncRecord) -> Bool {
+        guard let photo = partnersOwnPhoto(of: record) else { return false }
+        return ref(photo, "tripID").map { !state.hasBase(for: SyncRecordKey(.trip, $0)) } ?? true
     }
 
     /// Whether a changed record belongs in the shared zone, adding it to the
@@ -2533,7 +2560,10 @@ public final class SyncCoordinator {
         removalWriter?.refreshRemovals(force: false)
         // Persist a server-learned boundary before a retry can be handed back
         // to the transport and mistaken for first-upload ownership evidence.
-        do { try removalWriter?.flushRemovalEvidence() } catch { return [] }
+        do { try removalWriter?.flushRemovalEvidence() } catch {
+            unwrittenSendRecord = (error, atDispatch: false)
+            return []
+        }
         // Nothing leaves before the zone's formats are known, or once this
         // device met one it cannot read: what waits stays queued.
         var format: Int?
@@ -2598,6 +2628,12 @@ public final class SyncCoordinator {
                         phaseRows?[change.key] = kept
                         record = kept
                     }
+                }
+                // Queued while its photo was in a shared trip, which it left.
+                if isOnPartnersPrivatePhoto(record) {
+                    discardPending(change.key)
+                    deferred.insert(change.key)
+                    continue
                 }
                 // The author or parent can change after queueing. A key-only
                 // decision cannot settle a changed relationship. Keep that
@@ -2664,22 +2700,38 @@ public final class SyncCoordinator {
         if batch.contains(where: { if case .delete = $0 { return true }; return false }) {
             // The cleanup intent must reach disk before a deletion can reach
             // CloudKit, even when this callback is the first observed flush.
-            do { try removalWriter?.flushRemovalEvidence() } catch { return [] }
+            do { try removalWriter?.flushRemovalEvidence() } catch {
+                unwrittenSendRecord = (error, atDispatch: false)
+                return []
+            }
         }
         if !sending.isEmpty {
             // A failed write leaves the queue intact and nothing in flight.
-            do { try removalWriter?.recordDispatch(sending) } catch { return [] }
+            do { try removalWriter?.recordDispatch(sending) } catch {
+                unwrittenSendRecord = (error, atDispatch: true)
+                return []
+            }
             for (change, record) in sending {
                 savesInFlight[change.key] = (sequence: change.sequence, record: record)
             }
         }
         if awaitingOwnerScope { batch.removeAll { $0.change.operation == .save } }
+        var deletesHeld = false
+        if ownerShare, markInFlight,
+           batch.contains(where: { $0.change.operation == .delete && !savedDeletes.contains($0.change.key) }) {
+            do { try saveDeletes() } catch {
+                unwrittenSendRecord = (error, atDispatch: true)
+                deletesHeld = true
+                batch.removeAll { $0.change.operation == .delete }
+            }
+        }
         if markInFlight {
             for item in batch { if case .delete(_, _, let change) = item { maybeSentDeletes.insert(change.key) } }
         }
         if ownerShare, markInFlight {
             // Later versions of a first save whose answer is not on disk yet.
             var later: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
+            let sentBefore = firstSaves
             for item in batch {
                 if case .save(let wire, _, _, let change) = item, scopeKeys?.contains(change.key) == true {
                     let answered = state.hasBase(for: change.key)
@@ -2705,11 +2757,35 @@ public final class SyncCoordinator {
                 .merging(firstSaves.filter { !state.hasBase(for: $0.key) }) { _, new in new }
                 .merging(later) { _, new in new }
             if evidence != writtenFirstSaves {
-                do { try state.saveFirstSaves(evidence) } catch { return [] }
-                writtenFirstSaves = evidence
+                do {
+                    try state.saveFirstSaves(evidence)
+                    writtenFirstSaves = evidence
+                } catch {
+                    // These saves stay here, so nothing may count them as
+                    // sent. Deletes need no such record, only the queue on
+                    // disk: what left the share still leaves the zone, as
+                    // when iCloud is full.
+                    firstSaves = sentBefore
+                    unwrittenSendRecord = (error, atDispatch: true)
+                    if deletesOnly { return batch }
+                    return outgoingBatch(limit: limit, now: now, markInFlight: true, deletesOnly: true)
+                }
             }
         }
+        // Saves held for the next scope pass tried no write, so they do not
+        // show that it is over.
+        let tried = markInFlight && !deletesOnly && !awaitingOwnerScope && !deletesHeld
+        if tried || unwrittenSendRecord?.atDispatch == false { unwrittenSendRecord = nil }
         return batch
+    }
+
+    /// Puts the queued deletes on disk before they leave. One answered since
+    /// the last ``flush(force:)`` stays listed: its version is still on disk.
+    private func saveDeletes() throws {
+        var queue = pending
+        for key in savedDeletes where queue.pending(key) == nil && !state.hasBase(for: key) { queue.enqueueDelete(key) }
+        try state.savePending(queue)
+        savedDeletes = Set(queue.keys(for: .delete))
     }
 
     /// The server stored the record. `serverRecord` is what it now holds.
@@ -2944,6 +3020,21 @@ public final class SyncCoordinator {
         return accounts.role(of: incoming.fields["ownerAccountID"]?.stringValue) != .me
     }
 
+    /// On the phone: this person's own photo is here in a trip that is not
+    /// shared, or in none, and the zone's copy is in another one. That copy
+    /// can be from before the photo was taken out of the share, however late
+    /// something else on it changed, and private words written since would go
+    /// back in with it. Their own zone says where the photo is now.
+    func staysPrivateHere(_ zoneCopy: SyncRecord) -> Bool {
+        guard isPhoneMode, zoneCopy.type == .mediaItem, !state.isCatchingUpAfterRestore,
+              otherZonesHold?(zoneCopy.key) == true,
+              accounts.role(of: zoneCopy.fields["ownerAccountID"]?.stringValue) == .me,
+              let mine = local.record(for: zoneCopy.key), accounts.canEdit(mine) else { return false }
+        guard let trip = mine.string("tripID") else { return zoneCopy.string("tripID") != nil }
+        return trip != zoneCopy.string("tripID")
+            && (!isInZone(SyncRecordKey(.trip, trip)) || removalWriter?.isRemoving(tripID: trip) == true)
+    }
+
     /// Whether a record about to be passed to ``fetched(_:recordName:systemFields:)``
     /// is new words from the other person worth a notification. Call it
     /// first: after `fetched` the record is known. For an undelivered
@@ -3050,6 +3141,11 @@ public final class SyncCoordinator {
             removalWriter?.recordPartnerPhoto(server, recordName: recordName)
             return nil
         }
+        if base == nil, pending.pending(key) == nil, staysPrivateHere(server) {
+            state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
+            sharedKeys?.insert(key)
+            return nil
+        }
         // A zone-only removal is not a local deletion. Let a remote move
         // update an unchanged phone copy through the normal fetch path.
         // The writer rechecks the new membership before the next send.
@@ -3119,6 +3215,13 @@ public final class SyncCoordinator {
                 localEdit = kept
             }
         }
+        // No save is queued for what is private here (``consider``), so the
+        // first copy the zone shows of it must not simply replace it. Also
+        // when the photo's own copy came first and put it back in the share.
+        if base == nil, !catchingUp, pending.pending(key) == nil, let mine = local.record(for: key),
+           accounts.canEdit(mine), partnersOwnPhoto(of: mine) != nil, Self.comparable(mine).digest != Self.comparable(server).digest {
+            localEdit = mine
+        }
         // The zone's copy is one this Mac sent and never got an answer for,
         // and the words here changed later: they are an edit of it.
         let sent = ownerShare && base == nil ? firstSaves[key] : nil
@@ -3137,6 +3240,14 @@ public final class SyncCoordinator {
            staysWhereItIsHere(mine, server: server, sent: sent) {
             movedHere = true
             if pending.pending(key) == nil { localEdit = mine }
+        }
+        // Words can reach the phone's library without being queued here (the
+        // phone's rule holds them back), so a zone's first copy of them can
+        // be older than what is here. Where a photo is, the own zone says:
+        // what is here may be the shared zone's copy from before a move.
+        if isPhoneMode, !(space == .own && key.type == .mediaItem), base == nil, !catchingUp, localEdit == nil, pending.pending(key) == nil,
+           let mine = local.record(for: key), accounts.canEdit(mine), Self.changedLater(mine, than: server) {
+            localEdit = mine
         }
         // Shared for the first time by this person's other device, and
         // changed here since their own zone last had it: an edit of that
@@ -3318,6 +3429,7 @@ public final class SyncCoordinator {
         }
         if shouldWritePending(force: force) {
             try state.savePending(pending)
+            savedDeletes = Set(pending.keys(for: .delete))
             pendingDirty = false
             pendingMustFlushImmediately = false
             pendingDrainedSinceFlush = 0

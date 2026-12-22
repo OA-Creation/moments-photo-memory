@@ -251,6 +251,12 @@ final class ModelDevice {
         }
     }
 
+    /// What the app does after each fetch and at launch.
+    func phoneCatchUp() {
+        precondition(kind == .phone)
+        for writer in phoneWriters { writer.catchUp(localRecords: Array(local.records.values)) }
+    }
+
     /// An edit on the phone. Each zone's ``PhoneSyncWriter`` decides whether
     /// it may go out.
     func phoneWrite(_ record: SyncRecord) {
