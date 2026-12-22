@@ -150,6 +150,60 @@ final class OwnerScopeRestartTests: XCTestCase {
         }
     }
 
+    /// The late copy comes before the first pass, changed by the other
+    /// person or another of this person's devices, and this Mac changed the
+    /// record later still. The fetched version is enough to take it out.
+    func testRestartFetchOfARecordBothSidesEditedStillRemovesIt() throws {
+        for snapshot in [false, true] {
+            for byPartner in [true, false] {
+                server = InMemorySyncServer()
+                let name = "snapshot \(snapshot), by partner \(byPartner)"
+                let rows = [trip, photo, draft]
+                let folder = newFolder()
+                let first = try open(rows, folder: folder)
+                resolve(first, trips: [trip.id], snapshot: snapshot)
+                try first.coordinator.flush(force: true)
+                XCTAssertEqual(land(first).count, rows.count, name)
+                try first.coordinator.flush(force: true)
+
+                // The partner renames the trip; the own device edits the words.
+                let key = byPartner ? trip.key : draft.key
+                let field = byPartner ? "name" : "text"
+                func edited(_ words: String, at seconds: TimeInterval) -> SyncRecord {
+                    byPartner ? F.trip(trip.id, name: words, at: seconds)
+                        : F.memory(draft.id, media: photo.id, text: words, at: seconds)
+                }
+                let other = try SimulatedDevice(
+                    account: byPartner ? F.partnerAccount : F.ownerAccount,
+                    partner: byPartner ? F.ownerAccount : F.partnerAccount, server: server,
+                    database: byPartner ? .sharedDatabase : .privateDatabase, records: [], stateFolder: newFolder()
+                )
+                other.driver.fetch()
+                if !byPartner { resolve(other, trips: [trip.id], snapshot: snapshot) }
+                other.edit(edited("theirs", at: 100))
+                other.driver.send()
+                XCTAssertTrue(server.records(of: key.type).contains { $0.string(field) == "theirs" }, name)
+
+                let device = try open(rows, folder: folder)
+                device.edit(edited("mine later", at: 200))
+                let fetches = driver(for: device, token: 0)
+                fetches.fetch()
+                resolve(device, trips: [], snapshot: snapshot)
+                for _ in 0..<2 {
+                    fetches.sync()
+                    resolve(device, trips: [], snapshot: snapshot)
+                }
+                XCTAssertEqual(rows.filter { inZone($0.key) }.map(\.key), [], name)
+                XCTAssertEqual(device.local.record(for: key)?.string(field), "mine later", name)
+                try device.coordinator.flush(force: true)
+                let again = try open(Array(device.local.records.values), folder: folder)
+                resolve(again, trips: [], snapshot: snapshot)
+                driver(for: again, token: fetches.token).sync()
+                XCTAssertEqual(rows.filter { inZone($0.key) }.map(\.key), [], name)
+            }
+        }
+    }
+
     /// With the pass first, the record on disk says the save may have
     /// landed, so its copy leaves the zone.
     func testRestartTakesTheLandedCopyOutOfTheZone() throws {

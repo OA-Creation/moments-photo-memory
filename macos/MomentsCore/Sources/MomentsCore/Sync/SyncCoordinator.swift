@@ -1407,9 +1407,10 @@ public final class SyncCoordinator {
         if ownerShare, scopeKeys == nil {
             // A save sent before this launch was in no scope this session
             // knows, so the diff below cannot find it. A queued delete
-            // already takes it out.
+            // already takes it out, and so does a version fetched since.
             for (key, sent) in firstSaves
-            where !keys.contains(key) && !isIgnored(key) && pending.pending(key)?.operation != .delete {
+            where !keys.contains(key) && !isIgnored(key) && !state.hasBase(for: key)
+                && pending.pending(key)?.operation != .delete {
                 discardPending(key)
                 exitedSaves[key] = sent
             }
