@@ -109,6 +109,7 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
         XCTAssertEqual(rebound.id, "own-synced-uuid-1", "existing UUID must be preserved")
         XCTAssertEqual(rebound.photosLocalIdentifier, "new-mac-local-id-1")
         XCTAssertEqual(rebound.photosCloudIdentifier, "cloud-id-kyoto-1")
+        XCTAssertGreaterThan(rebound.updatedAt, t0, "a new cloud identifier is synced, so it counts as a change")
         XCTAssertEqual(rebound.source, .photos)
         XCTAssertEqual(rebound.sourceRaw, MediaSource.photos.rawValue)
         XCTAssertEqual(rebound.photosAssetMissing, false)
@@ -222,6 +223,7 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
         XCTAssertEqual(allItems.count, 2)
         let rebound = try XCTUnwrap(allItems.first { $0.id == "own-synced-cloud-1" })
         XCTAssertEqual(rebound.photosLocalIdentifier, "new-mac-local-42")
+        XCTAssertEqual(rebound.updatedAt, t0, "claiming a photo changes nothing synced, so it is no later than an edit elsewhere")
         XCTAssertEqual(rebound.source, .photos)
         XCTAssertTrue(allItems.contains { $0.photosLocalIdentifier == "new-mac-brand-new" })
     }
