@@ -2755,7 +2755,8 @@ public final class SyncCoordinator {
             savesInFlight.removeValue(forKey: change.key)
         }
         let server = accounts.fromWire(decodeID(serverRecord))
-        let sent = firstSaves[change.key]
+        // Only while no common version says who moved it.
+        let sent = state.hasBase(for: change.key) ? nil : firstSaves[change.key]
         if firstSaves[change.key]?.sequence == change.sequence { firstSaves.removeValue(forKey: change.key) }
         guard server.key == change.key else {
             // Another record holds this name; never merge two different
