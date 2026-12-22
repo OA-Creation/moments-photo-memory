@@ -3215,6 +3215,14 @@ public final class SyncCoordinator {
                 localEdit = kept
             }
         }
+        // Older than the version last seen here: words that had left the zone
+        // were put back by a device with an old copy. That is no edit of
+        // them, so the later words stay and the older ones are kept.
+        if !catchingUp, let base, Self.changedLater(base, than: server), key.type.spec.fields.contains(where: \.isAuthoredText),
+           let mine = local.record(for: key), accounts.canEdit(mine) {
+            mergeBase = nil
+            if pending.pending(key) == nil { localEdit = localEdit ?? mine }
+        }
         // No save is queued for what is private here (``consider``), so the
         // first copy the zone shows of it must not simply replace it. Also
         // when the photo's own copy came first and put it back in the share.
