@@ -1,0 +1,443 @@
+import Foundation
+import XCTest
+@testable import MomentsCore
+
+/// Owner share: a first upload landed, its answer was lost and the app quit;
+/// the record was then changed elsewhere, and the trip left the share before
+/// that change was fetched. The change is merged into the library first, and
+/// the zone's copy leaves only once the library is saved.
+final class OwnerExitMergeTests: XCTestCase {
+    private typealias F = SyncFixtures
+    private let trip = F.trip("chosen")
+    private let photo = F.media("photo", trip: "chosen")
+    private let draft = F.memory("draft", media: "photo", text: "first")
+
+    private var server: InMemorySyncServer!
+    private var folders: [URL] = []
+
+    override func setUp() { server = InMemorySyncServer() }
+
+    override func tearDown() {
+        for folder in folders { try? FileManager.default.removeItem(at: folder) }
+        folders = []
+    }
+
+    // MARK: Helpers
+
+    private func open(_ rows: [SyncRecord], folder: URL? = nil) throws -> SimulatedDevice {
+        let place = folder ?? F.temporaryFolder()
+        if folder == nil { folders.append(place) }
+        return try SimulatedDevice(account: F.ownerAccount, partner: F.partnerAccount, server: server,
+                                   database: .privateDatabase, records: rows, stateFolder: place)
+    }
+
+    private func rows(of device: SimulatedDevice) -> [SyncRecord] { Array(device.local.records.values) }
+
+    private func resolve(_ device: SimulatedDevice, trips: Set<String>, snapshot: Bool) {
+        let rows = rows(of: device)
+        let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: rows)
+        if snapshot {
+            device.coordinator.reconcileSharedSnapshot(rows, keys: keys, memoryChanges: nil)
+        } else {
+            device.coordinator.updateSharedKeys(keys)
+            device.coordinator.reconcile(localRecords: rows)
+        }
+    }
+
+    /// The first upload of `rows` lands, the answer is lost, and the app
+    /// quits. Opened again with the same library.
+    private func reopenAfterLostUpload(_ rows: [SyncRecord], trips: Set<String>, snapshot: Bool) throws -> SimulatedDevice {
+        let first = try open(rows)
+        resolve(first, trips: trips, snapshot: snapshot)
+        try first.coordinator.flush(force: true)
+        for case let .save(wire, name, fields, _) in first.coordinator.outgoingBatch() {
+            guard case .saved? = server.save(wire, recordName: name, systemFields: fields)
+            else { XCTFail("The server should store the first save"); continue }
+        }
+        try first.coordinator.flush(force: true)
+        return try open(rows, folder: first.folder)
+    }
+
+    private func zoneCopy(_ key: SyncRecordKey) -> (row: SyncRecord, name: String, tag: Data)? {
+        for case let .saved(row, name, tag) in server.changes(since: 0)?.changes ?? []
+        where row.type == key.type && (row.id == key.id || row.string(SyncSchema.idField) == key.id) {
+            return (row, name, tag)
+        }
+        return nil
+    }
+
+    private func inZone(_ key: SyncRecordKey) -> Bool { zoneCopy(key) != nil }
+
+    /// Another device's save over the zone's copy.
+    private func changeElsewhere(_ key: SyncRecordKey, _ change: (inout SyncRecord) -> Void) throws {
+        var copy = try XCTUnwrap(zoneCopy(key))
+        change(&copy.row)
+        guard case .saved? = server.save(copy.row, recordName: copy.name, systemFields: copy.tag)
+        else { return XCTFail("The server should store the change") }
+    }
+
+    private func setText(_ text: String, at seconds: Double) -> (inout SyncRecord) -> Void {
+        { row in
+            row["text"] = .string(text)
+            row["updatedAt"] = .date(F.at(seconds))
+        }
+    }
+
+    private func settle(_ device: SimulatedDevice, trips: Set<String> = [], snapshot: Bool) {
+        for _ in 0..<2 {
+            device.driver.sync()
+            resolve(device, trips: trips, snapshot: snapshot)
+        }
+        device.driver.sync()
+    }
+
+    private func keptWords(_ device: SimulatedDevice) -> [String] {
+        rows(of: device).filter { $0.type == .memoryRevision }.compactMap { $0.string("text") }.sorted()
+    }
+
+    private func deletes(_ device: SimulatedDevice) -> Set<SyncRecordKey> {
+        Set(device.coordinator.pending.keys(for: .delete))
+    }
+
+    private func eachMode(_ body: (Bool) throws -> Void) rethrows {
+        for snapshot in [false, true] {
+            server = InMemorySyncServer()
+            try body(snapshot)
+        }
+    }
+
+    // MARK: Who changed it
+
+    /// Not changed here since it was sent: the other version is taken whole,
+    /// even where its change time is no later.
+    func testOnlyChangedElsewhereIsTakenWhole() throws {
+        for seconds in [0.0, 100] {
+            try eachMode { snapshot in
+                let device = try reopenAfterLostUpload([trip, photo, draft], trips: [trip.id], snapshot: snapshot)
+                try changeElsewhere(trip.key) { $0["name"] = .string("Renamed by them"); $0["updatedAt"] = .date(F.at(seconds)) }
+                try changeElsewhere(draft.key, setText("other Mac", at: seconds))
+                resolve(device, trips: [], snapshot: snapshot)
+                settle(device, snapshot: snapshot)
+                XCTAssertEqual(device.local.record(for: trip.key)?.string("name"), "Renamed by them")
+                XCTAssertEqual(device.text(of: draft.id), "other Mac")
+                XCTAssertEqual(keptWords(device), [])
+                for row in [trip, photo, draft] { XCTAssertFalse(inZone(row.key), "\(row.key), snapshot \(snapshot)") }
+                XCTAssertTrue(device.coordinator.pending.isEmpty)
+                XCTAssertNil(device.coordinator.pending.exitedWrites)
+            }
+        }
+    }
+
+    /// Changed on both sides: the later change wins. Words that lose stay
+    /// here as an earlier version and never go into the zone.
+    func testChangedOnBothSidesTakesTheLaterAndKeepsTheOtherWords() throws {
+        for (theirs, winner, loser) in [(100.0, "mine", "other Mac"), (300, "other Mac", "mine")] {
+            try eachMode { snapshot in
+                let device = try reopenAfterLostUpload([trip, photo, draft], trips: [trip.id], snapshot: snapshot)
+                try changeElsewhere(draft.key, setText("other Mac", at: theirs))
+                try changeElsewhere(trip.key) { $0["name"] = .string("other Mac"); $0["updatedAt"] = .date(F.at(theirs)) }
+                device.edit(F.memory(draft.id, media: photo.id, text: "mine", at: 200))
+                device.edit(F.trip(trip.id, name: "mine", at: 200))
+                resolve(device, trips: [], snapshot: snapshot)
+                settle(device, snapshot: snapshot)
+                XCTAssertEqual(device.text(of: draft.id), winner)
+                XCTAssertEqual(device.local.record(for: trip.key)?.string("name"), winner)
+                XCTAssertEqual(keptWords(device), [loser])
+                XCTAssertFalse(inZone(draft.key))
+                XCTAssertFalse(inZone(trip.key))
+                XCTAssertTrue(server.records(of: .memoryRevision).isEmpty)
+            }
+        }
+    }
+
+    /// Deleted here: there is nothing to merge into, and the zone may hold
+    /// the only copy of the other device's words.
+    func testDeletedHereStaysInTheZone() throws {
+        try eachMode { snapshot in
+            let device = try reopenAfterLostUpload([trip, photo, draft], trips: [trip.id], snapshot: snapshot)
+            try changeElsewhere(draft.key, setText("other Mac", at: 100))
+            resolve(device, trips: [], snapshot: snapshot)
+            device.delete(draft.key)
+            settle(device, snapshot: snapshot)
+            XCTAssertEqual(zoneCopy(draft.key)?.row.string("text"), "other Mac")
+        }
+    }
+
+    /// Deleted here between the merge and the save of the library.
+    func testDeletedHereBeforeTheMergeIsSavedStaysInTheZone() throws {
+        try eachMode { snapshot in
+            let device = try reopenAfterLostUpload([trip, photo, draft], trips: [trip.id], snapshot: snapshot)
+            try changeElsewhere(draft.key, setText("other Mac", at: 100))
+            resolve(device, trips: [], snapshot: snapshot)
+            device.driver.fetch()
+            device.local.remove(draft.key)
+            device.coordinator.librarySaved()
+            XCTAssertFalse(deletes(device).contains(draft.key))
+        }
+    }
+
+    // MARK: Saved first, removed second
+
+    /// The library could not be saved: nothing leaves, also after a restart
+    /// that brings back the library from before the merge. Then it merges
+    /// again, and leaves.
+    func testNothingLeavesBeforeTheLibraryIsSaved() throws {
+        for flushed in [false, true] {
+            try eachMode { snapshot in
+                let name = "flushed \(flushed), snapshot \(snapshot)"
+                let device = try reopenAfterLostUpload([trip, photo, draft], trips: [trip.id], snapshot: snapshot)
+                try changeElsewhere(draft.key, setText("other Mac", at: 100))
+                resolve(device, trips: [], snapshot: snapshot)
+                device.driver.fetch()
+                resolve(device, trips: [], snapshot: snapshot)
+                XCTAssertEqual(device.text(of: draft.id), "other Mac", name)
+                XCTAssertFalse(deletes(device).contains(draft.key), name)
+                XCTAssertFalse(device.coordinator.outgoingBatch().contains { $0.change.key == draft.key }, name)
+                // The worst order: the sync state reached the disk, the library did not.
+                if flushed { try device.coordinator.flush(force: true) }
+
+                let again = try open([trip, photo, draft], folder: device.folder)
+                resolve(again, trips: [], snapshot: snapshot)
+                XCTAssertFalse(deletes(again).contains(draft.key), name)
+                XCTAssertTrue(inZone(draft.key), name)
+                settle(again, snapshot: snapshot)
+                XCTAssertEqual(again.text(of: draft.id), "other Mac", name)
+                XCTAssertFalse(inZone(draft.key), name)
+            }
+        }
+    }
+
+    /// The library refuses the merged row, or the words to keep.
+    func testARefusedMergeKeepsTheZonesCopy() throws {
+        for refused in [SyncRecordType.memory, .memoryRevision] {
+            try eachMode { snapshot in
+                let first = try reopenAfterLostUpload([trip, photo, draft], trips: [trip.id], snapshot: snapshot)
+                try changeElsewhere(draft.key, setText("other Mac", at: 300))
+                let store = RefusingStore([trip, photo, F.memory(draft.id, media: photo.id, text: "mine", at: 200)])
+                store.refused = refused
+                let sync = SyncCoordinator(accounts: SyncAccountMap(currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount),
+                                           state: try SyncStateStore(folder: first.folder), database: .privateDatabase, local: store)
+                let driver = InMemorySyncDriver(coordinator: sync, server: server)
+                sync.updateSharedKeys([])
+                driver.sync()
+                sync.updateSharedKeys([])
+                driver.sync()
+                XCTAssertTrue(inZone(draft.key), "\(refused)")
+                XCTAssertEqual(store.record(for: draft.key)?.string("text"), "mine", "\(refused)")
+                store.refused = nil
+                sync.updateSharedKeys([])
+                driver.sync()
+                XCTAssertFalse(inZone(draft.key), "\(refused)")
+                XCTAssertEqual(store.record(for: draft.key)?.string("text"), "other Mac", "\(refused)")
+            }
+        }
+    }
+
+    // MARK: Offline, restarts, reading again
+
+    func testOfflineKeepsTheRemovalUntilItGoesThrough() throws {
+        try eachMode { snapshot in
+            let device = try reopenAfterLostUpload([trip, photo, draft], trips: [trip.id], snapshot: snapshot)
+            try changeElsewhere(draft.key, setText("other Mac", at: 100))
+            resolve(device, trips: [], snapshot: snapshot)
+            server.isReachable = false
+            settle(device, snapshot: snapshot)
+            XCTAssertEqual(device.text(of: draft.id), "first")
+            server.isReachable = true
+            device.driver.fetch()
+            server.isReachable = false
+            settle(device, snapshot: snapshot)
+            XCTAssertEqual(device.text(of: draft.id), "other Mac")
+            XCTAssertTrue(deletes(device).contains(draft.key))
+            server.isReachable = true
+            XCTAssertTrue(inZone(draft.key))
+            settle(device, snapshot: snapshot)
+            XCTAssertFalse(inZone(draft.key))
+            XCTAssertEqual(device.text(of: draft.id), "other Mac")
+        }
+    }
+
+    /// Quit after the merge was saved, before the removal went out. Words
+    /// written since stay private and are not merged a second time, however
+    /// often the zone is read from the start.
+    func testRestartAfterTheMergeNeverMergesTwice() throws {
+        try eachMode { snapshot in
+            let device = try reopenAfterLostUpload([trip, photo, draft], trips: [trip.id], snapshot: snapshot)
+            try changeElsewhere(draft.key, setText("other Mac", at: 100))
+            resolve(device, trips: [], snapshot: snapshot)
+            device.driver.fetch()
+            device.coordinator.librarySaved()
+            XCTAssertTrue(deletes(device).contains(draft.key))
+            device.edit(F.memory(draft.id, media: photo.id, text: "private", at: 200))
+            try device.coordinator.flush(force: true)
+
+            let again = try open(rows(of: device), folder: device.folder)
+            for _ in 0..<2 {
+                InMemorySyncDriver(coordinator: again.coordinator, server: server).fetch()
+                resolve(again, trips: [], snapshot: snapshot)
+            }
+            again.driver.sync()
+            XCTAssertFalse(inZone(draft.key))
+            XCTAssertEqual(again.text(of: draft.id), "private")
+            XCTAssertEqual(keptWords(again), [])
+        }
+    }
+
+    /// A read started before the removal and finished after it.
+    func testALateReadAfterTheRemovalChangesNothing() throws {
+        try eachMode { snapshot in
+            let device = try reopenAfterLostUpload([trip, photo, draft], trips: [trip.id], snapshot: snapshot)
+            try changeElsewhere(draft.key, setText("other Mac", at: 100))
+            let late = try XCTUnwrap(zoneCopy(draft.key))
+            resolve(device, trips: [], snapshot: snapshot)
+            settle(device, snapshot: snapshot)
+            XCTAssertFalse(inZone(draft.key))
+            device.edit(F.memory(draft.id, media: photo.id, text: "private", at: 200))
+            device.coordinator.fetched(late.row, recordName: late.name, systemFields: late.tag)
+            settle(device, snapshot: snapshot)
+            XCTAssertEqual(device.text(of: draft.id), "private")
+            XCTAssertFalse(inZone(draft.key))
+            XCTAssertTrue(device.coordinator.pending.isEmpty)
+        }
+    }
+
+    /// Changed elsewhere once more while the removal waits.
+    func testAnotherChangeWhileTheRemovalWaitsIsMergedToo() throws {
+        try eachMode { snapshot in
+            let device = try reopenAfterLostUpload([trip, photo, draft], trips: [trip.id], snapshot: snapshot)
+            try changeElsewhere(draft.key, setText("other Mac", at: 100))
+            resolve(device, trips: [], snapshot: snapshot)
+            device.driver.fetch()
+            device.coordinator.librarySaved()
+            XCTAssertTrue(deletes(device).contains(draft.key))
+            try changeElsewhere(draft.key, setText("other Mac again", at: 150))
+            device.driver.fetch()
+            XCTAssertFalse(deletes(device).contains(draft.key), "Not before the new words are saved here")
+            settle(device, snapshot: snapshot)
+            XCTAssertEqual(device.text(of: draft.id), "other Mac again")
+            XCTAssertEqual(keptWords(device), [])
+            XCTAssertFalse(inZone(draft.key))
+        }
+    }
+
+    /// The fetches had already passed the changed version: it is read by name.
+    func testAChangedVersionReadByNameIsMergedToo() throws {
+        try eachMode { snapshot in
+            let device = try reopenAfterLostUpload([trip, photo, draft], trips: [trip.id], snapshot: snapshot)
+            try changeElsewhere(draft.key, setText("other Mac", at: 100))
+            resolve(device, trips: [], snapshot: snapshot)
+            device.driver.send()
+            XCTAssertEqual(device.text(of: draft.id), "other Mac")
+            XCTAssertFalse(inZone(draft.key))
+        }
+    }
+
+    /// Shared again before the removal went out: nothing leaves.
+    func testSharedAgainAfterTheMergeStays() throws {
+        for saved in [false, true] {
+            try eachMode { snapshot in
+                let device = try reopenAfterLostUpload([trip, photo, draft], trips: [trip.id], snapshot: snapshot)
+                try changeElsewhere(draft.key, setText("other Mac", at: 100))
+                resolve(device, trips: [], snapshot: snapshot)
+                device.driver.fetch()
+                if saved { device.coordinator.librarySaved() }
+                resolve(device, trips: [trip.id], snapshot: snapshot)
+                settle(device, trips: [trip.id], snapshot: snapshot)
+                XCTAssertEqual(zoneCopy(draft.key)?.row.string("text"), "other Mac")
+                XCTAssertEqual(device.text(of: draft.id), "other Mac")
+            }
+        }
+    }
+
+    // MARK: What stays
+
+    /// Her photo in a trip still shared uses the place, tag and chapter that
+    /// only this person's unshared trip used here.
+    func testWhatHerSharedPhotoUsesStays() throws {
+        try eachMode { snapshot in
+            let still = F.trip("still")
+            let place = F.place("spot", name: "Spot"), tag = F.tag("label", name: "Label")
+            let mine = F.media("photo", trip: trip.id, place: place.id)
+            let mineTagged = F.mediaTag(media: mine.id, tag: tag.id)
+            let device = try reopenAfterLostUpload([trip, still, place, tag, mine, mineTagged],
+                                                   trips: [trip.id, still.id], snapshot: snapshot)
+            for key in [place.key, tag.key] {
+                try changeElsewhere(key) { $0["name"] = .string("Renamed"); $0["updatedAt"] = .date(F.at(100)) }
+            }
+            var hers = F.media("hers", trip: still.id, place: place.id)
+            hers["ownerAccountID"] = .string(F.partnerAccount)
+            for row in [hers, F.mediaTag(media: hers.id, tag: tag.id)] {
+                guard case .saved? = server.save(row, recordName: SyncRecordName.make(type: row.type, id: row.id), systemFields: nil)
+                else { return XCTFail("The server should store her photo") }
+            }
+            // Her photo is known to the zone copy here, but not in the library.
+            resolve(device, trips: [still.id], snapshot: snapshot)
+            device.driver.fetch()
+            device.local.remove(hers.key)
+            for _ in 0..<3 {
+                let rows = rows(of: device).filter { $0.key != hers.key }
+                let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips([still.id]), records: rows)
+                    .subtracting([place.key, tag.key])
+                device.coordinator.updateSharedKeys(keys)
+                device.driver.send()
+            }
+            XCTAssertTrue(inZone(place.key), "snapshot \(snapshot)")
+            XCTAssertTrue(inZone(tag.key), "snapshot \(snapshot)")
+            XCTAssertTrue(inZone(hers.key))
+            XCTAssertFalse(inZone(mine.key))
+            XCTAssertEqual(device.local.record(for: place.key)?.string("name"), "Renamed")
+        }
+    }
+
+    /// This person's words on her photo stay with it, wherever the photo is
+    /// known from.
+    func testWordsOnHerPhotoStay() throws {
+        try eachMode { snapshot in
+            var hers = F.media("photo", trip: trip.id)
+            hers["ownerAccountID"] = .string(F.partnerAccount)
+            let device = try reopenAfterLostUpload([trip, hers, draft], trips: [trip.id], snapshot: snapshot)
+            try changeElsewhere(draft.key, setText("other Mac", at: 100))
+            resolve(device, trips: [], snapshot: snapshot)
+            // The words come before their photo.
+            let changed = try XCTUnwrap(zoneCopy(draft.key))
+            device.coordinator.fetched(changed.row, recordName: changed.name, systemFields: changed.tag)
+            device.coordinator.librarySaved()
+            XCTAssertFalse(deletes(device).contains(draft.key))
+            settle(device, snapshot: snapshot)
+            XCTAssertEqual(zoneCopy(draft.key)?.row.string("text"), "other Mac")
+        }
+    }
+
+    /// Moved elsewhere into another trip: it leaves with a trip that is not
+    /// shared, and stays in one that is.
+    func testAPhotoMovedElsewhereFollowsItsNewTrip() throws {
+        for shared in [false, true] {
+            try eachMode { snapshot in
+                let other = F.trip("other")
+                let trips: Set<String> = shared ? [other.id] : []
+                let device = try reopenAfterLostUpload([trip, other, photo], trips: [trip.id, other.id], snapshot: snapshot)
+                try changeElsewhere(photo.key) { $0["tripID"] = .reference("other"); $0["updatedAt"] = .date(F.at(100)) }
+                resolve(device, trips: trips, snapshot: snapshot)
+                settle(device, trips: trips, snapshot: snapshot)
+                XCTAssertEqual(device.local.record(for: photo.key)?.string("tripID"), other.id, "shared \(shared)")
+                XCTAssertEqual(inZone(photo.key), shared, "shared \(shared), snapshot \(snapshot)")
+            }
+        }
+    }
+}
+
+/// A library that cannot take one kind of record.
+private final class RefusingStore: SyncLocalStore {
+    private let rows: InMemorySyncLocalStore
+    var refused: SyncRecordType?
+
+    init(_ records: [SyncRecord]) { rows = InMemorySyncLocalStore(records) }
+
+    func record(for key: SyncRecordKey) -> SyncRecord? { rows.record(for: key) }
+    func apply(_ record: SyncRecord) { if record.type != refused { rows.apply(record) } }
+    func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey> { rows.applyDeletion(key) }
+    func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
+        guard incoming.type != refused else { return false }
+        return rows.applyCheckingPresence(incoming)
+    }
+}

@@ -6419,6 +6419,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             try slot.coordinator.saveWhatTheZoneTookOut()
         }
         try store.save()
+        for slot in slots { slot.coordinator.librarySaved() }
         libraryOwesASave = false
         if isScaleEnabled && owesPartnerTripsInvalidation {
             owesPartnerTripsInvalidation = false

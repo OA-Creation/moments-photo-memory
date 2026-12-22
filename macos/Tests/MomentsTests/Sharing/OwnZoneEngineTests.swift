@@ -2838,6 +2838,25 @@ final class OwnZoneEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// Changed on another device before it was read: the library on disk has
+    /// the new words before the zone's copy is queued to leave.
+    @MainActor
+    func testExitReadSavesAChangeFromElsewhereBeforeRemovingIt() async throws {
+        let (engine, fake, coordinator, key, record) = try await makeUnresolvedExit()
+        let container = try XCTUnwrap(containers.last)
+        record.encryptedValues["text"] = "other device" as String
+        fake.seedRecord(record)
+        let scheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(scheduled)
+        await engine.testRunOwnerExitRetryNow()
+        let stored = try ModelContext(container).fetch(FetchDescriptor<Memory>())
+        XCTAssertEqual(stored.map(\.text), ["other device"])
+        XCTAssertTrue(coordinator.unresolvedExitReads().isEmpty)
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).contains(key))
+        XCTAssertEqual(fake.records(in: record.recordID.zoneID).count, 1)
+        await engine.stop()
+    }
+
     @MainActor
     func testOwnerExitRateLimitHonorsRetryAfterWithoutImmediateRetry() async throws {
         let (engine, fake, coordinator, _, _) = try await makeUnresolvedExit()

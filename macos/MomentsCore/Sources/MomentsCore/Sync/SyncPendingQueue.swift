@@ -40,6 +40,7 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
 
         // A retry can read a new payload even under the same queue sequence.
         // Keep distinct earlier versions, never the words or asset bytes.
+        // After the record left the share, also those merged in from elsewhere.
         struct Version: Hashable, Sendable, Codable {
             let anchor: SyncRecordKey?
             let digest: UInt64
