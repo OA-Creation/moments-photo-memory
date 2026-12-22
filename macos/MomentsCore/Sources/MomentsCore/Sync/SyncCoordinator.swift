@@ -559,7 +559,7 @@ public final class SyncCoordinator {
                     kept.append(SyncMerger.keptRevision(of: mine, text: text))
                 }
             }
-            if sent.knows(anchor: theirs.anchor), !sent.knows(anchor: ours.anchor) {
+            if theirs.anchor != ours.anchor, sent.knows(anchor: theirs.anchor) {
                 for name in key.type == .mediaItem ? ["tripID"] : ["mediaID", "memoryID"] {
                     result.fields[name] = mine.fields[name]
                 }

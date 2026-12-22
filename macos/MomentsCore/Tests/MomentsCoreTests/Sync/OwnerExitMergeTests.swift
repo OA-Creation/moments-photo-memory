@@ -226,6 +226,35 @@ final class OwnerExitMergeTests: XCTestCase {
         }
     }
 
+    /// Moved between two shared trips here and sent again, but the zone
+    /// refused it because of a change elsewhere. Then only the new trip
+    /// leaves the share: the photo stays in it and does not go back.
+    func testWhatWasMovedToATripThatLeftIsNotMovedBack() throws {
+        let next = F.trip("next")
+        for seconds in [100.0, 300] {
+            try eachMode { snapshot in
+                let name = "at \(seconds), snapshot \(snapshot)"
+                let both: Set<String> = [trip.id, next.id]
+                let lost = try reopenAfterLostUpload([trip, next, photo], trips: both, snapshot: snapshot)
+                try changeElsewhere(photo.key) { $0["localDayKey"] = .string("2023-11-15"); $0["updatedAt"] = .date(F.at(seconds)) }
+                var moved = photo
+                moved["tripID"] = .reference(next.id)
+                moved["updatedAt"] = .date(F.at(200))
+                let again = try open([trip, next, moved], folder: lost.folder)
+                resolve(again, trips: both, snapshot: snapshot)
+                XCTAssertTrue(again.coordinator.outgoingBatch().contains { $0.change.key == photo.key }, name)
+                try again.coordinator.flush(force: true)
+                let words = F.memory("words", media: photo.id, text: "private", at: 210)
+                let device = try open([trip, next, moved, words], folder: lost.folder)
+                resolve(device, trips: [trip.id], snapshot: snapshot)
+                settle(device, trips: [trip.id], snapshot: snapshot)
+                XCTAssertEqual(device.local.record(for: photo.key)?.string("tripID"), next.id, name)
+                XCTAssertFalse(inZone(photo.key), name)
+                XCTAssertTrue(server.records(of: .memory).isEmpty, name)
+            }
+        }
+    }
+
     /// Deleted here: there is nothing to merge into, and the zone may hold
     /// the only copy of the other device's words.
     func testDeletedHereStaysInTheZone() throws {
