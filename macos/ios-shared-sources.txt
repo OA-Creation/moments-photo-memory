@@ -39,6 +39,7 @@ Corrections/PlaceCorrections.swift
 Decisions/LibraryDecisions.swift
 
 # Design
+Design/CalendarZoomStack.swift
 Design/DateOrder.swift
 Design/L10nTable.swift
 Design/Paper.swift
