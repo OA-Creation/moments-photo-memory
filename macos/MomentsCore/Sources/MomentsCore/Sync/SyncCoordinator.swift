@@ -1761,7 +1761,8 @@ public final class SyncCoordinator {
             let orderedLeaving = scaleEnabled ? SyncStateStore.bucketedByShard(Array(leaving), key: { $0 }) : leaving.sorted()
             for key in orderedLeaving where !setAsideKeys.contains(key) {
                 if ownerShare, exitedSaves[key] != nil || scopeKeys?.contains(key) == true { continue }
-                if let sent = firstSaves[key], !state.hasBase(for: key), pending.hasPendingSave(key) {
+                if let sent = firstSaves[key], !state.hasBase(for: key),
+                   pending.hasPendingSave(key) || local.record(for: key) != nil {
                     // The scope decision cancels all local retries, including
                     // edits since dispatch. Only a server response can now
                     // justify deleting this key.

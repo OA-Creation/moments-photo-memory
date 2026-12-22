@@ -51,7 +51,6 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
         func retry(sequence: Int, anchor: SyncRecordKey?, digest: UInt64) -> Self {
             var versions = earlier ?? []
             versions.insert(Version(anchor: self.anchor, digest: self.digest))
-            versions.remove(Version(anchor: anchor, digest: digest))
             return Self(sequence: sequence, anchor: anchor, digest: digest,
                         earlier: versions.isEmpty ? nil : versions)
         }

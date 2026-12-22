@@ -734,6 +734,68 @@ final class OwnerExitMergeTests: XCTestCase {
         }
     }
 
+    /// Sent again unchanged and refused for good: the first upload may have
+    /// landed all the same. Then it is moved to a private trip here.
+    func testRefusedUnchangedThenMovedOutHereStaysOutInEveryOrder() throws {
+        let secret = F.trip("secret"), words = F.memory("words", media: photo.id, text: "private", at: 210)
+        try eachOrder { order, snapshot, name in
+            let lost = try reopenAfterLostUpload([trip, secret, photo], trips: [trip.id], snapshot: snapshot)
+            resolve(lost, trips: [trip.id], snapshot: snapshot)
+            for item in lost.coordinator.outgoingBatch() where item.change.key == photo.key {
+                lost.coordinator.sendRefused(item.change)
+            }
+            try lost.coordinator.flush(force: true)
+            let device = try reopen([trip, secret, moved(photo, to: secret.id), words], after: lost,
+                                    trips: [trip.id], order: order, snapshot: snapshot)
+            XCTAssertEqual(device.local.record(for: photo.key)?.string("tripID"), secret.id, name)
+            XCTAssertFalse(inZone(photo.key), name)
+            XCTAssertTrue(server.records(of: .memory).isEmpty, name)
+        }
+    }
+
+    /// The same without a restart: the words on the photo, not touched here,
+    /// leave the zone with it.
+    func testRefusedUnchangedWordsLeaveWithTheirPhoto() throws {
+        let secret = F.trip("secret")
+        try eachMode { snapshot in
+            let device = try reopenAfterLostUpload([trip, secret, photo, draft], trips: [trip.id], snapshot: snapshot)
+            resolve(device, trips: [trip.id], snapshot: snapshot)
+            for item in device.coordinator.outgoingBatch() { device.coordinator.sendRefused(item.change) }
+            try changeElsewhere(draft.key, setText("other Mac", at: 300))
+            device.local.write(moved(photo, to: secret.id))
+            resolve(device, trips: [trip.id], snapshot: snapshot)
+            settle(device, trips: [trip.id], snapshot: snapshot)
+            XCTAssertEqual(device.local.record(for: photo.key)?.string("tripID"), secret.id, "snapshot \(snapshot)")
+            XCTAssertEqual(device.text(of: draft.id), "other Mac", "snapshot \(snapshot)")
+            XCTAssertFalse(inZone(photo.key), "snapshot \(snapshot)")
+            XCTAssertFalse(inZone(draft.key), "snapshot \(snapshot)")
+        }
+    }
+
+    /// The first save was answered with a conflict after a fetch had brought
+    /// the zone's copy: from then on that copy says who moved the photo.
+    func testAConflictAfterAFetchFollowsAMoveElsewhere() throws {
+        let next = F.trip("next"), both: Set<String> = [trip.id, next.id]
+        try eachMode { snapshot in
+            let lost = try reopenAfterLostUpload([trip, next, photo], trips: both, snapshot: snapshot)
+            try changeElsewhere(photo.key) { $0 = self.moved($0, to: next.id, at: 300) }
+            var mine = moved(photo, to: next.id, at: 310)
+            mine["localDayKey"] = .string("2023-11-15")
+            let device = try open([trip, next, mine], folder: lost.folder)
+            resolve(device, trips: both, snapshot: snapshot)
+            let sent = try XCTUnwrap(device.coordinator.outgoingBatch().first { $0.change.key == photo.key })
+            device.driver.fetch()
+            try changeElsewhere(photo.key) { $0 = self.moved($0, to: self.trip.id, at: 400) }
+            let zone = try XCTUnwrap(zoneCopy(photo.key))
+            device.coordinator.saveConflicted(sent.change, serverRecord: zone.row, recordName: zone.name, systemFields: zone.tag)
+            settle(device, trips: both, snapshot: snapshot)
+            for row in [device.local.record(for: photo.key), zoneCopy(photo.key)?.row] {
+                XCTAssertEqual(row?.string("tripID"), trip.id, "snapshot \(snapshot)")
+                XCTAssertEqual(row?.string("localDayKey"), "2023-11-15", "snapshot \(snapshot)")
+            }
+        }
+    }
+
     /// The answer is that the zone has another version: the photo stays in
     /// the shared trip it was moved to here, and the change comes in.
     func testAConflictDoesNotMoveThePhotoBack() throws {
