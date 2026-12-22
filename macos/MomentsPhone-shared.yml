@@ -77,6 +77,7 @@ targets:
       - path: Sources/Moments/Library/UserGroupRules.swift
       - path: Sources/Moments/Map/MapPhotoFacts+Models.swift
       - path: Sources/Moments/Map/MapPhotoSource.swift
+      - path: Sources/Moments/Memories/TimeCapsuleStore.swift
       - path: Sources/Moments/Notes/AuthorNames.swift
       - path: Sources/Moments/Notes/NoteApplier.swift
       - path: Sources/Moments/Notes/NoteOrganizers.swift
