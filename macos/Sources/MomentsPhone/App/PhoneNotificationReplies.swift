@@ -48,6 +48,9 @@ extension PhoneApp {
         await session?.fileNotificationReplies()
         guard !Task.isCancelled else { return }
         await session?.syncOnce(within: Self.answerSyncBudget)
+        // What the pass brought may be what an answer was waiting for.
+        guard !Task.isCancelled else { return }
+        await session?.fileNotificationReplies()
     }
 }
 
