@@ -1005,9 +1005,20 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         await engine.testMarkZoneComplete(forZoneID: sharedZoneID)
         await engine.testMarkZoneComplete(forZoneID: ownZoneID)
 
-        // Seed `m-phone-shared` into `.shared` zone base (as synced from Mac) so PhoneWriteRule recognizes it as shared.
+        // Seed `m-phone-shared` and its chapter into `.shared` zone base (as synced from Mac) so PhoneWriteRule recognizes it as shared.
+        let sharedTripRecord = SyncRecord(type: .trip, id: "t-phone-shared", fields: [
+            SyncSchema.idField: .string("t-phone-shared"),
+            "name": .string("Phone Shared"),
+            "updatedAt": .date(t0),
+        ])
+        let sharedTripCK = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: sharedTripRecord, space: .shared,
+            recordName: SyncRecordName.make(type: .trip, id: "t-phone-shared"),
+            zoneID: sharedZoneID, systemFields: nil, assetFileByField: { _, _ in nil }
+        ))
         let sharedPhotoRecord = SyncRecord(type: .mediaItem, id: "m-phone-shared", fields: [
             SyncSchema.idField: .string("m-phone-shared"),
+            "tripID": .reference("t-phone-shared"),
             "captureDate": .date(t0),
             "width": .int(640),
             "height": .int(480),
@@ -1018,7 +1029,7 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
             recordName: SyncRecordName.make(type: .mediaItem, id: "m-phone-shared"),
             zoneID: sharedZoneID, systemFields: nil, assetFileByField: { _, _ in nil }
         ))
-        await engine.testApplyFetched(modifications: [sharedPhotoCK])
+        await engine.testApplyFetched(modifications: [sharedTripCK, sharedPhotoCK])
 
         let sharedKey = SyncRecordKey(.voiceMemory, "v-phone-shared")
         let privateKey = SyncRecordKey(.voiceMemory, "v-phone-private")

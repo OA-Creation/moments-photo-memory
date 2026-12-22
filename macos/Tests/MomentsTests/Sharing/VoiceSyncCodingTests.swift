@@ -850,6 +850,9 @@ final class VoiceSyncCodingTests: XCTestCase {
         try phoneCtx.save()
 
         let phoneState = try SyncStateStore(folder: phoneDir)
+        // The zone holds the photo together with its chapter.
+        let tripRecord = try XCTUnwrap(phoneStore.record(for: SyncRecordKey(.trip, "t-phone")))
+        phoneState.setBase(tripRecord, recordName: SyncRecordName.make(type: .trip, id: "t-phone"), systemFields: nil)
         let photoRecord = try XCTUnwrap(phoneStore.record(for: SyncRecordKey(.mediaItem, "m-phone")))
         phoneState.setBase(photoRecord, recordName: SyncRecordName.make(type: .mediaItem, id: "m-phone"), systemFields: nil)
         let phoneCoord = SyncCoordinator(
