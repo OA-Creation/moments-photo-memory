@@ -51,7 +51,6 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
         func retry(sequence: Int, anchor: SyncRecordKey?, digest: UInt64) -> Self {
             var versions = earlier ?? []
             versions.insert(Version(anchor: self.anchor, digest: self.digest))
-            versions.remove(Version(anchor: anchor, digest: digest))
             return Self(sequence: sequence, anchor: anchor, digest: digest,
                         earlier: versions.isEmpty ? nil : versions)
         }
@@ -64,6 +63,11 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
         /// Whether a version this Mac knows hangs off `anchor`.
         func knows(anchor: SyncRecordKey?) -> Bool {
             self.anchor == anchor || earlier?.contains(where: { $0.anchor == anchor }) == true
+        }
+
+        /// Whether a version this Mac knows hangs off anything but `anchor`.
+        func knowsAnother(than anchor: SyncRecordKey?) -> Bool {
+            self.anchor != anchor || earlier?.contains(where: { $0.anchor != anchor }) == true
         }
     }
     var exitedWrites: [SyncRecordKey: FirstWrite]?
