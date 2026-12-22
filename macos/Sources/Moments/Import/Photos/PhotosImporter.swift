@@ -832,9 +832,13 @@ public struct PhotosImporter {
         // Only what other devices get counts as a change of the photo: the
         // rest is this Mac's own, and must not make the photo look changed
         // later than an edit elsewhere.
-        var syncedChange = existing.photosCloudIdentifier != asset.cloudIdentifier
+        var syncedChange = false
         existing.photosLocalIdentifier = asset.localIdentifier
-        existing.photosCloudIdentifier = asset.cloudIdentifier
+        // Photos can fail to say it: the one that came by sync stays then.
+        if let cloudID = asset.cloudIdentifier, !cloudID.isEmpty, existing.photosCloudIdentifier != cloudID {
+            existing.photosCloudIdentifier = cloudID
+            syncedChange = true
+        }
         existing.photosAlbumIdentifiersRaw = encodeAlbumIDs(asset.albumIdentifiers)
         existing.photosMediaSubtypesRaw = asset.mediaSubtypes.rawValue
         existing.photosAssetMissing = false
