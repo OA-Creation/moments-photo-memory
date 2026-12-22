@@ -60,12 +60,14 @@ struct SystemMilestoneNotificationScheduler: MilestoneNotificationScheduling {
 
 enum MacRecentRitualSheet: Identifiable {
     case importantDays
+    case capsuleList
     case sealCapsule(TimeCapsule?)
     case readCapsule([TimeCapsule])
 
     var id: String {
         switch self {
         case .importantDays: "importantDays"
+        case .capsuleList: "capsuleList"
         case let .sealCapsule(c): "seal.\(c?.id ?? "new")"
         case let .readCapsule(list): "read.\(list.first?.id ?? "")"
         }
@@ -388,7 +390,7 @@ enum MacCoupleRitualsStore {
     #endif
 }
 
-// MARK: - Recent Page Capsule, Today Card & Capsules Section
+// MARK: - Recent Page Days Capsule & Today Card
 
 struct MacDaysTogetherCapsule: View {
     let snapshot: DaysTogetherSnapshot?
@@ -451,73 +453,6 @@ struct MacRecentTodayRitualCard: View {
             .closable(String(localized: "Dismiss for today", table: "Recent"), action: onDismiss)
             .accessibilityIdentifier("recent.todayAnniversary")
         }
-    }
-}
-
-struct MacTimeCapsulesSection: View {
-    let capsules: [TimeCapsule]
-    let openedIDs: Set<String>
-    let onCompose: () -> Void
-    let onRetract: (TimeCapsule) -> Void
-    let onOpen: (TimeCapsule) -> Void
-    @Environment(\.locale) private var locale
-
-    private var ordered: [TimeCapsule] {
-        capsules.sorted { lhs, rhs in
-            func rank(_ s: TimeCapsuleState) -> Int { switch s { case .readyToOpen: 0; case .sealed: 1; case .opened: 2; case .notSealed: 3 } }
-            let l = rank(MacCoupleRitualsStore.capsuleState(for: lhs, openedIDs: openedIDs))
-            let r = rank(MacCoupleRitualsStore.capsuleState(for: rhs, openedIDs: openedIDs))
-            return l != r ? l < r : lhs.unlockDayKey < rhs.unlockDayKey
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(String(localized: "Time Capsules", table: "Recent")).font(PaperType.heading).foregroundStyle(Paper.ink).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
-                Button(String(localized: "Seal in a time capsule…", table: "Recent"), action: onCompose)
-                    .buttonStyle(.link).font(.caption).foregroundStyle(Paper.accent).accessibilityIdentifier("recent.capsules.compose")
-            }
-            VStack(alignment: .leading, spacing: 8) { ForEach(ordered, id: \.id) { capsuleRow($0) } }.paperCard(padding: 12)
-        }.accessibilityElement(children: .contain).accessibilityIdentifier("recent.capsules")
-    }
-
-    @ViewBuilder
-    private func capsuleRow(_ capsule: TimeCapsule) -> some View {
-        let state = MacCoupleRitualsStore.capsuleState(for: capsule, openedIDs: openedIDs)
-        let raw = capsule.title?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = raw?.isEmpty == false ? raw! : String(localized: "Letter to the future", table: "Recent")
-        let unlockText = MacCoupleRitualsStore.parseDayKey(capsule.unlockDayKey).map { MacCoupleRitualsStore.displayDate($0, locale: locale) } ?? capsule.unlockDayKey
-        let isOpened: Bool = if case .opened = state { true } else { false }
-        HStack(spacing: 12) {
-            Image(systemName: isOpened ? "envelope.open" : "envelope").foregroundStyle(isOpened ? Paper.positive : Paper.accent).inlineIcon()
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label).font(.body.weight(.medium)).foregroundStyle(Paper.ink).lineLimit(1)
-                switch state {
-                case let .sealed(days, canUndo, _, _):
-                    let base = String(localized: "Opens \(unlockText) · \(days) days left", table: "Recent")
-                    Text(canUndo ? String(localized: "\(base) · Editable within 24 hours", table: "Recent") : base).font(.caption.monospacedDigit()).foregroundStyle(Paper.muted)
-                case .readyToOpen:
-                    Text(String(localized: "Ready to open today", table: "Recent")).font(.caption).foregroundStyle(Paper.accent)
-                case .opened:
-                    Text(String(localized: "Opened · \(unlockText)", table: "Recent")).font(.caption).foregroundStyle(Paper.positive)
-                case .notSealed:
-                    EmptyView()
-                }
-            }
-            Spacer(minLength: 8)
-            switch state {
-            case let .sealed(_, canUndo, _, _):
-                if canUndo { Button(String(localized: "Retract & edit", table: "Recent")) { onRetract(capsule) }.accessibilityIdentifier("recent.capsule.retract.\(capsule.id)") }
-            case .readyToOpen:
-                Button(String(localized: "Open")) { onOpen(capsule) }.buttonStyle(.borderedProminent).accessibilityIdentifier("recent.capsule.open.\(capsule.id)")
-            case .opened:
-                Button(String(localized: "Read", table: "Recent")) { onOpen(capsule) }.accessibilityIdentifier("recent.capsule.read.\(capsule.id)")
-            case .notSealed:
-                EmptyView()
-            }
-        }.padding(.horizontal, 8).padding(.vertical, 6).background(Paper.well.opacity(0.55), in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
     }
 }
 
@@ -668,6 +603,85 @@ struct MacImportantDaysSheet: View {
                     }
             }.paperWell(padding: 12)
         }
+    }
+}
+
+struct MacTimeCapsuleListSheet: View {
+    let capsules: [TimeCapsule]
+    let openedIDs: Set<String>
+    let onCompose: () -> Void
+    let onRetract: (TimeCapsule) -> Void
+    let onOpen: (TimeCapsule) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
+
+    private var ordered: [TimeCapsule] {
+        capsules.sorted { lhs, rhs in
+            func rank(_ s: TimeCapsuleState) -> Int { switch s { case .readyToOpen: 0; case .sealed: 1; case .opened: 2; case .notSealed: 3 } }
+            let l = rank(MacCoupleRitualsStore.capsuleState(for: lhs, openedIDs: openedIDs))
+            let r = rank(MacCoupleRitualsStore.capsuleState(for: rhs, openedIDs: openedIDs))
+            return l != r ? l < r : lhs.unlockDayKey < rhs.unlockDayKey
+        }
+    }
+
+    var body: some View {
+        PaperSheet(String(localized: "Time Capsules", table: "Recent")) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if ordered.isEmpty {
+                        Button(action: onCompose) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "envelope").foregroundStyle(Paper.accent).inlineIcon()
+                                Text(String(localized: "Seal a letter to open together on a future date.", table: "Recent")).font(.callout).foregroundStyle(Paper.muted)
+                                Spacer(minLength: 8)
+                            }.padding(.horizontal, 8).padding(.vertical, 6).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("recent.capsules.emptyCompose")
+                    } else {
+                        ForEach(ordered, id: \.id) { capsuleRow($0) }
+                    }
+                }.paperCard(padding: 12).accessibilityElement(children: .contain).accessibilityIdentifier("recent.capsules")
+            }.accessibilityElement(children: .contain).accessibilityIdentifier("capsules.list.sheet")
+        } footer: {
+            Button(String(localized: "Seal in a time capsule…", table: "Recent"), action: onCompose).accessibilityIdentifier("recent.capsules.compose")
+            Button(String(localized: "Done")) { dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("capsules.list.close")
+        }.frame(width: 480, height: 480)
+    }
+
+    @ViewBuilder
+    private func capsuleRow(_ capsule: TimeCapsule) -> some View {
+        let state = MacCoupleRitualsStore.capsuleState(for: capsule, openedIDs: openedIDs)
+        let raw = capsule.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = raw?.isEmpty == false ? raw! : String(localized: "Letter to the future", table: "Recent")
+        let unlockText = MacCoupleRitualsStore.parseDayKey(capsule.unlockDayKey).map { MacCoupleRitualsStore.displayDate($0, locale: locale) } ?? capsule.unlockDayKey
+        let isOpened: Bool = if case .opened = state { true } else { false }
+        HStack(spacing: 12) {
+            Image(systemName: isOpened ? "envelope.open" : "envelope").foregroundStyle(isOpened ? Paper.positive : Paper.accent).inlineIcon()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).font(.body.weight(.medium)).foregroundStyle(Paper.ink).lineLimit(1)
+                switch state {
+                case let .sealed(days, canUndo, _, _):
+                    let base = String(localized: "Opens \(unlockText) · \(days) days left", table: "Recent")
+                    Text(canUndo ? String(localized: "\(base) · Editable within 24 hours", table: "Recent") : base).font(.caption.monospacedDigit()).foregroundStyle(Paper.muted)
+                case .readyToOpen:
+                    Text(String(localized: "Ready to open today", table: "Recent")).font(.caption).foregroundStyle(Paper.accent)
+                case .opened:
+                    Text(String(localized: "Opened · \(unlockText)", table: "Recent")).font(.caption).foregroundStyle(Paper.positive)
+                case .notSealed:
+                    EmptyView()
+                }
+            }
+            Spacer(minLength: 8)
+            switch state {
+            case let .sealed(_, canUndo, _, _):
+                if canUndo { Button(String(localized: "Retract & edit", table: "Recent")) { onRetract(capsule) }.accessibilityIdentifier("recent.capsule.retract.\(capsule.id)") }
+            case .readyToOpen:
+                Button(String(localized: "Open")) { onOpen(capsule) }.buttonStyle(.borderedProminent).accessibilityIdentifier("recent.capsule.open.\(capsule.id)")
+            case .opened:
+                Button(String(localized: "Read", table: "Recent")) { onOpen(capsule) }.accessibilityIdentifier("recent.capsule.read.\(capsule.id)")
+            case .notSealed:
+                EmptyView()
+            }
+        }.padding(.horizontal, 8).padding(.vertical, 6).background(Paper.well.opacity(0.55), in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
     }
 }
 

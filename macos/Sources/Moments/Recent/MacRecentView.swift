@@ -317,12 +317,9 @@ private struct MacRecentRitualOverlay {
     let daysTogetherSnapshot: DaysTogetherSnapshot?
     let dueCapsule: TimeCapsule?
     let anniversaryToday: (title: String, yearCount: Int?)?
-    let timeCapsules: [TimeCapsule]
-    let openedCapsuleIDs: Set<String>
     let dismissedRitualKinds: Set<TodayCardKind>
     let onOpenImportantDays: () -> Void
-    let onComposeCapsule: () -> Void
-    let onRetractCapsule: (TimeCapsule) -> Void
+    let onOpenCapsuleList: () -> Void
     let onOpenCapsule: (TimeCapsule) -> Void
     let onDismissRitualCard: (TodayCardKind) -> Void
     let onPrepareUITestSeed: () -> Void
@@ -341,7 +338,10 @@ struct MacRecentRitualsHost: View {
     @Query(sort: \MilestoneDate.createdAt) private var milestones: [MilestoneDate]
     @Query(sort: \TimeCapsule.createdAt) private var timeCapsules: [TimeCapsule]
 
+    /// `nestedSheet` sits on top of the capsule list and returns to it when closed.
     @State private var activeRitualSheet: MacRecentRitualSheet?
+    @State private var nestedSheet: MacRecentRitualSheet?
+    @State private var pendingChapterID: String?
     @State private var openedCapsuleIDs: Set<String>
     @State private var dismissedRitualKinds: Set<TodayCardKind>
 
@@ -365,12 +365,9 @@ struct MacRecentRitualsHost: View {
             daysTogetherSnapshot: snapshot,
             dueCapsule: due,
             anniversaryToday: anniversary,
-            timeCapsules: timeCapsules,
-            openedCapsuleIDs: openedCapsuleIDs,
             dismissedRitualKinds: dismissedRitualKinds,
             onOpenImportantDays: { activeRitualSheet = .importantDays },
-            onComposeCapsule: { activeRitualSheet = .sealCapsule(nil) },
-            onRetractCapsule: { activeRitualSheet = .sealCapsule($0) },
+            onOpenCapsuleList: { activeRitualSheet = .capsuleList },
             onOpenCapsule: { openCapsule($0) },
             onDismissRitualCard: { kind in
                 MacCoupleRitualsStore.dismissTodayCard(kind, store: decisionStore)
@@ -394,18 +391,46 @@ struct MacRecentRitualsHost: View {
             }
         }
         .sheet(item: $activeRitualSheet) { sheet in
-            switch sheet {
-            case .importantDays:
-                MacImportantDaysSheet(milestones: milestones)
-            case let .sealCapsule(editing):
-                MacTimeCapsuleSealSheet(editingCapsule: editing, coupleStartDay: snapshot?.startDay)
-            case let .readCapsule(letters):
-                MacTimeCapsuleReadSheet(letters: letters, itemByID: store.itemsByID, onOpenChapter: onOpenChapter)
+            if case .capsuleList = sheet {
+                MacTimeCapsuleListSheet(
+                    capsules: timeCapsules,
+                    openedIDs: openedCapsuleIDs,
+                    onCompose: { nestedSheet = .sealCapsule(nil) },
+                    onRetract: { nestedSheet = .sealCapsule($0) },
+                    onOpen: { openCapsule($0, fromList: true) }
+                )
+                .sheet(item: $nestedSheet, onDismiss: openPendingChapter) {
+                    ritualSheet($0, startDay: snapshot?.startDay) { pendingChapterID = $0 }
+                }
+            } else {
+                ritualSheet(sheet, startDay: snapshot?.startDay, onOpenChapter: onOpenChapter)
             }
         }
     }
 
-    private func openCapsule(_ capsule: TimeCapsule) {
+    @ViewBuilder
+    private func ritualSheet(_ sheet: MacRecentRitualSheet, startDay: CalendarDay?, onOpenChapter: @escaping (String) -> Void) -> some View {
+        switch sheet {
+        case .importantDays:
+            MacImportantDaysSheet(milestones: milestones)
+        case .capsuleList:
+            EmptyView()
+        case let .sealCapsule(editing):
+            MacTimeCapsuleSealSheet(editingCapsule: editing, coupleStartDay: startDay)
+        case let .readCapsule(letters):
+            MacTimeCapsuleReadSheet(letters: letters, itemByID: store.itemsByID, onOpenChapter: onOpenChapter)
+        }
+    }
+
+    /// A chapter link in a letter read from the list closes the list too.
+    private func openPendingChapter() {
+        guard let id = pendingChapterID else { return }
+        pendingChapterID = nil
+        activeRitualSheet = nil
+        onOpenChapter(id)
+    }
+
+    private func openCapsule(_ capsule: TimeCapsule, fromList: Bool = false) {
         let letters = MacCoupleRitualsStore.unlockedLettersToOpen(
             for: capsule,
             in: timeCapsules,
@@ -413,7 +438,7 @@ struct MacRecentRitualsHost: View {
         )
         guard !letters.isEmpty else { return }
         openedCapsuleIDs = MacCoupleRitualsStore.markCapsulesOpened(letters.map(\.id), store: decisionStore)
-        activeRitualSheet = .readCapsule(letters)
+        if fromList { nestedSheet = .readCapsule(letters) } else { activeRitualSheet = .readCapsule(letters) }
     }
 }
 
@@ -512,13 +537,12 @@ private struct MacRecentContentView: View {
             || (todayCard == .anniversaryToday && ritualOverlay?.anniversaryToday != nil)
             || (todayCard == .onThisDay && !onThisDayEntries.isEmpty)
         let showsDaily = showsDailyFeed
-        let showsCapsules = !(ritualOverlay?.timeCapsules.isEmpty ?? true)
         let showsUnwritten = !unwrittenChapters.isEmpty
         let isLoading = store.isInitialLoadInProgress || !hasLoaded
         let isAllQuiet = MacRecentPolicy.showsQuietEmptyState(
             hasLoaded: hasLoaded,
             isInitialLoadInProgress: store.isInitialLoadInProgress,
-            showsToday: showsToday || showsCapsules,
+            showsToday: showsToday,
             showsDailyFeed: showsDaily,
             showsPartnerFeed: showsPartnerFeed,
             showsUnwritten: showsUnwritten
@@ -528,7 +552,7 @@ private struct MacRecentContentView: View {
             VStack(alignment: .leading, spacing: 24) {
                 header
 
-                if isLoading && !showsToday && !showsDaily && !showsPartnerFeed && !showsUnwritten && !showsCapsules {
+                if isLoading && !showsToday && !showsDaily && !showsPartnerFeed && !showsUnwritten {
                     ZStack {
                         Color.clear
                         WaitingIndicator()
@@ -572,16 +596,6 @@ private struct MacRecentContentView: View {
 
                     if showsPartnerFeed {
                         partnerFeedSection
-                    }
-
-                    if let overlay = ritualOverlay, showsCapsules {
-                        MacTimeCapsulesSection(
-                            capsules: overlay.timeCapsules,
-                            openedIDs: overlay.openedCapsuleIDs,
-                            onCompose: overlay.onComposeCapsule,
-                            onRetract: overlay.onRetractCapsule,
-                            onOpen: overlay.onOpenCapsule
-                        )
                     }
 
                     if showsUnwritten {
@@ -659,10 +673,23 @@ private struct MacRecentContentView: View {
                 }
                 if let overlay = ritualOverlay {
                     Spacer(minLength: 8)
-                    Button(action: overlay.onComposeCapsule) {
-                        Label(String(localized: "Seal in a time capsule…", table: "Recent"), systemImage: "envelope")
+                    Menu {
+                        Button(action: overlay.onOpenCapsuleList) {
+                            Label(String(localized: "Time Capsules", table: "Recent"), systemImage: "envelope")
+                        }
+                        .accessibilityIdentifier("recent.more.capsules")
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .foregroundStyle(Paper.muted)
+                            .frame(minWidth: 24, minHeight: 22)
+                            .contentShape(Rectangle())
                     }
-                    .accessibilityIdentifier("recent.capsule.compose")
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help(String(localized: "More"))
+                    .accessibilityLabel(String(localized: "More"))
+                    .accessibilityIdentifier("recent.more")
                 }
             }
             if let overlay = ritualOverlay {

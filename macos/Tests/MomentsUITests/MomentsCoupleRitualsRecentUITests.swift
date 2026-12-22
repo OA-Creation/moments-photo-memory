@@ -6,6 +6,7 @@ import XCTest
 ///   directly under the Recent large title, Important Days keeps reminders off
 ///   by default, due time capsules appear in the single Today slot and open cleanly,
 ///   sealed capsules hide their body, and the author can retract & re-seal within 24 h.
+///   The capsule list lives behind ⋯ → Time Capsules, never on the page itself.
 final class MomentsCoupleRitualsRecentUITests: XCTestCase {
     private let timeout: TimeInterval = 15
 
@@ -20,6 +21,7 @@ final class MomentsCoupleRitualsRecentUITests: XCTestCase {
         XCTAssertFalse(element(app, "recent.daysTogether").waitForExistence(timeout: 2), "Days capsule must stay hidden when CoupleRitualsFlag is off")
         XCTAssertFalse(element(app, "recent.capsule.compose").exists, "Seal button must stay hidden when CoupleRitualsFlag is off")
         XCTAssertFalse(element(app, "recent.todayCapsule").exists, "Due capsule card must stay hidden when CoupleRitualsFlag is off")
+        XCTAssertFalse(element(app, "recent.more").exists, "The ⋯ menu leading to Time Capsules must stay hidden when CoupleRitualsFlag is off")
         app.terminate()
     }
 
@@ -39,13 +41,19 @@ final class MomentsCoupleRitualsRecentUITests: XCTestCase {
         let todayCapsule = element(app, "recent.todayCapsule")
         XCTAssertTrue(todayCapsule.waitForExistence(timeout: timeout), "Expected seeded due capsule in Today slot")
 
+        assertNoCapsuleAreaOnPage(app)
+        Thread.sleep(forTimeInterval: 0.6)
+        capture(app, "ca1b-mac-recent-zh")
+
         // Verify sealed capsule hides its secret body while showing 24h retract button.
+        openCapsuleList(app)
         let retractButton = element(app, "recent.capsule.retract.seed-sealed")
         XCTAssertTrue(retractButton.waitForExistence(timeout: timeout), "Expected 24h Retract & edit button for author's sealed capsule")
         XCTAssertFalse(app.staticTexts["Secret body that must stay hidden until unlock day."].exists, "Sealed capsule body must never leak")
 
-        Thread.sleep(forTimeInterval: 0.6)
-        capture(app, "ca1b-mac-recent-zh")
+        Thread.sleep(forTimeInterval: 0.5)
+        capture(app, "ca1b-mac-capsule-list-zh")
+        closeCapsuleList(app)
 
         // 1. Open due time capsule and verify warm-paper letter reader + per-person opened persistence.
         let openDue = element(app, "recent.todayCapsule.open")
@@ -61,7 +69,15 @@ final class MomentsCoupleRitualsRecentUITests: XCTestCase {
         element(app, "capsule.read.done").click()
         XCTAssertTrue(waitUntilGone(readSheet, timeout: 6))
         XCTAssertTrue(waitUntilGone(todayCapsule, timeout: 6), "Opened capsule must leave the due Today slot")
-        XCTAssertTrue(element(app, "recent.capsule.read.seed-due").waitForExistence(timeout: timeout), "Opened capsule stays readable")
+        openCapsuleList(app)
+        let reread = element(app, "recent.capsule.read.seed-due")
+        XCTAssertTrue(reread.waitForExistence(timeout: timeout), "Opened capsule stays readable")
+        reread.click()
+        XCTAssertTrue(readSheet.waitForExistence(timeout: timeout), "Reread letter opens on top of the list")
+        element(app, "capsule.read.done").click()
+        XCTAssertTrue(waitUntilGone(readSheet, timeout: 6))
+        XCTAssertTrue(reread.waitForExistence(timeout: timeout), "Closing a letter returns to the list")
+        closeCapsuleList(app)
 
         // 2. Open Important Days sheet, verify reminder toggle defaults OFF, and add a new date.
         daysCapsule.click()
@@ -88,6 +104,7 @@ final class MomentsCoupleRitualsRecentUITests: XCTestCase {
         XCTAssertTrue(waitUntilGone(milestonesSheet, timeout: 6))
 
         // 3. Retract & edit sealed capsule within 24 h.
+        openCapsuleList(app)
         retractButton.click()
         let sealSheet = element(app, "capsule.seal.sheet")
         XCTAssertTrue(sealSheet.waitForExistence(timeout: timeout))
@@ -102,7 +119,44 @@ final class MomentsCoupleRitualsRecentUITests: XCTestCase {
         element(app, "capsule.seal.confirm").click()
         XCTAssertTrue(waitUntilGone(sealSheet, timeout: 6))
         XCTAssertTrue(app.staticTexts["明年冬天的信"].waitForExistence(timeout: timeout))
+        closeCapsuleList(app)
+        assertNoCapsuleAreaOnPage(app)
 
+        app.terminate()
+    }
+
+    /// The capsule list behind ⋯ from empty: seal a letter, keep its body hidden, retract and delete it.
+    func testTimeCapsuleListFromEmptySealsAndDeletes() {
+        let app = launchRecent(language: "zh-Hans", locale: "zh_CN", extraArguments: ["-MomentsCoupleRituals", "YES"])
+        openCapsuleList(app)
+        let empty = element(app, "recent.capsules.emptyCompose")
+        XCTAssertTrue(empty.waitForExistence(timeout: timeout), "Empty list is missing its compose row")
+        empty.click()
+
+        let sealSheet = element(app, "capsule.seal.sheet")
+        XCTAssertTrue(sealSheet.waitForExistence(timeout: timeout))
+        let body = "一年以后再看的悄悄话"
+        let textField = element(app, "capsule.seal.text")
+        textField.click()
+        textField.typeText(body)
+        element(app, "capsule.seal.confirm").click()
+        XCTAssertTrue(waitUntilGone(sealSheet, timeout: 6))
+
+        let retract = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "recent.capsule.retract.")).firstMatch
+        XCTAssertTrue(retract.waitForExistence(timeout: timeout), "The new letter must be listed as sealed with a retract button")
+        XCTAssertFalse(
+            app.staticTexts.matching(NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", body, body)).firstMatch.exists,
+            "Sealed letter body must never show in the list"
+        )
+
+        retract.click()
+        XCTAssertTrue(sealSheet.waitForExistence(timeout: timeout), "Retract sheet opens on top of the list")
+        element(app, "capsule.seal.delete").click()
+        XCTAssertTrue(waitUntilGone(sealSheet, timeout: 6))
+        XCTAssertTrue(empty.waitForExistence(timeout: timeout), "Deleting the only letter must bring back the empty row")
+
+        closeCapsuleList(app)
+        assertNoCapsuleAreaOnPage(app)
         app.terminate()
     }
 
@@ -118,6 +172,15 @@ final class MomentsCoupleRitualsRecentUITests: XCTestCase {
         XCTAssertTrue(windowFrame.contains(daysCapsule.frame), "Days capsule must fit inside 900x600 window: \(daysCapsule.frame) vs \(windowFrame)")
         Thread.sleep(forTimeInterval: 0.6)
         capture(app, "ca1b-mac-recent-en-900x600")
+
+        openCapsuleList(app)
+        for id in ["capsules.list.sheet", "capsules.list.close", "recent.capsules.compose"] {
+            let part = element(app, id)
+            XCTAssertTrue(part.waitForExistence(timeout: timeout), "Missing \(id)")
+            XCTAssertTrue(windowFrame.contains(part.frame), "\(id) must fit inside 900x600 window: \(part.frame) vs \(windowFrame)")
+        }
+        Thread.sleep(forTimeInterval: 0.6)
+        capture(app, "ca1b-mac-capsule-list-en-900x600")
         app.terminate()
     }
 
@@ -135,6 +198,28 @@ final class MomentsCoupleRitualsRecentUITests: XCTestCase {
         app.assertForeground()
         XCTAssertTrue(element(app, "recent.page").waitForExistence(timeout: timeout))
         return app
+    }
+
+    private func openCapsuleList(_ app: XCUIApplication) {
+        let more = element(app, "recent.more")
+        XCTAssertTrue(more.waitForExistence(timeout: timeout), "⋯ menu missing on Recent")
+        more.click()
+        let item = element(app, "recent.more.capsules")
+        XCTAssertTrue(item.waitForExistence(timeout: timeout), "Time Capsules menu item missing")
+        item.click()
+        XCTAssertTrue(element(app, "capsules.list.sheet").waitForExistence(timeout: timeout), "Time Capsules list did not open")
+    }
+
+    private func closeCapsuleList(_ app: XCUIApplication) {
+        element(app, "capsules.list.close").click()
+        XCTAssertTrue(waitUntilGone(element(app, "capsules.list.sheet"), timeout: 6), "Time Capsules list did not close")
+    }
+
+    private func assertNoCapsuleAreaOnPage(_ app: XCUIApplication) {
+        XCTAssertFalse(element(app, "recent.capsules").exists, "Recent itself must not list time capsules")
+        XCTAssertFalse(element(app, "recent.capsule.compose").exists, "Recent itself must not show the seal button")
+        let retract = NSPredicate(format: "identifier BEGINSWITH %@", "recent.capsule.retract.")
+        XCTAssertFalse(app.descendants(matching: .any).matching(retract).firstMatch.exists, "Recent itself must not show capsule rows")
     }
 
     private func element(_ app: XCUIApplication, _ id: String) -> XCUIElement {
