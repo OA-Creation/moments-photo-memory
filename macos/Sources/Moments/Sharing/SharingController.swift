@@ -3562,8 +3562,7 @@ final class SharingController {
         let previous = runningSync
         runningSync = Task {
             await previous?.value
-            // Both first: the shared zone may fetch before the own zone starts.
-            for eng in enginesToStart { await eng.setOwnZoneDrops(self.ownZoneDrops) }
+            await self.registerZones(of: enginesToStart)
             for eng in enginesToStart {
                 await self.wireAndStartEngine(eng, isSharedDB: eng === self.sharedEngine, startLive: true)
             }
@@ -3574,13 +3573,26 @@ final class SharingController {
         scheduleSync(after: 0)
     }
 
+    /// Lets every engine know what the others hold before any of them starts:
+    /// on the invited person's devices the shared zone may fetch before the
+    /// own zone's engine starts, and it asks what the own zone holds and
+    /// dropped. ``wireAndStartEngine(_:isSharedDB:startLive:)`` then sets the
+    /// full membership handler.
+    func registerZones(of engines: [CloudSyncEngine]) async {
+        let membership = self.zoneMembership
+        for eng in engines {
+            await eng.setExternalZoneHold { space, key in
+                membership.withLock { map in
+                    map.contains { otherSpace, keys in otherSpace != space && keys.contains(key) }
+                }
+            }
+            await eng.setOwnZoneDrops(ownZoneDrops)
+            await eng.setZoneMembershipHandler { space, keys in membership.withLock { $0[space] = keys } }
+        }
+    }
+
     private func wireAndStartEngine(_ eng: CloudSyncEngine, isSharedDB: Bool, startLive: Bool) async {
         let membership = self.zoneMembership
-        let externalHoldCheck: @Sendable (SyncSpace, SyncRecordKey) -> Bool = { space, key in
-            membership.withLock { map in
-                map.contains { otherSpace, keys in otherSpace != space && keys.contains(key) }
-            }
-        }
         let sharedReadyLock = self.partnerSharedZoneReadyLock
         let membershipUpdate: @Sendable (SyncSpace, Set<SyncRecordKey>) -> Void = { [weak self, weak eng] space, keys in
             membership.withLock { $0[space] = keys }
@@ -3656,8 +3668,7 @@ final class SharingController {
             }
         }
         await eng.setSpaceStatusHandler(spaceStatusHandler)
-        await eng.setExternalZoneHold(externalHoldCheck)
-        await eng.setOwnZoneDrops(ownZoneDrops)
+        await registerZones(of: [eng])
         await eng.setZoneMembershipHandler(membershipUpdate)
         await eng.setShareEndedHandler(ended)
         await eng.setCircleZoneEndedHandler(circleZoneEnded)

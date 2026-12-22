@@ -920,6 +920,65 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertTrue(ownTripIDs.contains("t-partner-private"), "Partner's own private trip must still push to moments-own once shared zone is ready")
     }
 
+    /// The invited person's zones are in two engines, and the shared one starts
+    /// first. A photo their own zone knows to be private stays private when
+    /// the shared zone's first, older copy arrives before the own engine runs.
+    func testPartnerPhonePrivatePhotoStaysPrivateBeforeTheOwnEngineStarts() async throws {
+        let partnerAccounts = SyncAccountMap(currentAccountID: partnerAccount, partnerAccountID: ownerAccount)
+        let partnerZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: ownerAccount)
+        for registered in [true, false] {
+            let container = try makeInMemoryContainer()
+            let sharedEngine = try CloudSyncEngine.makeForTesting(
+                container: container, scope: .sharedDatabase,
+                zones: [.init(space: .shared, zoneID: partnerZoneID, stateFolder: tempDir("first-copy-shared"), phonePushOnly: true, isPartner: true)],
+                accounts: partnerAccounts, previews: SharedPreviewFiles(folder: tempDir("first-copy-shared-previews"))
+            )
+            let ownEngine = try CloudSyncEngine.makeForTesting(
+                container: container, scope: .privateDatabase,
+                zones: [.init(space: .own, zoneID: ownZoneID, stateFolder: tempDir("first-copy-own"), phonePushOnly: true, isPartner: true, recordNameKey: ownKey)],
+                accounts: partnerAccounts, previews: SharedPreviewFiles(folder: tempDir("first-copy-own-previews"))
+            )
+
+            func trip(_ id: String) -> SyncRecord {
+                SyncRecord(type: .trip, id: id, fields: [
+                    SyncSchema.idField: .string(id), "name": .string(id), "updatedAt": .date(t0),
+                ])
+            }
+            func photo(in tripID: String, at date: Date) -> SyncRecord {
+                SyncRecord(type: .mediaItem, id: "m-first-copy", fields: [
+                    SyncSchema.idField: .string("m-first-copy"), "tripID": .reference(tripID),
+                    "kindRaw": .string("photo"), "width": .int(640), "height": .int(480),
+                    "ownerAccountID": .string(partnerAccount),
+                    "updatedAt": .date(date), "updatedBy": .string(partnerAccount),
+                ])
+            }
+            let own = try [trip("t-private"), photo(in: "t-private", at: t0)].map { record in
+                try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                    from: record, space: .own,
+                    recordName: OwnZoneRecordName.make(type: record.type, wireID: record.id, key: ownKey),
+                    zoneID: ownZoneID, systemFields: nil, assetFile: { _ in nil }
+                ))
+            }
+            let shared = try [trip("t-open"), photo(in: "t-open", at: t0.addingTimeInterval(60))].map { record in
+                try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                    from: record, space: .shared,
+                    recordName: SyncRecordName.make(type: record.type, id: record.id),
+                    zoneID: partnerZoneID, systemFields: nil, assetFile: { _ in nil }
+                ))
+            }
+            // What the own zone brought before the relaunch.
+            await ownEngine.testApplyFetched(modifications: own)
+
+            let controller = SharingController(phonePushOnly: true)
+            if registered { await controller.registerZones(of: [sharedEngine, ownEngine]) }
+            await sharedEngine.testApplyFetched(modifications: shared)
+
+            let context = ModelContext(container)
+            let photos = try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == "m-first-copy" }))
+            XCTAssertEqual(photos.map(\.tripID), [registered ? "t-private" : "t-open"], "registered: \(registered)")
+        }
+    }
+
     // MARK: 8. MF-2A: Pre-PS-2 migration preserves Mac shared trips + discoverRole loads ledger
 
     func testPrePS2MigrationPreservesMacSharedTripsAndDiscoverRoleLoadsLedger() async throws {
