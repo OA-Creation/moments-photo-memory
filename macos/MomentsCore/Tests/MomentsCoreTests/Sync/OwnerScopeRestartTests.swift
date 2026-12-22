@@ -4,8 +4,7 @@ import XCTest
 
 /// Owner share: what still reaches, or stays in, the shared zone when the
 /// app quits before a landed first save was acknowledged, and when a photo
-/// added directly pulls a place in. Checks inside ``stillFails(_:_:)``
-/// describe the wanted result, and fail today.
+/// added directly pulls a place in.
 final class OwnerScopeRestartTests: XCTestCase {
     private typealias F = SyncFixtures
     private let trip = F.trip("chosen")
@@ -37,13 +36,6 @@ final class OwnerScopeRestartTests: XCTestCase {
     override func tearDown() {
         for folder in folders { try? FileManager.default.removeItem(at: folder) }
         folders = []
-    }
-
-    /// The Linux XCTest has no expected failures, so the check runs on a Mac.
-    private func stillFails(_ reason: String, _ check: () -> Void) {
-        #if canImport(Darwin)
-        XCTExpectFailure(reason, strict: true, failingBlock: check)
-        #endif
     }
 
     private func open(_ rows: [SyncRecord], folder: URL) throws -> SimulatedDevice {
@@ -158,9 +150,9 @@ final class OwnerScopeRestartTests: XCTestCase {
         }
     }
 
-    /// Still leaks: with the pass first, nothing says the save may have
-    /// landed, so its copy stays in the zone, after another launch too.
-    func testRestartLeavesTheLandedCopyInTheZone() throws {
+    /// With the pass first, the record on disk says the save may have
+    /// landed, so its copy leaves the zone.
+    func testRestartTakesTheLandedCopyOutOfTheZone() throws {
         for snapshot in [false, true] {
             for exit in Exit.allCases {
                 for row in [draft, preview] {
@@ -173,9 +165,8 @@ final class OwnerScopeRestartTests: XCTestCase {
                     fetches.sync()
                     XCTAssertFalse(inZone(trip.key), name)
                     XCTAssertFalse(inZone(photo.key), name)
-                    stillFails("The first save's copy stays in the zone") {
-                        XCTAssertFalse(inZone(row.key), name)
-                    }
+                    XCTAssertFalse(inZone(row.key), name)
+                    XCTAssertNotNil(device.local.record(for: row.key), name)
                     try device.coordinator.flush(force: true)
                     let again = try open(Array(device.local.records.values), folder: device.folder)
                     let last = driver(for: again, token: fetches.token)
@@ -183,17 +174,15 @@ final class OwnerScopeRestartTests: XCTestCase {
                     last.sync()
                     resolve(again, trips: [], snapshot: snapshot)
                     last.sync()
-                    stillFails("Another launch does not take it out either") {
-                        XCTAssertFalse(inZone(row.key), name)
-                    }
+                    XCTAssertFalse(inZone(row.key), name)
                 }
             }
         }
     }
 
-    /// Still leaks for the rest of the session when the answer to the whole
-    /// first upload was lost. The next launch then finds every copy.
-    func testRestartLeavesAWholeLandedUploadUntilTheNextLaunch() throws {
+    /// When the answer to the whole first upload was lost, this session
+    /// already takes every copy out.
+    func testRestartTakesAWholeLandedUploadOutOfTheZone() throws {
         for snapshot in [false, true] {
             server = InMemorySyncServer()
             let rows = [trip, photo, draft, preview]
@@ -214,9 +203,7 @@ final class OwnerScopeRestartTests: XCTestCase {
                 fetches.sync()
                 resolve(device, trips: [], snapshot: snapshot)
             }
-            stillFails("The whole upload stays in the zone") {
-                XCTAssertEqual(rows.filter { inZone($0.key) }.map(\.key), [], "snapshot \(snapshot)")
-            }
+            XCTAssertEqual(rows.filter { inZone($0.key) }.map(\.key), [], "snapshot \(snapshot)")
             try device.coordinator.flush(force: true)
             let again = try open(rows, folder: folder)
             resolve(again, trips: [], snapshot: snapshot)
@@ -225,9 +212,9 @@ final class OwnerScopeRestartTests: XCTestCase {
         }
     }
 
-    /// Still fails, and loses words: a send pass drops the excluded save, so
-    /// the late copy counts as new and replaces what was written since.
-    func testRestartLateCopyReplacesWordsWrittenAfterTheExit() throws {
+    /// The late copy of an excluded first save never replaces what was
+    /// written since.
+    func testRestartLateCopyNeverReplacesWordsWrittenAfterTheExit() throws {
         for snapshot in [false, true] {
             for exit in Exit.allCases {
                 server = InMemorySyncServer()
@@ -239,11 +226,194 @@ final class OwnerScopeRestartTests: XCTestCase {
                 resolve(device, trips: [], snapshot: snapshot)
                 fetches.fetch()
                 let kept = device.local.records.values.contains { $0.string("text") == "private" }
-                stillFails("The words written after the exit are gone, with no earlier version kept") {
-                    XCTAssertTrue(kept, "snapshot \(snapshot), \(exit)")
-                }
+                XCTAssertTrue(kept, "snapshot \(snapshot), \(exit)")
             }
         }
+    }
+
+    // MARK: The record of first saves on disk
+
+    private func evidence(_ folder: URL) -> URL { folder.appendingPathComponent("first-saves.json") }
+
+    /// A Mac that shares the trip and photo, with `row` waiting to be sent.
+    private func waiting(_ row: SyncRecord, snapshot: Bool = true) throws -> SimulatedDevice {
+        let device = try open([trip, photo], folder: newFolder())
+        resolve(device, trips: [trip.id], snapshot: snapshot)
+        device.driver.sync()
+        device.edit(row)
+        try device.coordinator.flush(force: true)
+        return device
+    }
+
+    private func land(_ device: SimulatedDevice) -> [(SyncPendingChange, SyncRecord, String, Data)] {
+        device.coordinator.outgoingBatch().compactMap {
+            guard case let .save(wire, name, fields, change) = $0,
+                  case let .saved(stored, tag)? = server.save(wire, recordName: name, systemFields: fields)
+            else { XCTFail("The server should store the first save"); return nil }
+            return (change, stored, name, tag)
+        }
+    }
+
+    func testTheRecordIsOnDiskBeforeABatchLeavesAndGoesWithTheAnswer() throws {
+        let device = try waiting(draft)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: evidence(device.folder).path))
+        let landed = land(device)
+        let written = String(decoding: try Data(contentsOf: evidence(device.folder)), as: UTF8.self)
+        XCTAssertTrue(written.contains(draft.id))
+        XCTAssertFalse(written.contains("first"), "Keys, sequences and digests only")
+        for (change, stored, name, tag) in landed {
+            device.coordinator.didSave(change, serverRecord: stored, recordName: name, systemFields: tag)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: evidence(device.folder).path))
+        try device.coordinator.flush(force: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: evidence(device.folder).path))
+    }
+
+    /// Quit after the answer but before anything was written down.
+    func testQuitBetweenTheAnswerAndTheFlushStillRemovesTheCopy() throws {
+        for snapshot in [false, true] {
+            server = InMemorySyncServer()
+            let device = try waiting(draft, snapshot: snapshot)
+            let token = device.driver.token
+            for (change, stored, name, tag) in land(device) {
+                device.coordinator.didSave(change, serverRecord: stored, recordName: name, systemFields: tag)
+            }
+            let again = try open(Array(device.local.records.values), folder: device.folder)
+            let fetches = driver(for: again, token: token)
+            stopSharing(again, .offlineAfterReopening, snapshot: snapshot)
+            fetches.sync()
+            resolve(again, trips: [], snapshot: snapshot)
+            fetches.sync()
+            XCTAssertFalse(inZone(draft.key), "snapshot \(snapshot)")
+            XCTAssertEqual(again.text(of: draft.id), "first")
+        }
+    }
+
+    func testAFailedWriteSendsNothingAndKeepsTheQueue() throws {
+        let other = F.media("other", trip: trip.id)
+        let device = try open([trip, photo, other], folder: newFolder())
+        resolve(device, trips: [trip.id], snapshot: true)
+        device.driver.sync()
+        device.delete(other.key)
+        device.edit(draft)
+        try device.coordinator.flush(force: true)
+        let queued = device.coordinator.pending
+        // A folder in the file's place: the write fails.
+        try FileManager.default.createDirectory(at: evidence(device.folder), withIntermediateDirectories: true)
+        try Data().write(to: evidence(device.folder).appendingPathComponent("in-the-way"))
+        XCTAssertTrue(device.coordinator.outgoingBatch().isEmpty)
+        XCTAssertEqual(device.coordinator.pending.pending(draft.key), queued.pending(draft.key))
+        XCTAssertEqual(device.coordinator.pending.pending(other.key)?.operation, .delete)
+        try FileManager.default.removeItem(at: evidence(device.folder))
+        device.driver.sync()
+        XCTAssertTrue(inZone(draft.key))
+        XCTAssertFalse(inZone(other.key))
+    }
+
+    func testSharingAgainAfterTheRestartKeepsTheCopy() throws {
+        for snapshot in [false, true] {
+            server = InMemorySyncServer()
+            let (device, fetches) = try reopenAfterLostAnswer(draft, snapshot: snapshot)
+            resolve(device, trips: [], snapshot: snapshot)
+            resolve(device, trips: [trip.id], snapshot: snapshot)
+            for _ in 0..<2 {
+                fetches.sync()
+                resolve(device, trips: [trip.id], snapshot: snapshot)
+            }
+            XCTAssertTrue(inZone(draft.key), "snapshot \(snapshot)")
+            XCTAssertEqual(device.text(of: draft.id), "first")
+        }
+    }
+
+    func testAnotherDevicesVersionIsNeverRemoved() throws {
+        for snapshot in [false, true] {
+            server = InMemorySyncServer()
+            let (device, fetches) = try reopenAfterLostAnswer(draft, snapshot: snapshot)
+            // Another of this person's devices edits the landed copy.
+            var edited = 0
+            for case let .saved(row, name, fields) in server.changes(since: 0)?.changes ?? [] where row.type == .memory {
+                var theirs = row
+                theirs.fields["text"] = .string("from the other Mac")
+                if case .saved? = server.save(theirs, recordName: name, systemFields: fields) { edited += 1 }
+            }
+            XCTAssertEqual(edited, 1)
+            resolve(device, trips: [], snapshot: snapshot)
+            for _ in 0..<2 {
+                fetches.sync()
+                resolve(device, trips: [], snapshot: snapshot)
+            }
+            XCTAssertTrue(server.records(of: .memory).contains { $0.string("text") == "from the other Mac" },
+                          "snapshot \(snapshot)")
+        }
+    }
+
+    /// Left over from before a downgrade: the server's answer is on record,
+    /// so it says nothing.
+    func testALeftoverEntryForAnAnsweredSaveDoesNothing() throws {
+        let device = try waiting(draft)
+        let landed = land(device)
+        let leftover = try Data(contentsOf: evidence(device.folder))
+        for (change, stored, name, tag) in landed {
+            device.coordinator.didSave(change, serverRecord: stored, recordName: name, systemFields: tag)
+        }
+        try device.coordinator.flush(force: true)
+        try leftover.write(to: evidence(device.folder))
+        let again = try open(Array(device.local.records.values), folder: device.folder)
+        resolve(again, trips: [trip.id], snapshot: true)
+        driver(for: again, token: 0).sync()
+        XCTAssertTrue(inZone(draft.key))
+        try again.coordinator.flush(force: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: evidence(device.folder).path))
+    }
+
+    func testADamagedRecordIsNoEvidence() throws {
+        let folder = newFolder()
+        _ = try SyncStateStore(folder: folder)
+        try Data("not json".utf8).write(to: evidence(folder))
+        let device = try open([trip, photo], folder: folder)
+        resolve(device, trips: [], snapshot: true)
+        XCTAssertTrue(device.coordinator.unresolvedExitReads().isEmpty)
+        XCTAssertTrue(device.coordinator.pending.isEmpty)
+    }
+
+    func testARestoreClearsTheRecord() throws {
+        for rebuilding in [false, true] {
+            let root = newFolder()
+            let account = root.appendingPathComponent("account-synthetic", isDirectory: true)
+            try SyncStateStore(folder: account).saveSettings(.init(role: .owner))
+            let engine = SyncStateStore.engineFolder(accountFolder: account, role: .owner)
+            _ = try SyncStateStore(folder: engine)
+            try Data("{}".utf8).write(to: evidence(engine))
+            try SyncStateStore.forgetProgressAfterRestore(
+                root: root, restoredAt: F.at(0), rebuildingEmptyLibrary: rebuilding
+            )
+            XCTAssertFalse(FileManager.default.fileExists(atPath: evidence(engine).path), "rebuilding \(rebuilding)")
+        }
+    }
+
+    func testOnlyTheOwnersSharedSpaceKeepsARecord() throws {
+        let partner = try SimulatedDevice(account: F.partnerAccount, partner: F.ownerAccount, server: server,
+                                          database: .sharedDatabase, records: [trip, photo], stateFolder: newFolder())
+        partner.edit(F.memory(draft.id, media: photo.id, text: "theirs"))
+        _ = partner.coordinator.outgoingBatch()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: evidence(partner.folder).path))
+        for space in [SyncSpace.own, .circle] {
+            let folder = newFolder()
+            let local = InMemorySyncLocalStore([trip, photo])
+            let coordinator = SyncCoordinator(
+                accounts: SyncAccountMap(currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount),
+                state: try SyncStateStore(folder: folder), database: .privateDatabase, space: space, local: local
+            )
+            coordinator.localRecordChanged(photo.key)
+            _ = coordinator.outgoingBatch()
+            try coordinator.flush(force: true)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: evidence(folder).path), "\(space)")
+        }
+        let phone = try open([trip, photo], folder: newFolder())
+        phone.coordinator.isPhoneMode = true
+        phone.edit(draft)
+        XCTAssertFalse(phone.coordinator.outgoingBatch().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: evidence(phone.folder).path))
     }
 
     // MARK: A place pulled in by a directly added photo

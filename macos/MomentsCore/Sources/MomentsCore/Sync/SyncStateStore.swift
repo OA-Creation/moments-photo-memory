@@ -264,6 +264,7 @@ public final class SyncStateStore {
     private static let zonePendingDeletionFileName = "zone-pending-deletion.json"
     private static let heldBackFileName = "held-back.json"
     private static let authorizedZoneRemovalsFileName = "authorized-zone-removals.json"
+    private static let firstSavesFileName = "first-saves.json"
 
     private struct ZoneDeletionMark: Codable {
         var pending = true
@@ -363,7 +364,8 @@ public final class SyncStateStore {
         "engine-private.state", "engine-shared.state", "direct-read-private.token", "direct-read-shared.token",
         "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
         // A pending zone deletion is durable user intent, not a cursor.
-        takenOutFileName, deletedHereFileName, heldBackFileName, authorizedZoneRemovalsFileName
+        takenOutFileName, deletedHereFileName, heldBackFileName, authorizedZoneRemovalsFileName,
+        firstSavesFileName
     ]
 
     /// Removes stale progress in an engine's folder but keeps the unfinished restore
@@ -640,6 +642,18 @@ public final class SyncStateStore {
     public func saveAuthorizedZoneRemovals(_ keys: Set<SyncRecordKey>) throws {
         if keys.isEmpty { try removeIfPresent(folder.appendingPathComponent(Self.authorizedZoneRemovalsFileName)) }
         else { try save(keys.sorted(), to: Self.authorizedZoneRemovalsFileName) }
+    }
+
+    /// First saves handed to the transport whose answer has not come yet:
+    /// record keys, sequence numbers and digests. A missing or damaged file
+    /// is no evidence.
+    func loadFirstSaves() -> [SyncRecordKey: SyncPendingQueue.FirstWrite] {
+        load([SyncRecordKey: SyncPendingQueue.FirstWrite].self, from: Self.firstSavesFileName) ?? [:]
+    }
+
+    func saveFirstSaves(_ writes: [SyncRecordKey: SyncPendingQueue.FirstWrite]) throws {
+        if writes.isEmpty { try removeIfPresent(folder.appendingPathComponent(Self.firstSavesFileName)) }
+        else { try save(writes, to: Self.firstSavesFileName) }
     }
 
     // Account and zone are scoped by the engine folder. Keep only record

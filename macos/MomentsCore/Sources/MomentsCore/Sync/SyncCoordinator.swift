@@ -351,6 +351,8 @@ public final class SyncCoordinator {
     // Keep only identity and version evidence for selected first uploads.
     // Once excluded, evidence travels with the durable queue until resolved.
     private var firstSaves: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
+    // What `first-saves.json` holds, so a restart still knows what was sent.
+    private var writtenFirstSaves: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
     // A read started before a zone-only removal can finish after it. Keep
     // the removed versions for this session, separate from durable work.
     private struct RemovedWrite {
@@ -417,6 +419,11 @@ public final class SyncCoordinator {
         self.pending = state.loadPending()
         self.heldBackKeys = state.loadHeldBackKeys()
         self.authorizedZoneRemovals = state.loadAuthorizedZoneRemovals()
+        if database == .privateDatabase, space == .shared {
+            self.writtenFirstSaves = state.loadFirstSaves()
+            // A server version means the answer, or a fetch, already came.
+            self.firstSaves = writtenFirstSaves.filter { !state.hasBase(for: $0.key) }
+        }
         // After a restore the owner's Mac, too, knows the zone only once it
         // has fetched it again.
         self.fetchedWholeZone = database == .privateDatabase && !state.isCatchingUpAfterRestore
@@ -1397,6 +1404,16 @@ public final class SyncCoordinator {
         restoringKeys = nil
         let oldScope = scopeKeys ?? initialScope(newKeys: keys)
         let unplaced = (sharedKeys ?? []).subtracting(oldScope).filter { state.hasBase(for: $0) }
+        if ownerShare, scopeKeys == nil {
+            // A save sent before this launch was in no scope this session
+            // knows, so the diff below cannot find it. A queued delete
+            // already takes it out.
+            for (key, sent) in firstSaves
+            where !keys.contains(key) && !isIgnored(key) && pending.pending(key)?.operation != .delete {
+                discardPending(key)
+                exitedSaves[key] = sent
+            }
+        }
         scopeKeys = keys
         sharedKeys = keys.union(unplaced)
         let diff = SharingScopeResolver.difference(old: oldScope, new: keys)
@@ -2388,6 +2405,14 @@ public final class SyncCoordinator {
                     ) ?? .init(sequence: change.sequence, anchor: anchor, digest: digest)
                 }
             }
+            // The answer may never come, so nothing leaves without a record.
+            // Entries already written stay until ``flush(force:)`` has saved
+            // what replaces them.
+            let evidence = writtenFirstSaves.merging(firstSaves) { _, new in new }
+            if evidence != writtenFirstSaves {
+                do { try state.saveFirstSaves(evidence) } catch { return [] }
+                writtenFirstSaves = evidence
+            }
         }
         return batch
     }
@@ -2943,6 +2968,12 @@ public final class SyncCoordinator {
         if restoredKeysDirty, let restoredKeys {
             try state.saveRestoredKeys(restoredKeys)
             restoredKeysDirty = false
+        }
+        // Only after the bases and the queue: an answered save is then on
+        // record there, and an excluded one has moved into the queue.
+        if ownerShare, firstSaves != writtenFirstSaves {
+            try state.saveFirstSaves(firstSaves)
+            writtenFirstSaves = firstSaves
         }
     }
 

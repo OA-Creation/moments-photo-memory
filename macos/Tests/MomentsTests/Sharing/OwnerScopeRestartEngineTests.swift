@@ -58,7 +58,7 @@ final class OwnerScopeRestartEngineTests: XCTestCase {
         }.filter { $0.type == .memory }.map { $0.string("text") }
     }
 
-    func testRestartAfterALandedFirstSaveKeepsLaterWordsPrivateButLeavesTheCopy() async throws {
+    func testRestartAfterALandedFirstSaveRemovesTheCopyAndKeepsLaterWordsPrivate() async throws {
         for scale in [true, false] {
             let container = try MomentsPersistence.makeContainer(inMemory: true)
             containers.append(container)
@@ -115,9 +115,7 @@ final class OwnerScopeRestartEngineTests: XCTestCase {
             XCTAssertFalse(words(in: fake).contains("private"), "scale \(scale)")
             let stored = try ModelContext(container).fetch(FetchDescriptor<Memory>()).map(\.text)
             XCTAssertEqual(stored, ["private"], "scale \(scale)")
-            XCTExpectFailure("The first save's copy stays in the zone", strict: true) {
-                XCTAssertEqual(words(in: fake), [], "scale \(scale)")
-            }
+            XCTAssertEqual(words(in: fake), [], "scale \(scale)")
         }
     }
 }
