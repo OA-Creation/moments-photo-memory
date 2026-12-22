@@ -5,6 +5,8 @@ import XCTest
 /// - Circle filter pills switch between Just us, Berlin Crew, and All.
 /// - Like toggle and inline reply persist in place.
 /// - Small groups sheet lists Just us and joined circles with members.
+/// - Prints are 340×255, and 280×210 in a 900×600 window, with every button in reach.
+/// - The title bar shows no second "Recent", while the window keeps its name.
 /// - One-tap "+ Keep in Chapter" promotes own daily moment into its chapter.
 final class MomentsDailyFeedUITests: XCTestCase {
     private let timeout: TimeInterval = 12
@@ -13,7 +15,7 @@ final class MomentsDailyFeedUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launchDailyFeedApp(language: String = "zh-Hans") -> XCUIApplication {
+    private func launchDailyFeedApp(language: String = "zh-Hans", extraArguments: [String] = []) -> XCUIApplication {
         let locale = language == "zh-Hans" ? "zh_CN" : language
         let app = XCUIApplication()
         app.launchArguments = [
@@ -23,7 +25,7 @@ final class MomentsDailyFeedUITests: XCTestCase {
             "-MomentsUITestMacDailyFeed",
             "-AppleLanguages", "(\(language))",
             "-AppleLocale", locale,
-        ]
+        ] + extraArguments
         app.launch()
         app.activate()
         app.assertForeground()
@@ -114,6 +116,51 @@ final class MomentsDailyFeedUITests: XCTestCase {
         XCTAssertTrue(find(app, "daily.promote.sheet").exists, "Clicking + Keep in Chapter should open the warm-paper promote sheet")
         find(app, "daily.promote.confirm").click()
         XCTAssertTrue(find(app, "recent.daily.promoted.demo-daily-own-1").exists, "Own moment should switch to sage Kept in badge after promotion")
+    }
+
+    func testLargePrintsAndOneTitle() {
+        let app = launchDailyFeedApp(extraArguments: ["-MomentsUITestMacDailyFeedShapes"])
+        let window = app.windows.firstMatch
+        XCTAssertEqual(window.title, "最近", "The window must keep its name for the Window menu and VoiceOver")
+        let titles = app.staticTexts.matching(NSPredicate(format: "value == %@ OR label == %@", "最近", "最近"))
+        let largeTitle = find(app, "recent.title")
+        let titleBarTitles = titles.allElementsBoundByIndex.filter {
+            $0.frame.midY < largeTitle.frame.minY && $0.frame.minX >= find(app, "recent.page").frame.minX
+        }
+        XCTAssertTrue(titleBarTitles.isEmpty, "The title bar must not repeat the page's title")
+        let avatar = app.descendants(matching: .any).matching(identifier: "toolbar.partnerActivity").firstMatch
+        if avatar.exists {
+            XCTAssertGreaterThan(avatar.frame.midX, window.frame.maxX - 120, "The partner button must stay at the right end of the title bar")
+        }
+
+        let portrait = find(app, "recent.daily.print.demo-daily-own-portrait")
+        XCTAssertEqual(portrait.frame.width, 356, accuracy: 1, "A print is 340 points wide plus its white edge")
+        capture(app, named: "mac-recent-large-prints")
+
+        // The title bar gets its title back on the next page.
+        find(app, "sidebar.trips").click()
+        XCTAssertTrue(find(app, "trips.new").exists)
+        XCTAssertEqual(window.title, "篇章")
+        capture(app, named: "mac-recent-next-page-title")
+    }
+
+    func testSmallWindowKeepsEveryButton() {
+        for language in ["zh-Hans", "de"] {
+            let app = launchDailyFeedApp(language: language, extraArguments: ["-MomentsUITestMacDailyFeedShapes", "-MomentsUITestSmallWindow"])
+            let card = find(app, "recent.daily.card.demo-daily-own-portrait")
+            let print = find(app, "recent.daily.print.demo-daily-own-portrait")
+            XCTAssertEqual(print.frame.width, 296, accuracy: 1, "\(language): a print is 280 points wide in a small window")
+            for id in ["recent.daily.like", "recent.daily.replyField", "recent.daily.promote"] {
+                let part = find(app, "\(id).demo-daily-own-portrait")
+                XCTAssertTrue(part.exists, "\(language): \(id) is missing")
+                XCTAssertTrue(card.frame.contains(part.frame), "\(language): \(id) leaves the card: \(part.frame) in \(card.frame)")
+            }
+            XCTAssertGreaterThan(find(app, "recent.daily.replyField.demo-daily-own-portrait").frame.width, 50, "\(language): no room to write a reply")
+            capture(app, named: "mac-recent-900x600-\(language)")
+            app.windows.firstMatch.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -320)
+            capture(app, named: "mac-recent-900x600-\(language)-many-replies")
+            app.terminate()
+        }
     }
 
     func testDailyGroupsSheetShowsCirclesAndMembers() {
