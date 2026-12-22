@@ -47,6 +47,8 @@ class FakeCloud:
         self.invited = None
         self.accepted = False
         self.zone = False
+        self.now = 0.0        # moved on by the sleeps of a test that asks
+        self.echo = None      # (trip, when) of a removal still to come back
 
 
 class FakeApp(threading.Thread):
@@ -314,6 +316,10 @@ class FakeApp(threading.Thread):
         if op in ('shareTrip', 'unshareTrip'):
             if 'share-noop' not in self.faults:
                 (self.shared.add if op == 'shareTrip' else self.shared.discard)(args['trip'])
+            if op == 'unshareTrip' and 'own-removal-echo' in self.faults:
+                # His own deletion comes back with a later read of the zone,
+                # which the app makes at most every 15 s.
+                c.echo = (args['trip'], c.now)
             return self.status()
         if op == 'invite':
             # The owner's sync engine starts here and fetches once.
@@ -342,6 +348,9 @@ class FakeApp(threading.Thread):
         if op in ('sync', 'pass'):
             # Only the owner's page has Sync now, which tries at once.
             self.sync(trying=op == 'sync' and self.role == 'owner')
+            if op == 'sync' and self.role == 'owner' and c.echo and c.now - c.echo[1] >= 15:
+                self.trips.pop(c.echo[0], None)
+                c.echo = None
             return self.status()
         if op == 'pretendStorageFull':
             if self.phase not in ('invited', 'sharedOwner', 'sharedPartner'):
@@ -635,6 +644,8 @@ class ScenarioTests(unittest.TestCase):
         kwargs.setdefault('reopen', self.reopen)
         # The fake apps try again at once.
         kwargs.setdefault('app_retry_wait', 0)
+        # Nor do they limit how often the zone is read.
+        kwargs.setdefault('direct_read_wait', 0)
         return lab.Scenario(owner, partner, 'partner@example.invalid', run_id='test', poll=0.01, **kwargs)
 
     def reopen(self, device):
@@ -1166,6 +1177,20 @@ class ScenarioTests(unittest.TestCase):
     def test_a_leave_that_does_not_name_the_unsent_change_fails_that_step(self):
         self.exit_step_fails('offline-leave', 'Leave would not ask about the memory written offline',
                              partner_faults={'no-unsent-prompt'})
+
+    def test_an_unshare_that_costs_the_owner_the_trip_fails_that_step(self):
+        owner, partner = self.start(owner_faults={'own-removal-echo'})
+        cloud = self.apps[0].cloud
+
+        def sleep(seconds):
+            cloud.now += seconds
+            time.sleep(min(seconds, 0.01))
+
+        # The lab's own wait, so a shorter one or no read at all passes here.
+        report = self.scenario(owner, partner, sleep=sleep, direct_read_wait=lab.DIRECT_READ_INTERVAL + 1).run()
+        step = next(s for s in report.steps if s.name == 'unshare')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn('left his own library', step.detail)
 
     def test_leaving_offline_that_drops_the_memory_fails_that_step(self):
         self.exit_step_fails('offline-leave', 'after "Leave anyway" offline the memory is no longer waiting',
