@@ -319,6 +319,15 @@ final class DailySendQueue {
     private(set) var remainingUndoProgress: Double = 0
     private(set) var lastUndoRejectionDraftID: String?
     var unsentItems: [DailySendItem] { items.filter { $0.status == .unsent } }
+    /// Drafts that never went out, oldest first: interrupted ones and failed ones.
+    var undeliveredItems: [DailySendItem] {
+        items.filter { item in
+            switch item.status {
+            case .unsent, .failed: return true
+            case .queued, .sending, .sent, .cancelled: return false
+            }
+        }.sorted { $0.draft.queuedAt < $1.draft.queuedAt }
+    }
 
     @ObservationIgnored private var stateMachine: DailyUndoSendStateMachine
     @ObservationIgnored private let dispatcher: any DailySendDispatcher
@@ -455,6 +464,15 @@ final class DailySendQueue {
     func discardUnsent(draftID: String) {
         items.removeAll { $0.id == draftID && $0.status == .unsent }
         draftsByID.removeValue(forKey: draftID); imageSourcesByID.removeValue(forKey: draftID)
+        persistUnsentCountdownStore()
+    }
+
+    /// Forgets drafts whose words the person sent again, kept or cleared.
+    func discardUndelivered(draftIDs: Set<String>) {
+        let gone = Set(undeliveredItems.map(\.id)).intersection(draftIDs)
+        guard !gone.isEmpty else { return }
+        items.removeAll { gone.contains($0.id) }
+        for id in gone { draftsByID.removeValue(forKey: id); imageSourcesByID.removeValue(forKey: id) }
         persistUnsentCountdownStore()
     }
 
@@ -609,7 +627,10 @@ final class DailySendQueue {
         var toKeep: [DailySendDraft] = items.compactMap { item in
             switch item.status {
             case .unsent, .sending: return item.draft
-            case .queued, .sent, .cancelled, .failed: return nil
+            // The writing page let go of the words when they were sent, so
+            // this is their only copy.
+            case .failed: return item.draft.remarkText.isEmpty ? nil : item.draft
+            case .queued, .sent, .cancelled: return nil
             }
         }
         if let active = stateMachine.activeCountdown, let draft = draftsByID[active.id],

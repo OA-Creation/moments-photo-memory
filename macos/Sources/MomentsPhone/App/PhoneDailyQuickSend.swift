@@ -186,6 +186,17 @@ final class PhoneDailyQuickSend {
         memorySnapshotByDraftID.removeValue(forKey: draftID)
     }
 
+    /// Words sent from any of `photoIDs` that never went out.
+    func unsentWords(forPhotoIDs photoIDs: Set<String>) -> [(id: String, text: String)] {
+        sendQueue.undeliveredItems.compactMap { item in
+            guard let photoID = item.draft.photosLocalIdentifier, photoIDs.contains(photoID),
+                  !item.draft.remarkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return (item.id, item.draft.remarkText)
+        }
+    }
+
+    func discardUnsentWords(draftIDs: Set<String>) { sendQueue.discardUndelivered(draftIDs: draftIDs) }
+
     func dismissFailedSend(draftID: String) { dismissedFailedDraftIDs.insert(draftID) }
 
     @discardableResult
