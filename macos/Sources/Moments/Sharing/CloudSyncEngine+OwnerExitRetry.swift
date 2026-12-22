@@ -29,6 +29,8 @@ extension CloudSyncEngine {
             } catch {
                 guard engineGeneration == generation, slotsByZoneID[slot.zoneID] === slot else { return }
                 stopRetrying = shouldStopOwnerExitRetry(after: error, slot: slot)
+                for read in batch { noteRefusedExitRead(read, error: error, slot: slot) }
+                mirrorPendingIntoEngine(for: slot)
                 break
             }
             guard canContinueDirectRead(engineAtStart: startEngine, generationAtStart: generation),
@@ -41,7 +43,11 @@ extension CloudSyncEngine {
                 return
             }
             for (read, id) in zip(batch, ids) {
-                guard slot.inFlight[read.recordName] == nil, let result = results[id] else { continue }
+                guard slot.inFlight[read.recordName] == nil else { continue }
+                guard let result = results[id] else {
+                    slot.coordinator.exitReadRefused(read)
+                    continue
+                }
                 switch result {
                 case .success(let ckRecord):
                     guard ckRecord.recordID == id, isReadable(ckRecord, in: slot),
@@ -50,7 +56,10 @@ extension CloudSyncEngine {
                                 guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
                                 return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count,
                                                     pixelWidth: 0, pixelHeight: 0)
-                            }), inboundRecordMatchesSlot(record, slot: slot) else { continue }
+                            }), inboundRecordMatchesSlot(record, slot: slot) else {
+                        slot.coordinator.exitReadRefused(read)
+                        continue
+                    }
                     slot.coordinator.verifiedExit(read, record: record,
                         systemFields: CloudKitRecordCoding.encodeSystemFields(ckRecord),
                         recordChangeTag: isScaleEnabled ? ckRecord.recordChangeTag : nil)
@@ -59,6 +68,8 @@ extension CloudSyncEngine {
                         slot.coordinator.verifiedExit(read, record: nil, systemFields: nil)
                     } else if shouldStopOwnerExitRetry(after: error, slot: slot) {
                         stopRetrying = true
+                    } else {
+                        noteRefusedExitRead(read, error: error, slot: slot)
                     }
                 }
             }
@@ -75,6 +86,13 @@ extension CloudSyncEngine {
         scheduleOwnerExitRetry(for: slot)
     }
 
+    /// Offline, busy or signed out, a removal could not go out either: it
+    /// waits. Any other answer counts towards sending it unread.
+    private func noteRefusedExitRead(_ read: SyncCoordinator.ExitRead, error: Error, slot: ZoneSlot) {
+        guard let trouble = SyncTrouble.of(error), !trouble.clearsItself, trouble != .signedOut else { return }
+        slot.coordinator.exitReadRefused(read)
+    }
+
     private func shouldStopOwnerExitRetry(after error: Error, slot: ZoneSlot) -> Bool {
         if let ckError = error as? CKError {
             let retryAfter = (ckError.userInfo[CKErrorRetryAfterKey] as? NSNumber)?.doubleValue
@@ -83,7 +101,10 @@ extension CloudSyncEngine {
                 slot.directReadGate.wait(wait, now: directReadNow())
                 ownerExitRetryAfter = max(ownerExitRetryAfter ?? .distantPast, directReadNow().addingTimeInterval(wait))
             }
-            return ckError.code == .networkUnavailable || ckError.code == .notAuthenticated
+            // Removals wait for these reads, so offline goes on trying: nothing
+            // else starts them again once the Mac is back online.
+            if ckError.code == .networkUnavailable { return !slot.coordinator.removalsWaitForReads }
+            return ckError.code == .notAuthenticated
         }
         return false
     }
@@ -145,6 +166,11 @@ extension CloudSyncEngine {
         }
         ownerExitRetry = nil
         await verifyOwnerExits()
+        // The engine may already know these removals from a send that failed
+        // and was not asked for again, so adding them schedules nothing.
+        guard engineGeneration == generation, !forgotten, let engine,
+              !slot.coordinator.pending.keys(for: .delete).isEmpty, !slot.coordinator.removalsWaitForReads else { return }
+        try? await Self.outsideDelegateCallbacks { try await engine.sendChanges() }
     }
 
     #if DEBUG
@@ -161,6 +187,16 @@ extension CloudSyncEngine {
 
     func testEndOwnerExitUpload(_ recordName: String) {
         sharedSlot?.inFlight[recordName] = nil
+    }
+
+    /// Answers the reads that removals wait for as if the zone still held
+    /// what this device last knew.
+    func testConfirmRemovals() {
+        guard let coordinator = sharedSlot?.coordinator else { return }
+        for read in coordinator.unresolvedExitReads() {
+            guard let known = coordinator.state.baseEntry(for: read.key) else { continue }
+            coordinator.verifiedExit(read, record: coordinator.accounts.toWire(known.record), systemFields: known.systemFields)
+        }
     }
 
     func testOwnerExitRetryState() -> (scheduled: Bool, failures: Int, delay: TimeInterval) {
