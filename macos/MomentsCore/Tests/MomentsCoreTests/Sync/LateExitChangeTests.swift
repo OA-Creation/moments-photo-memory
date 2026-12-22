@@ -279,7 +279,8 @@ final class LateExitChangeTests: XCTestCase {
 
     /// Moved elsewhere into a trip that stays shared, however late: the photo
     /// is out of the share here and so are the words written since. The rest
-    /// of the change is kept. A move into another private trip is followed.
+    /// of the change is kept. So is a trip this Mac does not have yet, which
+    /// may be shared. A move into another private trip is followed.
     func testAMoveElsewhereNeverBringsPrivateWordsBack() throws {
         for (target, movedHere) in [(next.id, false), (next.id, true), ("unknown", false), (secret.id, false)] {
             for restart in [false, true] {
@@ -297,12 +298,92 @@ final class LateExitChangeTests: XCTestCase {
                     if restart { device = try reopen(device) }
                     device.driver.sync()
                     for _ in 0..<2 { resolve(device, trips: [next.id], snapshot: snapshot); device.driver.sync() }
-                    XCTAssertEqual(tripID(device), target == next.id ? (movedHere ? secret.id : trip.id) : target, name)
+                    XCTAssertEqual(tripID(device), target == secret.id || movedHere ? secret.id : trip.id, name)
                     XCTAssertEqual(device.local.record(for: photo.key)?.string("localDayKey"), "2023-11-15", name)
                     XCTAssertTrue(inZone(next.key), name)
                     expectNothingLeft(device, name)
                 }
             }
+        }
+    }
+
+    /// The other Mac made a trip, shared it and moved the photo there. This
+    /// Mac shares that trip too once it has it: the photo is not in it.
+    func testAMoveIntoATripSharedElsewhereSinceIsNotFollowed() throws {
+        for tripFirst in [false, true] {
+            try eachMode { snapshot, mode in
+                let name = "trip first \(tripFirst), \(mode)"
+                let device = try unshared(snapshot: snapshot)
+                device.edit(F.memory(words.id, media: photo.id, text: "private", at: 200))
+                let new = F.trip("new", at: 290)
+                _ = server.save(new, recordName: SyncRecordName.make(type: .trip, id: new.id), systemFields: nil)
+                try elsewhere(photo.key, at: 300, ["tripID": .reference(new.id)])
+                for key in tripFirst ? [new.key, photo.key] : [photo.key, new.key] {
+                    let copy = try XCTUnwrap(zoneCopy(key))
+                    device.coordinator.fetched(copy.row, recordName: copy.name, systemFields: copy.tag)
+                }
+                device.coordinator.librarySaved()
+                try share([new.id], on: device)
+                for _ in 0..<3 { resolve(device, trips: [new.id], snapshot: snapshot); device.driver.sync() }
+                XCTAssertEqual(tripID(device), trip.id, name)
+                XCTAssertTrue(inZone(new.key), name)
+                expectNothingLeft(device, name)
+            }
+        }
+    }
+
+    /// The library refuses the photo while the zone has it in a trip that is
+    /// still shared: the exit checks do not follow that move later either.
+    func testARefusedMoveIsNotFollowedLater() throws {
+        for restart in [false, true] {
+            server = InMemorySyncServer()
+            let first = try unshared([next], keeping: [next.id], snapshot: false)
+            first.edit(F.memory(words.id, media: photo.id, text: "private", at: 200))
+            try first.coordinator.flush(force: true)
+            try elsewhere(photo.key, at: 300, ["tripID": .reference(next.id), "localDayKey": .string("2023-11-15")])
+            let store = RefusingStore(rows(of: first))
+            store.refused = .mediaItem
+            func start() throws -> InMemorySyncDriver {
+                let sync = SyncCoordinator(accounts: SyncAccountMap(currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount),
+                                           state: try SyncStateStore(folder: first.folder), database: .privateDatabase, local: store)
+                return InMemorySyncDriver(coordinator: sync, server: server)
+            }
+            var driver = try start()
+            driver.fetch()
+            try driver.coordinator.flush(force: true)
+            store.refused = nil
+            if restart { driver = try start() }
+            for _ in 0..<3 {
+                let rows = [trip, next, photo, words].compactMap { store.record(for: $0.key) }
+                driver.coordinator.updateSharedKeys(SharingScopeResolver.includedKeys(scope: .selectedTrips([next.id]), records: rows))
+                driver.coordinator.reconcile(localRecords: rows)
+                driver.sync()
+                driver.coordinator.librarySaved()
+            }
+            XCTAssertEqual(store.record(for: photo.key)?.string("tripID"), trip.id, "restart \(restart)")
+            XCTAssertEqual(store.record(for: photo.key)?.string("localDayKey"), "2023-11-15", "restart \(restart)")
+            XCTAssertFalse(inZone(photo.key), "restart \(restart)")
+            XCTAssertFalse(inZone(words.key), "restart \(restart)")
+        }
+    }
+
+    /// A device that had older words put them back in the zone: they do not
+    /// replace the later ones here on the way out.
+    func testOlderWordsDoNotReplaceLaterOnes() throws {
+        try eachMode { snapshot, mode in
+            let device = try open([trip, photo, F.memory(words.id, media: photo.id, text: "later", at: 200)])
+            try share([trip.id], on: device)
+            resolve(device, trips: [trip.id], snapshot: snapshot)
+            device.driver.sync()
+            try share([], on: device)
+            resolve(device, trips: [], snapshot: snapshot)
+            try elsewhere(words.key, at: 0, ["text": .string("older")])
+            device.driver.sync()
+            XCTAssertEqual(device.text(of: words.id), "later", mode)
+            XCTAssertEqual(keptWords(device), ["older"], mode)
+            resolve(device, trips: [], snapshot: snapshot)
+            device.driver.sync()
+            expectNothingLeft(device, mode)
         }
     }
 

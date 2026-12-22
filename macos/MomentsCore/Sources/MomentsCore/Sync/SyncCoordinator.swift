@@ -610,9 +610,12 @@ public final class SyncCoordinator {
               let base = state.base(for: key), exitVersion(base) != exitVersion(server),
               let mine = local.record(for: key), accounts.canEdit(mine), accounts.canEdit(server), !isOnOthersPhoto(server)
         else { return false }
-        var merge = merged(base: base, local: mine, server: server)
+        // Words older than the common version were not made from it: the later
+        // ones stay, and the older ones are kept as an earlier version.
+        let older = Self.changedLater(base, than: server) && key.type.spec.fields.contains { $0.isAuthoredText }
+        var merge = merged(base: older ? nil : base, local: mine, server: server)
         if anchorKeys(of: merge.merged).first != anchorKeys(of: mine).first,
-           key.type != .mediaItem || ref(merge.merged, "tripID").map(isSharedTrip) == true {
+           key.type != .mediaItem || ref(merge.merged, "tripID").map(mayBeShared) == true {
             Self.keepPlace(of: mine, in: &merge.merged)
         }
         // A file that could not be stored here arrives as a missing field.
@@ -627,10 +630,23 @@ public final class SyncCoordinator {
             unsavedExitMerges[key] = exitVersion(server)
         } else {
             discardPending(key)
-            let known = exitVersion(base)
-            exitedSaves[key] = .init(sequence: removal.sequence, anchor: known.anchor, digest: known.digest)
+            let known = exitVersion(base), there = exitVersion(server).anchor
+            // The exit checks must not take the move either: to them the
+            // photo's place there is then one this Mac knows.
+            let moved = key.type == .mediaItem && there != known.anchor && there.map { mayBeShared($0.id) } == true
+            exitedSaves[key] = .init(sequence: removal.sequence, anchor: known.anchor, digest: known.digest,
+                                     earlier: moved ? [.init(anchor: there, digest: known.digest)] : nil)
         }
         return true
+    }
+
+    /// Whether a trip is shared, or may turn out to be: this Mac does not
+    /// have it yet, or the zone has it and no scope here has placed it (a
+    /// trip made and shared on this person's other device).
+    private func mayBeShared(_ id: String) -> Bool {
+        let trip = SyncRecordKey(.trip, id)
+        return isSharedTrip(id) || local.record(for: trip) == nil
+            || (state.hasBase(for: trip) && pending.pending(trip)?.operation != .delete)
     }
 
     private static func keepPlace(of mine: SyncRecord, in result: inout SyncRecord) {

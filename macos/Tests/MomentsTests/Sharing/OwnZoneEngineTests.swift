@@ -2870,6 +2870,10 @@ final class OwnZoneEngineTests: XCTestCase {
         container.mainContext.insert(MediaItem(id: "exit-photo-0", captureDate: t0, width: 100, height: 100, title: "", updatedAt: t0))
         try container.mainContext.save()
         await engine.testRunOwnerExitRetryNow()
+        // Shared again and answered, then out again: an ordinary removal,
+        // not the exit of a first save nobody answered.
+        coordinator.updateSharedKeys([key], wholeLibrary: true)
+        coordinator.updateSharedKeys([])
         XCTAssertTrue(coordinator.pending.keys(for: .delete).contains(key))
         await engine.testSetInjectSaveError { NSError(domain: "TestSave", code: 1) }
         record["text"] = "other device" as NSString
