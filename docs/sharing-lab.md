@@ -89,7 +89,7 @@ The scenario:
 1. Both signed in on the development environment; leftovers removed; synthetic trips on both sides.
 2. Invite, accept in code, and the owner sees the partner joined.
 3. The shared trip arrives with its previews; her memory reaches him and his reaches her.
-4. Rename; stamp an unknown field onto the shared trip in CloudKit, fetch it, rename the trip again through the normal sync engine without writing that field, wait for her to see the new name, and confirm CloudKit kept the unknown field unchanged; a second trip shared, then unshared; unshared trips and her own trips never cross.
+4. Rename; stamp an unknown field onto the shared trip in CloudKit, fetch it, rename the trip again through the normal sync engine without writing that field, wait for her to see the new name, and confirm CloudKit kept the unknown field unchanged; a second trip shared, then unshared, and after one more read of the zone his Mac still holds that trip and its photos (iCloud may hand his own removals back); unshared trips and her own trips never cross.
 5. Owner's second device: clears local sharing settings and sync state (`resetLocalShareSettings`) without touching iCloud or re-inviting, infers the owner role and shared trips from iCloud, keeps the zone intact, and exchanges memories both ways.
 6. Partner's second device: clears local sharing settings, sync state and previously received shared trips (`resetLocalShareSettings removeReceived=true`) without touching iCloud or re-accepting an invitation, infers the participant role from iCloud, downloads the shared trip with previews and earlier memories, and exchanges new memories both ways while her own trip stays local.
 7. His iCloud is "full": the memory he writes waits on his Mac and his page says so.

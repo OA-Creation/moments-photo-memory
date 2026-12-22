@@ -68,6 +68,8 @@ RETRY_AFTER = re.compile(r"Retry after ([0-9.]+) seconds")
 # `SyncTroubleState.retryWaits`, MomentsCore): when iCloud is free again,
 # her next try may be that far off.
 APP_RETRY_LONGEST_WAIT = 300.0
+# The app reads the shared zone straight from CloudKit at most this often.
+DIRECT_READ_INTERVAL = 15.0
 
 
 # MARK: Mailbox and devices
@@ -395,6 +397,7 @@ class Scenario:
     def __init__(self, owner: Device, partner: Device, partner_account: str, *, run_id: str | None = None,
                  wait_timeout: float = 300.0, poll: float = 3.0, push_wait: float = 0.0,
                  reopen: Callable[[Device], None] | None = None, app_retry_wait: float = APP_RETRY_LONGEST_WAIT,
+                 direct_read_wait: float = DIRECT_READ_INTERVAL + 1,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
         self.owner = owner
         self.partner = partner
@@ -419,6 +422,8 @@ class Scenario:
         # is over (`APP_RETRY_LONGEST_WAIT`): a step that waits for such a
         # try waits that much longer.
         self.app_retry_wait = app_retry_wait
+        # How long until a `sync` reads the zone again.
+        self.direct_read_wait = direct_read_wait
         # A command CloudKit refused for a passing reason is sent again, as
         # a person would press again: up to `tries` times in all, after the
         # wait the error asks for (at least `retry_floor`, at most
@@ -730,7 +735,18 @@ class Scenario:
         if "lab-trip-2" in result.get("sharedTrips", []):
             raise LabError("owner: Lab Trip 2 is still in the shared trips after unsharing it")
         self.wait_for(self.partner, "without Lab Trip 2", lambda s: trip(s, "lab-trip-2") is None, reopen=True)
+        self.check_own_removals_stay_in_icloud()
         return ""
+
+    def check_own_removals_stay_in_icloud(self) -> None:
+        """What the owner took out of the share left iCloud only. Real iCloud
+        may hand his own deletions back to the next read of the zone, so read
+        once more, past the 15 s limit on reading it, before looking."""
+        self.sleep(self.direct_read_wait)
+        self.owner.send("sync")
+        kept = trip(self.owner.send("snapshot"), "lab-trip-2")
+        if len((kept or {}).get("photos", [])) != 2:
+            raise LabError("owner: Lab Trip 2 or its photos left his own library after unsharing it")
 
     def step_private(self) -> str:
         owner = self.owner.send("snapshot")
