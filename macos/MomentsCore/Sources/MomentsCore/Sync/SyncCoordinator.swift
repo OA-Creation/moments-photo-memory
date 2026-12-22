@@ -879,7 +879,7 @@ public final class SyncCoordinator {
         guard holdLocalSave?(record.key) != true, accounts.canEdit(live ?? record), pushOnly?(record) ?? true else { return }
         guard !waitsForCatchUp(record.key) else { return }
         guard let record = keepingOwnersChoices(record) else { return }
-        guard joinSharedSet(record) else {
+        guard !isOnPartnersPrivatePhoto(record), joinSharedSet(record) else {
             deferred.insert(record.key)
             return
         }
@@ -1017,6 +1017,22 @@ public final class SyncCoordinator {
         guard database == .sharedDatabase, key.type == .trip, let base = state.base(for: key) else { return false }
         local.apply(base)
         return true
+    }
+
+    /// On the partner's Mac: their own photo that `record` is, or hangs off.
+    private func partnersOwnPhoto(of record: SyncRecord) -> SyncRecord? {
+        guard database == .sharedDatabase, !isPhoneMode, let key = photoKey(of: record),
+              let photo = key == record.key ? record : local.record(for: key),
+              accounts.role(of: photo.fields["ownerAccountID"]?.stringValue) == .me, !isOthersPhoto(key) else { return nil }
+        return photo
+    }
+
+    /// On the partner's Mac: their own photo, or something on it, while the
+    /// photo is here in no trip the zone has. The zone may still hold it
+    /// until its removal is sent; what is written meanwhile is private.
+    private func isOnPartnersPrivatePhoto(_ record: SyncRecord) -> Bool {
+        guard let photo = partnersOwnPhoto(of: record) else { return false }
+        return ref(photo, "tripID").map { !state.hasBase(for: SyncRecordKey(.trip, $0)) } ?? true
     }
 
     /// Whether a changed record belongs in the shared zone, adding it to the
@@ -2575,6 +2591,12 @@ public final class SyncCoordinator {
                         record = kept
                     }
                 }
+                // Queued while its photo was in a shared trip, which it left.
+                if isOnPartnersPrivatePhoto(record) {
+                    discardPending(change.key)
+                    deferred.insert(change.key)
+                    continue
+                }
                 // The author or parent can change after queueing. A key-only
                 // decision cannot settle a changed relationship. Keep that
                 // edit for the next resolver pass.
@@ -3131,6 +3153,13 @@ public final class SyncCoordinator {
                 if kept != mine { local.apply(kept) }
                 localEdit = kept
             }
+        }
+        // No save is queued for what is private here (``consider``), so the
+        // first copy the zone shows of it must not simply replace it. Also
+        // when the photo's own copy came first and put it back in the share.
+        if base == nil, !catchingUp, pending.pending(key) == nil, let mine = local.record(for: key),
+           accounts.canEdit(mine), partnersOwnPhoto(of: mine) != nil, Self.comparable(mine).digest != Self.comparable(server).digest {
+            localEdit = mine
         }
         // The zone's copy is one this Mac sent and never got an answer for,
         // and the words here changed later: they are an edit of it.
