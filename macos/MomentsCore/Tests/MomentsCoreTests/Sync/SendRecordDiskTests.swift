@@ -186,4 +186,62 @@ final class SendRecordDiskTests: XCTestCase {
             XCTAssertEqual(device.text(of: draft.id), "later")
         }
     }
+
+    /// An edit makes the scope out of date: saves are held until the next
+    /// pass, no write is tried, so the message stays.
+    func testAnOutdatedScopeDoesNotEndTheMessage() throws {
+        let device = try open([trip, photo, draft])
+        resolve(device, trips: [trip.id], snapshot: true)
+        breakDisk(device)
+        XCTAssertTrue(device.coordinator.outgoingBatch().isEmpty)
+        device.coordinator.ownerScopeIsCurrent = { false }
+        XCTAssertTrue(device.coordinator.outgoingBatch().isEmpty)
+        XCTAssertNotNil(device.coordinator.sendBlockedByDisk)
+        device.coordinator.ownerScopeIsCurrent = { true }
+        repairDisk(device)
+        XCTAssertEqual(device.coordinator.outgoingBatch().count, 3)
+        XCTAssertNil(device.coordinator.sendBlockedByDisk)
+    }
+
+    /// The disk takes nothing at all while a trip leaves the share, then the
+    /// app quits. A delete that left without the queue on disk would come
+    /// back with the next fetch as deleted elsewhere, and take the words
+    /// here with it.
+    func testUnsharingWithAFullDiskKeepsTheWordsHereAfterARestart() throws {
+        for newWaits in [true, false] {
+            for answered in [true, false] {
+                try eachMode { snapshot in
+                    let name = "new \(newWaits), answered \(answered), snapshot \(snapshot)"
+                    let other = F.trip("other")
+                    var rows = [trip, photo, draft, other]
+                    let device = try open(rows)
+                    resolve(device, trips: [trip.id, other.id], snapshot: snapshot)
+                    device.driver.sync()
+                    try device.coordinator.flush(force: true)
+                    let token = server.latestToken
+                    breakDisk(device, everything: true)
+                    if newWaits {
+                        rows.append(F.media("new", trip: other.id))
+                        device.edit(rows[4])
+                    }
+                    resolve(device, trips: [other.id], snapshot: snapshot)
+                    if answered { device.driver.send() } else {
+                        for case let .delete(type, record, _) in device.coordinator.outgoingBatch() {
+                            server.delete(type, recordName: record)
+                        }
+                    }
+                    XCTAssertNotNil(device.coordinator.sendBlockedByDisk, name)
+                    try? device.coordinator.flush(force: true)
+
+                    let again = try open(rows, folder: device.folder)
+                    InMemorySyncDriver(coordinator: again.coordinator, server: server, token: token).fetch()
+                    resolve(again, trips: [other.id], snapshot: snapshot)
+                    again.driver.sync()
+                    XCTAssertEqual(again.text(of: draft.id), "first", name)
+                    XCTAssertFalse(inZone(draft.key), name)
+                    XCTAssertEqual(inZone(SyncRecordKey(.mediaItem, "new")), newWaits, name)
+                }
+            }
+        }
+    }
 }
