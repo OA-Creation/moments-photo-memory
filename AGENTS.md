@@ -47,7 +47,7 @@ Moments is a private app for two people to organize photos, places and shared me
 - Never invent a product-level acceptance threshold (for example a performance target). Propose one with evidence and let the owner confirm it.
 - A feature that is unfinished or not yet decided may merge behind a flag that is off; once it is decided, finished and tested it is on by default.
 - If a request can be read two ways, start on the most likely reading and say which one you chose.
-- Release tags, releases, notarization, TestFlight uploads, and any external write need explicit owner approval. Preserve originals and unrelated work; start file organization read-only.
+- Release tags, releases, notarization, TestFlight uploads, spending money, deleting the owner's files and any external write need explicit owner approval. Preserve originals and unrelated work; start file organization read-only.
 - Reply to the owner in concise Chinese: lead with the outcome, then what is done, in progress, and waiting on them. Keep long material in a file.
 
 ## Privacy (hard rules)
@@ -81,21 +81,20 @@ Three tiers only: Sonnet medium, then Opus low, then Opus high. The brief names 
 
 | Work | Tier |
 |---|---|
-| code with a clear goal, a test that proves it, and at most about 600 lines | Sonnet medium |
-| code for sync, migrations, backup and restore, deletion, secrets and privacy, concurrency and races, several modules, or a bug of unknown cause | Opus low from the start |
+| code, by default and whenever in doubt: sync, migrations, backup and restore, deletion, secrets and privacy, concurrency and races, several modules and bugs of unknown cause included | Opus low |
 | new screens and mock-ups; planning, splitting work, coordinating; review of an ordinary PR | Opus low |
 | review of a high-risk PR (see Review) | Opus high, in its own thread |
-| comparing screenshots with mock-ups, edits to text from notes, long documents, repeated checking, operating a computer or a web page | Sonnet medium |
+| only these: a small fix of up to 200 lines whose change is already written out, adding tests, edits to text and documentation, moving code, comparing screenshots with mock-ups, long documents; also repeated checking and operating a computer or a web page | Sonnet medium |
 
-- **Move up a tier** when must-fix findings remain after the review, or the same test still fails after two fixes: stop, write down what was tried, and hand over to a new Opus low thread.
+- **Move up a tier:** work by Sonnet that does not pass its first review goes straight to a new Opus low thread, which makes the fixes; otherwise, when must-fix findings remain after the review, or the same test still fails after two fixes: stop, write down what was tried, and hand over to a new Opus low thread.
   If Opus low fails once too, a new Opus high thread looks for the root cause. Never change the model inside a running thread.
 
 ## Topics, threads and briefs
 
 - **One topic is one thing that can be accepted together and reverted together: one thread, one branch, one PR.**
-- Aim for 200 to 600 changed lines in total, tests included (lock files, generated files and String Catalogs not counted).
-  Split before starting when more than 800 are expected; an ordinary UI topic may reach 1,000, because its Mac checks cost more.
-- Put together: small fixes on one page, in one module or with one cause; small suggestions from one review; test-only fixes of one kind; do not wait more than half a day to fill a PR.
+- A PR opens at 300 to 400 changed lines in total, tests included (lock files, generated files and String Catalogs not counted), and stays within 600 after the review's fixes; split before starting when it will not fit; pure moves, deletions and documentation-only changes have no line limit.
+  Under 300, join changes of the same topic where possible, otherwise open it alone; never wait to reach a number.
+- Put together: small fixes on one page, in one module or with one cause; small suggestions from one review; test-only fixes of one kind.
 - Keep apart: high-risk and ordinary changes; what the owner must decide and what they need not; unrelated topics; pure moves and changes of behaviour.
 - Topics that change the same file queue one behind the other: compare a new topic's files with every open PR and working thread first, and never give one module to two threads at once.
 - The same problem fixed for the third time within 72 hours: stop patching, and an Opus low thread finds the root cause first.
@@ -103,8 +102,8 @@ Three tiers only: Sonnet medium, then Opus low, then Opus high. The brief names 
 - A large request gets a planning thread first, which only plans packages that do not overlap.
 - Each thread writes, tests and finishes its own code; work is not handed to coding agents or services outside the project (no Antigravity, no Codex).
   Should any outside service ever see project content, it may only receive what is already in this public repository, never anything Privacy forbids and never gitignored files such as `macos/Config/Local.xcconfig`.
-- Write, self-test, review and fix in one go, within an hour where possible; fixes go back to the thread that wrote the code.
-  A thread idle for over an hour with more than about 70K tokens is not woken: a new one gets the brief, the PR link and the open findings.
+- Write, self-test, review and fix in one go, within an hour where possible; fixes go back to the thread that wrote the code (Sonnet's: see Models and effort).
+  Small changes continue in the same thread; a thread idle for over an hour is not woken: a new one gets the brief, the PR link and the open findings.
   Close a thread when its topic is done (a branch used again starts from the latest `main`); reuse it only for the same files and below about 80K tokens.
 - Search first, then read only the parts you need; full logs go to a file, only failures and totals into the conversation.
 - A thread reports four things: the result, the PR, what is not verified, and who must do what.
@@ -116,7 +115,8 @@ Three tiers only: Sonnet medium, then Opus low, then Opus high. The brief names 
 - Finish the self-test and the review's fixes, then push once.
   A PR that waits for the owner or for the Mac checks stays a draft.
 - **Never take in `main` just to be current**, only to settle a real conflict, without touching the PR's own lines in `macos/` when the conflict is elsewhere.
-- Enable squash `auto-merge` once all of these hold on the head commit, and confirm the PR really entered the queue; no one is asked, except the owner for a product decision or a release step:
+- Enable squash `auto-merge` once all of these hold on the head commit, and confirm the PR really entered the queue.
+  No one is asked, sync PRs included, unless the PR changes an approved UI design, holds an open product question (Who decides) or is a release step; report a step that a permission blocks, and never work around it. The conditions:
   - the review is done and its must-fix findings are settled;
   - for any Swift change, the session on the owner's Mac reported the tier-2 checks of Verification passing on that same commit (a new push needs a new report);
   - for a high-risk PR, the coordinator has read the whole diff;
@@ -124,7 +124,7 @@ Three tiers only: Sonnet medium, then Opus low, then Opus high. The brief names 
 - Whoever holds the PR subscribes to its activity (`subscribe_pr_activity`) and ends the turn; waiting for the Mac works the same way.
   Never sleep, poll or schedule repeated checks; the coordinator looks over the merge queue at most once an hour, with one command, for PRs that were thrown out.
 - Tell the owner about a PR at most twice: when it is up, and when it needs them.
-- The commit title is the PR title with its number; before it merges, the PR gets one line: `model/effort | total lines | review rounds | must-fix findings | threads | moved up a tier?`.
+- The commit title is the PR title with its number; before it merges, the PR gets one line: `model/effort | total lines | review rounds | must-fix findings | threads | moved up a tier? | lines when opened | must-fix in the first review?`.
 - A PR with no checks yet, or whose checks were skipped, is not green; never say otherwise.
 - Never skip, disable, delete or quarantine a test, or loosen a check, to get green; a PR that changes an existing test's expectation says why.
   Never push an empty commit or close and reopen a PR to re-run CI; never rewrite history on someone else's branch; never reformat the whole repository.
@@ -132,7 +132,7 @@ Three tiers only: Sonnet medium, then Opus low, then Opus high. The brief names 
 
 ## Review
 
-Every PR is reviewed, never by whoever wrote it.
+Every PR is reviewed, never by whoever wrote it: each review is a new reviewer that gets only the brief and the diff (a second look also the first findings).
 
 - **Ordinary PR:** the thread that wrote it saves the brief and `git diff origin/main...HEAD` to two temporary files and gives their paths to the read-only `reviewer` (`.claude/agents/reviewer.md`), without explanations of its own.
   The reviewer's answer goes into the PR unchanged, except for anything Privacy forbids.
@@ -148,7 +148,7 @@ Every PR is reviewed, never by whoever wrote it.
 Every check runs in the cheapest place that can prove it, and moves to a later tier only when the earlier one truly cannot.
 
 1. **Anywhere (every PR):** the commands under "Before marking a PR ready".
-2. **The owner's Mac (every Swift change):** builds, unit tests and UI tests, as `.claude/rules/mac.md` lists them, once on the final commit after the review's fixes.
+2. **The owner's Mac (every Swift change):** builds, unit tests and UI tests, as `.claude/rules/mac.md` lists them, once on the final commit after the review's fixes; they are expensive, so collect several PRs and run them in one batch.
    The report names the commit, each command, and pass or fail with the failing tests.
 3. **GitHub's Macs:** release builds only.
 4. **The owner's handover list (only what automation cannot prove):** the real photo library and data, anything that needs a real iPhone, the final sharing check with both real accounts on the signed release build, upgrading a copy of the real store before a release, and problems seen only on the owner's newer macOS.
