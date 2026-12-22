@@ -94,6 +94,7 @@ protocol TestFakeCloudSyncBackend: AnyObject, Sendable {
 actor CloudSyncEngine: CKSyncEngineDelegate {
     struct Status: Equatable, Sendable {
         var pendingCount = 0
+        var removalsSince: Date?
         var lastSync: Date?
         /// What the Sharing page says went wrong, in the app's own words;
         /// nil while syncing works (``SyncTroubleState``).
@@ -225,6 +226,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var directReadGate = ZoneDirectReadGate()
         var troubles = SyncTroubleState()
         var status = Status()
+        var removals: SyncRemovalWait
         /// Cached trip IDs holding partner photos for push-only partner `.own`
         /// slots when `SyncScaleFlag` is enabled.
         var cachedPartnerOthersTrips: Set<String>?
@@ -383,6 +385,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.capsuleOpenedIDsRecordName = capsuleOpenedIDsRecordName
             self.state = state
             self.coordinator = coordinator
+            self.removals = SyncRemovalWait(queuedBefore: coordinator.pending)
             self.phonePushOnly = registration.phonePushOnly
             self.isPartner = registration.isPartner
             self.othersTripsProvider = registration.othersTripsProvider
@@ -6537,6 +6540,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func publish(slot: ZoneSlot) {
         slot.status.pendingCount = slot.coordinator.pending.count
+        noteRemovals(slot)
         slot.status.pendingMemoryIDs = Set(
             slot.coordinator.pending.keys(for: .save).filter { $0.type == .memory }.map(\.id)
         )
