@@ -3054,15 +3054,18 @@ struct WritingPage: View {
     /// Who will read the words saved on this photo without sending them.
     private var wordsAudience: WordsAudience {
         let targetID: String = ownWritingTargetID
+        let chapterID: String? = activeLibraryPhoto?.tripID ?? shelf.chapterID(containingPhoto: targetID)
         return WordsAudience.resolve(
             account: status.facts.account,
             sharing: status.facts.sharing,
             isShareStateSettled: status.isShareStateSettled,
             sharedChapterIDs: shelf.sharedChapterIDs,
             zoneChapterIDs: status.zoneTripIDs,
-            chapterID: activeLibraryPhoto?.tripID ?? shelf.chapterID(containingPhoto: targetID),
-            isOnOtherPersonsCopy: targetID != shelf.primaryPhotoID(for: targetID),
-            isPhotoUnplaced: activeLibraryPhoto == nil
+            chapterID: chapterID,
+            isOnOtherPersonsPhoto: targetID != shelf.primaryPhotoID(for: targetID)
+                || actions.mediaPlaybackInfo(for: targetID)?.isOwnPhoto == false,
+            isPhotoUnplaced: activeLibraryPhoto == nil,
+            isChapterMissing: chapterID.map { id in !shelf.cards.contains { $0.id == id } } ?? false
         )
     }
 

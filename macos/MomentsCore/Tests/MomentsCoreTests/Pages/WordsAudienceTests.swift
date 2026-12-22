@@ -13,11 +13,13 @@ final class WordsAudienceTests: XCTestCase {
         zone: Set<String> = [],
         chapter: String?,
         othersCopy: Bool = false,
-        unplaced: Bool = false
+        unplaced: Bool = false,
+        chapterMissing: Bool = false
     ) -> WordsAudience {
         WordsAudience.resolve(
             account: account, sharing: sharing, isShareStateSettled: settled, sharedChapterIDs: shared,
-            zoneChapterIDs: zone, chapterID: chapter, isOnOtherPersonsCopy: othersCopy, isPhotoUnplaced: unplaced
+            zoneChapterIDs: zone, chapterID: chapter, isOnOtherPersonsPhoto: othersCopy, isPhotoUnplaced: unplaced,
+            isChapterMissing: chapterMissing
         )
     }
 
@@ -52,6 +54,10 @@ final class WordsAudienceTests: XCTestCase {
     func testAChapterOnlyTheZoneKnowsIsNotPrivate() {
         XCTAssertEqual(audience(.joined, zone: ["open", "new"], chapter: "new"), .unsure)
         XCTAssertEqual(audience(.joined, zone: ["open", "new"], chapter: "secret"), .onlyMe)
+    }
+
+    func testAPhotoInAChapterThisDeviceDoesNotHavePromisesNothing() {
+        XCTAssertEqual(audience(.none, chapter: "elsewhere", chapterMissing: true), .unsure)
     }
 
     /// Its words follow the photo into a chapter later.

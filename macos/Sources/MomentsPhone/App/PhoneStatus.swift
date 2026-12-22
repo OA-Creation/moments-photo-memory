@@ -130,6 +130,7 @@ final class PhoneStatus {
     /// `facts.sharing == .none` only means "not known yet".
     var isShareStateSettled: Bool {
         if fixed != nil { return true }
+        guard sharing?.hasSharingChosenElsewhere != true else { return false }
         return Self.isShareStateSettled(phase: sharing?.phase ?? .checking, connection: connection)
     }
     static func isShareStateSettled(phase: SharingController.Phase, connection: Connection) -> Bool {

@@ -369,6 +369,34 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertTrue(status.zoneTripIDs.contains("B"))
     }
 
+    /// Sharing started on the Mac while the phone stayed open: the phone
+    /// still says "not shared", but the own zone brought the chosen chapters.
+    func testChaptersChosenOnTheMacLeaveNotSharedUnsettled() throws {
+        let container = try makeInMemoryContainer()
+        let controller = SharingController(phonePushOnly: true)
+        controller.testConfigureLifecycleState(
+            container: container, settingsStore: try SyncStateStore(folder: tempDir("chosen-elsewhere")),
+            settings: SyncStateStore.Settings(), phase: .notShared
+        )
+        let status = PhoneStatus(sharing: controller, network: NetworkWatch())
+        status.connection = .connected
+        XCTAssertTrue(status.isShareStateSettled)
+        XCTAssertFalse(controller.hasSharingChosenElsewhere)
+
+        let context = ModelContext(container)
+        var ledger = OwnerSharingScopeLedger(shareEpoch: 1)
+        ledger.record(tripIDs: ["A"], shared: true, at: t0)
+        XCTAssertTrue(try CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: context))
+        try context.save()
+        XCTAssertTrue(controller.hasSharingChosenElsewhere)
+        XCTAssertFalse(status.isShareStateSettled)
+
+        XCTAssertTrue(try CrossDeviceSyncKeys.clearOwnerSharingScope(in: context))
+        try context.save()
+        XCTAssertFalse(controller.hasSharingChosenElsewhere)
+        XCTAssertTrue(status.isShareStateSettled)
+    }
+
     func testLedgerSaveFailureAllowsImmediateUnshareRetry() throws {
         let folder = tempDir("retry")
         precondition(folder.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL)

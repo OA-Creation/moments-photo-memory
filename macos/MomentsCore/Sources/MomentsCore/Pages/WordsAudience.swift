@@ -19,10 +19,14 @@ public enum WordsAudience: Equatable, Sendable {
     ///   - zoneChapterIDs: the chapters the shared zone holds. The two arrive
     ///     separately, and words go out by what the zone holds, so a chapter
     ///     only the zone knows is not private.
-    ///   - isOnOtherPersonsCopy: the words are kept on the other person's copy
-    ///     of the same photo, whatever chapter one's own copy is in.
+    ///   - isOnOtherPersonsPhoto: the words are kept on a photo of the other
+    ///     person's (or their copy of the same photo). They go out while the
+    ///     zone holds that photo, whatever chapter it is in here.
     ///   - isPhotoUnplaced: the page does not find the photo in the library.
     ///     Its words become a memory once it is there, in whatever chapter.
+    ///   - isChapterMissing: the photo says it is in a chapter this device does
+    ///     not have. It can be the other person's, on a share joined on
+    ///     another device that this one has not read yet.
     public static func resolve(
         account: SyncStatusFacts.Account,
         sharing: SyncStatusFacts.Sharing,
@@ -30,15 +34,16 @@ public enum WordsAudience: Equatable, Sendable {
         sharedChapterIDs: Set<String>?,
         zoneChapterIDs: Set<String>,
         chapterID: String?,
-        isOnOtherPersonsCopy: Bool = false,
-        isPhotoUnplaced: Bool = false
+        isOnOtherPersonsPhoto: Bool = false,
+        isPhotoUnplaced: Bool = false,
+        isChapterMissing: Bool = false
     ) -> WordsAudience {
         switch account {
         case .unavailableInThisBuild: return .onlyMe
         case .signedIn: break
         default: return .unsure
         }
-        guard isShareStateSettled else { return .unsure }
+        guard isShareStateSettled, !isChapterMissing else { return .unsure }
         switch sharing {
         case .none: return .onlyMe
         case .joining: return .unsure
@@ -48,7 +53,7 @@ public enum WordsAudience: Equatable, Sendable {
         // A share without a chapter means the list has not arrived yet.
         if let sharedChapterIDs, sharedChapterIDs.isEmpty { return .unsure }
         let isShared: Bool
-        if isOnOtherPersonsCopy {
+        if isOnOtherPersonsPhoto {
             isShared = true
         } else if let chapterID {
             isShared = sharedChapterIDs?.contains(chapterID) ?? true

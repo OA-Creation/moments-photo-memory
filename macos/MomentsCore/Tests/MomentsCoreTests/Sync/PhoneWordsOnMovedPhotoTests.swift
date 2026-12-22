@@ -141,6 +141,37 @@ final class PhoneWordsOnMovedPhotoTests: XCTestCase {
         }
     }
 
+    /// The inviter stops sharing a chapter that also holds the invited
+    /// person's photo. Until that person's Mac takes the photo out, words
+    /// written on it on the inviter's phone still reach them.
+    func testWordsOnTheOtherPersonsPhotoInAChapterNoLongerSharedAreNotPrivate() throws {
+        let zone = InMemorySyncServer(), mine = InMemorySyncServer(), others = InMemorySyncServer()
+        let mac = try ModelDevice(kind: .mac, isOwner: true, sharedZone: zone, ownZone: mine, records: [F.trip("open"), F.trip("other")])
+        let phone = try ModelDevice(kind: .phone, isOwner: true, sharedZone: zone, ownZone: mine)
+        let othersMac = try ModelDevice(kind: .mac, isOwner: false, sharedZone: zone, ownZone: others)
+        let othersPhone = try ModelDevice(kind: .phone, isOwner: false, sharedZone: zone, ownZone: others)
+        mac.sharedTrips = ["open", "other"]
+        mac.macSync()
+        othersMac.macSync()
+        othersMac.macEdit(F.media("theirs", trip: "open"))
+        othersMac.macSync()
+        mac.macSync()
+        mac.sharedTrips = ["other"]
+        mac.macSync()
+        phone.phoneSync()
+        XCTAssertFalse(phone.shared.coordinator.isInZone(SyncRecordKey(.trip, "open")))
+        XCTAssertTrue(phone.has(.mediaItem, "theirs"))
+
+        phone.phoneWrite(F.memory("words", media: "theirs", text: "saved, not sent", at: 300))
+        phone.phoneSync()
+        othersPhone.phoneSync()
+        XCTAssertEqual(othersPhone.text(of: "words"), "saved, not sent")
+        XCTAssertEqual(WordsAudience.resolve(
+            account: .signedIn, sharing: .joined, isShareStateSettled: true, sharedChapterIDs: ["other"],
+            zoneChapterIDs: ["other"], chapterID: "open", isOnOtherPersonsPhoto: true
+        ), .bothOfUs)
+    }
+
     func testTheInvitersPhoneKeepsWordsOnAPhotoTheirMacMadePrivate() throws {
         try checkWordsStayPrivateUntilThePhotoIsSharedAgain(inviter: true)
     }
