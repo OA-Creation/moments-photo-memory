@@ -465,10 +465,11 @@ public final class SyncCoordinator {
     }
 
     /// A fresh parent in the remaining selection supersedes the exit.
-    /// An unknown destination is held until scope resolves it; `placed`
-    /// says a scope pass is doing so now. A version changed elsewhere is
-    /// merged into the library first and leaves once that is saved.
-    private func settleExit(_ server: SyncRecord, placed: Bool = false) -> Bool {
+    /// An unknown destination is held until scope resolves it: a scope pass
+    /// does, and brings what is ``usedByOthersPhotos(sharedTrips:)``. A
+    /// version changed elsewhere is merged into the library first and leaves
+    /// once that is saved.
+    private func settleExit(_ server: SyncRecord, inPassWith used: Set<SyncRecordKey>? = nil) -> Bool {
         let key = server.key
         guard let sent = exitedSaves[key] else { return false }
         let anchors = anchorKeys(of: server)
@@ -494,14 +495,24 @@ public final class SyncCoordinator {
         }
         let echo = scopeKeys != nil && editable && sent.removalRefused != true
             && sent.matches(anchor: destination, digest: Self.comparableDigest(SyncSchema.sanitized(server)))
-        if !echo || isUsedByOthersPhotos(key) {
+        if !echo || used?.contains(key) == true {
             if pending.pending(key)?.operation == .delete { discardPending(key) }
-            let unplaced = changedParent && !(placed && isOutsideTheShare(destination))
+            let unplaced = changedParent && !(used != nil && isOutsideTheShare(destination))
             if !echo, !unplaced { mergeExit(server, sent: sent) }
         } else if pending.pending(key) == nil {
-            enqueuePendingDelete(key)
+            if used == nil, Self.pulledInTypes.contains(key.type) {
+                // ``librarySaved()`` looks at the other person's photos once
+                // for all of them, not once per record.
+                unsavedExitMerges[key] = exitVersion(server)
+            } else {
+                enqueuePendingDelete(key)
+            }
         }
         return true
+    }
+
+    private func exitVersion(_ record: SyncRecord) -> SyncPendingQueue.FirstWrite.Version {
+        .init(anchor: anchorKeys(of: record).first, digest: Self.comparableDigest(SyncSchema.sanitized(record)))
     }
 
     /// Whether a record changed elsewhere may be merged here and then leave
@@ -532,10 +543,7 @@ public final class SyncCoordinator {
         guard !key.type.spec.fields.contains(where: {
             $0.kind == .asset && server.fields[$0.name] == nil && mine.fields[$0.name] != nil
         }) else { return }
-        func version(_ record: SyncRecord) -> SyncPendingQueue.FirstWrite.Version {
-            .init(anchor: anchorKeys(of: record).first, digest: Self.comparableDigest(SyncSchema.sanitized(record)))
-        }
-        let theirs = version(server), ours = version(mine)
+        let theirs = exitVersion(server), ours = exitVersion(mine)
         if ours != theirs {
             var result = server
             if !sent.matches(anchor: ours.anchor, digest: ours.digest) {
@@ -546,7 +554,7 @@ public final class SyncCoordinator {
                 }
                 result = merge.merged
             }
-            if version(result) != ours, !local.applyCheckingPresence(result) { return }
+            if exitVersion(result) != ours, !local.applyCheckingPresence(result) { return }
         }
         unsavedExitMerges[key] = theirs
     }
@@ -559,13 +567,17 @@ public final class SyncCoordinator {
         guard !unsavedExitMerges.isEmpty else { return }
         let merges = unsavedExitMerges
         unsavedExitMerges.removeAll()
+        let used = usedByOthersPhotos(ifAnyOf: merges.keys)
         for (key, version) in merges {
-            guard var sent = exitedSaves[key], let server = state.base(for: key), canMergeExit(server),
-                  version.anchor == anchorKeys(of: server).first,
-                  version.digest == Self.comparableDigest(SyncSchema.sanitized(server)) else { continue }
-            sent.earlier = (sent.earlier ?? []).union([version])
-            exitedSaves[key] = sent
-            if pending.pending(key) == nil, !isUsedByOthersPhotos(key) { enqueuePendingDelete(key) }
+            guard var sent = exitedSaves[key], let server = state.base(for: key), version == exitVersion(server) else { continue }
+            if !sent.matches(anchor: version.anchor, digest: version.digest) {
+                guard canMergeExit(server) else { continue }
+                sent.earlier = (sent.earlier ?? []).union([version])
+                exitedSaves[key] = sent
+            }
+            if pending.pending(key) == nil, scopeKeys?.contains(key) == false, sent.removalRefused != true, !used.contains(key) {
+                enqueuePendingDelete(key)
+            }
         }
     }
 
@@ -575,13 +587,15 @@ public final class SyncCoordinator {
         return local.record(for: parent) != nil && scopeKeys?.contains(parent) == false
     }
 
-    /// A place, tag or chapter that the other person's photos still in a
-    /// shared trip point at stays in the zone.
-    private func isUsedByOthersPhotos(_ key: SyncRecordKey) -> Bool {
-        guard Self.pulledInTypes.contains(key.type), let scopeKeys else { return false }
-        return usedByOthersPhotos(sharedTrips: Set(scopeKeys.filter { $0.type == .trip }.map(\.id))).contains(key)
+    /// Reads every zone record, so callers do it once per round, and only
+    /// when a place, tag or chapter is among `keys`.
+    private func usedByOthersPhotos(ifAnyOf keys: some Sequence<SyncRecordKey>) -> Set<SyncRecordKey> {
+        guard let scopeKeys, keys.contains(where: { Self.pulledInTypes.contains($0.type) }) else { return [] }
+        return usedByOthersPhotos(sharedTrips: Set(scopeKeys.filter { $0.type == .trip }.map(\.id)))
     }
 
+    /// The places, tags and chapters that the other person's photos still in
+    /// a shared trip point at. They stay in the zone.
     private func usedByOthersPhotos(sharedTrips: Set<String>) -> Set<SyncRecordKey> {
         var used = Set<SyncRecordKey>()
         guard !scaleEnabled || state.hasNonLocalMedia else { return used }
@@ -1601,11 +1615,12 @@ public final class SyncCoordinator {
         scopeKeys = keys
         sharedKeys = keys.union(unplaced)
         let diff = SharingScopeResolver.difference(old: oldScope, new: keys)
+        let usedByOthers = usedByOthersPhotos(ifAnyOf: exitedSaves.keys)
         for (key, sent) in exitedSaves {
             if keys.contains(key) {
                 exitedSaves[key] = nil
                 if !state.hasBase(for: key) { firstSaves[key] = sent }
-            } else if let server = state.base(for: key), !settleExit(server, placed: true) {
+            } else if let server = state.base(for: key), !settleExit(server, inPassWith: usedByOthers) {
                 // A deferred destination is now known to be shared.
                 local.apply(server)
                 appliedMoves.insert(key)
