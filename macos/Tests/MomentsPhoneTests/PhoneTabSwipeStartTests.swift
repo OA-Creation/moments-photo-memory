@@ -207,92 +207,163 @@ final class PhoneTabSwipeStartTests: XCTestCase {
 
     @MainActor
     func testAReleasedSlideGoesOnSlowlyAndCommits() throws {
-        let slide = try StartedSlide()
-        slide.interaction.end(finishing: true, velocity: 0.5, width: 400)
-        XCTAssertTrue(slide.interaction.isSettling)
-        var last: CGFloat = slide.interaction.progress
-        XCTAssertEqual(last, 0.5, accuracy: 0.001)
+        let stage = try TabStage()
+        let slide = try stage.dragHalfway(from: 0, to: 1)
         let released: CFTimeInterval = CACurrentMediaTime()
-        while slide.committed.isEmpty, CACurrentMediaTime() - released < 3 {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
-            XCTAssertGreaterThanOrEqual(slide.interaction.progress, last)
-            last = slide.interaction.progress
+        stage.pan(.ended, x: -200, speed: -200)
+        XCTAssertTrue(slide.isSettling)
+        var last: CGFloat = slide.progress
+        XCTAssertEqual(last, 0.5, accuracy: 0.001)
+        stage.wait {
+            XCTAssertGreaterThanOrEqual(slide.progress, last)
+            last = slide.progress
+            return !stage.committed.isEmpty
         }
-        XCTAssertEqual(slide.committed, [1])
-        XCTAssertEqual(slide.tabController.selectedIndex, 1)
         XCTAssertGreaterThan(CACurrentMediaTime() - released, 0.25, "the slide was yanked to its end")
+        stage.expectAtRest(on: 1)
     }
 
     @MainActor
-    func testASlideTakenHoldOfCanGoBack() throws {
-        let slide = try StartedSlide()
-        slide.interaction.end(finishing: true, velocity: 0.5, width: 400)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        slide.interaction.hold()
-        let held: CGFloat = slide.interaction.progress
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        XCTAssertEqual(slide.interaction.progress, held, "a held slide moved")
-        XCTAssertEqual(slide.committed, [])
-        slide.interaction.end(finishing: false, velocity: -1, width: 400)
-        slide.waitForCommit()
-        XCTAssertEqual(slide.committed, [0])
-        XCTAssertEqual(slide.tabController.selectedIndex, 0)
+    func testASwipeBackTakesHoldOfTheSlide() throws {
+        let stage = try TabStage()
+        let slide = try stage.dragHalfway(from: 0, to: 1)
+        stage.pan(.ended, x: -200, speed: -200)
+        stage.pan(.began, x: 10, speed: 600)
+        XCTAssertFalse(slide.isSettling)
+        XCTAssertTrue(stage.coordinator.interactionController === slide)
+        let held: CGFloat = slide.progress
+        stage.pan(.changed, x: 10, speed: 600)
+        XCTAssertEqual(slide.progress, held, accuracy: 0.001, "taking hold moved the slide")
+        stage.pan(.changed, x: 90, speed: 600)
+        XCTAssertEqual(slide.progress, held - 0.2, accuracy: 0.001)
+        stage.pan(.ended, x: 90, speed: 600)
+        stage.wait { !stage.committed.isEmpty }
+        stage.expectAtRest(on: 0)
+    }
+
+    /// The second flick lifts before the first slide has landed.
+    @MainActor
+    func testTwoQuickSwipesGoTwoTabsOn() throws {
+        let stage = try TabStage()
+        _ = try stage.dragHalfway(from: 0, to: 1)
+        stage.pan(.ended, x: -200, speed: -900)
+        stage.pan(.began, x: -10, speed: -900)
+        stage.pan(.ended, x: -120, speed: -900)
+        stage.wait { stage.committed.last == 2 }
+        XCTAssertEqual(stage.committed, [1, 2])
+        stage.expectAtRest(on: 2)
+    }
+
+    /// The second swipe begins just after the first slide has committed.
+    @MainActor
+    func testASwipeRightAfterTheCommitWaitsForIt() throws {
+        let stage = try TabStage()
+        _ = try stage.dragHalfway(from: 0, to: 1)
+        stage.pan(.ended, x: -200, speed: -900)
+        stage.wait { stage.committed == [1] }
+        stage.pan(.began, x: -10, speed: -900)
+        XCTAssertNil(stage.coordinator.interactionController)
+        stage.wait { stage.coordinator.interactionController != nil }
+        stage.pan(.ended, x: -250, speed: -900)
+        stage.wait { stage.committed.last == 2 }
+        stage.expectAtRest(on: 2)
     }
 
     @MainActor
-    func testATouchOnTheTabBarLandsTheSlideAtOnce() throws {
-        let slide = try StartedSlide()
-        slide.interaction.end(finishing: true, velocity: 0, width: 400)
-        slide.interaction.land()
-        XCTAssertFalse(slide.interaction.isSettling)
-        slide.waitForCommit()
-        XCTAssertEqual(slide.committed, [1])
+    func testATabTappedWhileTheSlideEndsWins() throws {
+        let stage = try TabStage()
+        let slide = try stage.dragHalfway(from: 0, to: 1)
+        stage.pan(.ended, x: -200, speed: -100)
+        slide.land()
+        XCTAssertFalse(slide.isSettling)
+        let tapped: UIViewController = try XCTUnwrap(stage.tabController.viewControllers?[2])
+        stage.coordinator.tabBarController(stage.tabController, didSelect: tapped)
+        stage.wait { stage.committed.count == 2 }
+        XCTAssertEqual(stage.committed, [2, 2], "the slide's own tab replaced the tapped one")
     }
 }
 
-/// Three empty tabs in a window, with a slide from the first to the second
-/// held halfway.
+/// A pan that reads what the test says.
+private final class ScriptedPan: UIPanGestureRecognizer {
+    var scriptedState: UIGestureRecognizer.State = .possible
+    var scriptedX: CGFloat = 0
+    var scriptedSpeed: CGFloat = 0
+
+    override var state: UIGestureRecognizer.State {
+        get { scriptedState }
+        set { scriptedState = newValue }
+    }
+
+    override func translation(in view: UIView?) -> CGPoint { CGPoint(x: scriptedX, y: 0) }
+    override func velocity(in view: UIView?) -> CGPoint { CGPoint(x: scriptedSpeed, y: 0) }
+}
+
+/// Three empty tabs in a window 400 points wide.
 @MainActor
-private final class StartedSlide {
+private final class TabStage {
     let tabController = UITabBarController()
-    let interaction: PhoneTabSwipeInteraction
-    private(set) var committed: [Int] = []
+    let coordinator: PhoneNativeTabTransitionCoordinator
     private let window: UIWindow
+    private let commits: Commits
+    private let recognizer = ScriptedPan()
+
+    private final class Commits {
+        var tabs: [Int] = []
+    }
+
+    var committed: [Int] { commits.tabs }
 
     init() throws {
+        let commits = Commits()
+        self.commits = commits
         let scenes: [UIWindowScene] = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        window = UIWindow(windowScene: try XCTUnwrap(scenes.first))
-        tabController.viewControllers = (0..<3).map { _ in UIViewController() }
+        let scene: UIWindowScene = try XCTUnwrap(scenes.first)
+        window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+        coordinator = PhoneNativeTabTransitionCoordinator.attach(
+            to: tabController,
+            isAtRoot: { true },
+            onTabCommitted: { (index: Int) in commits.tabs.append(index) }
+        )
+        tabController.viewControllers = (0..<3).map { (_: Int) in UIViewController() }
         window.rootViewController = tabController
         window.isHidden = false
         window.layoutIfNeeded()
-        let box = CommitBox()
-        let coordinator = PhoneNativeTabTransitionCoordinator.attach(
-            to: tabController,
-            isAtRoot: { true },
-            onTabCommitted: { box.commit?($0) }
-        )
-        coordinator.beginTestInteractiveTransition(visualSlideSign: 1, sourceIndex: 0, targetIndex: 1)
-        interaction = try XCTUnwrap(coordinator.interactionController)
-        box.commit = { [weak self] in self?.committed.append($0) }
-        tabController.selectedIndex = 1
-        interaction.update(0.5)
-        let asked = Date()
-        while !interaction.hasStarted, Date().timeIntervalSince(asked) < 3 {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-        }
-        XCTAssertTrue(interaction.hasStarted)
-        committed = []
     }
 
-    func waitForCommit() {
+    func pan(_ state: UIGestureRecognizer.State, x: CGFloat, speed: CGFloat) {
+        recognizer.scriptedState = state
+        recognizer.scriptedX = x
+        recognizer.scriptedSpeed = speed
+        coordinator.handlePan(recognizer)
+    }
+
+    /// The slide, held at half its way by a finger moving left.
+    func dragHalfway(from source: Int, to target: Int) throws -> PhoneTabSwipeInteraction {
+        XCTAssertEqual(tabController.selectedIndex, source)
+        pan(.began, x: -10, speed: -200)
+        let slide: PhoneTabSwipeInteraction = try XCTUnwrap(coordinator.interactionController)
+        wait { slide.hasStarted }
+        pan(.changed, x: -200, speed: -200)
+        XCTAssertEqual(tabController.selectedIndex, target)
+        return slide
+    }
+
+    func expectAtRest(on index: Int) {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(committed.last, index)
+        XCTAssertEqual(tabController.selectedIndex, index)
+        XCTAssertNil(coordinator.interactionController)
+    }
+
+    func wait(until isDone: () -> Bool) {
         let asked = Date()
-        while committed.isEmpty, Date().timeIntervalSince(asked) < 3 {
+        while !isDone() {
+            guard Date().timeIntervalSince(asked) < 3 else {
+                XCTFail("timed out; committed \(committed)")
+                return
+            }
             RunLoop.main.run(until: Date().addingTimeInterval(0.005))
         }
-    }
-
-    private final class CommitBox {
-        var commit: ((Int) -> Void)?
     }
 }

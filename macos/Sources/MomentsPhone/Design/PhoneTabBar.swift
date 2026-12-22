@@ -234,10 +234,12 @@ final class PhoneTabSwipeInteraction: UIPercentDrivenInteractiveTransition {
         settle = nil
     }
 
-    /// Ends the slide without waiting for the slow last part, because the
-    /// next touch is already there.
+    /// Ends the slide without its slow last part, because the next touch is
+    /// already there: whatever is left takes less than 0.06 s, so the tabs
+    /// are at rest before that finger lifts.
     func land() {
         landsAtOnce = true
+        completionSpeed = 6
         guard isSettling, let settle else { return }
         complete(finishing: settle.finishes)
     }
@@ -594,6 +596,11 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
     private var settlingFinishes = false
     /// A swipe to a further tab, begun while the last slide came to rest.
     private var waitingSwipe: WaitingSwipe?
+    /// A tab tapped before the released slide had ended; it wins over the slide.
+    private var tappedIndex: Int?
+    /// SwiftUI has not yet taken in the tab the last slide committed; its
+    /// update would select that tab over a slide begun now.
+    private var isTakingInCommit = false
 
     private struct WaitingSwipe {
         let targetIndex: Int
@@ -734,6 +741,9 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
     ) {
         originalDelegate?.tabBarController?(tabBarController, didSelect: viewController)
         if let index = indexOf(viewController, in: tabBarController) {
+            if settlingInteraction != nil {
+                tappedIndex = index
+            }
             onTabCommitted(index)
         }
     }
@@ -893,8 +903,9 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
 
     // MARK: Interactive 120Hz Pan Handling
 
+    /// Not private, so tests can hand it a pan.
     @objc
-    private func handlePan(_ pan: UIPanGestureRecognizer) {
+    func handlePan(_ pan: UIPanGestureRecognizer) {
         guard let tabBarController,
               let hostView = tabBarController.view else {
             return
@@ -933,6 +944,10 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
 
             if let settling = settlingInteraction {
                 takeOver(settling, targetIndex: targetIndex, translationX: translation.x, width: width)
+                return
+            }
+            if isTakingInCommit {
+                waitingSwipe = WaitingSwipe(targetIndex: targetIndex, translationX: translation.x)
                 return
             }
             beginSlide(
@@ -1148,13 +1163,12 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
             lastVelocityX = 0
             startWasMadeUp = false
         }
-        onTabCommitted(committed ? targetIndex : sourceIndex)
-        if waitingSwipe != nil {
-            // Two frames later, once SwiftUI has taken in the committed tab;
-            // its update would otherwise select that tab over the new slide.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0 / 60) { [weak self] in
-                self?.startWaitingSwipe()
-            }
+        onTabCommitted(tappedIndex ?? (committed ? targetIndex : sourceIndex))
+        tappedIndex = nil
+        isTakingInCommit = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0 / 60) { [weak self] in
+            self?.isTakingInCommit = false
+            self?.startWaitingSwipe()
         }
     }
 
