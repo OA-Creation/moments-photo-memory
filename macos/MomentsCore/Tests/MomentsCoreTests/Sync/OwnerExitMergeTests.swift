@@ -109,7 +109,8 @@ final class OwnerExitMergeTests: XCTestCase {
     // MARK: Who changed it
 
     /// Not changed here since it was sent: the other version is taken whole,
-    /// even where its change time is no later.
+    /// even where its change time is no later. The words sent are kept too,
+    /// since the zone may never have stored them.
     func testOnlyChangedElsewhereIsTakenWhole() throws {
         for seconds in [0.0, 100] {
             try eachMode { snapshot in
@@ -120,7 +121,7 @@ final class OwnerExitMergeTests: XCTestCase {
                 settle(device, snapshot: snapshot)
                 XCTAssertEqual(device.local.record(for: trip.key)?.string("name"), "Renamed by them")
                 XCTAssertEqual(device.text(of: draft.id), "other Mac")
-                XCTAssertEqual(keptWords(device), [])
+                XCTAssertEqual(keptWords(device), ["first"])
                 for row in [trip, photo, draft] { XCTAssertFalse(inZone(row.key), "\(row.key), snapshot \(snapshot)") }
                 XCTAssertTrue(device.coordinator.pending.isEmpty)
                 XCTAssertNil(device.coordinator.pending.exitedWrites)
@@ -146,6 +147,81 @@ final class OwnerExitMergeTests: XCTestCase {
                 XCTAssertFalse(inZone(draft.key))
                 XCTAssertFalse(inZone(trip.key))
                 XCTAssertTrue(server.records(of: .memoryRevision).isEmpty)
+            }
+        }
+    }
+
+    /// The zone refused the first save, because his iPhone's words were there
+    /// first. The words here were sent but never stored: they are not lost,
+    /// whether the answer comes after the trip left or never.
+    func testWordsTheZoneRefusedAreNeverLost() throws {
+        for (seconds, winner, loser) in [(200.0, "mac", "phone"), (50, "phone", "mac")] {
+            for quit in [false, true] {
+                try eachMode { snapshot in
+                    let rows = [trip, photo, F.memory(draft.id, media: photo.id, text: "mac", at: seconds)]
+                    var device = try open(rows)
+                    resolve(device, trips: [trip.id], snapshot: snapshot)
+                    let wire = device.coordinator.accounts.toWire(F.memory(draft.id, media: photo.id, text: "phone", at: 100))
+                    guard case .saved? = server.save(wire, recordName: SyncRecordName.make(type: .memory, id: draft.id), systemFields: nil)
+                    else { return XCTFail("The server should store the phone's words") }
+                    let batch = device.coordinator.outgoingBatch()
+                    XCTAssertTrue(batch.contains { $0.change.key == draft.key })
+                    try device.coordinator.flush(force: true)
+                    if quit { device = try open(rows, folder: device.folder) }
+                    resolve(device, trips: [], snapshot: snapshot)
+                    for case let .save(row, name, fields, change) in batch where !quit {
+                        switch server.save(row, recordName: name, systemFields: fields) {
+                        case let .saved(stored, tag)?:
+                            device.coordinator.didSave(change, serverRecord: stored, recordName: name, systemFields: tag)
+                        case let .conflict(current, tag)?:
+                            device.coordinator.saveConflicted(change, serverRecord: current, recordName: name, systemFields: tag)
+                        default:
+                            XCTFail("Unexpected answer")
+                        }
+                    }
+                    settle(device, snapshot: snapshot)
+                    let name = "at \(seconds), quit \(quit), snapshot \(snapshot)"
+                    XCTAssertEqual(device.text(of: draft.id), winner, name)
+                    XCTAssertEqual(keptWords(device), [loser], name)
+                    XCTAssertFalse(inZone(draft.key), name)
+                }
+            }
+        }
+    }
+
+    /// Taken out of a trip that stays shared, here only. Another change of
+    /// the same record elsewhere, however late, does not move it back: the
+    /// private words on it would go out with it.
+    func testWhatWasMovedOutHereIsNotMovedBack() throws {
+        let secret = F.trip("secret"), other = F.media("other", trip: "secret")
+        for seconds in [100.0, 300] {
+            try eachMode { snapshot in
+                let name = "at \(seconds), snapshot \(snapshot)"
+                let lost = try reopenAfterLostUpload([trip, secret, photo, other], trips: [trip.id], snapshot: snapshot)
+                try changeElsewhere(photo.key) { $0["localDayKey"] = .string("2023-11-15"); $0["updatedAt"] = .date(F.at(seconds)) }
+                var moved = photo
+                moved["tripID"] = .reference(secret.id)
+                moved["updatedAt"] = .date(F.at(200))
+                let words = F.memory("words", media: photo.id, text: "private", at: 210)
+                let device = try open([trip, secret, moved, other, words], folder: lost.folder)
+                resolve(device, trips: [trip.id], snapshot: snapshot)
+                settle(device, trips: [trip.id], snapshot: snapshot)
+                XCTAssertEqual(device.local.record(for: photo.key)?.string("tripID"), secret.id, name)
+                XCTAssertEqual(device.local.record(for: photo.key)?.string("localDayKey") == "2023-11-15", seconds > 200, name)
+                XCTAssertFalse(inZone(photo.key), name)
+                XCTAssertTrue(server.records(of: .memory).isEmpty, name)
+            }
+            try eachMode { snapshot in
+                let name = "words at \(seconds), snapshot \(snapshot)"
+                let rows = [trip, secret, photo, other]
+                let lost = try reopenAfterLostUpload(rows + [draft], trips: [trip.id], snapshot: snapshot)
+                try changeElsewhere(draft.key, setText("other Mac", at: seconds))
+                let device = try open(rows + [F.memory(draft.id, media: other.id, text: "private", at: 200)], folder: lost.folder)
+                resolve(device, trips: [trip.id], snapshot: snapshot)
+                settle(device, trips: [trip.id], snapshot: snapshot)
+                XCTAssertEqual(device.local.record(for: draft.key)?.string("mediaID"), other.id, name)
+                XCTAssertFalse(inZone(draft.key), name)
+                XCTAssertTrue(server.records(of: .memoryRevision).isEmpty, name)
             }
         }
     }
@@ -279,7 +355,7 @@ final class OwnerExitMergeTests: XCTestCase {
             again.driver.sync()
             XCTAssertFalse(inZone(draft.key))
             XCTAssertEqual(again.text(of: draft.id), "private")
-            XCTAssertEqual(keptWords(again), [])
+            XCTAssertEqual(keptWords(again), ["first"], "Only what the one merge kept")
         }
     }
 
@@ -315,7 +391,7 @@ final class OwnerExitMergeTests: XCTestCase {
             XCTAssertFalse(deletes(device).contains(draft.key), "Not before the new words are saved here")
             settle(device, snapshot: snapshot)
             XCTAssertEqual(device.text(of: draft.id), "other Mac again")
-            XCTAssertEqual(keptWords(device), [])
+            XCTAssertEqual(keptWords(device), ["first", "other Mac"])
             XCTAssertFalse(inZone(draft.key))
         }
     }

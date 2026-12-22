@@ -232,23 +232,22 @@ final class SwiftDataSyncStore: SyncLocalStore {
         perform { try applier.apply(record) }
     }
 
+    /// Whether the library took `incoming`. A row that was here before says
+    /// nothing about it, so a write that fails is always false.
     func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
-        guard scaleEnabled() else {
-            apply(incoming)
-            return record(for: incoming.key) != nil
+        hasUnflushedSyncWrites = true
+        var succeeded = false
+        perform {
+            try applier.apply(incoming)
+            succeeded = true
         }
+        guard succeeded else { return false }
+        guard scaleEnabled() else { return record(for: incoming.key) != nil }
         switch incoming.type {
         case .previewAsset, .peopleGroup, .knownPlaceBook, .circleMeta, .dailyMoment, .dailyReply, .dailyReaction, .timeCapsule, .milestoneDate, .wishlistPlace, .voiceMemory:
-            apply(incoming)
             return record(for: incoming.key) != nil
         default:
-            hasUnflushedSyncWrites = true
-            var succeeded = false
-            perform {
-                try applier.apply(incoming)
-                succeeded = true
-            }
-            return succeeded
+            return true
         }
     }
 

@@ -60,6 +60,11 @@ public struct SyncPendingQueue: Equatable, Sendable, Codable {
             (self.anchor == anchor && self.digest == digest)
                 || earlier?.contains(Version(anchor: anchor, digest: digest)) == true
         }
+
+        /// Whether a version this Mac knows hangs off `anchor`.
+        func knows(anchor: SyncRecordKey?) -> Bool {
+            self.anchor == anchor || earlier?.contains(where: { $0.anchor == anchor }) == true
+        }
     }
     var exitedWrites: [SyncRecordKey: FirstWrite]?
     /// Records shared again after their deletion may have reached the server.

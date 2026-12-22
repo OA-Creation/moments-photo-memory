@@ -476,8 +476,7 @@ public final class SyncCoordinator {
         // The old trip can still be selected after the local photo moved
         // away. Only a destination we never sent proves a remote move.
         let destination = anchors.first
-        let changedParent = destination != sent.anchor
-            && sent.earlier?.contains(where: { $0.anchor == destination }) != true
+        let changedParent = !sent.knows(anchor: destination)
         let editable = accounts.canEdit(server) && !isOnOthersPhoto(server)
         // The server and the owner may both have moved this photo since
         // dispatch. Resolve tripID before letting a fetch restore membership,
@@ -532,9 +531,12 @@ public final class SyncCoordinator {
     }
 
     /// Takes a version changed elsewhere into the library. There is no
-    /// common version to compare with: a copy unchanged since it was sent
-    /// is replaced whole, otherwise the later change wins and the words that
-    /// lose are kept as an earlier version.
+    /// common version to compare with, and sent does not mean stored: the
+    /// zone may have refused the words here because it had others. A copy
+    /// unchanged since it was sent is replaced whole unless it is the later
+    /// one, otherwise the later change wins. Words that lose are always kept
+    /// as an earlier version. A record only this Mac moved stays where it is
+    /// here: another change elsewhere does not bring it back into the share.
     private func mergeExit(_ server: SyncRecord, sent: SyncPendingQueue.FirstWrite) {
         let key = server.key
         unsavedExitMerges[key] = nil
@@ -546,13 +548,25 @@ public final class SyncCoordinator {
         let theirs = exitVersion(server), ours = exitVersion(mine)
         if ours != theirs {
             var result = server
-            if !sent.matches(anchor: ours.anchor, digest: ours.digest) {
+            var kept: [SyncRecord] = []
+            if !sent.matches(anchor: ours.anchor, digest: ours.digest) || Self.changedLater(mine, than: server) {
                 let merge = merged(base: nil, local: mine, server: server)
-                // The words that lose come first: without them, nothing changes.
-                for revision in merge.keptRevisions where local.record(for: revision.key) == nil {
-                    guard local.applyCheckingPresence(revision) else { return }
-                }
+                kept = merge.keptRevisions
                 result = merge.merged
+            } else {
+                for field in key.type.spec.fields where field.isAuthoredText {
+                    guard let text = mine.string(field.name), !text.isEmpty, text != server.string(field.name) else { continue }
+                    kept.append(SyncMerger.keptRevision(of: mine, text: text))
+                }
+            }
+            if sent.knows(anchor: theirs.anchor), !sent.knows(anchor: ours.anchor) {
+                for name in key.type == .mediaItem ? ["tripID"] : ["mediaID", "memoryID"] {
+                    result.fields[name] = mine.fields[name]
+                }
+            }
+            // The words that lose come first: without them, nothing changes.
+            for revision in kept where local.record(for: revision.key) == nil {
+                guard local.applyCheckingPresence(revision) else { return }
             }
             if exitVersion(result) != ours, !local.applyCheckingPresence(result) { return }
         }
@@ -646,7 +660,7 @@ public final class SyncCoordinator {
         if !write.matches(anchor: anchor, digest: Self.comparableDigest(SyncSchema.sanitized(server))) {
             // Changed elsewhere since. A point read does not bring files,
             // so a record that carries one is left to a fetch.
-            guard anchor == write.anchor || write.earlier?.contains(where: { $0.anchor == anchor }) == true,
+            guard write.knows(anchor: anchor),
                   !key.type.spec.fields.contains(where: { $0.kind == .asset }), canMergeExit(server) else { return }
         }
         state.setBase(server, recordName: read.recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
