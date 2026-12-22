@@ -2861,6 +2861,27 @@ final class OwnZoneEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// Queued to leave, then changed elsewhere: the removal waits until the
+    /// library on disk has the change.
+    @MainActor
+    func testALateChangeIsSavedBeforeItsQueuedRemovalGoesOut() async throws {
+        let (engine, _, coordinator, key, record) = try await makeUnresolvedExit()
+        let container = try XCTUnwrap(containers.last)
+        container.mainContext.insert(MediaItem(id: "exit-photo-0", captureDate: t0, width: 100, height: 100, title: "", updatedAt: t0))
+        try container.mainContext.save()
+        await engine.testRunOwnerExitRetryNow()
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).contains(key))
+        await engine.testSetInjectSaveError { NSError(domain: "TestSave", code: 1) }
+        record["text"] = "other device" as NSString
+        await engine.testApplyFetched(modifications: [record])
+        XCTAssertTrue(coordinator.outgoingBatch(markInFlight: false).isEmpty)
+        await engine.testSetInjectSaveError(nil)
+        await engine.saveLocal()
+        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<Memory>()).map(\.text), ["other device"])
+        XCTAssertEqual(coordinator.outgoingBatch(markInFlight: false).map(\.change.key), [key])
+        await engine.stop()
+    }
+
     @MainActor
     func testOwnerExitRateLimitHonorsRetryAfterWithoutImmediateRetry() async throws {
         let (engine, fake, coordinator, _, _) = try await makeUnresolvedExit()
