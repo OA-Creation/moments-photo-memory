@@ -356,6 +356,9 @@ public final class SyncCoordinator {
     // First saves the library had lost, brought back by a fetch after a scope
     // pass. That pass could not place them, so the next one compares them.
     private var recoveredFirstSaves = Set<SyncRecordKey>()
+    // Queued deletes that may have reached the server without an answer:
+    // those of an earlier launch, and those handed out in this one.
+    private var maybeSentDeletes = Set<SyncRecordKey>()
     // A read started before a zone-only removal can finish after it. Keep
     // the removed versions for this session, separate from durable work.
     private struct RemovedWrite {
@@ -420,6 +423,7 @@ public final class SyncCoordinator {
         self.scaleEnabled = scaleEnabled ?? state.scaleEnabled
         self.now = now
         self.pending = state.loadPending()
+        self.maybeSentDeletes = Set(pending.keys(for: .delete))
         self.heldBackKeys = state.loadHeldBackKeys()
         self.authorizedZoneRemovals = state.loadAuthorizedZoneRemovals()
         if database == .privateDatabase, space == .shared {
@@ -558,6 +562,35 @@ public final class SyncCoordinator {
         return true
     }
 
+    /// The server answered for a record shared again while its delete was
+    /// unanswered. Returns whether there was one.
+    private func settleWithdrawnDelete(_ key: SyncRecordKey) -> Bool {
+        guard pending.withdrawnDeletes?.remove(key) != nil else { return false }
+        if pending.withdrawnDeletes?.isEmpty == true { pending.withdrawnDeletes = nil }
+        maybeSentDeletes.remove(key)
+        pendingDirty = true
+        pendingMustFlushImmediately = true
+        return true
+    }
+
+    /// Whether a deletion in the shared zone is this device taking a record
+    /// it keeps out of the share: its own delete is still unanswered, or was
+    /// withdrawn when the record was shared again. Nothing here goes with it.
+    private func settleOwnDeletion(_ key: SyncRecordKey) -> Bool {
+        guard !isPhoneMode, space == .shared, state.hasBase(for: key), local.record(for: key) != nil else { return false }
+        if pending.pending(key)?.operation == .delete {
+            maybeSentDeletes.remove(key)
+            discardPending(key)
+            sharedKeys?.remove(key)
+        } else if settleWithdrawnDelete(key) {
+            enqueuePendingSave(key)
+        } else {
+            return false
+        }
+        state.removeBase(key)
+        return true
+    }
+
     private func discardPending(_ key: SyncRecordKey) {
         firstSaves.removeValue(forKey: key)
         if authorizedZoneRemovals.remove(key) != nil { authorizedZoneRemovalsDirty = true }
@@ -602,7 +635,7 @@ public final class SyncCoordinator {
             authorizedZoneRemovals.removeAll()
             authorizedZoneRemovalsDirty = true
         }
-        guard !pending.isEmpty || pending.exitedWrites != nil else { return }
+        guard !pending.isEmpty || pending.exitedWrites != nil || pending.withdrawnDeletes != nil else { return }
         pending.removeAll()
         pendingDirty = true
         pendingMustFlushImmediately = true
@@ -1516,6 +1549,11 @@ public final class SyncCoordinator {
         var returningTrips = Set(diff.upload.filter { $0.type == .trip }.map(\.id))
         for key in keys where pending.pending(key)?.operation == .delete {
             discardPending(key)
+            if space == .shared, maybeSentDeletes.contains(key), let mine = local.record(for: key), accounts.canEdit(mine) {
+                // The delete may have landed: a save finds out.
+                pending.withdrawnDeletes = (pending.withdrawnDeletes ?? []).union([key])
+                enqueuePendingSave(key)
+            }
             if key.type == .trip { returningTrips.insert(key.id) }
         }
         if database == .privateDatabase {
@@ -2431,6 +2469,9 @@ public final class SyncCoordinator {
             }
         }
         if awaitingOwnerScope { batch.removeAll { $0.change.operation == .save } }
+        if markInFlight {
+            for item in batch { if case .delete(_, _, let change) = item { maybeSentDeletes.insert(change.key) } }
+        }
         if ownerShare, markInFlight {
             // Later versions of a first save whose answer is not on disk yet.
             var later: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
@@ -2472,6 +2513,7 @@ public final class SyncCoordinator {
         // Re-selection alone cannot retire the old version. Only a newer
         // send establishes fresh system fields, even for identical content.
         let accepted = accounts.fromWire(decodeID(serverRecord))
+        _ = settleWithdrawnDelete(change.key)
         if accepted.key == change.key { removedWrites[change.key] = nil }
         if firstSaves[change.key]?.sequence == change.sequence { firstSaves.removeValue(forKey: change.key) }
         if let sent = savesInFlight[change.key], sent.sequence == change.sequence {
@@ -2499,6 +2541,7 @@ public final class SyncCoordinator {
     }
 
     public func didDelete(_ change: SyncPendingChange) {
+        maybeSentDeletes.remove(change.key)
         if pending.pending(change.key) == change {
             firstSaves.removeValue(forKey: change.key)
             if let sent = exitedSaves[change.key] {
@@ -2554,6 +2597,7 @@ public final class SyncCoordinator {
             return nil
         }
         removedWrites[change.key] = nil
+        _ = settleWithdrawnDelete(change.key)
         removalWriter?.recordServerLearned(server)
         let base = state.base(for: change.key)
         state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
@@ -2633,6 +2677,12 @@ public final class SyncCoordinator {
         if isIgnored(change.key) {
             savesInFlight.removeValue(forKey: change.key)
             discardPending(change.key)
+            return
+        }
+        if local.record(for: change.key) != nil, settleWithdrawnDelete(change.key) {
+            // This device's own delete got there first; the queued save now
+            // puts the record in the zone again.
+            state.removeBase(change.key)
             return
         }
         let base = state.base(for: change.key)
@@ -2844,6 +2894,17 @@ public final class SyncCoordinator {
                 localEdit = kept
             }
         }
+        // The zone's copy is one this Mac sent and never got an answer for,
+        // and the words here changed later: they are an edit of it.
+        let ownFirstSave = ownerShare && base == nil && firstSaves[key]?.matches(
+            anchor: anchorKeys(of: server).first, digest: Self.comparableDigest(SyncSchema.sanitized(server))
+        ) == true
+        if ownFirstSave, pending.pending(key) == nil, !catchingUp,
+           let mine = local.record(for: key), accounts.canEdit(mine), Self.changedLater(mine, than: server) {
+            mergeBase = server
+            localEdit = mine
+        }
+        if ownFirstSave, scopeKeys?.contains(key) == false { recoveredFirstSaves.insert(key) }
         state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
         if staysSetAside(server) { return nil }
         sharedKeys?.insert(key)
@@ -2857,7 +2918,7 @@ public final class SyncCoordinator {
             local.apply(result.merged)
             if pending.hasPendingSave(key) {
                 keep(result.keptRevisions)
-                if !result.needsUpload { discardPending(key) }
+                if !result.needsUpload, pending.withdrawnDeletes?.contains(key) != true { discardPending(key) }
             } else {
                 // The next inclusive reconciliation can reconsider both the
                 // merged row and its history. Neither is authorized here.
@@ -2875,10 +2936,7 @@ public final class SyncCoordinator {
             // The local store could not take it. Forget the server version,
             // or the next reconcile would read the gap as a local delete.
             state.removeBase(key)
-        } else if ownerShare, base == nil, scopeKeys?.contains(key) == false,
-                  firstSaves[key]?.matches(anchor: anchorKeys(of: server).first,
-                                           digest: Self.comparableDigest(SyncSchema.sanitized(server))) == true {
-            recoveredFirstSaves.insert(key)
+            recoveredFirstSaves.remove(key)
         }
         return nil
     }
@@ -2890,7 +2948,7 @@ public final class SyncCoordinator {
         guard type.spaces.contains(space) else { return }
         if type == .mediaItem { removalWriter?.forgetPartnerPhoto(recordName: recordName) }
         guard let key = localKey(type: type, recordName: recordName), !isIgnored(key) else { return }
-        if finishExit(key) { return }
+        if finishExit(key) || settleOwnDeletion(key) { return }
         firstSaves.removeValue(forKey: key)
         guard state.hasBase(for: key) else { return }
         forgetRemovalLink(key)
