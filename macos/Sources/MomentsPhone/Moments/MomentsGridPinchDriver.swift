@@ -336,6 +336,8 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     private var session: Session?
     private var settle: Settle?
     private var geometries: [MomentsGridZoomTier: MomentsGridGeometry] = [:]
+    /// The lead each tier was drawn with, so it is laid out alike on lifting.
+    private var leads: [MomentsGridZoomTier: GridLead] = [:]
     nonisolated(unsafe) private var displayLink: CADisplayLink?
     private var lastEndedAt: Date = .distantPast
 
@@ -486,6 +488,8 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         let geometry: MomentsGridGeometry = controller.layout.geometry
         let reduceMotion: Bool = controller.inputs?.reduceMotion ?? false
         geometries = [geometry.tier: geometry]
+        leads = [:]
+        leads[geometry.tier] = controller.lead
         session = Session(
             startTier: geometry.tier,
             pinch: MomentsGridPinch(tier: geometry.tier, gridWidth: geometry.width),
@@ -542,12 +546,16 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     /// completely and cross-dissolves the collection view in place.
     private func glide(to target: MomentsGridZoomTier) {
         guard let session, let controller else { return }
+        // A flick may settle on a tier not drawn yet: this works out its lead.
+        _ = geometry(for: target)
+        let targetLead: GridLead? = leads[target]
         let collectionView: UICollectionView = controller.collectionView
         let reduceMotion: Bool = controller.pendingInputs?.reduceMotion ?? session.reduceMotion
         if reduceMotion {
             let applyTargetTier: () -> Void = {
                 _ = controller.adoptTier(
                     target,
+                    lead: targetLead,
                     keeping: session.anchor,
                     atViewportY: session.fingers.y
                 )
@@ -589,6 +597,7 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         // scroll during the glide would move the grid out from under it.
         let restingY: CGFloat = controller.adoptTier(
             target,
+            lead: targetLead,
             keeping: session.anchor,
             atViewportY: session.fingers.y
         ) ?? session.fingers.y
@@ -666,6 +675,7 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         self.session = nil
         settle = nil
         geometries = [:]
+        leads = [:]
         canvas.end()
         lastEndedAt = Date()
         guard let controller else { return }
@@ -684,10 +694,18 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
             return known
         }
         guard let controller else { return nil }
-        let made: MomentsGridGeometry = controller.makeGeometry(
-            tier: tier,
-            width: controller.collectionView.bounds.width
-        )
+        let width: CGFloat = controller.collectionView.bounds.width
+        var made: MomentsGridGeometry = controller.makeGeometry(tier: tier, width: width, lead: nil)
+        if let session, controller.sections.indices.contains(session.anchor.section) {
+            // The photo under the fingers takes the column under them.
+            let lead: GridLead = made.lead(
+                keeping: session.anchor,
+                atX: Double(session.fingers.x),
+                sectionID: controller.sections[session.anchor.section].id
+            )
+            leads[tier] = lead
+            made = controller.makeGeometry(tier: tier, width: width, lead: lead)
+        }
         geometries[tier] = made
         return made
     }

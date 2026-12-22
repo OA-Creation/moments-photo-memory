@@ -370,6 +370,51 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertEqual(settledY, fingers.y, accuracy: 1, "the photo stays under the fingers")
     }
 
+    /// The pinched photo rests in the column under the fingers, wherever its
+    /// number would put it, back and forth too; once its chapter is scrolled
+    /// away that chapter starts at the left again and nothing on screen moves
+    /// (maple 2026-12-22, "it always goes to the left").
+    func testAPinchedPhotoKeepsItsColumnUntilItsChapterIsScrolledAway() throws {
+        let controller = try makeGrid(sectionSizes: [11, 12, 120, 120], tier: .threeColumns)
+        let collectionView: UICollectionView = controller.collectionView
+        let photo = MomentsGridAnchor(section: 1, item: 5, fraction: CGPoint(x: 0.5, y: 0.5))
+        func onScreen(_ anchor: MomentsGridAnchor) -> CGPoint {
+            let point: CGPoint = controller.layout.geometry.point(of: anchor)
+            return CGPoint(x: point.x, y: point.y - collectionView.contentOffset.y)
+        }
+        let before: MomentsGridGeometry = controller.layout.geometry
+        collectionView.setContentOffset(CGPoint(x: 0, y: before.point(of: photo).y - 400), animated: false)
+        for (scale, target) in [(0.62, MomentsGridZoomTier.fiveColumns), (0.54, .nineColumns), (1.85, .fiveColumns), (1.7, .threeColumns), (0.62, .fiveColumns)] {
+            let fingers: CGPoint = onScreen(photo)
+            controller.pinch.pinchBegan(at: controller.layout.geometry.point(of: photo), fingers: fingers)
+            controller.pinch.pinchChanged(scale: scale, fingers: fingers)
+            controller.pinch.pinchEnded(velocity: 0)
+            XCTAssertEqual(controller.tier, target)
+            let half: Double = (controller.layout.geometry.tileSide + target.gridSpacing) / 2
+            XCTAssertLessThanOrEqual(abs(Double(onScreen(photo).x - fingers.x)), half + 0.01, "to \(target)")
+        }
+        let blanks: Int = try XCTUnwrap(controller.lead).blanks
+        XCTAssertGreaterThan(blanks, 0)
+        XCTAssertEqual(
+            collectionView.layoutAttributesForItem(at: IndexPath(item: 0, section: 1))?.frame,
+            controller.layout.geometry.itemFrame(section: 1, item: 0)
+        )
+
+        // Still in sight: the empty places stay.
+        controller.scrollViewDidEndDecelerating(collectionView)
+        XCTAssertEqual(controller.lead?.blanks, blanks)
+
+        let below = MomentsGridAnchor(section: 2, item: 80, fraction: .zero)
+        collectionView.setContentOffset(CGPoint(x: 0, y: controller.layout.geometry.point(of: below).y - 300), animated: false)
+        collectionView.layoutIfNeeded()
+        let shown: CGPoint = onScreen(below)
+        controller.scrollViewDidEndDecelerating(collectionView)
+        XCTAssertNil(controller.lead)
+        XCTAssertEqual(onScreen(below).x, shown.x, accuracy: 0.01)
+        XCTAssertEqual(onScreen(below).y, shown.y, accuracy: 0.5, "nothing on screen moves")
+        XCTAssertEqual(Double(controller.layout.geometry.itemFrame(section: 1, item: 0).minX), 2, accuracy: 0.01)
+    }
+
     /// A cell the collection view made ahead of time, before the photos on
     /// screen were refreshed, shows the latest data when it comes on screen
     /// (review of #585).
