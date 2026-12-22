@@ -750,7 +750,7 @@ extension MemoryBookPDF {
     static func yearRecapPlan(
         data: YearRecapPDFData, options: YearRecapPDFOptions = YearRecapPDFOptions(),
         locale: Locale = .autoupdatingCurrent, calendar: Calendar = .autoupdatingCurrent,
-        policy: YearRecapPDFPolicy = .default, measure: MemoryBookLayout.Measure = MemoryBookPDF.measure
+        policy: YearRecapPDFPolicy = .default, measure: @escaping MemoryBookLayout.Measure = MemoryBookPDF.measure
     ) -> YearRecapPDFPlan {
         let year = data.year
         let title = String(format: localizedReview("Our %lld", locale: locale), Int64(year))
