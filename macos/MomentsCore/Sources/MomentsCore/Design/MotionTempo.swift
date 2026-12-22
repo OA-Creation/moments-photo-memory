@@ -127,6 +127,11 @@ public enum MotionTiming {
     /// The cover's sharp image fades in no earlier than this after the click.
     public static let chapterSharpNotBefore: Double = 0.18
 
+    /// The slideshow's next photo lies under the shown one at this size, and
+    /// a print drawn off the pile turns this many degrees on its way.
+    public static let slidePrintUnder: Double = 0.95
+    public static let slidePrintTurn: Double = 5
+
     /// How long AI-written text takes to resolve like ink on paper.
     public static func inkRevealDuration(characters: Int) -> Double {
         min(0.35 + Double(max(characters, 0)) * 0.018, 1.4)

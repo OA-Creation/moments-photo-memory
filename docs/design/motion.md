@@ -69,6 +69,8 @@ Mac 版和 iPhone 版共用的现行动效规范。maple 12-04 定稿了全 App 
 | `MotionTiming.chapterTitleRise` | 10 点 | 封面上的篇章名和日期入场时往上走的距离 |
 | `MotionTiming.chapterTitleDelay` | 0.05 秒 | 篇章名和日期比点击晚多久开始淡入（maple 2026-12-12 拍板从 0.22 秒缩短，几乎和照片一起落定） |
 | `MotionTiming.chapterSharpNotBefore` | 0.18 秒 | 封面的清晰图最早什么时候淡入 |
+| `MotionTiming.slidePrintUnder` | 0.95 | 放映时，垫在下面的下一张相纸的大小 |
+| `MotionTiming.slidePrintTurn` | 5 度 | 放映时，相纸抽走途中转的角度 |
 | `RemovalMotion.maximumCells` | 3 张 | 一次删掉或移走不超过这些张，才做淡出和补位 |
 | `RemovalMotion.leavingScale` | 0.7 | 离开的那格一边淡出一边缩到多大 |
 | `RemovalMotion.patience` | 3 秒 | 删除过了这么久还没反映到图库，就不再做动画 |
@@ -220,6 +222,12 @@ Mac 和 iPhone 同一个做法（maple 12-05 定：Mac 也照定稿做，篇章�
   iPhone 从全年下方点开的月份，边长大边滚回顶上。Mac 打开全年时先滚到这个月的卡片露出来。
   卡片不在眼前（比如字号很大时），或打开了「减弱动态效果」，改成 `fadeIn` 原地淡换。
   算法在 `MomentsCore` 的 `CalendarZoom.swift`，界面在 `Design/CalendarZoomStack.swift`。
+  这一段是总协调 2026-12-22 23:01 受 maple 委托代定，等他看过确认。
+
+- **篇章放映换照片**（Mac 和 iPhone 同一个做法）：上面那张相纸往左抽走、稍微转一点，下一张早就垫在下面，从 `slidePrintUnder` 长到原大；往回翻时它从左边回来盖上。都用 `move`，相纸不淡入淡出。
+  连点就一张接一张抽走，抽到一半往回翻，同一张从当前位置回来。同时在外面飞的最多 `SlideshowPile.mostOut` 张。
+  回忆文字还是原地 `fadeIn` 换。「减弱动态效果」下照片直接换，和原来一样。
+  先后顺序的算法在 `MomentsCore` 的 `SlideshowPile.swift`，界面在 `Timeline/SlideshowPileView.swift`。
   这一段是总协调 2026-12-22 23:01 受 maple 委托代定，等他看过确认。
 
 ### 6.5 AI 整理和墨水落纸

@@ -90,6 +90,7 @@ struct MacSlideshowEntry: Identifiable, Equatable, Sendable {
     let partnerMemoryID: String?
     let thumbnailSource: ThumbnailSource?
     var hasMaskedPartnerMemory: Bool = false
+    var hasWords: Bool { ownCaption != nil || partnerCaption != nil || hasMaskedPartnerMemory }
 }
 
 /// Testable state and playback controller for the Mac chapter slideshow.
@@ -113,6 +114,7 @@ final class MacChapterSlideshowModel {
     private let allPlan: ChapterSlideshowPlan
     private(set) var scope: SlideshowScope
     private(set) var currentIndex = 0
+    private(set) var turn = SlideshowTurn()
     private(set) var isPlaying = true
     private(set) var isAtEnd = false
     private(set) var lightsOut: Bool
@@ -257,6 +259,7 @@ final class MacChapterSlideshowModel {
 
     func nextSlide(now: Date = .now) {
         guard !slides.isEmpty else { return }
+        turn = leaving(goesBack: false, at: now)
         pausedElapsed = 0; slideStartTime = now
         if currentIndex + 1 < slides.count { isAtEnd = false; currentIndex += 1 }
         else { isAtEnd = true; isPlaying = false; audioPlayer.pause() }
@@ -266,6 +269,7 @@ final class MacChapterSlideshowModel {
     func previousSlide(now: Date = .now) {
         guard !slides.isEmpty else { return }
         guard isAtEnd || currentIndex > 0 else { return }
+        turn = leaving(goesBack: true, at: now)
         pausedElapsed = 0; slideStartTime = now
         if isAtEnd {
             isAtEnd = false; currentIndex = max(0, slides.count - 1)
@@ -277,6 +281,7 @@ final class MacChapterSlideshowModel {
     func setScope(_ newScope: SlideshowScope, now: Date = .now) {
         guard scope != newScope else { return }
         let currentID = currentSlide?.id
+        turn = leaving(goesBack: false, at: now)
         scope = newScope; pausedElapsed = 0; slideStartTime = now; isAtEnd = false
         currentIndex = currentID.flatMap { id in slides.firstIndex { $0.id == id } } ?? 0
         noteActivity()
@@ -301,6 +306,11 @@ final class MacChapterSlideshowModel {
     func advanceIfElapsed(at now: Date) {
         guard isPlaying, !isAtEnd, let slide = currentSlide else { return }
         if elapsedOnCurrentSlide(at: now) + 0.001 > slide.dwellDuration { nextSlide(now: now) }
+    }
+
+    /// The turn away from the current photo, which keeps what it shows.
+    private func leaving(goesBack: Bool, at now: Date) -> SlideshowTurn {
+        SlideshowTurn(goesBack: goesBack, leftAt: currentSlideProgress(at: now), leftNumber: currentIndex + 1, leftCount: slides.count)
     }
 
     func formattedEndSummary(locale: Locale) -> String {
@@ -339,6 +349,14 @@ struct MacChapterSlideshowView: View {
     var onCursorHiddenChanged: (Bool) -> Void = { NSCursor.setHiddenUntilMouseMoves($0) }
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var motionReduced: Bool {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-MomentsUITestReduceMotion") { return true }
+        if arguments.contains("-MomentsUITestForceMotion") { return false }
+        #endif
+        return reduceMotion
+    }
     private var palette: SlideshowPalette { SlideshowPalette(lightsOut: model.lightsOut) }
 
     var body: some View {
@@ -434,8 +452,8 @@ struct MacChapterSlideshowView: View {
     private var playbackStage: some View {
         GeometryReader { geo in
             let entry = model.currentEntry
-            let hasCaption = entry?.ownCaption != nil || entry?.partnerCaption != nil || entry?.hasMaskedPartnerMemory == true
-            let layout = ChapterSlideshowMacPolicy.stageLayout(in: geo.size, controlsVisible: model.controlsVisible, hasCaption: hasCaption)
+            let hasCaption = entry?.hasWords == true
+            let layout = stageLayout(for: entry, in: geo.size)
             let slideAnimation = Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)
             let chromeAnimation = Motion.animation(model.controlsVisible ? Motion.fadeIn : Motion.fadeOut, reduceMotion: reduceMotion)
 
@@ -443,12 +461,15 @@ struct MacChapterSlideshowView: View {
                 Color.clear.frame(height: layout.topReserve)
                 Spacer(minLength: 0)
                 if let entry {
-                    ZStack {
-                        printFrame(entry: entry, width: layout.photoWidth, height: layout.photoHeight)
-                            .id(entry.id)
-                            .transition(.opacity)
+                    SlideshowPileView(
+                        shownID: entry.id, turn: model.turn, stageWidth: geo.size.width, reduceMotion: motionReduced,
+                        width: { stageLayout(for: model.entriesByID[$0], in: geo.size).photoWidth + 28 }
+                    ) { id, held in
+                        if let printed = model.entriesByID[id] {
+                            let own = stageLayout(for: printed, in: geo.size)
+                            printFrame(entry: printed, width: own.photoWidth, height: own.photoHeight, held: held)
+                        }
                     }
-                    .animation(slideAnimation, value: entry.id)
 
                     ZStack {
                         if hasCaption {
@@ -463,6 +484,7 @@ struct MacChapterSlideshowView: View {
                 Spacer(minLength: 0)
                 Color.clear.frame(height: layout.bottomReserve)
             }
+            .animation(Motion.animation(Motion.move, reduceMotion: motionReduced), value: entry?.id)
             .animation(chromeAnimation, value: model.controlsVisible)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -471,18 +493,23 @@ struct MacChapterSlideshowView: View {
         }
     }
 
-    private func printFrame(entry: MacSlideshowEntry, width: CGFloat, height: CGFloat) -> some View {
-        let usesKenBurns = model.plan.transitionStyle == .kenBurnsCrossfade && !reduceMotion
+    private func stageLayout(for entry: MacSlideshowEntry?, in size: CGSize) -> ChapterSlideshowMacPolicy.StageLayout {
+        ChapterSlideshowMacPolicy.stageLayout(in: size, controlsVisible: model.controlsVisible, hasCaption: entry?.hasWords == true)
+    }
+
+    private func printFrame(entry: MacSlideshowEntry, width: CGFloat, height: CGFloat, held: SlideshowTurn?) -> some View {
+        let usesKenBurns = model.plan.transitionStyle == .kenBurnsCrossfade && !motionReduced
         return VStack(spacing: 10) {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !model.isPlaying || !usesKenBurns)) { ctx in
-                let scale: CGFloat = usesKenBurns ? 1.0 + (ChapterSlideshowMacPolicy.kenBurnsMaxScale - 1.0) * model.currentSlideProgress(at: ctx.date) : 1.0
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !model.isPlaying || !usesKenBurns || held != nil)) { ctx in
+                let zoomed: Double = held?.leftAt ?? model.currentSlideProgress(at: ctx.date)
+                let scale: CGFloat = usesKenBurns ? 1.0 + (ChapterSlideshowMacPolicy.kenBurnsMaxScale - 1.0) * CGFloat(zoomed) : 1.0
                 SlideshowPhotoView(entry: entry, prefetchEntry: model.nextEntry, placeholderColor: palette.well).scaleEffect(scale)
             }
             .frame(width: width, height: height).clipShape(.rect(cornerRadius: PaperRadius.photo))
             HStack(spacing: 12) {
                 Text(slideFooterMeta(entry)).font(.caption).foregroundStyle(Paper.muted).lineLimit(1)
                 Spacer(minLength: 8)
-                Text("\(model.currentIndex + 1) / \(model.slides.count)").font(.caption).monospacedDigit().foregroundStyle(Paper.muted).accessibilityIdentifier("slideshow.counter")
+                Text("\(held?.leftNumber ?? model.currentIndex + 1) / \(held?.leftCount ?? model.slides.count)").font(.caption).monospacedDigit().foregroundStyle(Paper.muted).accessibilityIdentifier("slideshow.counter")
             }
             .frame(width: width)
         }
