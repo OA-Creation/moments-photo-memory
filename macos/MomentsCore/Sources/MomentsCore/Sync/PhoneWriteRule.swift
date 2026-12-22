@@ -688,7 +688,7 @@ public final class PhoneSyncWriter {
                 if let base = coordinator.state.base(for: record.key) {
                     if SyncCoordinator.comparable(record).digest == SyncCoordinator.comparable(base).digest { continue }
                     if Self.isOlder(record, than: base) {
-                        if rule.maySend(record, in: pass ?? coordinator) {
+                        if rule.maySend(record, in: pass ?? coordinator), !coordinator.staysPrivateHere(base) {
                             coordinator.resolveOlderLocalCopy(record, against: base)
                         }
                         continue
@@ -770,6 +770,8 @@ public final class PhoneSyncWriter {
         links.dependencyVersions = versions
         coordinator.updateRemovalLinks(links)
     }
+
+    func isRemoving(tripID: String) -> Bool { removedTrips.contains(tripID) }
 
     func resetRemovalEvidence() {
         evidence = .init(epoch: removalEpoch)

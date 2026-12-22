@@ -390,6 +390,7 @@ Change one only with the owner's answer.
   The phone sends only its person's own words and choices (memories, comments, notes, favorites, personal place names), new ones into the shared zone only when the zone holds what they rest on, and deletes only what its person deleted by hand (a memory takes its earlier versions with it).
   Adding photos, chapters, places and tags to a zone, taking them out, and creating or deleting a zone stay with the Macs.
   The phone never works out what is shared and never reads a difference between its library and a zone as a deletion, so a record missing on the phone stays in the zone.
+  A zone's first copy of a record never replaces a later edit on the phone, and the shared zone never moves this person's photo out of a trip that is not shared here: their own zone says where it is.
   Stage 3 widens what it may add and change, never that last line.
   The iPhone app syncs through `PhoneSyncWriter` in push-only mode (`CloudSyncEngine` never calls `reconcile` or `saveZone`, hands local saves and hand deletions to `PhoneSyncWriter.saved`, runs `catchUp` after fetches and at launch, registers the device and stamps `fmt` via `SyncDeviceRegistry`, and `SyncCoordinator` enforces the phone guard).
 
