@@ -452,6 +452,7 @@ public final class SyncCoordinator {
                   matchesResolvedScope(live) else { return }
         }
         if authorizedZoneRemovals.remove(key) != nil { authorizedZoneRemovalsDirty = true }
+        photosWithPrivateWords.remove(key)
         removalWriter?.noteRemovalInput(key)
         pending.enqueueSave(key)
         pendingDirty = true
@@ -636,9 +637,30 @@ public final class SyncCoordinator {
     /// the last known version stays the old one, so another read finds them.
     private var untakenLateChanges = Set<SyncRecordKey>()
 
+    /// Photos on their way out of the share on which something was written on
+    /// this phone since. Not saved: ``PhoneSyncWriter/catchUp(localRecords:)``
+    /// finds the words again after a restart.
+    private var photosWithPrivateWords = Set<SyncRecordKey>()
+
+    private func notePrivateWords(_ record: SyncRecord) {
+        guard removalWriter != nil, record.type != .mediaItem, let photo = photoKey(of: record),
+              authorizedZoneRemovals.contains(photo) else { return }
+        photosWithPrivateWords.insert(photo)
+    }
+
+    /// Words the zone knows in another version, whose own removal is queued.
+    private func hasPrivateEdits(on photo: SyncRecordKey) -> Bool {
+        authorizedZoneRemovals.contains { key in
+            guard key.type != .mediaItem, let base = state.base(for: key), photoKey(of: base) == photo,
+                  let mine = local.record(for: key) else { return false }
+            return Self.comparable(mine) != Self.comparable(base)
+        }
+    }
+
     /// The owner moved the photo on another device to a trip that is still in
     /// the share, and this phone changed nothing: the phone follows, and the
-    /// removal is worked out again.
+    /// removal is worked out again. Not when something was written on it here
+    /// since: that was written in private and would go out with the photo.
     private func followsMoveOnPhone(_ server: SyncRecord) -> Bool {
         guard removalWriter != nil, server.type == .mediaItem, authorizedZoneRemovals.contains(server.key),
               let base = state.base(for: server.key), base.string("tripID") != server.string("tripID"),
@@ -646,6 +668,7 @@ public final class SyncCoordinator {
         let tripKey = SyncRecordKey(.trip, trip)
         guard isInASharedTrip(server) || (state.hasBase(for: tripKey) && !authorizedZoneRemovals.contains(tripKey)) else { return false }
         return Self.comparable(mine) == Self.comparable(base)
+            && !photosWithPrivateWords.contains(server.key) && !hasPrivateEdits(on: server.key)
     }
 
     /// The zone's copy as the phone's removal rule should know it once a late
@@ -984,6 +1007,7 @@ public final class SyncCoordinator {
         removedWrites.removeAll()
         removalReads.removeAll()
         untakenLateChanges.removeAll()
+        photosWithPrivateWords.removeAll()
         unsavedExitMerges.removeAll()
         if let removalWriter {
             removalWriter.resetRemovalEvidence()
@@ -1057,6 +1081,7 @@ public final class SyncCoordinator {
     public func localRecordChanged(_ key: SyncRecordKey) {
         guard key.type.spaces.contains(space), !isIgnored(key) else { return }
         guard let record = local.record(for: key) else { return }
+        notePrivateWords(record)
         consider(record)
     }
 
@@ -2912,6 +2937,7 @@ public final class SyncCoordinator {
 
     public func didDelete(_ change: SyncPendingChange) {
         maybeSentDeletes.remove(change.key)
+        photosWithPrivateWords.remove(change.key)
         if pending.pending(change.key) == change {
             firstSaves.removeValue(forKey: change.key)
             if let sent = exitedSaves[change.key] {

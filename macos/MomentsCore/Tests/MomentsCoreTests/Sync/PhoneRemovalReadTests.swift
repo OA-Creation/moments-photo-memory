@@ -144,6 +144,34 @@ final class PhoneRemovalReadTests: XCTestCase {
         }
     }
 
+    /// Something was written here since, so the photo does not follow a move
+    /// into a shared trip: it would take the private words with it.
+    func testPrivateWordsKeepThePhotoOut() throws {
+        for (fetched, edits, restart) in [(false, true, false), (false, false, false), (true, true, false), (true, false, false), (false, true, true), (false, false, true)] {
+            setUp()
+            var phone = try unshared()
+            let local = phone.local as! InMemorySyncLocalStore
+            let key = edits ? words.key : SyncRecordKey(.memory, "fresh")
+            local.write(F.memory(key.id, media: photo.id, text: "private", at: 60))
+            phone.writer.saved([key], deleted: [])
+            if restart {
+                try phone.sync.flush(force: true)
+                phone = try open(local)
+            }
+            try elsewhere(photo.key, ["tripID": .reference("other")])
+            for _ in 0..<3 {
+                if fetched { phone.driver.fetch() }
+                phone.writer.catchUp(localRecords: Array(local.records.values))
+                phone.driver.send()
+                XCTAssertFalse(zoneTexts().contains("private"), "fetched \(fetched), edits \(edits), restart \(restart)")
+            }
+            phone.driver.sync()
+            XCTAssertEqual(phone.text(key), "private")
+            expectLeft(phone)
+            tearDown()
+        }
+    }
+
     /// Moved on both: the private side wins, and the photo still leaves.
     func testMovedHereAndElsewhere() throws {
         let phone = try unshared(), local = phone.local as! InMemorySyncLocalStore
