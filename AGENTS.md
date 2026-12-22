@@ -62,6 +62,7 @@ Moments is a private app for two people to organize photos, places and shared me
   Face data (people's names, who is in which photo, face positions, embeddings, face crops) never goes to an AI or any third party, except who is in each photo for chapter films.
   The exact limits, exceptions and tests of each flow are in "What each flow sends off the device" in `docs/architecture.md`, and that text is the rule.
   Nothing it does not list may be sent; `.claude/rules/outgoing.md` has the list in short.
+- Should any outside service ever see project content, it may only receive what is already in this public repository, never anything Privacy forbids and never gitignored files such as `macos/Config/Local.xcconfig`.
 - **Face data stays with its person:** it syncs only between one person's own devices, through their own zone in their own iCloud private database, encrypted; never into the shared zone, to the partner or into this repository.
 - **One's own zone holds one's own library, never the other person's:** a photo the other person takes out of the share leaves every device.
 
@@ -75,73 +76,42 @@ Moments is a private app for two people to organize photos, places and shared me
 - Background jobs never download original photos from iCloud; the owner's exceptions are in `.claude/rules/people.md`.
 - Never lose user input, memories, tags or filter state on view switches.
 
-## Models and effort
+## Shared rules
 
-Three tiers only: Sonnet medium, then Opus low, then Opus high. The brief names the model and effort every time; no other model unless the owner names it.
+**Before writing code, read the account skill `maple-dev-rules`; if it cannot be loaded, tell the coordinator.**
+It holds the rules shared with the owner's other projects: models, PR size, briefs, threads, review, merging and use of the owner's Mac.
+The sections below add only what is particular to this repository.
 
-| Work | Tier |
-|---|---|
-| code, by default and whenever in doubt: sync, migrations, backup and restore, deletion, secrets and privacy, concurrency and races, several modules and bugs of unknown cause included | Opus low |
-| new screens and mock-ups; planning, splitting work, coordinating; review of an ordinary PR | Opus low |
-| review of a high-risk PR (see Review) | Opus high, in its own thread |
-| only these: a small fix of up to 200 lines whose change is already written out, adding tests, edits to text and documentation, moving code, comparing screenshots with mock-ups, long documents; also repeated checking and operating a computer or a web page | Sonnet medium |
+## Topics and threads
 
-- **Move up a tier:** work by Sonnet that does not pass its first review goes straight to a new Opus low thread, which makes the fixes; otherwise, when must-fix findings remain after the review, or the same test still fails after two fixes: stop, write down what was tried, and hand over to a new Opus low thread.
-  If Opus low fails once too, a new Opus high thread looks for the root cause. Never change the model inside a running thread.
-
-## Topics, threads and briefs
-
-- **One topic is one thing that can be accepted together and reverted together: one thread, one branch, one PR.**
-- A PR opens at 300 to 400 changed lines in total, tests included (lock files, generated files and String Catalogs not counted), and stays within 600 after the review's fixes; split before starting when it will not fit; pure moves, deletions and documentation-only changes have no line limit.
-  Under 300, join changes of the same topic where possible, otherwise open it alone; never wait to reach a number.
-- Put together: small fixes on one page, in one module or with one cause; small suggestions from one review; test-only fixes of one kind.
-- Keep apart: high-risk and ordinary changes; what the owner must decide and what they need not; unrelated topics; pure moves and changes of behaviour.
-- Topics that change the same file queue one behind the other: compare a new topic's files with every open PR and working thread first, and never give one module to two threads at once.
-- The same problem fixed for the third time within 72 hours: stop patching, and an Opus low thread finds the root cause first.
-- The coordinator talks with the owner and writes the brief, at most one screen: the goal and the owner's words; files that may and may not change; done criteria and test commands; each edge case on its own line (cancel, retry, stale result, simultaneous changes, offline, resume after restart, empty data, old data); for UI, the approved mock-up and the states to screenshot; where similar code is.
+- Compare a new topic's files with every open PR and working thread first, and never give one module to two threads at once.
 - A large request gets a planning thread first, which only plans packages that do not overlap.
-- Each thread writes, tests and finishes its own code; work is not handed to coding agents or services outside the project (no Antigravity, no Codex).
-  Should any outside service ever see project content, it may only receive what is already in this public repository, never anything Privacy forbids and never gitignored files such as `macos/Config/Local.xcconfig`.
-- Write, self-test, review and fix in one go, within an hour where possible; fixes go back to the thread that wrote the code (Sonnet's: see Models and effort).
-  Small changes continue in the same thread; a thread idle for over an hour is not woken: a new one gets the brief, the PR link and the open findings.
-  Close a thread when its topic is done (a branch used again starts from the latest `main`); reuse it only for the same files and below about 80K tokens.
-- Search first, then read only the parts you need; full logs go to a file, only failures and totals into the conversation.
-- A thread reports four things: the result, the PR, what is not verified, and who must do what.
+- Close a thread when its topic is done (a branch used again starts from the latest `main`); reuse it only for the same files and below about 80K tokens.
 
 ## Pull requests and merging
 
 - `main` changes only through a PR and the merge queue, documents included.
-- Base a PR on `main` and do not stack; if it cannot be avoided, at most two layers, merged from the bottom up.
-- Finish the self-test and the review's fixes, then push once.
-  A PR that waits for the owner or for the Mac checks stays a draft.
-- **Never take in `main` just to be current**, only to settle a real conflict, without touching the PR's own lines in `macos/` when the conflict is elsewhere.
+- Base a PR on `main`; a stack is merged from the bottom up.
+- A PR that waits for the owner or for the Mac checks stays a draft.
+- When settling a conflict with `main` that lies elsewhere, do not touch the PR's own lines in `macos/`.
 - Enable squash `auto-merge` once all of these hold on the head commit, and confirm the PR really entered the queue.
-  No one is asked, sync PRs included, unless the PR changes an approved UI design, holds an open product question (Who decides) or is a release step; report a step that a permission blocks, and never work around it. The conditions:
+  No one is asked, sync PRs included, unless the PR changes an approved UI design, holds an open product question (Who decides) or is a release step. The conditions:
   - the review is done and its must-fix findings are settled;
   - for any Swift change, the session on the owner's Mac reported the tier-2 checks of Verification passing on that same commit (a new push needs a new report);
   - for a high-risk PR, the coordinator has read the whole diff;
   - the required checks `MomentsCore tests`, `Repository checks` and `Docs and design guard` have passed, or the queue is waiting for them.
-- Whoever holds the PR subscribes to its activity (`subscribe_pr_activity`) and ends the turn; waiting for the Mac works the same way.
-  Never sleep, poll or schedule repeated checks; the coordinator looks over the merge queue at most once an hour, with one command, for PRs that were thrown out.
+- The coordinator looks over the merge queue at most once an hour, with one command, for PRs that were thrown out.
 - Tell the owner about a PR at most twice: when it is up, and when it needs them.
-- The commit title is the PR title with its number; before it merges, the PR gets one line: `model/effort | total lines | review rounds | must-fix findings | threads | moved up a tier? | lines when opened | must-fix in the first review?`.
+- The commit title is the PR title with its number.
 - A PR with no checks yet, or whose checks were skipped, is not green; never say otherwise.
-- Never skip, disable, delete or quarantine a test, or loosen a check, to get green; a PR that changes an existing test's expectation says why.
-  Never push an empty commit or close and reopen a PR to re-run CI; never rewrite history on someone else's branch; never reformat the whole repository.
-- After the merge, look for uncommitted files first, then remove your own worktree; the local branch stays.
+- Never loosen a check to get green, push an empty commit or close and reopen a PR to re-run CI, or rewrite history on someone else's branch.
 
 ## Review
 
-Every PR is reviewed, never by whoever wrote it: each review is a new reviewer that gets only the brief and the diff (a second look also the first findings).
-
-- **Ordinary PR:** the thread that wrote it saves the brief and `git diff origin/main...HEAD` to two temporary files and gives their paths to the read-only `reviewer` (`.claude/agents/reviewer.md`), without explanations of its own.
+- **Ordinary PR:** the thread that wrote it saves the brief and `git diff origin/main...HEAD` to two temporary files and gives their paths to the read-only `reviewer` (`.claude/agents/reviewer.md`).
   The reviewer's answer goes into the PR unchanged, except for anything Privacy forbids.
 - **High-risk PR:** sync and sharing, the database and other stored data (schema, migrations, how it is read and written), backup and restore, import and export, deletion, secrets and privacy, signing and releases, or a change to a test threshold or CI; also any PR for which `python3 scripts/check_high_risk.py changes origin/main HEAD` prints a reason.
-  The coordinator opens a separate Opus high thread for the review.
-- At most one full review and one second look at the fixes only.
-  More than five must-fix findings, or a second look that does not pass, moves the work up a tier.
-- A review reports only what would fail, lose data, leak, or miss the brief, with file, line and how to trigger it, never style.
-  It ends with exactly one verdict: `APPROVED` or `CHANGES_REQUESTED`.
+- Every review ends with exactly one verdict: `APPROVED` or `CHANGES_REQUESTED`.
 
 ## Verification before handing over
 
@@ -154,7 +124,6 @@ Every check runs in the cheapest place that can prove it, and moves to a later t
 4. **The owner's handover list (only what automation cannot prove):** the real photo library and data, anything that needs a real iPhone, the final sharing check with both real accounts on the signed release build, upgrading a copy of the real store before a release, and problems seen only on the owner's newer macOS.
    Try a substitute first (synthetic data, headless tests, a simulated service); a release build never starts while an item is pending (`.claude/rules/releases.md`).
 
-- Code is compiled in two places only: `MomentsCore` on cloud Linux, and everything that needs macOS on the owner's Mac.
 - Cloud threads reach the owner's Mac only through the coordinator, who asks a Claude Code session there; whatever runs on it follows `.claude/rules/mac.md`; read that first.
 - **Tests never touch real data**: not the owner's Moments store, settings, containers, photo library, Keychain or sign-ins.
 - **Nothing opens a window or takes focus on the Mac's own screen**, and nothing is installed into /Applications unless the owner asks for that build.
