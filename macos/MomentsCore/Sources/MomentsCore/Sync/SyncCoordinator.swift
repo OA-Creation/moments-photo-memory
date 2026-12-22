@@ -2979,6 +2979,21 @@ public final class SyncCoordinator {
         return accounts.role(of: incoming.fields["ownerAccountID"]?.stringValue) != .me
     }
 
+    /// On the phone: this person's own photo is here in a trip that is not
+    /// shared, or in none, and the zone's copy is in another one. That copy
+    /// can be from before the photo was taken out of the share, however late
+    /// something else on it changed, and private words written since would go
+    /// back in with it. Their own zone says where the photo is now.
+    func staysPrivateHere(_ zoneCopy: SyncRecord) -> Bool {
+        guard isPhoneMode, zoneCopy.type == .mediaItem, !state.isCatchingUpAfterRestore,
+              otherZonesHold?(zoneCopy.key) == true,
+              accounts.role(of: zoneCopy.fields["ownerAccountID"]?.stringValue) == .me,
+              let mine = local.record(for: zoneCopy.key), accounts.canEdit(mine) else { return false }
+        guard let trip = mine.string("tripID") else { return zoneCopy.string("tripID") != nil }
+        return trip != zoneCopy.string("tripID")
+            && (!isInZone(SyncRecordKey(.trip, trip)) || removalWriter?.isRemoving(tripID: trip) == true)
+    }
+
     /// Whether a record about to be passed to ``fetched(_:recordName:systemFields:)``
     /// is new words from the other person worth a notification. Call it
     /// first: after `fetched` the record is known. For an undelivered
@@ -3085,6 +3100,11 @@ public final class SyncCoordinator {
             removalWriter?.recordPartnerPhoto(server, recordName: recordName)
             return nil
         }
+        if base == nil, pending.pending(key) == nil, staysPrivateHere(server) {
+            state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
+            sharedKeys?.insert(key)
+            return nil
+        }
         // A zone-only removal is not a local deletion. Let a remote move
         // update an unchanged phone copy through the normal fetch path.
         // The writer rechecks the new membership before the next send.
@@ -3179,6 +3199,14 @@ public final class SyncCoordinator {
            staysWhereItIsHere(mine, server: server, sent: sent) {
             movedHere = true
             if pending.pending(key) == nil { localEdit = mine }
+        }
+        // Words can reach the phone's library without being queued here (the
+        // phone's rule holds them back), so a zone's first copy of them can
+        // be older than what is here. Where a photo is, the own zone says:
+        // what is here may be the shared zone's copy from before a move.
+        if isPhoneMode, !(space == .own && key.type == .mediaItem), base == nil, !catchingUp, localEdit == nil, pending.pending(key) == nil,
+           let mine = local.record(for: key), accounts.canEdit(mine), Self.changedLater(mine, than: server) {
+            localEdit = mine
         }
         if ownFirstSave || movedHere, scopeKeys?.contains(key) == false { recoveredFirstSaves.insert(key) }
         state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
