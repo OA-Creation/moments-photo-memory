@@ -388,6 +388,7 @@ Change one only with the owner's answer.
 
 - **The iPhone only pushes (stages 1 and 2 of the iPhone plan).** Every zone the iPhone app syncs must follow `PhoneWriteRule` through `PhoneSyncWriter` (both in `macos/MomentsCore/Sources/MomentsCore/Sync/PhoneWriteRule.swift`), the same objects its tests use.
   The phone sends only its person's own words and choices (memories, comments, notes, favorites, personal place names), new ones into the shared zone only when the zone holds what they rest on, and deletes only what its person deleted by hand (a memory takes its earlier versions with it).
+  Its person's own photo counts as shared only while it is in a shared chapter on the phone too: a move to a private chapter can arrive through the own zone before a Mac takes the photo out of the shared one, and words written meanwhile (edits included) stay out until the photo is shared again.
   Adding photos, chapters, places and tags to a zone, taking them out, and creating or deleting a zone stay with the Macs.
   The phone never works out what is shared and never reads a difference between its library and a zone as a deletion, so a record missing on the phone stays in the zone.
   Stage 3 widens what it may add and change, never that last line.
