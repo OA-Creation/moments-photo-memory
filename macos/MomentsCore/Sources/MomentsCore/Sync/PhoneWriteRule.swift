@@ -449,9 +449,11 @@ public struct PhoneWriteRule {
     }
 
     /// Whether `record` rests on a photo of this person's that is private on
-    /// this phone while the zone still holds it. The own zone can bring the
-    /// move here before a Mac has taken the photo out of the shared zone, so
-    /// the zone's copy alone does not say that a photo is shared. New words
+    /// this phone while the zone still holds it. The own zone can bring a
+    /// move here before a Mac has taken the photo out of the shared zone, and
+    /// a chapter can leave the zone before the invited person's Mac takes
+    /// their photos in it out, so the zone's copy alone does not say that a
+    /// photo is shared. New words
     /// and edits wait on the phone (and in the own zone); a catch-up sends
     /// them once the photo is in a shared chapter again. Deletions still go
     /// out.
@@ -494,13 +496,12 @@ public struct PhoneWriteRule {
     }
 
     private func photoLeavesTheShare(_ key: SyncRecordKey, in zoneCopy: SyncZoneCopy) -> Bool {
-        guard let held = zoneCopy.zoneRecord(for: key), let photo = zoneCopy.localRecord(for: key),
-              accounts.role(of: held.fields["ownerAccountID"]?.stringValue) == .me,
+        guard let photo = zoneCopy.localRecord(for: key),
               accounts.role(of: photo.fields["ownerAccountID"]?.stringValue) == .me else { return false }
-        let tripID = photo.fields["tripID"]?.stringValue
-        // Not moved here: the zone's copy says where it is.
-        guard tripID != held.fields["tripID"]?.stringValue else { return false }
-        guard let tripID, !zoneCopy.isLeavingZone(tripID: tripID) else { return true }
+        // The photo can be gone from the zone before the words on it are.
+        if let held = zoneCopy.zoneRecord(for: key),
+           accounts.role(of: held.fields["ownerAccountID"]?.stringValue) != .me { return false }
+        guard let tripID = photo.fields["tripID"]?.stringValue, !zoneCopy.isLeavingZone(tripID: tripID) else { return true }
         let tripKey = SyncRecordKey(.trip, tripID)
         return !zoneCopy.isInZone(tripKey) && !isAllowedQueuedSharedParent(tripKey, in: zoneCopy)
     }

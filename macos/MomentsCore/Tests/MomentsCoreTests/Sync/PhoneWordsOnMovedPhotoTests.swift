@@ -140,6 +140,30 @@ final class PhoneWordsOnMovedPhotoTests: XCTestCase {
         XCTAssertEqual(couple.othersPhone.text(of: "new-words"), "for later")
     }
 
+    /// The inviter stops sharing a chapter that also holds the invited
+    /// person's photo. That photo waits in the shared zone for its owner's
+    /// Mac, but the phone has already seen the chapter leave.
+    func testWordsStayOnceThePhotosChapterLeftTheZone() throws {
+        let couple = try Couple(inviter: false)
+        couple.othersMac.macEdit(F.trip("other"))
+        couple.othersMac.sharedTrips = ["other"]
+        couple.othersMac.macSync()
+        couple.phone.phoneSync()
+        let zone = couple.phone.shared.coordinator
+        XCTAssertFalse(zone.isInZone(SyncRecordKey(.trip, "open")))
+        XCTAssertTrue(zone.isInZone(SyncRecordKey(.mediaItem, "photo")))
+
+        couple.phone.phoneWrite(F.memory("new-words", media: "photo", text: "after unshare", at: 300))
+        couple.phone.phoneSync()
+        couple.phone.phoneCatchUp()
+        couple.phone.phoneSync()
+        XCTAssertFalse(couple.shares(.memory, "new-words"))
+        couple.settle()
+        XCTAssertEqual(couple.mac.text(of: "new-words"), "after unshare")
+        XCTAssertNil(couple.othersMac.text(of: "new-words"))
+        XCTAssertNil(couple.othersPhone.text(of: "new-words"))
+    }
+
     // MARK: One phone and the shared zone
 
     /// The phone's shared zone, on disk so that it can be opened again.
@@ -287,6 +311,16 @@ final class PhoneWordsOnMovedPhotoTests: XCTestCase {
             phone.driver.send()
             XCTAssertEqual(phone.server.records(of: .memory).count, 3)
         }
+    }
+
+    /// A Mac takes the photo and the words on it out in several steps.
+    func testAnEditStaysWhenThePhotoLeftTheZoneBeforeItsWords() throws {
+        let phone = try Phone(Self.zoneRows)
+        phone.move("photo", to: "secret")
+        phone.writer.coordinator.state.removeBase(SyncRecordKey(.mediaItem, "photo"))
+        let edit = F.memory("mem", media: "photo", text: "private", at: 120)
+        phone.write([edit])
+        XCTAssertFalse(phone.waiting(edit))
     }
 
     /// Taking one's own words out of the share is always allowed.
