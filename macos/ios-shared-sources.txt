@@ -108,6 +108,9 @@ Library/UserGroupRules.swift
 Map/MapPhotoFacts+Models.swift
 Map/MapPhotoSource.swift
 
+# Memories
+Memories/TimeCapsuleStore.swift
+
 # Notes
 Notes/AuthorNames.swift
 Notes/NoteApplier.swift

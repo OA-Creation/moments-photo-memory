@@ -253,6 +253,9 @@ final class PhoneActions {
     /// Bumped when synced `Recent` drafts, day memories, or partner read state
     /// change locally so `RecentPage` refreshes immediately.
     private(set) var recentSyncRevision = 0
+    private(set) var capsuleRevision = 0
+    @ObservationIgnored private let capsules: TimeCapsuleStore
+    @ObservationIgnored lazy var rituals = PhoneCoupleRitualsStore.makeStore(capsules: capsules)
     private(set) var stampsRevision = 0
     private(set) var pendingSealedPhotoIDs: Set<String> = []
     private(set) var voiceRevision = 0
@@ -441,6 +444,10 @@ final class PhoneActions {
         self.voicePlayer = voicePlayer ?? VoicePlayer(isEnabled: resolvedVoiceEnabled)
         self.voiceTranscriber = voiceTranscriber ?? VoiceTranscriber(isEnabled: resolvedVoiceEnabled)
         self.onLocalSave = onLocalSave
+        capsules = TimeCapsuleStore(container: context.container, onLocalSave: onLocalSave)
+        if CoupleRitualsFlag.isEnabled {
+            capsules.migrateLegacyLetters(decisions: .shared)
+        }
         if let persisted = commentDraftsDefaults?.dictionary(forKey: Self.commentDraftsDefaultsKey) as? [String: String] {
             self.commentDrafts = persisted.filter { !$0.value.isEmpty }
         }
@@ -450,6 +457,7 @@ final class PhoneActions {
         let targetContainerID = ObjectIdentifier(context.container)
         let targetContextID = ObjectIdentifier(context)
         let mediaEntityName = String(describing: MediaItem.self)
+        let capsuleEntityName = String(describing: TimeCapsule.self)
         let stampEntityName = String(describing: MemoryStamp.self)
         let voiceEntityName = String(describing: VoiceMemory.self)
         contextSaveObserver = NotificationCenter.default.addObserver(
@@ -465,6 +473,7 @@ final class PhoneActions {
             let isOwnContext: Bool = savedContext.map { ObjectIdentifier($0) == targetContextID } ?? false
             let changes = LibraryStore.changes(in: notification.userInfo)
             let touchesMedia: Bool = !changes.isKnown || changes.touchedEntities.contains(mediaEntityName)
+            let touchesCapsules = !changes.isKnown || changes.touchedEntities.contains(capsuleEntityName)
             let touchesStamps: Bool = !changes.isKnown || changes.touchedEntities.contains(stampEntityName)
             let touchesVoice: Bool = !changes.isKnown || changes.touchedEntities.contains(voiceEntityName)
             let hasInsertedOrDeletedMedia: Bool = !changes.isKnown
@@ -474,6 +483,7 @@ final class PhoneActions {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.contextSaveGeneration &+= 1
+                    if touchesCapsules { self.capsuleRevision &+= 1 }
                     if touchesStamps && self.nonMediaLocalSaveDepth == 0 { self.stampsRevision &+= 1 }
                     if touchesVoice && self.nonMediaLocalSaveDepth == 0 { self.voiceRevision &+= 1 }
                     if self.nonMediaLocalSaveDepth > 0 {
@@ -491,6 +501,7 @@ final class PhoneActions {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.contextSaveGeneration &+= 1
+                    if touchesCapsules { self.capsuleRevision &+= 1 }
                     if touchesStamps { self.stampsRevision &+= 1 }
                     if touchesVoice { self.voiceRevision &+= 1 }
                     if touchesMedia {
