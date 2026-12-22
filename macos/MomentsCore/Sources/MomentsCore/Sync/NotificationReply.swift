@@ -109,9 +109,10 @@ public struct NotificationReply: Codable, Equatable, Identifiable, Sendable {
     public let target: NotificationReplyTarget
     public internal(set) var text: String
     public let writtenAt: Date
-    /// The mark of whose library was on the device, when it had one. The
-    /// words never go into another person's library.
-    public let library: String?
+    /// The mark of whose library was on the device. Words written while it
+    /// had none take the mark of the first library with one they are handed
+    /// to, and never go into another person's library after that.
+    public internal(set) var library: String?
     public internal(set) var state: State
     /// Which delivered notification it answered, and a digest of the words:
     /// the same words for the same notification are one answer.

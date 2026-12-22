@@ -183,6 +183,19 @@ final class NotificationReplyTests: XCTestCase {
         XCTAssertEqual(inbox.replay(library: "a") { _ in .filed }.count, 1)
     }
 
+    func testWordsWithoutAMarkStayWithTheFirstLibraryThatHasOne() throws {
+        try inbox.keep("For A", for: memory, notification: "n", library: nil, now: start)
+        inbox.replay(library: "a") { _ in .notYet }
+        inbox.replay(library: "b") { _ in
+            XCTFail("Written into another library")
+            return .filed
+        }
+        // Handed over again by the system once the mark is known.
+        try inbox.keep("For A", for: memory, notification: "n", library: "a", now: start)
+        XCTAssertEqual(inbox.all().map(\.library), ["a"])
+        XCTAssertEqual(inbox.replay(library: "a") { _ in .filed }.map(\.text), [""])
+    }
+
     func testADamagedFileStaysAndDoesNotStopTheOthers() throws {
         try inbox.keep("Fine", for: memory, notification: "n", library: "a", now: start)
         let damaged = folder.appendingPathComponent("damaged.json")

@@ -52,7 +52,8 @@ public struct NotificationReplyInbox: Sendable {
         guard !words.isEmpty else { return nil }
         let digest = Self.digest(words)
         if let same = all().first(where: {
-            $0.notification == notification && $0.digest == digest && $0.target == target && $0.library == library
+            $0.notification == notification && $0.digest == digest && $0.target == target
+                && ($0.library == library || $0.library == nil || library == nil)
         }) {
             return same
         }
@@ -98,6 +99,12 @@ public struct NotificationReplyInbox: Sendable {
                 // A library without a mark yet becomes the signed-in
                 // person's, and so do the words written while it had none.
                 if let owner = reply.library, owner != library { continue }
+                if reply.library == nil, let library {
+                    // On disk before the words are handed over: tried here
+                    // and kept waiting, they must not reach the next account.
+                    reply.library = library
+                    do { try write(reply) } catch { continue }
+                }
             }
             switch file(reply) {
             case .filed:
