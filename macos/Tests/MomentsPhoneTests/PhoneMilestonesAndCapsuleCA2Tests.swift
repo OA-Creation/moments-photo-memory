@@ -17,6 +17,10 @@ import XCTest
 final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
     private var utcCalendar: Calendar { CalendarDay.utcGregorianCalendar }
 
+    private func makeCapsules() throws -> TimeCapsuleStore {
+        TimeCapsuleStore(container: try MomentsPersistence.makeContainer(inMemory: true), onLocalSave: { _, _ in })
+    }
+
     private func makeSuite() -> UserDefaults {
         let suiteName = "moments.ca2.tests.\(UUID().uuidString)"
         let defaults = temporaryDefaults(suiteName)!
@@ -87,7 +91,7 @@ final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
         let day4 = try isoDate("2026-12-20T09:00:00Z")
 
         let store = LocalDecisionCoupleRitualsStore(
-            store: InMemoryDecisionStore(),
+            store: InMemoryDecisionStore(), capsules: try makeCapsules(),
             seedMilestones: [
                 .init(id: PhoneMilestoneItem.togetherStartID, title: "", kindRaw: MilestoneDate.Kind.togetherStart.rawValue, dayKey: "2023-12-28", repeatsYearly: true, note: nil, createdAt: day1, updatedAt: day1, updatedBy: nil),
             ],
@@ -170,7 +174,7 @@ final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
 
     func testUpsertTogetherStartSingletonAndSnapshotWithApproachingHighlight() throws {
         let backing = InMemoryDecisionStore()
-        let store = LocalDecisionCoupleRitualsStore(store: backing)
+        let store = LocalDecisionCoupleRitualsStore(store: backing, capsules: try makeCapsules())
         let now = try isoDate("2026-12-17T12:00:00Z")
 
         store.upsertTogetherStart(CalendarDay(year: 2023, month: 12, day: 28), now: now)
@@ -203,7 +207,7 @@ final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
     }
 
     func testMilestoneCRUDAndAnniversaryTodayDetection() throws {
-        let store = LocalDecisionCoupleRitualsStore(store: InMemoryDecisionStore())
+        let store = LocalDecisionCoupleRitualsStore(store: InMemoryDecisionStore(), capsules: try makeCapsules())
         let now = try isoDate("2026-12-17T12:00:00Z")
 
         XCTAssertNil(store.addMilestone(title: "   ", kind: .birthday, day: CalendarDay(year: 1995, month: 12, day: 17), repeatsYearly: true, note: nil, now: now))
@@ -225,7 +229,7 @@ final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
 
     func testTimeCapsuleSeal24HourRetractAuthorGuardAndPerPersonOpenedIDs() throws {
         let backing = InMemoryDecisionStore()
-        let store = LocalDecisionCoupleRitualsStore(store: backing)
+        let store = LocalDecisionCoupleRitualsStore(store: backing, capsules: try makeCapsules())
         let now = try isoDate("2026-12-17T10:00:00Z")
         let today = CalendarDay(year: 2026, month: 12, day: 17)
         let future = CalendarDay(year: 2027, month: 12, day: 17)
@@ -279,7 +283,7 @@ final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
             title: "Future", text: "Secret", unlockDayKey: "2027-12-17",
             sealedAt: now.addingTimeInterval(-3_600), createdAt: now, updatedAt: now
         )
-        let store = LocalDecisionCoupleRitualsStore(store: InMemoryDecisionStore(), seedCapsules: [due, sealedSibling])
+        let store = LocalDecisionCoupleRitualsStore(store: InMemoryDecisionStore(), capsules: try makeCapsules(), seedCapsules: [due, sealedSibling])
 
         let unlocked = PhoneCoupleRitualsStore.unlockedLettersToOpen(for: due, in: [due, sealedSibling], openedIDs: [], now: now, calendar: utcCalendar)
         XCTAssertEqual(unlocked.map(\.id), ["cap-due"])
