@@ -319,13 +319,15 @@ class AppcastStepTests(unittest.TestCase):
                         appcast.split_notes(NOTES, name)
                     self.assertIn("de", appcast.split_notes(NOTES + GERMAN, name))
 
-    def test_every_published_note_still_reads(self):
-        published = sorted((ROOT / "docs" / "release-notes").glob("*.md"))
-        for path in published:
-            # 0.11.0 to 1.1.1 predate the German section.
-            if not appcast.needs_german(path):
-                with self.subTest(notes=path.name):
-                    self.assertEqual(set(appcast.read_notes(path)), {"en", "zh-Hans"})
+    def test_every_note_in_the_repository_has_its_languages(self):
+        # Before a merge, not at the tag: the TestFlight upload never reads the notes.
+        paths = sorted((ROOT / "docs" / "release-notes").glob("*.md"))
+        self.assertTrue(paths)
+        for path in paths:
+            with self.subTest(notes=path.name):
+                # 0.11.0 to 1.1.1 predate the German section.
+                expected = {"en", "zh-Hans", "de"} if appcast.needs_german(path) else {"en", "zh-Hans"}
+                self.assertEqual(set(appcast.read_notes(path)), expected)
 
 
 class ReleaseWorkflowWiringTests(unittest.TestCase):
