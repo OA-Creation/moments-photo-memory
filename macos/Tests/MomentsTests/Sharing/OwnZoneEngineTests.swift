@@ -2861,6 +2861,32 @@ final class OwnZoneEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// Taken out of the share before its first save was answered; changed
+    /// elsewhere, and never fetched here.
+    @MainActor
+    func testARemovalIsReadAndMergedBeforeItGoesOut() async throws {
+        let (engine, fake, coordinator, key, record) = try await makeUnresolvedExit()
+        let container = try XCTUnwrap(containers.last)
+        container.mainContext.insert(MediaItem(id: "exit-photo-0", captureDate: t0, width: 100, height: 100, title: "", updatedAt: t0))
+        try container.mainContext.save()
+        await engine.testRunOwnerExitRetryNow()
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).contains(key))
+        _ = await engine.nextRecordZoneChangeBatch(scope: .all)
+        XCTAssertTrue(coordinator.removalsWaitForReads, "handed out once, read again before the next try")
+        record["text"] = "other device" as NSString
+        fake.seedRecord(record)
+        XCTAssertTrue(coordinator.outgoingBatch(markInFlight: false).isEmpty)
+        await engine.testEndOwnerExitUpload(record.recordID.recordName)
+        fake.nextRecordError.withLock { $0 = CKError(.networkUnavailable) }
+        await engine.testRunOwnerExitRetryNow()
+        let offline = await engine.testOwnerExitRetryState()
+        XCTAssertTrue(offline.scheduled, "offline goes on trying while a removal waits")
+        await engine.testRunOwnerExitRetryNow()
+        XCTAssertEqual(try ModelContext(container).fetch(FetchDescriptor<Memory>()).map(\.text), ["other device"])
+        XCTAssertEqual(coordinator.outgoingBatch(markInFlight: false).map(\.change.key), [key])
+        await engine.stop()
+    }
+
     @MainActor
     func testOwnerExitRateLimitHonorsRetryAfterWithoutImmediateRetry() async throws {
         let (engine, fake, coordinator, _, _) = try await makeUnresolvedExit()
