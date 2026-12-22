@@ -54,6 +54,9 @@ final class PhoneSession {
     /// Lines written on notifications, waiting for the library; nil for an
     /// in-memory library.
     var notificationReplies: NotificationReplyInbox?
+    let unsentReplies = PhoneUnsentReplies()
+    /// Posts the notice about words that were not sent; replaced in tests.
+    @ObservationIgnored var tellUnsent: @MainActor (NotificationReply?) -> Void = UnsentReplyNotice.post
     /// The account mark the open library carries, if any.
     var libraryOwner: String? { library?.owner }
     var isOffline: Bool { network?.isOnline == false }
@@ -1812,6 +1815,7 @@ final class PhoneApp {
     /// The library a line written on a notification is kept beside, before
     /// it opens; nil when this launch has only one in memory.
     @ObservationIgnored let replyLibrary: PhoneLibrary?
+    @ObservationIgnored var tellUnsent: @MainActor (NotificationReply?) -> Void = UnsentReplyNotice.post
 
     init(
         launch: PhoneLaunch,

@@ -32,6 +32,16 @@ final class CommentsUITests: PhoneUITestCase {
         XCTAssertTrue(posted.waitForExistence(timeout: timeout), "the sent inline reply did not appear under the memory")
     }
 
+    func testUnsentWordsAreShownWithTheReasonAndLetGo() {
+        launch(language: "zh-Hans", more: ["-MomentsPhoneDebugUnsentReply", "targetGone"])
+        let words: XCUIElement = expect("unsentReply.words", "the words that were not sent are missing")
+        XCTAssertEqual(words.label, "下次一定带")
+        XCTAssertEqual(expect("unsentReply.reason", "the reason is missing").label, "原来那条已经不在了，所以这句没有发出去。")
+        XCTAssertEqual(expect("unsentReply.copy", "the copy button is missing").label, "拷贝这句话")
+        expect("unsentReply.discard", "the button that lets the words go is missing").tap()
+        XCTAssertTrue(words.waitForNonExistence(timeout: timeout), "the sheet stayed open")
+    }
+
     func testNotificationOpensWithFocusedReplyComposerAndSends() {
         launch(open: "memory/demo-memory-D0017-partner")
         _ = expect("writing.memory.opened", "photo page did not open for the notification memory")

@@ -35,19 +35,39 @@ extension PhoneApp {
     /// library (this launch may have been made for the answer alone).
     func answer(_ answer: PhoneNotificationDelegate.Answer) async {
         guard let replyLibrary else { return }
+        let inbox = NotificationReplyInbox(library: replyLibrary)
+        var inHand: NotificationReply?
         do {
-            let kept: NotificationReply? = try NotificationReplyInbox(library: replyLibrary).keep(
+            let kept: NotificationReply? = try inbox.keep(
                 answer.text, for: answer.target, notification: answer.notification, library: replyLibrary.owner
             )
             guard kept != nil else { return }
         } catch {
             MomentsLog.error(.sharing, "notification-reply-not-kept", error: error)
+            inHand = NotificationReplyInbox.reply(
+                answer.text, for: answer.target, notification: answer.notification, library: replyLibrary.owner
+            )
+            guard inHand != nil else { return }
         }
         await reopenIfFailed()
         await start()
         await session?.fileNotificationReplies()
+        if let inHand, await session?.fileInHand(inHand) != true {
+            // The disk took neither: the words travel in the notice.
+            let given = inbox.giveUp(inHand, .notSaved)
+            tellUnsent(given.isOnDisk ? nil : given.reply)
+        }
         guard !Task.isCancelled else { return }
         await session?.syncOnce(within: Self.answerSyncBudget)
+    }
+}
+
+extension PhoneApp {
+    /// The notice about words that were not sent was tapped.
+    func openUnsentReply(carried: NotificationReply?) async {
+        await reopenIfFailed()
+        await start()
+        session?.showUnsentReply(carried: carried)
     }
 }
 
@@ -82,11 +102,23 @@ extension PhoneSession {
         // Another account signed in: the words wait for their own library.
         guard allowsWidgetSnapshots else { return }
         let changed: [NotificationReply] = inbox.replay(library: libraryOwner) { file($0) }
+        var given: [NotificationReply] = []
         for reply in changed {
-            if case .undeliverable(let reason) = reply.state {
-                MomentsLog.notice(.sharing, "notification-reply-\(reason.rawValue)")
-            }
+            guard case .undeliverable(let reason) = reply.state else { continue }
+            MomentsLog.notice(.sharing, "notification-reply-\(reason.rawValue)")
+            given.append(reply)
         }
+        if !given.isEmpty { tellUnsent(nil) }
+        // `given` too: a full disk may not have taken the new state.
+        let unsent: [NotificationReply] = inbox.unsent(library: libraryOwner)
+        unsentReplies.offer(unsent + given.filter { reply in !unsent.contains { $0.id == reply.id } })
+    }
+
+    /// Words the disk would not keep, straight into the library.
+    func fileInHand(_ reply: NotificationReply) async -> Bool {
+        await waitForSharingAnswer(within: .seconds(5))
+        guard allowsWidgetSnapshots, reply.library == nil || reply.library == libraryOwner else { return false }
+        return file(reply) == .filed
     }
 
     /// Whether something is still shared is known only once iCloud has

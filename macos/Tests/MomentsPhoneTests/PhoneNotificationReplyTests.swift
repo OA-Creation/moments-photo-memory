@@ -12,6 +12,8 @@ import XCTest
 final class PhoneNotificationReplyTests: XCTestCase {
     private var folder = URL(fileURLWithPath: "/")
     private var defaults: UserDefaults = .standard
+    /// Every notice that words were not sent, with those it carried.
+    private var told: [NotificationReply?] = []
     private let writtenAt = Date(timeIntervalSince1970: 1_790_000_000)
 
     override func setUp() async throws {
@@ -88,6 +90,7 @@ final class PhoneNotificationReplyTests: XCTestCase {
             dailyDefaults: defaults, dailyCirclesEnabled: { true }
         )
         session.notificationReplies = NotificationReplyInbox(folder: folder)
+        session.tellUnsent = { [weak self] in self?.told.append($0) }
         return session
     }
 
@@ -164,6 +167,65 @@ final class PhoneNotificationReplyTests: XCTestCase {
         XCTAssertEqual(Set(replies.map(\.text)), ["One", "Two", "Three"])
         XCTAssertTrue(replies.allSatisfy { $0.state == .undeliverable(.targetGone) })
         XCTAssertEqual(session.actions.commentCount(for: memoryID), before)
+        XCTAssertEqual(told, [nil], "one notice for all of them")
+    }
+
+    // MARK: Words that were not sent
+
+    func testUnsentWordsStayUntilCopiedOrLetGo() async throws {
+        let session = try makeSession()
+        _ = try keep("One", .memory(id: "gone"), in: session, notification: "1")
+        await session.fileNotificationReplies()
+        XCTAssertEqual(session.unsentReplies.shown?.text, "One")
+
+        // Only closed: not again on this visit, back on the next one.
+        session.closeUnsentReply()
+        session.offerNextUnsentReply()
+        XCTAssertNil(session.unsentReplies.shown)
+        session.unsentReplies.cameBackLater()
+        await session.fileNotificationReplies()
+        XCTAssertEqual(told, [nil], "told once")
+
+        let shown = try XCTUnwrap(session.unsentReplies.shown)
+        session.letGoOfUnsentReply(shown)
+        session.offerNextUnsentReply()
+        XCTAssertNil(session.unsentReplies.shown)
+        XCTAssertEqual(session.notificationReplies?.all(), [])
+    }
+
+    func testTheNoticeShowsNoWordsAndCarriesThemOnlyWhenTheDiskRefused() throws {
+        let plain = UnsentReplyNotice.request(carrying: nil)
+        XCTAssertEqual(plain.content.body, "")
+        XCTAssertEqual(read(plain), .unsent(nil))
+
+        let inHand = try XCTUnwrap(NotificationReplyInbox.reply("Lovely", for: .memory(id: "m"), notification: "n", library: nil))
+        let carrying = UnsentReplyNotice.request(carrying: inHand)
+        XCTAssertFalse((carrying.content.title + carrying.content.subtitle + carrying.content.body).contains("Lovely"))
+        XCTAssertNotEqual(carrying.identifier, plain.identifier)
+        XCTAssertEqual(read(carrying), .unsent(inHand))
+    }
+
+    private func read(_ notice: UNNotificationRequest) -> PhoneNotificationDelegate.Response? {
+        PhoneNotificationDelegate.reading(
+            action: UNNotificationDefaultActionIdentifier, text: nil, userInfo: notice.content.userInfo, notification: "n"
+        )
+    }
+
+    func testWordsTheDiskRefusedGoStraightIntoTheLibraryOrIntoTheNotice() async throws {
+        let session = try makeSession()
+        // A file where the folder should be: nothing can be written there.
+        try Data().write(to: folder)
+        let reply = try XCTUnwrap(NotificationReplyInbox.reply("Lovely", for: .memory(id: memoryID), notification: "n", library: nil))
+        let filed = await session.fileInHand(reply)
+        XCTAssertTrue(filed)
+        XCTAssertTrue(session.actions.comments(for: memoryID).contains { $0.id == reply.id })
+
+        // A tapped notice is gone, so closing the sheet puts the words back into one.
+        let lost = try XCTUnwrap(NotificationReplyInbox.reply("Bye", for: .memory(id: "gone"), notification: "n", library: nil))
+        session.showUnsentReply(carried: lost)
+        XCTAssertEqual(session.unsentReplies.shown?.text, "Bye")
+        session.closeUnsentReply()
+        XCTAssertEqual(told.map { $0?.text }, ["Bye"])
     }
 
     func testADailyAnswerGoesUnderThePhotoAndADeletedOneTakesNone() async throws {

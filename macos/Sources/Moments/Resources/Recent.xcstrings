@@ -1113,6 +1113,28 @@
         }
       }
     },
+    "Copy These Words" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Text kopieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy These Words"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拷贝这句话"
+          }
+        }
+      }
+    },
     "Could not create circle. Check iCloud and try again." : {
       "localizations" : {
         "de" : {
@@ -2745,6 +2767,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "成员"
+          }
+        }
+      }
+    },
+    "Moments couldn’t save this, so it wasn’t sent." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments konnte das nicht sichern. Darum wurde dein Text nicht gesendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moments couldn’t save this, so it wasn’t sent."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这句没能存进 Moments，所以没有发出去。"
           }
         }
       }
@@ -5067,6 +5111,28 @@
         }
       }
     },
+    "This didn’t send, but your words are safe" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht gesendet, aber dein Text ist noch da"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This didn’t send, but your words are safe"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这句没发出去，字还在"
+          }
+        }
+      }
+    },
     "This removes the circle and its daily photos for everyone. Copies already kept in chapters stay untouched." : {
       "localizations" : {
         "de" : {
@@ -5581,6 +5647,28 @@
         }
       }
     },
+    "What you were answering is no longer there, so this wasn’t sent." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Worauf du geantwortet hast, ist nicht mehr da. Darum wurde dein Text nicht gesendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "What you were answering is no longer there, so this wasn’t sent."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原来那条已经不在了，所以这句没有发出去。"
+          }
+        }
+      }
+    },
     "When did your story begin?" : {
       "localizations" : {
         "de" : {
@@ -5929,6 +6017,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "天"
+          }
+        }
+      }
+    },
+    "Your words are still here" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Text ist noch da"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your words are still here"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你写的这句还在"
           }
         }
       }

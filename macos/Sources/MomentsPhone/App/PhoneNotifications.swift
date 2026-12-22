@@ -18,14 +18,22 @@ final class PhoneNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
     enum Response: Equatable, Sendable {
         case open(PageLink)
         case answer(Answer)
+        /// The notice about words that were not sent, which it may carry.
+        case unsent(NotificationReply?)
     }
 
     private let open: @MainActor (PageLink) -> Void
     private let answer: @MainActor (Answer) async -> Void
+    private let unsent: @MainActor (NotificationReply?) async -> Void
 
-    init(open: @escaping @MainActor (PageLink) -> Void, answer: @escaping @MainActor (Answer) async -> Void) {
+    init(
+        open: @escaping @MainActor (PageLink) -> Void,
+        answer: @escaping @MainActor (Answer) async -> Void,
+        unsent: @escaping @MainActor (NotificationReply?) async -> Void
+    ) {
         self.open = open
         self.answer = answer
+        self.unsent = unsent
     }
 
     /// The system may stop the app once this returns, so an answer is waited for.
@@ -39,12 +47,14 @@ final class PhoneNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
         ) {
         case .open(let link): await open(link)
         case .answer(let words): await answer(words)
+        case .unsent(let carried): await unsent(carried)
         case nil: break
         }
     }
 
     static func reading(action: String, text: String?, userInfo: [AnyHashable: Any], notification: String) -> Response? {
         guard action == NotificationCategories.replyAction else {
+            if UnsentReplyNotice.isOne(userInfo) { return .unsent(UnsentReplyNotice.carried(in: userInfo)) }
             return PageLink(notification: userInfo).map(Response.open)
         }
         guard let text, let target = NotificationReplyTarget(notification: userInfo) else { return nil }

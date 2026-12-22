@@ -119,4 +119,6 @@ public struct NotificationReply: Codable, Equatable, Identifiable, Sendable {
     let notification: String
     let digest: String
     var failedSaves: Int
+    /// When the library last refused it.
+    var refusedAt: Date?
 }
