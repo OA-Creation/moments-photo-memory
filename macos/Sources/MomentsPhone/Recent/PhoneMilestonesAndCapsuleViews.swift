@@ -128,7 +128,7 @@ enum PhoneCoupleRitualsStore {
     @MainActor
     static func makeStore(capsules: TimeCapsuleStore, arguments: [String] = ProcessInfo.processInfo.arguments, now: Date = .now, calendar: Calendar = .autoupdatingCurrent) -> any PhoneCoupleRitualsStoring {
         #if DEBUG
-        if arguments.contains("-MomentsUITestCoupleRitualsSeed") {
+        if arguments.contains("-MomentsUITesting"), arguments.contains("-MomentsUITestCoupleRitualsSeed") {
             let today = CalendarDay(date: now, in: calendar), yearAgo = now.addingTimeInterval(-365 * 86_400), twoHoursAgo = now.addingTimeInterval(-7_200)
             let start = CalendarDay.clamped(year: today.year - 3, month: today.month, day: today.day).addingDays(5)
             let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true

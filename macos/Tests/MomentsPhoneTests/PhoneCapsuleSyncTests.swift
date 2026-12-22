@@ -9,6 +9,36 @@ final class PhoneCapsuleSyncTests: XCTestCase {
     private let accounts = SyncAccountMap(currentAccountID: "_alice", partnerAccountID: "_bob")
     private let tomorrow = CalendarDay(date: .now, in: .current).addingDays(1)
 
+    func testSeedRequiresUITestingAndAnInMemoryLibrary() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let disk = try MomentsPersistence.makeContainer(url: folder.appending(path: "seed.store"))
+        let seedOnly = ["app", "-MomentsUITestCoupleRitualsSeed"]
+        XCTAssertEqual(PhoneLaunch.reading(arguments: seedOnly, environment: [:]).library, .own)
+
+        // Exercise each guard independently as well as the original on-disk launch.
+        for (container, arguments) in [
+            (disk, seedOnly),
+            (disk, seedOnly + ["-MomentsUITesting"]),
+            (try MomentsPersistence.makeContainer(inMemory: true), seedOnly)
+        ] {
+            let capsules = TimeCapsuleStore(container: container) { _, _ in XCTFail("Unexpected seed write") }
+            _ = PhoneCoupleRitualsStore.makeStore(capsules: capsules, arguments: arguments)
+            XCTAssertEqual(try ModelContext(container).fetchCount(FetchDescriptor<TimeCapsule>()), 0)
+            let source = SwiftDataSyncStore(
+                context: ModelContext(container), accounts: accounts,
+                orphans: SyncOrphanLinks(file: nil), coupleRitualsEnabled: { true }
+            )
+            let sender = SyncCoordinator(
+                accounts: accounts, state: try SyncStateStore(folder: folder.appending(path: UUID().uuidString)),
+                database: .privateDatabase, space: .shared, local: source
+            )
+            let writer = PhoneSyncWriter(coordinator: sender, zone: .shared, coupleRitualsEnabled: true)
+            writer.catchUp(localRecords: try source.allRecordsWithoutPreviews())
+            XCTAssertTrue(sender.pending.isEmpty)
+        }
+    }
+
     func testPhoneLetterEntersBothQueuesAndPhoneReadsMacAndPartnerLetters() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

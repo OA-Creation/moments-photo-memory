@@ -92,6 +92,7 @@ final class TimeCapsuleStore {
 
     #if DEBUG
     func seedIfEmpty(_ letters: [PhoneTimeCapsuleItem]) {
+        guard !container.configurations.isEmpty, container.configurations.allSatisfy(\.isStoredInMemoryOnly) else { return }
         let context = ModelContext(container)
         guard !letters.isEmpty, (try? context.fetchCount(FetchDescriptor<TimeCapsule>())) == 0 else { return }
         for letter in letters { context.insert(letter.model) }
