@@ -1052,6 +1052,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.coordinator.localRecordChanged(key)
         }
         guard slot.coordinator.pending.hasPendingSave(key) else { return false }
+        // The queue on disk never gets ahead of the library.
+        if libraryOwesASave { try saveLibrary() }
         try slot.coordinator.flush()
         mirrorPendingIntoEngine(for: slot)
         publish(slot: slot)
@@ -3419,7 +3421,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         if !refusedPending.isEmpty {
             syncEngine?.state.remove(pendingRecordZoneChanges: refusedPending)
-            try? slot.coordinator.flush()
+            // Not ahead of the library: ``saveLocal()`` writes both later.
+            if !libraryOwesASave { try? slot.coordinator.flush() }
             publish(slot: slot)
         }
         #if DEBUG

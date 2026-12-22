@@ -353,6 +353,9 @@ public final class SyncCoordinator {
     private var firstSaves: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
     // What `first-saves.json` holds, so a restart still knows what was sent.
     private var writtenFirstSaves: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
+    // First saves the library had lost, brought back by a fetch after a scope
+    // pass. That pass could not place them, so the next one compares them.
+    private var recoveredFirstSaves = Set<SyncRecordKey>()
     // A read started before a zone-only removal can finish after it. Keep
     // the removed versions for this session, separate from durable work.
     private struct RemovedWrite {
@@ -526,6 +529,23 @@ public final class SyncCoordinator {
         enqueuePendingDelete(key)
     }
 
+    /// The zone's copy of a record deleted here before its first save was
+    /// answered. Only exactly what this Mac sent counts. Another version, or
+    /// words on a photo the other person's Mac took out, come in as usual.
+    /// So does a record without its queued save: the queue is written after
+    /// the library, so the app may have quit before the library was saved,
+    /// and the zone then holds the only copy.
+    private func isDeletedFirstSave(_ server: SyncRecord) -> Bool {
+        let key = server.key
+        guard ownerShare, let sent = firstSaves[key], pending.hasPendingSave(key), !state.hasBase(for: key), local.record(for: key) == nil,
+              !state.isRebuildingEmptyLibrary, !state.isCatchingUpAfterRestore,
+              accounts.canEdit(server), !isOnOthersPhoto(server),
+              !lostWhatItHangsOff(server, isHere: { local.record(for: $0) != nil || firstSaves[$0] != nil })
+        else { return false }
+        return sent.matches(anchor: anchorKeys(of: server).first,
+                            digest: Self.comparableDigest(SyncSchema.sanitized(server)))
+    }
+
     /// Server removal settles a zone-only exit. The private library copy
     /// must survive even when a fetch or a gone callback beats didDelete.
     private func finishExit(_ key: SyncRecordKey) -> Bool {
@@ -572,6 +592,7 @@ public final class SyncCoordinator {
 
     func removeAllPending() {
         firstSaves.removeAll()
+        recoveredFirstSaves.removeAll()
         removedWrites.removeAll()
         if let removalWriter {
             removalWriter.resetRemovalEvidence()
@@ -1074,6 +1095,17 @@ public final class SyncCoordinator {
             // The first save is already on its way up: leave a delete
             // tombstone so the deletion goes out once the save lands.
             enqueuePendingDelete(key)
+        } else if ownerShare, let sent = firstSaves[key] {
+            // Its first save was sent and never answered, so a copy may be
+            // in the zone. Before the first scope pass the queued save stays
+            // as the sign that the library held it (it cannot go out without
+            // the record); after that pass the exit checks start right away.
+            if scopeKeys != nil {
+                discardPending(key)
+                exitedSaves[key] = sent
+                scopeKeys?.remove(key)
+                sharedKeys?.remove(key)
+            }
         } else {
             // Never reached the server: forget the unsent save. While
             // catching up after a restore the zone may hold it all the same:
@@ -1402,15 +1434,19 @@ public final class SyncCoordinator {
             return
         }
         restoringKeys = nil
-        let oldScope = scopeKeys ?? initialScope(newKeys: keys)
+        let oldScope = (scopeKeys ?? initialScope(newKeys: keys)).union(recoveredFirstSaves)
+        recoveredFirstSaves.removeAll()
         let unplaced = (sharedKeys ?? []).subtracting(oldScope).filter { state.hasBase(for: $0) }
         if ownerShare, scopeKeys == nil {
             // A save sent before this launch was in no scope this session
             // knows, so the diff below cannot find it. A queued delete
             // already takes it out, and so does a version fetched since.
+            // With neither the record nor its queued save, the library may
+            // never have been saved: the next fetch brings the copy back.
             for (key, sent) in firstSaves
             where !keys.contains(key) && !isIgnored(key) && !state.hasBase(for: key)
-                && pending.pending(key)?.operation != .delete {
+                && pending.pending(key)?.operation != .delete
+                && (local.record(for: key) != nil || pending.hasPendingSave(key)) {
                 discardPending(key)
                 exitedSaves[key] = sent
             }
@@ -2396,12 +2432,21 @@ public final class SyncCoordinator {
         }
         if awaitingOwnerScope { batch.removeAll { $0.change.operation == .save } }
         if ownerShare, markInFlight {
+            // Later versions of a first save whose answer is not on disk yet.
+            var later: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
             for item in batch {
-                if case .save(let wire, _, _, let change) = item, scopeKeys?.contains(change.key) == true,
-                   !state.hasBase(for: change.key) {
+                if case .save(let wire, _, _, let change) = item, scopeKeys?.contains(change.key) == true {
+                    let answered = state.hasBase(for: change.key)
+                    if answered, writtenFirstSaves[change.key] == nil { continue }
                     let record = accounts.fromWire(decodeID(wire))
                     let anchor = anchorKeys(of: record).first
                     let digest = Self.comparableDigest(SyncSchema.sanitized(record))
+                    if answered {
+                        later[change.key] = writtenFirstSaves[change.key]?.retry(
+                            sequence: change.sequence, anchor: anchor, digest: digest
+                        )
+                        continue
+                    }
                     firstSaves[change.key] = firstSaves[change.key]?.retry(
                         sequence: change.sequence, anchor: anchor, digest: digest
                     ) ?? .init(sequence: change.sequence, anchor: anchor, digest: digest)
@@ -2410,7 +2455,9 @@ public final class SyncCoordinator {
             // The answer may never come, so nothing leaves without a record.
             // Entries already written stay until ``flush(force:)`` has saved
             // what replaces them.
-            let evidence = writtenFirstSaves.merging(firstSaves) { _, new in new }
+            let evidence = writtenFirstSaves
+                .merging(firstSaves.filter { !state.hasBase(for: $0.key) }) { _, new in new }
+                .merging(later) { _, new in new }
             if evidence != writtenFirstSaves {
                 do { try state.saveFirstSaves(evidence) } catch { return [] }
                 writtenFirstSaves = evidence
@@ -2703,6 +2750,13 @@ public final class SyncCoordinator {
             state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
             return nil
         }
+        if isDeletedFirstSave(server) {
+            // Applying it would bring back what was deleted here.
+            state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
+            firstSaves.removeValue(forKey: key)
+            enqueuePendingDelete(key)
+            return nil
+        }
         let base = state.base(for: key)
         // The zone sending back what this device already holds as the
         // server's copy (most often its own save, echoed by the next fetch):
@@ -2821,6 +2875,10 @@ public final class SyncCoordinator {
             // The local store could not take it. Forget the server version,
             // or the next reconcile would read the gap as a local delete.
             state.removeBase(key)
+        } else if ownerShare, base == nil, scopeKeys?.contains(key) == false,
+                  firstSaves[key]?.matches(anchor: anchorKeys(of: server).first,
+                                           digest: Self.comparableDigest(SyncSchema.sanitized(server))) == true {
+            recoveredFirstSaves.insert(key)
         }
         return nil
     }
