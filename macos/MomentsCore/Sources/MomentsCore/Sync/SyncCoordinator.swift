@@ -980,13 +980,19 @@ public final class SyncCoordinator {
         return true
     }
 
+    /// On the partner's Mac: their own photo that `record` is, or hangs off.
+    private func partnersOwnPhoto(of record: SyncRecord) -> SyncRecord? {
+        guard database == .sharedDatabase, !isPhoneMode, let key = photoKey(of: record),
+              let photo = key == record.key ? record : local.record(for: key),
+              accounts.role(of: photo.fields["ownerAccountID"]?.stringValue) == .me, !isOthersPhoto(key) else { return nil }
+        return photo
+    }
+
     /// On the partner's Mac: their own photo, or something on it, while the
     /// photo is here in no trip the zone has. The zone may still hold it
     /// until its removal is sent; what is written meanwhile is private.
     private func isOnPartnersPrivatePhoto(_ record: SyncRecord) -> Bool {
-        guard database == .sharedDatabase, !isPhoneMode, let key = photoKey(of: record),
-              let photo = key == record.key ? record : local.record(for: key),
-              accounts.role(of: photo.fields["ownerAccountID"]?.stringValue) == .me, !isOthersPhoto(key) else { return false }
+        guard let photo = partnersOwnPhoto(of: record) else { return false }
         return ref(photo, "tripID").map { !state.hasBase(for: SyncRecordKey(.trip, $0)) } ?? true
     }
 
@@ -3049,9 +3055,10 @@ public final class SyncCoordinator {
             }
         }
         // No save is queued for what is private here (``consider``), so the
-        // first copy the zone shows of it must not simply replace it.
+        // first copy the zone shows of it must not simply replace it. Also
+        // when the photo's own copy came first and put it back in the share.
         if base == nil, !catchingUp, pending.pending(key) == nil, let mine = local.record(for: key),
-           accounts.canEdit(mine), isOnPartnersPrivatePhoto(mine), Self.comparable(mine).digest != Self.comparable(server).digest {
+           accounts.canEdit(mine), partnersOwnPhoto(of: mine) != nil, Self.comparable(mine).digest != Self.comparable(server).digest {
             localEdit = mine
         }
         // The zone's copy is one this Mac sent and never got an answer for,

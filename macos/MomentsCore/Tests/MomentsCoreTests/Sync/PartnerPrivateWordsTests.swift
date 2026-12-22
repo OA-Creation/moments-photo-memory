@@ -149,6 +149,45 @@ final class PartnerPrivateWordsTests: XCTestCase {
         expectLeft(mac)
     }
 
+    /// The same, after a send was tried offline, when the other person has
+    /// changed the photo's day since and the zone hands over the photo before
+    /// the words. The app reads pages in no fixed order.
+    func testThePhotoComingBackFirstDoesNotCostTheWords() throws {
+        for asTheAppDoes in [false, true] {
+            setUp()
+            let mac = try partnerMac()
+            func pass() {
+                guard asTheAppDoes else { return self.pass(mac) }
+                let rows = Array(mac.local.records.values)
+                let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(["shared"]), records: rows)
+                mac.coordinator.reconcileSharedSnapshot(rows, keys: keys, memoryChanges: nil)
+            }
+            mac.local.write(photo)
+            mac.local.write(words)
+            pass()
+            for case let .save(record, name, tag, _) in mac.coordinator.outgoingBatch() {
+                _ = server.save(record, recordName: name, systemFields: tag)
+            }
+            try move(mac, to: "home", at: 50)
+            write(words.id, "private edit", at: 60, on: mac)
+            pass()
+            _ = mac.coordinator.outgoingBatch()
+            pass()
+            let zone = try XCTUnwrap(server.changes(since: 0)).changes
+            for case .saved(var row, let name, let tag) in zone where row.type == .mediaItem {
+                row["localDayKey"] = .string("2023-11-20")
+                row["updatedAt"] = .date(F.at(100))
+                _ = server.save(row, recordName: name, systemFields: tag)
+            }
+            for type in [SyncRecordType.mediaItem, .memory] {
+                for case let .saved(row, name, tag) in try XCTUnwrap(server.changes(since: 0)).changes where row.type == type {
+                    mac.coordinator.fetched(row, recordName: name, systemFields: tag)
+                }
+            }
+            XCTAssertEqual(mac.text(of: words.id), "private edit", "as the app does: \(asTheAppDoes)")
+        }
+    }
+
     /// Put back into the shared trip, the words are shared again.
     func testPutBackTheWordsGoOut() throws {
         let mac = try sharedPhoto()
