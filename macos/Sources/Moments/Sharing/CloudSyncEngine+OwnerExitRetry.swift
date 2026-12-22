@@ -33,7 +33,13 @@ extension CloudSyncEngine {
             }
             guard canContinueDirectRead(engineAtStart: startEngine, generationAtStart: generation),
                   slotsByZoneID[slot.zoneID] === slot, batches == (fetchedBatches, sentBatches),
-                  slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion else { return }
+                  slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion else {
+                // A fetch overlapping this pass must not take the fired timer with it.
+                if engineGeneration == generation, slotsByZoneID[slot.zoneID] === slot {
+                    scheduleOwnerExitRetry(for: slot)
+                }
+                return
+            }
             for (read, id) in zip(batch, ids) {
                 guard slot.inFlight[read.recordName] == nil, let result = results[id] else { continue }
                 switch result {
@@ -84,11 +90,13 @@ extension CloudSyncEngine {
 
     func scheduleOwnerExitRetry(for slot: ZoneSlot) {
         guard scope == .privateDatabase, !slot.phonePushOnly, !forgotten else { return }
-        let keys = Set(slot.coordinator.unresolvedExitReads().map(\.recordName))
-        guard !keys.isEmpty else {
+        let unresolved = slot.coordinator.unresolvedExitReads()
+        guard !unresolved.isEmpty else {
             cancelOwnerExitRetry(resetBackoff: true)
             return
         }
+        // An upload in flight cannot be read yet, so it counts as new once it ends.
+        let keys = Set(unresolved.map(\.recordName).filter { slot.inFlight[$0] == nil })
         if keys != ownerExitRetryKeys {
             ownerExitRetry?.cancel()
             ownerExitRetry = nil
@@ -126,9 +134,9 @@ extension CloudSyncEngine {
     }
 
     private func ownerExitRetryFired(generation: UInt64) async {
+        // A fetch in progress is not checked here: verifyOwnerExits() reschedules.
         guard ownerExitRetryGeneration == generation,
               engineGeneration == generation, !forgotten,
-              canRunDirectRead,
               let slot = sharedSlot, !slot.phonePushOnly,
               !slot.state.isZonePendingDeletion, slot.formats?.needsUpdate != true,
               !slot.coordinator.unresolvedExitReads().isEmpty else {
@@ -149,6 +157,10 @@ extension CloudSyncEngine {
     func testRunOwnerExitRetryNow() async {
         ownerExitRetry?.cancel()
         await ownerExitRetryFired(generation: ownerExitRetryGeneration)
+    }
+
+    func testEndOwnerExitUpload(_ recordName: String) {
+        sharedSlot?.inFlight[recordName] = nil
     }
 
     func testOwnerExitRetryState() -> (scheduled: Bool, failures: Int, delay: TimeInterval) {

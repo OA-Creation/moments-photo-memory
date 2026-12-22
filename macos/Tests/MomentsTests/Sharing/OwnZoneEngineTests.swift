@@ -2895,6 +2895,128 @@ final class OwnZoneEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testFetchOverLaterExitBatchKeepsRetryTimer() async throws {
+        let (engine, fake, coordinator, _, _) = try await makeUnresolvedExit(count: 150)
+        fake.nextRecordError.withLock { $0 = CKError(.internalError) }
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        fake.pointReadHook.withLock {
+            $0 = {
+                if reads.withLock({ $0 += 1; return $0 }) == 2 { await engine.testSetEngineFetching(true) }
+            }
+        }
+        let scheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(scheduled)
+        await engine.testRunOwnerExitRetryNow()
+        let state = await engine.testOwnerExitRetryState()
+        XCTAssertTrue(state.scheduled)
+        XCTAssertEqual(fake.recordLookupCount, 150)
+        let unresolved = Set(coordinator.unresolvedExitReads().map(\.key))
+        XCTAssertEqual(unresolved.count, 51)
+        let deletes = coordinator.pending.keys(for: .delete)
+        XCTAssertEqual(deletes.count, 99)
+        XCTAssertTrue(unresolved.isDisjoint(with: deletes))
+        await engine.stop()
+    }
+
+    @MainActor
+    func testFetchOverOnlyExitBatchKeepsRetryTimer() async throws {
+        let (engine, fake, coordinator, key, _) = try await makeUnresolvedExit()
+        fake.pointReadHook.withLock { $0 = { await engine.testSetEngineFetching(true) } }
+        let scheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(scheduled)
+        await engine.testRunOwnerExitRetryNow()
+        let state = await engine.testOwnerExitRetryState()
+        XCTAssertTrue(state.scheduled)
+        XCTAssertEqual(coordinator.unresolvedExitReads().map(\.key), [key])
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).isEmpty)
+        await engine.stop()
+    }
+
+    @MainActor
+    func testEngineStopDuringExitReadLeavesNoRetryTimer() async throws {
+        let (engine, fake, coordinator, key, _) = try await makeUnresolvedExit()
+        fake.pointReadHook.withLock { $0 = { await engine.stop() } }
+        let scheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(scheduled)
+        await engine.testRunOwnerExitRetryNow()
+        var state = await engine.testOwnerExitRetryState()
+        XCTAssertFalse(state.scheduled)
+        // A timer from the stopped engine does nothing either.
+        await engine.testRunOwnerExitRetryNow()
+        state = await engine.testOwnerExitRetryState()
+        XCTAssertFalse(state.scheduled)
+        XCTAssertEqual(fake.recordLookupCount, 1)
+        XCTAssertEqual(coordinator.unresolvedExitReads().map(\.key), [key])
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).isEmpty)
+    }
+
+    @MainActor
+    func testExitTimerFiringDuringFetchIsRescheduled() async throws {
+        let (engine, fake, coordinator, key, _) = try await makeUnresolvedExit()
+        let scheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(scheduled)
+        await engine.testSetEngineFetching(true)
+        await engine.testRunOwnerExitRetryNow()
+        var state = await engine.testOwnerExitRetryState()
+        XCTAssertTrue(state.scheduled)
+        XCTAssertEqual(fake.recordLookupCount, 0)
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).isEmpty)
+        await engine.testSetEngineFetching(false)
+        await engine.testRunOwnerExitRetryNow()
+        state = await engine.testOwnerExitRetryState()
+        XCTAssertFalse(state.scheduled)
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).contains(key))
+        await engine.stop()
+    }
+
+    @MainActor
+    func testRejectedExitDoesNotDelayFirstReadOfFinishedUpload() async throws {
+        let (engine, fake, coordinator, rejected, _) = try await makeUnresolvedExit()
+        let context = try XCTUnwrap(containers.last).mainContext
+        let memory = Memory(id: UUID().uuidString, text: "in flight", authorAccountID: MomentsAccount.localID,
+                            createdAt: t0, updatedAt: t0, mediaID: "uploading-photo")
+        context.insert(memory)
+        try context.save()
+        let uploading = SyncRecordKey(.memory, memory.id)
+        coordinator.updateSharedKeys([uploading], wholeLibrary: true)
+        let built = await engine.testEncodeNextBatch(for: .shared)
+        let name = try XCTUnwrap(built.saves.first).recordID.recordName
+        coordinator.updateSharedKeys([])
+        try coordinator.flush(force: true)
+        XCTAssertEqual(Set(coordinator.unresolvedExitReads().map(\.key)), [rejected, uploading])
+
+        let scheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(scheduled)
+        for _ in 0..<4 {
+            fake.nextRecordError.withLock { $0 = CKError(.internalError) }
+            await engine.testRunOwnerExitRetryNow()
+        }
+        var state = await engine.testOwnerExitRetryState()
+        XCTAssertEqual(state.delay, 240)
+        await engine.testEndOwnerExitUpload(name)
+        _ = await engine.nextRecordZoneChangeBatch(scope: .all)
+        state = await engine.testOwnerExitRetryState()
+        XCTAssertTrue(state.scheduled)
+        XCTAssertEqual(state.delay, 15)
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).isEmpty)
+        await engine.stop()
+    }
+
+    @MainActor
+    func testThrownNetworkFailureStopsExitRetrying() async throws {
+        let (engine, fake, coordinator, key, _) = try await makeUnresolvedExit()
+        fake.pointReadHook.withLock { $0 = { throw CKError(.networkUnavailable) } }
+        let scheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(scheduled)
+        await engine.testRunOwnerExitRetryNow()
+        let state = await engine.testOwnerExitRetryState()
+        XCTAssertFalse(state.scheduled)
+        XCTAssertEqual(coordinator.unresolvedExitReads().map(\.key), [key])
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).isEmpty)
+        await engine.stop()
+    }
+
+    @MainActor
     private func checkOwnerExitAfterEmptyPage(recentRead: Bool) async throws {
         let (engine, zone) = try await makeArrivalEngine()
         let container = try XCTUnwrap(containers.last)
@@ -2962,7 +3084,7 @@ final class OwnZoneEngineTests: XCTestCase {
     }
 
     @MainActor
-    private func makeUnresolvedExit() async throws -> (CloudSyncEngine, FakeCloudSyncBackend, SyncCoordinator, SyncRecordKey, CKRecord) {
+    private func makeUnresolvedExit(count: Int = 1) async throws -> (CloudSyncEngine, FakeCloudSyncBackend, SyncCoordinator, SyncRecordKey, CKRecord) {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         containers.append(container)
         let zone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
@@ -2977,23 +3099,30 @@ final class OwnZoneEngineTests: XCTestCase {
         await engine.start()
         fake.removePendingZoneSaves(for: zone)
         let context = container.mainContext
-        let memory = Memory(id: UUID().uuidString, text: "shared exit", authorAccountID: MomentsAccount.localID,
-                            createdAt: t0, updatedAt: t0, mediaID: "exit-photo")
-        context.insert(memory)
+        var keys: [SyncRecordKey] = []
+        for index in 0..<count {
+            let memory = Memory(id: UUID().uuidString, text: "shared exit", authorAccountID: MomentsAccount.localID,
+                                createdAt: t0, updatedAt: t0, mediaID: "exit-photo-\(index)")
+            context.insert(memory)
+            keys.append(SyncRecordKey(.memory, memory.id))
+        }
         try context.save()
         let optionalCoordinator = await engine.testCoordinator(for: .shared)
         let coordinator = try XCTUnwrap(optionalCoordinator)
-        let key = SyncRecordKey(.memory, memory.id)
-        coordinator.updateSharedKeys([key], wholeLibrary: true)
-        guard case let .save(row, name, fields, change)? = coordinator.outgoingBatch().first, change.key == key else {
-            throw NSError(domain: "OwnerExitTest", code: 1)
+        coordinator.updateSharedKeys(Set(keys), wholeLibrary: true)
+        var records: [CKRecord] = []
+        for case let .save(row, name, fields, _) in coordinator.outgoingBatch() {
+            let record = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: row, space: .shared, recordName: name, zoneID: zone, systemFields: fields, assetFile: { _ in nil }))
+            fake.seedRecord(record)
+            records.append(record)
         }
-        let record = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
-            from: row, space: .shared, recordName: name, zoneID: zone, systemFields: fields, assetFile: { _ in nil }))
-        fake.seedRecord(record)
+        XCTAssertEqual(records.count, count)
+        let key = keys[0]
+        let record = try XCTUnwrap(records.first)
         coordinator.updateSharedKeys([])
         try coordinator.flush(force: true)
-        XCTAssertEqual(coordinator.unresolvedExitReads().map(\.key), [key])
+        XCTAssertEqual(Set(coordinator.unresolvedExitReads().map(\.key)), Set(keys))
         return (engine, fake, coordinator, key, record)
     }
 
@@ -3548,6 +3677,8 @@ private final class MockOwnPreviewBackend: OwnPreviewCloudBackend, @unchecked Se
 
 final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable {
     let nextRecordError = OSAllocatedUnfairLock<CKError?>(initialState: nil)
+    /// Runs before a point read answers; throwing fails the whole request.
+    let pointReadHook = OSAllocatedUnfairLock<(@Sendable () async throws -> Void)?>(initialState: nil)
     private struct State {
         var zones: Set<CKRecordZone.ID> = []
         var zoneSaveCounts: [CKRecordZone.ID: Int] = [:]
@@ -3677,7 +3808,8 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
     var recordLookupCount: Int { state.withLock { $0.recordLookups } }
 
     func fetchRecords(ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
-        state.withLock { s in
+        try await pointReadHook.withLock { $0 }?()
+        return state.withLock { s in
             s.recordLookups += ids.count
             if s.omitPointReads { return [:] }
             var results: [CKRecord.ID: Result<CKRecord, Error>] = [:]
