@@ -2,7 +2,7 @@
 
 maple 看过并定下的样稿（单文件网页样稿、改前改后图、审查报告里的改后图），定下当轮就拆成这里的一份清单。以后照样稿做的 PR 逐条对照，做丢、做偏的地方不能悄悄合进去。起因：12-05 整体审查第 1 条，定过的样稿做出来少了东西，没人告诉他。
 
-`scripts/check_mockups.py` 在每个 PR 和 `main` 上检查（`guard.yml`，约 1 秒）。流程规则仍只在 `AGENTS.md`（UI 一节）。
+`scripts/check_mockups.py` 在每个 PR 和 `main` 上检查（`guard.yml`，约 1 秒）。流程规则仍只在 `.claude/rules/ui.md`。
 
 ## 谁写、什么时候写
 

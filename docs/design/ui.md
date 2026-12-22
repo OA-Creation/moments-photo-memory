@@ -1,6 +1,6 @@
 # 界面规范
 
-现行的界面设计规范。改任何看得见的东西（页面、弹窗、按钮、提示、颜色、字、间距）之前先读这份。动画看 `docs/design/motion.md`，文字看 `docs/design/copy.md`；仓库的流程规则仍只在 `AGENTS.md`。
+现行的界面设计规范。改任何看得见的东西（页面、弹窗、按钮、提示、颜色、字、间距）之前先读这份。动画看 `docs/design/motion.md`，文字看 `docs/design/copy.md`；仓库的流程规则仍只在 `AGENTS.md` 和 `.claude/rules/`。
 
 网页原型时期的《UI 质感准则》已并进这里，原文在 `docs/archive/ui-quality-principles.md`。
 

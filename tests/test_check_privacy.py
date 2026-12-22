@@ -29,6 +29,9 @@ class PublishedFilesTest(unittest.TestCase):
         self.assertIn('outside-source-allowlist', inspect('.github/actions/action.yml', b'name: x'))
         self.assertNotIn('outside-source-allowlist', inspect('docs/release-notes/0.11.0.md', b'# Notes\n'))
         self.assertIn('outside-source-allowlist', inspect('docs/release-notes/0.11.0.png', b'png'))
+        self.assertNotIn('outside-source-allowlist', inspect('.claude/rules/ui.md', b'# UI\n'))
+        self.assertNotIn('outside-source-allowlist', inspect('.claude/agents/reviewer.md', b'---\n'))
+        self.assertIn('outside-source-allowlist', inspect('.claude/settings.local.json', b'{}'))
 
     def test_feature_string_catalogs_are_allowed_and_scanned(self):
         inspect = check_privacy.inspect

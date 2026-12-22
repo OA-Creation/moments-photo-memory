@@ -1,0 +1,25 @@
+---
+paths:
+  - "macos/Sources/Moments/{Film,Notes,Translation,Voice,Weather,Diagnostics}/**"
+  - "macos/Sources/Moments/Timeline/{ChapterCoverPicking,ChapterJudging,SlideshowAudioPlayer}.swift"
+  - "macos/Sources/Moments/Settings/{AppUpdates,SendDiagnosticsSheet,WeatherSettingsSection}.swift"
+  - "macos/MomentsCore/**/{AI,Chapters,Film,Translation,Voice,Weather,Diagnostics}/**"
+---
+
+# What the app sends out
+
+The hard rules are in `AGENTS.md` (Privacy).
+This table is a summary: the exact limits, exceptions and tests of each flow are in "What each flow sends off the device" in `docs/architecture.md`, and that text is the rule.
+Nothing it does not list may be sent, and a new flow is the owner's decision.
+
+| Flow | What may go, and where |
+|---|---|
+| memory organizing | the user's own words, the photo's date and place name, to the AI the user set up |
+| judging a chapter's kind | a text description of the chapter, to that AI |
+| chapter covers | once, thumbnails (≤512 px) of at most 12 photos and the words written on the chapter, to that AI |
+| chapter films | the chapter's package (words, days, rough places, who is in each photo, thumbnails, some copies ≤2048 px), through the owner's relay |
+| translation | on the device; with My AI, single texts with the terms to keep (a refinement the person asks for adds a little context), to that AI |
+| historical weather | a coordinate rounded to 0.1° and the day, to WeatherKit |
+| slideshow music, update checks | plain downloads from this repository's Releases, no user data |
+| journaling suggestions | nothing |
+| voice memories | audio stays on the person's devices and in iCloud; a partner's transcript only as text, when the person asks to refine its translation |
