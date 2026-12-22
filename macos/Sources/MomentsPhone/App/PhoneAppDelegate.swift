@@ -120,6 +120,9 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
                 answer: { (answer: PhoneNotificationDelegate.Answer) in await app.holdingOnToAnswer(answer) }
             )
             UNUserNotificationCenter.current().delegate = delegate
+            #if DEBUG
+            NotificationReplyFlag.rememberLaunchArgument()
+            #endif
             NotificationCategories.add(NotificationReplyFlag.isEnabled() ? NotificationCategories.partnerCategories() : [])
             notifications = delegate
         }
