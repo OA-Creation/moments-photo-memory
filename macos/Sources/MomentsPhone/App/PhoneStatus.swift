@@ -152,6 +152,9 @@ final class PhoneStatus {
             effectiveIDs: sharing.effectiveSharedTripIDs
         )
     }
+    /// The chapters the shared zone holds, whether or not they are (still)
+    /// chosen for sharing: words on their photos may go out.
+    var zoneTripIDs: Set<String> { fixed != nil ? [] : (sharing?.effectiveSharedTripIDs ?? []) }
     var isExiting: Bool { isRunningExitAction || (fixed != nil ? demoIsExiting : (sharing?.isExiting ?? false)) }
     var exitProblem: ShareExit.Reason? { fixed != nil ? demoExitProblem : sharing?.exitProblem }
     var lastSharingError: String? { fixed != nil ? demoLastSharingError : sharing?.lastError }

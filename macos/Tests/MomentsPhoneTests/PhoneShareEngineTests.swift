@@ -352,6 +352,23 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertEqual(second.deletes.map(\.recordName), [SyncRecordName.make(type: .trip, id: "B")])
     }
 
+    /// The shared zone delivers a chapter before the inviter's phone hears it
+    /// was chosen: words on it may go out, so it must not count as private.
+    func testAChapterTheZoneHoldsIsKnownBeforeTheListOfChosenChapters() throws {
+        let folder = tempDir("zone-first")
+        let settings = SyncStateStore.Settings(scope: .selectedTrips(["A"]), partnerAccountID: partnerAccount,
+            role: .owner, zoneOwnerName: ownerAccount, sharingSince: t0)
+        let controller = SharingController(phonePushOnly: true)
+        controller.testConfigureLifecycleState(
+            container: try makeInMemoryContainer(), settingsStore: try SyncStateStore(folder: folder),
+            settings: settings, phase: .shared(isOwner: true)
+        )
+        controller.testSetSyncedSharedTripIDs(["A", "B"])
+        let status = PhoneStatus(sharing: controller, network: NetworkWatch())
+        XCTAssertFalse(status.sharedTripIDs.contains("B"))
+        XCTAssertTrue(status.zoneTripIDs.contains("B"))
+    }
+
     func testLedgerSaveFailureAllowsImmediateUnshareRetry() throws {
         let folder = tempDir("retry")
         precondition(folder.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL)

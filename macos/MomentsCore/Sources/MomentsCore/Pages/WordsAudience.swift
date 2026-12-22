@@ -15,21 +15,24 @@ public enum WordsAudience: Equatable, Sendable {
     /// - Parameters:
     ///   - isShareStateSettled: the app has finished asking iCloud whether
     ///     anything is shared; until then "nothing is shared" proves nothing.
-    ///   - sharedChapterIDs: nil means every chapter is shared.
+    ///   - sharedChapterIDs: the chapters chosen for sharing; nil means every one.
+    ///   - zoneChapterIDs: the chapters the shared zone holds. The two arrive
+    ///     separately, and words go out by what the zone holds, so a chapter
+    ///     only the zone knows is not private.
     ///   - isOnOtherPersonsCopy: the words are kept on the other person's copy
     ///     of the same photo, whatever chapter one's own copy is in.
-    ///   - isOnlyOnThisPhone: the photo is not in the library, so its words
-    ///     stay in this phone's settings and never sync.
+    ///   - isPhotoUnplaced: the page does not find the photo in the library.
+    ///     Its words become a memory once it is there, in whatever chapter.
     public static func resolve(
         account: SyncStatusFacts.Account,
         sharing: SyncStatusFacts.Sharing,
         isShareStateSettled: Bool,
         sharedChapterIDs: Set<String>?,
+        zoneChapterIDs: Set<String>,
         chapterID: String?,
         isOnOtherPersonsCopy: Bool = false,
-        isOnlyOnThisPhone: Bool = false
+        isPhotoUnplaced: Bool = false
     ) -> WordsAudience {
-        if isOnlyOnThisPhone { return .onlyMe }
         switch account {
         case .unavailableInThisBuild: return .onlyMe
         case .signedIn: break
@@ -41,6 +44,7 @@ public enum WordsAudience: Equatable, Sendable {
         case .joining: return .unsure
         case .invited, .joined: break
         }
+        if isPhotoUnplaced { return .unsure }
         // A share without a chapter means the list has not arrived yet.
         if let sharedChapterIDs, sharedChapterIDs.isEmpty { return .unsure }
         let isShared: Bool
@@ -51,7 +55,9 @@ public enum WordsAudience: Equatable, Sendable {
         } else {
             isShared = false
         }
-        guard isShared else { return .onlyMe }
+        guard isShared else {
+            return chapterID.map(zoneChapterIDs.contains) == true ? .unsure : .onlyMe
+        }
         return sharing == .joined ? .bothOfUs : .unsure
     }
 }

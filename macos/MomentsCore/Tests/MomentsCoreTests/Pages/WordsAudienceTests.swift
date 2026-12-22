@@ -10,13 +10,14 @@ final class WordsAudienceTests: XCTestCase {
         _ sharing: SyncStatusFacts.Sharing,
         settled: Bool = true,
         shared: Set<String>? = ["open"],
+        zone: Set<String> = [],
         chapter: String?,
         othersCopy: Bool = false,
-        onlyHere: Bool = false
+        unplaced: Bool = false
     ) -> WordsAudience {
         WordsAudience.resolve(
             account: account, sharing: sharing, isShareStateSettled: settled, sharedChapterIDs: shared,
-            chapterID: chapter, isOnOtherPersonsCopy: othersCopy, isOnlyOnThisPhone: onlyHere
+            zoneChapterIDs: zone, chapterID: chapter, isOnOtherPersonsCopy: othersCopy, isPhotoUnplaced: unplaced
         )
     }
 
@@ -46,7 +47,17 @@ final class WordsAudienceTests: XCTestCase {
         XCTAssertEqual(audience(.joined, shared: [], chapter: "secret"), .unsure)
     }
 
-    func testAPhotoOutsideTheLibraryKeepsItsWordsHere() {
-        XCTAssertEqual(audience(.joined, chapter: nil, onlyHere: true), .onlyMe)
+    /// The zone can hold a chapter before the list of chosen chapters says
+    /// so, and still holds it for a while after it was taken out.
+    func testAChapterOnlyTheZoneKnowsIsNotPrivate() {
+        XCTAssertEqual(audience(.joined, zone: ["open", "new"], chapter: "new"), .unsure)
+        XCTAssertEqual(audience(.joined, zone: ["open", "new"], chapter: "secret"), .onlyMe)
+    }
+
+    /// Its words follow the photo into a chapter later.
+    func testAPhotoNotFoundInTheLibraryPromisesNothingWhileSharing() {
+        XCTAssertEqual(audience(.joined, chapter: nil, unplaced: true), .unsure)
+        XCTAssertEqual(audience(.invited, chapter: nil, unplaced: true), .unsure)
+        XCTAssertEqual(audience(.none, chapter: nil, unplaced: true), .onlyMe)
     }
 }

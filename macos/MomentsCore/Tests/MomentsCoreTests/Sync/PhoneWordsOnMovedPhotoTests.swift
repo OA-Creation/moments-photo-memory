@@ -134,7 +134,7 @@ final class PhoneWordsOnMovedPhotoTests: XCTestCase {
                 }
                 let audience = WordsAudience.resolve(
                     account: .signedIn, sharing: .joined, isShareStateSettled: true,
-                    sharedChapterIDs: ["open"], chapterID: chapter
+                    sharedChapterIDs: ["open"], zoneChapterIDs: ["open"], chapterID: chapter
                 )
                 XCTAssertEqual(audience, reaches ? .bothOfUs : .onlyMe)
             }

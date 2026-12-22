@@ -3059,9 +3059,10 @@ struct WritingPage: View {
             sharing: status.facts.sharing,
             isShareStateSettled: status.isShareStateSettled,
             sharedChapterIDs: shelf.sharedChapterIDs,
+            zoneChapterIDs: status.zoneTripIDs,
             chapterID: activeLibraryPhoto?.tripID ?? shelf.chapterID(containingPhoto: targetID),
             isOnOtherPersonsCopy: targetID != shelf.primaryPhotoID(for: targetID),
-            isOnlyOnThisPhone: isLocalOnlyPhoto
+            isPhotoUnplaced: activeLibraryPhoto == nil
         )
     }
 
