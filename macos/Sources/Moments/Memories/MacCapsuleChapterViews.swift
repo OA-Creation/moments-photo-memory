@@ -40,7 +40,8 @@ extension CapsuleChapterPicker {
 struct MacCapsuleChapterRow: View {
     let picker: CapsuleChapterPicker
     @Binding var tripID: String?
-    @State private var isChoosing = false
+    /// Held by the sheet, whose Cancel must not take Esc while the drop-down is open.
+    @Binding var isChoosing: Bool
 
     var body: some View {
         let chosen = picker.chapter(tripID)
@@ -112,6 +113,7 @@ private struct MacCapsuleChapterMenu: View {
             }
         }
         .padding(8).frame(width: 300).background(Paper.raised)
+        .onExitCommand { isPresented = false }
         .accessibilityElement(children: .contain).accessibilityIdentifier("capsule.chapter.menu")
     }
 

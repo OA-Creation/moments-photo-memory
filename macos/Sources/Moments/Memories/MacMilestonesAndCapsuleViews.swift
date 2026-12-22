@@ -697,6 +697,7 @@ struct MacTimeCapsuleSealSheet: View {
     @State private var choice: DateChoice
     @State private var customDate: Date
     @State private var tripID: String?
+    @State private var isChoosingChapter = false
     @State private var chapters: CapsuleChapterPicker?
     @FocusState private var bodyFocused: Bool
     @Environment(LibraryStore.self) private var store
@@ -732,7 +733,7 @@ struct MacTimeCapsuleSealSheet: View {
                         .accessibilityLabel(String(localized: "Write a letter to open together later…", table: "Recent")).accessibilityIdentifier("capsule.seal.text")
                     if text.isEmpty { Text(String(localized: "Write a letter to open together later…", table: "Recent")).font(PaperType.memory).foregroundStyle(Paper.muted).padding(.horizontal, 12).padding(.vertical, 8).allowsHitTesting(false) }
                 }.frame(minHeight: 76, maxHeight: 140).background(bodyFocused ? Paper.raised : Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)).paperFocusRing(bodyFocused)
-                if let chapters { MacCapsuleChapterRow(picker: chapters, tripID: $tripID) }
+                if let chapters { MacCapsuleChapterRow(picker: chapters, tripID: $tripID, isChoosing: $isChoosingChapter) }
                 Text(String(localized: "When should it open?", table: "Recent")).font(.headline).foregroundStyle(Paper.ink)
                 VStack(spacing: 6) {
                     presetRow(String(localized: "Next year today", table: "Recent"), day: presets.oneYearFromToday, selected: choice == .oneYear, id: "capsule.seal.preset.oneYear") { choice = .oneYear }
@@ -756,15 +757,19 @@ struct MacTimeCapsuleSealSheet: View {
                 }.accessibilityIdentifier("capsule.seal.delete")
                 Spacer(minLength: 8)
             }
-            Button(String(localized: "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+            // Esc closes an open drop-down first, never the unsealed letter with it.
+            Button(String(localized: "Cancel")) { dismiss() }.keyboardShortcut(isChoosingChapter ? nil : .cancelAction)
             Button(editingCapsule == nil ? String(localized: "Seal", table: "Recent") : String(localized: "Seal Again", table: "Recent")) {
                 if MacCoupleRitualsStore.sealCapsule(editing: editingCapsule, title: title, text: text, tripID: tripID, unlockDay: chosenDay, in: context) != nil {
                     PaperAnnouncement.post(String(localized: "Sealed in a time capsule", table: "Recent")); dismiss()
                 }
             }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !isDateValid).accessibilityIdentifier("capsule.seal.confirm")
         }.frame(width: 460, height: 540)
-            .onChange(of: sharing?.phase, initial: true) { chapters = CapsuleChapterPicker(store: store, sharing: sharing, in: context) }
+            .onChange(of: sharing?.phase, initial: true) { loadChapters() }
+            .onChange(of: sharing?.effectiveSharedTripIDs) { loadChapters() }
     }
+
+    private func loadChapters() { chapters = CapsuleChapterPicker(store: store, sharing: sharing, in: context) }
 
     private func presetRow(_ label: String, day: CalendarDay, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -825,6 +830,6 @@ struct MacTimeCapsuleReadSheet: View {
             }
             Button(String(localized: "Done")) { dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("capsule.read.done")
         }.frame(width: 480, height: 480)
-            .onAppear { chapters = CapsuleChapterPicker(store: store, sharing: sharing, in: context) }
+            .onAppear { if letters.first?.tripID != nil { chapters = CapsuleChapterPicker(store: store, sharing: sharing, in: context) } }
     }
 }
