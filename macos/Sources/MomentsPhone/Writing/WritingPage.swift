@@ -3054,7 +3054,10 @@ struct WritingPage: View {
     /// Who will read the words saved on this photo without sending them.
     private var wordsAudience: WordsAudience {
         let targetID: String = ownWritingTargetID
+        // The shelf leaves out a photo whose chapter this phone does not have,
+        // so the chapter is then read from the photo itself.
         let chapterID: String? = activeLibraryPhoto?.tripID ?? shelf.chapterID(containingPhoto: targetID)
+            ?? actions.storedChapterID(ofPhoto: localDeck?.storedLibraryPhotoID(for: activePhotoID) ?? targetID)
         return WordsAudience.resolve(
             account: status.facts.account,
             sharing: status.facts.sharing,

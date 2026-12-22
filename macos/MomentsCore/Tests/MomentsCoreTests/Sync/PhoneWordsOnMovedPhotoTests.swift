@@ -172,6 +172,25 @@ final class PhoneWordsOnMovedPhotoTests: XCTestCase {
         ), .bothOfUs)
     }
 
+    /// The invited person joined on their Mac; their phone has not read the
+    /// share. Their photo names a chapter the phone does not have, and words
+    /// written on it there reach the inviter through the own zone and the Mac.
+    func testWordsOnAPhotoInAChapterThePhoneDoesNotHaveReachTheInviter() throws {
+        let couple = try Couple(inviter: false)
+        let phone = try ModelDevice(kind: .phone, isOwner: false, sharedZone: InMemorySyncServer(), ownZone: couple.mac.own.driver.server)
+        phone.fetch(phone.own)
+        XCTAssertEqual(phone.local.record(for: SyncRecordKey(.mediaItem, "photo"))?.string("tripID"), "open")
+        XCTAssertFalse(phone.has(.trip, "open"))
+        phone.phoneWrite(F.memory("words", media: "photo", text: "saved, not sent", at: 400))
+        phone.own.driver.send()
+        couple.settle()
+        XCTAssertEqual(couple.othersPhone.text(of: "words"), "saved, not sent")
+        XCTAssertEqual(WordsAudience.resolve(
+            account: .signedIn, sharing: .none, isShareStateSettled: true, sharedChapterIDs: [],
+            zoneChapterIDs: [], chapterID: "open", isPhotoUnplaced: true, isChapterMissing: true
+        ), .unsure)
+    }
+
     func testTheInvitersPhoneKeepsWordsOnAPhotoTheirMacMadePrivate() throws {
         try checkWordsStayPrivateUntilThePhotoIsSharedAgain(inviter: true)
     }
