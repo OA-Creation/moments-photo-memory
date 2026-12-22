@@ -584,6 +584,44 @@ public final class SyncCoordinator {
         return sent.knowsAnother(than: here) && !isOutsideTheShare(there) && !isInASharedTrip(mine)
     }
 
+    /// The removal of a record that left the share here is still queued when
+    /// a change from elsewhere arrives. Merges the change into the library
+    /// from the last common version; the removal waits for
+    /// ``librarySaved()``. A move into a trip that may be shared is not
+    /// taken: what was written here since would go out with it. When the
+    /// library cannot take the change, the zone keeps its copy and the exit
+    /// checks try again. Returns false for anything else, also for what was
+    /// deleted here.
+    private func takeLateChange(_ server: SyncRecord) -> Bool {
+        let key = server.key
+        guard ownerShare, exitedSaves[key] == nil, !state.isCatchingUpAfterRestore,
+              let removal = pending.pending(key), removal.operation == .delete,
+              let base = state.base(for: key), exitVersion(base) != exitVersion(server),
+              let mine = local.record(for: key), accounts.canEdit(mine), accounts.canEdit(server), !isOnOthersPhoto(server)
+        else { return false }
+        var merge = merged(base: base, local: mine, server: server)
+        if anchorKeys(of: merge.merged).first != anchorKeys(of: mine).first,
+           key.type != .mediaItem || isInASharedTrip(merge.merged) {
+            Self.keepPlace(of: mine, in: &merge.merged)
+        }
+        // A file that could not be stored here arrives as a missing field.
+        for field in key.type.spec.fields where field.kind == .asset && server.fields[field.name] == nil {
+            merge.merged.fields[field.name] = mine.fields[field.name]
+        }
+        // The words that lose come first: without them, nothing changes.
+        let taken = merge.keptRevisions.allSatisfy {
+            local.record(for: $0.key) != nil || local.applyCheckingPresence($0)
+        } && (exitVersion(merge.merged) == exitVersion(mine) || local.applyCheckingPresence(merge.merged))
+        if taken {
+            unsavedExitMerges[key] = exitVersion(server)
+        } else {
+            discardPending(key)
+            let known = exitVersion(base)
+            exitedSaves[key] = .init(sequence: removal.sequence, anchor: known.anchor, digest: known.digest)
+        }
+        return true
+    }
+
     private static func keepPlace(of mine: SyncRecord, in result: inout SyncRecord) {
         for name in mine.type == .mediaItem ? ["tripID"] : ["mediaID", "memoryID"] {
             result.fields[name] = mine.fields[name]
@@ -2443,10 +2481,11 @@ public final class SyncCoordinator {
         let waiting = awaitingOwnerScope
         // Scope checks below can hold a whole prefix. Count only eligible
         // owner operations against the limit so a delete behind it can run.
+        let unsaved = unsavedExitMerges
         return pending.nextBatch(limit: ownerShare ? .max : limit, holding: {
             deletesOnly || (waiting && $0.type.spaces.contains(space) && !heldBackKeys.contains($0))
                 || waitsForCatchUp($0) || holdLocalSave?($0) == true || held?.contains($0) == true
-        })
+        }).filter { $0.operation == .save || unsaved[$0.key] == nil }
     }
 
     /// Selected owner saves require live ancestry even for registration.
@@ -2769,7 +2808,9 @@ public final class SyncCoordinator {
         _ = settleWithdrawnDelete(change.key)
         removalWriter?.recordServerLearned(server)
         let base = state.base(for: change.key)
+        let late = takeLateChange(server)
         state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
+        if late { return nil }
         if exitedSaves[change.key] != nil {
             markPendingSent(change, allowThrottle: false)
             if settleExit(server) { return nil }
@@ -2980,7 +3021,7 @@ public final class SyncCoordinator {
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }
         let removingFromShare = ownerShare && exitedSaves[key] == nil && pending.pending(key)?.operation == .delete
             && sharedKeys?.contains(key) == false
-        if settleExit(server) || removingFromShare {
+        if takeLateChange(server) || settleExit(server) || removingFromShare {
             state.setBase(server, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
             return nil
         }
