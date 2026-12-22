@@ -231,6 +231,7 @@ final class RecentUITests: PhoneUITestCase {
 
         let activeFilter: XCUIElement = expect("recent.people.filter.open", "Filter button disappeared after selecting Robin")
         XCTAssertEqual(activeFilter.label, "Filter (1)", "one selected person should be reflected in the toolbar")
+        XCTAssertEqual(activeFilter.value as? String, "Robin", "VoiceOver should hear who is selected")
         XCTAssertTrue(
             app.descendants(matching: .any).matching(identifier: "recent.people.filter.sheet").firstMatch
                 .waitForNonExistence(timeout: timeout),

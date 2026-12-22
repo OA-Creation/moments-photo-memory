@@ -228,7 +228,7 @@ screens from here together with the shared app files listed in
 | `macos/Sources/MomentsPhone/Export` | Native half-height export sheets for iPhone ending in the system share sheet (`PhonePostcardSheet`, `PhoneStoryCardSheet`, `PhoneChapterBookSheet`, public `PhoneYearRecapPDFSheet`, and shared `PhoneShareActivityBridge` / `PhoneExportFooter` / `PhoneSpreadPreview`), reusing the shared Core Graphics renderers with zero new permissions and automatic temp-file cleanup |
 | `macos/Sources/MomentsPhone/Moments` | The Moments tab: all-photos 3-column grid grouped newest-first by chapter (and daily life), full-text search, filter sheet integration, and warm-paper empty states |
 | `macos/Sources/MomentsPhone/Recent` | The Recent tab (U5; a placeholder until then) |
-| `macos/Sources/MomentsPhone/Settings` | Settings, opened from the avatar (U7; a placeholder until then) |
+| `macos/Sources/MomentsPhone/Settings` | Settings, opened from the gear (U7; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Status` | The notices over every page: offline, syncing, update needed (U7; a placeholder until then) |
 | `macos/Sources/MomentsPhone/Welcome` | Signed out of iCloud, nothing shared yet, joining a share (U6; placeholders until then) |
 | `macos/Sources/MomentsPhone/Writing` | One photo with its memories, where this person writes (U3; a placeholder until then) |

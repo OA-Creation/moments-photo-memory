@@ -166,6 +166,7 @@ private struct RecentPageContent: View {
                         .foregroundStyle(selectedPersonID == nil ? Paper.ink : Paper.accent)
                     }
                     .accessibilityLabel(filterButtonTitle)
+                    .accessibilityValue(peopleModel.visiblePeople.first { $0.id == selectedPersonID }?.name ?? "")
                     .accessibilityIdentifier("recent.people.filter.open")
                 }
             }

@@ -266,7 +266,7 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 | 长按菜单 | 系统的 `contextMenu` 带浮起预览：`phonePhotoContextMenu`（照片）、`chapterCardContextMenu`（篇章卡片）；「时刻」网格是 `UICollectionView`，用它自己的长按菜单，浮起的是同一个 `PhonePhotoContextPreview`，菜单项也相同 | maple 2026-12-12 拍板改用系统原生组件，和相册一样：长按照片浮起整张照片（按它自己的长宽比），长按篇章卡片浮起封面大图和日期、名字、城市、张数。预览不在页面里，`PhoneThumbnails`、`ChapterShelf` 要显式传给它，否则会崩 |
 | 从照片上起手的横滑 | `phoneSidewaysSwipeGuard()`（`PhoneSidewaysSwipeGuard`） | 横滑先给底栏切页和滑回上一页；两者都不要的（最右一页往左、最左一页往右、根页从左边缘起手、推入页往左），由它接住、什么也不做，起手那张照片或卡片不会被当成点按打开（maple 2026-12-12）。三个标签的根页和篇章阅读页都装；看大图页自己有翻页，不装 |
 | 开关 | `.toggleStyle(.phoneSwitch)`（`PhoneSwitchStyle`） | 和样稿一样打开时是绿色，不跟强调色。用调色板里的绿（`Paper.positive`），是最接近样稿那个绿（#4F9A5E）的，不为开关另加颜色。`PhoneNavigationSheet` 里自动用它 |
-| 头像 | `PhoneAvatar` | 和 Mac 同一张脸（maple 11-27）。六档：行内 20、小标里 24、建议的一行 46、「最近」顶上 60、人物格子 84、一个人的页面顶上 116。小的加一圈白边（夜里是底色），大的加一圈细边和阴影，一个人的页面顶上那张加一圈宽的浅边，选中的加强调色圈；还没有脸时是 well 色 |
+| 头像 | `PhoneAvatar` | 和 Mac 同一张脸（maple 11-27）。六档：行内 20、小标里 24、建议的一行 46、「最近」的人物面板里 60、人物格子 84、一个人的页面顶上 116。小的加一圈白边（夜里是底色），大的加一圈细边和阴影，一个人的页面顶上那张加一圈宽的浅边，选中的加强调色圈；还没有脸时是 well 色 |
 | 谁写过 | `writerDot(_:)`（`PhoneWriterDot`） | 照片左下角往里 8 点的 10 点小圆点，带白边：赤陶色是我，紫色是对方，一半一半是两个人都写了 |
 | 等待 | `WaitingIndicator`（`Paper.swift`） | 和 Mac 一样的三档；iPhone 上小圆底是系统的玻璃 |
 | 空页面、出错或成功的一行 | `PaperEmptyState`、`PaperStatus`（`Paper.swift`） | 和 Mac 一样；空页面的图标在 iPhone 上跟着字号变 |
