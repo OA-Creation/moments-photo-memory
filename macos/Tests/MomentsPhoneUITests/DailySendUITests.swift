@@ -31,21 +31,23 @@ final class DailySendUITests: PhoneUITestCase {
         _ = expect("recipient.picker.option.couple", "Default Us option missing in recipient picker")
         _ = expect("recipient.picker.action.systemShare", "External system share option missing")
         let onlyMe = expect("recipient.picker.action.onlyMe", "Save for Only Me option missing")
+        // This photo is in a shared chapter: its words reach the other person, so the page must not say "Only me".
+        XCTAssertTrue(onlyMe.label.contains("Keep with the photo"), "Picker row must not promise privacy; got: \(onlyMe.label)")
         onlyMe.tap()
 
-        // Only Me saves privately without showing the daily undo banner.
+        // Saving keeps the words with the photo without showing the daily undo banner.
         XCTAssertNil(find("daily.undo.banner", timeout: 1.5), "Only Me save must not trigger daily undo banner")
 
-        // Re-enter typing and observe the Only Me morph (pill -> "Only me", send circle -> checkmark "Save for only me").
+        // Re-enter typing and observe the morph (pill -> "Just here", send circle -> checkmark "Keep with the photo").
         if let editAgain = find("writing.memory.own", timeout: 5) {
             editAgain.tap()
         } else if let prompt = find("writing.prompt", timeout: 3) {
             prompt.tap()
         }
         let pillAgain = expect("writing.recipient.pill", "Recipient pill did not reappear when editing")
-        XCTAssertEqual(pillAgain.label, "Only me", "Recipient pill must reflect Only me selection")
+        XCTAssertEqual(pillAgain.label, "Just here", "Recipient pill must not promise privacy in a shared chapter")
         let sendCheckmark = expect("writing.recipient.send", "Save-for-only-me checkmark button did not appear")
-        XCTAssertEqual(sendCheckmark.label, "Save for only me", "Send button must morph to checkmark for Only me")
+        XCTAssertEqual(sendCheckmark.label, "Keep with the photo", "Send button must morph to checkmark when nothing is sent")
         pillAgain.tap()
         _ = expect("recipient.picker.sheet", "RecipientPickerSheet did not reopen")
         let coupleOption = expect("recipient.picker.option.couple", "Us option did not appear")
@@ -68,6 +70,15 @@ final class DailySendUITests: PhoneUITestCase {
             restoredText.contains("Fresh coffee downstairs"),
             "Undo Send must restore exact draft text into writing.editor; got: \(restoredText)"
         )
+    }
+
+    /// In a chapter that is not shared, saving is private and says so.
+    func testSavingOnAPrivateChapterPhotoStillSaysOnlyMe() {
+        launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerPartialSharing"])
+        if let prompt = find("writing.prompt", timeout: 8) { prompt.tap() }
+        expect("writing.recipient.pill", "Recipient pill did not appear").tap()
+        let row = expect("recipient.picker.action.onlyMe", "Save row missing in the recipient picker")
+        XCTAssertTrue(row.label.contains("Save for Only Me"), "A private photo must still say Only Me; got: \(row.label)")
     }
 
     func testCreateNewCircleFromRecipientPickerAndMultiSelect() {

@@ -126,6 +126,20 @@ final class PhoneStatus {
         }
     }
 
+    /// True once iCloud has answered whether anything is shared. Until then
+    /// `facts.sharing == .none` only means "not known yet".
+    var isShareStateSettled: Bool {
+        if fixed != nil { return true }
+        return Self.isShareStateSettled(phase: sharing?.phase ?? .checking, connection: connection)
+    }
+    static func isShareStateSettled(phase: SharingController.Phase, connection: Connection) -> Bool {
+        guard connection == .connected else { return false }
+        switch phase {
+        case .notShared, .invited, .shared: return true
+        case .unavailable, .checking, .signedOut: return false
+        }
+    }
+
     var isShareOwner: Bool { sharingRole == .owner }
     var partnerJoinedAt: Date? { fixed != nil ? demoPartnerJoinedAt : sharing?.partnerJoinedAt }
     var hasExplicitSharedTripIDs: Bool { fixed == nil || demoSharedTripIDs != nil }

@@ -1010,6 +1010,7 @@ struct WritingPage: View {
         .sheet(isPresented: $isShowingRecipientPicker) {
             RecipientPickerSheet(
                 state: quickSendStateBinding,
+                audience: wordsAudience,
                 avatarsByRecipient: quickSendAvatars,
                 onCreateCircle: {
                     isShowingRecipientPicker = false
@@ -1428,6 +1429,7 @@ struct WritingPage: View {
             if hasPhoto, isDailyQuickSendActive && mode == .typing {
                 RecipientSendControl(
                     mode: resolvedQuickSendState.controlMode,
+                    audience: wordsAudience,
                     avatarsByRecipient: quickSendAvatars,
                     onOpenPicker: {
                         quickSendErrorMessage = nil
@@ -3048,6 +3050,20 @@ struct WritingPage: View {
     private var isDailyQuickSendActive: Bool { daily?.isDailyCirclesEnabled == true }
     private var isShowingQuickSendModal: Bool { isShowingRecipientPicker || circleSheet != nil || externalShareItems != nil }
     private var hasPartnerShareForQuickSend: Bool { status.facts.sharing == .joined || status.facts.sharing == .invited }
+
+    /// Who will read the words saved on this photo without sending them.
+    private var wordsAudience: WordsAudience {
+        let targetID: String = ownWritingTargetID
+        return WordsAudience.resolve(
+            account: status.facts.account,
+            sharing: status.facts.sharing,
+            isShareStateSettled: status.isShareStateSettled,
+            sharedChapterIDs: shelf.sharedChapterIDs,
+            chapterID: activeLibraryPhoto?.tripID ?? shelf.chapterID(containingPhoto: targetID),
+            isOnOtherPersonsCopy: targetID != shelf.primaryPhotoID(for: targetID),
+            isOnlyOnThisPhone: isLocalOnlyPhoto
+        )
+    }
 
     private var resolvedQuickSendState: DailyQuickSendState {
         if let quickSendState { return quickSendState }
