@@ -106,7 +106,7 @@ final class MomentsDailyFeedUITests: XCTestCase {
         XCTAssertTrue(replyLabel.waitForExistence(timeout: timeout), "Submitted daily reply should appear on the card")
 
         // 5. "+ Keep in Chapter" on own daily moment opens the promote sheet and flips to sage "Kept in" badge.
-        let promoteButton = find(app, "recent.daily.promote.demo-daily-own-1")
+        let promoteButton = app.scrollRecent(to: "recent.daily.promote.demo-daily-own-1")
         XCTAssertTrue(promoteButton.exists, "Own daily moment should show + Keep in Chapter button")
         XCTAssertFalse(
             app.descendants(matching: .any).matching(identifier: "recent.daily.promote.demo-daily-partner-1").firstMatch.exists,
@@ -119,7 +119,7 @@ final class MomentsDailyFeedUITests: XCTestCase {
     }
 
     func testLargePrintsAndOneTitle() {
-        let app = launchDailyFeedApp(extraArguments: ["-MomentsUITestMacDailyFeedShapes"])
+        let app = launchDailyFeedApp(extraArguments: ["-MomentsUITestMacDailyFeedShapes", "-MomentsUITestWindowWidth", "1240"])
         let window = app.windows.firstMatch
         XCTAssertEqual(window.title, "最近", "The window must keep its name for the Window menu and VoiceOver")
         let titles = app.staticTexts.matching(NSPredicate(format: "value == %@ OR label == %@", "最近", "最近"))
@@ -145,7 +145,7 @@ final class MomentsDailyFeedUITests: XCTestCase {
     }
 
     func testSmallWindowKeepsEveryButton() {
-        for language in ["zh-Hans", "de"] {
+        for language in ["zh-Hans", "en", "de"] {
             let app = launchDailyFeedApp(language: language, extraArguments: ["-MomentsUITestMacDailyFeedShapes", "-MomentsUITestSmallWindow"])
             let card = find(app, "recent.daily.card.demo-daily-own-portrait")
             let print = find(app, "recent.daily.print.demo-daily-own-portrait")
@@ -157,7 +157,7 @@ final class MomentsDailyFeedUITests: XCTestCase {
             }
             XCTAssertGreaterThan(find(app, "recent.daily.replyField.demo-daily-own-portrait").frame.width, 50, "\(language): no room to write a reply")
             capture(app, named: "mac-recent-900x600-\(language)")
-            app.windows.firstMatch.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -320)
+            XCTAssertTrue(app.scrollRecent(to: "recent.daily.replyField.demo-daily-partner-replies").isHittable, "\(language): a card with many replies must scroll into reach")
             capture(app, named: "mac-recent-900x600-\(language)-many-replies")
             app.terminate()
         }
@@ -181,5 +181,19 @@ final class MomentsDailyFeedUITests: XCTestCase {
             app.descendants(matching: .any).matching(identifier: "daily.groups.sheet").firstMatch.waitForNonExistence(timeout: 5),
             "Done should close the small groups sheet"
         )
+    }
+}
+
+extension XCUIApplication {
+    /// Scrolls the Recent page down until the element is on screen. The daily
+    /// feed builds its cards lazily, so one further down does not exist yet.
+    func scrollRecent(to identifier: String) -> XCUIElement {
+        let element = descendants(matching: .any).matching(identifier: identifier).firstMatch
+        _ = element.waitForExistence(timeout: 4)
+        for _ in 0..<8 where !(element.exists && element.isHittable) {
+            windows.firstMatch.scroll(byDeltaX: 0, deltaY: -200)
+            _ = element.waitForExistence(timeout: 1)
+        }
+        return element
     }
 }
