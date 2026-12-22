@@ -362,8 +362,12 @@ struct ContentView: View {
                     return
                 }
             }
-            chapterFlight.cancel()
-            withAnimation(animation, apply)
+            if chapterFlight.cancel() {
+                // The page takes its paper and cover back first.
+                DispatchQueue.main.async { withAnimation(animation, apply) }
+            } else {
+                withAnimation(animation, apply)
+            }
         } else {
             apply()
         }

@@ -420,7 +420,6 @@ struct TranslatedChapterCover<DateLine: View>: View {
     let partnerFace: FaceObservation?
     let myName: String
     let partnerName: String
-    let entering: Bool
     let canChangeCover: Bool
     let canPickCover: Bool
     let isPickingCover: Binding<Bool>
@@ -455,7 +454,6 @@ struct TranslatedChapterCover<DateLine: View>: View {
             partnerFace: partnerFace,
             myName: myName,
             partnerName: partnerName,
-            entering: entering,
             canChangeCover: canChangeCover,
             canPickCover: canPickCover,
             isPickingCover: isPickingCover,

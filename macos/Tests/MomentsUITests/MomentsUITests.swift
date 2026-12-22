@@ -344,8 +344,8 @@ final class MomentsUITests: XCTestCase {
         waitForExpectations(timeout: launchTimeout)
     }
 
-    /// A chapter opens from its card: the print in front grows into the
-    /// cover at the top of the chapter's page (motion design 5.4), from the
+    /// A chapter opens from its card: the card opens into the page and its
+    /// front print grows into the cover (motion design 6.2), from the
     /// window's top edge with the title bar see-through over it, and with
     /// both people on it for a chapter recorded together. Scrolled down,
     /// the title bar is paper again; back at the top it is see-through. Back
@@ -441,6 +441,50 @@ final class MomentsUITests: XCTestCase {
                 add(attachment)
             }
         }
+    }
+
+    /// A double-click on a card opens its chapter once; Back pressed while the
+    /// page is still opening returns to a whole, clickable shelf; and Back from
+    /// far down the page, its cover out of sight, does too.
+    func testChapterTurnsBackMidwayAndFromFarDown() throws {
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestForceMotion", "-MomentsUITestSharedChapter", "journeyA"])
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "No chapter card")
+        let trace = element(in: app, identifier: "debug.chapterFlight")
+        XCTAssertTrue(trace.waitForExistence(timeout: launchTimeout), "The chapter flight trace is missing")
+        Thread.sleep(forTimeInterval: 1.0)
+        let cardAtRest: CGRect = card.frame
+        let cover = element(in: app, identifier: "trips.chapterCover")
+
+        func assertBackOnTheShelf(_ when: String) {
+            expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: cover)
+            waitForExpectations(timeout: launchTimeout)
+            Thread.sleep(forTimeInterval: 1.0)
+            XCTAssertTrue(card.isHittable, "The card cannot be clicked \(when)")
+            XCTAssertEqual(card.frame.minY, cardAtRest.minY, accuracy: 1, "The shelf moved \(when)")
+            XCTAssertEqual(card.frame.width, cardAtRest.width, accuracy: 1, "The card changed size \(when)")
+        }
+
+        card.doubleClick()
+        XCTAssertTrue(cover.waitForExistence(timeout: launchTimeout), "The double-click did not open the chapter")
+        Thread.sleep(forTimeInterval: 1.2)
+        XCTAssertEqual(trace.label.components(separatedBy: "open:start").count - 1, 1, "Opened more than once: \(trace.label)")
+
+        let page: XCUIElement = app.scrollViews.containing(.any, identifier: "trips.chapterCover").firstMatch
+        for _ in 0..<6 where lastBarState(trace.label) != "bar:paper" {
+            page.scroll(byDeltaX: 0, deltaY: -400)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTAssertEqual(lastBarState(trace.label), "bar:paper", "The cover is still in sight: \(trace.label)")
+        app.typeKey("[", modifierFlags: .command)
+        assertBackOnTheShelf("after closing from far down")
+        capture(app, named: "chapter-back-01-from-far-down-evidence")
+
+        card.click()
+        app.typeKey("[", modifierFlags: .command)
+        assertBackOnTheShelf("after turning back midway")
+        capture(app, named: "chapter-back-02-midway-evidence")
     }
 
     /// Read down a chapter, More › Change Cover… opens the picker in place
