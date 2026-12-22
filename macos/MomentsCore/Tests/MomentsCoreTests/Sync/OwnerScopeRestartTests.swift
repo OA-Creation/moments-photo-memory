@@ -204,6 +204,49 @@ final class OwnerScopeRestartTests: XCTestCase {
         }
     }
 
+    /// The fetch before the first pass stops partway: the words are here,
+    /// their photo is not yet. Both leave, in this session and after another
+    /// launch.
+    func testRestartFetchOfTheWordsBeforeTheirPhotoStillRemovesBoth() throws {
+        for snapshot in [false, true] {
+            for relaunch in [false, true] {
+                server = InMemorySyncServer()
+                let name = "snapshot \(snapshot), relaunch \(relaunch)"
+                let rows = [trip, photo, draft]
+                let folder = newFolder()
+                let first = try open(rows, folder: folder)
+                resolve(first, trips: [trip.id], snapshot: snapshot)
+                try first.coordinator.flush(force: true)
+                // Stored words first, so a fetch of one record brings them alone.
+                for case let .save(wire, record, fields, _) in first.coordinator.outgoingBatch().reversed() {
+                    guard case .saved? = server.save(wire, recordName: record, systemFields: fields)
+                    else { return XCTFail("The server should store the first save, \(name)") }
+                }
+                try first.coordinator.flush(force: true)
+
+                var device = try open(rows, folder: folder)
+                var fetches = driver(for: device, token: 0)
+                fetches.fetch(limit: 1)
+                XCTAssertTrue(device.coordinator.isInZone(draft.key), name)
+                XCTAssertFalse(device.coordinator.isInZone(photo.key), name)
+                resolve(device, trips: [], snapshot: snapshot)
+                for _ in 0..<2 {
+                    fetches.sync()
+                    resolve(device, trips: [], snapshot: snapshot)
+                }
+                if relaunch {
+                    try device.coordinator.flush(force: true)
+                    device = try open(Array(device.local.records.values), folder: folder)
+                    fetches = driver(for: device, token: fetches.token)
+                    resolve(device, trips: [], snapshot: snapshot)
+                    fetches.sync()
+                }
+                XCTAssertEqual(rows.filter { inZone($0.key) }.map(\.key), [], name)
+                XCTAssertEqual(device.text(of: draft.id), "first", name)
+            }
+        }
+    }
+
     /// With the pass first, the record on disk says the save may have
     /// landed, so its copy leaves the zone.
     func testRestartTakesTheLandedCopyOutOfTheZone() throws {

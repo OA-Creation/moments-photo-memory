@@ -2152,8 +2152,9 @@ public final class SyncCoordinator {
         for (key, base) in bases {
             // Something the other person put on a photo of this person's
             // that this Mac never shared (the same file on both Macs) is
-            // theirs to keep in the zone, like their own records below.
-            let onUnsharedPhoto = photoKey(of: base).map { $0 != key && bases[$0] == nil } ?? false
+            // theirs to keep in the zone, like their own records below. A
+            // photo whose first save was sent was shared, fetched or not.
+            let onUnsharedPhoto = photoKey(of: base).map { $0 != key && bases[$0] == nil && firstSaves[$0] == nil } ?? false
             if accounts.canEdit(base), !onUnsharedPhoto {
                 seed.insert(key)
                 continue
