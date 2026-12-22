@@ -50,6 +50,17 @@ NOTES = textwrap.dedent("""\
     """)
 
 
+GERMAN = textwrap.dedent("""\
+
+    ---
+
+    ## Deutsch
+
+    **Mac**
+    - Eingebaute Updates: Jetzt sagt dir Moments Bescheid.
+    """)
+
+
 class Ed25519Tests(unittest.TestCase):
     def test_rfc8032_test_vector_1(self):
         seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
@@ -211,9 +222,11 @@ class AppcastStepTests(unittest.TestCase):
         from contextlib import redirect_stderr, redirect_stdout
         import io
         cases = (
-            (NOTES, 0, "Chinese and an English half"),
+            (NOTES, 0, "these languages: en, zh-Hans"),
+            (NOTES + GERMAN, 0, "these languages: en, zh-Hans, de"),
             ("# Moments 1.1.0\n\n## 中文\n新版本。\n", 1, "'## English'"),
-            ("# Moments 1.1.0\n\n## 中文\n\n## English\nNew.\n", 1, "zh-Hans half"),
+            ("# Moments 1.1.0\n\n## 中文\n\n## English\nNew.\n", 1, "zh-Hans section"),
+            (NOTES + "\n## Deutsch\n", 1, "de section"),
             (None, 1, "No release notes"),
         )
         for text, expected, message in cases:
@@ -273,6 +286,46 @@ class AppcastStepTests(unittest.TestCase):
         self.assertNotIn("Built-in updates", notes["zh-Hans"])
         self.assertIn("<strong>Mac</strong>", notes["en"])
         self.assertNotIn("新增", notes["en"])
+
+
+    def description_languages(self):
+        item = ET.parse(self.out).getroot().find("./channel/item")
+        return [d.get(XML_LANG) for d in item.findall("description")]
+
+    def test_german_notes_get_their_own_description_after_english(self):
+        self.notes.write_text(NOTES + GERMAN, encoding="utf-8")
+        code, output = self.run_step()
+        self.assertEqual(code, 0, output)
+        # English stays first: Sparkle shows it when no language matches.
+        self.assertEqual(self.description_languages(), ["en", "zh-Hans", "de"])
+        item = ET.parse(self.out).getroot().find("./channel/item")
+        notes = {d.get(XML_LANG): d.text for d in item.findall("description")}
+        self.assertIn("Eingebaute Updates", notes["de"])
+        self.assertNotIn("Eingebaute", notes["en"])
+        self.assertNotIn("Built-in", notes["de"])
+
+    def test_earlier_notes_without_german_fall_back_to_english(self):
+        code, output = self.run_step()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(self.description_languages(), ["en", "zh-Hans"])
+
+    def test_from_1_2_0_the_notes_must_have_german(self):
+        for name, ok in (("1.1.9.md", True), ("1.2.0.md", False), ("2.0.0.md", False), ("notes.md", False)):
+            with self.subTest(name=name):
+                if ok:
+                    self.assertNotIn("de", appcast.split_notes(NOTES, name))
+                else:
+                    with self.assertRaisesRegex(appcast.AppcastError, "'## Deutsch'"):
+                        appcast.split_notes(NOTES, name)
+                    self.assertIn("de", appcast.split_notes(NOTES + GERMAN, name))
+
+    def test_every_published_note_still_reads(self):
+        published = sorted((ROOT / "docs" / "release-notes").glob("*.md"))
+        for path in published:
+            # 0.11.0 to 1.1.1 predate the German section.
+            if not appcast.needs_german(path):
+                with self.subTest(notes=path.name):
+                    self.assertEqual(set(appcast.read_notes(path)), {"en", "zh-Hans"})
 
 
 class ReleaseWorkflowWiringTests(unittest.TestCase):
