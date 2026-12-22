@@ -230,13 +230,14 @@ final class PhotosFirstImportSpeedupTests: XCTestCase {
         XCTAssertEqual(pausedFilled, 0)
         XCTAssertEqual(source.thumbnailRequests, [])
 
-        // Unpaused backfill fills all 4 hashes newest-first.
+        // Unpaused backfill fills all 4 hashes, newest batch first. Inside a
+        // batch the requests run at once, so only the batches have an order.
         let filled = try await backfill.run(container: container, shouldPause: { false })
         XCTAssertEqual(filled, 4)
-        XCTAssertEqual(
-            source.thumbnailRequests,
-            ["synthetic-hash-3", "synthetic-hash-2", "synthetic-hash-1", "synthetic-hash-0"]
-        )
+        let requests: [String] = source.thumbnailRequests
+        XCTAssertEqual(requests.count, 4)
+        XCTAssertEqual(requests.prefix(2).sorted(), ["synthetic-hash-2", "synthetic-hash-3"])
+        XCTAssertEqual(requests.dropFirst(2).sorted(), ["synthetic-hash-0", "synthetic-hash-1"])
         let afterBackfill = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
         XCTAssertTrue(afterBackfill.allSatisfy { $0.perceptualHash != nil })
     }
@@ -836,7 +837,9 @@ final class PhotosFirstImportSpeedupTests: XCTestCase {
         try seed.save()
 
         let source = SpeedupPhotosSource(assets: [])
-        let backfill = PhotosPerceptualHashBackfill(source: source, batchSize: 10)
+        // One photo per batch: requests inside a batch run at once and may
+        // arrive in any order, batches are asked for newest first.
+        let backfill = PhotosPerceptualHashBackfill(source: source, batchSize: 1)
         let filled = try await backfill.run(container: container, shouldPause: { false })
         XCTAssertEqual(filled, 2)
         XCTAssertEqual(
