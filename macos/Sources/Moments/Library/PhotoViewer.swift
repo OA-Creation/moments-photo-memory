@@ -112,6 +112,7 @@ struct PhotoViewer: View {
     @State private var pageToken = UUID()
     @State private var swipeAxis = SwipeAxis.undecided
     @State private var lastSwipeStep: CGFloat = 0
+    @State private var swipeSpeed = ViewerSwipeSpeed()
     @State private var lastWheelPage = Date.distantPast
     @State private var isEditingInfo = false
     /// The postcard sheet is open over the viewer; keys and the wheel are its own.
@@ -1168,6 +1169,7 @@ struct PhotoViewer: View {
             swipeAxis = .undecided
             pageOffset = 0
             lastSwipeStep = 0
+            swipeSpeed = ViewerSwipeSpeed()
         }
         if swipeAxis == .undecided, event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
             swipeAxis = abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) ? .horizontal : .vertical
@@ -1179,7 +1181,9 @@ struct PhotoViewer: View {
             let next = pageOffset + fingers
             // Past the first or last photo the strip gives only a little.
             let pastEnd = (next < 0 && !hasNext) || (next > 0 && !hasPrevious)
-            pageOffset += pastEnd ? fingers * 0.3 : fingers
+            let step: CGFloat = pastEnd ? fingers * 0.3 : fingers
+            pageOffset += step
+            if step != 0 { swipeSpeed.add(step, at: event.timestamp) }
             if fingers != 0 { lastSwipeStep = fingers }
         }
         if event.phase.contains(.cancelled) {
@@ -1190,15 +1194,17 @@ struct PhotoViewer: View {
                 offset: pageOffset, width: areaSize.width, lastStep: lastSwipeStep,
                 hasPrevious: hasPrevious, hasNext: hasNext
             )
-            if direction == 0 { settleBack() } else { page(direction) }
+            let speed: CGFloat = swipeSpeed.speed(liftedAt: event.timestamp)
+            if direction == 0 { settleBack(speed: speed) } else { page(direction, speed: speed) }
         }
         return true
     }
 
     /// Slides to the neighbouring photo; false at either end. A page turn
-    /// still animating is finished first, so held arrow keys keep up.
+    /// still animating is finished first, so held arrow keys keep up. After a
+    /// swipe it goes on at the hand's `speed`.
     @discardableResult
-    private func page(_ direction: Int) -> Bool {
+    private func page(_ direction: Int, speed: CGFloat? = nil) -> Bool {
         finishPendingPage()
         guard neighbourID(direction) != nil else {
             settleBack()
@@ -1211,8 +1217,12 @@ struct PhotoViewer: View {
         pendingPage = direction
         let token = UUID()
         pageToken = token
-        withAnimation(Motion.move) {
-            pageOffset = direction > 0 ? -pageDistance : pageDistance
+        let target: CGFloat = direction > 0 ? -pageDistance : pageDistance
+        let animation: Animation = speed.map {
+            PageSlideMotion.turn(from: pageOffset, to: target, speed: $0)
+        } ?? Motion.move
+        withAnimation(animation) {
+            pageOffset = target
         } completion: {
             guard pageToken == token else { return }
             finishPendingPage()
@@ -1256,12 +1266,12 @@ struct PhotoViewer: View {
         }
     }
 
-    private func settleBack() {
+    private func settleBack(speed: CGFloat = 0) {
         guard pageOffset != 0 else { return }
         if reduceMotion {
             pageOffset = 0
         } else {
-            withAnimation(Motion.toss) { pageOffset = 0 }
+            withAnimation(PageSlideMotion.back(from: pageOffset, speed: speed)) { pageOffset = 0 }
         }
     }
 
