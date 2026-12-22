@@ -97,6 +97,13 @@ public final class SyncCoordinator {
     /// from being re-uploaded to this zone across relaunches.
     public private(set) var heldBackKeys: Set<SyncRecordKey>
     private var heldBackDirty = false
+    /// Everything this zone dropped that is still in the library.
+    public var droppedKeys: Set<SyncRecordKey> { heldBackKeys.union(droppedDuringFetch) }
+    /// Tells of a record the moment this zone drops it, before the fetch ends.
+    public var onDropped: ((SyncRecordKey) -> Void)?
+    /// For the shared zone: whether this person's own zone dropped `key`, so
+    /// another of their devices really deleted it.
+    public var ownZoneDropped: ((SyncRecordKey) -> Bool)?
     /// Persisted keys explicitly authorized for removal from the owner's `.shared` zone.
     public private(set) var authorizedZoneRemovals: Set<SyncRecordKey>
     private var authorizedZoneRemovalsDirty = false
@@ -576,8 +583,10 @@ public final class SyncCoordinator {
     /// Whether a deletion in the shared zone is this device taking a record
     /// it keeps out of the share: its own delete is still unanswered, or was
     /// withdrawn when the record was shared again. Nothing here goes with it.
+    /// Not when the own zone dropped it too: then it was really deleted.
     private func settleOwnDeletion(_ key: SyncRecordKey) -> Bool {
-        guard !isPhoneMode, space == .shared, state.hasBase(for: key), local.record(for: key) != nil else { return false }
+        guard !isPhoneMode, space == .shared, state.hasBase(for: key), local.record(for: key) != nil,
+              ownZoneDropped?(key) != true else { return false }
         if pending.pending(key)?.operation == .delete {
             maybeSentDeletes.remove(key)
             discardPending(key)
@@ -671,6 +680,11 @@ public final class SyncCoordinator {
                 if heldBackKeys.insert(key).inserted { heldBackDirty = true }
             }
         }
+    }
+
+    /// Whether this zone dropped `key` while the library kept it.
+    public func hasDropped(_ key: SyncRecordKey) -> Bool {
+        heldBackKeys.contains(key) || droppedDuringFetch.contains(key)
     }
 
     /// Releases holds on records that left this zone's scope or left the
@@ -2966,6 +2980,7 @@ public final class SyncCoordinator {
         setAsideKeys.remove(key)
         if let otherZonesHold, otherZonesHold(key), local.record(for: key) != nil {
             droppedDuringFetch.insert(key)
+            onDropped?(key)
             return
         }
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }

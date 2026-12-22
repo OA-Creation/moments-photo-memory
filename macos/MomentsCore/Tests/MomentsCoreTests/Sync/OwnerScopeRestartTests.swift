@@ -843,6 +843,69 @@ final class OwnerScopeRestartTests: XCTestCase {
         }
     }
 
+    /// Words really deleted on this person's other Mac while this one's own
+    /// deletion is unanswered. The own zone tells first and its deletion is
+    /// held back, before or after its fetch ends; the shared zone's then
+    /// counts, unshared or shared again, and nothing goes back up.
+    func testARealDeletionTheOwnZoneToldOfFirstLeavesTheLibrary() throws {
+        for snapshot in [false, true] {
+            for trips in [[], [trip.id]] as [Set<String>] {
+                for settled in [false, true] {
+                    for landed in [false, true] {
+                        server = InMemorySyncServer()
+                        let name = "snapshot \(snapshot), \(trips), settled \(settled), landed \(landed)"
+                        let device = try open([trip, photo, draft], folder: newFolder())
+                        let ownServer = InMemorySyncServer()
+                        let own = SyncCoordinator(accounts: device.coordinator.accounts,
+                                                  state: try SyncStateStore(folder: newFolder()),
+                                                  database: .privateDatabase, space: .own, local: device.local)
+                        let ownDriver = InMemorySyncDriver(coordinator: own, server: ownServer)
+                        let shared = device.coordinator
+                        shared.otherZonesHold = { [unowned own] in own.isInZone($0) }
+                        own.otherZonesHold = { [unowned shared] in shared.isInZone($0) }
+                        // Heard the moment it is dropped, as another engine does.
+                        var told: Set<SyncRecordKey> = []
+                        own.onDropped = { told.insert($0) }
+                        shared.ownZoneDropped = { [unowned own] in own.hasDropped($0) }
+                        own.reconcile(localRecords: [trip, photo, draft])
+                        ownDriver.sync()
+                        ownDriver.fetch()
+                        resolve(device, trips: [trip.id], snapshot: snapshot)
+                        device.driver.sync()
+                        device.driver.fetch()
+                        XCTAssertTrue(own.isInZone(draft.key) && shared.isInZone(draft.key), name)
+
+                        let sharedName = try XCTUnwrap(shared.state.baseRecordName(for: draft.key))
+                        let ownName = try XCTUnwrap(own.state.baseRecordName(for: draft.key))
+                        resolve(device, trips: [], snapshot: snapshot)
+                        for case let .delete(type, record, _) in shared.outgoingBatch() where landed {
+                            server.delete(type, recordName: record)
+                        }
+                        if !trips.isEmpty { resolve(device, trips: trips, snapshot: snapshot) }
+                        server.delete(.memory, recordName: sharedName)
+                        XCTAssertTrue(ownServer.delete(.memory, recordName: ownName), name)
+
+                        ownDriver.fetch()
+                        XCTAssertEqual(told, [draft.key], name)
+                        if settled { own.settleDroppedAfterFetch { _ in false } }
+                        XCTAssertEqual(own.droppedKeys, [draft.key], name)
+                        XCTAssertNotNil(device.local.record(for: draft.key), name)
+                        device.driver.fetch()
+                        XCTAssertNil(device.local.record(for: draft.key), name)
+                        for _ in 0..<2 {
+                            resolve(device, trips: trips, snapshot: snapshot)
+                            device.driver.sync()
+                        }
+                        XCTAssertNil(device.local.record(for: draft.key), name)
+                        XCTAssertFalse(inZone(draft.key), name)
+                        XCTAssertNotNil(device.local.record(for: trip.key), name)
+                        XCTAssertNotNil(device.local.record(for: photo.key), name)
+                    }
+                }
+            }
+        }
+    }
+
     /// The library lost words it had sent, the person's own zone brought
     /// them back, and they were changed. The shared zone's old copy comes
     /// last and never replaces the newer words.

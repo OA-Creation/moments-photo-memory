@@ -464,6 +464,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var owesPartnerTripsInvalidation = false
     private let externalOtherZoneHolds = OSAllocatedUnfairLock<(@Sendable (SyncSpace, SyncRecordKey) -> Bool)?>(initialState: nil)
     private let externalOtherZoneHoldsByZoneID = OSAllocatedUnfairLock<(@Sendable (CKRecordZone.ID, SyncRecordKey) -> Bool)?>(initialState: nil)
+    /// What the own zone dropped, for a shared zone in the other engine.
+    private var ownZoneDrops: OSAllocatedUnfairLock<Set<SyncRecordKey>>?
     private var onZoneMembershipChanged: (@Sendable (SyncSpace, Set<SyncRecordKey>) -> Void)?
     private var onZoneMembershipChangedByZone: (@Sendable (CKRecordZone.ID, ZoneSlotKind, Set<SyncRecordKey>) -> Void)?
     private(set) var fetchedBatches = 0
@@ -757,7 +759,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         Self.wireOtherZonesHold(
             for: builtSlots,
             externalZoneHolds: externalOtherZoneHoldsByZoneID,
-            externalSpaceHolds: externalOtherZoneHolds
+            externalSpaceHolds: externalOtherZoneHolds,
+            ownZoneDrops: ownZoneDrops
         )
     }
 
@@ -769,8 +772,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private static func wireOtherZonesHold(
         for slots: [ZoneSlot],
         externalZoneHolds: OSAllocatedUnfairLock<(@Sendable (CKRecordZone.ID, SyncRecordKey) -> Bool)?>,
-        externalSpaceHolds: OSAllocatedUnfairLock<(@Sendable (SyncSpace, SyncRecordKey) -> Bool)?>
+        externalSpaceHolds: OSAllocatedUnfairLock<(@Sendable (SyncSpace, SyncRecordKey) -> Bool)?>,
+        ownZoneDrops: OSAllocatedUnfairLock<Set<SyncRecordKey>>?
     ) {
+        let own = slots.first { $0.kind == .own }.map { WeakCoordinator($0.coordinator) }
+        own?.value?.onDropped = { key in ownZoneDrops?.withLock { _ = $0.insert(key) } }
         for slot in slots {
             let siblings = slots.filter { $0.zoneID != slot.zoneID }.map { WeakCoordinator($0.coordinator) }
             let zoneID = slot.zoneID
@@ -785,6 +791,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 let spaceChecker = externalSpaceHolds.withLock { $0 }
                 return spaceChecker?(space, key) ?? false
             }
+            guard space == .shared else { continue }
+            slot.coordinator.ownZoneDropped = { key in
+                if let own { return own.value?.hasDropped(key) == true }
+                return ownZoneDrops?.withLock { $0.contains(key) } ?? false
+            }
         }
     }
 
@@ -792,7 +803,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         Self.wireOtherZonesHold(
             for: slots,
             externalZoneHolds: externalOtherZoneHoldsByZoneID,
-            externalSpaceHolds: externalOtherZoneHolds
+            externalSpaceHolds: externalOtherZoneHolds,
+            ownZoneDrops: ownZoneDrops
         )
     }
 
@@ -1313,6 +1325,18 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         externalOtherZoneHoldsByZoneID.withLock { $0 = check }
     }
 
+    func setOwnZoneDrops(_ drops: OSAllocatedUnfairLock<Set<SyncRecordKey>>) {
+        ownZoneDrops = drops
+        refreshSiblingHolds()
+        for slot in slots { publishOwnZoneDrops(for: slot) }
+    }
+
+    private func publishOwnZoneDrops(for slot: ZoneSlot) {
+        guard slot.kind == .own, let ownZoneDrops else { return }
+        let dropped = slot.coordinator.droppedKeys
+        ownZoneDrops.withLock { $0 = dropped }
+    }
+
     func setZoneMembershipHandler(_ handler: (@Sendable (SyncSpace, Set<SyncRecordKey>) -> Void)?) {
         onZoneMembershipChanged = handler
         for slot in slots {
@@ -1328,6 +1352,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func notifyZoneMembership(for slot: ZoneSlot) {
+        publishOwnZoneDrops(for: slot)
         guard onZoneMembershipChanged != nil || onZoneMembershipChangedByZone != nil else { return }
         let keys = Set(slot.state.allBaseKeys())
         onZoneMembershipChanged?(slot.space, keys)
