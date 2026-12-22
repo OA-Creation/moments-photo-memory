@@ -170,6 +170,18 @@ private struct RecentPageContent: View {
                     .accessibilityIdentifier("recent.people.filter.open")
                 }
             }
+            if let ritualOverlay {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button(String(localized: "Time Capsules", table: "Recent"), systemImage: "envelope", action: ritualOverlay.onOpenCapsuleList)
+                            .accessibilityIdentifier("recent.more.capsules")
+                    } label: {
+                        Image(systemName: "ellipsis")
+                    }
+                    .accessibilityLabel("More")
+                    .accessibilityIdentifier("recent.more")
+                }
+            }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let inbox = shareInbox, !inbox.heldBatchIDs.isEmpty {
@@ -348,8 +360,7 @@ private struct RecentPageContent: View {
                     ritualOverlay?.daysCapsuleView()
                     ritualOverlay?.todayCardView(kind: todayKind, reduceMotion: reduceMotion)
                     dailyPreviewSection(partnerName: partnerName)
-                    ritualOverlay?.capsulesSectionView()
-                    let hasRitualContent = todayKind != nil || !(ritualOverlay?.timeCapsules.isEmpty ?? true)
+                    let hasRitualContent = todayKind != nil
                     if (!daily.isDailyCirclesEnabled || daily.moments.isEmpty) && !hasRitualContent {
                         PaperEmptyState(
                             symbol: "clock",
@@ -382,7 +393,6 @@ private struct RecentPageContent: View {
                         if !feed.updates.isEmpty {
                             whatsNewSection(updates: feed.updates, partnerName: partnerName)
                         }
-                        ritualOverlay?.capsulesSectionView()
                         if !feed.unwritten.isEmpty {
                             unwrittenSection(chapters: feed.unwritten)
                         }
@@ -414,7 +424,7 @@ private struct RecentPageContent: View {
         livePhotoIDs: Set<String>
     ) -> some View {
         let todayKind = activeTodayCardKind(todaySlot: todaySlot)
-        let hasTodayOrCapsules = todayKind != nil || !(ritualOverlay?.timeCapsules.isEmpty ?? true)
+        let hasTodayCard = todayKind != nil
         return ScrollViewReader { (proxy: ScrollViewProxy) in
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
@@ -441,14 +451,13 @@ private struct RecentPageContent: View {
                     if !feed.updates.isEmpty {
                         whatsNewSection(updates: feed.updates, partnerName: partnerName)
                     }
-                    ritualOverlay?.capsulesSectionView()
                     if !feed.unwritten.isEmpty {
                         unwrittenSection(chapters: feed.unwritten)
                     }
 
                     localPhotosSection(
                         feed: feed,
-                        hasTodayCard: hasTodayOrCapsules,
+                        hasTodayCard: hasTodayCard,
                         dayGroups: dayGroups,
                         videoPhotoIDs: videoPhotoIDs,
                         videoDurationsByPhotoID: videoDurationsByPhotoID,

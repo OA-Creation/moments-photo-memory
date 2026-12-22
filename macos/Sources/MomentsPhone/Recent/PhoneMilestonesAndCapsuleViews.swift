@@ -248,15 +248,14 @@ enum PhoneCoupleRitualsStore {
 // MARK: - Overlay Host (Mounted ONLY when CoupleRitualsFlag.isEnabled == true)
 
 enum PhoneRecentRitualSheet: Identifiable {
-    case importantDays, sealCapsule(PhoneTimeCapsuleItem?), readCapsule([PhoneTimeCapsuleItem])
-    var id: String { switch self { case .importantDays: "importantDays"; case let .sealCapsule(c): "seal.\(c?.id ?? "new")"; case let .readCapsule(l): "read.\(l.first?.id ?? "")" } }
+    case importantDays, capsuleList, sealCapsule(PhoneTimeCapsuleItem?), readCapsule([PhoneTimeCapsuleItem])
+    var id: String { switch self { case .importantDays: "importantDays"; case .capsuleList: "capsuleList"; case let .sealCapsule(c): "seal.\(c?.id ?? "new")"; case let .readCapsule(l): "read.\(l.first?.id ?? "")" } }
 }
 
 struct PhoneRecentRitualOverlay {
-    let referenceDate: Date
     let daysTogetherSnapshot: DaysTogetherSnapshot?; let dueCapsule: PhoneTimeCapsuleItem?; let anniversaryToday: (title: String, yearCount: Int?)?
-    let timeCapsules: [PhoneTimeCapsuleItem]; let openedCapsuleIDs: Set<String>; let dismissedRitualKinds: Set<TodayCardKind>
-    let onOpenImportantDays, onComposeCapsule: () -> Void; let onRetractCapsule, onOpenCapsule: (PhoneTimeCapsuleItem) -> Void
+    let dismissedRitualKinds: Set<TodayCardKind>
+    let onOpenImportantDays, onOpenCapsuleList: () -> Void; let onOpenCapsule: (PhoneTimeCapsuleItem) -> Void
     let onDismissRitualCard: (TodayCardKind) -> Void
 
     @ViewBuilder func daysCapsuleView() -> some View {
@@ -271,9 +270,6 @@ struct PhoneRecentRitualOverlay {
             PhoneRecentTodayRitualCard(content: .anniversary(title: anniv.title, yearCount: anniv.yearCount), onAction: onOpenImportantDays, onDismiss: { withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) { onDismissRitualCard(.anniversaryToday) } })
                 .padding(.horizontal, PhoneMetrics.screenInset).transition(transition)
         }
-    }
-    @ViewBuilder func capsulesSectionView() -> some View {
-        PhoneTimeCapsulesSection(capsules: timeCapsules, openedIDs: openedCapsuleIDs, now: referenceDate, onCompose: onComposeCapsule, onRetract: onRetractCapsule, onOpen: onOpenCapsule)
     }
 }
 
@@ -290,7 +286,9 @@ struct PhoneRecentRitualsHost<Content: View>: View {
     }
     @State private var milestones: [PhoneMilestoneItem] = []; @State private var capsules: [PhoneTimeCapsuleItem] = []
     @State private var openedIDs: Set<String> = []; @State private var dismissedKinds: Set<TodayCardKind> = []
-    @State private var activeSheet: PhoneRecentRitualSheet?; @State private var hasLoaded = false; @State private var clockTick = 0
+    /// `nestedSheet` sits on top of the capsule list and returns to it when closed.
+    @State private var activeSheet: PhoneRecentRitualSheet?; @State private var nestedSheet: PhoneRecentRitualSheet?; @State private var pendingChapterID: String?
+    @State private var hasLoaded = false; @State private var clockTick = 0
 
     init(store: (any PhoneCoupleRitualsStoring)? = nil, nowProvider: @escaping () -> Date = { .now }, onOpenChapter: @escaping (String) -> Void, @ViewBuilder content: @escaping (PhoneRecentRitualOverlay) -> Content) {
         self.onOpenChapter = onOpenChapter; self.nowProvider = nowProvider; self.content = content
@@ -300,10 +298,9 @@ struct PhoneRecentRitualsHost<Content: View>: View {
         let _ = clockTick; let now = nowProvider()
         let snapshot = PhoneCoupleRitualsStore.daysTogetherSnapshot(in: milestones, now: now, calendar: calendar)
         let overlay = PhoneRecentRitualOverlay(
-            referenceDate: now,
             daysTogetherSnapshot: snapshot, dueCapsule: PhoneCoupleRitualsStore.dueCapsules(in: capsules, openedIDs: openedIDs, now: now, calendar: calendar).first,
-            anniversaryToday: PhoneCoupleRitualsStore.anniversaryToday(in: milestones, now: now, calendar: calendar), timeCapsules: capsules, openedCapsuleIDs: openedIDs, dismissedRitualKinds: dismissedKinds,
-            onOpenImportantDays: { activeSheet = .importantDays }, onComposeCapsule: { activeSheet = .sealCapsule(nil) }, onRetractCapsule: { activeSheet = .sealCapsule($0) },
+            anniversaryToday: PhoneCoupleRitualsStore.anniversaryToday(in: milestones, now: now, calendar: calendar), dismissedRitualKinds: dismissedKinds,
+            onOpenImportantDays: { activeSheet = .importantDays }, onOpenCapsuleList: { activeSheet = .capsuleList },
             onOpenCapsule: { openCapsule($0) }, onDismissRitualCard: { k in store.dismissTodayCard(k, now: nowProvider(), calendar: calendar); dismissedKinds.insert(k) }
         )
         content(overlay)
@@ -314,24 +311,39 @@ struct PhoneRecentRitualsHost<Content: View>: View {
             .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in clockTick &+= 1; reload() }
             .onReceive(NotificationCenter.default.publisher(for: .libraryDecisionChanged)) { n in if (n.object as? String) == PhoneCoupleRitualsStore.openedCapsulesKey { openedIDs = store.openedCapsuleIDs() } }
             .sheet(item: $activeSheet) { sheet in
-                switch sheet {
-                case .importantDays: PhoneImportantDaysSheet(milestones: milestones, store: store, onMutated: reload)
-                case let .sealCapsule(editing): PhoneTimeCapsuleSealSheet(editingCapsule: editing, coupleStartDay: snapshot?.startDay, store: store, onMutated: reload)
-                case let .readCapsule(letters): PhoneTimeCapsuleReadSheet(letters: letters, myName: AuthorNames.label(isOwn: true, myName: storedMyName, partnerName: storedPartnerName), partnerName: AuthorNames.label(isOwn: false, myName: storedMyName, partnerName: storedPartnerName), onOpenChapter: onOpenChapter)
+                if case .capsuleList = sheet {
+                    PhoneTimeCapsuleListSheet(capsules: capsules, openedIDs: openedIDs, now: now, onCompose: { nestedSheet = .sealCapsule(nil) }, onRetract: { nestedSheet = .sealCapsule($0) }, onOpen: { openCapsule($0, fromList: true) })
+                        .sheet(item: $nestedSheet, onDismiss: openPendingChapter) { ritualSheet($0, startDay: snapshot?.startDay) { pendingChapterID = $0 } }
+                } else {
+                    ritualSheet(sheet, startDay: snapshot?.startDay, onOpenChapter: onOpenChapter)
                 }
             }
     }
+    @ViewBuilder private func ritualSheet(_ sheet: PhoneRecentRitualSheet, startDay: CalendarDay?, onOpenChapter: @escaping (String) -> Void) -> some View {
+        switch sheet {
+        case .importantDays: PhoneImportantDaysSheet(milestones: milestones, store: store, onMutated: reload)
+        case .capsuleList: EmptyView()
+        case let .sealCapsule(editing): PhoneTimeCapsuleSealSheet(editingCapsule: editing, coupleStartDay: startDay, store: store, onMutated: reload)
+        case let .readCapsule(letters): PhoneTimeCapsuleReadSheet(letters: letters, myName: AuthorNames.label(isOwn: true, myName: storedMyName, partnerName: storedPartnerName), partnerName: AuthorNames.label(isOwn: false, myName: storedMyName, partnerName: storedPartnerName), onOpenChapter: onOpenChapter)
+        }
+    }
+    /// A chapter link in a letter read from the list closes the list too.
+    private func openPendingChapter() {
+        guard let id = pendingChapterID else { return }
+        pendingChapterID = nil; activeSheet = nil; onOpenChapter(id)
+    }
     private func reload() { let now = nowProvider(); milestones = store.loadMilestones(); capsules = store.loadCapsules(now: now, calendar: calendar); openedIDs = store.openedCapsuleIDs(); dismissedKinds = store.dismissedTodayRitualKinds(now: now, calendar: calendar) }
-    private func openCapsule(_ c: PhoneTimeCapsuleItem) {
+    private func openCapsule(_ c: PhoneTimeCapsuleItem, fromList: Bool = false) {
         let now = nowProvider()
         let current = store.loadCapsules(now: now, calendar: calendar)
         guard let target = current.first(where: { $0.id == c.id }) else { return }
         let letters = PhoneCoupleRitualsStore.unlockedLettersToOpen(for: target, in: current, openedIDs: openedIDs, now: now, calendar: calendar)
-        guard !letters.isEmpty else { return }; openedIDs = store.markCapsulesOpened(letters.map(\.id)); activeSheet = .readCapsule(letters)
+        guard !letters.isEmpty else { return }; openedIDs = store.markCapsulesOpened(letters.map(\.id))
+        if fromList { nestedSheet = .readCapsule(letters) } else { activeSheet = .readCapsule(letters) }
     }
 }
 
-// MARK: - Recent Page Days Capsule, Today Ritual Card & Capsules Section
+// MARK: - Recent Page Days Capsule & Today Ritual Card
 
 struct PhoneDaysTogetherCapsule: View {
     let snapshot: DaysTogetherSnapshot?; let onOpen: () -> Void
@@ -396,71 +408,6 @@ struct PhoneRecentTodayRitualCard: View {
                 ritualPillButton(actionTitle, prominent: true, id: actionID, action: onAction)
             }
         }.phoneCard(padding: 14).accessibilityElement(children: .contain).accessibilityIdentifier(cardID)
-    }
-}
-
-struct PhoneTimeCapsulesSection: View {
-    let capsules: [PhoneTimeCapsuleItem]; let openedIDs: Set<String>; var now: Date = .now
-    let onCompose: () -> Void; let onRetract, onOpen: (PhoneTimeCapsuleItem) -> Void
-    @Environment(\.locale) private var locale; @Environment(\.calendar) private var calendar
-    private var ordered: [PhoneTimeCapsuleItem] {
-        capsules.sorted { l, r in
-            func rank(_ s: TimeCapsuleState) -> Int { switch s { case .readyToOpen: 0; case .sealed: 1; case .opened: 2; case .notSealed: 3 } }
-            let a = rank(PhoneCoupleRitualsStore.capsuleState(for: l, openedIDs: openedIDs, now: now, calendar: calendar)), b = rank(PhoneCoupleRitualsStore.capsuleState(for: r, openedIDs: openedIDs, now: now, calendar: calendar))
-            return a != b ? a < b : l.unlockDayKey < r.unlockDayKey
-        }
-    }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("Time Capsules", tableName: "Recent").font(.footnote.weight(.medium)).foregroundStyle(Paper.muted).accessibilityAddTraits(.isHeader).accessibilityIdentifier("recent.capsules.heading")
-                Spacer(minLength: 8)
-                Button(action: onCompose) { Text("Seal in a time capsule…", tableName: "Recent").font(.footnote.weight(.medium)).foregroundStyle(Paper.accent) }.buttonStyle(.plain).accessibilityIdentifier("recent.capsules.compose")
-            }.padding(.horizontal, PhoneMetrics.textInset)
-            VStack(spacing: 0) {
-                if ordered.isEmpty {
-                    Button(action: onCompose) {
-                        HStack(spacing: 12) {
-                            Image(systemName: "envelope").foregroundStyle(Paper.accent).accessibilityHidden(true)
-                            Text("Seal a letter to open together on a future date.", tableName: "Recent").font(.subheadline).foregroundStyle(Paper.muted).frame(maxWidth: .infinity, alignment: .leading)
-                            Image(systemName: "chevron.forward").font(.caption2.weight(.semibold)).foregroundStyle(Paper.muted).accessibilityHidden(true)
-                        }.padding(.horizontal, 14).padding(.vertical, 14).contentShape(Rectangle())
-                    }.buttonStyle(RecentRowPressStyle()).accessibilityIdentifier("recent.capsules.emptyCompose")
-                } else {
-                    ForEach(Array(ordered.enumerated()), id: \.element.id) { i, cap in
-                        if i > 0 { Rectangle().fill(Paper.line).frame(height: 0.5).padding(.horizontal, 14).accessibilityHidden(true) }
-                        capsuleRow(cap)
-                    }
-                }
-            }.phoneCard(padding: 0).padding(.horizontal, PhoneMetrics.screenInset).accessibilityElement(children: .contain).accessibilityIdentifier("recent.capsules")
-        }
-    }
-    @ViewBuilder private func capsuleRow(_ c: PhoneTimeCapsuleItem) -> some View {
-        let state = PhoneCoupleRitualsStore.capsuleState(for: c, openedIDs: openedIDs, now: now, calendar: calendar)
-        let raw = c.title?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = raw?.isEmpty == false ? raw! : String(localized: "Letter to the future", table: "Recent")
-        let unlock = PhoneCoupleRitualsStore.parseDayKey(c.unlockDayKey).map { PhoneCoupleRitualsStore.displayDate($0, locale: locale) } ?? c.unlockDayKey
-        let isOpened: Bool = if case .opened = state { true } else { false }
-        HStack(spacing: 12) {
-            Image(systemName: isOpened ? "envelope.open" : "envelope").foregroundStyle(isOpened ? Paper.positive : Paper.accent).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(Paper.ink).lineLimit(1)
-                switch state {
-                case let .sealed(d, canUndo, _, _):
-                    let base = String(localized: "Opens \(unlock) · \(d) days left", table: "Recent")
-                    Text(canUndo ? String(localized: "\(base) · Editable within 24 hours", table: "Recent") : base).font(.caption.monospacedDigit()).foregroundStyle(Paper.muted)
-                case .readyToOpen: Text("Ready to open today", tableName: "Recent").font(.caption).foregroundStyle(Paper.accent)
-                case .opened: Text(String(localized: "Opened · \(unlock)", table: "Recent")).font(.caption).foregroundStyle(Paper.positive)
-                case .notSealed: EmptyView()
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            switch state {
-            case let .sealed(_, canUndo, _, _): if canUndo { ritualPillButton(String(localized: "Retract & edit", table: "Recent"), foreground: Paper.accent, id: "recent.capsule.retract.\(c.id)") { onRetract(c) } }
-            case .readyToOpen: ritualPillButton(String(localized: "Open"), prominent: true, id: "recent.capsule.open.\(c.id)") { onOpen(c) }
-            case .opened: ritualPillButton(String(localized: "Read", table: "Recent"), id: "recent.capsule.read.\(c.id)") { onOpen(c) }
-            case .notSealed: EmptyView()
-            }
-        }.padding(.horizontal, 14).padding(.vertical, 12)
     }
 }
 
@@ -605,6 +552,76 @@ struct PhoneImportantDaysSheet: View {
                     }
             }.padding(.horizontal, 16).padding(.vertical, 12).phoneGroup()
         }
+    }
+}
+
+struct PhoneTimeCapsuleListSheet: View {
+    let capsules: [PhoneTimeCapsuleItem]; let openedIDs: Set<String>; let now: Date
+    let onCompose: () -> Void; let onRetract, onOpen: (PhoneTimeCapsuleItem) -> Void
+    @Environment(\.dismiss) private var dismiss; @Environment(\.locale) private var locale; @Environment(\.calendar) private var calendar
+    private var ordered: [PhoneTimeCapsuleItem] {
+        capsules.sorted { l, r in
+            func rank(_ s: TimeCapsuleState) -> Int { switch s { case .readyToOpen: 0; case .sealed: 1; case .opened: 2; case .notSealed: 3 } }
+            let a = rank(PhoneCoupleRitualsStore.capsuleState(for: l, openedIDs: openedIDs, now: now, calendar: calendar)), b = rank(PhoneCoupleRitualsStore.capsuleState(for: r, openedIDs: openedIDs, now: now, calendar: calendar))
+            return a != b ? a < b : l.unlockDayKey < r.unlockDayKey
+        }
+    }
+    var body: some View {
+        PhoneNavigationSheet {
+            PhoneSheetPage {
+                VStack(spacing: 0) {
+                    if ordered.isEmpty {
+                        Button(action: onCompose) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "envelope").foregroundStyle(Paper.accent).accessibilityHidden(true)
+                                Text("Seal a letter to open together on a future date.", tableName: "Recent").font(.subheadline).foregroundStyle(Paper.muted).frame(maxWidth: .infinity, alignment: .leading)
+                                Image(systemName: "chevron.forward").font(.caption2.weight(.semibold)).foregroundStyle(Paper.muted).accessibilityHidden(true)
+                            }.padding(.horizontal, 14).padding(.vertical, 14).contentShape(Rectangle())
+                        }.buttonStyle(RecentRowPressStyle()).accessibilityIdentifier("recent.capsules.emptyCompose")
+                    } else {
+                        ForEach(Array(ordered.enumerated()), id: \.element.id) { i, cap in
+                            if i > 0 { Rectangle().fill(Paper.line).frame(height: 0.5).padding(.horizontal, 14).accessibilityHidden(true) }
+                            capsuleRow(cap)
+                        }
+                    }
+                }.phoneGroup().accessibilityElement(children: .contain).accessibilityIdentifier("recent.capsules")
+            }
+            .navigationTitle(Text("Time Capsules", tableName: "Recent"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() }.accessibilityIdentifier("capsules.list.close") }
+                ToolbarItem(placement: .primaryAction) {
+                    Button(action: onCompose) { Image(systemName: "plus").font(.body.weight(.semibold)) }
+                        .accessibilityLabel(String(localized: "Seal in a time capsule…", table: "Recent")).accessibilityIdentifier("recent.capsules.compose")
+                }
+            }
+        }.presentationDetents([.large]).accessibilityIdentifier("capsules.list.sheet")
+    }
+    @ViewBuilder private func capsuleRow(_ c: PhoneTimeCapsuleItem) -> some View {
+        let state = PhoneCoupleRitualsStore.capsuleState(for: c, openedIDs: openedIDs, now: now, calendar: calendar)
+        let raw = c.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let label = raw?.isEmpty == false ? raw! : String(localized: "Letter to the future", table: "Recent")
+        let unlock = PhoneCoupleRitualsStore.parseDayKey(c.unlockDayKey).map { PhoneCoupleRitualsStore.displayDate($0, locale: locale) } ?? c.unlockDayKey
+        let isOpened: Bool = if case .opened = state { true } else { false }
+        HStack(spacing: 12) {
+            Image(systemName: isOpened ? "envelope.open" : "envelope").foregroundStyle(isOpened ? Paper.positive : Paper.accent).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(Paper.ink).lineLimit(1)
+                switch state {
+                case let .sealed(d, canUndo, _, _):
+                    let base = String(localized: "Opens \(unlock) · \(d) days left", table: "Recent")
+                    Text(canUndo ? String(localized: "\(base) · Editable within 24 hours", table: "Recent") : base).font(.caption.monospacedDigit()).foregroundStyle(Paper.muted)
+                case .readyToOpen: Text("Ready to open today", tableName: "Recent").font(.caption).foregroundStyle(Paper.accent)
+                case .opened: Text(String(localized: "Opened · \(unlock)", table: "Recent")).font(.caption).foregroundStyle(Paper.positive)
+                case .notSealed: EmptyView()
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            switch state {
+            case let .sealed(_, canUndo, _, _): if canUndo { ritualPillButton(String(localized: "Retract & edit", table: "Recent"), foreground: Paper.accent, id: "recent.capsule.retract.\(c.id)") { onRetract(c) } }
+            case .readyToOpen: ritualPillButton(String(localized: "Open"), prominent: true, id: "recent.capsule.open.\(c.id)") { onOpen(c) }
+            case .opened: ritualPillButton(String(localized: "Read", table: "Recent"), id: "recent.capsule.read.\(c.id)") { onOpen(c) }
+            case .notSealed: EmptyView()
+            }
+        }.padding(.horizontal, 14).padding(.vertical, 12)
     }
 }
 

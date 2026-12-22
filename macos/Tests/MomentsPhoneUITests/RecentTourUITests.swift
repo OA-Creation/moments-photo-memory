@@ -139,22 +139,28 @@ final class RecentTourUITests: PhoneTourCase {
             } else {
                 missing("13", "最近（拆封时光胶囊）", "「最近」今天卡缺少到期时光胶囊「拆封」按钮")
             }
-            for _ in 0..<5 {
-                if let retract = find("recent.capsule.retract.seed-sealed", timeout: 1), retract.isHittable {
-                    retract.tap()
-                    break
-                }
-                app.swipeUp()
+            if let more = find("recent.more", timeout: 4) {
+                more.tap()
+                shot("20", "最近（⋯ 菜单）", when: "recent.more.capsules", else: "点「⋯」没弹出菜单")
+                find("recent.more.capsules", timeout: 3)?.tap()
+                shot("19", "最近（时光胶囊列表）", when: "capsules.list.sheet", else: "菜单里点「时光胶囊」没打开列表")
+            } else {
+                missing("19", "最近（时光胶囊列表）", "「最近」右上角缺少「⋯」按钮")
+                missing("20", "最近（⋯ 菜单）", "「最近」右上角缺少「⋯」按钮")
             }
+            find("recent.capsule.retract.seed-sealed", timeout: 4)?.tap()
             shot("14", "最近（封进时光胶囊）", when: "capsule.seal.sheet", else: "点 24 小时撤回修改没打开时光胶囊封存面板")
             if let close = find("capsule.seal.close", timeout: 3) {
                 close.tap()
             }
+            find("capsules.list.close", timeout: 3)?.tap()
         } else {
             missing("11", "最近（天数一行与到期胶囊）", "底栏没有「最近」")
             missing("12", "最近（重要日子）", "底栏没有「最近」")
             missing("13", "最近（拆封时光胶囊）", "底栏没有「最近」")
             missing("14", "最近（封进时光胶囊）", "底栏没有「最近」")
+            missing("19", "最近（时光胶囊列表）", "底栏没有「最近」")
+            missing("20", "最近（⋯ 菜单）", "底栏没有「最近」")
         }
 
         // V14-7b: Recent partner voice memory row with waveform chip + duration + transcript preview.
