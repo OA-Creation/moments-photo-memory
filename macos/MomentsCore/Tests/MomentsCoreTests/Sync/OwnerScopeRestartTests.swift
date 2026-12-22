@@ -634,25 +634,81 @@ final class OwnerScopeRestartTests: XCTestCase {
     }
 
     /// Sent, but the app quit before the library was saved: the zone holds
-    /// the only copy, so the fetch brings it back.
+    /// the only copy, so it comes back, whether the fetch or the first pass
+    /// comes first. Once back, it leaves the zone if its trip did.
     func testWordsTheLibraryNeverSavedComeBackFromTheZone() throws {
         for snapshot in [false, true] {
-            server = InMemorySyncServer()
-            let device = try open([trip, photo], folder: newFolder())
-            resolve(device, trips: [trip.id], snapshot: snapshot)
-            device.driver.sync()
-            try device.coordinator.flush(force: true)
-            device.edit(draft)
-            XCTAssertEqual(land(device).count, 1)
-            let again = try open([trip, photo], folder: device.folder)
-            let fetches = driver(for: again, token: device.driver.token)
-            fetches.fetch()
-            for _ in 0..<2 {
-                resolve(again, trips: [trip.id], snapshot: snapshot)
-                fetches.sync()
+            for fetchFirst in [false, true] {
+                for trips in [[], [trip.id]] as [Set<String>] {
+                    server = InMemorySyncServer()
+                    let name = "snapshot \(snapshot), fetch first \(fetchFirst), \(trips)"
+                    let device = try open([trip, photo], folder: newFolder())
+                    resolve(device, trips: [trip.id], snapshot: snapshot)
+                    device.driver.sync()
+                    try device.coordinator.flush(force: true)
+                    device.edit(draft)
+                    XCTAssertEqual(land(device).count, 1, name)
+                    let again = try open([trip, photo], folder: device.folder)
+                    let fetches = driver(for: again, token: device.driver.token)
+                    if fetchFirst {
+                        fetches.fetch()
+                    } else {
+                        // The pass, then the checks by name, then the fetch.
+                        resolve(again, trips: trips, snapshot: snapshot)
+                        fetches.send()
+                    }
+                    for _ in 0..<3 {
+                        fetches.sync()
+                        resolve(again, trips: trips, snapshot: snapshot)
+                    }
+                    XCTAssertEqual(again.text(of: draft.id), "first", name)
+                    fetches.sync()
+                    XCTAssertEqual(inZone(draft.key), !trips.isEmpty, name)
+                }
             }
-            XCTAssertEqual(again.text(of: draft.id), "first", "snapshot \(snapshot)")
-            XCTAssertTrue(inZone(draft.key), "snapshot \(snapshot)")
+        }
+    }
+
+    /// A merge kept the other Mac's words as an earlier version and sent
+    /// them, but the library save failed and the app quit.
+    func testKeptWordsOfAMergeTheLibraryNeverSavedAreNotLost() throws {
+        for snapshot in [false, true] {
+            for passFirst in [false, true] {
+                server = InMemorySyncServer()
+                let name = "snapshot \(snapshot), pass first \(passFirst)"
+                let theirWords = "from the other Mac"
+                let device = try open([trip, photo, draft], folder: newFolder())
+                resolve(device, trips: [trip.id], snapshot: snapshot)
+                device.driver.sync()
+                device.driver.fetch()
+                try device.coordinator.flush(force: true)
+                for case let .saved(row, record, fields) in server.changes(since: 0)?.changes ?? [] where row.type == .memory {
+                    var theirs = row
+                    theirs.fields["text"] = .string(theirWords)
+                    theirs.fields["updatedAt"] = .date(F.at(100))
+                    guard case .saved? = server.save(theirs, recordName: record, systemFields: fields)
+                    else { return XCTFail("The server should store the edit, \(name)") }
+                }
+                device.edit(F.memory(draft.id, media: photo.id, text: "mine later", at: 200))
+                try device.coordinator.flush(force: true)
+                let onDisk = Array(device.local.records.values)
+                let token = device.driver.token
+                device.driver.fetch()
+                XCTAssertFalse(land(device).isEmpty, name)
+                XCTAssertTrue(server.records(of: .memoryRevision).contains { $0.string("text") == theirWords }, name)
+
+                let again = try open(onDisk, folder: device.folder)
+                let fetches = driver(for: again, token: token)
+                if passFirst {
+                    resolve(again, trips: [trip.id], snapshot: snapshot)
+                    fetches.send()
+                }
+                for _ in 0..<2 {
+                    fetches.sync()
+                    resolve(again, trips: [trip.id], snapshot: snapshot)
+                }
+                XCTAssertTrue(again.local.records.values.contains { $0.string("text") == theirWords }, name)
+            }
         }
     }
 

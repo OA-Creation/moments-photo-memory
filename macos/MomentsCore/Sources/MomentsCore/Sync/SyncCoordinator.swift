@@ -353,6 +353,9 @@ public final class SyncCoordinator {
     private var firstSaves: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
     // What `first-saves.json` holds, so a restart still knows what was sent.
     private var writtenFirstSaves: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
+    // First saves the library had lost, brought back by a fetch after a scope
+    // pass. That pass could not place them, so the next one compares them.
+    private var recoveredFirstSaves = Set<SyncRecordKey>()
     // A read started before a zone-only removal can finish after it. Keep
     // the removed versions for this session, separate from durable work.
     private struct RemovedWrite {
@@ -589,6 +592,7 @@ public final class SyncCoordinator {
 
     func removeAllPending() {
         firstSaves.removeAll()
+        recoveredFirstSaves.removeAll()
         removedWrites.removeAll()
         if let removalWriter {
             removalWriter.resetRemovalEvidence()
@@ -1430,15 +1434,19 @@ public final class SyncCoordinator {
             return
         }
         restoringKeys = nil
-        let oldScope = scopeKeys ?? initialScope(newKeys: keys)
+        let oldScope = (scopeKeys ?? initialScope(newKeys: keys)).union(recoveredFirstSaves)
+        recoveredFirstSaves.removeAll()
         let unplaced = (sharedKeys ?? []).subtracting(oldScope).filter { state.hasBase(for: $0) }
         if ownerShare, scopeKeys == nil {
             // A save sent before this launch was in no scope this session
             // knows, so the diff below cannot find it. A queued delete
             // already takes it out, and so does a version fetched since.
+            // With neither the record nor its queued save, the library may
+            // never have been saved: the next fetch brings the copy back.
             for (key, sent) in firstSaves
             where !keys.contains(key) && !isIgnored(key) && !state.hasBase(for: key)
-                && pending.pending(key)?.operation != .delete {
+                && pending.pending(key)?.operation != .delete
+                && (local.record(for: key) != nil || pending.hasPendingSave(key)) {
                 discardPending(key)
                 exitedSaves[key] = sent
             }
@@ -2867,6 +2875,10 @@ public final class SyncCoordinator {
             // The local store could not take it. Forget the server version,
             // or the next reconcile would read the gap as a local delete.
             state.removeBase(key)
+        } else if ownerShare, base == nil, scopeKeys?.contains(key) == false,
+                  firstSaves[key]?.matches(anchor: anchorKeys(of: server).first,
+                                           digest: Self.comparableDigest(SyncSchema.sanitized(server))) == true {
+            recoveredFirstSaves.insert(key)
         }
         return nil
     }
