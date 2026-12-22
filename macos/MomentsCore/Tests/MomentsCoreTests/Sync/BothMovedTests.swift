@@ -11,6 +11,8 @@ final class BothMovedTests: XCTestCase {
     private let secret = F.trip("secret"), apart = F.trip("apart")
     private let photo = F.media("photo", trip: "old")
     private let words = F.memory("words", media: "photo", text: "private", at: 210)
+    private let lone = F.media("photo", trip: "apart"), draft = F.memory("draft", media: "photo", text: "first")
+    private let edit = F.memory("draft", media: "photo", text: "edited here", at: 210)
     private let shared: Set<String> = ["old", "next", "third"]
     private var trips: [SyncRecord] { [old, next, third, secret, apart] }
 
@@ -182,7 +184,6 @@ final class BothMovedTests: XCTestCase {
     /// shared photo.
     func testAcknowledgedWordsStayOutOfTheShare() throws {
         let hidden = F.media("hidden", trip: secret.id), other = F.media("other", trip: next.id)
-        let draft = F.memory("draft", media: photo.id, text: "first")
         try eachOrder { order, snapshot, name in
             let first = try synced(trips + [photo, hidden, other, draft], snapshot: snapshot)
             try changeElsewhere(draft.key) { $0["mediaID"] = .reference(other.id); $0["updatedAt"] = .date(F.at(100)) }
@@ -347,7 +348,6 @@ final class BothMovedTests: XCTestCase {
 
     /// What else changed elsewhere still comes in, and no words are lost.
     func testOtherChangesStillComeIn() throws {
-        let draft = F.memory("draft", media: photo.id, text: "first")
         try eachMode { snapshot in
             let first = try synced(trips + [photo, draft], snapshot: snapshot)
             try changeElsewhere(photo.key) {
@@ -370,74 +370,73 @@ final class BothMovedTests: XCTestCase {
 
     /// Both zones bring the move made elsewhere into one library.
     func testTheOwnZoneDoesNotBringItBackEither() throws {
-        for ownFirst in [false, true] {
-            try eachMode { snapshot in
-                let name = "own first \(ownFirst), snapshot \(snapshot)"
-                let device = try synced(trips + [photo], snapshot: snapshot)
-                let own = try openOwn(device.local, trips: shared)
-                let ownDriver = InMemorySyncDriver(coordinator: own, server: ownServer)
-                func pass() {
-                    resolve(device, trips: shared, snapshot: snapshot)
-                    own.reconcile(localRecords: rows(of: device))
-                }
+        try eachArrival { ownFirst, snapshot, name in
+            let device = try synced(trips + [photo], snapshot: snapshot)
+            let own = try openOwn(device.local, trips: shared)
+            let ownDriver = InMemorySyncDriver(coordinator: own, server: ownServer)
+            func pass() {
+                resolve(device, trips: shared, snapshot: snapshot)
+                own.reconcile(localRecords: rows(of: device))
+            }
+            pass()
+            ownDriver.sync()
+            for zone in [server!, ownServer!] {
+                try changeElsewhere(photo.key, in: zone) { $0 = self.moved($0, to: self.next.id, at: 300) }
+            }
+            device.local.write(moved(photo, to: secret.id, at: 200))
+            device.local.write(words)
+            if ownFirst { ownDriver.fetch(); device.driver.fetch() } else { device.driver.fetch(); ownDriver.fetch() }
+            for _ in 0..<3 {
                 pass()
                 ownDriver.sync()
-                for zone in [server!, ownServer!] {
-                    try changeElsewhere(photo.key, in: zone) { $0 = self.moved($0, to: self.next.id, at: 300) }
-                }
-                device.local.write(moved(photo, to: secret.id, at: 200))
-                device.local.write(words)
-                if ownFirst { ownDriver.fetch(); device.driver.fetch() } else { device.driver.fetch(); ownDriver.fetch() }
-                for _ in 0..<3 {
-                    pass()
-                    ownDriver.sync()
-                    device.driver.sync()
-                }
-                XCTAssertEqual(tripOfPhoto(device), secret.id, name)
-                XCTAssertTrue(server.records(of: .memory).isEmpty, name)
-                XCTAssertNil(zoneCopy(photo.key), name)
-                XCTAssertEqual(zoneCopy(photo.key, in: ownServer)?.row.string("tripID"), secret.id, name)
+                device.driver.sync()
             }
+            XCTAssertEqual(tripOfPhoto(device), secret.id, name)
+            XCTAssertTrue(server.records(of: .memory).isEmpty, name)
+            XCTAssertNil(zoneCopy(photo.key), name)
+            XCTAssertEqual(zoneCopy(photo.key, in: ownServer)?.row.string("tripID"), secret.id, name)
         }
     }
 
-    /// The photo was private from the start, so the shared zone brings it for
-    /// the first time. What this person's own zone knew says what changed here.
+    /// `synced` is in this person's own zone. Then the shared zone brings
+    /// `theirs` for the first time (`inOwn`: the own zone has it too), and
+    /// `here` was written on this device meanwhile.
+    private func firstArrival(_ synced: [SyncRecord], theirs: [SyncRecord], inOwn: Bool = true, here: [SyncRecord],
+                              ownFirst: Bool, snapshot: Bool) throws -> SimulatedDevice {
+        let device = try self.synced(trips + synced, snapshot: snapshot)
+        let own = try openOwn(device.local, trips: shared)
+        device.coordinator.ownZoneVersion = { own.state.base(for: $0) }
+        let ownDriver = InMemorySyncDriver(coordinator: own, server: ownServer)
+        own.reconcile(localRecords: rows(of: device))
+        ownDriver.sync()
+        for row in theirs {
+            _ = server.save(row, recordName: SyncRecordName.make(type: row.type, id: row.id), systemFields: nil)
+            if inOwn { try changeElsewhere(row.key, in: ownServer) { copy in row.fields.forEach { copy[$0.key] = $0.value } } }
+        }
+        for row in here { device.local.write(row) }
+        if ownFirst { ownDriver.fetch(); device.driver.fetch() } else { device.driver.fetch(); ownDriver.fetch() }
+        for _ in 0..<3 {
+            resolve(device, trips: shared, snapshot: snapshot)
+            own.reconcile(localRecords: rows(of: device))
+            ownDriver.sync()
+            device.driver.sync()
+        }
+        return device
+    }
+
+    private func eachArrival(_ body: (Bool, Bool, String) throws -> Void) rethrows {
+        for ownFirst in [false, true] { try eachMode { try body(ownFirst, $0, "own first \(ownFirst), snapshot \($0)") } }
+    }
+
     func testAPhotoNeverSharedBeforeStaysPrivateToo() throws {
-        for ownFirst in [false, true] {
-            for seconds in [100.0, 300] {
-                try eachMode { snapshot in
-                    let name = "own first \(ownFirst), at \(seconds), snapshot \(snapshot)"
-                    let mine = F.media("photo", trip: apart.id)
-                    let draft = F.memory("draft", media: photo.id, text: "first")
-                    let device = try synced(trips + [mine, draft], snapshot: snapshot)
-                    let own = try openOwn(device.local, trips: shared)
-                    device.coordinator.ownZoneVersion = { own.state.base(for: $0) }
-                    let ownDriver = InMemorySyncDriver(coordinator: own, server: ownServer)
-                    own.reconcile(localRecords: rows(of: device))
-                    ownDriver.sync()
-                    // The other device: moved into the shared trip, in both zones.
-                    let theirs = moved(mine, to: next.id, at: seconds)
-                    try changeElsewhere(photo.key, in: ownServer) { $0 = self.moved($0, to: self.next.id, at: seconds) }
-                    for row in [theirs, draft] {
-                        guard case .saved? = server.save(row, recordName: SyncRecordName.make(type: row.type, id: row.id), systemFields: nil)
-                        else { return XCTFail("The server should store the photo") }
-                    }
-                    device.local.write(moved(mine, to: secret.id, at: 200))
-                    device.local.write(F.memory(draft.id, media: photo.id, text: "edited here", at: 210))
-                    device.local.write(words)
-                    if ownFirst { ownDriver.fetch(); device.driver.fetch() } else { device.driver.fetch(); ownDriver.fetch() }
-                    for _ in 0..<3 {
-                        resolve(device, trips: shared, snapshot: snapshot)
-                        own.reconcile(localRecords: rows(of: device))
-                        ownDriver.sync()
-                        device.driver.sync()
-                    }
-                    XCTAssertEqual(tripOfPhoto(device), secret.id, name)
-                    XCTAssertEqual(device.text(of: draft.id), "edited here", name)
-                    XCTAssertFalse(server.records(of: .memory).contains { ["private", "edited here"].contains($0.string("text")) }, name)
-                    XCTAssertNil(zoneCopy(photo.key), name)
-                }
+        for seconds in [100.0, 300] {
+            try eachArrival { ownFirst, snapshot, name in
+                let device = try firstArrival([lone, draft], theirs: [moved(lone, to: next.id, at: seconds), draft],
+                                              here: [moved(lone, to: secret.id, at: 200), edit, words], ownFirst: ownFirst, snapshot: snapshot)
+                XCTAssertEqual(tripOfPhoto(device), secret.id, name)
+                XCTAssertEqual(device.text(of: draft.id), "edited here", name)
+                XCTAssertFalse(server.records(of: .memory).contains { ["private", "edited here"].contains($0.string("text")) }, name)
+                XCTAssertNil(zoneCopy(photo.key), name)
             }
         }
     }
@@ -445,27 +444,40 @@ final class BothMovedTests: XCTestCase {
     /// Only old words are edited here, and only the other device moves the
     /// photo into the share: it follows, and the edit is not lost.
     func testAnEditHereSurvivesAMoveElsewhere() throws {
-        for ownFirst in [false, true] {
-            try eachMode { snapshot in
-                let name = "own first \(ownFirst), snapshot \(snapshot)"
-                let mine = F.media("photo", trip: apart.id), draft = F.memory("draft", media: photo.id, text: "first")
-                let device = try synced(trips + [mine, draft], snapshot: snapshot)
-                let own = try openOwn(device.local, trips: shared)
-                device.coordinator.ownZoneVersion = { own.state.base(for: $0) }
-                let ownDriver = InMemorySyncDriver(coordinator: own, server: ownServer)
-                own.reconcile(localRecords: rows(of: device))
-                ownDriver.sync()
-                try changeElsewhere(photo.key, in: ownServer) { $0 = self.moved($0, to: self.next.id, at: 300) }
-                for row in [moved(mine, to: next.id, at: 300), draft] {
-                    _ = server.save(row, recordName: SyncRecordName.make(type: row.type, id: row.id), systemFields: nil)
-                }
-                device.local.write(F.memory(draft.id, media: photo.id, text: "edited here", at: 210))
-                if ownFirst { ownDriver.fetch(); device.driver.fetch() } else { device.driver.fetch(); ownDriver.fetch() }
-                settle(device, trips: shared, snapshot: snapshot)
-                XCTAssertEqual(tripOfPhoto(device), next.id, name)
-                XCTAssertEqual(device.text(of: draft.id), "edited here", name)
-                XCTAssertEqual(zoneCopy(draft.key)?.row.string("text"), "edited here", name)
-            }
+        try eachArrival { ownFirst, snapshot, name in
+            let device = try firstArrival([lone, draft], theirs: [moved(lone, to: next.id, at: 300), draft], here: [edit],
+                                          ownFirst: ownFirst, snapshot: snapshot)
+            XCTAssertEqual(tripOfPhoto(device), next.id, name)
+            XCTAssertEqual(device.text(of: draft.id), "edited here", name)
+            XCTAssertEqual(zoneCopy(draft.key)?.row.string("text"), "edited here", name)
+        }
+    }
+
+    /// A phone that did not know of the private move yet puts the photo into
+    /// the shared zone where it was before. Another edit here meanwhile does
+    /// not make that older place a new move.
+    func testAnOlderSharedCopyDoesNotMoveItBack() throws {
+        try eachArrival { ownFirst, snapshot, name in
+            var edited = moved(photo, to: secret.id, at: 300)
+            edited["localDayKey"] = .string("2023-11-15")
+            let device = try firstArrival([moved(photo, to: secret.id, at: 200)], theirs: [moved(photo, to: next.id, at: 100)], inOwn: false,
+                                          here: [edited, words], ownFirst: ownFirst, snapshot: snapshot)
+            XCTAssertEqual(tripOfPhoto(device), secret.id, name)
+            XCTAssertEqual(device.local.record(for: photo.key)?.string("localDayKey"), "2023-11-15", name)
+            XCTAssertTrue(server.records(of: .memory).isEmpty, name)
+            XCTAssertNil(zoneCopy(photo.key), name)
+        }
+    }
+
+    /// Both devices edited the same old words, and the later ones are in the
+    /// own zone already: the earlier ones become an earlier version.
+    func testEarlierWordsFromElsewhereAreKept() throws {
+        try eachArrival { ownFirst, snapshot, name in
+            let early = F.memory(draft.id, media: photo.id, text: "earlier", at: 200)
+            let device = try firstArrival([lone, edit], theirs: [moved(lone, to: next.id, at: 230), early], inOwn: false, here: [],
+                                          ownFirst: ownFirst, snapshot: snapshot)
+            XCTAssertEqual(device.text(of: draft.id), "edited here", name)
+            XCTAssertTrue(rows(of: device).contains { $0.type == .memoryRevision && $0.string("text") == "earlier" }, name)
         }
     }
 

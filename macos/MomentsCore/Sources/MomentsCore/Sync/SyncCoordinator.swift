@@ -3144,10 +3144,11 @@ public final class SyncCoordinator {
         var editedInOwnZone = false
         if ownerShare, base == nil, sent == nil, !catchingUp, pending.pending(key) == nil,
            let known = ownZoneVersion?(key), let mine = local.record(for: key), accounts.canEdit(mine), accounts.canEdit(known) {
-            // Already in the own zone: the later version counts.
+            // A shared copy older than the own zone's is no change of it (say,
+            // of where a photo was before): then the later version counts.
             let edited = Self.comparable(mine).digest != Self.comparable(known).digest
             if edited || Self.changedLater(mine, than: server) {
-                mergeBase = edited ? known : server
+                mergeBase = edited && !Self.changedLater(known, than: server) ? known : nil
                 localEdit = mine
                 editedInOwnZone = true
             }
