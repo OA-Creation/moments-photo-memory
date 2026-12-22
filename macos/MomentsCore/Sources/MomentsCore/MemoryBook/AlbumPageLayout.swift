@@ -11,6 +11,10 @@ struct AlbumPageLayout {
         /// Pieces reaching the paper's edge, in page coordinates.
         var edge: [MemoryBookPiece] = []
         var fillsPage = false
+        /// The photos shown or written about, and the page's other layouts.
+        var photos: [String] = []
+        var others: [Draft] = []
+        var info: AlbumPageInfo?
 
         var largestPhoto: Double {
             (column + edge).reduce(0) { largest, piece in
@@ -213,33 +217,37 @@ struct AlbumPageLayout {
 
     func text(_ page: Block, y: Double) -> Draft { Draft(column: moved(page.pieces, y: y)) }
 
-    func words(_ page: Block, heading: Block?) -> Draft {
+    /// Words at the top of the page; `atFoot`, at its foot.
+    func words(_ page: Block, heading: Block?, atFoot: Bool = false) -> Draft {
         let lead = heading.map { $0.height + 22 * unit } ?? 0
-        return Draft(column: moved(heading?.pieces ?? [], y: m.margin) + moved(page.pieces, y: m.margin + lead))
+        let y = m.margin + (atFoot ? max(lead, height - page.height) : lead)
+        return Draft(column: moved(heading?.pieces ?? [], y: m.margin) + moved(page.pieces, y: y))
     }
 
     /// Words with one or two small photos at the foot of the page.
-    func words(_ page: Block, heading: Block?, above photos: [MemoryBookPhoto]) -> Draft? {
-        var draft = words(page, heading: heading)
-        let top = (draft.column.last?.frame.maxY ?? m.margin) + 26 * unit
-        guard let rows = rows(photos, available: m.margin + height - top).first else { return nil }
-        draft.column += moved(rows.pieces, y: m.margin + height - rows.height)
-        return draft
+    func words(_ page: Block, heading: Block?, above photos: [MemoryBookPhoto]) -> [Draft] {
+        let words = words(page, heading: heading).column
+        let top = (words.last?.frame.maxY ?? m.margin) + 26 * unit
+        return rows(photos, available: m.margin + height - top).prefix(4).map { rows in
+            Draft(column: words + moved(rows.pieces, y: m.margin + height - rows.height))
+        }
     }
 
     /// A photo alone: over the whole page, across the whole width, or whole
     /// within the margins.
-    func solo(_ photo: MemoryBookPhoto, fills: Bool, isLarge: Bool) -> Draft {
+    func solo(_ photo: MemoryBookPhoto, fills: Bool, isLarge: Bool) -> [Draft] {
         let ratio = ratio(photo)
+        var drafts = [1, 0.74].map { share in
+            let w = min(width, height * ratio) * share, h = w / ratio
+            return Draft(column: [self.photo(photo.id, x: (width - w) / 2, y: m.margin + (height - h) * 0.42, width: w, height: h)])
+        }
         if fills {
-            return Draft(edge: [self.photo(photo.id, x: 0, y: 0, width: m.pageWidth, height: m.pageHeight, fills: true)], fillsPage: true)
-        }
-        if isLarge, ratio > 1 {
+            drafts.insert(Draft(edge: [self.photo(photo.id, x: 0, y: 0, width: m.pageWidth, height: m.pageHeight, fills: true)], fillsPage: true), at: 0)
+        } else if ratio > 1 {
             let h = m.pageWidth / ratio
-            return Draft(edge: [self.photo(photo.id, x: 0, y: (m.pageHeight - h) * 0.4, width: m.pageWidth, height: h)])
+            drafts.insert(Draft(edge: [self.photo(photo.id, x: 0, y: (m.pageHeight - h) * 0.4, width: m.pageWidth, height: h)]), at: isLarge ? 0 : 1)
         }
-        let w = min(width, height * ratio), h = w / ratio
-        return Draft(column: [self.photo(photo.id, x: (width - w) / 2, y: m.margin + (height - h) * 0.42, width: w, height: h)])
+        return drafts
     }
 
     // MARK: Pages with a few ways

@@ -104,6 +104,46 @@ final class YearRecapPDFTests: XCTestCase {
         XCTAssertFalse(current.automaticIDs.contains(removed))
     }
 
+    func testPageEditsStayInTheirMonthAndNeverShowHiddenWords() throws {
+        let moments = (1...8).map { RecapMomentInput(id: "p\($0)", captureDate: fixedDate(2026, 3, $0)) }
+            + [RecapMomentInput(id: "april", captureDate: fixedDate(2026, 4, 2))]
+        let data = try makeData(moments: moments, photosByID: Dictionary(uniqueKeysWithValues: moments.map {
+            ($0.id, MemoryBookPhoto(id: $0.id, date: $0.captureDate, memories: [
+                .init(text: "own-\($0.id)", isOwn: true), .init(text: "partner-\($0.id)", isOwn: false),
+            ]))
+        }), sources: Dictionary(uniqueKeysWithValues: moments.map { ($0.id, syntheticSource(id: $0.id)) }))
+        var options = YearRecapPDFOptions()
+        options.scope = .monthlyOnly
+        func plan() -> YearRecapPDFPlan { MemoryBookPDF.yearRecapPlan(data: data, options: options, calendar: utcCalendar) }
+        func inside(_ plan: YearRecapPDFPlan) -> Set<String> { Set(plan.pages.dropFirst().flatMap(\.photoIDs)) }
+        let automatic = plan()
+        let shown = try XCTUnwrap(automatic.document.days.first?.photos.last?.id)
+        let spare = try XCTUnwrap(moments.first { !inside(automatic).contains($0.id) }?.id)
+
+        options.edits.swap(shown, for: spare)
+        let swapped = plan()
+        XCTAssertEqual(inside(swapped), inside(automatic).subtracting([shown]).union([spare]))
+        let text = swapped.pages.map(\.text).joined()
+        XCTAssertTrue(text.contains("own-\(spare)") && text.contains("partner-\(spare)"))
+        XCTAssertFalse(text.contains("own-\(shown)") || text.contains("partner-\(shown)"))
+        XCTAssertEqual(swapped.pages.count, automatic.pages.count)
+        options.includesPartnerWriting = false
+        XCTAssertFalse(plan().pages.map(\.text).joined().contains("partner-"))
+        options.includesPartnerWriting = true
+
+        let page = try XCTUnwrap(swapped.pages.first { $0.photoIDs.contains(spare) && $0.album != nil }?.album)
+        options.edits.setWordless(true, on: page)
+        let quiet = plan().pages.map(\.text).joined()
+        for id in page.photoIDs { XCTAssertFalse(quiet.contains("own-\(id)") || quiet.contains("partner-\(id)")) }
+
+        // A photo of another month, or one already in the book, never stands in.
+        for other in ["april", try XCTUnwrap(automatic.document.days.first?.photos.first?.id)] {
+            options.edits = AnnualAlbumEdits()
+            options.edits.swap(shown, for: other)
+            XCTAssertEqual(plan().pages.map(\.photoIDs), automatic.pages.map(\.photoIDs))
+        }
+    }
+
     func testAutomaticCoverSkipsMonthlyReserveInEitherMonthOrder() throws {
         for reserveMonth in [1, 2] {
             let reserve = RecapMomentInput(id: "reserve", captureDate: fixedDate(2026, reserveMonth, 1), hasOwnMemory: true)

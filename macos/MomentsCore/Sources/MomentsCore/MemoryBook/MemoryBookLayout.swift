@@ -100,6 +100,8 @@ public struct MemoryBookPage: Equatable, Sendable {
     /// odd/even bookbinding inner gutters).
     public var contentX: Double
     public var contentWidth: Double
+    /// What can be changed on this page; nil on the cover and the map pages.
+    public var album: AlbumPageInfo?
 
     public init(
         pieces: [MemoryBookPiece],

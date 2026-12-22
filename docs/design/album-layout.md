@@ -41,3 +41,10 @@ Nothing is left out to make a page fit.
   Every combination is tried, shrinking in steps of 4% down to 52%; the one with the largest photos, no tiny one and no cramped words wins.
 - Beside a large main photo no other photo is larger.
 - Two photos in a row from the same day and place without words share one line. A photo without words gets no empty line and no hint to write.
+
+## Changing one page
+
+- A page offers up to four layouts; the first is the automatic one. Choosing another leaves every other page as it is.
+- A photo can be swapped for another of the same month or collection that is not in the book. The new photo takes the old one's place and size, with its own words; the rest of its section moves only when those words need more pages.
+- A page can go without words: day and place stay, and nothing is deleted in the app.
+- The edits are kept with the hand-picked photos (`AnnualAlbumEdits`), on this device. When other photos come to a page, its layout is automatic again; swaps and hidden words stay with their photos.
