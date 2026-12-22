@@ -1,6 +1,6 @@
 import CoreGraphics
 import ImageIO
-import MomentsCore
+@testable import MomentsCore
 import UniformTypeIdentifiers
 import XCTest
 @testable import Moments
