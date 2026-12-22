@@ -2847,18 +2847,33 @@ final class OwnZoneEngineTests: XCTestCase {
         let photo = MediaItem(id: "exit-photo-0", captureDate: t0, width: 100, height: 100, title: "", updatedAt: t0)
         container.mainContext.insert(photo)
         try container.mainContext.save()
-        record.encryptedValues["text"] = "other device" as String
+        setEncryptedText("other device", of: record)
         fake.seedRecord(record)
         let scheduled = await engine.testScheduleOwnerExitRetry()
         XCTAssertTrue(scheduled)
         await engine.testRunOwnerExitRetryNow()
-        let reader = ModelContext(container)
-        XCTAssertEqual(try reader.fetch(FetchDescriptor<Memory>()).map(\.text), ["other device"])
-        XCTAssertEqual(try reader.fetch(FetchDescriptor<MemoryRevision>()).map(\.text), ["shared exit"])
+        let saved: (memories: [String], revisions: [String]) = try savedTexts(in: container)
+        XCTAssertEqual(saved.memories, ["other device"])
+        XCTAssertEqual(saved.revisions, ["shared exit"])
         XCTAssertTrue(coordinator.unresolvedExitReads().isEmpty)
         XCTAssertTrue(coordinator.pending.keys(for: .delete).contains(key))
         XCTAssertEqual(fake.records(in: record.recordID.zoneID).count, 1)
         await engine.stop()
+    }
+
+    // Not async on purpose: with these lines in its async body the test above
+    // aborted in the Swift runtime ("freed pointer was not the last allocation").
+    private func setEncryptedText(_ text: String, of record: CKRecord) {
+        record.encryptedValues["text"] = text as NSString
+    }
+
+    /// What is on disk, read through a context of its own.
+    @MainActor
+    private func savedTexts(in container: ModelContainer) throws -> (memories: [String], revisions: [String]) {
+        let reader = ModelContext(container)
+        let memories: [Memory] = try reader.fetch(FetchDescriptor<Memory>())
+        let revisions: [MemoryRevision] = try reader.fetch(FetchDescriptor<MemoryRevision>())
+        return (memories.map(\.text), revisions.map(\.text))
     }
 
     @MainActor
