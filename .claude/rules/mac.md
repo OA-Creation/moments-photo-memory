@@ -23,6 +23,9 @@ A session that runs anything on this Mac reads this file first.
 
 - **Nothing opens a window or takes focus on the Mac's own screen.** Real-window UI tests run only in the virtual machine.
   Delete your clone after the run, and do not run `tart list` or `tart get` while a virtual machine may be starting: it makes the start fail.
+- The Footprints globe tests need Apple's map resources inside the virtual machine.
+  On a clone that had not received them MapKit drew a flat map for as long as it was watched; the tests then say the map fills its whole frame.
+  That is a failure to repair on the machine (its network, or the image), never a reason to skip the tests or call them passed.
 - Simulators are shared: use one that is already booted, leave it running, at most 2 at once, and never erase one.
 - **Tests never touch real data**: not the owner's Moments store, settings, containers, photo library, Keychain or sign-ins.
   Use in-memory stores or temporary folders, leave nothing in `~/Library`, never start the owner's own copy of the app, and never run a program with a window under a fake home folder.
