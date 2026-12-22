@@ -149,15 +149,13 @@ final class PhonePeople {
         avatarImage(for: personID).map(Image.init(uiImage:))
     }
 
-    /// Pure selection of the person marked as `.me` (Product #4 top-left
-    /// Settings avatar button).
+    /// Pure selection of the person marked as `.me` (Product #4).
     nonisolated static func selfEntry(in entries: [Entry]) -> Entry? {
         entries.first(where: { $0.relation?.role == .me })
     }
 
-    /// Presentation choice for the top-left Settings toolbar button: the
-    /// user's own synced face avatar when present, or the `person.crop.circle`
-    /// fallback symbol otherwise.
+    /// The person's own face for `selfAvatarImage()`: the synced avatar when
+    /// present, or the `person.crop.circle` fallback symbol otherwise.
     enum SettingsAvatarPresentation: Equatable, Sendable {
         case avatar(personID: String, url: URL)
         case fallbackSymbol(String)

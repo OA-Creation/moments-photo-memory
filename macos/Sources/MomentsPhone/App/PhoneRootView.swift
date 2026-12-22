@@ -355,7 +355,7 @@ private struct PhoneSessionView: View {
                                         Button {
                                             router.showSettings()
                                         } label: {
-                                            PhoneSettingsAvatarLabel(face: selfFace)
+                                            Image(systemName: "gearshape")
                                         }
                                         .accessibilityLabel(Text("Settings"))
                                         .accessibilityIdentifier("settings.open")
@@ -633,28 +633,6 @@ enum PhoneDailyUndoRestorer {
 private struct StoreFailureDiagnostics: Identifiable {
     let id = UUID()
     let report: DiagnosticsReport
-}
-
-/// Top-left Settings toolbar label (Product #4): shows the user's own circular
-/// face avatar when synced from `PhonePeople`, falling back to the
-/// `person.crop.circle` SF Symbol otherwise.
-private struct PhoneSettingsAvatarLabel: View {
-    let face: Image?
-
-    var body: some View {
-        if let face {
-            face
-                .renderingMode(.original)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 30, height: 30)
-                .clipShape(Circle())
-                .accessibilityHidden(true)
-        } else {
-            Image(systemName: PhonePeople.SettingsAvatarPresentation.fallbackSymbolName)
-                .accessibilityHidden(true)
-        }
-    }
 }
 
 /// Unified iPhone haptic policy (Product #45, `docs/design/motion.md` §6.7 & §8).

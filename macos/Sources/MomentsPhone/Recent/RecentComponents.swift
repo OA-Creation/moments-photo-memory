@@ -731,6 +731,7 @@ struct RecentPeopleStripView: View {
     let selectedPersonID: String?
     let photosController: RecentPhotosController
     var bindingMenu: RecentPersonBindingMenuState? = nil
+    var horizontalInset: CGFloat = PhoneMetrics.screenInset
     let onSelectPerson: (RecentPersonItem) -> Void
     let onShowAll: () -> Void
 
@@ -754,7 +755,7 @@ struct RecentPeopleStripView: View {
                         allPeopleTile
                     }
                 }
-                .padding(.horizontal, PhoneMetrics.screenInset)
+                .padding(.horizontal, horizontalInset)
                 .padding(.vertical, 4)
             }
             .accessibilityIdentifier("recent.people.strip")

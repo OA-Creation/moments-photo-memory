@@ -82,7 +82,7 @@ enum PhoneSettingsCachePolicy {
     }
 }
 
-/// Settings, opened from the avatar at the top right of every tab (mock-up A7,
+/// Settings, opened from the gear at the top left of every tab (mock-up A7,
 /// packages U7, S5 and 2-C1). Uses a native `List(.insetGrouped)` inside
 /// `PhoneNavigationSheet` so AI Model and Send Diagnostics push in as
 /// second-level pages instead of stacking modal sheets. Reads only from the

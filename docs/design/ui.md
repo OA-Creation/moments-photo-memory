@@ -208,6 +208,8 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
   强调色的玻璃（`PhoneGlass.prominent`、`PhoneActionButton` 的主回答）夜里照样稿仍是白天的赤陶，白字才看得清（`PhoneGlass.accentFill`）。
 - **字号跟随系统设置。** iPhone 上 `PaperType` 和无衬线的字都是系统文字档（第 4 节两张表的 iPhone 一列），跟着「设置 › 显示与亮度 › 文字大小」变大变小，不写死字号。
   共用件在最大的非辅助字号下不破版：按钮和弹出面板标题的字最多换成两行，按钮跟着长高；小标只有一行，太长时字稍微缩小。
+- **根页设置入口。** 「最近」「篇章」「时刻」三个根页的左上角都用系统 `gearshape` 齿轮打开「设置」，不显示人物头像；「时刻」多选时仍隐藏。
+- **最近按人物筛选。** 标题下的人物横排默认收起。有人物时，导航栏右上角沿用「时刻」的系统「筛选」按钮，打开 `PhoneNavigationSheet` 中的人物横排；选择头像后面板关闭，按钮显示「筛选（1）」。再次点中同一人或在面板点「全部」会清除筛选；未选人时点「全部」跳到「时刻」的人物筛选。长按绑定菜单仍在人物头像上，且只在日常绑定可用时出现。没有人物时不显示筛选按钮。
 - **两种外观都要看。** 新页面和改了的共用件，浅色、深色各截一张图；改了共用件再看一眼最大字号。
 - **减弱动态效果**照 `docs/design/motion.md` 第 9 节：位移换成淡入淡出，纸飞机不飞只淡入淡出。
 - **iPhone 特有的共用件**都放 `macos/Sources/MomentsPhone/Design/`，页面只用它们，不自己画玻璃、按钮或卡片（见下面的表）。
@@ -264,7 +266,7 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 | 长按菜单 | 系统的 `contextMenu` 带浮起预览：`phonePhotoContextMenu`（照片）、`chapterCardContextMenu`（篇章卡片）；「时刻」网格是 `UICollectionView`，用它自己的长按菜单，浮起的是同一个 `PhonePhotoContextPreview`，菜单项也相同 | maple 2026-12-12 拍板改用系统原生组件，和相册一样：长按照片浮起整张照片（按它自己的长宽比），长按篇章卡片浮起封面大图和日期、名字、城市、张数。预览不在页面里，`PhoneThumbnails`、`ChapterShelf` 要显式传给它，否则会崩 |
 | 从照片上起手的横滑 | `phoneSidewaysSwipeGuard()`（`PhoneSidewaysSwipeGuard`） | 横滑先给底栏切页和滑回上一页；两者都不要的（最右一页往左、最左一页往右、根页从左边缘起手、推入页往左），由它接住、什么也不做，起手那张照片或卡片不会被当成点按打开（maple 2026-12-12）。三个标签的根页和篇章阅读页都装；看大图页自己有翻页，不装 |
 | 开关 | `.toggleStyle(.phoneSwitch)`（`PhoneSwitchStyle`） | 和样稿一样打开时是绿色，不跟强调色。用调色板里的绿（`Paper.positive`），是最接近样稿那个绿（#4F9A5E）的，不为开关另加颜色。`PhoneNavigationSheet` 里自动用它 |
-| 头像 | `PhoneAvatar` | 和 Mac 同一张脸（maple 11-27）。六档：行内 20、小标里 24、建议的一行 46、「最近」顶上 60、人物格子 84、一个人的页面顶上 116。小的加一圈白边（夜里是底色），大的加一圈细边和阴影，一个人的页面顶上那张加一圈宽的浅边，选中的加强调色圈；还没有脸时是 well 色 |
+| 头像 | `PhoneAvatar` | 和 Mac 同一张脸（maple 11-27）。六档：行内 20、小标里 24、建议的一行 46、「最近」的人物面板里 60、人物格子 84、一个人的页面顶上 116。小的加一圈白边（夜里是底色），大的加一圈细边和阴影，一个人的页面顶上那张加一圈宽的浅边，选中的加强调色圈；还没有脸时是 well 色 |
 | 谁写过 | `writerDot(_:)`（`PhoneWriterDot`） | 照片左下角往里 8 点的 10 点小圆点，带白边：赤陶色是我，紫色是对方，一半一半是两个人都写了 |
 | 等待 | `WaitingIndicator`（`Paper.swift`） | 和 Mac 一样的三档；iPhone 上小圆底是系统的玻璃 |
 | 空页面、出错或成功的一行 | `PaperEmptyState`、`PaperStatus`（`Paper.swift`） | 和 Mac 一样；空页面的图标在 iPhone 上跟着字号变 |
