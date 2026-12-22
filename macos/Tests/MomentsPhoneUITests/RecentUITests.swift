@@ -924,6 +924,52 @@ final class RecentUITests: PhoneUITestCase {
             app.descendants(matching: .any).matching(identifier: "recent.capsules").firstMatch.exists,
             "Time Capsules section must stay hidden when CoupleRitualsFlag is off"
         )
+        XCTAssertFalse(
+            app.descendants(matching: .any).matching(identifier: "recent.more").firstMatch.exists,
+            "The ⋯ menu leading to Time Capsules must stay hidden when CoupleRitualsFlag is off"
+        )
+    }
+
+    /// The capsule list behind ⋯ from empty: seal a letter, keep its body hidden, retract and delete it.
+    func testTimeCapsuleListFromEmptySealsAndDeletes() {
+        launch(scenario: "empty", language: "zh-Hans", more: ["-MomentsCoupleRituals", "YES"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        _ = expect("recent.empty", "Recent with no chapters must show its empty state while rituals are on")
+
+        openTimeCapsuleList()
+        expect("recent.capsules.emptyCompose", "empty capsule list is missing its compose row").tap()
+        let body = "一年以后再看的悄悄话"
+        let textField = expect("capsule.seal.text", "letter body field missing")
+        textField.tap()
+        textField.typeText(body)
+        expect("capsule.seal.confirm", "Seal button missing").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "capsule.seal.sheet").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "seal sheet did not dismiss after sealing"
+        )
+        _ = expect("capsules.list.sheet", "sealing from the list must return to the list")
+
+        let retract = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "recent.capsule.retract.")).firstMatch
+        XCTAssertTrue(retract.waitForExistence(timeout: timeout), "the new letter is not listed as sealed with a retract button")
+        XCTAssertFalse(
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", body)).firstMatch.exists,
+            "sealed letter body must never show in the list"
+        )
+
+        retract.tap()
+        _ = expect("capsule.seal.sheet", "retract sheet did not open on top of the list")
+        scrollToElement("capsule.seal.delete")
+        expect("capsule.seal.delete", "Delete button missing when retracting").tap()
+        _ = expect("recent.capsules.emptyCompose", "deleting the only letter must bring back the empty row")
+
+        expect("capsules.list.close", "list close button missing").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "capsules.list.sheet").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "Time Capsules list did not dismiss"
+        )
+        _ = expect("recent.empty", "Recent must return to its empty state")
     }
 
     /// Verifies CA2 end-to-end on iPhone Recent in light `zh-Hans`:
@@ -948,6 +994,11 @@ final class RecentUITests: PhoneUITestCase {
         XCTAssertFalse(
             app.staticTexts["到期前不准偷看的秘密正文。"].exists,
             "sealed time capsule body must never leak on Recent"
+        )
+        XCTAssertFalse(
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH %@", "recent.capsules")).firstMatch.exists,
+            "Recent itself must not show the time capsule area"
         )
         settle(0.4)
         attachShot("ca2-recent-zh.png")
@@ -991,7 +1042,8 @@ final class RecentUITests: PhoneUITestCase {
             "opened capsule must leave the due Today slot"
         )
 
-        // 3. Scroll to Time Capsules section, verify sealed body hidden, and retract & edit within 24 h.
+        // 3. Open Time Capsules from ⋯, verify sealed body hidden, and retract & edit within 24 h.
+        openTimeCapsuleList()
         scrollToElement("recent.capsule.retract.seed-sealed")
         let retractButton = expect("recent.capsule.retract.seed-sealed", "24h Retract & edit button missing for author's sealed capsule")
         XCTAssertFalse(
@@ -1010,6 +1062,24 @@ final class RecentUITests: PhoneUITestCase {
                 .waitForNonExistence(timeout: timeout),
             "Time Capsule seal/retract sheet did not dismiss after Seal Again"
         )
+
+        // 4. Reread the opened letter from the list; closing it returns to the list.
+        expect("recent.capsule.read.seed-due", "opened capsule must stay readable in the list").tap()
+        _ = expect("capsule.read.body", "reread letter body missing")
+        expect("capsule.read.done", "Time Capsule read close button missing").tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: "capsule.read.sheet").firstMatch
+                .waitForNonExistence(timeout: timeout),
+            "read sheet did not dismiss"
+        )
+        _ = expect("capsules.list.sheet", "closing a reread letter must return to the list")
+        _ = expect("recent.capsule.read.seed-due", "list row missing after closing the letter")
+    }
+
+    private func openTimeCapsuleList() {
+        expect("recent.more", "⋯ menu missing on Recent").tap()
+        expect("recent.more.capsules", "Time Capsules menu item missing").tap()
+        _ = expect("capsules.list.sheet", "Time Capsules list did not open")
     }
 
     private func attachShot(_ name: String) {
