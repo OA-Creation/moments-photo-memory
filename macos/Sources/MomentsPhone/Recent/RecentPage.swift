@@ -46,6 +46,7 @@ private struct RecentPageContent: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(AuthorNames.myNameKey) private var storedMyName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
 
@@ -61,6 +62,8 @@ private struct RecentPageContent: View {
     >()
     @State private var selectedPersonID: String?
     @State private var isShowingPeopleFilter = false
+    /// The people panel's content plus its bar, so the sheet fits the row.
+    @State private var peopleFilterHeight: CGFloat = 200
     @State private var pendingPeopleFilterDestination: PeopleFilterDestination?
     @State private var writingDayGroup: RecentDayGroup?
     @State private var browsingDayGroup: RecentDayGroup?
@@ -559,6 +562,12 @@ private struct RecentPageContent: View {
                     }
                 )
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollGeometryChange(for: CGFloat.self) { (geometry: ScrollGeometry) -> CGFloat in
+                (geometry.contentInsets.top + geometry.contentSize.height).rounded(.up)
+            } action: { _, height in
+                peopleFilterHeight = height
+            }
             .navigationTitle(Text("People"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -569,6 +578,11 @@ private struct RecentPageContent: View {
                 }
             }
         }
+        .presentationDetents(
+            dynamicTypeSize.isAccessibilitySize
+                ? [.height(peopleFilterHeight), .large]
+                : [.height(peopleFilterHeight)]
+        )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("recent.people.filter.sheet")
     }

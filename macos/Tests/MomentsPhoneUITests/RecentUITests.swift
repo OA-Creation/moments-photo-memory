@@ -221,6 +221,11 @@ final class RecentUITests: PhoneUITestCase {
         filterButton.tap()
         _ = expect("recent.people.filter.sheet", "people filter panel did not open")
         let robin: XCUIElement = expect("recent.people.avatar.synth-person-3", "synthetic Robin avatar missing from the filter panel")
+        XCTAssertGreaterThan(
+            app.buttons["recent.people.filter.close"].firstMatch.frame.minY,
+            app.windows.firstMatch.frame.midY,
+            "the people panel should be a short sheet that fits the row, not a full-height one"
+        )
         attachScreen("recent-people-filter-panel")
         robin.tap()
 
