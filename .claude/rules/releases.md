@@ -17,7 +17,7 @@ paths:
   A DMG from `scripts/release_mac.sh` never goes on a GitHub Release: without `appcast.xml` every installed copy's update check breaks.
   For the same reason the secret `SPARKLE_ED_PRIVATE_KEY` must be set before any `v*` tag.
 - Version: bug-fix releases bump the third number, features the second, a change in what the app fundamentally is the first.
-- Release notes live in `docs/release-notes/<version>.md`, under the headings `## 中文` and `## English` exactly, Chinese first; the release stops when the file or a half is missing.
+- Release notes live in `docs/release-notes/<version>.md`, under the headings `## 中文`, `## English` and `## Deutsch` exactly, in that order; the release stops when the file or a language is missing.
   Write for the app's two users in plain language, each item one or two sentences saying what it was like before and what it is like now.
   No implementation details; leave out problems introduced and fixed within the same cycle; merge pure UI polish into one line.
   State signing and notarization from the actual build, never copied from the previous release.
