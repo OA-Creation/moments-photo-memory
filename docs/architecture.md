@@ -2,8 +2,9 @@
 
 Where everything in this repository lives, which shared paths every change
 goes through, and which file to open for a given kind of change, so that
-nobody has to read the whole repository first. Rules live in `AGENTS.md`;
-this file only says where things are. `scripts/check_docs.py` keeps it
+nobody has to read the whole repository first. Open only the section you
+need (`grep -n '^##' docs/architecture.md` lists them). Rules live in
+`AGENTS.md`; this file says where things are and how they work in detail. `scripts/check_docs.py` keeps it
 true: every path named here must exist, and the directory tables below must
 list exactly the directories that hold Swift sources.
 
@@ -159,6 +160,35 @@ gets a row here (checked).
 | `scripts/check_mockups.py` | a list in `docs/design/approved/` that is malformed or names files, tour stops (an `iphone-` list: the iPhone tour's) or tests that are gone; a pull request that changes a file such a list covers without a row-by-row comparison with the owner's approved mock-up in its description (a changed or dropped row needs the owner's answer linked), or that drops or rewrites an approved row without the owner's answer | `guard.yml`, every PR and `main` |
 <!-- end checks -->
 
+### How the checks work
+
+- `guard.yml` runs `scripts/check_docs.py` on every PR and on `main`, in about a second.
+  It fails when a current document (`AGENTS.md` and `docs/`) names a path, file or test that does not exist; when the CI table in `AGENTS.md` or a checked table in this file (directories, checks) no longer matches the repository; when the tempo or number tables in `docs/design/motion.md` no longer match the code (`MotionTempo.swift`, `Motion` in `Paper.swift`, `MotionTiming`, `RemovalMotion`, `ViewerZoomPath`, the paper plane); when the colour, type, corner or rule tables, the spacing steps or the named insets in `docs/design/ui.md` no longer match `Paper.swift` and `scripts/check_design.py`; or when a PR changes code that a document describes without changing that document (workflows: the CI section of `AGENTS.md`; the sharing lab: `docs/sharing-lab.md`; the tempos in `MotionTempo.swift`: `docs/design/motion.md`; `Paper.swift`: `docs/design/ui.md`).
+  If the document truly needs no change, add a line `Docs-not-needed: <reason>` to the PR description or to a commit message; editing the description runs the check again.
+  This and the other guard checks read a commit message only while that commit's change is still in the PR (`scripts/pr_commits.py`): a branch used again after a squash merge keeps its old commits, and their reasons no longer count.
+- `guard.yml` also runs `scripts/check_design.py`, in about a second, on the Swift sources and String Catalogs.
+  In app code outside `Design/` it stops a hard-coded colour or system colour, a hard-coded font size, an animation with its own duration or curve (use `Motion`), a bare `ProgressView` spinner (use `WaitingIndicator`), a rounded-border text field (use `.paper`), a `*Sheet` view in a file that never uses `PaperSheet`, an `NSAlert`, and a shadow not in `Paper.shadow`; also a text style or corner radius off the tiers in `docs/design/ui.md` (`PaperType`, `PaperRadius`, continuous corners), spacing above 8 points off `PaperMetrics.steps`, white as a surface, an outline in `Paper.line`, `ContentUnavailableView` (use `PaperEmptyState`), and a colour added to `Paper` outside `Design/`.
+  It also stops two kinds of flicker in app code (Mac and iPhone): a thumbnail cell that clears its picture before reloading or has no stand-in of any size (`thumb-fallback`; use `ThumbnailSlot` with `bestCachedImage`), and a page that corrects itself after its first frame, a `scrollTo` in `onAppear` or a state write after `DispatchQueue.main.async` (`deferred-fix`).
+  `python3 scripts/check_design.py --advisory` lists further places worth a look by hand (task keys that re-run, loading branches); it never fails and the guard does not run it (`docs/design/motion.md`, 防闪三问).
+  In app code it also stops `try? context.save()` (use `saveOrReport()`), image decoding outside the shared decoders, and an `@Query` of photos or faces (use `LibraryStore` or `PhotoReplica`); in app and package code, logging around `MomentsLog`; an import of UI or Apple-only frameworks that the Linux build of `MomentsCore` would reach, and an `import AppKit` that the iPhone build of a file listed in `macos/ios-shared-sources.txt` would reach (both read the `#if` branches).
+  In the catalogs it stops an entry without German or Chinese; a word or mark that the glossary in `docs/design/copy.md` rules out (章节 for Chapters, straight quotes, three dots for an ellipsis…), read from that table so the guide and the check always agree; and, in Chinese, half-width punctuation or no space between Chinese and Latin letters or digits.
+  The glossary only grows: a term comes out only through a PR, with a commit message line `Glossary-removed: <when the owner changed it>`.
+  A catalog entry the owner approved as it is goes in the guide's exceptions table, with the rule it skips and why.
+- Code that broke a rule before the check existed is listed per rule and file in `scripts/design_baseline.json`.
+  The list only shrinks: a file with more cases than listed fails, and so does a file the PR changed that now has fewer, until `python3 scripts/check_design.py --update` lowers the list in the same PR (it refuses to raise a rule's total, so moving code between files is fine).
+  A line that truly needs an exception says why at its end, or on a line of its own just above it: `// design-allow: <rule> <reason>`.
+  On a PR the list is also held to `main`'s, so raising a number by hand fails; a renamed file keeps its count after `--update`, but old code moved into another file counts as new.
+  `--list <rule>` prints a rule's listed cases for anyone clearing them.
+  A PR that adds a rule lists the existing cases with `--update --add-rule <rule>`, which only works for a rule with no list yet.
+- The same checks hold in the iPhone app (`macos/Sources/MomentsPhone/`), outside its `Design/` folder, with three more (`ui-alert` outside `Design/`, the other two in every folder they name): an iPhone page (any folder but `App/` and `Debug/`) that imports SwiftData, CoreData, CloudKit or Photos, or uses a model context or container, `@Query`, a fetch descriptor or a CloudKit or Photos object (`phone-data`); a `UIAlertController` (`ui-alert`); and text written as a literal in `Text`, `Button`, `Label`, a navigation title and the like that its String Catalog (`macos/Sources/Moments/Resources/Localizable.xcstrings` by default, or the `<Name>.xcstrings` named by `table:` / `tableName:`) does not have as a key (`phone-copy`; `Text(verbatim:)` for text nobody reads).
+  Colours are stopped in the iPhone's `Design/` folder too. iPhone sheets may use `PaperSheet` or the iPhone's `PhoneSheet` (`PhoneNavigationSheet` when its rows push subpages).
+  `--update` refuses to list any iPhone case.
+- `guard.yml` also runs `scripts/check_tour.py`: a PR whose app files gain a `.sheet`, `.alert`, `.confirmationDialog`, `.popover`, `.contextMenu`, `Menu`, `.fileImporter`/`.fileExporter`, `.inspector`, `.fullScreenCover`, `ContentUnavailableView` or a new `struct …Screen`/`…Page` view (comments do not count) fails unless it also changes that app's release tour (`AGENTS.md`, UI; an iPhone file needs an iPhone tour file).
+  When no new stop is needed, a line `Tour-not-needed: <reason>` in the PR description or a commit message lets it through.
+  The same surfaces need an `Other-app:` line once that rule is on (`AGENTS.md`, iPhone).
+- `guard.yml` also runs `scripts/check_mockups.py`: the lists in `docs/design/approved/` stay well-formed (the files they cover, the tour stops and the tests they name exist; an `iphone-` list's stops are the iPhone tour's), and a PR that changes a file a list covers has the row-by-row comparison in its description (`AGENTS.md`, UI): a done row needs a screenshot, an untouched row its reason, and a changed or not-done row the owner's answer linked.
+  When the PR changes those files without touching anything the owner approved, a line `Mockups-not-affected: <reason>` in the PR description or a commit message lets it through; dropping or rewriting a row needs `Approved-list-change: <link to the owner's answer>`.
+
 ## Test-only code inside the app
 
 Debug builds carry measuring and seeding code that only runs when a UI test
@@ -280,3 +310,166 @@ screens from here together with the shared app files listed in
 | `scripts` | Repository checks, CI helpers, release and measuring tools |
 | `tests` | Tests of the scripts |
 <!-- end directories -->
+
+## Adding user-visible text
+
+- Existing keys stay in `macos/Sources/Moments/Resources/Localizable.xcstrings` and are never moved; reuse them when the words already fit.
+- New keys go into their per-feature String Catalog under `macos/Sources/Moments/Resources/` (`MainWindow.xcstrings`, `Recent.xcstrings`, `Review.xcstrings`, `Settings.xcstrings`, `Translation.xcstrings`, `Voice.xcstrings`; bundled into both Mac and iPhone targets) so parallel branches do not collide on `Localizable.xcstrings`.
+- Add new keys with `scripts/add_translations.py --table <Name> TSV [PLURALS_JSON]` (omitting `--table` keeps the legacy `CATALOG TSV [PLURALS_JSON]` form); `scripts/check_design.py` and `scripts/check_localization.py` check every catalog for missing de or zh-Hans translations, glossary terms and Chinese punctuation.
+- Each catalog is kept sorted by key (case-insensitive); the script inserts each new string at its sorted place.
+- At Swift call sites, pass the feature table name as a string literal (`String(localized: "…", table: "Translation")`, `Text("…", tableName: "Translation")`) so Xcode's string extraction writes new keys into that catalog rather than `Localizable.xcstrings`; `macos/Sources/Moments/Design/L10nTable.swift` holds the canonical table list for dynamic lookups and tests.
+- Never append strings to the end of a catalog by hand: every other PR that adds text then conflicts at the file's tail.
+
+## What each flow sends off the device
+
+These are the owner's decisions, flow by flow; `AGENTS.md` (Privacy) holds the short form and the rules that hold for all of them.
+Change one only with the owner's answer.
+
+- **What the app sends to an AI or any other third party** is the owner's decision, one flow at a time (the people's own iCloud and the partner are not third parties here).
+  Originals, videos, file names, paths, EXIF and exact coordinates never go out.
+  Face data (people's names, who is in which photo, face positions, embeddings, face crops) never goes to an AI or any third party, except for chapter films below (translation refinement only marks names that already appear in the text being translated to keep them unchanged, and never sends the people list or face data).
+  Memory organizing sends only the user's own words, the photo's date and its place name to the AI the user set up.
+  Judging a chapter's kind (owner, 2026-12-05 review, item 21) sends that AI only a text description of the chapter: its dates and weekend days, how many photos and how many were taken in working hours, its place name, how far it is from home or work and from the home town, whether it is abroad, how many of the photos looked at show work or leisure and what they show most, the name the person gave it, the kinds to choose from (with the ones the person named), and the person's earlier decisions on the chapters most like it, summed up the same way.
+  Never photos, coordinates or the names of the person's own places; `ChapterJudgeTests.testThePromptSendsOnlyTheListedFacts` pins these facts, and Settings › AI says what each of these sends.
+- **Translation with My AI (owner, 2026-12-19):** automatic translation defaults to Apple’s on-device `Translation` framework. When the person chooses My AI, `TranslationCoordinator` may send individual partner memories and replies to their configured AI service through `CloudAITranslationEngine`, with Apple offline translation as the fallback. Background batches never use My AI.
+  Automatic requests send only the original text, source and target languages and terms matched in the text to keep unchanged. Explicit single-item refinement may also include how the people address each other, nearby replies on the same photo and a coarse place name (`AITranslationPrompt`).
+  Never photos, videos, EXIF, exact GPS coordinates, file names or paths, the full people list, face embeddings or crops, or Keychain contents; `TranslationPromptTests.testThePromptSendsOnlyTheListedFacts` pins these facts, `AITranslationGuard` blocks malformed outputs from overwriting the local cache, and Settings › AI on both apps states what leaves the device.
+- **Historical weather (owner, 2026-12-15):** on demand when viewing a photo's details (Mac info panel or iPhone writing page), the app may send only a coarse coordinate rounded to 0.1 degrees (about 10 km) and the photo's local calendar day (`WeatherRequest`) to Apple's `WeatherKit` service to look up that day's historical weather.
+  Never exact GPS coordinates, sub-day capture times, EXIF metadata, file names, paths, place names, people names, or photo content; `MomentsCoreTests/WeatherRequestTests`, `MomentsTests/WeatherServiceTests` and `MomentsPhoneTests/PhoneWeatherTests` pin the 10 km truncation, zero exact GPS or EXIF in the request, permanent local caching (`WeatherCache`, so cache hits never refetch), and zero network calls when disabled.
+  Weather is on by default (`WeatherSettings.enabledKey`, `moments.weather.enabled`, per device and never synced) and can be turned off at any time in Settings (Mac Settings › General › Weather and iPhone Settings › Weather), which explains that a rough location (about 10 km) is sent to Apple and immediately stops all new WeatherKit requests and hides weather while keeping cached entries only on that device.
+- **Journaling Suggestions on iPhone (owner, 2026-12-15, item 24):** in the iPhone "Write about this day…" sheet (`PhoneJournalingSuggestions.swift`), an optional entry opens Apple's out-of-process `JournalingSuggestionsPicker` (`com.apple.developer.journal.allow` in `macos/Config/MomentsPhone.entitlements` and `macos/Config/MomentsPhoneDev.entitlements`).
+  It requests no extra system permission and sends nothing off the device: only the text hints (starting line, place, date) from the single suggestion the user explicitly chooses enter the editable draft, never auto-saved, and the entry stays hidden whenever the framework or entitlement is unavailable (`MomentsCoreTests/JournalingSuggestionDraftTests`, `MomentsPhoneTests/PhoneJournalingSuggestionsTests`, `MomentsPhoneUITests/RecentUITests`).
+- **Slideshow background music (owner, 2026-12-16):** no audio files are bundled in the app or committed to the repository; the first time light background music is played, `SlideshowAudioPlayer` (`macos/Sources/Moments/Timeline/SlideshowAudioPlayer.swift`, shared with the iPhone app) fetches only the selected fixed CC0 track asset from a fixed GitHub Release URL of this repository (`SlideshowMusicCatalog` in `macos/MomentsCore/Sources/MomentsCore/Chapters/ChapterSlideshowPlan.swift`) using an ephemeral, cookie-free request, verifies its pinned SHA-256 checksum, and caches it in the system Caches folder.
+  This outgoing request fetches only fixed public audio files and sends no user data, cookies, credentials, photos, memories, or device identifiers; unit and UI test processes never perform live downloads, and if a download or verification fails, playback falls back to silence with no error UI (`MomentsTests/SlideshowAudioPlayerTests`).
+- **Voice memories (owner, 2026-12-18):** recorded voice-memory audio stays strictly on the person's devices and in their own iCloud: `.shared` carries audio only for photos in chapters the person chose to share with their partner, `.own` carries audio only for the person's own photos, and voice audio never enters `.circle` zones.
+  Transcription runs strictly on the device (`VoiceTranscriber` in `macos/Sources/Moments/Voice/VoiceTranscriber.swift` using Apple's on-device `SpeechAnalyzer`, downloading language assets only when the person asks).
+  Audio never leaves the device to any cloud AI, the chapter-film relay, or diagnostics bundles; if the person explicitly refines a partner's transcript text with their own AI, only that text follows the existing five-fact text-only allowlist above.
+  Both apps declare `NSMicrophoneUsageDescription` (with `com.apple.security.device.audio-input` in `macos/Config/Moments.entitlements` for the notarized Mac build), `VoiceMemoriesFlag` (`macos/MomentsCore/Sources/MomentsCore/Sync/VoiceMemoriesFlag.swift`) stays off by default until rollout, and tests synthesize short fixtures in temporary directories rather than committing audio files (`MomentsTests/VoiceAudioStoreTests`, `MomentsTests/VoiceTranscriberTests`).
+- **Update checks (owner, 2026-12-12):** the Mac app updates itself with Sparkle 2 (`macos/Sources/Moments/Settings/AppUpdates.swift`): it reads `appcast.xml` of the latest published GitHub Release and downloads the DMG from there, sending only what any download sends (its version in the user agent), never Sparkle's system profile.
+  Only a release build checks (signed with Developer ID, build number above 1); a build from Xcode, CI or a test never does.
+  Automatic checks are on until the person turns them off (Settings › About).
+  Nothing installs without their click, unless they tick "Automatically download and install updates in the future" in Sparkle's update window (off until ticked).
+  The iPhone app has no in-app updates; it updates through TestFlight.
+  The EdDSA private key that signs updates lives only in the owner's login keychain (where Sparkle's `generate_keys` put it) and the repository secret `SPARKLE_ED_PRIVATE_KEY`; never in a file, a log or this repository.
+- **Chapter films (owner, 2026-12-05; multi-model authorized 2026-12-10, item 70 option 2):** to make one chapter's animated film, the app may send that chapter's package through the owner's own relay to the AI model the owner configured and selected on the relay (for example Claude or Gemini 4 Neon): both people's memories, comments and place notes; the chapter's days, places and route as the app already grouped them (coordinates rounded to about 1 km, private places such as home and work left out); who is in each photo; a thumbnail of at most 512 px on the long edge for every photo; and clear copies of at most 2048 px on the long edge for up to about 60 photos most likely to appear, plus any single photo the run asks for while drawing.
+  Never originals, videos, file names, paths, other EXIF, face embeddings or face crops.
+  The relay deletes a package once its film is collected, and nothing from a package, a character design or a finished film is committed to any repository.
+- **Chapter covers (owner, 2026-12-06):** a chapter's cover is first picked on the device (Vision scores, no upload).
+  Only when AI is on with a cloud model (Settings › AI) may the app then send that chapter, **once**, to the model the person set up, to choose the cover among the on-device shortlist: thumbnails of at most 512 px on the long edge of at most 12 shortlisted photos, re-encoded from images already on the device (no EXIF, nothing downloaded for this), numbered only; and the words written on that chapter (both people's memories on its photos, its days and the chapter itself).
+  Nothing else: no names, no who is in which photo, no places, dates, coordinates, file names, originals or videos.
+  A cover the person chose by hand is never sent.
+  With AI off, the on-device model chosen or no network, the on-device first choice stands.
+  In code, an image goes into a request to a language model only from the files `scripts/check_privacy.py` lists in `IMAGE_SENDERS`.
+- **Photos fetched from iCloud:** original photos are downloaded only when the owner opens a large view or plays a video.
+  One exception (owner, 2026-12-05): while packing a chapter film, a clear copy that is not on the Mac may be fetched from iCloud once at 2048 px, never the original.
+  A second exception (owner, 2026-12-19, via cola: the annual album PDF bug): while saving a memory book PDF the person started, each placed photo may be fetched from iCloud Photos at its frame's size at 300 dpi (at most 4096 px, `MemoryBookPrintSize`), only through PhotoKit, with progress and a stop button; nothing is uploaded.
+  Face scanning, burst detection and every other background job use only images already on the device.
+- **Face data stays with its person (owner, 2026-12-03).** Face data (people's names and relations, who is in which photo, confirmed and rejected matches, face positions, embeddings, face crops, which photos were scanned) syncs only between one person's own devices, through that person's own zone in their own iCloud private database, stored as encrypted fields or assets.
+  It never goes into the shared zone or to the partner, never to an AI (the chapter-film exception above is the only one; translation refinement only flags names already present in the text to keep unchanged, never the people list or face data), never into this repository and never to any third party.
+  The partner's face data stays on the partner's side in the same way.
+  Until people sync is built, no face record type is listed in `SyncSchema.swift`, so none leaves the device.
+  When it is built, each face record type lists only `.own` in `SyncRecordType.spaces` (`macos/MomentsCore/Sources/MomentsCore/Sync/OwnZoneScope.swift`), and the shared zone's send path refuses every type whose `spaces` leave out `.shared`.
+  That refusal is not built yet: the package that builds the own zone in the app (M2) adds it, before any face type exists.
+- **One's own zone holds one's own library, never the other person's (owner, 2026-12-03).** Each person's own zone (in their own iCloud private database, used only by their own devices) is filled by `OwnZoneScope.swift`: whatever rests on a photo goes where the photo goes.
+  The other person's photos and everything on them, one's own words on them included, never enter it, so when the other person takes a photo out of the share it leaves every device, and a new device never gets it back.
+  Two readings are built but wait for the owner's word: what the other person wrote on one's own photo stays out of one's own zone too, and travels only through the shared zone (design note 3.2); and a trip of the other person's that holds one's own photo stays out, while the photo goes in (3.5).
+  The own-zone design note (2026-12-06, in the project files) goes through it record type by record type.
+  Own-zone record types (`Own` in front of the name, `OwnZoneWire.swift`) encrypt every field.
+
+## Raising the sync format
+
+- A new synced field or record type needs nothing more: older versions skip it, and CloudKit is expected to keep a field when an older version saves the record without it.
+  Until the sharing lab has confirmed that on the real service, don't rely on a new field surviving such a save.
+- A change in what a synced field means, or in who may write it, raises the sync format (`SyncFormat.current` in `MomentsCore/Sync/SyncFormat.swift`), ships with code that can still write the format below while a device in use reads only that one, and adds a fixed sample of the format below beside the existing ones (`SyncFormatSampleTests`); the current code must read every sample unchanged, and write unchanged every sample of a format it can still write (`SyncFormat.oldestWritable` and up).
+- Each device lists itself in every zone it syncs, and the zone moves to a newer format only once every device that synced in the last 30 days reads it; a device that meets a format it cannot read stops syncing and asks to be updated.
+  Builds from before the device list (0.10 and earlier) never list themselves, so no device can see them: before `SyncFormat.current` first goes above 1, ask the owner whether every Mac and iPhone of both people runs 0.11 or later.
+
+## What the iPhone may write
+
+- **The iPhone only pushes (stages 1 and 2 of the iPhone plan).** Every zone the iPhone app syncs must follow `PhoneWriteRule` through `PhoneSyncWriter` (both in `macos/MomentsCore/Sources/MomentsCore/Sync/PhoneWriteRule.swift`), the same objects its tests use.
+  The phone sends only its person's own words and choices (memories, comments, notes, favorites, personal place names), new ones into the shared zone only when the zone holds what they rest on, and deletes only what its person deleted by hand (a memory takes its earlier versions with it).
+  Adding photos, chapters, places and tags to a zone, taking them out, and creating or deleting a zone stay with the Macs.
+  The phone never works out what is shared and never reads a difference between its library and a zone as a deletion, so a record missing on the phone stays in the zone.
+  Stage 3 widens what it may add and change, never that last line.
+  The iPhone app syncs through `PhoneSyncWriter` in push-only mode (`CloudSyncEngine` never calls `reconcile` or `saveZone`, hands local saves and hand deletions to `PhoneSyncWriter.saved`, runs `catchUp` after fetches and at launch, registers the device and stamps `fmt` via `SyncDeviceRegistry`, and `SyncCoordinator` enforces the phone guard).
+
+## High-risk files
+
+A change to one of these runs the whole UI suite (`AGENTS.md`, Verification).
+
+- A file says it is high-risk in a comment line of its own, `// high-risk: <what it keeps>` (`#` in scripts, `<!-- … -->` in plists), so the list moves with the files: stored data and its migrations (`Models.swift`, the frozen schemas, `AppIdentityMigration.swift`), the library's decisions and the files kept beside the store, sharing and the sync format (`Sharing/`, `MomentsCore` `Sync/`), backups, and the app's identity and signing (`Signing.xcconfig`, `Moments-Info.plist`, entitlements, `scripts/release_mac.sh`); `python3 scripts/check_high_risk.py list` shows them all.
+  Any file declaring a SwiftData `@Model`, a version bump and the two CloudKit schema files (`macos/Config/CloudKitSchema.ckdb` and `CloudKitSchema.deployed.ckdb`, which cannot hold a comment and are listed in the script) count without a line.
+  The Mac session (and `ui-tests.yml` when it runs) asks `scripts/check_high_risk.py changes` (a file that loses its line in the PR still counts, and the whole suite runs when the script fails).
+  Add or remove a `high-risk:` line only in a PR; `tests/test_check_high_risk.py` keeps everything the old hand-written list covered high-risk.
+  `guard.yml` fails when an app file writes encoded data to a file or opens a SwiftData store without saying which it is (a cache rebuilt when lost, or a test's own files, says `// not-high-risk: <why>`), when a new file joins a folder whose Swift files are all high-risk without saying, and when a high-risk file would not start `ui-tests.yml` (`.github/ci-paths/ui-tests.txt`).
+
+## The page probe
+
+- The page probe measures, on synthetic libraries of 5,000, 20,000 and 50,000 items: first import, post-import work, the large map, Chapters, Library, viewer open/close, chapter open/close, repeat navigation, one person's photos, a Library search (pasted and typed), and the refresh after a memory is written.
+  Each report gives ready time, longest main-thread stall, count of stalls over 100 ms, main-thread busy time, memory and a stack sample.
+- The large map is measured only on the owner's Mac.
+- Usual suspects, to check and not to assume: loading every photo at once, database queries or image decoding on the main thread, grids without on-demand loading, whole-page recomputation on every change, background work after import saturating the main thread.
+
+## How CI and releases work
+
+The rules are in `AGENTS.md` (CI, Merging, Releases); this is how the parts behave.
+
+### Checks on GitHub
+
+- A new push cancels the older run of the same PR, so each PR head is checked once.
+- GitHub's merge queue waits only on the three required checks.
+  The old `macci` self-hosted runner is gone; do not wait for or set up a self-hosted Mac runner.
+- `macos.yml`, `ui-tests.yml`, `ios.yml` and `main-batch.yml` have been disabled in Actions since 12-09: enable one before a manual run.
+  Their pull-request jobs (`pick`/`plan`, `passed`, `scripts/already_passed.py`) are still in the files but never start.
+  Manual runs are never cancelled.
+- A quick UI probe in the virtual machine runs one test with `xcodebuild`'s `-only-testing:` (for example `MomentsUITests/MomentsUITests/testDoubleClickRenamesATripInPlace`); on a GitHub Mac, dispatch `ui-tests.yml` with `only_testing`.
+- The log API returns only about the last 5,000 lines: look for the `FAILURES-BEGIN`/`FAILURES-END` block, and rerun a single test with `only_testing`.
+  Artifact zips may fail to download.
+- GitHub's `macos-latest` compiles `AppIcon.icon` with Xcode 26, while `macos-15` leaves the icon out (`.github/actions/newest-xcode`).
+- **If `main-batch.yml` is turned back on**, `main` is checked in batches, not after every merge, on the files listed in `.github/ci-paths/`.
+  Nobody is mailed when a batch fails (the bot starts it), so the `batch-checks` status on `main` is where a red batch shows.
+  A red batch blocks further merges until it is located; when it died before any test ran or the failure is not reproducible, re-run its failed run once (as for a PR), and the next hourly check turns it green if the re-run passes.
+  Otherwise locate it: run the failing check on the merges in between, halving the range each time (dispatch on your own branch reset to that commit, or on the owner's Mac at night), then fix it in its own small PR.
+- **What CI runs is pinned and read-only.**
+  Every action from outside the repository is pinned to a commit, with its version beside it (`actions/checkout@<commit> # v4`); `.github/dependabot.yml` proposes newer ones once a month (Actions only): minor and patch versions in one PR, a new major version in its own, since it can need a newer runner on the owner's Mac.
+  A workflow's token only reads the repository unless the workflow or one of its jobs asks for more in its own `permissions`: `main-batch.yml` starts the batch's runs and sets its status, the legacy runner-pick jobs (`pick` in `macos.yml` and `ios.yml`, `plan` in `ui-tests.yml`) still carry `actions: write` for `scripts/mac_pick.py`, and `release-mac.yml`'s `release` job creates or updates the GitHub Release and its assets.
+  Checkouts keep no credentials (`persist-credentials: false`), since nothing in CI pushes; CI's later git reads work without a token only because the repository is public: the page probe's fetch of `measure_ref`, and the files the sparse checkout of `macos.yml`'s `pick` leaves out, which git fetches when `scripts/already_passed.py` diffs them (should that fail, the script runs the Mac checks).
+  `.github/actions/setup-xcodegen` uses XcodeGen's release zip only when its SHA-256 matches the one pinned beside the version (a new version needs both).
+  The zip is kept in a folder named after both, which is never changed once it exists, as jobs on the owner's Mac share it; each job copies the zip into its own temporary folder and checks the copy before unzipping it there, so a cache hit is checked too.
+- Cache every download or build that CI repeats (tools, packages, build products, test fixtures), keyed by runner OS plus the hash of the lock file or tool version, with restore keys.
+  Never cache signing or release outputs.
+  A new cache is accepted after two runs where the second hits the cache, with both times in the PR.
+
+### Signing
+
+- Routine CI builds without signing.
+  Entitlements and the hardened runtime are off in committed builds, because unsigned/ad-hoc test builds are killed by macOS if they claim iCloud; the cloud release workflow, `scripts/release_mac.sh` and `Local.xcconfig` turn them on.
+- `release-ios-testflight.yml` defaults to an unsigned manual build.
+  Tags and explicit `upload_testflight` runs sign and upload, while `verify_signing` alone signs and verifies without installing the ASC key or assigning testers.
+  Signing requires `APPLE_TEAM_ID`, `IOS_DISTRIBUTION_CERTIFICATE`, `IOS_DISTRIBUTION_CERTIFICATE_PASSWORD`, `IOS_PROFILE_MOMENTS`, `IOS_PROFILE_MOMENTS_SHARE` and `IOS_PROFILE_MOMENTS_WIDGET`.
+  Only upload and optional internal group assignment use `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_P8`.
+  Default builds are the test app (`.dev`, "Moments 测试", no iCloud).
+- Code reads the iCloud container from the Info.plist key `MomentsCloudKitContainerIdentifier`.
+- The CloudKit schema the code needs is `macos/Config/CloudKitSchema.ckdb`, generated from `SyncSchema.swift` by `scripts/cloudkit_schema.py`; what the container's Production environment holds is `macos/Config/CloudKitSchema.deployed.ckdb`.
+  Production only grows: a type or field can be added, never removed or retyped, and `linux.yml` fails when the needed schema drops or retypes anything deployed.
+  A change to `SyncSchema.swift` regenerates the file and is imported into Development (CloudKit Console › Import Schema); it is deployed to Production with the owner's go-ahead, and `--mark-deployed` then updates the deployed file, before any build that writes it ships (`scripts/preflight.py` fails until then).
+- `scripts/iphone_selfcheck.sh` installs the test app on the owner's iPhone and runs its self-check page (`MomentsPhone/Debug`): the Mac and the phone look up each other's photos by iCloud Photos identifier and time a new photo.
+  Its files stay on the owner's Mac; only the numbers it prints may be noted elsewhere.
+
+### Releases
+
+- `release-mac.yml`: plain manual dispatch builds only the unsigned test app without secrets, explicit re-releases require the existing tag at HEAD, and release validation checks tag/version alignment across `Moments`, `MomentsPhone` and `MomentsMacWidgets` (including optional `workflow_dispatch` `release_tag`), required signing secrets (`APPLE_PROVISIONING_PROFILE` and `APPLE_MAC_WIDGET_PROVISIONING_PROFILE`) and, for a release, the release notes on Linux first; selects the newest non-beta Xcode 27.x, builds arm64 Release with Developer ID signing + Production CloudKit & App Group provisioning profiles (stamping embedded `.appex` extensions inside-out), verifies signature/entitlements (including `com.apple.security.device.audio-input`)/`NSMicrophoneUsageDescription`/icon/embedded `.appex` bundles/`check_app_archs.sh`/`check_date_symbols.sh`, packages and signs `Moments_macOS_arm64_<version>.dmg`, notarizes and staples the DMG, signs it for Sparkle with the `SPARKLE_ED_PRIVATE_KEY` secret and writes `appcast.xml` (`scripts/sparkle_appcast.py`: tag equals the app's version, signature checked against the app's `SUPublicEDKey`; a release without the secret or the notes fails), writes `Moments_macOS_arm64_<version>.dmg.sha256` and `BUILD-INFO.txt`, uploads them as a workflow artifact, and creates (draft) or updates the GitHub Release (attaching only `.dmg`, `.dmg.sha256` and `appcast.xml`, cleaning legacy `.zip`/`BUILD-INFO.txt` assets, and embedding `BUILD-INFO.txt` inside `docs/release-notes/<version>.md` notes).
+- `release-ios-testflight.yml`: validates `MomentsPhone` and embedded iOS extensions (`MomentsPhoneWidgets`, `MomentsShareExtension`) version alignment and required secret presence on Linux first; selects the newest non-beta Xcode 27.x, defaults to an unsigned manual test build, signs `MomentsPhone` and its extensions for verification or upload using a saved Apple Distribution identity and three App Store profiles with production App Group `group.com.momentsphotomemory.Moments`, verifies signature/entitlements/icon/`NSMicrophoneUsageDescription`/`PrivacyInfo.xcprivacy`/`MomentsAppGroupIdentifier`/explicit activation rules on both the main app and every `PlugIns/*.appex`, uses ASC credentials to validate and upload the IPA via `altool` only for tags or explicit uploads, and optionally assigns only to an explicitly named internal group (`isInternalGroup === true`) via `scripts/asc_testflight.mjs`.
+- `scripts/release_mac.sh` (`--dry-run` prints the plan) makes no Sparkle signature and no `appcast.xml`, so its DMG is for installing by hand only.
+  `scripts/release_ios.sh` prints its plan with `--dry-run`; its `--upload` requires the owner's go-ahead.
+- `SPARKLE_ED_PRIVATE_KEY` comes from the owner's login keychain (PR #581); without it the Mac release fails in `validate`, while the iPhone's TestFlight workflow for the same tag runs anyway.
+- `python3 scripts/preflight.py` checks the commit to release (`--local-only` before pushing).
+  It runs every repository Python check locally (auto-provisioning a cached `qa/preflight/.venv` with PyYAML when the system Python lacks it), runs the local Mac build and headless unit tests through `mac-ci-turn` (`MomentsCore` tests and Date operator check, XcodeGen, Debug build + `MomentsTests` + Date symbol check, Release build + `arm64` arch check + Date symbol check, `MomentsUITests` compile-only `build-for-testing`, and localization export + `scripts/check_localization.py`), and reads (read-only) the three active GitHub checks for that exact commit (`MomentsCore tests`, `Repository checks`, `Docs and design guard`).
+  It never starts disabled GitHub Mac workflows (`macos.yml`, `ui-tests.yml`, `ios.yml`, `main-batch.yml`); real-window UI tests and visual tours run separately inside the headless Tart VM on the owner's Mac when needed.
+  It writes `report.md` and `result.json` into `qa/preflight/<date>-<commit>` (gitignored; pass `--out` to choose another folder).
+  `scripts/release_mac.sh` goes by the run's `result.json`: it stops unless the newest run under `qa/preflight/` (or the folder `--preflight` names) checked this very commit, ran every part and passed.
+  `--force` releases anyway with a warning, which `BUILD-INFO.txt` records.
+  Uncommitted changes always stop it.
+  When a visual tour runs, a shot the tour could not reach shows as a red card and fails the tour: fix the tour or the app, never drop the stop.
+  The visual overview has two images for the Mac and four for the iPhone, and both apps' approved lists are compared.
+- `release-mac.yml` loads `docs/release-notes/<version>.md` automatically (with `BUILD-INFO.txt` appended in a collapsible block) as the GitHub Release body and attaches only `Moments_macOS_arm64_<version>.dmg`, `Moments_macOS_arm64_<version>.dmg.sha256` and `appcast.xml` when a `v*` tag is pushed or an explicit manual release selects a matching tag at the checked-out commit through `release_tag` or `create_release`.
