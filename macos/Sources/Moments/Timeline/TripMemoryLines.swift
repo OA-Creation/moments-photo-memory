@@ -83,6 +83,10 @@ struct TripMemoryLines: View {
             saveNew()
             saveEdit()
         }
+        .savesBeforeQuit(when: focus != nil || !draft.isEmpty || editingID != nil) {
+            saveNew()
+            saveEdit()
+        }
     }
 
     private func ruledField(text: Binding<String>, prompt: String, field: Field) -> some View {
