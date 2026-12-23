@@ -13,6 +13,14 @@ enum AlbumPreviewFlag {
     }
 }
 
+extension MemoryBookPageSize {
+    /// The paper's name without what it suits, which has no room in the
+    /// right column.
+    var shortLabel: String {
+        L10nTable.review.localized(labelKey).prefix { $0 != "(" && $0 != "（" }.trimmingCharacters(in: .whitespaces)
+    }
+}
+
 /// A laid-out book and what its pages are drawn from.
 struct AlbumBook {
     let pages: [MemoryBookPage]

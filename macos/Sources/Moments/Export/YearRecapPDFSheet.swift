@@ -267,7 +267,7 @@ struct YearRecapPDFSheet: View {
         return AlbumBook(
             pages: plan.pages, metrics: plan.metrics, routeStops: plan.routeStops, sources: data.sources,
             headings: Dictionary(plan.document.days.map { ($0.id, plan.strings.heading(for: $0)) }, uniquingKeysWith: { first, _ in first }),
-            frontTitle: MemoryBookPDF.localizedReview("Year Footprints", locale: locale),
+            frontTitle: String(localized: "Footprints", table: "MainWindow"),
             caption: { [locale] id in
                 guard let photo = data.photosByID[id] else { return "" }
                 let zone = data.photoTimeZoneOffsets[id].flatMap { TimeZone(secondsFromGMT: $0 * 60) } ?? .current
@@ -398,7 +398,7 @@ struct YearRecapPDFSheet: View {
                 rowDivider
                 AlbumSettingRow(label: String(localized: "Page size", table: "Review")) {
                     Picker(String(localized: "Page size", table: "Review"), selection: $options.pageSize) {
-                        ForEach(MemoryBookPageSize.allCases) { sz in Text(L10nTable.review.localized(sz.labelKey)).tag(sz) }
+                        ForEach(MemoryBookPageSize.allCases) { sz in Text(sz.shortLabel).tag(sz) }
                     }.pickerStyle(.menu).labelsHidden().accessibilityIdentifier("recapPDF.pageSize")
                 }
             }

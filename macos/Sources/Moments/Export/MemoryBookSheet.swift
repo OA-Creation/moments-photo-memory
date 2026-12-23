@@ -386,7 +386,7 @@ struct MemoryBookSheet: View {
                     rowDivider
                     AlbumSettingRow(label: String(localized: "Page size", table: "Review")) {
                         Picker(String(localized: "Page size", table: "Review"), selection: $pageSize) {
-                            ForEach(MemoryBookPageSize.allCases) { size in Text(L10nTable.review.localized(size.labelKey)).tag(size) }
+                            ForEach(MemoryBookPageSize.allCases) { size in Text(size.shortLabel).tag(size) }
                         }.pickerStyle(.menu).labelsHidden().accessibilityIdentifier("memoryBook.pageSize")
                     }
                 }
