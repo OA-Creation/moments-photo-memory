@@ -62,6 +62,7 @@ DrawnFilm/DrawnFilmVideo.swift
 DrawnFilm/DrawnFilmWords.swift
 
 # Export
+Export/ChapterBookPlan.swift
 Export/MemoryBookCollector.swift
 Export/MemoryBookExporter.swift
 Export/MemoryBookImageSource.swift

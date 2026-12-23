@@ -47,7 +47,7 @@ final class MemoryBookExportModel {
         let itemIDs = trip.orderedItems.map(\.id)
         let stackAnalysis = PhotoStackAnalysisStore.shared.entries
         let loaded = await Task.detached(priority: .userInitiated) { () -> (MemoryBookCollector.Book?, [String: Int]) in
-            let collected = try? MemoryBookCollector.book(
+            var collected = try? MemoryBookCollector.book(
                 trip,
                 title: title,
                 startDate: startDate,
@@ -57,6 +57,7 @@ final class MemoryBookExportModel {
                 collapseBursts: true,
                 stackAnalysis: stackAnalysis
             )
+            if let sources = collected?.sources { collected?.facts = MemoryBookCollector.facts(on: sources, container: container) }
             let context = ModelContext(container)
             var offsets: [String: Int] = [:]
             var start = 0
@@ -101,19 +102,11 @@ final class MemoryBookExportModel {
         estimateTask = Task { [weak self] in
             let count = await Task.detached(priority: .utility) { () -> Int in
                 let prepared = MemoryBookPlan.prepared(book.document, options: options)
-                var ratios: [String: Double] = [:]
-                for (id, source) in book.sources { if let ratio = source.aspectRatio { ratios[id] = ratio } }
                 let coverID = preferredCover.flatMap { book.sources[$0] != nil ? $0 : nil } ?? prepared.photos.first?.id
-                let input = MemoryBookLayout.Input(
-                    document: prepared,
-                    strings: strings,
-                    aspectRatios: ratios,
-                    coverPhotoID: coverID,
-                    madeWith: "",
-                    photoTimeZoneOffsets: tzOffsets,
-                    includesRouteMap: includesRouteMap
-                )
-                return MemoryBookLayout.pages(input, metrics: MemoryBookPDF.metrics, measure: MemoryBookPDF.measure).count
+                return ChapterBookPlan(
+                    prepared, sources: book.sources, facts: book.facts, strings: strings, coverPhotoID: coverID,
+                    photoTimeZoneOffsets: tzOffsets, includesRouteMap: includesRouteMap, pageSize: .a4
+                ).pages.count
             }.value
             guard !Task.isCancelled else { return }
             self?.pageEstimate = count
@@ -128,6 +121,7 @@ final class MemoryBookExportModel {
         let coverFocus = resolvedCoverFocus
         let tzOffsets = photoTimeZoneOffsets
         let routeStops = book.routeStops
+        let facts = book.facts
         phase = .exporting(MemoryBookProgress(done: 0, total: prepared.photos.count, dayLabel: ""))
         let report: @Sendable (MemoryBookProgress) -> Void = { [weak self] progress in
             let model = self
@@ -148,6 +142,7 @@ final class MemoryBookExportModel {
                     coverFocus: coverFocus,
                     photoTimeZoneOffsets: tzOffsets,
                     routeStops: routeStops,
+                    facts: facts,
                     progress: report
                 )
             }

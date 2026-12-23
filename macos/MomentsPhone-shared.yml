@@ -38,6 +38,7 @@ targets:
       - path: Sources/Moments/DrawnFilm/DrawnFilmStandInPlayer.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmVideo.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmWords.swift
+      - path: Sources/Moments/Export/ChapterBookPlan.swift
       - path: Sources/Moments/Export/MemoryBookCollector.swift
       - path: Sources/Moments/Export/MemoryBookExporter.swift
       - path: Sources/Moments/Export/MemoryBookImageSource.swift
