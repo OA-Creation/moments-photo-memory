@@ -166,6 +166,24 @@ final class DrawnFilmDrawingTests: XCTestCase {
         XCTAssertEqual(try code(making), ["draw0();\n", "good();\n"])
     }
 
+    /// This device's web page does not open: no shot is drawn again for that.
+    func testADeviceThatCannotTryTheFilmOutPaysForNothingMore() async throws {
+        let service = FakeAI([.text(Self.film), .text(Self.shot(0, "again();"))])
+        service.cannotLook = true
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertNil(stop)
+        XCTAssertEqual(service.requests.count, 1)
+        XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+        XCTAssertEqual(try film(making).segments.map(\.state), [.ready, .ready, .ready])
+
+        // The person asks for it: that is another matter.
+        let again = try await drawing.redraw("s01", of: try XCTUnwrap(shelf.shown(for: "synthetic-trip")))
+        XCTAssertNil(again)
+        XCTAssertEqual(try code(making).first, "again();\n")
+        XCTAssertFalse(service.requests[1].person.contains("engine"))
+    }
+
     // MARK: A change
 
     func testAChangeKeepsTheOldFilmUntilItIsWhole() async throws {
@@ -285,6 +303,7 @@ final class FakeAI: @unchecked Sendable {
     private(set) var waits: [Int] = []
     private(set) var seen: [[String]] = []
     private var isTakenAway = false
+    var cannotLook = false
 
     init(_ answers: [Answer]) { self.answers = answers }
 
@@ -342,6 +361,7 @@ final class FakeAI: @unchecked Sendable {
     }
 
     @Sendable private func look(_ ids: [String], _ film: DrawnFilm, _ folder: DrawnFilmFolder) async throws -> (faults: [DrawnFilmFault], pictures: [DrawnFilmPicture]) {
+        if cannotLook { return (ids.map { DrawnFilmFault(.engine, segment: $0) }, []) }
         let isBroken = try folder.castCode(of: film).contains("breakall")
         let faults = try film.segments.filter { ids.contains($0.id) }.compactMap { segment in
             try isBroken || folder.code(of: segment).contains("broken") ? DrawnFilmFault(.badCode, segment: segment.id, detail: "broken is not defined") : nil

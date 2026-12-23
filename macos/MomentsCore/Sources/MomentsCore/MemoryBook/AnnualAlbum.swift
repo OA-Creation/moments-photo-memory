@@ -111,14 +111,30 @@ extension MemoryBookLayout {
             let ideal = available / ratios.reduce(0, +)
             var h = min(ideal, budget - noteHeight)
             var noteX = 0.0
+            let smallest = min(ideal * 0.67, height * 0.30)
             if !pair, !aligned, h < ideal, h * ratios[0] >= width * 0.5 {
-                let noteWidth = h * ratios[0]
-                notes[0] = stack(writing(photos[0], width: noteWidth), spacing: m.innerSpacing)
-                noteX = (width - noteWidth) / 2
-                noteHeight = notes[0].height + m.innerSpacing
-                h = min(h, budget - noteHeight)
+                // Wrap the words to the photo's own width. Taller words leave
+                // a smaller photo, so repeat until the two agree.
+                let column = (notes: notes[0], noteHeight: noteHeight, h: h)
+                var passes = 0
+                while true {
+                    let noteWidth = h * ratios[0]
+                    notes[0] = stack(writing(photos[0], width: noteWidth), spacing: m.innerSpacing)
+                    noteX = (width - noteWidth) / 2
+                    noteHeight = notes[0].height + m.innerSpacing
+                    let next = min(h, budget - noteHeight)
+                    if next == h { break }
+                    h = next
+                    passes += 1
+                    guard h < smallest else { continue }
+                    guard passes > 1 else { return nil }
+                    // The words outgrew the photo: give them the column.
+                    (notes[0], noteHeight, h) = column
+                    noteX = 0
+                    break
+                }
             }
-            guard h >= min(ideal * 0.67, height * 0.30) else { return nil }
+            guard h >= smallest else { return nil }
             var pieces: [MemoryBookPiece] = []
             for i in photos.indices {
                 let w = pair || aligned ? widths[i] : min(width, h * ratios[i])
