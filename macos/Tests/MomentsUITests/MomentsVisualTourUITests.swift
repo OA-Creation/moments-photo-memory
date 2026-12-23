@@ -116,6 +116,17 @@ final class MomentsVisualTourUITests: XCTestCase {
                         if find("capsule.seal.sheet", timeout: 5) != nil {
                             settle(0.6)
                             shot("03", "封进时光胶囊弹窗")
+                            if let chapter = find("capsule.seal.chapter", timeout: 4) {
+                                chapter.click()
+                                settle(0.4)
+                                shot("07", "关于哪个篇章 · 下拉菜单")
+                                find("capsule.chapter.option.journeyB", timeout: 4)?.click()
+                                settle(0.4)
+                                shot("08", "封进时光胶囊 · 选了篇章")
+                            } else {
+                                missing("07", "关于哪个篇章 · 下拉菜单", "封存页没有「关于哪个篇章」")
+                                missing("08", "封进时光胶囊 · 选了篇章", "封存页没有「关于哪个篇章」")
+                            }
                             escape()
                             settle(0.4)
                         } else {
@@ -1662,7 +1673,8 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("02", "小群管理弹窗", "没有找到小群按钮")
         }
 
-        if let promote = find("recent.daily.promote.demo-daily-own-1", timeout: 4) {
+        let promote = app.scrollRecent(to: "recent.daily.promote.demo-daily-own-1")
+        if promote.exists {
             promote.click()
             if find("daily.promote.sheet", timeout: 4) != nil {
                 settle(0.6)

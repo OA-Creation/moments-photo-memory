@@ -9,6 +9,8 @@ struct TimeCapsuleDraft: Codable, Equatable {
     static let key = "moments.capsules.draft"
     var title = ""
     var text = ""
+    /// The chapter it is about; kept only together with words.
+    var tripID: String?
 
     private var isEmpty: Bool {
         (title + text).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -64,7 +66,7 @@ final class TimeCapsuleDraftKeeper {
 
 extension View {
     func keepingTimeCapsuleDraft(_ draft: TimeCapsuleDraft, with keeper: TimeCapsuleDraftKeeper) -> some View {
-        task(id: draft.title + "\n" + draft.text) {
+        task(id: draft) {
             // A pause in typing, so the app ending costs a second of it.
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }

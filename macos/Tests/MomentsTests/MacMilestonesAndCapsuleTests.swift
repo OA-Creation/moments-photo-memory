@@ -204,6 +204,30 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
         XCTAssertEqual(todayHit.yearCount, 2)
     }
 
+    /// Two rows with one id must not trap, and the second one's date must not
+    /// stand beside the first one's title.
+    func testTwoMilestoneRowsWithOneIDKeepOnlyTheFirst() throws {
+        let context = try makeInMemoryContext()
+        let now = try isoDate("2026-12-17T12:00:00Z")
+        func row(_ title: String, _ dayKey: String) -> MilestoneDate {
+            let model = MilestoneDate(id: "same", title: title, kind: .birthday, dayKey: dayKey, repeatsYearly: true, createdAt: now, updatedAt: now)
+            context.insert(model)
+            return model
+        }
+        let later = row("Later", "1995-01-01")
+        let today = row("Today", "1995-12-17")
+        let broken = row("Broken", "not a day")
+
+        XCTAssertNil(MacCoupleRitualsStore.anniversaryToday(in: [later, today], now: now, calendar: utcCalendar))
+        XCTAssertEqual(MacCoupleRitualsStore.anniversaryToday(in: [today, later], now: now, calendar: utcCalendar)?.title, "Today")
+
+        let days = MacCoupleRitualsStore.importantDays(in: [later, today], now: now, calendar: utcCalendar)
+        XCTAssertEqual(days.count, 1)
+        XCTAssertTrue(days.first?.model === later)
+        XCTAssertEqual(days.first?.countdown.isToday, false)
+        XCTAssertTrue(MacCoupleRitualsStore.importantDays(in: [broken, today], now: now, calendar: utcCalendar).isEmpty)
+    }
+
     func testTimeCapsuleSeal24HourUndoAndOpenLifecycle() throws {
         let context = try makeInMemoryContext()
         let defaults = makeSuite()
@@ -214,13 +238,13 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
         // Today or empty text must be rejected.
         XCTAssertNil(
             MacCoupleRitualsStore.sealCapsule(
-                editing: nil, title: "Too Soon", text: "Hello", unlockDay: today,
+                editing: nil, title: "Too Soon", text: "Hello", tripID: nil, unlockDay: today,
                 in: context, now: now, calendar: utcCalendar
             )
         )
         XCTAssertNil(
             MacCoupleRitualsStore.sealCapsule(
-                editing: nil, title: "Empty", text: "   ", unlockDay: futureDay,
+                editing: nil, title: "Empty", text: "   ", tripID: nil, unlockDay: futureDay,
                 in: context, now: now, calendar: utcCalendar
             )
         )
@@ -228,7 +252,7 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
         // Seal a future capsule.
         let capsule = try XCTUnwrap(
             MacCoupleRitualsStore.sealCapsule(
-                editing: nil, title: "  Next Winter  ", text: "See you in a year", unlockDay: futureDay,
+                editing: nil, title: "  Next Winter  ", text: "See you in a year", tripID: nil, unlockDay: futureDay,
                 in: context, now: now, calendar: utcCalendar
             )
         )
@@ -245,7 +269,7 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
         let editTime = now.addingTimeInterval(7_200)
         let edited = try XCTUnwrap(
             MacCoupleRitualsStore.sealCapsule(
-                editing: capsule, title: "Updated Winter", text: "See you in a year, updated",
+                editing: capsule, title: "Updated Winter", text: "See you in a year, updated", tripID: nil,
                 unlockDay: futureDay, in: context, now: editTime, calendar: utcCalendar
             )
         )
@@ -431,7 +455,7 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
 
         let own = try XCTUnwrap(
             MacCoupleRitualsStore.sealCapsule(
-                editing: nil, title: "Original", text: "Original body", unlockDay: unlockDay,
+                editing: nil, title: "Original", text: "Original body", tripID: "sea", unlockDay: unlockDay,
                 in: context, now: sealTime, calendar: utcCalendar
             )
         )
@@ -447,12 +471,13 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
         let afterWindow = sealTime.addingTimeInterval(24 * 3_600 + 60)
         XCTAssertNil(
             MacCoupleRitualsStore.sealCapsule(
-                editing: own, title: "Bypassed", text: "Bypassed body", unlockDay: unlockDay,
+                editing: own, title: "Bypassed", text: "Bypassed body", tripID: nil, unlockDay: unlockDay,
                 in: context, now: afterWindow, calendar: utcCalendar
             )
         )
         XCTAssertEqual(own.title, "Original")
         XCTAssertEqual(own.text, "Original body")
+        XCTAssertEqual(own.tripID, "sea")
         XCTAssertEqual(own.sealedAt, sealTime)
         XCTAssertFalse(
             MacCoupleRitualsStore.deleteRetractableCapsule(own, in: context, now: afterWindow, calendar: utcCalendar)
@@ -462,7 +487,7 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
         let withinWindow = sealTime.addingTimeInterval(3_600)
         XCTAssertNil(
             MacCoupleRitualsStore.sealCapsule(
-                editing: partner, title: "Hijacked", text: "Hijacked body", unlockDay: unlockDay,
+                editing: partner, title: "Hijacked", text: "Hijacked body", tripID: nil, unlockDay: unlockDay,
                 in: context, now: withinWindow, calendar: utcCalendar
             )
         )
@@ -471,10 +496,19 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
             MacCoupleRitualsStore.deleteRetractableCapsule(partner, in: context, now: withinWindow, calendar: utcCalendar)
         )
 
+        // The chapter can be chosen, kept in the store and taken back within the same window.
+        for tripID in ["snow", nil] as [String?] {
+            let edited = MacCoupleRitualsStore.sealCapsule(
+                editing: own, title: "Original", text: "Original body", tripID: tripID, unlockDay: unlockDay,
+                in: context, now: sealTime, calendar: utcCalendar
+            )
+            XCTAssertEqual(edited?.tripID, tripID)
+        }
+
         // Own capsule within 24 hours: editing and deleting succeed.
         XCTAssertNotNil(
             MacCoupleRitualsStore.sealCapsule(
-                editing: own, title: "Edited", text: "Edited body", unlockDay: unlockDay,
+                editing: own, title: "Edited", text: "Edited body", tripID: nil, unlockDay: unlockDay,
                 in: context, now: withinWindow, calendar: utcCalendar
             )
         )
@@ -482,6 +516,25 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
         XCTAssertTrue(
             MacCoupleRitualsStore.deleteRetractableCapsule(own, in: context, now: withinWindow, calendar: utcCalendar)
         )
+    }
+
+    func testPrivateChaptersAreOfferedOnlyWhenKnownNotToShare() {
+        let chapters = [
+            CapsuleChapterOption(id: "private", name: "Private", isShared: false),
+            CapsuleChapterOption(id: "shared", name: "Shared", isShared: true),
+        ]
+        func offered(_ phase: SharingController.Phase?) -> Set<String> {
+            Set(CapsuleChapterPicker(chapters: chapters, sharing: CapsuleChapterPicker.sharing(phase)).options.map(\.id))
+        }
+        XCTAssertEqual(offered(.signedOut), [], "Signed out does not mean not shared")
+        XCTAssertEqual(offered(.checking), [])
+        XCTAssertEqual(offered(nil), [])
+        for phase in [SharingController.Phase.invited, .shared(isOwner: true), .shared(isOwner: false)] {
+            XCTAssertEqual(offered(phase), ["shared"])
+        }
+        for phase in [SharingController.Phase.notShared, .unavailable] {
+            XCTAssertEqual(offered(phase), ["private", "shared"])
+        }
     }
 
     // MARK: - PR #717 Review Round B Regression Tests
