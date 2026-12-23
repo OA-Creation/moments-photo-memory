@@ -125,17 +125,6 @@ enum DrawnFilmWords {
         }
     }
 
-    /// The video under the chapter's own name, for the file the person keeps.
-    static func named(_ file: URL, title: String) throws -> URL {
-        let bad = CharacterSet(charactersIn: "/:\\").union(.controlCharacters)
-        let name: String = title.components(separatedBy: bad).joined(separator: "-").trimmingCharacters(in: .whitespaces)
-        let folder: URL = file.deletingLastPathComponent().appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let named: URL = folder.appending(path: name.isEmpty ? "Moments.mp4" : "\(name.prefix(80)).mp4")
-        try FileManager.default.moveItem(at: file, to: named)
-        return named
-    }
-
     static func clock(_ seconds: Double) -> String {
         Duration.seconds(max(0, seconds.rounded(.down))).formatted(.time(pattern: .minuteSecond))
     }
