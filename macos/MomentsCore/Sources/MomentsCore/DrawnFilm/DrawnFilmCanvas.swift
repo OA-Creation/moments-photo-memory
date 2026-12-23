@@ -67,7 +67,7 @@ class Shot {
 const FAULTS = new Set(['badCode', 'badDrawing', 'tooHeavy', 'hung', 'engine']);
 
 // ---------- drawing what the worker wrote down ----------
-let photos = [], grain;
+let photos = [], grain, spread;
 // Drawn without the graphics chip. On an iPhone the chip draws a shape's first picture a trace differently from the next ones.
 const PLAIN = { willReadFrequently: true };
 const low = document.createElement('canvas'); low.width = 192; low.height = 108; low.getContext('2d', PLAIN);
@@ -215,7 +215,7 @@ function draw(canvas, { steps, words }, t, style, blanks, ease = 0) {
   c.setTransform(1, 0, 0, 1, 0, 0);
   const f = canvas.width / to.width, k = canvas.width / W;
   if (pixel) { c.imageSmoothingEnabled = false; c.drawImage(low, 0, 0, canvas.width, canvas.height); c.imageSmoothingEnabled = true; }
-  if (paper || chalk) { grain ||= grained(); c.save(); c.scale(k * 1.4, k * 1.4); c.fillStyle = c.createPattern(grain, 'repeat'); c.fillRect(0, 0, W, H); c.restore(); }
+  if (paper || chalk) c.drawImage(grainy(canvas.width), 0, 0);
   if (hand && ease < 2) { c.save(); c.globalCompositeOperation = 'multiply'; c.drawImage(papered(canvas.width), 0, 0); c.restore(); }
   const set = m => c.setTransform(m.a * f, m.b * f, m.c * f, m.d * f, m.e * f, m.f * f);
   // What lies in the same clip is drawn in one go: the clip can be thousands of lines.
@@ -230,6 +230,12 @@ function draw(canvas, { steps, words }, t, style, blanks, ease = 0) {
   }
   if (within) c.restore();
   c.setTransform(1, 0, 0, 1, 0, 0);
+}
+// Laid out once for a size, not anew for every frame.
+function grainy(wide) {
+  if (spread?.width === wide) return spread;
+  grain ||= grained(); spread = document.createElement('canvas'); spread.width = wide; spread.height = Math.round(wide * 9 / 16);
+  const g = spread.getContext('2d'), k = wide / W * 1.4; g.scale(k, k); g.fillStyle = g.createPattern(grain, 'repeat'); g.fillRect(0, 0, W, H); return spread;
 }
 function grained() { const s = document.createElement('canvas'); s.width = s.height = 220; const g = s.getContext('2d'); for (let i = 0; i < 5200; i++) { g.fillStyle = rand(i) > .5 ? 'rgba(255,255,255,.16)' : 'rgba(70,45,25,.13)'; g.fillRect(rand(i * 3) * 220, rand(i * 7 + 1) * 220, 1 + rand(i * 5) * 6, 1); } return s; }
 
