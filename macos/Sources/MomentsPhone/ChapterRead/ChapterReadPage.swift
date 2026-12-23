@@ -178,6 +178,7 @@ struct ChapterReadPage: View {
                 let before: Double? = scrollTracker.dayPositions[dayID]
                 withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { proxy.scrollTo(anchorID, anchor: anchor) }
                 try? await Task.sleep(for: .milliseconds(400))
+                await waitUntilStill(dayID)
                 guard !Task.isCancelled else { return }
                 let after: Double? = scrollTracker.dayPositions[dayID]
                 // Nothing moved: the position is from an earlier visit, even
@@ -193,6 +194,23 @@ struct ChapterReadPage: View {
                 let isOnPage: Bool = after.map { (minY: Double) -> Bool in minY >= 0 && minY <= containerHeight } ?? false
                 isLaidOut = after != before || (hasMoved && isOnPage)
             }
+        }
+    }
+
+    /// Waits until the day's heading has not moved for 100 ms, at most half a
+    /// second. A heading still gliding passes the right place on its way to
+    /// one under the bar at the top.
+    @MainActor
+    private func waitUntilStill(_ dayID: String) async {
+        var last: Double? = scrollTracker.dayPositions[dayID]
+        var stillCount: Int = 0
+        for _ in 0..<10 {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled else { return }
+            let now: Double? = scrollTracker.dayPositions[dayID]
+            stillCount = now == last ? stillCount + 1 : 0
+            if stillCount == 2 { return }
+            last = now
         }
     }
 
