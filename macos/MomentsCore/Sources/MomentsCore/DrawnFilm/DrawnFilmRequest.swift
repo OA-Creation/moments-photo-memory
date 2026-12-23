@@ -127,6 +127,52 @@ public struct DrawnFilmRequest: Equatable, Sendable {
         return await ended.value
     }
 
+    /// The Claude models for a film while the person named none, the best one
+    /// first (owner, 2026-12-23): Haiku organizes notes well and draws poorly.
+    public static let claudeModels = ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+
+    /// Asks the first of `endpoints`, and the next one only when the key
+    /// cannot use the model: turned down before any answer, so nothing is
+    /// paid for twice. `switched` hears of each model that is tried instead.
+    public func ask(
+        firstOf endpoints: [AIEndpoint],
+        throttle: AIThrottle,
+        open: @escaping @Sendable (URLRequest) async throws -> AIStreamedReply,
+        switched: @Sendable (AIEndpoint) async -> Void,
+        used: @escaping @Sendable (AIUsage) -> Void = { _ in },
+        text: @escaping @Sendable (String) throws -> Void
+    ) async throws -> AIStreamReader.End {
+        guard let first = endpoints.first else { throw AIFailure(.notSetUp) }
+        let answer = Answer()
+        do {
+            return try await ask(first, throttle: throttle, open: { request in
+                let reply = try await open(request)
+                if (200..<300).contains(reply.status) { await answer.begin() }
+                return reply
+            }, used: used, text: text)
+        } catch let failure as AIFailure where endpoints.count > 1 && Self.lacksModel(failure) {
+            guard await !answer.hasBegun else { throw failure }
+            try Task.checkCancellation()
+            await switched(endpoints[1])
+            return try await ask(firstOf: Array(endpoints.dropFirst()), throttle: throttle, open: open, switched: switched, used: used, text: text)
+        }
+    }
+
+    private actor Answer {
+        private(set) var hasBegun = false
+        func begin() { hasBegun = true }
+    }
+
+    /// The key works, but not for this model. Opus 5.6 also turns down an
+    /// organization that keeps no data, as a bad request.
+    static func lacksModel(_ failure: AIFailure) -> Bool {
+        switch failure.kind {
+        case .modelNotFound, .forbidden: true
+        case .badRequest: failure.detail.lowercased().contains("retention")
+        default: false
+        }
+    }
+
     private actor End {
         private(set) var value = AIStreamReader.End.cut
         func set(_ value: AIStreamReader.End) { self.value = value }

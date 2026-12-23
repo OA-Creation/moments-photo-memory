@@ -66,6 +66,51 @@ final class DrawnFilmRequestTests: XCTestCase {
         XCTAssertEqual(box.pieces, ["half"])
     }
 
+    /// The person named no model: a key without the first ones gets the next.
+    func testAKeyWithoutTheModelGetsTheNextOne() async throws {
+        let models = DrawnFilmRequest.claudeModels.map { AIEndpoint.anthropic(apiKey: "test-key", model: $0) }
+        let tried = Tried()
+        let box = StreamingService([
+            .status(404, #"{"type":"error","error":{"type":"not_found_error","message":"model: claude-opus-5-6"}}"#),
+            .status(403, #"{"type":"error","error":{"type":"permission_error","message":"Your API key does not have permission to use the specified resource."}}"#),
+            .lines([#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"film"}}"#]),
+        ])
+        _ = try await talk.ask(firstOf: models, throttle: AIThrottle(), open: box.open, switched: { await tried.add($0.model) }, text: box.take)
+        XCTAssertEqual(box.pieces, ["film"])
+        XCTAssertEqual(box.sent, 3)
+        let names = await tried.models
+        XCTAssertEqual(names, ["claude-opus-5-5", "claude-sonnet-5-5"])
+    }
+
+    /// Any other failure, an answer that had begun and a single named model
+    /// all end there.
+    func testTheNextModelIsNotAskedForAnythingElse() async throws {
+        let models = DrawnFilmRequest.claudeModels.map { AIEndpoint.anthropic(apiKey: "test-key", model: $0) }
+        let missing = #"{"type":"error","error":{"type":"not_found_error","message":"model: x"}}"#
+        let begun = StreamingService.Answer.lines([
+            #"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"half"}}"#,
+            #"data: {"type":"error","error":{"type":"permission_error","message":"no permission"}}"#,
+        ])
+        for (answer, endpoints) in [
+            (.status(401, #"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#), models),
+            (begun, models), (.status(404, missing), [models[0]]),
+        ] as [(StreamingService.Answer, [AIEndpoint])] {
+            let box = StreamingService([answer])
+            do {
+                _ = try await talk.ask(firstOf: endpoints, throttle: AIThrottle(), open: box.open, switched: { XCTFail($0.model) }, text: box.take)
+                XCTFail("no failure")
+            } catch is AIFailure {}
+            XCTAssertEqual(box.sent, 1)
+        }
+        XCTAssertTrue(DrawnFilmRequest.lacksModel(AIFailure(.badRequest, detail: "Data retention settings do not allow this model")))
+        XCTAssertFalse(DrawnFilmRequest.lacksModel(AIFailure(.badRequest, detail: "too long")))
+    }
+
+    private actor Tried {
+        private(set) var models: [String] = []
+        func add(_ model: String) { models.append(model) }
+    }
+
     /// Stopped by the person while the service was turning it down.
     func testStoppedAfterARefusalIsNotSentAgain() async throws {
         let box = StreamingService([.status(400, #"{"error":{"message":"Unknown parameter: stream_options"}}"#)])

@@ -22,12 +22,15 @@ enum DrawnFilmWorkshop {
                 try? await material(chapterID, keeping: nil, container: container).packet
             },
             tools: { (chapterID: String, endpoint: AIEndpoint) -> DrawnFilmDrawing.Tools in
-                DrawnFilmDrawing.Tools(
+                // Without a named model, the next one when the key cannot use this one.
+                let all: [AIEndpoint] = connectedAIs()
+                let endpoints: [AIEndpoint] = all.first == endpoint ? all : [endpoint]
+                return DrawnFilmDrawing.Tools(
                     gather: { known in try await material(chapterID, keeping: known, container: container) },
                     ask: { request, used, text in
-                        try await request.ask(endpoint, throttle: AIThrottle.shared, open: { (sent: URLRequest) async throws -> AIStreamedReply in
+                        try await request.ask(firstOf: endpoints, throttle: AIThrottle.shared, open: { (sent: URLRequest) async throws -> AIStreamedReply in
                             try await send(sent, to: endpoint, connected: connectedAI(), open: { try await DrawnFilmConnection.open($0) })
-                        }, used: used, text: text)
+                        }, switched: { (next: AIEndpoint) in await remember(next) }, used: used, text: text)
                     },
                     look: { ids, film, folder in try await look(at: ids, of: film, in: folder) },
                     changed: { _, _ in }
@@ -47,15 +50,32 @@ enum DrawnFilmWorkshop {
     /// chosen: a key kept from before is not a yes. The same rule as for
     /// covers, chapters and translations.
     static func connectedAI(settings: AISettings = .load(), apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)) -> AIEndpoint? {
-        guard settings.enabled, settings.engine == .cloud else { return nil }
-        var film: AISettings = settings
-        // With no model named, notes go to Haiku, which draws poor films.
-        if settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           settings.provider == .claude || AIService.isAnthropic(settings.baseURL) {
-            film.model = ClaudeModel.sonnet.rawValue
-        }
-        return try? NoteOrganizerFactory.cloudEndpoint(settings: film, apiKey: apiKey).get()
+        connectedAIs(settings: settings, apiKey: apiKey).first
     }
+
+    /// The same AI, and while no model is named for Claude the models to try
+    /// in turn (`DrawnFilmRequest.claudeModels`), from the one the key could
+    /// use last.
+    static func connectedAIs(
+        settings: AISettings = .load(), apiKey: (CloudProvider) -> String? = AIKeychain.key(for:), startingAt usable: AIEndpoint? = DrawnFilmWorkshop.usable
+    ) -> [AIEndpoint] {
+        guard settings.enabled, settings.engine == .cloud else { return [] }
+        let isNamed: Bool = !settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isClaude: Bool = settings.provider == .claude || AIService.isAnthropic(settings.baseURL)
+        let models: [String] = isNamed || !isClaude ? [settings.model] : DrawnFilmRequest.claudeModels
+        let endpoints: [AIEndpoint] = models.compactMap { (model: String) -> AIEndpoint? in
+            var film: AISettings = settings
+            film.model = model
+            return try? NoteOrganizerFactory.cloudEndpoint(settings: film, apiKey: apiKey).get()
+        }
+        guard !isNamed, let usable, let from = endpoints.firstIndex(where: { $0.apiKey == usable.apiKey && $0.model == usable.model }) else { return endpoints }
+        return Array(endpoints[from...])
+    }
+
+    /// The model the key fell back to, until the app closes: the next request
+    /// and the cost on the page start from it.
+    private static var usable: AIEndpoint?
+    private static func remember(_ endpoint: AIEndpoint) { usable = endpoint }
 
     /// Everything a film sends passes here, a second try too. Once AI is
     /// turned off, or another service is connected, nothing more goes out.
