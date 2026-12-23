@@ -336,7 +336,7 @@ final class PhoneDailyQuickSendTests: XCTestCase {
 
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let picker = UIHostingController(rootView: RecipientPickerSheet(
-                state: binding, avatarsByRecipient: [:], onCreateCircle: {}, onShareExternalCard: {}, onConfirm: {}, onClose: {}
+                state: binding, audience: .bothOfUs, avatarsByRecipient: [:], onCreateCircle: {}, onShareExternalCard: {}, onConfirm: {}, onClose: {}
             ).environment(\.colorScheme, scheme))
             picker.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
             picker.view.layoutIfNeeded()
@@ -473,12 +473,12 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         let didRestore = PhoneDailyUndoRestorer.restore(
             restored: restored,
             shelf: session.shelf,
-            actions: session.actions,
             router: router
         )
 
         XCTAssertTrue(didRestore, "Undo must restore local-only Recent photo after dismiss")
-        XCTAssertEqual(persistedText, "Morning espresso by the window", "Restored remark must be written back to the local deck")
+        XCTAssertEqual(persistedText, "", "Undo alone must not save the words with the photo")
+        XCTAssertEqual(coordinator.unsentWords(forPhotoIDs: [localPhotoID]).map(\.text), ["Morning espresso by the window"])
         XCTAssertEqual(router.tab, .recent, "Undo must return to the Recent tab")
         XCTAssertNotNil(router.recentLocalDeck, "Undo must reinstate recentLocalDeck for reopened WritingPage")
         XCTAssertEqual(router.recentPath, [.recentLocalPhoto(localPhotoID, opensForWriting: true)], "Undo must reopen WritingPage in typing mode")
@@ -521,7 +521,7 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         XCTAssertFalse(session.actions.isOrganizingMemory(for: unwrittenID))
         XCTAssertNil(session.actions.memoryDrafts[unwrittenID])
 
-        // Tapping 5-second Undo restores the draft text into WritingPage without committing a chapter Memory.
+        // Tapping 5-second Undo opens WritingPage, which gives the words back, without committing a chapter Memory.
         let router = PhoneRouter()
         router.tab = .chapters
         let restoredDraft = DailySendDraft(
@@ -533,10 +533,8 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         XCTAssertTrue(PhoneDailyUndoRestorer.restore(
             restored: restoredDraft,
             shelf: session.shelf,
-            actions: session.actions,
             router: router
         ))
-        XCTAssertEqual(session.actions.memoryText(for: unwrittenID), "Daily-only coffee snap")
         XCTAssertNil(unwrittenItem.ownMemory, "Undo restore must keep chapter Memory empty until user explicitly saves")
         XCTAssertEqual(router.chaptersPath.last, .photo(unwrittenID, memoryID: nil, opensForWriting: true))
 
@@ -564,7 +562,7 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         let mediumHeight: CGFloat = 420
         let host = UIHostingController(
             rootView: RecipientPickerSheet(
-                state: binding, avatarsByRecipient: [:],
+                state: binding, audience: .bothOfUs, avatarsByRecipient: [:],
                 onCreateCircle: {}, onShareExternalCard: {}, onConfirm: {}, onClose: {}
             )
             .environment(\.colorScheme, .light)

@@ -30,6 +30,8 @@ import Testing
 
     @Test func leavesTheChoiceToThePersonWhenTheBoxHoldsOtherWords() {
         let friends: DailyRecipient = .circle(id: "friends")
+        #expect(UnsentDailyWords.recipients(saved: "Secret", unsent: [("Secret", [friends])]) == [friends])
+        #expect(UnsentDailyWords.recipients(saved: "Secret and more", unsent: [("Secret", [friends])]).isEmpty)
         #expect(UnsentDailyWords.recipients(saved: "", unsent: [("One", [friends]), ("Two", [.couple])]).isEmpty)
         #expect(UnsentDailyWords.recipients(saved: "In our chapter", unsent: [("Secret", [friends])]).isEmpty)
 

@@ -1228,6 +1228,24 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(store.placeRevision, placeRevision, "a photo save leaves the place revision alone")
     }
 
+    // An import that claims a synced photo gives it a source and a title, and
+    // may leave `updatedAt` alone: open pages still have to hear of it.
+    func testPhotoSourceChangeWithoutAChangeTimeMovesThePhotoFaceRevision() async throws {
+        let setup = try makeTwentyPhotoStore()
+        let context: ModelContext = setup.context
+        let store: LibraryStore = setup.store
+        let photo: MediaItem = setup.first
+        let photoFaceRevision: Int = store.photoFaceRevision
+        let refreshes: Int = store.refreshCount
+
+        photo.sourceRaw = SyncModelCoding.sharedSourceRaw
+        try context.save()
+
+        let applied: Bool = await waitUntil(timeout: 3) { store.refreshCount > refreshes }
+        XCTAssertTrue(applied, "the store never applied the source change")
+        XCTAssertGreaterThan(store.photoFaceRevision, photoFaceRevision, "a claimed photo is shown again")
+    }
+
     // MARK: - Timeline and Chapters follow the photo-and-place revision
 
     // A face assignment moves `revision` and `photoFaceRevision`, but not the

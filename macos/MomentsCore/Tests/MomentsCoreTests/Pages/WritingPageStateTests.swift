@@ -44,6 +44,20 @@ final class WritingPageStateTests: XCTestCase {
         )
     }
 
+    /// Undo Send on a photo with a memory shows the words in the box again;
+    /// merely browsing to it does not.
+    func testInitialModeOpensTypingOnAWrittenPhotoWhenUnsentWordsWait() {
+        let undone = WritingPageLayout.initialMode(
+            openedMemoryID: nil, hasActiveDraft: false, hasOwnMemory: true, opensForWriting: true, hasUnsentWords: true
+        )
+        XCTAssertEqual(undone, .typing)
+        XCTAssertTrue(WritingPageLayout.shouldAutoFocusOnOpen(initialMode: undone, opensForWriting: true))
+        XCTAssertEqual(
+            WritingPageLayout.initialMode(openedMemoryID: nil, hasActiveDraft: false, hasOwnMemory: true, hasUnsentWords: true),
+            .reading
+        )
+    }
+
     func testInitialModeResumesTypingWithoutAutoFocusWhenActiveDraftExists() {
         let mode = WritingPageLayout.initialMode(openedMemoryID: nil, hasActiveDraft: true, hasOwnMemory: true)
         XCTAssertEqual(mode, .typing)
