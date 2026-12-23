@@ -108,7 +108,10 @@ extension PhoneSession {
         var given: [NotificationReply] = []
         for reply in changed {
             guard case .undeliverable(let reason) = reply.state else { continue }
-            MomentsLog.notice(.sharing, "notification-reply-\(reason.rawValue)")
+            switch reason {
+            case .targetGone: MomentsLog.notice(.sharing, "notification-reply-target-gone")
+            case .notSaved: MomentsLog.notice(.sharing, "notification-reply-not-saved")
+            }
             given.append(reply)
         }
         if !given.isEmpty { tellUnsent(nil) }
