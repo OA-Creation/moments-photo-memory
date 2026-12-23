@@ -156,7 +156,7 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
-            container: container, shelf: shelf, status: status, sharing: sharing,
+            library: store, container: container, shelf: shelf, actions: actions, status: status, sharing: sharing,
             previews: dailyPreviews, pendingStoreURL: dailySendPendingStoreURL,
             defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
@@ -224,7 +224,7 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
-            container: container, shelf: shelf, status: status, sharing: sharing,
+            library: store, container: container, shelf: shelf, actions: actions, status: status, sharing: sharing,
             previews: dailyPreviews, pendingStoreURL: dailySendPendingStoreURL,
             defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
@@ -276,7 +276,7 @@ final class PhoneSession {
     }
 
     private static func makeDailyStore(
-        container: ModelContainer, shelf: ChapterShelf, status: PhoneStatus, sharing: SharingController?,
+        library: LibraryStore, container: ModelContainer, shelf: ChapterShelf, actions: PhoneActions, status: PhoneStatus, sharing: SharingController?,
         previews: SharedPreviewFiles?, pendingStoreURL: URL? = nil, defaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in }
@@ -291,6 +291,7 @@ final class PhoneSession {
             isAccountLocked: { [weak status] in status?.connection == .otherAccount },
             onLocalSave: onLocalSave
         )
+        store.dailyMomentRevision = { [weak library] in library?.dailyMomentRevision ?? 0 }
         store.quickSend = PhoneDailyQuickSend(
             container: container, sharing: sharing, previews: previews,
             pendingStoreURL: pendingStoreURL,
@@ -298,6 +299,7 @@ final class PhoneSession {
             dailyCirclesEnabled: dailyCirclesEnabled,
             onMomentsChanged: { [weak store] in store?.refresh() }
         )
+        actions.onUnsentWordsSettled = { [weak store] in store?.quickSend?.discardUnsentWords(draftIDs: $0) }
         return store
     }
 

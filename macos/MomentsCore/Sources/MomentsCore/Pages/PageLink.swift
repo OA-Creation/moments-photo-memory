@@ -15,6 +15,8 @@ public enum PageLink: Hashable, Sendable {
     public static let notificationMemoryKey = "memoryID"
     /// The key a notification about a photo carries its id under.
     public static let notificationPhotoKey = "photoID"
+    /// The key a notification about a chapter's film carries the chapter's id under.
+    public static let notificationChapterKey = "chapterID"
     /// The key a notification about a daily share or daily reply carries its moment id under.
     public static let notificationDailyMomentKey = "dailyMomentID"
     /// The key a daily summary notification sets to `true` to open the Daily feed without targeting one card.
@@ -43,7 +45,7 @@ public enum PageLink: Hashable, Sendable {
         return raw
     }
 
-    /// The link a notification carries, if any: its daily moment/feed, else its memory, else its photo.
+    /// The link a notification carries, if any: its daily moment/feed, else its memory, else its photo, else its chapter.
     public init?(notification userInfo: [AnyHashable: Any]) {
         if let rawDailyID = userInfo[Self.notificationDailyMomentKey] as? String,
            let dailyID = Self.validatedDailyMomentID(rawDailyID) {
@@ -54,6 +56,8 @@ public enum PageLink: Hashable, Sendable {
             self = .memory(memory)
         } else if let photo = userInfo[Self.notificationPhotoKey] as? String, !photo.isEmpty {
             self = .photo(photo)
+        } else if let chapter = userInfo[Self.notificationChapterKey] as? String, !chapter.isEmpty {
+            self = .chapter(chapter)
         } else {
             return nil
         }

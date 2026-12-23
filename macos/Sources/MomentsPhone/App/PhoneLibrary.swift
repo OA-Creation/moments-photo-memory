@@ -18,6 +18,10 @@ struct PhoneLibrary {
     /// starts with the store's, so moving the store set aside takes it
     /// along (`MomentsPersistence.backUpStoreSet`).
     var ownerURL: URL { folder.appending(path: "Moments.store-owner") }
+    /// The same mark again, which stays behind when the store set moves: what
+    /// is left beside it (the drawn films, or everything the app had not yet
+    /// moved when it was closed) is still that account's, never the next one's.
+    var ownerCopyURL: URL { folder.appending(path: "library-owner") }
 
     /// The library of this app on this phone.
     static func live() -> PhoneLibrary {
@@ -39,8 +43,10 @@ struct PhoneLibrary {
     }
 
     /// The account mark the library carries, if any.
-    var owner: String? {
-        guard let data = try? Data(contentsOf: ownerURL),
+    var owner: String? { mark(at: ownerURL) ?? mark(at: ownerCopyURL) }
+
+    private func mark(at url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url),
               let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty else { return nil }
         return text
@@ -57,6 +63,7 @@ struct PhoneLibrary {
 
     func mark(owner: String) throws {
         try Data(owner.utf8).write(to: ownerURL, options: .atomic)
+        try Data(owner.utf8).write(to: ownerCopyURL, options: .atomic)
     }
 
     /// The sync state of every account, kept beside the store
@@ -76,12 +83,21 @@ struct PhoneLibrary {
         ]
     }
 
+    /// The films this account's person had drawn. They go aside with the
+    /// library when another account signs in, and stay when only the store
+    /// was damaged: iCloud does not have them.
+    var drawnFilmsURL: URL { DrawnFilmShelf(library: folder).root }
+
     /// Carries out the decision before the store opens. Moving aside puts
     /// the store set and its companions in `Backups/<time>/` beside them,
     /// so the new library fetches everything afresh; returns that folder,
     /// or nil when nothing was there to move.
     @discardableResult
     func apply(_ decision: LibraryOwnership.Decision, now: Date = .now) throws -> URL? {
+        // A library marked before there was a copy, or closed between the two.
+        if let current = mark(at: ownerURL), current != mark(at: ownerCopyURL) {
+            try Data(current.utf8).write(to: ownerCopyURL, options: .atomic)
+        }
         switch decision {
         case .keep:
             return nil
@@ -91,7 +107,7 @@ struct PhoneLibrary {
         case .moveAside(let account):
             let fileManager = FileManager.default
             let previousOwner: String? = owner
-            let present: [URL] = ([storeURL, ownerURL] + companionURLs).filter { (url: URL) -> Bool in fileManager.fileExists(atPath: url.path) }
+            let present: [URL] = ([storeURL, ownerURL, drawnFilmsURL] + companionURLs).filter { (url: URL) -> Bool in fileManager.fileExists(atPath: url.path) }
             var moved: URL?
             if !present.isEmpty {
                 // Takes the store, its -wal/-shm, its external storage and
@@ -100,6 +116,9 @@ struct PhoneLibrary {
                 let backup: URL = try MomentsPersistence.backUpStoreSet(at: storeURL, now: now)
                 do {
                     try moveCompanions(into: backup)
+                    if fileManager.fileExists(atPath: drawnFilmsURL.path) {
+                        try fileManager.moveItem(at: drawnFilmsURL, to: backup.appending(path: drawnFilmsURL.lastPathComponent))
+                    }
                 } catch {
                     // The old owner's mark goes back beside what is left, so
                     // the next launch moves that aside too instead of a new
@@ -126,9 +145,20 @@ struct PhoneLibrary {
     /// everything again instead of trusting the old one's sync state.
     func open(notices: UserDefaults = .standard) throws -> ModelContainer {
         TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "PhoneLibrary")
+        let account: String? = owner
         let opened = try MomentsPersistence.openWithRecovery(url: storeURL, notices: notices)
         if let recovery = opened.recovery {
             MomentsLog.notice(.backup, "phone-store-recovered")
+            // The mark went with the store, but the films stay, so the new
+            // store is this account's too; without it the next account to
+            // answer would take both.
+            if let account {
+                do {
+                    try mark(owner: account)
+                } catch {
+                    MomentsLog.error(.backup, "phone-library-owner-not-restored", error: error)
+                }
+            }
             do {
                 try moveCompanions(into: recovery.backupFolder)
             } catch {

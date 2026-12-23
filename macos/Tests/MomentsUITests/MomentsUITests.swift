@@ -822,7 +822,10 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(app.windows.firstMatch.frame.contains(sheet.frame), "The memory book sheet spills outside the small window")
         capture(app, named: "memorybook-01-pdf-small-window-evidence")
 
-        element(in: app, identifier: "memoryBook.format.markdown").click()
+        element(in: app, identifier: "memoryBook.format").click()
+        let markdown = app.menuItems["Text and pictures"].firstMatch
+        XCTAssertTrue(markdown.waitForExistence(timeout: launchTimeout), "Format does not offer text and pictures")
+        markdown.click()
         let spec = element(in: app, identifier: "memoryBook.spec")
         XCTAssertTrue(spec.waitForExistence(timeout: launchTimeout))
         let markdownSpec = NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "A text file", "A text file")
@@ -835,6 +838,47 @@ final class MomentsUITests: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: sheet)
         waitForExpectations(timeout: launchTimeout)
         XCTAssertTrue(tripMemory.exists, "Closing the memory book sheet left the chapter")
+    }
+
+    /// The chapter's whole book beside its settings, in the small window.
+    func testChapterShowsItsWholeMemoryBook() {
+        let app = launch(language: "zh-Hans", smallWindow: true, extraArguments: [
+            "-moments.people.myName", "小禾",
+            "-moments.people.partnerName", "阿远",
+        ])
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
+        card.click()
+        let more = element(in: app, identifier: "trips.more")
+        XCTAssertTrue(more.waitForExistence(timeout: launchTimeout))
+        more.click()
+        let item = app.menuItems.matching(NSPredicate(format: "identifier == %@", "trips.exportBook")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: launchTimeout))
+        item.click()
+
+        let sheet = element(in: app, identifier: "memoryBook.sheet")
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout))
+        let next = element(in: app, identifier: "recapPDF.nextPage")
+        XCTAssertTrue(next.waitForExistence(timeout: launchTimeout), "The book was not laid out")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(sheet.frame), "The sheet spills outside the small window")
+        XCTAssertTrue(element(in: app, identifier: "memoryBook.pageSize").exists)
+        XCTAssertTrue(element(in: app, identifier: "memoryBook.names").exists)
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, named: "chapter-book-cover-zh")
+        // The pages after the cover, then the first one that can be changed.
+        let page = element(in: app, identifier: "recapPDF.page")
+        for _ in 0..<3 where !page.exists { next.click() }
+        XCTAssertTrue(page.waitForExistence(timeout: launchTimeout))
+        capture(app, named: "chapter-book-day-zh")
+        page.click()
+        XCTAssertTrue(element(in: app, identifier: "recapPDF.restorePage").waitForExistence(timeout: launchTimeout))
+        capture(app, named: "chapter-book-page-zh")
+        element(in: app, identifier: "recapPDF.pageDone").click()
+        XCTAssertTrue(element(in: app, identifier: "memoryBook.format").waitForExistence(timeout: launchTimeout))
+        element(in: app, identifier: "memoryBook.cancel").click()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: sheet)
+        waitForExpectations(timeout: launchTimeout)
     }
 
     /// Two clicks closer together than the double-click interval are a double click.
@@ -1326,6 +1370,9 @@ final class MomentsUITests: XCTestCase {
         let item = app.menuItems.matching(NSPredicate(format: "identifier == %@ OR title == %@", "trips.exportBook", "做成回忆册…")).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: launchTimeout), "More has no memory book")
         item.click()
+        let change = element(in: app, identifier: "memoryBook.changeNames")
+        XCTAssertTrue(change.waitForExistence(timeout: launchTimeout), "The memory book does not offer to change the names")
+        change.click()
         let note = element(in: app, identifier: "memoryBook.namesNote")
         let noted: Bool = note.waitForExistence(timeout: launchTimeout)
         capture(app, named: "text-fixes-03-book-names-evidence")

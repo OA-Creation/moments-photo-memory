@@ -40,12 +40,11 @@ final class MemoryBookExportTests: XCTestCase {
         XCTAssertEqual(result.thumbnailsUsed, 0, "every synthetic photo has a readable picture")
 
         let pdf = try XCTUnwrap(PDFDocument(url: destination))
-        let expected = MemoryBookLayout.pages(
-            MemoryBookLayout.Input(document: book, strings: strings, aspectRatios: ratios(sources), coverPhotoID: book.photos.first?.id, madeWith: "Made with Moments"),
-            metrics: MemoryBookPDF.metrics,
-            measure: MemoryBookPDF.measure
-        )
-        // The cover, then each of the two days on a page of its own.
+        let expected = ChapterBookPlan(
+            book, sources: sources, facts: ChapterBookFacts(), strings: strings, coverPhotoID: book.photos.first?.id,
+            photoTimeZoneOffsets: [:], includesRouteMap: false, pageSize: .a4
+        ).pages
+        // The cover, then the two days on pages of their own.
         XCTAssertGreaterThanOrEqual(expected.count, 3)
         XCTAssertEqual(pdf.pageCount, expected.count)
         let page = try XCTUnwrap(pdf.page(at: 0)).bounds(for: .mediaBox)
@@ -65,6 +64,41 @@ final class MemoryBookExportTests: XCTestCase {
         let pictures = jpegStreams(in: data)
         for picture in pictures {
             try assertNoMetadata(picture)
+        }
+    }
+
+    @MainActor
+    func testAFavouriteOfBothIsTheLargestAndTheWholeChapterIsPrinted() throws {
+        let (book, sources, strings) = try syntheticChapter()
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        for id in sources.keys { context.insert(MediaItem(id: id, captureDate: Date(timeIntervalSince1970: 0))) }
+        try context.save()
+        let items = try context.fetch(FetchDescriptor<MediaItem>())
+        let favourite = try XCTUnwrap(items.first { $0.id == "photo-b" })
+        context.insert(Favorite(accountID: MomentsAccount.localID, isFavorite: true, mediaItem: favourite))
+        context.insert(Favorite(accountID: "synthetic-partner", isFavorite: true, mediaItem: favourite))
+        try context.save()
+
+        let facts = MemoryBookCollector.facts(on: sources, container: container)
+        XCTAssertEqual(facts.ownFavorites, ["photo-b"])
+        XCTAssertEqual(facts.partnerFavorites, ["photo-b"])
+        for size in MemoryBookPageSize.allCases {
+            let plan = ChapterBookPlan(
+                book, sources: sources, facts: facts, strings: strings, coverPhotoID: "photo-a",
+                photoTimeZoneOffsets: [:], includesRouteMap: false, pageSize: size
+            )
+            XCTAssertEqual(plan.metrics.pageWidth, size.metrics.pageWidth)
+            var areas: [String: Double] = [:]
+            for piece in plan.pages.dropFirst().flatMap(\.pieces) {
+                if case let .photo(id, _) = piece.content { areas[id] = piece.frame.width * piece.frame.height }
+            }
+            XCTAssertEqual(Set(areas.keys), ["photo-a", "photo-b", "photo-c"])
+            XCTAssertGreaterThan(areas["photo-b"] ?? 0, areas["photo-a"] ?? 0)
+            let text = plan.pages.map(\.text).joined(separator: " ")
+            for words in ["Before we go home", "A long walk along the water", "Fish stall by the steps", "Bright cold morning", "The gulls stole", "The long way back", "Agreed, worth it"] {
+                XCTAssertTrue(text.contains(words), "\(size) \(words)")
+            }
         }
     }
 
@@ -122,6 +156,33 @@ final class MemoryBookExportTests: XCTestCase {
             XCTAssertTrue(error is CancellationError, "\(error)")
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+    }
+
+    func testAFullDiskKeepsTheOlderPDF() async throws {
+        let (book, sources, strings) = try syntheticChapter()
+        let destination = folder.appending(path: "Kept.pdf")
+        let older = Data("the older book".utf8)
+        try older.write(to: destination)
+        @Sendable func export() async throws {
+            _ = try await MemoryBookExporter.export(book, sources: sources, format: .pdf, strings: strings, to: destination, progress: { _ in })
+        }
+        // Full from the start, in the middle, and at the very last bytes.
+        try await export()
+        let whole = try Data(contentsOf: destination).count
+        for limit in [0, whole / 2, whole - 64] {
+            try older.write(to: destination)
+            do {
+                try await MemoryBookPDF.PDFFile.$byteLimit.withValue(limit) { try await export() }
+                XCTFail("a book that is not whole should not be saved, limit \(limit)")
+            } catch {
+                XCTAssertEqual((error as? POSIXError)?.code, .ENOSPC, "\(error)")
+            }
+            XCTAssertEqual(try Data(contentsOf: destination), older)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".pdf") }, ["Kept.pdf"])
+        // With room again the new book takes its place.
+        try await export()
+        XCTAssertNotNil(PDFDocument(url: destination))
     }
 
     // MARK: Pictures
@@ -243,10 +304,6 @@ final class MemoryBookExportTests: XCTestCase {
         )
         let book = MemoryBookPlan.prepared(document, options: MemoryBookOptions())
         return (book, sources, MemoryBookExporter.strings(myName: "Robin", partnerName: "Kai"))
-    }
-
-    private func ratios(_ sources: [String: MemoryBookImages.Source]) -> [String: Double] {
-        sources.compactMapValues(\.aspectRatio)
     }
 
     /// A gradient saved as a JPEG that carries everything a camera would:
