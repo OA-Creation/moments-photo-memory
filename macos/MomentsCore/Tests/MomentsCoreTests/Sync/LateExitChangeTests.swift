@@ -387,6 +387,40 @@ final class LateExitChangeTests: XCTestCase {
         }
     }
 
+    /// Shared again and out again. Read in between, it is an ordinary
+    /// removal, held until the library is saved. Not read, nobody answered
+    /// the first save yet: the read stays due, and the record still leaves.
+    func testSharedAgainAndOutAgainStillLeaves() throws {
+        for read in [true, false] {
+            server = InMemorySyncServer()
+            let device = try open([F.media(photo.id, trip: nil), words])
+            let sync = device.coordinator
+            func answer() throws {
+                for exit in sync.unresolvedExitReads() {
+                    let copy = try XCTUnwrap(zoneCopy(words.key))
+                    sync.verifiedExit(exit, record: copy.row, systemFields: copy.tag)
+                }
+                sync.librarySaved()
+            }
+            sync.updateSharedKeys([words.key], wholeLibrary: true)
+            for case let .save(row, name, fields, _) in sync.outgoingBatch() { _ = server.save(row, recordName: name, systemFields: fields) }
+            sync.updateSharedKeys([])
+            if read { try answer() }
+            sync.updateSharedKeys([words.key], wholeLibrary: true)
+            sync.updateSharedKeys([])
+            XCTAssertEqual(sync.pending.pending(words.key)?.operation, read ? .delete : nil)
+            XCTAssertEqual(sync.unresolvedExitReads().map(\.key), read ? [] : [words.key])
+            if !read { try answer() }
+            try elsewhere(words.key, at: 0, ["text": .string("other device")])
+            let copy = try XCTUnwrap(zoneCopy(words.key))
+            sync.fetched(copy.row, recordName: copy.name, systemFields: copy.tag)
+            XCTAssertTrue(sync.outgoingBatch(markInFlight: false).isEmpty)
+            sync.librarySaved()
+            XCTAssertEqual(device.text(of: words.id), "other device")
+            XCTAssertEqual(sync.outgoingBatch(markInFlight: false).map(\.change.key), [words.key])
+        }
+    }
+
     /// Deleted here, not only taken out of the share: the deletion goes out
     /// as before and nothing comes back.
     func testWhatWasDeletedHereDoesNotComeBack() throws {

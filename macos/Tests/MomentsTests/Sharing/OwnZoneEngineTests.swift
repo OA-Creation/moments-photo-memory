@@ -2869,7 +2869,10 @@ final class OwnZoneEngineTests: XCTestCase {
         let container = try XCTUnwrap(containers.last)
         container.mainContext.insert(MediaItem(id: "exit-photo-0", captureDate: t0, width: 100, height: 100, title: "", updatedAt: t0))
         try container.mainContext.save()
+        let scheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(scheduled)
         await engine.testRunOwnerExitRetryNow()
+        XCTAssertTrue(coordinator.pending.keys(for: .delete).contains(key))
         // Shared again and answered, then out again: an ordinary removal,
         // not the exit of a first save nobody answered.
         coordinator.updateSharedKeys([key], wholeLibrary: true)
