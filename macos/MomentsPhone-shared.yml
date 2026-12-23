@@ -110,12 +110,14 @@ targets:
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnerExitRetry.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+RemovalWait.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+Rules.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+SendRecord.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine.swift
       - path: Sources/Moments/Sharing/CloudSyncZoneRegistration.swift
       - path: Sources/Moments/Sharing/DailyCirclesFlag.swift
       - path: Sources/Moments/Sharing/DailyPromotionService.swift
       - path: Sources/Moments/Sharing/DailySendQueue.swift
+      - path: Sources/Moments/Sharing/DailySentPhotos.swift
       - path: Sources/Moments/Sharing/OnDemandCloudMediaStore.swift
       - path: Sources/Moments/Sharing/OwnPreviewTransport.swift
       - path: Sources/Moments/Sharing/OwnZoneKeychain.swift

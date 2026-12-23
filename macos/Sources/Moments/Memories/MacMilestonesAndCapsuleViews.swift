@@ -152,13 +152,25 @@ enum MacCoupleRitualsStore {
             let custom = togetherStart(in: milestones)?.title.trimmingCharacters(in: .whitespacesAndNewlines)
             return (custom?.isEmpty == false ? custom! : String(localized: "Anniversary", table: "Recent"), snap.nextAnniversaryNumber)
         }
-        let others = milestones.filter { $0.id != MilestoneDate.togetherStartID && $0.kind != .togetherStart }
-        let byID = Dictionary(uniqueKeysWithValues: others.map { ($0.id, $0) })
-        let items = others.compactMap { m in parseDayKey(m.dayKey).map { MilestoneItem(id: m.id, day: $0, repeatsYearly: m.repeatsYearly) } }
-        guard let hit = DaysTogetherCounter.sortedCountdowns(items, now: now, calendar: calendar, policy: policy).first(where: \.isToday),
-              let model = byID[hit.id] else { return nil }
-        let name = model.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (name.isEmpty ? String(localized: "Important Day", table: "Recent") : name, hit.upcomingYearCount)
+        guard let hit = importantDays(in: milestones, now: now, calendar: calendar, policy: policy).first(where: { $0.countdown.isToday }) else { return nil }
+        let name = hit.model.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (name.isEmpty ? String(localized: "Important Day", table: "Recent") : name, hit.countdown.upcomingYearCount)
+    }
+
+    /// The days other than the start of being together, each with its own
+    /// countdown. Two rows can share an id; only the first counts, so a title
+    /// never stands beside the other row's date.
+    static func importantDays(in milestones: [MilestoneDate], now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default) -> [(model: MilestoneDate, countdown: MilestoneCountdown)] {
+        var byID: [String: MilestoneDate] = [:]
+        var items: [MilestoneItem] = []
+        for row in milestones where row.id != MilestoneDate.togetherStartID && row.kind != .togetherStart && byID[row.id] == nil {
+            byID[row.id] = row
+            guard let day = parseDayKey(row.dayKey) else { continue }
+            items.append(MilestoneItem(id: row.id, day: day, repeatsYearly: row.repeatsYearly))
+        }
+        return DaysTogetherCounter.sortedCountdowns(items, now: now, calendar: calendar, policy: policy).compactMap { (countdown: MilestoneCountdown) -> (model: MilestoneDate, countdown: MilestoneCountdown)? in
+            byID[countdown.id].map { (row: MilestoneDate) -> (model: MilestoneDate, countdown: MilestoneCountdown) in (row, countdown) }
+        }
     }
 
     static func capsuleState(for capsule: TimeCapsule, openedIDs: Set<String>, now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default) -> TimeCapsuleState {
@@ -476,10 +488,7 @@ struct MacImportantDaysSheet: View {
     private var togetherStart: MilestoneDate? { MacCoupleRitualsStore.togetherStart(in: milestones) }
     private var snapshot: DaysTogetherSnapshot? { MacCoupleRitualsStore.daysTogetherSnapshot(in: milestones) }
     private var otherMilestones: [(model: MilestoneDate, countdown: MilestoneCountdown)] {
-        let others = milestones.filter { $0.id != MilestoneDate.togetherStartID && $0.kind != .togetherStart }
-        let byID = Dictionary(uniqueKeysWithValues: others.map { ($0.id, $0) })
-        let items = others.compactMap { m in MacCoupleRitualsStore.parseDayKey(m.dayKey).map { MilestoneItem(id: m.id, day: $0, repeatsYearly: m.repeatsYearly) } }
-        return DaysTogetherCounter.sortedCountdowns(items, now: .now, calendar: .autoupdatingCurrent).compactMap { cd in byID[cd.id].map { ($0, cd) } }
+        MacCoupleRitualsStore.importantDays(in: milestones)
     }
 
     var body: some View {

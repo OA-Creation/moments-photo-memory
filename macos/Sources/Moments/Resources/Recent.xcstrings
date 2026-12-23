@@ -2125,6 +2125,28 @@
         }
       }
     },
+    "Just here" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur hier"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Just here"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只留在这里"
+          }
+        }
+      }
+    },
     "Just us" : {
       "localizations" : {
         "de" : {
@@ -2239,6 +2261,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消"
+          }
+        }
+      }
+    },
+    "Keep with the photo" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur beim Foto lassen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep with the photo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只留在照片下面"
           }
         }
       }
@@ -3211,6 +3255,28 @@
         }
       }
     },
+    "Not sent to Daily" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geht nicht in „Alltag“"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent to Daily"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不发到日常"
+          }
+        }
+      }
+    },
     "Off by default · Stays on this iPhone only" : {
       "localizations" : {
         "de" : {
@@ -4037,28 +4103,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Save for Only Me"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅自己保存"
-          }
-        }
-      }
-    },
-    "Save for only me" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nur für mich sichern"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Save for only me"
           }
         },
         "zh-Hans" : {
@@ -5841,6 +5885,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "今天满 %lld 周年"
+          }
+        }
+      }
+    },
+    "You can both see it. Not sent to Daily." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ihr seht es beide. Es geht nicht in „Alltag“."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can both see it. Not sent to Daily."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你们俩都看得到，不发到日常"
           }
         }
       }
