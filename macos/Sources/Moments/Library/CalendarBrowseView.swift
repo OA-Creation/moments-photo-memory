@@ -52,7 +52,9 @@ struct CalendarBrowseView: View {
                     showsYear: showingYearOverview && policy.showsYearOverview, monthID: monthSummary.id,
                     frames: zoomFrames, cardRadius: PaperRadius.card, reduceMotion: motionReduced,
                     // The month's own card is in sight, so the month has a place to go.
-                    onYear: { yearPosition = ScrollPosition(id: monthSummary.id, anchor: .bottom) },
+                    // In the middle: aimed at the lower edge, December ended up
+                    // 47 points below it. The first and last rows stop at the page's ends.
+                    onYear: { yearPosition = ScrollPosition(id: monthSummary.id, anchor: .center) },
                     month: { monthBrowseContent }, year: { yearOverviewContent }
                 )
             }

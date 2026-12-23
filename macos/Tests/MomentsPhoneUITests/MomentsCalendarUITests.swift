@@ -54,6 +54,11 @@ final class MomentsCalendarUITests: PhoneUITestCase {
             launch(more: reduceMotion ? ["-MomentsUITestReduceMotion"] : [])
             XCTAssertTrue(openTab("tab.moments"), "Moments tab is missing")
             expect("moments.browseMode", "Grid | Calendar switch is missing").buttons.element(boundBy: 1).tap()
+            // Where the title stands while nothing has scrolled. It is never
+            // hittable: the navigation bar's own frame reaches over it.
+            _ = expect("moments.calendar.month.grid", "The month is missing")
+            settle(0.8)
+            let titleTop: CGFloat = expect("moments.calendar.month.title", "Month title is missing").frame.minY
 
             for _ in 0..<3 {
                 expect("moments.calendar.year.open", "Through the Year button is missing").tap()
@@ -71,8 +76,13 @@ final class MomentsCalendarUITests: PhoneUITestCase {
             expect("moments.calendar.year.month.12", "December card missing").tap()
             _ = expect("moments.calendar.month.grid", "December did not open")
             settle(0.8)
-            XCTAssertTrue(expect("moments.calendar.month.title", "Month title is missing").isHittable, "The month opened scrolled past its title")
-            XCTAssertTrue(expect("moments.calendar.year.open", "Through the Year button is missing").isHittable)
+            let title: CGRect = expect("moments.calendar.month.title", "Month title is missing").frame
+            XCTAssertEqual(title.minY, titleTop, accuracy: 2, "The month opened scrolled past its title")
+            XCTAssertTrue(expect("moments.browseMode", "Grid | Calendar switch is missing").isHittable, "The switch beside the title is covered")
+            let yearOpen = expect("moments.calendar.year.open", "Through the Year button is missing")
+            XCTAssertTrue(yearOpen.isHittable, "The month that grew takes no tap")
+            yearOpen.tap()
+            _ = expect("moments.calendar.year.title", "A tap in the month that grew did nothing")
             app.terminate()
         }
     }
