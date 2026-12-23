@@ -44,7 +44,7 @@ enum DrawnFilmLook {
     /// nothing is squashed. The AI copies them and changes hair, clothes and colours.
     static let figure = """
     ## 人物照这个画
-    两个主角把下面的代码抄进 cast。骨架、比例和关节不要改，只按照片换颜色、发型、眼镜、围巾和衣服。示范里 A 的眼镜、B 的长发和围巾、两人的长外套只是例子：照片里没有的，把画它的那几行删掉；照片里有的（马尾、帽子、胡子、围裙）照着加上；头和外套的轮廓写死，不要让风改它们的宽高。常量名别和自己的重复。要新姿势就给 arms、legs、tilt、down、knee 别的值，或者照同样的办法加参数。
+    两个主角把下面的代码抄进 cast。骨架、比例和关节不要改，只按照片换颜色、发型、眼镜、围巾和衣服。示范里的眼镜、长发和围巾只是例子：照片里没有的，把从「可去掉」到「去到这里」的那几行删掉；照片里有的（马尾、帽子、胡子、围裙）照着加上。外套那一笔就是身子，一定留着，换成照片里的衣服时只改颜色、门襟和扣子；头和外套的轮廓写死，不要让风改它们的宽高。常量名别和自己的重复。要新姿势就给 arms、legs、tilt、down、knee 别的值，或者照同样的办法加参数。
 
     ```
     const A = { id: 'A', hair: '#26242c', coat: '#2c4a78', dark: '#213a60', leg: '#3b3f4c', boot: '#24252e', hand: '#f3c9a6' };
@@ -73,11 +73,16 @@ enum DrawnFilmLook {
       };
       const head = f => at(0, -72, HEAD, -lean * lerp(.6, .1, down) + (p.nod || 0), f), hh = -43;
       at(x, y, s, 0, () => {
-        upper(() => { if (!isA) head(() => paint(g => {
-          const q = (wind * 30 + slow * 3 - 18 * d * go) * AMT;
-          g.moveTo(-45, hh - 6); g.quadraticCurveTo(-46, hh - 48, 0, hh - 49); g.quadraticCurveTo(46, hh - 48, 45, hh - 6);
-          g.quadraticCurveTo(50 + q * .3, hh + 34, 38 + q, hh + 72); g.quadraticCurveTo(q, hh + 82, -38 + q, hh + 72); g.quadraticCurveTo(-50 + q * .3, hh + 34, -45, hh - 6); g.closePath();
-        }, w.hair)); arm(0); });
+        upper(() => {
+          // 可去掉：B 的长发
+          if (!isA) head(() => paint(g => {
+            const q = (wind * 30 + slow * 3 - 18 * d * go) * AMT;
+            g.moveTo(-45, hh - 6); g.quadraticCurveTo(-46, hh - 48, 0, hh - 49); g.quadraticCurveTo(46, hh - 48, 45, hh - 6);
+            g.quadraticCurveTo(50 + q * .3, hh + 34, 38 + q, hh + 72); g.quadraticCurveTo(q, hh + 82, -38 + q, hh + 72); g.quadraticCurveTo(-50 + q * .3, hh + 34, -45, hh - 6); g.closePath();
+          }, w.hair));
+          // 去到这里
+          arm(0);
+        });
         [-1, 1].forEach(k => {
           const a = lerp(lerp(k * .05, Math.sin(run) * k * .95 * AMT, go) + knee, legs[k < 0 ? 0 : 1][0], down), b = lerp(Math.max(0, Math.cos(run) * k) * 1.3 * AMT * go + knee * 2, legs[k < 0 ? 0 : 1][1], down);
           const h = [k * 11 * lerp(1, .5, down), hipY], K = [h[0] + 30 * d * Math.sin(a), h[1] + 30 * Math.cos(a)], L = [K[0] + 29 * d * Math.sin(a - b), Math.min(-5, K[1] + 29 * Math.cos(a - b))];
@@ -101,16 +106,20 @@ enum DrawnFilmLook {
             if (isA) {
               paint(g => { g.moveTo(-43, hh - 2); g.quadraticCurveTo(-46, hh - 50, 0, hh - 50); g.quadraticCurveTo(46, hh - 50, 43, hh - 2);
                 g.lineTo(34, hh - 20); g.lineTo(fx + 16, hh - 13); g.lineTo(fx + 5, hh - 22); g.lineTo(fx - 9, hh - 13); g.lineTo(fx - 18, hh - 21); g.lineTo(-35, hh - 17); g.closePath(); }, w.hair, F);
+              // 可去掉：A 的眼镜
               [-15, 15].forEach(k => line(g => g.arc(fx + k, ey, 12.5, 0, 7), '#4a4f5e', 3));
               line(g => { g.moveTo(fx - 3, ey); g.lineTo(fx + 3, ey); }, '#4a4f5e', 3);
+              // 去到这里
             } else paint(g => { g.moveTo(-44, hh + 8); g.quadraticCurveTo(-48, hh - 49, 0, hh - 49); g.quadraticCurveTo(48, hh - 49, 44, hh + 8);
               g.quadraticCurveTo(36, hh - 12, fx + 8, hh - 27); g.quadraticCurveTo(fx - 10, hh - 10, -36, hh - 8); g.closePath(); }, w.hair, F);
           });
+          // 可去掉：B 的围巾
           if (!isA) {
             const q = (wind * 60 - 58 * d * go) * AMT + 7, z = slow * 6 * AMT;
             paint(g => { g.moveTo(-8, -76); g.lineTo(10, -76); g.quadraticCurveTo(q * .5 + 8, -54 + z, q + 9, -24 - Math.abs(q) * .6 - z); g.lineTo(q - 9, -20 - Math.abs(q) * .45 - z); g.quadraticCurveTo(q * .4 - 8, -44 + z, -8, -76); g.closePath(); }, '#b8332b');
             rr(-27, -85, 54, 20, 10, RED);
           }
+          // 去到这里
           arm(1);
         });
       });
