@@ -1,3 +1,4 @@
+// high-risk: privacy: the page that keeps code an AI wrote away from the network, files and the app
 import Foundation
 
 /// The page a drawn film plays in: the app's own code, which starts a worker
@@ -46,7 +47,8 @@ class Shot {
   frame(t, u) { this.busy++; return this.last = this.last.catch(() => { }).then(() => new Promise((done, fail) => {
     const lost = f => fail(new Fault(FAULTS.has(f.code) ? f.code : 'badCode', String(f.detail).slice(0, 200) + this.where(+f.line)));
     if (this.broken) return lost(this.broken);
-    const timer = setTimeout(() => { this.broken = { code: 'hung', detail: 'one frame took longer than ' + (this.isFresh ? FIRST : NEXT) / 1000 + ' s', line: 0 }; this.settle = null; this.close(); lost(this.broken); }, this.isFresh ? FIRST : NEXT);
+    // An answer that came while the page was busy drawing is taken first.
+    let timer = setTimeout(() => { timer = setTimeout(() => { this.broken = { code: 'hung', detail: 'one frame took longer than ' + (this.isFresh ? FIRST : NEXT) / 1000 + ' s', line: 0 }; this.settle = null; this.close(); lost(this.broken); }, 100); }, this.isFresh ? FIRST : NEXT);
     this.settle = data => {
       clearTimeout(timer); this.settle = null; this.isFresh = false;
       if (data && data.fault) return lost(data.fault);
