@@ -154,10 +154,19 @@ struct MacDrawnFilmSheet: View {
                         .accessibilityIdentifier("drawnFilm.stopSaving")
                 }
                 if screen.canSave {
-                    Button(DrawnFilmWords.save(page.saving)) { page.save(title: title) }
-                        .disabled(page.isSaving)
-                        .background { MacDrawnFilmAnchor(box: saveAnchor) }
-                        .accessibilityIdentifier("drawnFilm.save")
+                    // While saving these are words, not a disabled button, which is
+                    // too pale to read. The stack keeps the share menu's anchor.
+                    HStack {
+                        if page.isSaving {
+                            Text(DrawnFilmWords.save(page.saving))
+                                .foregroundStyle(Paper.muted)
+                                .accessibilityIdentifier("drawnFilm.save")
+                        } else {
+                            Button(DrawnFilmWords.save(page.saving)) { page.save(title: title) }
+                                .accessibilityIdentifier("drawnFilm.save")
+                        }
+                    }
+                    .background { MacDrawnFilmAnchor(box: saveAnchor) }
                 }
             }
             Button(String(localized: "Close")) { dismiss() }
