@@ -139,7 +139,13 @@ final class MomentsDailyFeedUITests: XCTestCase {
         // The title bar gets its title back on the next page.
         find(app, "sidebar.trips").click()
         XCTAssertTrue(find(app, "trips.new").exists)
-        XCTAssertEqual(window.title, "篇章")
+        // Chapters adds its count as a subtitle, which macOS reads out after the title.
+        let chaptersTitle = NSPredicate(format: "title MATCHES %@", "篇章( – [0-9]+ 个篇章)?")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: chaptersTitle, object: window)], timeout: 5),
+            .completed,
+            "Chapters must have its own window title, not \(window.title)"
+        )
         capture(app, named: "mac-recent-next-page-title")
 
         // Back on Recent, the button is at the right end again.
