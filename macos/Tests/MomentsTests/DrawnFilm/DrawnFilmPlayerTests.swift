@@ -253,6 +253,13 @@ return out.join('\n');
             window.orderFrontRegardless()
             defer { window.close() }
         #endif
+            // The web view is there before its page is: only a page that answers can be measured.
+            var isLoaded = false
+            for _ in 0..<200 where !isLoaded {
+                isLoaded = await player.stage.now() != nil
+                if !isLoaded { try await Task.sleep(for: .milliseconds(100)) }
+            }
+            XCTAssertTrue(isLoaded, "waited 20 s for the page")
             _ = try await page.callAsyncJavaScript(probe, arguments: [:], in: nil, contentWorld: .page)
             var before: [String] = []
             for step in plan {
