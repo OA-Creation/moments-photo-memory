@@ -114,16 +114,31 @@ final class DailyQuickSendControlTests: XCTestCase {
         XCTAssertEqual(UndoSendBanner.subtitleKind(for: rejected), .rejected)
     }
 
-    /// "Only me" is promised only when nobody else will read the words.
+    /// The rule for "Only me", which is off for now (`PhotoAudience.saysOnlyMe`).
     func testSavingWithoutSendingSaysOnlyMeOnlyWhenItIs() {
-        XCTAssertEqual(KeepWordsCopy.pill(.onlyMe), "Only me")
-        XCTAssertEqual(KeepWordsCopy.action(.onlyMe), "Save for Only Me")
-        XCTAssertEqual(KeepWordsCopy.explanation(.onlyMe), "Keep in your own memories without sending")
+        XCTAssertEqual(KeepWordsCopy.pill(.onlyMe, saysOnlyMe: true), "Only me")
+        XCTAssertEqual(KeepWordsCopy.action(.onlyMe, saysOnlyMe: true), "Save for Only Me")
+        XCTAssertEqual(KeepWordsCopy.explanation(.onlyMe, saysOnlyMe: true), "Keep in your own memories without sending")
+        XCTAssertEqual(KeepWordsCopy.symbol(.onlyMe, saysOnlyMe: true), "lock")
         for audience in [WordsAudience.bothOfUs, .unsure] {
+            XCTAssertEqual(KeepWordsCopy.pill(audience, saysOnlyMe: true), "Just here")
+            XCTAssertEqual(KeepWordsCopy.action(audience, saysOnlyMe: true), "Keep with the photo")
+            XCTAssertEqual(KeepWordsCopy.symbol(audience, saysOnlyMe: true), "photo")
+        }
+        XCTAssertEqual(KeepWordsCopy.explanation(.bothOfUs, saysOnlyMe: true), "You can both see it. Not sent to Daily.")
+        XCTAssertEqual(KeepWordsCopy.explanation(.unsure, saysOnlyMe: true), "Not sent to Daily")
+    }
+
+    /// Another device can have shared the chapter a moment ago, so the app
+    /// promises nothing, not even where it knows of nobody else.
+    func testTheAppNeverPromisesThatSavedWordsArePrivate() {
+        for audience in [WordsAudience.onlyMe, .bothOfUs, .unsure] {
             XCTAssertEqual(KeepWordsCopy.pill(audience), "Just here")
             XCTAssertEqual(KeepWordsCopy.action(audience), "Keep with the photo")
-            XCTAssertNotEqual(KeepWordsCopy.symbol(audience), KeepWordsCopy.symbol(.onlyMe))
+            XCTAssertEqual(KeepWordsCopy.symbol(audience), "photo")
+            XCTAssertFalse(KeepWordsCopy.promisesPrivacy(audience))
         }
+        XCTAssertEqual(KeepWordsCopy.explanation(.onlyMe), "Not sent to Daily")
         XCTAssertEqual(KeepWordsCopy.explanation(.bothOfUs), "You can both see it. Not sent to Daily.")
         XCTAssertEqual(KeepWordsCopy.explanation(.unsure), "Not sent to Daily")
     }
