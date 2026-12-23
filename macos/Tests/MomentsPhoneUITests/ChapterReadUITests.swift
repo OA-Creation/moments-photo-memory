@@ -120,6 +120,85 @@ final class ChapterReadUITests: PhoneUITestCase {
         expect("writing.memory", "tapping a photo did not open the photo page")
     }
 
+    /// With the largest text the bar at the top used to be wider than the
+    /// screen: Back and More were pushed out, and the page was cut off with them.
+    func testTopBarStaysOnTheScreenWithTheLargestText() {
+        let samples = "-MomentsPhoneUITestChapterRouteSamples"
+        launch(open: "chapter/journeyB", language: "zh-Hans", more: [samples])
+        let usualHeight: CGFloat = expect("chapter.route.selectedSummary", "The route card shows no selected stop").frame.height
+        launch(open: "chapter/journeyB", language: "zh-Hans", more: [
+            samples, "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ])
+        // UIKit ignores a name it does not know, so check that the text really grew.
+        let height: CGFloat = expect("chapter.route.selectedSummary", "The route card shows no selected stop with the largest text").frame.height
+        XCTAssertGreaterThan(height, usualHeight * 1.8, "The app did not take the largest text size")
+        checkTopBarIsOnTheScreen("on the cover")
+
+        filterToNotWrittenYet()
+        checkTopBarIsOnTheScreen("on the cover with a filter on")
+
+        let writeDay: XCUIElement = app.descendants(matching: .any)["chapter.writeDay"].firstMatch
+        for _ in 0..<12 where !writeDay.exists {
+            app.swipeUp(velocity: .slow)
+            settle(0.6)
+        }
+        XCTAssertTrue(writeDay.exists, "The bar at the top did not collapse")
+        checkTopBarIsOnTheScreen("below the cover with a filter on")
+        let screen: CGRect = app.windows.firstMatch.frame
+        XCTAssertTrue(writeDay.frame.minX >= screen.minX && writeDay.frame.maxX <= screen.maxX, "The bar at the bottom is cut off: \(writeDay.frame)")
+    }
+
+    /// Turns on "Not written yet" with the largest text. The sheet opens half
+    /// high, where its button covers most of the list, so pull it up first as
+    /// a person would, and tap the row only once nothing covers it.
+    private func filterToNotWrittenYet() {
+        expect("chapter.filter", "the Filter button did not appear on the cover").tap()
+        expect("chapter.filterSheet", "tapping Filter did not open the filter sheet")
+        let window: XCUIElement = app.windows.firstMatch
+        let screen: CGRect = window.frame
+        let close: XCUIElement = expect("chapter.filter.close", "The filter sheet has no Close button")
+        let apply: XCUIElement = expect("chapter.filter.apply", "the apply button in the filter sheet did not appear")
+        settle(0.6)
+        point(x: screen.midX, y: close.frame.midY, in: window)
+            .press(forDuration: 0.05, thenDragTo: point(x: screen.midX, y: screen.minY + 40, in: window))
+        settle(0.8)
+        XCTAssertLessThan(close.frame.midY, screen.minY + screen.height * 0.25, "The filter sheet could not be pulled up")
+
+        let option: XCUIElement = app.descendants(matching: .any)["chapter.filter.memory.notWrittenYet"].firstMatch
+        func isUncovered() -> Bool {
+            option.exists && option.frame.minY >= close.frame.maxY && option.frame.maxY <= apply.frame.minY
+        }
+        for _ in 0..<8 where !isUncovered() {
+            let from: CGFloat = apply.frame.minY - 30
+            point(x: screen.midX, y: from, in: window)
+                .press(forDuration: 0.05, thenDragTo: point(x: screen.midX, y: from - 120, in: window), withVelocity: .slow, thenHoldForDuration: 0.2)
+            settle(0.4)
+        }
+        XCTAssertTrue(isUncovered(), "Could not reach the filter for photos not written about yet (option=\(option.exists ? option.frame : .zero), apply=\(apply.frame))")
+        option.tap()
+        settle(0.4)
+        XCTAssertTrue(option.isSelected, "Tapping the row did not choose photos not written about yet")
+        apply.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chapter.filterSheet"].waitForNonExistence(timeout: timeout),
+            "The filter sheet did not close"
+        )
+        XCTAssertTrue(expect("chapter.filter", "the Filter button disappeared").label.contains("1"), "The filter is not on")
+    }
+
+    private func checkTopBarIsOnTheScreen(_ place: String) {
+        settle(0.6)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "top-bar-largest-text \(place)"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        let screen: CGRect = app.windows.firstMatch.frame
+        for id in ["chapter.back", "chapter.slideshow", "chapter.filter", "chapter.more"] {
+            let frame: CGRect = expect(id, "\(id) is missing \(place)").frame
+            XCTAssertTrue(frame.minX >= screen.minX && frame.maxX <= screen.maxX, "\(id) is not wholly on the screen \(place): \(frame)")
+        }
+    }
+
     func testChapterReadFilterSheetSupportsPartnerWroteAndBothWrote() {
         launch(open: "chapter/journeyA")
 
@@ -550,21 +629,7 @@ final class ChapterReadUITests: PhoneUITestCase {
         // UIKit ignores a name it does not know, so check that the text really grew.
         XCTAssertGreaterThan(summary.frame.height, usualHeight * 1.8, "The app did not take the largest text size")
         if filtering {
-            expect("chapter.filter", "the Filter button did not appear on the cover").tap()
-            expect("chapter.filterSheet", "tapping Filter did not open the filter sheet")
-            let option: XCUIElement = app.descendants(matching: .any)["chapter.filter.memory.notWrittenYet"].firstMatch
-            for _ in 0..<8 where !(option.exists && option.isHittable) {
-                app.swipeUp(velocity: .slow)
-                settle(0.4)
-            }
-            XCTAssertTrue(option.isHittable, "Could not reach the filter for photos not written about yet")
-            option.tap()
-            expect("chapter.filter.apply", "the apply button in the filter sheet did not appear").tap()
-            XCTAssertTrue(
-                app.descendants(matching: .any)["chapter.filterSheet"].waitForNonExistence(timeout: timeout),
-                "The filter sheet did not close"
-            )
-            XCTAssertTrue(expect("chapter.filter", "the Filter button disappeared").label.contains("1"), "The filter is not on")
+            filterToNotWrittenYet()
         }
         // Going by the words on the card and by the large map: the numbers on
         // the small map can lie under "Expand map" with text this large.

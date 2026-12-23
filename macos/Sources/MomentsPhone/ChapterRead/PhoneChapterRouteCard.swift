@@ -27,8 +27,10 @@ enum PhoneChapterRoutePolicy {
     }
 
     /// The heading is clear of the top bar and near where it should be.
+    /// `ChapterScrollTracker` leaves out moves under 1 pt, so the heading may
+    /// lie that much higher than it says.
     static func isDayJumpDone(minY: Double, topBarBottom: Double) -> Bool {
-        minY >= topBarBottom && abs(minY - dayJumpTarget(topBarBottom: topBarBottom)) < 24
+        minY >= topBarBottom + 1 && abs(minY - dayJumpTarget(topBarBottom: topBarBottom)) < 24
     }
 
     /// The free height a landing shows. Nil when the page stopped for another

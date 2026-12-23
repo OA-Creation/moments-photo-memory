@@ -241,6 +241,7 @@ final class PhoneChapterRouteCardTests: XCTestCase {
         XCTAssertTrue(Policy.isDayJumpDone(minY: guess.y * 780, topBarBottom: topBarBottom), "Normal text needs one try")
         XCTAssertTrue(Policy.isDayJumpDone(minY: guess.y * 840, topBarBottom: topBarBottom), "So does a page whose bar has not come in yet")
 
+        XCTAssertFalse(Policy.isDayJumpDone(minY: 122.5, topBarBottom: topBarBottom), "The reported place can be 1 pt too low")
         let largeText = guess.y * 692
         XCTAssertFalse(Policy.isDayJumpDone(minY: largeText, topBarBottom: topBarBottom), "Under the bar is not there yet")
         let learned = try XCTUnwrap(Policy.visibleHeight(landedAt: largeText, fraction: guess.y, containerHeight: containerHeight))
