@@ -27,13 +27,16 @@ public struct AnnualAlbumEdits: Codable, Equatable, Sendable {
     /// Whether the photos in the book differ from the automatic ones.
     public var changesSelection: Bool { !added.isEmpty || !removed.isEmpty || cover != nil }
 
-    public mutating func set(_ id: String, selected: Bool, automatic: Set<String>) {
-        if let original = original(of: id) {
+    /// `standIns`: the photos printed in another one's place now, with the
+    /// one they stand for. A swap kept here can be out of use, for example
+    /// when its photo has come into the book by itself.
+    public mutating func set(_ id: String, selected: Bool, automatic: Set<String>, standIns: [String: String] = [:]) {
+        if let original = standIns[id] {
             // Already in the book, in another photo's place.
             if selected { return }
             swaps[original] = nil
             select(original, false, automatic: automatic)
-        } else if let replacement = swaps.removeValue(forKey: id), selected {
+        } else if selected, let replacement = swaps.removeValue(forKey: id), standIns[replacement] == id {
             // Both were chosen by hand, so both stay.
             select(replacement, true, automatic: automatic)
         }
@@ -48,8 +51,8 @@ public struct AnnualAlbumEdits: Codable, Equatable, Sendable {
         if !selected && cover == id { cover = nil }
     }
 
-    public mutating func chooseCover(_ id: String, automatic: Set<String>) {
-        set(id, selected: true, automatic: automatic)
+    public mutating func chooseCover(_ id: String, automatic: Set<String>, standIns: [String: String] = [:]) {
+        set(id, selected: true, automatic: automatic, standIns: standIns)
         cover = id
     }
 
@@ -65,12 +68,11 @@ public struct AnnualAlbumEdits: Codable, Equatable, Sendable {
 
     // MARK: One page
 
-    /// The photo that `id` stands in for, when it does.
-    public func original(of id: String) -> String? { swaps.first { $0.value == id }?.key }
-
-    /// Prints `replacement` where `shown` is now.
-    public mutating func swap(_ shown: String, for replacement: String) {
-        let place = original(of: shown) ?? shown
+    /// Prints `replacement` where `shown` is on `page` now.
+    public mutating func swap(_ shown: String, for replacement: String, on page: AlbumPageInfo) {
+        let place = page.originals[shown] ?? shown
+        // One photo stands in one place only.
+        swaps = swaps.filter { $0.value != replacement }
         swaps[place] = place == replacement ? nil : replacement
         if wordless.remove(shown) != nil { wordless.insert(replacement) }
     }
@@ -84,13 +86,13 @@ public struct AnnualAlbumEdits: Codable, Equatable, Sendable {
     }
 
     public func changes(_ page: AlbumPageInfo) -> Bool {
-        page.layout > 0 || page.photoIDs.contains { wordless.contains($0) || original(of: $0) != nil }
+        page.layout > 0 || page.photoIDs.contains { wordless.contains($0) || page.originals[$0] != nil }
     }
 
     /// The page as it was laid out automatically.
     public mutating func restore(_ page: AlbumPageInfo) {
         layouts[page.key] = nil
         wordless.subtract(page.photoIDs)
-        swaps = swaps.filter { !page.photoIDs.contains($0.value) }
+        for original in page.originals.values { swaps[original] = nil }
     }
 }

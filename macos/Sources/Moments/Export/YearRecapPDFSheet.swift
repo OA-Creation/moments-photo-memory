@@ -205,7 +205,7 @@ struct YearRecapPDFSheet: View {
     @State private var options = YearRecapPDFOptions()
     @State private var model = YearRecapPDFModel()
     @State private var spread = 0
-    @State private var selectedPage: String?
+    @State private var selectedPage: AlbumPageInfo?
     @State private var bookSize = CGSize(width: 870, height: 520)
     private let showsWholeBook = AlbumPreviewFlag.isEnabled()
 
@@ -226,7 +226,7 @@ struct YearRecapPDFSheet: View {
                 WaitingIndicator().frame(maxWidth: .infinity, minHeight: 240)
             } else if showsWholeBook {
                 HStack(alignment: .top, spacing: 20) {
-                    AlbumBookView(book: book, isPlanning: model.isPlanning, spread: $spread, selectedPage: $selectedPage)
+                    AlbumBookView(book: book, isWaiting: model.phase == .loading || model.isPlanning, spread: $spread, selectedPage: $selectedPage)
                     Group { if let pageEditor { pageEditor } else { settingsColumn } }.frame(width: 238)
                 }.disabled(model.isExporting)
             } else {
@@ -251,6 +251,13 @@ struct YearRecapPDFSheet: View {
             }
         }
         .onChange(of: options) { _, updated in model.updateOptions(updated, locale: locale) }
+        .onChange(of: model.plannedOptions) {
+            // The page being changed stays in view when the pages move.
+            guard let page = selectedPage, let pages = model.plan?.pages else { return }
+            guard let index = page.index(in: pages) else { return selectedPage = nil }
+            selectedPage = pages[index].album
+            spread = (index + 1) / 2
+        }
         .onDisappear { model.cancelAll() }
     }
 
@@ -260,14 +267,18 @@ struct YearRecapPDFSheet: View {
         return AlbumBook(
             pages: plan.pages, metrics: plan.metrics, routeStops: plan.routeStops, sources: data.sources,
             headings: Dictionary(plan.document.days.map { ($0.id, plan.strings.heading(for: $0)) }, uniquingKeysWith: { first, _ in first }),
-            captions: data.photosByID.mapValues { plan.strings.photoCaption($0.date, $0.placeName) }
+            caption: { [locale] id in
+                guard let photo = data.photosByID[id] else { return "" }
+                let zone = data.photoTimeZoneOffsets[id].flatMap { TimeZone(secondsFromGMT: $0 * 60) } ?? .current
+                return AnnualAlbum.caption(date: photo.date, timeZone: zone, placeName: photo.placeName, locale: locale)
+            }
         )
     }
 
     /// The selected page in the right column; the settings when none is.
     private var pageEditor: AlbumPageEditor? {
         guard let selectedPage, let book, let data = model.data,
-              let index = book.pages.firstIndex(where: { $0.album?.key == selectedPage }), let page = book.pages[index].album else { return nil }
+              let index = selectedPage.index(in: book.pages), let page = book.pages[index].album else { return nil }
         let includesPartner = options.includesPartnerWriting
         return AlbumPageEditor(
             book: book, index: index, page: page, spares: (model.plan ?? model.pickerPlan)?.spares[page.sectionID] ?? [],

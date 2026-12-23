@@ -82,7 +82,7 @@ struct AlbumPageEditor: View {
 
     /// The photo that was here first, then the ones not in the book.
     private func choices(for shown: String) -> [String] {
-        let first = edits.original(of: shown).map { [$0] } ?? []
+        let first = page.originals[shown].map { [$0] } ?? []
         return first + spares.filter { !first.contains($0) }
     }
 
@@ -94,7 +94,7 @@ struct AlbumPageEditor: View {
         LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 10) {
             ForEach(choices(for: shown), id: \.self) { id in
                 photo(id, id: "recapPDF.candidate") {
-                    edits.swap(shown, for: id)
+                    edits.swap(shown, for: id, on: page)
                     swapping = nil
                 }
             }
@@ -129,7 +129,8 @@ struct AlbumPageEditor: View {
     }
 
     private func photo(_ photoID: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let caption = book.caption(photoID)
+        return Button(action: action) {
             Paper.well.aspectRatio(1, contentMode: .fit)
                 .overlay {
                     if let source = book.sources[photoID]?.thumbnail { ThumbnailView(source: source, width: 224, height: 224) }
@@ -137,7 +138,7 @@ struct AlbumPageEditor: View {
                 .clipShape(RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(book.captions[photoID] ?? String(localized: "Photo", table: "Review"))
+        .accessibilityLabel(caption.isEmpty ? String(localized: "Photo", table: "Review") : caption)
         .accessibilityIdentifier(id)
     }
 }

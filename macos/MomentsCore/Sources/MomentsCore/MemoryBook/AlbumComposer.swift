@@ -24,10 +24,31 @@ public struct AlbumPageInfo: Equatable, Sendable {
     public var sectionID: String
     /// The photos shown or written about on it, swapped ones included.
     public var photoIDs: [String]
+    /// The photos on it that stand in for another one, with that one.
+    public var originals: [String: String]
     /// The page in each of its layouts, and the one in use; 0 is the
     /// automatic one.
     public var layouts: [MemoryBookPage]
     public var layout: Int
+}
+
+extension AlbumPageInfo {
+    /// Where this page is after the book was laid out again: under the same
+    /// key, else the page of its section with the most of its photos. A swap
+    /// or hidden words can take a page away.
+    public func index(in pages: [MemoryBookPage]) -> Int? {
+        if let same = pages.firstIndex(where: { $0.album?.key == key }) { return same }
+        let own = automaticIDs
+        var best: (index: Int, shared: Int)?
+        for (index, page) in pages.enumerated() {
+            guard let album = page.album, album.sectionID == sectionID else { continue }
+            let shared = album.automaticIDs.intersection(own).count
+            if shared > (best?.shared ?? 0) { best = (index, shared) }
+        }
+        return best?.index
+    }
+
+    private var automaticIDs: Set<String> { Set(photoIDs.map { originals[$0] ?? $0 }) }
 }
 
 /// Changes made to single pages by hand.
@@ -79,6 +100,10 @@ struct AlbumComposer {
     let subtitles: [String: String]
     let choices: AlbumPageChoices
     let layout: AlbumPageLayout
+    /// Works out what shares a page as if swapped photos had the shape of
+    /// the ones they stand for, so a swap leaves the other pages alone.
+    private let judge: AlbumPageLayout
+    private let hasSwaps: Bool
     private var m: MemoryBookLayoutMetrics { layout.m }
 
     init(input: MemoryBookLayout.Input, weights: [String: AlbumWeight], subtitles: [String: String], choices: AlbumPageChoices,
@@ -88,6 +113,12 @@ struct AlbumComposer {
         self.subtitles = subtitles
         self.choices = choices
         layout = AlbumPageLayout(input: input, m: metrics, measure: measure)
+        var before = input
+        for (shown, original) in choices.originals where shown != original.id {
+            before.aspectRatios[shown] = input.aspectRatios[original.id]
+        }
+        hasSwaps = before.aspectRatios != input.aspectRatios
+        judge = hasSwaps ? AlbumPageLayout(input: before, m: metrics, measure: measure) : layout
     }
 
     private func original(_ photo: MemoryBookPhoto) -> MemoryBookPhoto { choices.originals[photo.id] ?? photo }
@@ -153,7 +184,8 @@ struct AlbumComposer {
             let key = base + "\n#\(part)", layouts = [draft] + draft.others
             let wanted = choices.layouts[key] ?? 0, layout = layouts.indices.contains(wanted) ? wanted : 0
             var result = layouts[layout]
-            result.info = AlbumPageInfo(key: key, sectionID: section.id, photoIDs: draft.photos, layouts: [], layout: layout)
+            result.info = AlbumPageInfo(key: key, sectionID: section.id, photoIDs: draft.photos,
+                                        originals: originals.filter { $0.key != $0.value && draft.photos.contains($0.key) }, layouts: [], layout: layout)
             result.others = layouts
             return result
         }
@@ -167,12 +199,34 @@ struct AlbumComposer {
         return draft
     }
 
+    /// The same after a swap: only when the page was there before it. A new
+    /// shape that does not fit takes the old photo's place, whole.
+    private func offer(_ photos: [MemoryBookPhoto], _ layouts: (AlbumPageLayout) -> [Draft]) -> Draft? {
+        guard hasSwaps else { return offer(layouts(layout), photos) }
+        let before = layouts(judge)
+        guard !before.isEmpty else { return nil }
+        let now = layouts(layout)
+        return offer(now.isEmpty ? before.map(refitted) : now, photos)
+    }
+
+    private func refitted(_ draft: Draft) -> Draft {
+        func fitted(_ piece: MemoryBookPiece) -> MemoryBookPiece {
+            guard case let .photo(id, false) = piece.content, let old = judge.input.aspectRatios[id], let new = input.aspectRatios[id], old != new else { return piece }
+            let frame = piece.frame, w = min(frame.width, frame.height * new), h = w / new
+            return MemoryBookPiece(content: piece.content, frame: MemoryBookRect(x: frame.x + (frame.width - w) / 2, y: frame.y + (frame.height - h) / 2, width: w, height: h))
+        }
+        var result = draft
+        result.column = draft.column.map(fitted)
+        result.edge = draft.edge.map(fitted)
+        return result
+    }
+
     private func side(_ photos: [MemoryBookPhoto], heading: Block? = nil, isLight: Bool = false, limit: Double = .infinity) -> Draft? {
-        offer(layout.side(photos, heading: heading, isLight: isLight, limit: limit), photos)
+        offer(photos) { $0.side(photos, heading: heading, isLight: isLight, limit: limit) }
     }
 
     private func hero(_ photo: MemoryBookPhoto, heading: Block?, isLarge: Bool) -> Draft? {
-        offer(layout.hero(photo, heading: heading, isLarge: isLarge), [photo])
+        offer([photo]) { $0.hero(photo, heading: heading, isLarge: isLarge) }
     }
 
     /// A page of `photo`'s words alone.
@@ -247,14 +301,17 @@ struct AlbumComposer {
         var rest = section.photos
         rest.remove(at: index)
         // A photo whose words need a page of their own gets its own spread.
-        let stories = rest.filter { layout.side([$0]).isEmpty }
+        let stories = rest.filter { judge.side([$0]).isEmpty }
         rest.removeAll { photo in stories.contains { $0.id == photo.id } }
-        let size = tier(main), ratio = layout.ratio(main)
+        let size = tier(main), ratio = judge.ratio(main)
         let isLong = layout.words(main).height > m.contentHeight * 0.42
-        let fills = size == .large && !(weights[main.id]?.keepsWhole ?? false) && (0.55...0.90).contains(ratio)
+        func canFill(_ id: String, _ ratio: Double) -> Bool {
+            size == .large && !(weights[id]?.keepsWhole ?? false) && (0.55...0.90).contains(ratio)
+        }
+        let takesPage = canFill(original(main).id, ratio), fills = canFill(main.id, layout.ratio(main))
         let after = stories.flatMap { story($0, heading: nil, size: tier($0), fills: false, beside: []) }
 
-        if section.photos.count == 1 || isLong || (fills && rest.count <= 2) {
+        if section.photos.count == 1 || isLong || (takesPage && rest.count <= 2) {
             heroWasLeft = false
             return story(main, heading: head, size: size, fills: fills, beside: rest) + after
         }
@@ -269,7 +326,8 @@ struct AlbumComposer {
         }
         heroWasLeft = true
         // The main photo stays the largest one.
-        let limit = left.largestPhoto * 0.9
+        let judged = hasSwaps ? judge.hero(main, heading: head, isLarge: size == .large).first : nil
+        let limit = (judged ?? left).largestPhoto * 0.9
         let right = facing(&rest, limit: limit)
         return [left] + right + sides(rest, limit: limit) + after
     }
@@ -287,7 +345,8 @@ struct AlbumComposer {
         if texts.count <= 1 {
             let page = texts.first ?? Block(height: 0, pieces: [])
             let isLong = words.height > m.contentHeight * 0.42
-            if (1...(isLong ? 1 : 2)).contains(rest.count), let shared = offer(layout.words(page, heading: heading, above: rest), [photo] + rest) { return [shared, picture] }
+            if (1...(isLong ? 1 : 2)).contains(rest.count),
+               let shared = offer([photo] + rest, { $0.words(page, heading: heading, above: rest) }) { return [shared, picture] }
             // One photo left over: part of the words goes with it.
             let parts = rest.count == 1 && isLong ? layout.halves(page) : []
             guard parts.count == 2 else {

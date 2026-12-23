@@ -716,6 +716,8 @@ struct YearRecapPDFPlan: Sendable {
     let previewLines: [YearRecapPDFPreviewLine]
     /// Photos of each section that are not in the book, by section.
     var spares: [String: [String]] = [:]
+    /// The photos printed in another one's place, with that one.
+    var standIns: [String: String] = [:]
     var pageCount: Int { pages.count }
 }
 
@@ -848,7 +850,17 @@ extension MemoryBookPDF {
             let collections = days.filter { $0.id.hasPrefix("collection-") }
             let inCollections = Set(collections.flatMap { $0.photos.map(\.id) })
             var monthly = Set(days.flatMap { $0.photos.map(\.id) }).subtracting(inCollections).union(edits.added)
-            if let cover = edits.cover, !inCollections.contains(cover) { monthly.insert(cover) }
+            // A cover that stands in for another photo is in the book already.
+            let coverStandsIn = edits.swaps.contains { original, shown in
+                guard shown == edits.cover, !edits.removed.contains(original) else { return false }
+                if inCollections.contains(original) {
+                    return data.collections.contains { $0.photoIDs.contains(shown) && $0.photoIDs.contains(original) }
+                }
+                return monthly.contains(original) && byMonth.values.contains { month in
+                    month.contains { $0.id == shown } && month.contains { $0.id == original }
+                }
+            }
+            if let cover = edits.cover, !inCollections.contains(cover), !coverStandsIn { monthly.insert(cover) }
             monthly.subtract(edits.removed)
             let oldTitles = sectionTitles
             days.removeAll()
@@ -868,7 +880,7 @@ extension MemoryBookPDF {
         // sections pick. A photo stands in only for one of its own section.
         var choices = AlbumPageChoices(layouts: edits.layouts)
         let picked = Set(days.flatMap { $0.photos.map(\.id) })
-        var standIns: Set<String> = [], pools: [String: Set<String>] = [:]
+        var standIns: [String: String] = [:], pools: [String: Set<String>] = [:]
         for day in days.indices {
             let section = days[day]
             let pool = section.id.hasPrefix("collection-")
@@ -879,7 +891,8 @@ extension MemoryBookPDF {
                 let original = section.photos[index]
                 var photo = original
                 if let id = edits.swaps[original.id], pool.contains(id), !picked.contains(id),
-                   let standIn = printed(id), standIns.insert(id).inserted {
+                   standIns[id] == nil, let standIn = printed(id) {
+                    standIns[id] = original.id
                     photo = standIn
                     choices.originals[id] = original
                 }
@@ -889,10 +902,6 @@ extension MemoryBookPDF {
                 }
                 days[day].photos[index] = photo
             }
-        }
-        let spares = pools.mapValues { pool in
-            pool.subtracting(picked).subtracting(standIns).compactMap { momentByID[$0] }
-                .filter { data.photosByID[$0.id] != nil }.sorted(by: chronological).map(\.id)
         }
 
         let summary: YearRecapSummary
@@ -962,6 +971,12 @@ extension MemoryBookPDF {
         let coverID = edits.cover.flatMap { data.sources[$0] == nil ? nil : $0 }
             ?? automaticCover.flatMap { edits.removed.contains($0) ? nil : $0 }
             ?? document.photos.first?.id
+        // The cover's photo is in the book too.
+        let inBook = picked.union(standIns.keys).union([coverID].compactMap { $0 })
+        let spares = pools.mapValues { pool in
+            pool.subtracting(inBook).compactMap { momentByID[$0] }
+                .filter { data.photosByID[$0.id] != nil }.sorted(by: chronological).map(\.id)
+        }
         let includesRouteMap = options.includesFootprintsSummary && MemoryBookCollector.hasDistinctRoute(data.routeStops)
         let captionInZone: (@Sendable (Date?, Int?, String?) -> String)?
         if data.photoTimeZoneOffsets.isEmpty {
@@ -1011,7 +1026,7 @@ extension MemoryBookPDF {
             previewDateCaption: previewPhoto?.date.map { $0.formatted(.dateTime.month(.abbreviated).day().locale(locale)) },
             previewPhotoID: previewPhoto?.id ?? coverID,
             previewLines: (previewPhoto?.memories ?? []).prefix(2).map { YearRecapPDFPreviewLine(author: strings.author($0.isOwn), text: $0.text, isOwn: $0.isOwn) },
-            spares: spares
+            spares: spares, standIns: standIns
         )
     }
 

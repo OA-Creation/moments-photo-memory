@@ -73,6 +73,21 @@ final class AlbumPageLayoutTests: XCTestCase {
         XCTAssertEqual(words, ["One two ", "three four"])
     }
 
+    /// A photo's one long paragraph starts under its day and place; it does
+    /// not move whole to a page beside another photo.
+    func testWordsNeverLeaveTheirLabelBehind() {
+        let page = layout([1])
+        for (count, first) in [(600, 420.0), (900, 420.0), (1_400, 420.0)] {
+            let pages = page.flow(page.wordBlocks(photo(0, words: count)), first: first, others: 495, gap: 5)
+            for parts in [pages, page.halves(pages[0])] {
+                XCTAssertEqual(parts[0].pieces.count, 2, "\(count)")
+                XCTAssertTrue(pages.allSatisfy { $0.height <= 495 })
+            }
+            let text = pages.flatMap(\.pieces).map { piece -> String in if case let .text(text) = piece.content { return text.string } else { return "" } }.joined()
+            XCTAssertEqual(text.filter { $0 == "忆" }.count, count)
+        }
+    }
+
     func testSmallPhotosAreWholeAndWithinTheirLimitInUpToFourWays() {
         for metrics in [Self.a5, .a4, Self.letter] {
             for ratios in [[1.5], [0.7], [1.5, 0.7], [1, 1.5, 0.6], [1.5, 1.5, 1.5, 1.5], [0.6, 0.7, 0.8, 1.2]] {

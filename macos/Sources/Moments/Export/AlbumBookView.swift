@@ -19,8 +19,8 @@ struct AlbumBook {
     let sources: [String: MemoryBookImages.Source]
     /// The headings of its sections, by `AlbumPageInfo.sectionID`.
     let headings: [String: String]
-    /// Each photo's day and place, for VoiceOver.
-    let captions: [String: String]
+    /// A photo's day and place, for VoiceOver.
+    let caption: (String) -> String
 }
 
 /// Draws one page with the code that writes the PDF, from the thumbnails
@@ -106,19 +106,20 @@ struct AlbumPageView: View {
 
 /// The whole book to look through: one spread large, all of them in a strip.
 struct AlbumBookView: View {
-    /// Nil while the first layout is being worked out.
+    /// Nil until the first layout is there.
     let book: AlbumBook?
-    let isPlanning: Bool
+    /// The year is being read or laid out; false after a failure.
+    let isWaiting: Bool
     @Binding var spread: Int
-    /// The page being changed, by `AlbumPageInfo.key`.
-    @Binding var selectedPage: String?
+    /// The page being changed.
+    @Binding var selectedPage: AlbumPageInfo?
 
     @Environment(\.locale) private var locale
     @State private var stripPosition: Int?
 
-    init(book: AlbumBook?, isPlanning: Bool, spread: Binding<Int>, selectedPage: Binding<String?>) {
+    init(book: AlbumBook?, isWaiting: Bool, spread: Binding<Int>, selectedPage: Binding<AlbumPageInfo?>) {
         self.book = book
-        self.isPlanning = isPlanning
+        self.isWaiting = isWaiting
         _spread = spread
         _selectedPage = selectedPage
         _stripPosition = State(initialValue: spread.wrappedValue)
@@ -142,7 +143,7 @@ struct AlbumBookView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
         .overlay {
-            if book == nil || isPlanning {
+            if isWaiting {
                 WaitingIndicator(explanation: String(localized: "Laying out pages…", table: "Review"))
             }
         }
@@ -185,7 +186,8 @@ struct AlbumBookView: View {
     }
 
     private func pages(_ book: AlbumBook, _ shown: AlbumSpread, width: CGFloat, canSelect: Bool = false) -> some View {
-        HStack(spacing: 0) {
+        let selected = canSelect ? selectedPage?.index(in: book.pages) : nil
+        return HStack(spacing: 0) {
             ForEach(shown.pages, id: \.self) { index in
                 AlbumPageView(book: book, page: book.pages[index], isCover: index == 0, width: width)
                     .overlay(alignment: index.isMultiple(of: 2) ? .leading : .trailing) {
@@ -193,7 +195,7 @@ struct AlbumBookView: View {
                     }
                     .accessibilityElement()
                     .accessibilityLabel(book.pages[index].text.isEmpty ? pageName(index) : pageName(index) + "\n" + book.pages[index].text)
-                    .modifier(PageSelection(key: canSelect ? book.pages[index].album?.key : nil, selected: $selectedPage))
+                    .modifier(PageSelection(page: canSelect ? book.pages[index].album : nil, isSelected: index == selected, selection: $selectedPage))
             }
         }
     }
@@ -257,21 +259,20 @@ struct AlbumBookView: View {
     }
 }
 
-/// Lets a page be clicked to change it. The cover and the map pages have no
-/// key and only show.
+/// Lets a page be clicked to change it. The cover and the map pages only show.
 private struct PageSelection: ViewModifier {
-    let key: String?
-    @Binding var selected: String?
+    let page: AlbumPageInfo?
+    let isSelected: Bool
+    @Binding var selection: AlbumPageInfo?
 
     func body(content: Content) -> some View {
-        if let key {
-            let isSelected = key == selected
+        if let page {
             content
                 .overlay { if isSelected { Rectangle().strokeBorder(Paper.accent, lineWidth: 3) } }
                 .contentShape(Rectangle())
-                .onTapGesture { selected = isSelected ? nil : key }
+                .onTapGesture { selection = isSelected ? nil : page }
                 .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-                .accessibilityAction { selected = isSelected ? nil : key }
+                .accessibilityAction { selection = isSelected ? nil : page }
                 .accessibilityIdentifier("recapPDF.page")
         } else {
             content

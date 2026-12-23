@@ -125,7 +125,9 @@ struct AlbumPageLayout {
                     page = stack([page, whole], gap: gap)
                     break
                 }
-                if whole.height <= others, !page.pieces.isEmpty {
+                // Words that would leave only their label behind are cut instead.
+                let labelAlone = page.pieces.count == 1 && Self.isLabel(page.pieces[0])
+                if whole.height <= others, !page.pieces.isEmpty, !labelAlone {
                     pages.append(page)
                     page = Block(height: 0, pieces: [])
                     continue
@@ -148,20 +150,28 @@ struct AlbumPageLayout {
     /// One page of text as two: between blocks, else inside the only one.
     func halves(_ page: Block) -> [Block] {
         let pieces = page.pieces
-        if pieces.count > 1 {
-            // A label never stands alone.
-            let first = pieces.count > 2 ? 2 : 1
-            let cut = (first..<pieces.count).min { abs(pieces[$0].frame.y - page.height / 2) < abs(pieces[$1].frame.y - page.height / 2) } ?? first
-            let top = pieces[cut].frame.y
-            return [Block(height: pieces[cut - 1].frame.maxY, pieces: Array(pieces[..<cut])),
-                    Block(height: page.height - top, pieces: moved(Array(pieces[cut...]), y: -top))]
+        if let piece = pieces.last, pieces.count == 1 || (pieces.count == 2 && Self.isLabel(pieces[0])),
+           case let .text(text) = piece.content, text.string.count > 1 {
+            // One text, with or without its label: part of it stays with the label.
+            let (start, end) = Self.split(text.runs, at: Self.nearSpace(text.runs, before: text.string.count / 2))
+            let parts = [start, end].map {
+                MemoryBookLayout.textBlock(MemoryBookText($0, style: text.style), x: piece.frame.x, width: piece.frame.width, measure: measure)
+            }
+            return [Block(height: piece.frame.y + parts[0].height, pieces: pieces.dropLast() + moved(parts[0].pieces, y: piece.frame.y)), parts[1]]
         }
-        guard let piece = pieces.first, case let .text(text) = piece.content, text.string.count > 1 else { return [page] }
-        let middle = Self.nearSpace(text.runs, before: text.string.count / 2)
-        let (start, end) = Self.split(text.runs, at: middle)
-        return [start, end].map {
-            MemoryBookLayout.textBlock(MemoryBookText($0, style: text.style), x: piece.frame.x, width: piece.frame.width, measure: measure)
-        }
+        guard pieces.count > 1 else { return [page] }
+        // A label never stands alone.
+        let first = pieces.count > 2 ? 2 : 1
+        let cut = (first..<pieces.count).min { abs(pieces[$0].frame.y - page.height / 2) < abs(pieces[$1].frame.y - page.height / 2) } ?? first
+        let top = pieces[cut].frame.y
+        return [Block(height: pieces[cut - 1].frame.maxY, pieces: Array(pieces[..<cut])),
+                Block(height: page.height - top, pieces: moved(Array(pieces[cut...]), y: -top))]
+    }
+
+    /// A photo's day and place, or the line above the summary.
+    private static func isLabel(_ piece: MemoryBookPiece) -> Bool {
+        guard case let .text(text) = piece.content else { return false }
+        return text.style == .albumCaption || text.style == .sectionLabel
     }
 
     private static func nearSpace(_ runs: [MemoryBookRun], before limit: Int) -> Int {

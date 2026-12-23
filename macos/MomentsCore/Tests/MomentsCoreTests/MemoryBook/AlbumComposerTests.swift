@@ -9,7 +9,7 @@ final class AlbumComposerTests: XCTestCase {
 
     private func book(_ months: [[Shot]], collections: [[Shot]] = [], map: Bool = true, summary: String = "一句话\n\n国家：1\n\n城市：青湾",
                       whole: Bool = false, metrics: MemoryBookLayoutMetrics = AlbumPageLayoutTests.a5,
-                      layouts: [String: Int] = [:], wordless: Set<String> = []) -> [MemoryBookPage] {
+                      layouts: [String: Int] = [:], wordless: Set<String> = [], swaps: [String: Double] = [:]) -> [MemoryBookPage] {
         var choices = AlbumPageChoices(layouts: layouts)
         var ratios: [String: Double] = [:], weights: [String: AlbumWeight] = [:]
         func day(_ id: String, _ number: Int, _ shots: [Shot]) -> MemoryBookDay {
@@ -24,6 +24,13 @@ final class AlbumComposerTests: XCTestCase {
                 if wordless.contains(photo) {
                     choices.originals[photo] = printed
                     printed.memories = []
+                }
+                // Another shape with the same words, in the same place.
+                if let ratio = swaps[photo] {
+                    let original = printed
+                    printed.id = photo + "*"
+                    ratios[printed.id] = ratio
+                    choices.originals[printed.id] = original
                 }
                 return printed
             })
@@ -190,6 +197,49 @@ final class AlbumComposerTests: XCTestCase {
         let short = book(months, wordless: ["month-2/0"])
         check(short, bare)
         XCTAssertTrue(openings(short, 4).allSatisfy { !$0.isMultiple(of: 2) })
+    }
+
+    func testASwapOfAnotherShapeLeavesTheOtherPagesAlone() {
+        var random = SplitMix(seed: 11)
+        let ratios = [0.56, 0.67, 0.75, 1, 1.33, 1.5, 1.78], lengths = [0, 0, 0, 12, 40, 90, 200, 700]
+        var moved: [String] = []
+        for round in 0..<250 {
+            let months = (0..<3).map { _ in
+                (0..<Int.random(in: 1...7, using: &random)).map { _ in
+                    Shot(ratio: ratios.randomElement(using: &random)!, own: lengths.randomElement(using: &random)!, theirs: lengths.randomElement(using: &random)!,
+                         both: Int.random(in: 0..<5, using: &random) == 0)
+                }
+            }
+            let month = Int.random(in: 0..<3, using: &random), index = Int.random(in: 0..<months[month].count, using: &random)
+            let id = "month-\(month)/\(index)", ratio = months[month][index].ratio < 1 ? 1.5 : 0.7
+            let before = book(months), after = book(months, swaps: [id: ratio])
+            check(after, months, "round \(round)")
+            let same = before.count == after.count && zip(before, after).allSatisfy { old, new in
+                old.photoIDs == new.photoIDs.map { $0 == id + "*" ? id : $0 } && (new.photoIDs.contains(id + "*") || old == new)
+            }
+            if !same { moved.append("\(round): \(months[month][index]) of \(months[month].count) to \(ratio)") }
+        }
+        XCTAssertEqual(moved, [])
+    }
+
+    func testThePageBeingChangedIsFoundAgain() throws {
+        // Words over a page: without them the photo's second page is gone.
+        let months: [[Shot]] = [[Shot(own: 1500), Shot(), Shot()], [Shot(own: 1500)]]
+        let long = book(months), short = book(months, wordless: ["month-0/0"])
+        let picture = try XCTUnwrap(long.first { $0.photoIDs == ["month-0/0"] }?.album)
+        XCTAssertFalse(short.contains { $0.album?.key == picture.key })
+        let found = try XCTUnwrap(picture.index(in: short))
+        XCTAssertTrue(short[found].album?.photoIDs.contains("month-0/0") ?? false)
+        // A page after it moves forward and is still the same page.
+        let next = try XCTUnwrap(long.last?.album), moved = try XCTUnwrap(next.index(in: short))
+        XCTAssertEqual(short[moved].album?.key, next.key)
+        XCTAssertLessThan(moved, long.count - 1)
+        // A swapped photo is found under the one it stands for.
+        let page = try XCTUnwrap(book([[Shot(ratio: 0.7), Shot(), Shot()]]).first { $0.photoIDs.contains("month-0/1") }?.album)
+        let swapped = book([[Shot(ratio: 0.7), Shot(own: 1500), Shot()]], swaps: ["month-0/1": 0.6])
+        let index = try XCTUnwrap(page.index(in: swapped))
+        XCTAssertTrue(swapped[index].album?.originals.values.contains("month-0/1") ?? false)
+        XCTAssertNil(picture.index(in: book([[Shot()]]).filter { $0.album == nil }))
     }
 
     func testAPageIsFilledOnlyWhenNoKnownFaceIsCut() {

@@ -3,8 +3,8 @@ import XCTest
 @testable import MomentsCore
 
 final class AnnualAlbumEditsTests: XCTestCase {
-    private func page(_ ids: [String], layout: Int = 0) -> AlbumPageInfo {
-        AlbumPageInfo(key: ids.joined(), sectionID: "month", photoIDs: ids, layouts: [], layout: layout)
+    private func page(_ ids: [String], layout: Int = 0, originals: [String: String] = [:]) -> AlbumPageInfo {
+        AlbumPageInfo(key: ids.joined(), sectionID: "month", photoIDs: ids, originals: originals, layouts: [], layout: layout)
     }
 
     private func decode(_ json: String) throws -> AnnualAlbumEdits {
@@ -32,14 +32,14 @@ final class AnnualAlbumEditsTests: XCTestCase {
         var edits = AnnualAlbumEdits()
         edits.setLayout(2, on: page(["a", "b"]))
         edits.setWordless(true, on: page(["a", "b"]))
-        edits.swap("a", for: "c")
+        edits.swap("a", for: "c", on: page(["a", "b"]))
         XCTAssertEqual(edits.swaps, ["a": "c"])
         XCTAssertEqual(edits.wordless, ["b", "c"])
         XCTAssertFalse(edits.changesSelection)
         XCTAssertEqual(try JSONDecoder().decode(AnnualAlbumEdits.self, from: JSONEncoder().encode(edits)), edits)
-        XCTAssertTrue(edits.changes(page(["c"])))
+        XCTAssertTrue(edits.changes(page(["c"], originals: ["c": "a"])))
         XCTAssertFalse(edits.changes(page(["d"])))
-        var shown = page(["c", "b"], layout: 2)
+        var shown = page(["c", "b"], layout: 2, originals: ["c": "a"])
         shown.key = "ab"
         edits.restore(shown)
         XCTAssertEqual(edits, AnnualAlbumEdits())
@@ -47,38 +47,60 @@ final class AnnualAlbumEditsTests: XCTestCase {
 
     func testSwappingAgainKeepsThePlace() {
         var edits = AnnualAlbumEdits()
-        edits.swap("a", for: "c")
-        edits.swap("c", for: "d")
+        edits.swap("a", for: "c", on: page(["a"]))
+        edits.swap("c", for: "d", on: page(["c"], originals: ["c": "a"]))
         XCTAssertEqual(edits.swaps, ["a": "d"])
-        edits.swap("d", for: "a")
+        edits.swap("d", for: "a", on: page(["d"], originals: ["d": "a"]))
         XCTAssertEqual(edits, AnnualAlbumEdits())
     }
 
     func testPickingPhotosAfterASwapLosesNoneChosenByHand() {
         let automatic: Set<String> = ["a", "b"]
         var swapped = AnnualAlbumEdits()
-        swapped.swap("a", for: "c")
+        swapped.swap("a", for: "c", on: page(["a"]))
         // Choosing "a" again keeps "c", which was chosen by hand too.
         var edits = swapped
-        edits.set("a", selected: true, automatic: automatic)
+        edits.set("a", selected: true, automatic: automatic, standIns: ["c": "a"])
         XCTAssertEqual(edits.swaps, [:])
         XCTAssertEqual(edits.added, ["c"])
         // Taking "c" out does not bring "a" back.
         edits = swapped
-        edits.set("c", selected: false, automatic: automatic)
+        edits.set("c", selected: false, automatic: automatic, standIns: ["c": "a"])
         XCTAssertEqual(edits.swaps, [:])
         XCTAssertEqual(edits.removed, ["a"])
         XCTAssertTrue(edits.added.isEmpty)
         // "c" as the cover stays where it is.
         edits = swapped
-        edits.chooseCover("c", automatic: automatic)
+        edits.chooseCover("c", automatic: automatic, standIns: ["c": "a"])
         XCTAssertEqual(edits.swaps, ["a": "c"])
         XCTAssertEqual(edits.cover, "c")
     }
 
+    func testASwapOutOfUseDoesNotMisleadLaterChanges() {
+        // "c" was put in for "a", then came into the book by itself.
+        let automatic: Set<String> = ["a", "c"]
+        var stale = AnnualAlbumEdits()
+        stale.swap("a", for: "c", on: page(["a"]))
+        var edits = stale
+        XCTAssertFalse(edits.changes(page(["c"])))
+        edits.swap("c", for: "d", on: page(["c"]))
+        XCTAssertEqual(edits.swaps["c"], "d")
+        edits = stale
+        edits.set("c", selected: false, automatic: automatic)
+        XCTAssertEqual(edits.removed, ["c"])
+        // "a" left the book, so "c" is not shown and can be chosen.
+        edits = stale
+        edits.set("c", selected: true, automatic: ["b"])
+        XCTAssertEqual(edits.added, ["c"])
+        // One photo never stands in two places.
+        edits = stale
+        edits.swap("d", for: "c", on: page(["d"]))
+        XCTAssertEqual(edits.swaps, ["d": "c"])
+    }
+
     func testPhotosThatAreGoneEndTheirEdits() {
         var edits = AnnualAlbumEdits()
-        edits.swap("a", for: "c")
+        edits.swap("a", for: "c", on: page(["a"]))
         edits.setWordless(true, on: page(["b"]))
         XCTAssertEqual(edits.available(in: ["a", "b", "c"]), edits)
         XCTAssertEqual(edits.available(in: ["a"]), AnnualAlbumEdits())
