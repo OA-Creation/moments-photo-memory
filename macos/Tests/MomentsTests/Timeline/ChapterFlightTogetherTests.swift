@@ -141,7 +141,11 @@ final class ChapterFlightTogetherTests: XCTestCase {
 
         close()
         check(watch(flight, in: window, until: { flight.shot == nil }), "closing")
+        // The page is kept a moment longer; its paper would hide the shelf.
+        XCTAssertNil(flight.shot, "The page did not go back into its card")
+        XCTAssertFalse(flight.showsOwnPaper(tripID), "The closed page covers the shelf with its paper")
         pump(window, seconds: 0.4)
+        XCTAssertFalse(flight.showsOwnPaper(tripID), "The closed page covers the shelf with its paper")
 
         open()
         _ = watch(flight, in: window, until: { (flight.shownPageScale(self.tripID) ?? 1) > 0.5 && (flight.shownPageScale(self.tripID) ?? 1) < 0.98 })
@@ -161,19 +165,23 @@ final class ChapterFlightTogetherTests: XCTestCase {
         open()
         check(watch(flight, in: window, until: { flight.shot == nil }), "opening again on the way back")
         try checkAtRest(tripID, "after opening again on the way back")
+        XCTAssertTrue(flight.showsOwnPaper(tripID), "The page opened again has no paper")
 
         // Another chapter's card clicked while this one closes.
         close()
         _ = watch(flight, in: window, until: { (flight.shownPageScale(self.tripID) ?? 1) < 0.8 })
         open(otherID)
+        XCTAssertFalse(flight.showsOwnPaper(tripID), "The page being left covers the shelf with its paper")
         pump(window, seconds: 1.4, until: { flight.shot == nil })
         // Long enough for the first one's way back to have ended too.
         pump(window, seconds: 0.6)
         try checkAtRest(otherID, "after another chapter was closing")
+        XCTAssertTrue(flight.showsOwnPaper(otherID), "The open page has no paper")
 
         // Something else comes before the way back has started.
         shelf.openTripID = tripID
         flight.opened(tripID)
+        XCTAssertTrue(flight.showsOwnPaper(tripID), "A page opened without its card has no paper")
         pump(window, seconds: 0.4)
         close()
         XCTAssertEqual(shelf.openTripID, tripID)

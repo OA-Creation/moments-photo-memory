@@ -83,6 +83,11 @@ final class ChapterFlight {
     var hiddenPrints: String?
     /// The chapter whose cover is drawn by the flight just now.
     var hiddenCover: String?
+    /// Chapters whose page went back into its card, until they are opened
+    /// again. SwiftUI keeps such a page a moment longer than the flight and
+    /// still updates it: it must neither show its own paper, which would
+    /// cover the shelf, nor take the shelf's clicks.
+    private(set) var left: Set<String> = []
     /// The chapter whose cover is under the window's title bar just now: the
     /// bar is then see-through and its buttons float on the photo. Scrolled
     /// past the cover, the bar is paper again with the chapter's name.
@@ -402,6 +407,7 @@ final class ChapterFlight {
         guard !reduceMotion, shot == nil, let sheet = path(of: tripID), let front = frontPrint(of: tripID) else { return false }
         let targetFocus = Self.resolvedFocus(for: tripID, itemID: front.item.id)
         beginFreezeWindow()
+        left.remove(tripID)
         start(tripID, at: 0)
         arriving = tripID
         shot = Shot(
@@ -498,6 +504,7 @@ final class ChapterFlight {
         if isClosing(tripID) {
             // Clicked again on its way back: it opens from where it is.
             isTurned.toggle()
+            left.remove(tripID)
             Self.note("close:turned")
             expireLater()
             closesPlainly = nil
@@ -535,6 +542,7 @@ final class ChapterFlight {
             Self.note("open:turned \(Int((current(tripID).progress * 100).rounded()))")
             expireLater()
             play(tripID, to: 0, step: .close)
+            left.insert(tripID)
             withAnimation(Self.lingering(.close), change)
             return
         }
@@ -546,6 +554,7 @@ final class ChapterFlight {
                 guard flight.isClosing(tripID), flight.closesPlainly != nil else { return }
                 flight.closesPlainly = nil
                 flight.play(tripID, to: 0, step: .close)
+                flight.left.insert(tripID)
                 withAnimation(Self.lingering(.close), change)
             }
             return
@@ -579,9 +588,17 @@ final class ChapterFlight {
     /// on its way out and is used again is an ordinary page.
     func opened(_ tripID: String) {
         if isOpening(tripID) { return }
+        left.remove(tripID)
         cancel()
         pages[tripID]?.rest()
         legs[tripID] = nil
+    }
+
+    /// Whether the page lies on its own paper: not while its paper flies, nor
+    /// once it has gone back into its card.
+    func showsOwnPaper(_ tripID: String) -> Bool {
+        let flies: Bool = hiddenCover == tripID && shot?.sheet != nil
+        return !flies && !left.contains(tripID)
     }
 
     /// The scroll view that shows the chapter's page.
@@ -1752,7 +1769,10 @@ struct ChapterSheetReveal: ViewModifier, Animatable {
         let shown: Double = min(max(progress, 0), 1)
         // The very first frame is never drawn, should the page's layer not
         // have been found yet.
-        content.opacity(flies ? (progress > 0 ? 1 : 0) : shown)
+        content
+            .opacity(flies ? (progress > 0 ? 1 : 0) : shown)
+            // On its way out it no longer lies over the shelf for clicks.
+            .allowsHitTesting(flight?.left.contains(tripID) != true)
     }
 }
 
@@ -1763,9 +1783,8 @@ struct ChapterPagePaper: View {
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
 
     var body: some View {
-        let flies: Bool = flight?.hiddenCover == tripID && flight?.shot?.sheet != nil
         Paper.canvas
-            .opacity(flies ? 0 : 1)
+            .opacity(flight?.showsOwnPaper(tripID) == false ? 0 : 1)
             .ignoresSafeArea()
     }
 }
