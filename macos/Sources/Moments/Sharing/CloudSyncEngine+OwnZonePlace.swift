@@ -10,8 +10,6 @@ final class OwnZoneReadState {
     var readsAtPassStart: Int?
     var task: Task<Void, Never>?
     var tries = 0
-    /// `sentBatches` when `tries` last started from zero.
-    var sentBatches = 0
 }
 
 extension CloudSyncEngine {
@@ -96,16 +94,13 @@ extension CloudSyncEngine {
     ///
     /// A read alone does not start the waits over: what is still queued after
     /// it waits for something else, a full iCloud say, and asking every few
-    /// seconds would not end. Only an empty queue or a batch that went does.
+    /// seconds would not end. Only an empty queue does, or a send of which
+    /// iCloud took something: one it refused whole, being busy say, does not.
     func scheduleOwnZoneRead() {
         guard awaitsOwnZoneRead, !forgotten, let own = slots.first(where: { $0.kind == .own }) else {
             let nothingLeft = sharedSlot?.coordinator.pending.isEmpty != false
             cancelOwnZoneRead(startingOver: nothingLeft || forgotten)
             return
-        }
-        if ownZoneRead.sentBatches != sentBatches {
-            ownZoneRead.sentBatches = sentBatches
-            ownZoneRead.tries = 0
         }
         guard ownZoneRead.task == nil else { return }
         let now = directReadNow()

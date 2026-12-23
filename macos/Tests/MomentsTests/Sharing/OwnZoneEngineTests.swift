@@ -3791,6 +3791,8 @@ private final class MockOwnPreviewBackend: OwnPreviewCloudBackend, @unchecked Se
 
 final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable {
     let nextRecordError = OSAllocatedUnfairLock<CKError?>(initialState: nil)
+    /// While set, every save is refused with it.
+    let saveError = OSAllocatedUnfairLock<CKError?>(initialState: nil)
     /// Runs before a point read answers; throwing fails the whole request.
     let pointReadHook = OSAllocatedUnfairLock<(@Sendable () async throws -> Void)?>(initialState: nil)
     private struct State {
@@ -3959,10 +3961,15 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
         deleted: [CKRecord.ID],
         failedDeletes: [(CKRecord.ID, CKError)]
     ) {
-        state.withLock { s in
+        let refusal = saveError.withLock { $0 }
+        return state.withLock { s in
             var saved: [CKRecord] = []
             var failedSaves: [(CKRecord, CKError)] = []
             for record in saving {
+                if let refusal {
+                    failedSaves.append((record, refusal))
+                    continue
+                }
                 guard s.zones.contains(record.recordID.zoneID) else {
                     failedSaves.append((record, CKError(.zoneNotFound)))
                     continue

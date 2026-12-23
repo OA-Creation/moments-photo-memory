@@ -179,6 +179,29 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// iCloud answers every save with "busy". A send it refused whole must not
+    /// start the waits over either; one it took does.
+    func testARefusedSendDoesNotStartTheWaitsOver() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await settledEngine(fake)
+        fake.saveError.withLock { $0 = CKError(.serviceUnavailable) }
+        try write("busy", at: 60)
+        await reconcile(engine)
+        for round in 1...4 {
+            await pass(engine)
+            await engine.ownZoneReadIsDue()
+            let tries = await engine.testOwnZoneReadTries()
+            XCTAssertEqual(tries, round)
+        }
+        XCTAssertEqual(sharedWords(fake), ["first"])
+        fake.saveError.withLock { $0 = nil }
+        for _ in 0..<3 { await pass(engine) }
+        XCTAssertEqual(sharedWords(fake), ["busy"])
+        let tries = await engine.testOwnZoneReadTries()
+        XCTAssertEqual(tries, 0)
+        await engine.stop()
+    }
+
     /// One record of the own zone could not be read, and it may be the move
     /// of a photo: nothing leaves on the strength of that listing. When it is
     /// known to be one photo's, only that photo waits.
