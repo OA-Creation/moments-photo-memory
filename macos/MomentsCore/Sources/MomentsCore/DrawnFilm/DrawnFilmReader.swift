@@ -38,14 +38,19 @@ public struct DrawnFilmReader {
     public mutating func take(_ piece: String) throws -> [Part] {
         bytes += piece.utf8.count
         guard bytes <= DrawnFilmLimits.filmBytes else { throw DrawnFilmFault(.tooHeavy, detail: "the answer is over 2 MB") }
-        let lines: [Substring] = (line + piece).split(omittingEmptySubsequences: false) { $0.isNewline }
-        line = String(lines.last ?? "")
+        var text: String = line + piece
+        // "\r\n" may be cut in its middle: the "\r" waits for what follows.
+        let isCut: Bool = text.last == "\r"
+        if isCut { text.removeLast() }
+        let lines: [Substring] = text.split(omittingEmptySubsequences: false) { $0.isNewline }
+        line = String(lines.last ?? "") + (isCut ? "\r" : "")
         return lines.dropLast().compactMap { read(String($0)) }
     }
 
     /// The answer is complete: gives back its last part.
     /// Not for an answer that broke off, whose last shot is only half there.
     public mutating func finish() -> [Part] {
+        if line.last == "\r" { line.removeLast() }
         let parts: [Part?] = [line.isEmpty ? nil : read(line), closed()]
         line = ""
         head = nil
@@ -96,24 +101,29 @@ public struct DrawnFilmReader {
     private static func code(in lines: [String]) -> String {
         var fenced = ""
         var bare = ""
-        var isOpen = false
+        /// The block that is open, and whether its fence named a language.
+        var block: (text: String, isNamed: Bool)?
         for line in lines {
             let text: String = line.trimmingCharacters(in: .whitespaces)
             guard text.hasPrefix("```") else {
-                if isOpen { fenced += line + "\n" } else if fenced.isEmpty { bare += line + "\n" }
+                if block != nil { block?.text += line + "\n" } else if fenced.isEmpty { bare += line + "\n" }
                 continue
             }
-            if text.count > 3 {
-                // With a language it always opens; what came before was talk.
-                isOpen = true
-            } else if isOpen {
-                isOpen = false
+            if text.contains(where: { $0 != "`" }) {
+                // With a language it always opens. After a fence without one,
+                // that was no opening, and what stood in between was talk.
+                if let block, block.isNamed { fenced += block.text }
+                block = ("", true)
+            } else if let whole = block {
+                fenced += whole.text
+                block = nil
             } else if fenced.isEmpty {
                 // The end of a block that began before the dividing line.
                 guard bare.allSatisfy(\.isWhitespace) else { return bare }
-                isOpen = true
+                block = ("", false)
             }
         }
+        fenced += block?.text ?? ""
         return fenced.allSatisfy(\.isWhitespace) ? bare : fenced
     }
 }

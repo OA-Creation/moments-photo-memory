@@ -83,8 +83,28 @@ final class DrawnFilmReaderTests: XCTestCase {
             "a sentence before the fence": "//# cast\nThe colours:\n```js\nconst A = 1;\n```\n" + car + "Now the car:\n```js\ncar();\n```\n" + snow + "```js\nsnow();\n```",
             "the dividing line inside the fence":
                 "```js\n//# cast\nconst A = 1;\n```\nNext:\n```js\n" + car + "car();\n```\nNext:\n```js\n" + snow + "snow();\n```",
+            "four backticks around the answer":
+                "````\n//# cast\nconst A = 1;\n" + car + "car();\n" + snow + "snow();\n````\nI hope you like it.",
+            "four around the answer and three around each part":
+                "````js\n//# cast\n```js\nconst A = 1;\n```\n" + car + "```js\ncar();\n```\n" + snow + "```js\nsnow();\n```\n````\nI hope you like it.",
+            "a fence around the dividing line alone":
+                "//# cast\nconst A = 1;\n```\n" + car + "```\nHere is the car:\n```js\ncar();\n```\n```\n" + snow + "```\nAnd snow:\n```js\nsnow();\n```",
         ]
         for (name, answer) in answers { XCTAssertEqual(try parts(answer, pieces: 5), expected, name) }
+    }
+
+    func testTwoBlocksUnderOneLineAreBothKept() throws {
+        XCTAssertEqual(try parts("//# cast\n```js\nconst A = 1;\n```\nAnd:\n```js\nconst B = 2;\n```"), [.cast("const A = 1;\nconst B = 2;\n")])
+    }
+
+    func testWindowsLineEndsMayBeCutInTheirMiddle() throws {
+        let answer = "//# shot {\"start\":0,\"end\":3}\r\na();\r\n\r\nb();\r\n"
+        var reader = DrawnFilmReader()
+        var found: [DrawnFilmReader.Part] = []
+        for scalar in answer.unicodeScalars { found += try reader.take(String(scalar)) }
+        found += reader.finish()
+        XCTAssertEqual(found, [.shot(title: "", start: 0, end: 3, code: "a();\n\nb();\n")])
+        XCTAssertEqual(try parts(answer), found)
     }
 
     func testAPartWithoutCodeIsNamed() throws {
