@@ -117,6 +117,7 @@ class FakeApp(threading.Thread):
         self.saved_phase = None
         self.account_problem = None
         self.engine_missing = False
+        self.unsent_asked = 0
 
     def carry_over(self, old):
         """The library and settings of the app that quit, as a reopened
@@ -451,6 +452,16 @@ class FakeApp(threading.Thread):
             result = self.status()
             result['unsent'] = 0 if 'no-unsent-prompt' in self.faults else len(self.held)
             return result
+        if op == 'unsent':
+            result = self.status()
+            if 'no-engine-after-stop' in self.faults:
+                result['engines'] = []
+                return result
+            stuck = 'stays-unsent' in self.faults or self.unsent_asked == 0 and 'slow-to-send' in self.faults
+            self.unsent_asked += 1
+            result['engines'] = [{'lastFailure': 'CKErrorDomain/2 > CKErrorDomain/26' if stuck else None,
+                                  'zones': [{'zone': 'own', 'kinds': {'save Trip': 2, 'save MediaItem': 5} if stuck else {}}]}]
+            return result
         if op == 'leave':
             self.exit_problem = None
             if args.get('sendFirst') == 'true' and 'leave-drops-last' not in self.faults:
@@ -746,8 +757,8 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(failed, [])
         self.assertTrue(report.passed)
         self.assertEqual([s.name for s in report.steps][:4], ['ready', 'clean', 'seed', 'invite'])
-        self.assertEqual([s.name for s in report.steps][-7:],
-                         ['full-partner', 'busy', 'restore', 'account', 'offline-leave', 'leave', 'stop'])
+        self.assertEqual([s.name for s in report.steps][-8:],
+                         ['full-partner', 'busy', 'restore', 'account', 'offline-leave', 'leave', 'stop', 'all-sent'])
         self.assertIn('✅', report.to_markdown())
         # Each app's process ID is kept for its lines in the system log; the
         # restore step reopens his app once (a restore runs at a launch), the
@@ -1305,6 +1316,38 @@ class ScenarioTests(unittest.TestCase):
     def test_syncing_that_stays_stopped_after_a_refused_stop_fails_the_stop_step(self):
         self.exit_step_fails('stop', '1 change(s) still not sent after iCloud refused the stop',
                              owner_faults={'no-resume'})
+
+    def all_sent_step(self, **faults):
+        owner, partner = self.start(**faults)
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += max(seconds, 3.0)
+            time.sleep(0.001)
+
+        scenario = self.scenario(owner, partner, sleep=sleep, clock=lambda: now[0])
+        try:
+            return scenario.step_all_sent(), owner, partner
+        except lab.LabError as error:
+            return str(error), owner, partner
+
+    def test_what_waits_after_the_stop_is_sent_before_the_wipe(self):
+        detail, owner, partner = self.all_sent_step(owner_faults={'slow-to-send'})
+        self.assertEqual(detail, 'owner had own: 5 save MediaItem, own: 2 save Trip, all sent; '
+                                 'partner had nothing waiting')
+        for device in (owner, partner):
+            self.assertNotIn('sync', [e['op'] for e in device.transcript], 'nobody presses Sync now')
+
+    def test_changes_that_stay_unsent_after_the_stop_fail_with_their_kinds_and_codes(self):
+        for role in ('owner', 'partner'):
+            detail, _, _ = self.all_sent_step(**{f'{role}_faults': {'stays-unsent'}})
+            self.assertRegex(detail, rf'^{role}: still not sent \d+ s after sharing ended: '
+                                     r'own: 5 save MediaItem, own: 2 save Trip; '
+                                     r'last sync error: CKErrorDomain/2 > CKErrorDomain/26$')
+
+    def test_no_engine_after_the_stop_is_not_taken_for_all_sent(self):
+        detail, _, _ = self.all_sent_step(owner_faults={'no-engine-after-stop'})
+        self.assertIn('owner: no sync engine runs after sharing ended', detail)
 
     def test_the_offline_step_needs_a_run_that_can_start_the_app_again(self):
         owner, partner = self.start()
