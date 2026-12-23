@@ -74,8 +74,9 @@ final class DailySendUITests: PhoneUITestCase {
 
     /// In a chapter that is not shared, saving is private and says so.
     func testSavingOnAPrivateChapterPhotoStillSaysOnlyMe() {
-        launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerPartialSharing"])
-        if let prompt = find("writing.prompt", timeout: 8) { prompt.tap() }
+        // D0001 comes with a memory of one's own, which leaves no prompt to tap.
+        launch(open: "photo/D0002", more: ["-MomentsPhoneSharingDemo", "ownerPartialSharing"])
+        expect("writing.prompt", "Photo without own words did not show its prompt").tap()
         expect("writing.recipient.pill", "Recipient pill did not appear").tap()
         let row = expect("recipient.picker.action.onlyMe", "Save row missing in the recipient picker")
         XCTAssertTrue(row.label.contains("Save for Only Me"), "A private photo must still say Only Me; got: \(row.label)")
@@ -84,8 +85,9 @@ final class DailySendUITests: PhoneUITestCase {
     /// The last chapter is not shared, but its photos are the other person's:
     /// words on them can still reach that person.
     func testSavingOnTheOtherPersonsPhotoNeverSaysOnlyMe() {
-        launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerMixedChapters"])
-        if let prompt = find("writing.prompt", timeout: 8) { prompt.tap() }
+        // D0001 comes with a memory of one's own, which leaves no prompt to tap.
+        launch(open: "photo/D0002", more: ["-MomentsPhoneSharingDemo", "ownerMixedChapters"])
+        expect("writing.prompt", "Photo without own words did not show its prompt").tap()
         expect("writing.recipient.pill", "Recipient pill did not appear").tap()
         let row = expect("recipient.picker.action.onlyMe", "Save row missing in the recipient picker")
         XCTAssertTrue(row.label.contains("Keep with the photo"), "The other person's photo must not promise privacy; got: \(row.label)")
