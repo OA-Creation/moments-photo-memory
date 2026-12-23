@@ -247,7 +247,9 @@ enum MacCoupleRitualsStore {
             context.saveOrReport(); return existing
         }
         let capsule = TimeCapsule(title: resolvedTitle, text: cleanText, unlockDayKey: key, sealedAt: now, createdAt: now, updatedAt: now)
-        context.insert(capsule); context.saveOrReport()
+        context.insert(capsule)
+        // Not on disk: the sheet stays open with the words, and their draft stays kept.
+        guard context.saveOrReport() else { context.delete(capsule); return nil }
         return capsule
     }
 

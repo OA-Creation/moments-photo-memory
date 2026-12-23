@@ -36,22 +36,28 @@ struct TimeCapsuleDraft: Codable, Equatable {
 @MainActor
 final class TimeCapsuleDraftKeeper {
     private let store: any DecisionStore
+    /// What this sheet found or kept last: with two windows open, one that
+    /// changed nothing neither clears nor brings back the other's letter.
+    private var last: TimeCapsuleDraft
     private var isFinished = false
 
     /// `isNew` false: a sealed letter being changed keeps no draft.
     init(store: any DecisionStore, isNew: Bool) {
         self.store = store
+        last = isNew ? .load(from: store) : TimeCapsuleDraft()
         isFinished = !isNew
     }
 
     func keep(_ draft: TimeCapsuleDraft) {
-        guard !isFinished else { return }
+        guard !isFinished, draft != last else { return }
         draft.keep(in: store)
+        last = draft
     }
 
     func finish() {
         guard !isFinished else { return }
         isFinished = true
+        guard TimeCapsuleDraft.load(from: store) == last else { return }
         TimeCapsuleDraft().keep(in: store)
     }
 }
