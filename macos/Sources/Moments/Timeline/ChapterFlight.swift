@@ -344,6 +344,13 @@ final class ChapterFlight {
 
     // MARK: Opening and closing
 
+    /// A click on a chapter's card opens it once. On a busy Mac the second
+    /// click of a double-click can be handled after the flight has expired, so
+    /// the page being open counts too, not only the flight.
+    static func shouldOpen(_ tripID: String, openTripID: String?, flight: ChapterFlight?) -> Bool {
+        openTripID != tripID && flight?.isOpening(tripID) != true
+    }
+
     /// Starts opening the chapter from its card. Returns false when there is
     /// nothing to fly (Reduce Motion, no prints laid out, a flight already
     /// going); the caller then opens it as before.

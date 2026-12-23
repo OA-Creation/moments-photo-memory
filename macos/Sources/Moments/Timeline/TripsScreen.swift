@@ -1871,7 +1871,7 @@ struct TripsScreen: View {
     /// `CALayer`s in the same transaction while `TransitionFreezeGate` pauses
     /// heavy secondary work, eliminating the Turn-2 main-thread stall.
     private func open(_ trip: TimelineTrip) {
-        if flight?.isOpening(trip.id) == true { return }
+        guard ChapterFlight.shouldOpen(trip.id, openTripID: openTrip?.id, flight: flight) else { return }
         let animation: Animation? = Motion.animation(Motion.open, reduceMotion: motionReduced)
         if let flight, flight.beginOpen(trip.id, reduceMotion: motionReduced) {
             withAnimation(animation) {

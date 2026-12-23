@@ -157,6 +157,14 @@ final class ChapterOpenClosePerfTests: XCTestCase {
         XCTAssertNil(flight.hiddenPrints)
         XCTAssertNil(flight.hiddenCover)
 
+        // The second click handled only after the flight has expired: the page is open already.
+        XCTAssertTrue(ChapterFlight.shouldOpen("trip-rm", openTripID: nil, flight: flight))
+        XCTAssertTrue(flight.beginOpen("trip-rm", reduceMotion: false))
+        XCTAssertFalse(ChapterFlight.shouldOpen("trip-rm", openTripID: nil, flight: flight))
+        flight.finished(try XCTUnwrap(flight.shot).id, how: "expired")
+        XCTAssertFalse(ChapterFlight.shouldOpen("trip-rm", openTripID: "trip-rm", flight: flight))
+        XCTAssertTrue(ChapterFlight.shouldOpen("trip-rm", openTripID: "another", flight: flight))
+
         // No card in sight: nothing flies and the page has no way to take, so it only fades.
         flight.forgetPrints(of: "trip-rm")
         XCTAssertFalse(flight.hasVisiblePrints(of: "trip-rm"))
