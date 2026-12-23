@@ -154,6 +154,28 @@ final class DrawnFilmPageTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: DrawnFilmPage.videoFolder.path), [], "no file stays behind")
     }
 
+    func testAnotherLibraryDropsTheVideosOfTheOneBefore() async throws {
+        try? FileManager.default.removeItem(at: DrawnFilmPage.videoFolder)
+        for isWaiting in [true, false] {
+            let desk = DrawnFilmDesk(isOn: { true })
+            let player = Player()
+            desk.maker = DrawnFilmStandIn(.done)
+            desk.screening = { _ in .init(player: player, picture: AnyView(EmptyView())) }
+            let page: DrawnFilmPage = try XCTUnwrap(desk.page(for: id))
+            player.holdsVideo = !isWaiting
+            let task: Task<Void, Never> = try XCTUnwrap(page.save(title: "A"))
+            for _ in 0..<1_000 where player.videos == 0 { await Task.yield() }
+            if isWaiting { for _ in 0..<1_000 { await Task.yield() } }
+            desk.forgetPages()
+            player.holdsVideo = false
+            await task.value
+            XCTAssertEqual(page.saving, .idle)
+            if let file = player.file { XCTAssertFalse(FileManager.default.fileExists(atPath: file.path)) }
+            let left: [String] = (try? FileManager.default.contentsOfDirectory(atPath: DrawnFilmPage.videoFolder.path)) ?? []
+            XCTAssertEqual(left, [], "no file stays behind")
+        }
+    }
+
     func testClosingOneOfTwoWindowsStillOffersTheVideoInTheOther() async throws {
         let (page, _, _) = open(.done)
         page.appear(reduceMotion: true)

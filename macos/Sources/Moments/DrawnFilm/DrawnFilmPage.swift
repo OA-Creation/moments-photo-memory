@@ -24,9 +24,12 @@ final class DrawnFilmDesk {
     var maker: (any DrawnFilmMaking)?
     var screening: ((_ chapterID: String) -> Screening)?
     @ObservationIgnored private var pages: [String: DrawnFilmPage] = [:]
+    @ObservationIgnored private let isOn: () -> Bool
+
+    init(isOn: @escaping () -> Bool = { DrawnFilmFlag.isEnabled() }) { self.isOn = isOn }
 
     var isOpen: Bool {
-        DrawnFilmFlag.isEnabled() && maker != nil && screening != nil
+        isOn() && maker != nil && screening != nil
     }
 
     /// One page per chapter, kept while the app runs: words not sent yet and
@@ -44,8 +47,12 @@ final class DrawnFilmDesk {
         return page
     }
 
-    /// The pages of a library that is no longer the open one.
-    func forgetPages() { pages = [:] }
+    /// The pages of a library that is no longer the open one. A video of it,
+    /// being made or waiting to be handed out, is given up and its file deleted.
+    func forgetPages() {
+        for page in pages.values { page.giveUp() }
+        pages = [:]
+    }
 }
 
 /// What the Mac's and the iPhone's film page share: the state behind the
@@ -258,6 +265,12 @@ final class DrawnFilmPage {
     private func offerVideo() {
         guard canOffer, let video else { return }
         handout = Handout(url: video)
+    }
+
+    /// Its library is no longer open.
+    func giveUp() {
+        player.pause()
+        dropVideo()
     }
 
     private func dropVideo() {
