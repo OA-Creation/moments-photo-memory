@@ -82,6 +82,36 @@ final class DrawnFilmDrawingTests: XCTestCase {
         XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
     }
 
+    /// The same when the film is looked at, mended or changed: one request, then the person.
+    func testNoLaterAnswerThatJustEndsIsAskedForAgain() async throws {
+        let whole = Self.head + Self.shot(0) + Self.shot(1, "broken();")
+        // The look, with a shot still broken; then the mend after a look.
+        for (answers, asked) in [([FakeAI.Answer.text(whole), .ended(Self.shot(1, "good();"))], 2), ([.text(whole), .text("可以。"), .ended(Self.shot(1, "good();"))], 3)] {
+            let service = FakeAI(answers + [.text(Self.shot(1, "good();")), .text("可以。")])
+            let (drawing, making) = try begin(service)
+            let stop = try await drawing.run(making)
+            XCTAssertEqual(stop, .offline)
+            XCTAssertEqual(service.requests.count, asked)
+            let end = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+            XCTAssertNil(end)
+            XCTAssertEqual(try code(making), ["draw0();\n", "good();\n"])
+        }
+
+        // A redraw and a change, whose new cast breaks another shot: the film stays as it was.
+        let service = FakeAI([.text(Self.film), .text("可以。"), .ended(Self.shot(1, "good();")), .ended("//# cast\nbreakall();\n" + Self.shot(0, "red0();"))])
+        let (drawing, making) = try begin(service)
+        _ = try await drawing.run(making)
+        let film = try XCTUnwrap(shelf.shown(for: "synthetic-trip"))
+        let redrawn = try await drawing.redraw("s02", of: film)
+        XCTAssertEqual(redrawn, .offline)
+        XCTAssertEqual(service.requests.count, 3)
+        let change = try shelf.copy(film, saying: "all red", now: Date(timeIntervalSince1970: 2_000))
+        let changed = try await drawing.run(change)
+        XCTAssertEqual(changed, .offline)
+        XCTAssertEqual(service.requests.count, 4)
+        XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+    }
+
     /// At its longest answer the film goes on by itself.
     func testALongFilmGoesOnByItself() async throws {
         let service = FakeAI([.long(Self.head + Self.shot(0) + Self.shot(1)), .text(Self.shot(1) + Self.shot(2)), .text("可以。")])

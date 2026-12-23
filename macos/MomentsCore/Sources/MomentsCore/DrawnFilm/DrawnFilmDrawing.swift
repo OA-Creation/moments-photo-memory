@@ -157,9 +157,6 @@ public struct DrawnFilmDrawing: Sendable {
                 break
             }
             guard Self.written(drawn) > before || (work.unfinished?.count ?? 0) > (rest?.count ?? 0) else { throw DrawnFilmHalt(answer.fault == nil && answer.end == .cut ? .offline : .badDrawing) }
-            // Broken off, however politely: it is paid for so far, and going on
-            // costs again, so the person decides.
-            if answer.fault == nil, answer.end == .cut { throw DrawnFilmHalt(.offline) }
             trouble = answer.fault?.detail
         }
         try await check(work)
@@ -344,6 +341,9 @@ public struct DrawnFilmDrawing: Sendable {
                 defer { work.count(taker.usage) }
                 let end = try await tools.ask(request, { taker.count($0) }, { try taker.take($0) })
                 try taker.finish(isWhole: end == .finished)
+                // Broken off, however politely, is a lost connection: it is paid
+                // for so far, and going on costs again, so the person decides.
+                if end == .cut, taker.fault == nil { throw AIFailure(.offline) }
                 return Answer(end: end, fault: taker.fault)
             } catch {
                 try? taker.finish(isWhole: false)
