@@ -91,12 +91,11 @@ public struct DrawnFilmDrawing: Sendable {
             var faults: [DrawnFilmFault] = []
             if film.segments.contains(where: { $0.id == id && $0.state == .ready }) { faults = try await look([id], film, work).faults }
             if faults.isEmpty { faults = [DrawnFilmFault(.badDrawing, segment: id, detail: "the person says this shot came out wrong")] }
-            // This is the film on show: a redraw that breaks off leaves no trace.
+            // This is the film on show: a redraw that breaks off or does not
+            // come out leaves no trace.
             let old = try work.moment()
             do {
-                guard try await mend(work, faults) else { throw DrawnFilmHalt(.badDrawing) }
-            } catch let halt as DrawnFilmHalt {
-                throw halt
+                guard try await mend(work, faults, marks: false) else { throw DrawnFilmHalt(.badDrawing) }
             } catch {
                 tools.changed(try work.goBack(to: old), [])
                 throw error
@@ -215,7 +214,7 @@ public struct DrawnFilmDrawing: Sendable {
     }
 
     /// Asks again for the shots that do not run; false when some never did.
-    /// `marks` them as broken then, for a film that is on show.
+    /// `marks` them as broken then, for a film that was just drawn.
     private func mend(_ work: DrawnFilmWork, _ first: [DrawnFilmFault], marks: Bool = true) async throws -> Bool {
         var faults: [DrawnFilmFault] = first
         for _ in 0..<Self.mends where !faults.isEmpty {
