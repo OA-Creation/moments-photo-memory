@@ -307,6 +307,8 @@ final class MacAndThumbnailHardeningW6aTests: XCTestCase {
         context.insert(face)
         syncedItem.addTag(tag, context: context)
         syncedItem.setFavorite(true, accountID: MomentsAccount.localID, context: context)
+        // Setting a favorite counts as a change now; the photo came by sync at `t0`.
+        syncedItem.updatedAt = t0
         try context.save()
 
         let importer = FolderImporter(
