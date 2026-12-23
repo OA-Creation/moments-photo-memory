@@ -95,6 +95,7 @@ final class DrawnFilmDrawingTests: XCTestCase {
             let end = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
             XCTAssertNil(end)
             XCTAssertEqual(try code(making), ["draw0();\n", "good();\n"])
+            try FileManager.default.removeItem(at: library)
         }
 
         // A redraw and a change, whose new cast breaks another shot: the film stays as it was.
@@ -110,6 +111,37 @@ final class DrawnFilmDrawingTests: XCTestCase {
         XCTAssertEqual(changed, .offline)
         XCTAssertEqual(service.requests.count, 4)
         XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+    }
+
+    /// A new cast that breaks other shots goes back also when the rest of the answer is lost.
+    func testABreakingCastIsTakenBackAlsoWhenTheAnswerIsLost() async throws {
+        let bad = "//# cast\nbreakall();\n" + Self.shot(0, "red0();")
+        for cut in [FakeAI.Answer.ended(bad), .lost(bad)] {
+            // A look, with one shot broken.
+            let service = FakeAI([.text(Self.head + Self.shot(0) + Self.shot(1, "broken();")), cut, .text(Self.shot(1, "good();"))])
+            let (drawing, making) = try begin(service)
+            let stop = try await drawing.run(making)
+            XCTAssertEqual(stop, .offline)
+            XCTAssertEqual(service.requests.count, 2)
+            let end = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+            XCTAssertNil(end)
+            XCTAssertEqual(try code(making), ["draw0();\n", "good();\n"])
+
+            // A change.
+            service.answers = [cut, .text(Self.shot(0, "red0();"))]
+            let change = try shelf.copy(try XCTUnwrap(shelf.shown(for: "synthetic-trip")), saying: "all red", now: Date(timeIntervalSince1970: 2_000))
+            let changed = try await drawing.run(change)
+            XCTAssertEqual(changed, .offline)
+            let done = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+            XCTAssertNil(done)
+            XCTAssertEqual(service.requests.count, 5)
+            XCTAssertEqual(try code(change), ["red0();\n", "good();\n"])
+            for film in [making, change] {
+                let folder = DrawnFilmFolder(url: shelf.folder(chapterID: film.chapterID, filmID: film.filmID))
+                XCTAssertFalse(try folder.castCode(of: folder.open().film).contains("breakall"))
+            }
+            try FileManager.default.removeItem(at: library)
+        }
     }
 
     /// At its longest answer the film goes on by itself.
