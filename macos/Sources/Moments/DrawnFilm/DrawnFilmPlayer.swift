@@ -104,7 +104,12 @@ final class DrawnFilmPlayer {
 
     /// One shot in small, in any style; they are drawn one after the other.
     func picture(part id: String, style: String, width: Int) async -> CGImage? {
-        if reel == nil { await refresh() }
+        // Once more when another reading took this one's place.
+        var asked = -1
+        while reel == nil, asked != reads, !Task.isCancelled {
+            asked = reads + 1
+            await refresh()
+        }
         let before: Task<CGImage?, Never>? = lastPicture
         let task = Task { () -> CGImage? in
             _ = await before?.value
@@ -119,9 +124,12 @@ final class DrawnFilmPlayer {
     /// The film as it can be played now, as a temporary video file that is the
     /// caller's to move or delete. Cancel the task to stop; no file is left then.
     func saveVideo(progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
-        if reel == nil { await refresh() }
-        guard let reel else { throw DrawnFilmFault(.missing) }
-        return try await DrawnFilmVideo.make(reel, spans: timeline.spans, progress: progress)
+        // Laid out from this very film: `timeline` lags behind while a change is read.
+        var film: Reel? = reel
+        if film == nil { film = await read() }
+        try Task.checkCancellation()
+        guard let film else { throw DrawnFilmFault(.missing) }
+        return try await DrawnFilmVideo.make(film, spans: laidOut(film).spans, progress: progress)
     }
 
     /// Ends the page and its process. Showing the film again starts anew, where it was.
@@ -137,11 +145,14 @@ final class DrawnFilmPlayer {
     // MARK: - Rolling
 
     private func layOut() {
-        guard let film = reel?.film else { return }
-        let out: [String] = film.segments.filter { segment in
-            reel?.codes[segment.id] == nil && segment.state == .ready || broken[segment.id] != nil && broken[segment.id] == segment.sha256
+        if let reel { timeline = laidOut(reel) }
+    }
+
+    private func laidOut(_ reel: Reel) -> DrawnFilmTimeline {
+        let out: [String] = reel.film.segments.filter { segment in
+            reel.codes[segment.id] == nil && segment.state == .ready || broken[segment.id] != nil && broken[segment.id] == segment.sha256
         }.map(\.id)
-        timeline = DrawnFilmTimeline(film, leavingOut: Set(out))
+        return DrawnFilmTimeline(reel.film, leavingOut: Set(out))
     }
 
     private func roll() {

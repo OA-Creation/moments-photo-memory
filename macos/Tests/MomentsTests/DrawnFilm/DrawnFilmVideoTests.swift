@@ -12,7 +12,7 @@ final class DrawnFilmVideoTests: XCTestCase {
     private let fine = "rect(0, 0, W, H, u < .5 ? '#ff0000' : '#0000ff', { flat: 1 });"
 
     /// Shots of one second each.
-    private func player(_ codes: [String]) -> DrawnFilmPlayer {
+    private func reel(_ codes: [String]) -> DrawnFilmPlayer.Reel {
         var reel = DrawnFilmPlayer.Reel(film: DrawnFilm(title: "Test"), cast: "", codes: [:], pictures: [])
         reel.film.state = .done
         for (index, code) in codes.enumerated() {
@@ -22,7 +22,11 @@ final class DrawnFilmVideoTests: XCTestCase {
             reel.film.segments.append(segment)
             reel.codes[segment.id] = code
         }
-        let made: DrawnFilmPlayer.Reel = reel
+        return reel
+    }
+
+    private func player(_ codes: [String]) -> DrawnFilmPlayer {
+        let made: DrawnFilmPlayer.Reel = reel(codes)
         return DrawnFilmPlayer { made }
     }
 
@@ -74,6 +78,42 @@ final class DrawnFilmVideoTests: XCTestCase {
         }
         XCTAssertLessThan(reached, 0.5)
         XCTAssertEqual(files, before)
+    }
+
+    func testCancellingAShotThatHangsIsNoFailure() async throws {
+        let player: DrawnFilmPlayer = player(["for (;;);"])
+        defer { player.close() }
+        let before: Set<String> = files
+        let saving = Task { try await player.saveVideo { _ in } }
+        try await Task.sleep(for: .seconds(1))
+        saving.cancel()
+        do {
+            _ = try await saving.value
+            XCTFail("it went on")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertEqual(files, before)
+    }
+
+    /// Saved while the film is being read: the first time, and with a new shot.
+    func testSavingWhileTheFilmIsReadTakesAllOfIt() async throws {
+        var now: DrawnFilmPlayer.Reel = reel([fine])
+        let player = DrawnFilmPlayer {
+            try? await Task.sleep(for: .milliseconds(100))
+            return now
+        }
+        defer { player.close() }
+        for (count, wait) in [(1, 20), (2, 150)] {
+            now = reel(Array(repeating: fine, count: count))
+            let reading = Task { await player.refresh() }
+            try await Task.sleep(for: .milliseconds(wait))
+            let url: URL = try await player.saveVideo { _ in }
+            defer { try? FileManager.default.removeItem(at: url) }
+            await reading.value
+            let seconds: Double = try await AVURLAsset(url: url).load(.duration).seconds
+            XCTAssertEqual(seconds, Double(count), accuracy: 0.05)
+        }
     }
 
     func testAFilmThatCannotBeDrawnLeavesNoFile() async throws {

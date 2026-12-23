@@ -42,8 +42,8 @@ enum DrawnFilmVideo {
                     progress(min(1, (span.start + elapsed) / whole))
                 }
             }
-            guard written > 0 else { throw problem ?? DrawnFilmFault(.missing) }
             try Task.checkCancellation()
+            guard written > 0 else { throw problem ?? DrawnFilmFault(.missing) }
             try await writing.finish()
             try Task.checkCancellation()
             progress(1)
@@ -117,14 +117,19 @@ private actor VideoFile {
         var made: CVPixelBuffer?
         if let pool = adaptor.pixelBufferPool { CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made) }
         guard let buffer = made, let image = ImageDecoding.image(from: jpeg) else { throw CocoaError(.fileWriteUnknown) }
+        guard draw(image, into: buffer) else { throw CocoaError(.fileWriteUnknown) }
+        let time = CMTime(value: CMTimeValue(index), timescale: CMTimeScale(DrawnFilmVideo.framesPerSecond))
+        guard adaptor.append(buffer, withPresentationTime: time) else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+    }
+
+    private func draw(_ image: CGImage, into buffer: CVPixelBuffer) -> Bool {
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         guard let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: width, height: height, bitsPerComponent: 8,
                                       bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                      bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { throw CocoaError(.fileWriteUnknown) }
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return false }
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        let time = CMTime(value: CMTimeValue(index), timescale: CMTimeScale(DrawnFilmVideo.framesPerSecond))
-        guard adaptor.append(buffer, withPresentationTime: time) else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+        return true
     }
 
     func finish() async throws {
