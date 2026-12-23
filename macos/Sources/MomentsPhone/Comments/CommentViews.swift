@@ -112,6 +112,19 @@ struct PhoneAuthorInlineAvatar: View {
     }
 }
 
+/// "Not synced yet" under this person's comment until it is out (approved
+/// mock-up A6). A view of its own, so a sync step redraws only the mark.
+private struct UnsentCommentMark: View {
+    let commentID: String
+    @Environment(PhoneStatus.self) private var status: PhoneStatus?
+
+    var body: some View {
+        if status?.unsentCommentIDs.contains(commentID) == true {
+            UnsentMemoryMark()
+        }
+    }
+}
+
 /// One comment or reply indented under a memory (mock-up A4b): colored author
 /// name, date, serif body, and a "Reply" action (plus "Delete" with
 /// confirmation for this person's own comments). Styled like notes in a book,
@@ -162,6 +175,7 @@ struct CommentEntryRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("comments.row.\(comment.id)")
+                UnsentCommentMark(commentID: comment.id)
             } else {
                 TranslatedTextBlock(
                     itemID: comment.id,

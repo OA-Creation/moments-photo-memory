@@ -32,6 +32,45 @@ final class CommentsUITests: PhoneUITestCase {
         XCTAssertTrue(posted.waitForExistence(timeout: timeout), "the sent inline reply did not appear under the memory")
     }
 
+    func testUnsentWordsAreShownWithTheReasonAndLetGo() {
+        launch(language: "zh-Hans", more: ["-MomentsPhoneDebugUnsentReply", "targetGone"])
+        let words: XCUIElement = expect("unsentReply.words", "the words that were not sent are missing")
+        XCTAssertEqual(words.label, "下次一定带")
+        XCTAssertEqual(expect("unsentReply.reason", "the reason is missing").label, "原来那条已经不在了，所以这句没有发出去。")
+        XCTAssertEqual(expect("unsentReply.copy", "the copy button is missing").label, "拷贝这句话")
+        expect("unsentReply.discard", "the button that lets the words go is missing").tap()
+        XCTAssertTrue(words.waitForNonExistence(timeout: timeout), "the sheet stayed open")
+    }
+
+    /// A photo opened from the Moments grid covers the root view.
+    func testUnsentWordsComeBackOverAPhotoOpenedFromTheGrid() {
+        launch(more: ["-MomentsPhoneDebugUnsentReply", "targetGone"])
+        let words: XCUIElement = expect("unsentReply.words", "the words that were not sent are missing")
+        expect("unsentReply.close", "the close button is missing").tap()
+        XCTAssertTrue(words.waitForNonExistence(timeout: timeout), "the sheet stayed open")
+
+        XCTAssertTrue(openTab("tab.moments"), "Moments tab is missing")
+        expect("moments.photo", "Moments shows no photos").tap()
+        _ = expect("writing.back", "the photo did not open")
+        XCTAssertNil(find("unsentReply.words", timeout: 1), "closed, it waits for the next visit")
+
+        XCUIDevice.shared.press(.home)
+        settle(1.0)
+        app.activate()
+        expect("unsentReply.discard", "the words did not come back over the photo").tap()
+        XCTAssertTrue(words.waitForNonExistence(timeout: timeout), "the sheet stayed open")
+        _ = expect("writing.back", "the photo is gone")
+    }
+
+    func testACommentWrittenOfflineSaysItIsNotSynced() {
+        launch(scenario: "offline", open: "photo/D0017", language: "zh-Hans")
+        _ = expectScrolled("comments.row.demo-comment-2", "own reply in the thread is missing")
+        let marks: XCUIElementQuery = app.descendants(matching: .any).matching(identifier: "status.unsent")
+        XCTAssertTrue(marks.firstMatch.waitForExistence(timeout: timeout), "the unsent comment has no mark")
+        XCTAssertEqual(marks.firstMatch.label, "还没同步")
+        XCTAssertEqual(marks.count, 1, "only this person's unsent comment is marked")
+    }
+
     func testNotificationOpensWithFocusedReplyComposerAndSends() {
         launch(open: "memory/demo-memory-D0017-partner")
         _ = expect("writing.memory.opened", "photo page did not open for the notification memory")

@@ -1808,6 +1808,19 @@ final class SharingController {
         }
     }
 
+    /// Whether the list of shared chapters says all there is to say, also when
+    /// it is empty. The owner chose it. An invited person has it from the
+    /// shared zone, once that was read since launch and the list has caught up:
+    /// the other person can take the last chapter out and stay connected.
+    var knowsSharedChapters: Bool {
+        guard phase == .shared(isOwner: false) else { return ownerSharesChosenChapters }
+        guard hasReadSharedZones, !sync.catchingUp else { return false }
+        let inZone: Set<String>? = zoneMembership.withLock { spaces in
+            spaces[.shared].map { keys in Set(keys.lazy.filter { $0.type == .trip }.map(\.id)) }
+        }
+        return inZone == syncedSharedTripIDs
+    }
+
     /// See ``SyncStateStore/sharesInAnotherAccount(root:accountID:fileManager:)``.
     private var sharesInAnotherAccount = false
 
@@ -3360,6 +3373,17 @@ final class SharingController {
     /// ahead of the own zone).
     private var activeEngines: [CloudSyncEngine] {
         [sharedEngine, privateEngine].compactMap { $0 }
+    }
+
+    /// iCloud confirmed this record where the people it is for read it.
+    func hasDelivered(_ key: SyncRecordKey) async -> Bool {
+        for active in activeEngines where await active.hasDelivered(key) { return true }
+        return false
+    }
+
+    /// Comments saved on the iPhone that no sync pass has taken yet.
+    var savedCommentIDs: Set<String> {
+        Set(pendingPhoneSaved.filter { $0.type == .comment }.map(\.id))
     }
 
     private var ownZoneID: CKRecordZone.ID {

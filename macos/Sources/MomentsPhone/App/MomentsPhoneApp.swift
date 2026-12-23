@@ -34,7 +34,9 @@ struct MomentsPhoneApp: App {
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             guard refreshes else { return }
             switch phase {
-            case .background: PhoneBackground.bookRefresh()
+            case .background:
+                PhoneBackground.bookRefresh()
+                app.session?.unsentReplies.cameBackLater()
             case .active: Task { await app.cameToFront() }
             default: break
             }

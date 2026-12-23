@@ -32,6 +32,17 @@ final class NotificationReplyTests: XCTestCase {
         XCTAssertTrue(NotificationReplyFlag.isEnabled(in: defaults))
     }
 
+    func testTheLaunchArgumentStaysForLaunchesWithoutOne() throws {
+        let name = "NotificationReplyTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        NotificationReplyFlag.rememberLaunchArgument([NotificationReplyFlag.defaultsKey: "YES"], in: defaults)
+        NotificationReplyFlag.rememberLaunchArgument([:], in: defaults)
+        XCTAssertTrue(NotificationReplyFlag.isEnabled(in: defaults))
+        NotificationReplyFlag.rememberLaunchArgument([NotificationReplyFlag.defaultsKey: "NO"], in: defaults)
+        XCTAssertFalse(NotificationReplyFlag.isEnabled(in: defaults))
+    }
+
     func testWordsGoUnderWhatTheNotificationIsAbout() {
         XCTAssertEqual(target(SyncArrival(kind: .memory, recordID: "m", memoryID: "m", text: "Hi")), .memory(id: "m"))
         XCTAssertEqual(
@@ -156,14 +167,49 @@ final class NotificationReplyTests: XCTestCase {
         XCTAssertEqual(inbox.all(), [])
     }
 
-    func testRefusedSavesAreTriedAgainThenTold() throws {
+    func testRefusedSavesAreTriedAgainLaterThenTold() throws {
         try inbox.keep("Lovely", for: memory, notification: "n", library: "a", now: start)
-        for _ in 1..<NotificationReplyInbox.saveAttempts {
-            XCTAssertEqual(inbox.replay(library: "a") { _ in .notSaved }, [])
-            XCTAssertEqual(inbox.all().map(\.state), [.waiting])
+        // Opening the app goes through it several times: one refusal.
+        for second in 0..<5 {
+            XCTAssertEqual(inbox.replay(library: "a", now: start.addingTimeInterval(Double(second))) { _ in .notSaved }, [])
         }
-        XCTAssertEqual(inbox.replay(library: "a") { _ in .notSaved }.map(\.state), [.undeliverable(.notSaved)])
+        XCTAssertEqual(inbox.all().map(\.state), [.waiting])
+        let later = start.addingTimeInterval(3600)
+        XCTAssertEqual(inbox.replay(library: "a", now: later) { _ in .notSaved }.map(\.state), [.undeliverable(.notSaved)])
         XCTAssertEqual(inbox.all().map(\.text), ["Lovely"])
+    }
+
+    func testARefusedReplyStillGoesInWhenTheNextTrySucceeds() throws {
+        try inbox.keep("Lovely", for: memory, notification: "n", library: "a", now: start)
+        inbox.replay(library: "a", now: start) { _ in .notSaved }
+        XCTAssertEqual(inbox.replay(library: "a", now: start.addingTimeInterval(1)) { _ in .filed }.map(\.text), [""])
+    }
+
+    func testUnsentWordsAreShownToTheirOwnPersonOnly() throws {
+        for (words, library) in [("Mine", "a"), ("Theirs", "b"), ("Before anyone", nil)] as [(String, String?)] {
+            let reply = try XCTUnwrap(inbox.keep(words, for: memory, notification: words, library: library, now: start))
+            XCTAssertTrue(inbox.giveUp(reply, .targetGone).isOnDisk)
+        }
+        // Words from before there was an account go to the first one.
+        inbox.replay(library: "a") { _ in
+            XCTFail("Given up already")
+            return .filed
+        }
+        XCTAssertEqual(Set(inbox.unsent(library: "a").map(\.text)), ["Mine", "Before anyone"])
+        XCTAssertEqual(inbox.unsent(library: "b").map(\.text), ["Theirs"])
+        XCTAssertEqual(inbox.unsent(library: nil), [])
+    }
+
+    func testADiskThatRefusesLeavesTheWordsInHand() throws {
+        // A file where the folder should be: nothing can be written.
+        try Data().write(to: folder)
+        XCTAssertThrowsError(try inbox.keep("Lovely", for: memory, notification: "n", library: "a"))
+        let reply = try XCTUnwrap(NotificationReplyInbox.reply("  Lovely ", for: memory, notification: "n", library: "a"))
+        let given = inbox.giveUp(reply, .notSaved)
+        XCTAssertFalse(given.isOnDisk)
+        XCTAssertEqual(given.reply.text, "Lovely")
+        XCTAssertEqual(given.reply.state, .undeliverable(.notSaved))
+        XCTAssertNil(NotificationReplyInbox.reply("  ", for: memory, notification: "n", library: "a"))
     }
 
     func testALibraryStillFillingNeverGivesUp() throws {

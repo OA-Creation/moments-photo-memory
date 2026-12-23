@@ -1878,6 +1878,22 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// A line written on a notification that was not sent, with each reason.
+    func test19UnsentReply() {
+        begin("19", "没发出去的回复", arguments: ["-MomentsUITestUnsentReply", "targetGone"])
+        shootUnsentReply("01", "没发出去：原来那条不在了")
+        app.terminate()
+        launch(["-MomentsUITestUnsentReply", "notSaved"])
+        shootUnsentReply("02", "没发出去：没能存进来")
+        finish()
+    }
+
+    private func shootUnsentReply(_ id: String, _ title: String) {
+        guard find("unsentReply.words", timeout: 20) != nil else { return missing(id, title, "面板没有打开") }
+        settle(0.6)
+        shot(id, title)
+    }
+
     /// The system asks for Photos access over the sheet. Left open, the
     /// question stays on screen over the next language's first shots, so
     /// the tour says no (the workflow also closes it between languages).

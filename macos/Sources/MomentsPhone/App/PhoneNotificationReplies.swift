@@ -1,6 +1,7 @@
 import Foundation
 import MomentsCore
 import SwiftData
+import UIKit
 
 /// Lines written on a notification: first into a small file, then into the
 /// library as an ordinary comment or daily reply, then out with the
@@ -16,24 +17,99 @@ extension NotificationReplyInbox {
     }
 }
 
-extension PhoneSession {
-    /// Writes every waiting line into the library.
-    func fileNotificationReplies() async {
-        guard let inbox = notificationReplies else { return }
-        let kept: [NotificationReply] = inbox.all()
-        guard !kept.isEmpty else { return }
-        if kept.contains(where: { $0.state == .waiting }) { await waitForSharingAnswer(within: .seconds(5)) }
-        // Another account signed in: the words wait for their own library.
-        guard allowsWidgetSnapshots else { return }
-        let changed: [NotificationReply] = inbox.replay(library: libraryOwner) { file($0) }
-        for reply in changed {
-            if case .undeliverable(let reason) = reply.state {
-                switch reason {
-                case .targetGone: MomentsLog.notice(.sharing, "notification-reply-target-gone")
-                case .notSaved: MomentsLog.notice(.sharing, "notification-reply-not-saved")
-                }
+extension PhoneApp {
+    /// How long one answer may wait for a sync pass before the system's
+    /// time runs out; what is not sent by then goes with the next pass.
+    static let answerSyncBudget: Duration = .seconds(15)
+
+    /// Answers with time asked of the system, as a launch for a push does.
+    func holdingOnToAnswer(_ answer: PhoneNotificationDelegate.Answer) async {
+        let work: Task<Void, Never> = Task { @MainActor in await self.answer(answer) }
+        let hold = BackgroundHold()
+        hold.begin(named: "Moments answering") { work.cancel() }
+        let late: Task<Void, Never> = Task { @MainActor in
+            do { try await Task.sleep(for: Self.savedNoticeDelay) } catch { return }
+            await self.tellSaved(answer)
+        }
+        await work.value
+        late.cancel()
+        await late.value
+        await tellSaved(answer)
+        hold.end()
+    }
+
+    /// Keeps the words before anything can wait or fail, then opens the
+    /// library (this launch may have been made for the answer alone).
+    func answer(_ answer: PhoneNotificationDelegate.Answer) async {
+        guard let replyLibrary else { return }
+        let inbox = NotificationReplyInbox(library: replyLibrary)
+        var inHand: NotificationReply?
+        do {
+            let kept: NotificationReply? = try inbox.keep(
+                answer.text, for: answer.target, notification: answer.notification, library: replyLibrary.owner
+            )
+            guard kept != nil else { return }
+        } catch {
+            MomentsLog.error(.sharing, "notification-reply-not-kept", error: error)
+            inHand = NotificationReplyInbox.reply(
+                answer.text, for: answer.target, notification: answer.notification, library: replyLibrary.owner
+            )
+            guard let inHand else { return }
+            // Into a notice before anything can stop the app.
+            await UnsentReplies.putAway(inHand, in: inbox, notices: replyNotices)
+        }
+        await reopenIfFailed()
+        await start()
+        if let inHand { session?.unsentReplies.hold(inHand) }
+        await session?.fileNotificationReplies()
+        guard !Task.isCancelled else { return }
+        await session?.syncOnce(within: Self.answerSyncBudget)
+        // What the pass brought may be what an answer was waiting for.
+        guard !Task.isCancelled else { return }
+        await session?.fileNotificationReplies()
+    }
+
+    /// The notice about words that were not sent was tapped or cleared, and
+    /// is gone: what it carried is put away before the library opens.
+    func unsentNotice(_ carried: NotificationReply?, opens: Bool) async {
+        if let carried, let replyLibrary, session?.unsentReplies.isSettled(carried.id) != true {
+            await UnsentReplies.putAway(carried, in: NotificationReplyInbox(library: replyLibrary), notices: replyNotices)
+        }
+        guard opens else { return }
+        await reopenIfFailed()
+        await start()
+        if let carried { session?.unsentReplies.hold(carried) }
+        session?.unsentReplies.show(carried?.id)
+        await session?.fileNotificationReplies()
+    }
+}
+
+/// Time asked of the system for one piece of work, given back once.
+@MainActor
+private final class BackgroundHold {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    func begin(named name: String, onExpire: @escaping @MainActor () -> Void) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) {
+            MainActor.assumeIsolated {
+                onExpire()
+                self.end()
             }
         }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
+extension PhoneSession {
+    /// Writes every waiting line into the library, and shows what will not
+    /// be sent.
+    func fileNotificationReplies() async {
+        await unsentReplies.pass(waitUntilReady: { await waitForSharingAnswer(within: .seconds(5)) }, file: { file($0) })
     }
 
     /// Whether something is still shared is known only once iCloud has
@@ -52,13 +128,13 @@ extension PhoneSession {
         }
     }
 
-    private var replyShare: NotificationReplyReach.Share {
+    var replyShare: NotificationReplyReach.Share {
         guard let sharing, status.connection == .connected else { return .unknown }
         switch sharing.phase {
         case .unavailable, .checking, .signedOut: return .unknown
         case .notShared: return .ended
         case .invited, .shared:
-            return .chapters(status.sharedTripIDs, isComplete: sharing.ownerSharesChosenChapters)
+            return .chapters(status.sharedTripIDs, isComplete: sharing.knowsSharedChapters)
         }
     }
 
@@ -75,6 +151,16 @@ extension PhoneSession {
     }
 
     func file(_ reply: NotificationReply) -> NotificationReplyInbox.Outcome {
+        let outcome: NotificationReplyInbox.Outcome = tryFiling(reply)
+        switch outcome {
+        case .targetGone: MomentsLog.notice(.sharing, "notification-reply-target-gone")
+        case .notSaved: MomentsLog.notice(.sharing, "notification-reply-not-saved")
+        case .filed, .notYet: break
+        }
+        return outcome
+    }
+
+    private func tryFiling(_ reply: NotificationReply) -> NotificationReplyInbox.Outcome {
         do {
             switch reply.target {
             case .memory(let id): return try fileComment(reply, memoryID: id, parentID: nil)
