@@ -225,7 +225,7 @@ struct YearRecapPDFSheet: View {
                 WaitingIndicator().frame(maxWidth: .infinity, minHeight: 240)
             } else if showsWholeBook {
                 HStack(alignment: .top, spacing: 20) {
-                    AlbumBookView(book: book, isPlanning: model.isPlanning, spread: $spread)
+                    AlbumBookView(book: book, isWaiting: model.phase == .loading || model.isPlanning, spread: $spread)
                     settingsColumn.frame(width: 238)
                 }.disabled(model.isExporting)
             } else {
@@ -272,7 +272,8 @@ struct YearRecapPDFSheet: View {
             guard let plan = model.pickerPlan else { return nil }
             return String(localized: "\(plan.automaticIDs.count) photos chosen for memories, favorites, both of you and sharpness. Click to add or remove photos. You can reset anytime.", table: "Review")
         }
-        guard let pages = model.plan?.pageCount else { return nil }
+        // The preview keeps the last layout, so its line stays too.
+        guard let pages = (showsWholeBook ? model.plan ?? model.pickerPlan : model.plan)?.pageCount else { return nil }
         return String(localized: LocalizedStringResource("Live print spread preview (\(pages) pages · warm-paper print layout)", table: "Review", locale: locale))
     }
 

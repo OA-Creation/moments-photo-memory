@@ -103,17 +103,18 @@ private struct AlbumPageView: View {
 
 /// The whole book to look through: one spread large, all of them in a strip.
 struct AlbumBookView: View {
-    /// Nil while the first layout is being worked out.
+    /// Nil until the first layout is there.
     let book: AlbumBook?
-    let isPlanning: Bool
+    /// The year is being read or laid out; false after a failure.
+    let isWaiting: Bool
     @Binding var spread: Int
 
     @Environment(\.locale) private var locale
     @State private var stripPosition: Int?
 
-    init(book: AlbumBook?, isPlanning: Bool, spread: Binding<Int>) {
+    init(book: AlbumBook?, isWaiting: Bool, spread: Binding<Int>) {
         self.book = book
-        self.isPlanning = isPlanning
+        self.isWaiting = isWaiting
         _spread = spread
         _stripPosition = State(initialValue: spread.wrappedValue)
     }
@@ -136,7 +137,7 @@ struct AlbumBookView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Paper.well, in: RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
         .overlay {
-            if book == nil || isPlanning {
+            if isWaiting {
                 WaitingIndicator(explanation: String(localized: "Laying out pages…", table: "Review"))
             }
         }
