@@ -122,6 +122,14 @@ final class MemoryBookExportModel {
         }
     }
 
+    func reopen() {
+        guard book != nil else { return }
+        switch phase {
+        case .saved, .stopped, .failed: phase = .ready
+        case .loading, .ready, .exporting: break
+        }
+    }
+
     /// The chapter with all its photos, whichever of them are chosen.
     nonisolated private static func everything(in book: MemoryBookCollector.Book, options: MemoryBookOptions) -> MemoryBookDocument {
         var options = options
@@ -295,7 +303,11 @@ struct MemoryBookSheet: View {
         .onDisappear { model.cancelAll() }
     }
 
-    private func replan() { model.replan(options, strings: strings, pageSize: pageSize, edits: edits) }
+    private func replan() {
+        // A change after saving is not in the file yet, so it can be saved again.
+        if showsWholeBook { model.reopen() }
+        model.replan(options, strings: strings, pageSize: pageSize, edits: edits)
+    }
 
     private var subtitle: String? {
         if showsWholeBook, format == .pdf {
@@ -313,7 +325,8 @@ struct MemoryBookSheet: View {
     private var wholeBook: some View {
         HStack(alignment: .top, spacing: 20) {
             if format == .pdf {
-                AlbumBookView(book: book, isWaiting: model.phase == .loading || model.isPlanning, spread: $spread, selectedPage: $selectedPage)
+                AlbumBookView(book: book, isWaiting: model.phase == .loading || model.isPlanning, spread: $spread, selectedPage: $selectedPage,
+                              usesArrowKeys: hasMyName && !editingNames)
             } else {
                 Text(specLine)
                     .font(.callout).foregroundStyle(Paper.muted).multilineTextAlignment(.center)
@@ -334,7 +347,8 @@ struct MemoryBookSheet: View {
             caption: { id in
                 guard let photo = plan.photos[id] else { return "" }
                 return ChapterBookPlan.caption(date: photo.date, offsetMinutes: offsets[id] ?? usual, placeName: photo.placeName)
-            }
+            },
+            coverFocus: model.resolvedCoverFocus
         )
     }
 

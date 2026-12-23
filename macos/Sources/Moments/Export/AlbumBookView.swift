@@ -23,6 +23,8 @@ struct AlbumBook {
     let frontTitle: String
     /// A photo's day and place, for VoiceOver.
     let caption: (String) -> String
+    /// The cover's crop when the person set one; nil finds it as the file does.
+    var coverFocus: CoverFocus?
 }
 
 /// Draws one page with the code that writes the PDF, from the thumbnails
@@ -40,7 +42,7 @@ enum AlbumPagePainter {
     /// Nil when cancelled.
     nonisolated static func paint(
         _ page: MemoryBookPage, isCover: Bool, metrics: MemoryBookLayoutMetrics, routeStops: [TripRouteStop],
-        sources: [String: MemoryBookImages.Source], pixelWidth: Int, loader: Loader = AlbumPagePainter.thumbnail
+        sources: [String: MemoryBookImages.Source], coverFocus: CoverFocus? = nil, pixelWidth: Int, loader: Loader = AlbumPagePainter.thumbnail
     ) async -> CGImage? {
         let scale = Double(pixelWidth) / metrics.pageWidth
         var images: [Int: CGImage] = [:], focuses: [Int: CoverFocus] = [:]
@@ -51,6 +53,10 @@ enum AlbumPagePainter {
             if Task.isCancelled { return nil }
             images[position] = image
             guard fills else { continue }
+            if isCover, let coverFocus {
+                focuses[position] = coverFocus
+                continue
+            }
             // The same crop as in the file.
             let box = CGSize(width: piece.frame.width, height: piece.frame.height)
             focuses[position] = await VisionLane.run { () -> CoverFocus? in
@@ -99,7 +105,7 @@ struct AlbumPageView: View {
         .task(id: request) {
             let painted = await AlbumPagePainter.paint(
                 request.page, isCover: isCover, metrics: request.metrics, routeStops: book.routeStops,
-                sources: book.sources, pixelWidth: request.pixelWidth
+                sources: book.sources, coverFocus: book.coverFocus, pixelWidth: request.pixelWidth
             )
             if let painted, !Task.isCancelled { image = painted }
         }
@@ -115,14 +121,17 @@ struct AlbumBookView: View {
     @Binding var spread: Int
     /// The page being changed.
     @Binding var selectedPage: AlbumPageInfo?
+    /// Off while names are typed beside the book: the keys move in the text.
+    let usesArrowKeys: Bool
 
     @State private var stripPosition: Int?
 
-    init(book: AlbumBook?, isWaiting: Bool, spread: Binding<Int>, selectedPage: Binding<AlbumPageInfo?>) {
+    init(book: AlbumBook?, isWaiting: Bool, spread: Binding<Int>, selectedPage: Binding<AlbumPageInfo?>, usesArrowKeys: Bool = true) {
         self.book = book
         self.isWaiting = isWaiting
         _spread = spread
         _selectedPage = selectedPage
+        self.usesArrowKeys = usesArrowKeys
         _stripPosition = State(initialValue: spread.wrappedValue)
     }
 
@@ -177,7 +186,7 @@ struct AlbumBookView: View {
             Image(systemName: symbol).font(.body.weight(.semibold)).frame(width: 28, height: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain).foregroundStyle(enabled ? Paper.ink : Paper.muted.opacity(0.4)).disabled(!enabled)
-        .keyboardShortcut(key, modifiers: [])
+        .keyboardShortcut(usesArrowKeys ? KeyboardShortcut(key, modifiers: []) : nil)
         .help(label).accessibilityLabel(label).accessibilityIdentifier(id)
     }
 
