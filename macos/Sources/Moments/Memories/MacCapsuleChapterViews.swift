@@ -1,3 +1,4 @@
+import AppKit
 import MomentsCore
 import SwiftData
 import SwiftUI
@@ -93,7 +94,8 @@ private struct MacCapsuleChapterMenu: View {
             if showsAll {
                 let found = picker.options(matching: query)
                 TextField(String(localized: "Search chapters", table: "Recent"), text: $query).textFieldStyle(.paper)
-                    .focused($searchFocused).accessibilityIdentifier("capsule.chapter.search").onAppear { searchFocused = true }
+                    .focused($searchFocused).accessibilityIdentifier("capsule.chapter.search")
+                    .background(KeyWindowOnAppear { searchFocused = true })
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(found) { row($0) }
@@ -143,6 +145,36 @@ private struct MacCapsuleChapterMenu: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : []).accessibilityIdentifier(id)
+    }
+}
+
+/// The drop-down's own window has to take the keyboard before its search field
+/// can: opened from a list of buttons it leaves the keyboard with the letter,
+/// and typing would replace the letter's title.
+private struct KeyWindowOnAppear: NSViewRepresentable {
+    let onKey: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> KeyWindowProbe {
+        let view = KeyWindowProbe()
+        view.onKey = onKey
+        return view
+    }
+
+    func updateNSView(_ nsView: KeyWindowProbe, context: Context) {}
+}
+
+private final class KeyWindowProbe: NSView {
+    var onKey: (@MainActor () -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // After this layout pass, when the search field is in the window too.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let window = self.window, let onKey = self.onKey else { return }
+            self.onKey = nil
+            window.makeKey()
+            onKey()
+        }
     }
 }
 
