@@ -50,7 +50,9 @@ struct MacDrawnFilmSheet: View {
     @State private var saveAnchor = MacDrawnFilmAnchor.Box()
 
     var body: some View {
-        Group {
+        // A real container: on a Group, the change from one branch to the other
+        // would count as the page going away.
+        ZStack {
             if page.screen != nil { film } else { ask }
         }
         .onAppear { page.appear(reduceMotion: reduceMotion) }
@@ -59,6 +61,7 @@ struct MacDrawnFilmSheet: View {
         .onChange(of: page.status) { (old: DrawnFilmStatus, new: DrawnFilmStatus) in
             page.follow(from: old, to: new, reduceMotion: reduceMotion)
         }
+        .onChange(of: page.handout?.id) { share() }
     }
 
     // MARK: Before the first film
@@ -147,7 +150,7 @@ struct MacDrawnFilmSheet: View {
                         .accessibilityIdentifier("drawnFilm.resume")
                 }
                 if screen.canSave {
-                    Button(DrawnFilmWords.save(page.saving)) { save() }
+                    Button(DrawnFilmWords.save(page.saving)) { page.save(title: title) }
                         .disabled(page.isSaving)
                         .background { MacDrawnFilmAnchor(box: saveAnchor) }
                         .accessibilityIdentifier("drawnFilm.save")
@@ -174,14 +177,9 @@ struct MacDrawnFilmSheet: View {
     }
 
     /// The system's share menu: a folder, AirDrop, Messages…
-    private func save() {
-        Task {
-            await page.save { (file: URL) in
-                guard page.isShowing else { return nil }
-                FilmVideoSaver.share(file, title: title, from: saveAnchor.view)
-                return nil
-            }
-        }
+    private func share() {
+        guard let video = page.handout else { return }
+        page.handedOut(FilmVideoSaver.share(video.url, title: title, from: saveAnchor.view) ? nil : false)
     }
 }
 
