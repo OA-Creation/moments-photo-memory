@@ -67,7 +67,7 @@ struct AlbumPageLayout {
     private final class Measured { var blocks: [String: (photo: MemoryBookPhoto, block: Block)] = [:] }
     private let measured = Measured()
 
-    private func stack(_ blocks: [Block], gap: Double) -> Block {
+    func stack(_ blocks: [Block], gap: Double) -> Block {
         var result = Block(height: 0, pieces: [])
         for block in blocks where !block.pieces.isEmpty {
             if !result.pieces.isEmpty { result.height += gap }

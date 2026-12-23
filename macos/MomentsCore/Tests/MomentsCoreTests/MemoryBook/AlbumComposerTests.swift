@@ -9,7 +9,7 @@ final class AlbumComposerTests: XCTestCase {
 
     private func book(_ months: [[Shot]], collections: [[Shot]] = [], map: Bool = true, summary: String = "一句话\n\n国家：1\n\n城市：青湾",
                       whole: Bool = false, metrics: MemoryBookLayoutMetrics = AlbumPageLayoutTests.a5,
-                      layouts: [String: Int] = [:], wordless: Set<String> = [], swaps: [String: Double] = [:], notes: [Int: Int] = [:]) -> [MemoryBookPage] {
+                      layouts: [String: Int] = [:], wordless: Set<String> = [], swaps: [String: Double] = [:], notes: [Int: Int] = [:], intro: Int = 0) -> [MemoryBookPage] {
         var choices = AlbumPageChoices(layouts: layouts)
         var ratios: [String: Double] = [:], weights: [String: AlbumWeight] = [:]
         func day(_ id: String, _ number: Int, _ shots: [Shot]) -> MemoryBookDay {
@@ -46,7 +46,7 @@ final class AlbumComposerTests: XCTestCase {
             + collections.enumerated().map { day("collection-\($0.offset)", 100 + $0.offset, $0.element) }
         var strings = MemoryBookTests.strings
         strings.photoCaption = { _, place in place ?? "" }
-        let document = MemoryBookDocument(title: "我们的 2026", placeNames: ["青湾"], chapterMemories: summary.isEmpty ? [] : [.init(text: summary, isOwn: true, showsAuthor: false)], days: days)
+        let document = MemoryBookDocument(title: "我们的 2026", placeNames: ["青湾"], chapterMemories: intro > 0 ? [.init(text: String(repeating: "丁", count: intro), isOwn: true)] : summary.isEmpty ? [] : [.init(text: summary, isOwn: true, showsAuthor: false)], days: days)
         let input = MemoryBookLayout.Input(document: document, strings: strings, aspectRatios: ratios, coverPhotoID: "cover", madeWith: "", includesRouteMap: map)
         return MemoryBookLayout.albumPages(input, weights: weights, choices: choices, metrics: metrics, measure: AlbumPageLayoutTests.measure)
     }
@@ -241,10 +241,11 @@ final class AlbumComposerTests: XCTestCase {
                     Shot(ratio: ratios.randomElement(using: &random)!, own: lengths.randomElement(using: &random)!, theirs: lengths.randomElement(using: &random)!)
                 }
             }
-            let metrics = [AlbumPageLayoutTests.a5, .a4, AlbumPageLayoutTests.letter][round % 3]
-            let pages = book(months, map: round % 2 == 0, summary: round % 4 < 2 ? "一句话" : "", metrics: metrics, notes: notes), note = "round \(round) \(months.map(\.count)) \(notes)"
+            let metrics = [AlbumPageLayoutTests.a5, .a4, AlbumPageLayoutTests.letter][round % 3], intro = [0, 9, 200, 700, 3000][round % 5]
+            let pages = book(months, map: round % 2 == 0, summary: round % 4 < 2 ? "一句话" : "", metrics: metrics, notes: notes, intro: intro), note = "round \(round) \(months.map(\.count)) \(notes)"
             check(pages, months, metrics: metrics, note)
             XCTAssertEqual(pages.map(\.text).joined().filter { $0 == "丙" }.count, notes.values.reduce(0, +), note)
+            XCTAssertEqual(pages.map(\.text).joined().filter { $0 == "丁" }.count, intro, note)
             let starts = openings(pages, 4)
             XCTAssertEqual(starts.count, 4, note)
             // Only the second of two small days starts on the right.
@@ -268,6 +269,27 @@ final class AlbumComposerTests: XCTestCase {
                 XCTAssertNotNil(words)
             }
         }
+    }
+
+    /// Without a map, a line about the chapter is not cut in two for the sake
+    /// of filling two pages.
+    func testAFewWordsAboutTheChapterStandAboveItsFirstDay() throws {
+        let big = [Shot(own: 20, theirs: 20), Shot(), Shot(), Shot()]
+        let firsts: [([Shot], Int)] = [([Shot()], 0), ([Shot(own: 20)], 0), ([Shot(both: true)], 0), ([Shot(ratio: 0.7, own: 300)], 0), (big, 0), (big, 40), (big, 900), ([], 40), ([], 900)]
+        for (first, note) in firsts {
+            for metrics in [AlbumPageLayoutTests.a5, .a4, AlbumPageLayoutTests.letter] {
+                let days = [first, big], pages = book(days, map: false, metrics: metrics, notes: [0: note], intro: 12), starts = openings(pages, 2)
+                check(pages, days, metrics: metrics)
+                let words = pages[1].pieces.map { piece -> String in if case let .text(text) = piece.content { return text.string } else { return "" } }
+                let intro = try XCTUnwrap(words.firstIndex { $0.contains(String(repeating: "丁", count: 12)) }, "\(first.count) \(note)")
+                XCTAssertLessThan(intro, try XCTUnwrap(words.firstIndex { $0.contains("Day 0") }))
+                XCTAssertEqual(starts.first, 1)
+                XCTAssertEqual(starts.filter { !$0.isMultiple(of: 2) }.count, 2, "\(starts)")
+            }
+        }
+        // Beside a map, and when there is more to read, they have their own pages.
+        XCTAssertEqual(openings(book([big], intro: 12), 1), [3])
+        XCTAssertEqual(openings(book([big], map: false, intro: 700), 1), [3])
     }
 
     func testAMapWithoutWordsLeavesEveryDayOnTheLeft() throws {

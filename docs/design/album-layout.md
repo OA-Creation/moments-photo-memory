@@ -18,6 +18,7 @@ When the partner's words are left out of the book, they do not count here either
 ## Which page
 
 The cover is page 1, the footprints map page 2 and its summary page 3; without a map the summary takes both pages.
+In a chapter's book the summary is what the people wrote about the chapter. Without a map, and when it takes at most a quarter of a page, it stands above the first day's heading instead.
 A map without a summary faces the first section when that is a small one; otherwise it closes the book.
 Every section then opens on a left page, and no page is blank.
 
