@@ -227,6 +227,14 @@ Mac 照 12-05 的定稿做，篇章页顶上有封面。
   档位、排法、锚点、渐变和回弹曲线的算法在 `MomentsCore` 的 `MomentsGridZoomPolicy.swift` 和 `MomentsGridGeometry.swift`，界面在 `MomentsPhone/Moments/MomentsGridView.swift`（网格）和 `MomentsGridPinchDriver.swift`（捏合）。
   保持锚点、算出停下时滚动位置的做法参考了 TLLayoutTransitioning（MIT 协议），没有照搬代码。
 
+- **「时刻」月历和「四季时光」互相切换**（Mac 和 iPhone 同一个做法）：这个月缩回全年里它自己那张卡片，点哪个月就从哪张卡片长出来，都用 `move`。
+  整块日期格的外框和卡片上那块色块全程对齐，别的月份围着它一起缩放，所以只有一个动作；照片缩小后在原地淡成色块，不是整页淡入淡出（卡片不按星期空格，所以单独一天不一定对得上）。
+  中途再点就从当前位置原路返回，去另一页的按钮跟着页面一起动，开头约 0.35 秒还没到位，点它将要停下的地方没有反应；全年还在动时点别的月份不算，免得点错。
+  iPhone 从全年下方点开的月份，边长大边滚回顶上。Mac 打开全年时先滚到这个月的卡片露出来。
+  卡片不在眼前（比如字号很大时），或打开了「减弱动态效果」，改成 `fadeIn` 原地淡换。
+  算法在 `MomentsCore` 的 `CalendarZoom.swift`，界面在 `Design/CalendarZoomStack.swift`。
+  这一段是总协调 2026-12-22 23:01 受 maple 委托代定，等他看过确认。
+
 ### 6.5 AI 整理和墨水落纸
 
 - 等待时安静：一个小标签加呼吸的星星，不用骨架屏闪烁，不用转圈。
