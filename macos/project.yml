@@ -221,6 +221,8 @@ targets:
     platform: iOS
     sources:
       - path: Tests/MomentsPhoneTests
+      # What shuts in the code of drawn films is tried on both web engines.
+      - path: Tests/MomentsTests/DrawnFilm/DrawnFilmStageTests.swift
       - path: MomentsCore/Tests/MomentsCoreTests/TestDefaults.swift
       - path: Sources/MomentsShareExtension/ShareExtensionImageProcessor.swift
     dependencies:

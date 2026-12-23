@@ -272,6 +272,11 @@ def trip(snapshot: dict, trip_id: str) -> dict | None:
     return None
 
 
+def trip_counts(trips: list[dict]) -> str:
+    """Each trip's id and how many photos it has, for a step's error."""
+    return ", ".join(f"{t.get('id')} {len(t.get('photos', []))}" for t in trips) or "none"
+
+
 def storage_full(snapshot: dict) -> bool:
     """Whether the app shows iCloud as full (its Sharing page says the
     changes wait on this Mac)."""
@@ -396,7 +401,8 @@ class Scenario:
 
     def __init__(self, owner: Device, partner: Device, partner_account: str, *, run_id: str | None = None,
                  wait_timeout: float = 300.0, poll: float = 3.0, push_wait: float = 0.0,
-                 reopen: Callable[[Device], None] | None = None, app_retry_wait: float = APP_RETRY_LONGEST_WAIT,
+                 reopen: Callable[[Device], None] | None = None,
+                 start_empty: Callable[[Device], None] | None = None, app_retry_wait: float = APP_RETRY_LONGEST_WAIT,
                  direct_read_wait: float = DIRECT_READ_INTERVAL + 1,
                  clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
         self.owner = owner
@@ -416,6 +422,8 @@ class Scenario:
         # Starts one side's app again with its library as it is: for
         # `push_wait`, and always in the restore and offline steps.
         self.reopen = reopen
+        # Starts one side's app again from an empty library, for the clean step.
+        self.start_empty = start_empty
         # What each reopening was for, for the step's detail and the notes.
         self.reopened: list[str] = []
         # How far off the app's next own try may be when what held it back
@@ -625,12 +633,35 @@ class Scenario:
             self.send_retrying(device, "wipeCloud")
         for device in (self.owner, self.partner):
             self.wait_phase(device, {"notShared"}, timeout=60)
+        # The wipe empties iCloud, not the library: an app that started
+        # before it may already have fetched an earlier run's trips, without
+        # their originals, and seeding skips a trip that is there. So both
+        # apps start again, empty, once iCloud is empty for both.
+        if self.start_empty is not None:
+            for device in (self.owner, self.partner):
+                self.start_empty(device)
+            # Listening comes before the account check: until that is over
+            # nothing syncs, so an empty library would prove nothing and an
+            # invitation would be refused.
+            for device in (self.owner, self.partner):
+                self.wait_phase(device, {"notShared"}, timeout=120)
+        for device in (self.owner, self.partner):
+            left = device.send("snapshot").get("trips", [])
+            if left:
+                raise LabError(f"{device.name}: the library is not empty after the wipe: {trip_counts(left)}")
         return ""
 
     def step_seed(self) -> str:
-        owner = self.owner.send("seed", trips=json.dumps(OWNER_TRIPS))
-        partner = self.partner.send("seed", trips=json.dumps(PARTNER_TRIPS))
-        return f"owner {len(owner.get('trips', []))} trips, partner {len(partner.get('trips', []))}"
+        out = []
+        for device, specs in ((self.owner, OWNER_TRIPS), (self.partner, PARTNER_TRIPS)):
+            seeded = device.send("seed", trips=json.dumps(specs)).get("trips", [])
+            if ({t.get("id"): len(t.get("photos", [])) for t in seeded}
+                    != {spec["id"]: spec["photos"] for spec in specs}):
+                wanted = ", ".join(f"{spec['id']} {spec['photos']}" for spec in specs)
+                raise LabError(f"{device.name}: photos per trip after seeding: {trip_counts(seeded)}; "
+                               f"expected {wanted}")
+            out.append(f"{device.name} {len(seeded)} trips")
+        return ", ".join(out)
 
     def step_invite(self) -> str:
         result = self.send_retrying(self.owner, "invite", account=self.partner_account, trips="lab-trip-1")
@@ -3214,6 +3245,12 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
     reopens = [0]
 
     def reopen(device: Device) -> None:
+        start_again(device, "reopen", lab.reopen)
+
+    def start_empty(device: Device) -> None:
+        start_again(device, "launch", lab.launch)
+
+    def start_again(device: Device, op: str, start: Callable[[str], None]) -> None:
         reopens[0] += 1
         minutes = int((time.monotonic() - started) / 60) + 5
         try:
@@ -3225,13 +3262,13 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
         # offline steps reopen an app on purpose, which the notes leave out.
         began = time.monotonic()
         try:
-            lab.reopen(device.name)
+            start(device.name)
             device.wait_hello(timeout=180)
         except (LabError, OSError) as error:
-            device.transcript.append({"op": "reopen", "args": {}, "ok": False, "error": str(error),
+            device.transcript.append({"op": op, "args": {}, "ok": False, "error": str(error),
                                       "seconds": round(time.monotonic() - began, 1)})
             raise
-        device.transcript.append({"op": "reopen", "args": {}, "ok": True, "error": None,
+        device.transcript.append({"op": op, "args": {}, "ok": True, "error": None,
                                   "seconds": round(time.monotonic() - began, 1)})
 
     def switch_owner(profile: str) -> Device:
@@ -3294,7 +3331,9 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
                                       wait_timeout=args.wait, poll=step_poll)
     else:
         scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
-                            push_wait=args.push_wait, reopen=reopen)
+                            push_wait=args.push_wait, reopen=reopen,
+                            # `scenario` runs against the apps already listening.
+                            start_empty=start_empty if launch else None)
     report = scenario.report
     setup = Step(name="setup", title=SETUP_TITLE)
     report.steps.append(setup)
