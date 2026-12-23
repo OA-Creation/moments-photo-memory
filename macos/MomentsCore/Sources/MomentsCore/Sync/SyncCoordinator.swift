@@ -359,6 +359,10 @@ public final class SyncCoordinator {
     /// deletion while the first save is on its way leaves a delete tombstone.
     private var savesInFlight: [SyncRecordKey: (sequence: Int, record: SyncRecord)] = [:]
     private var ownerShare: Bool { !isPhoneMode && database == .privateDatabase && space == .shared }
+    /// Whether first uploads are recorded until they are answered. On the
+    /// partner's Mac only their own photos: where a photo is decides what on
+    /// it is private.
+    private var recordsFirstSaves: Bool { ownerShare || (!isPhoneMode && database == .sharedDatabase && space == .shared) }
     // Keep only identity and version evidence for selected first uploads.
     // Once excluded, evidence travels with the durable queue until resolved.
     private var firstSaves: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
@@ -451,7 +455,7 @@ public final class SyncCoordinator {
         self.savedDeletes = maybeSentDeletes
         self.heldBackKeys = state.loadHeldBackKeys()
         self.authorizedZoneRemovals = state.loadAuthorizedZoneRemovals()
-        if database == .privateDatabase, space == .shared {
+        if space == .shared {
             self.writtenFirstSaves = state.loadFirstSaves()
             // A server version means the answer, or a fetch, already came.
             self.firstSaves = writtenFirstSaves.filter { !state.hasBase(for: $0.key) }
@@ -897,7 +901,9 @@ public final class SyncCoordinator {
             // On the phone, too, nothing is left to remove. Settled now, the
             // library keeps its copy when a fetch lists the deletion later.
             // Not when the own zone dropped it too: then it was deleted.
-            if isPhoneMode, ownZoneDropped?(key) != true, let change = pending.pending(key) { didDelete(change) }
+            // Nor when it was deleted here since the removal was first looked at.
+            if local.record(for: key) == nil || (isPhoneMode && ownZoneDropped?(key) != true),
+               let change = pending.pending(key) { didDelete(change) }
             return
         }
         guard formats?.admits(record) != false else { return }
@@ -1061,7 +1067,7 @@ public final class SyncCoordinator {
         guard change.operation == .save, pending.pending(change.key) == change else { return }
         // A blocked retry is not a scope decision. Keep dispatch evidence
         // until a resolved exit or an acknowledgement settles the first write.
-        guard firstSaves[change.key] == nil else { return }
+        guard !ownerShare || firstSaves[change.key] == nil else { return }
         discardPending(change.key)
     }
 
@@ -2882,7 +2888,10 @@ public final class SyncCoordinator {
                 }
                 // Queued while its photo was in a shared trip, which it left.
                 if isOnPartnersPrivatePhoto(record) {
+                    // An upload may have landed: keep where it put the photo.
+                    let sent = firstSaves[change.key]
                     discardPending(change.key)
+                    firstSaves[change.key] = sent
                     deferred.insert(change.key)
                     continue
                 }
@@ -2984,12 +2993,13 @@ public final class SyncCoordinator {
                 removalReads[change.key] = nil
             }
         }
-        if ownerShare, markInFlight {
+        if recordsFirstSaves, markInFlight {
             // Later versions of a first save whose answer is not on disk yet.
             var later: [SyncRecordKey: SyncPendingQueue.FirstWrite] = [:]
             let sentBefore = firstSaves
             for item in batch {
-                if case .save(let wire, _, _, let change) = item, scopeKeys?.contains(change.key) == true {
+                if case .save(let wire, _, _, let change) = item,
+                   ownerShare ? scopeKeys?.contains(change.key) == true : change.key.type == .mediaItem {
                     let answered = state.hasBase(for: change.key)
                     if answered, writtenFirstSaves[change.key] == nil { continue }
                     let record = accounts.fromWire(decodeID(wire))
@@ -3510,7 +3520,7 @@ public final class SyncCoordinator {
         }
         // The zone's copy is one this Mac sent and never got an answer for,
         // and the words here changed later: they are an edit of it.
-        let sent = ownerShare && base == nil ? firstSaves[key] : nil
+        let sent = recordsFirstSaves && base == nil ? firstSaves[key] : nil
         let ownFirstSave = sent?.matches(
             anchor: anchorKeys(of: server).first, digest: Self.comparableDigest(SyncSchema.sanitized(server))
         ) == true
@@ -3737,7 +3747,7 @@ public final class SyncCoordinator {
         }
         // Only after the bases and the queue: an answered save is then on
         // record there, and an excluded one has moved into the queue.
-        if ownerShare, firstSaves != writtenFirstSaves {
+        if recordsFirstSaves, firstSaves != writtenFirstSaves {
             try state.saveFirstSaves(firstSaves)
             writtenFirstSaves = firstSaves
         }
