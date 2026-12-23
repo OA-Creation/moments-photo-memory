@@ -531,10 +531,36 @@ final class ChapterReadUITests: PhoneUITestCase {
     /// With the largest text the bar at the bottom takes twice the room, which
     /// used to pull the day's heading up under the bar at the top.
     func testRouteJumpKeepsTheDayHeadingClearOfTheTopBarWithTheLargestText() {
+        checkRouteJumpWithTheLargestText(filtering: false)
+    }
+
+    /// A filter puts its count on the bar at the top as text, so the bar is taller.
+    func testRouteJumpKeepsTheDayHeadingClearOfATallerTopBarWithAFilterOn() {
+        checkRouteJumpWithTheLargestText(filtering: true)
+    }
+
+    private func checkRouteJumpWithTheLargestText(filtering: Bool) {
         launch(open: "chapter/journeyB", language: "zh-Hans", more: [
             "-MomentsPhoneUITestChapterRouteSamples",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge",
         ])
+        if filtering {
+            expect("chapter.filter", "the Filter button did not appear on the cover").tap()
+            expect("chapter.filterSheet", "tapping Filter did not open the filter sheet")
+            let option: XCUIElement = app.descendants(matching: .any)["chapter.filter.memory.notWrittenYet"].firstMatch
+            for _ in 0..<8 where !(option.exists && option.isHittable) {
+                app.swipeUp(velocity: .slow)
+                settle(0.4)
+            }
+            XCTAssertTrue(option.isHittable, "Could not reach the filter for photos not written about yet")
+            option.tap()
+            expect("chapter.filter.apply", "the apply button in the filter sheet did not appear").tap()
+            XCTAssertTrue(
+                app.descendants(matching: .any)["chapter.filterSheet"].waitForNonExistence(timeout: timeout),
+                "The filter sheet did not close"
+            )
+            XCTAssertTrue(expect("chapter.filter", "the Filter button disappeared").label.contains("1"), "The filter is not on")
+        }
         let stop2: XCUIElement = app.descendants(matching: .any)["chapter.route.stop.2"].firstMatch
         for _ in 0..<8 where !(stop2.exists && stop2.isHittable) {
             app.swipeUp(velocity: .slow)
@@ -559,9 +585,12 @@ final class ChapterReadUITests: PhoneUITestCase {
         XCTAssertLessThan(heading.frame.minY, topBarBottom + 60, "The jump stopped short of the day (dayMinY=\(heading.frame.minY))")
     }
 
-    /// The bar reaches 10 pt below its buttons.
+    /// The bar reaches 10 pt below its tallest button.
     private func collapsedTopBarBottom() -> CGFloat {
-        app.descendants(matching: .any)["chapter.back"].firstMatch.frame.maxY + 10
+        let buttons: [CGFloat] = ["chapter.back", "chapter.filter"].map { (id: String) -> CGFloat in
+            app.descendants(matching: .any)[id].firstMatch.frame.maxY
+        }
+        return (buttons.max() ?? 0) + 10
     }
 
     /// PS-6: Partner reading a received shared chapter sees her private alias on the cover,

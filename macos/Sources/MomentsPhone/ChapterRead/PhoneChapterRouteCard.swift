@@ -11,10 +11,8 @@ enum PhoneChapterRoutePolicy {
     static let singleStopWorldSpanDegrees = 3.0
     static let outlineMinimumSpanDegrees = 0.12
     static let compactPinMinSpacing: CGFloat = 52
-    /// Where the collapsed `ChapterReadTopBar` ends: 6 pt above its controls and 10 pt below.
-    static func collapsedTopBarBottom(safeTop: Double) -> Double { safeTop + 6 + Double(PhoneMetrics.control) + 10 }
-    /// Where a jumped day's heading goes: 12 pt below the collapsed top bar.
-    static func dayJumpTopClearance(safeTop: Double) -> Double { collapsedTopBarBottom(safeTop: safeTop) + 12 }
+    /// Where a jumped day's heading goes: 12 pt below the top bar.
+    static func dayJumpTarget(topBarBottom: Double) -> Double { topBarBottom + 12 }
 
     /// What the bar at the bottom usually takes from the page. It comes in only
     /// during the jump and grows with the text, so this is a first guess, which
@@ -23,14 +21,14 @@ enum PhoneChapterRoutePolicy {
 
     /// `scrollTo` counts an anchor in the part of the page the bar at the bottom
     /// leaves free, not in the whole window.
-    static func dayJumpAnchor(safeTop: Double, visibleHeight: Double) -> UnitPoint {
-        let fraction = min(0.45, max(0.08, dayJumpTopClearance(safeTop: safeTop) / max(visibleHeight, 1)))
+    static func dayJumpAnchor(topBarBottom: Double, visibleHeight: Double) -> UnitPoint {
+        let fraction = min(0.45, max(0.08, dayJumpTarget(topBarBottom: topBarBottom) / max(visibleHeight, 1)))
         return UnitPoint(x: 0.5, y: fraction)
     }
 
     /// The heading is clear of the top bar and near where it should be.
-    static func isDayJumpDone(minY: Double, safeTop: Double) -> Bool {
-        minY >= collapsedTopBarBottom(safeTop: safeTop) && abs(minY - dayJumpTopClearance(safeTop: safeTop)) < 24
+    static func isDayJumpDone(minY: Double, topBarBottom: Double) -> Bool {
+        minY >= topBarBottom && abs(minY - dayJumpTarget(topBarBottom: topBarBottom)) < 24
     }
 
     /// The free height a landing shows. Nil when the page stopped for another

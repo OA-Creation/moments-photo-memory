@@ -234,19 +234,19 @@ final class PhoneChapterRouteCardTests: XCTestCase {
     /// at the bottom leaves free, 780 pt with normal text and 692 pt with the largest.
     func testDayJumpLandsBelowTheTopBarWhateverTheBottomBarTakes() throws {
         typealias Policy = PhoneChapterRoutePolicy
-        let safeTop = 62.0, containerHeight = 874.0
-        XCTAssertEqual(Policy.collapsedTopBarBottom(safeTop: safeTop), 122)
-        XCTAssertEqual(Policy.dayJumpTopClearance(safeTop: safeTop), 134)
+        let topBarBottom = 122.0, containerHeight = 874.0
+        XCTAssertEqual(Policy.dayJumpTarget(topBarBottom: topBarBottom), 134)
 
-        let guess = Policy.dayJumpAnchor(safeTop: safeTop, visibleHeight: containerHeight - Policy.usualBottomInset)
-        XCTAssertTrue(Policy.isDayJumpDone(minY: guess.y * 780, safeTop: safeTop), "Normal text needs one try")
-        XCTAssertTrue(Policy.isDayJumpDone(minY: guess.y * 840, safeTop: safeTop), "So does a page whose bar has not come in yet")
+        let guess = Policy.dayJumpAnchor(topBarBottom: topBarBottom, visibleHeight: containerHeight - Policy.usualBottomInset)
+        XCTAssertTrue(Policy.isDayJumpDone(minY: guess.y * 780, topBarBottom: topBarBottom), "Normal text needs one try")
+        XCTAssertTrue(Policy.isDayJumpDone(minY: guess.y * 840, topBarBottom: topBarBottom), "So does a page whose bar has not come in yet")
 
         let largeText = guess.y * 692
-        XCTAssertFalse(Policy.isDayJumpDone(minY: largeText, safeTop: safeTop), "Under the bar is not there yet")
+        XCTAssertFalse(Policy.isDayJumpDone(minY: largeText, topBarBottom: topBarBottom), "Under the bar is not there yet")
         let learned = try XCTUnwrap(Policy.visibleHeight(landedAt: largeText, fraction: guess.y, containerHeight: containerHeight))
-        let second = Policy.dayJumpAnchor(safeTop: safeTop, visibleHeight: learned)
+        let second = Policy.dayJumpAnchor(topBarBottom: topBarBottom, visibleHeight: learned)
         XCTAssertEqual(second.y * 692, 134, accuracy: 0.5)
+        XCTAssertFalse(Policy.isDayJumpDone(minY: 134, topBarBottom: 150), "A bar grown with the text needs more room")
     }
 
     func testDayJumpLearnsNothingFromAPageThatStoppedElsewhere() {
