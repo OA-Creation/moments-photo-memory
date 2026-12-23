@@ -26,7 +26,7 @@ public enum DrawnFilmCanvas {
 
     static let script = #"""
 'use strict';
-const W = 960, H = 540, BOARD = '#24443c', FIRST = 3000, NEXT = 1500;
+const W = 960, H = 540, BOARD = '#24443c', FIRST = 3000, NEXT = 1500, DRAWING = 5000;
 class Fault extends Error { constructor(code, text) { super(text); this.code = code; } }
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const rand = n => { const x = Math.sin(n * 127.1) * 43758.5; return x - Math.floor(x); };
@@ -38,7 +38,7 @@ class Shot {
     const source = KIT + '\n__film(() => {\n' + cast + '\nreturn function (t, u) {\n' + code + '\n}; });', url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
     this.top = KIT.split('\n').length + 1;
     this.worker = new Worker(url); this.url = url;
-    this.worker.onmessage = ({ data }) => this.settle?.(data);
+    this.worker.onmessage = ({ data }) => data === 'idle' ? clearTimeout(this.idle) : this.settle?.(data);
     this.worker.onerror = e => { e.preventDefault?.(); this.broken = { code: 'badCode', detail: String(e.message).slice(0, 200), line: e.lineno || 0 }; this.settle?.({ fault: this.broken }); };
     this.worker.postMessage({ photos: Object.fromEntries(photos.map((p, index) => [p.id, { index, ratio: p.image ? p.image.height / p.image.width : .75 }])) });
   }
@@ -48,17 +48,21 @@ class Shot {
     const lost = f => fail(new Fault(FAULTS.has(f.code) ? f.code : 'badCode', String(f.detail).slice(0, 200) + this.where(+f.line)));
     if (this.broken) return lost(this.broken);
     // An answer that came while the page was busy drawing is taken first.
-    let timer = setTimeout(() => { timer = setTimeout(() => { this.broken = { code: 'hung', detail: 'one frame took longer than ' + (this.isFresh ? FIRST : NEXT) / 1000 + ' s', line: 0 }; this.settle = null; this.close(); lost(this.broken); }, 100); }, this.isFresh ? FIRST : NEXT);
-    this.settle = data => {
-      clearTimeout(timer); this.settle = null; this.isFresh = false;
-      if (data && data.fault) return lost(data.fault);
+    let timer = setTimeout(() => { timer = setTimeout(() => this.hang('one frame took longer than ' + (this.isFresh ? FIRST : NEXT) / 1000 + ' s'), 100); }, this.isFresh ? FIRST : NEXT);
+    this.settle = data => { try {
+      clearTimeout(timer); this.settle = null; this.isFresh = false; if (!this.broken) this.watch();
+      // Only the page itself says that the engine is at fault.
+      if (data && data.fault) return lost(data.fault !== this.broken && data.fault.code === 'engine' ? { ...data.fault, code: 'badCode' } : data.fault);
       if (!data || !(data.steps instanceof Float64Array) || !Array.isArray(data.words) || data.steps.length > 300000 || data.words.length > 2000) return lost({ code: 'badDrawing', detail: 'not a drawing', line: 0 });
       done(data);
-    };
+    } catch { lost({ code: 'badCode', detail: 'an answer that cannot be read', line: 0 }); } };
     this.worker.postMessage({ t, u });
   })).finally(() => { this.busy--; }); }
+  // Code can go on after its frame (a promise that never ends). It has to come to rest, too.
+  watch() { clearTimeout(this.idle); this.idle = setTimeout(() => { this.idle = setTimeout(() => this.hang('the code goes on after its frame'), 100); }, NEXT); this.worker.postMessage({ idle: true }); }
+  hang(detail) { this.broken = { code: 'hung', detail, line: 0 }; this.close(); }
   // Whoever still waits for a frame hears that it was closed, not that the code hung.
-  close() { this.worker.terminate(); URL.revokeObjectURL(this.url); this.broken ||= { code: 'engine', detail: 'closed', line: 0 }; this.settle?.({ fault: this.broken }); }
+  close() { clearTimeout(this.idle); this.worker.terminate(); URL.revokeObjectURL(this.url); this.broken ||= { code: 'engine', detail: 'closed', line: 0 }; this.settle?.({ fault: this.broken }); }
 }
 const FAULTS = new Set(['badCode', 'badDrawing', 'tooHeavy', 'hung', 'engine']);
 
@@ -81,7 +85,8 @@ function draw(canvas, { steps, words }, t, style, blanks) {
     case 20: p.moveTo(n(), n()); break; case 21: p.lineTo(n(), n()); break; case 22: p.quadraticCurveTo(n(), n(), n(), n()); break; case 23: p.bezierCurveTo(n(), n(), n(), n(), n(), n()); break;
     case 24: p.arc(n(), n(), n(), n(), n(), n() === 1); break; case 25: p.ellipse(n(), n(), n(), n(), n(), n(), n(), n() === 1); break; case 26: p.rect(n(), n(), n(), n()); break;
     case 27: p.roundRect(n(), n(), n(), n(), n()); break; case 28: p.closePath(); break; case 29: p.arcTo(n(), n(), n(), n(), n()); break; default: throw new Fault('badDrawing', 'unknown step ' + k); } } };
-  while (i < steps.length) switch (n()) {
+  const end = performance.now() + DRAWING, inTime = () => { if (performance.now() > end) throw new Fault('tooHeavy', 'one frame took longer than ' + DRAWING / 1000 + ' s to draw'); };
+  while (i < steps.length) { inTime(); switch (n()) {
     case 1: if (held.length > 500) throw new Fault('tooHeavy', 'more than 500 saves inside each other'); g.save(); held.push(cut); break;
     case 2: if (!held.length) throw new Fault('badDrawing', 'restore without save'); g.restore(); cut = held.pop(); break;
     case 3: g.translate(n(), n()); break; case 4: g.rotate(n()); break; case 5: g.scale(n(), n()); break; case 6: g.globalAlpha = clamp(n()); break;
@@ -98,7 +103,7 @@ function draw(canvas, { steps, words }, t, style, blanks) {
     case 11: { const s = words[n()]; if (typeof s !== 'string' || s.length > 80) throw new Fault('badDrawing', 'a text is missing'); top.push({ m: g.getTransform(), alpha: g.globalAlpha, cut, s, x: n(), y: n(), size: n(), raw: n(), align: ['center', 'left', 'right'][n()] || 'center', keep: n() === 1 }); break; }
     case 12: { const p = photos[n()]; top.push({ m: g.getTransform(), alpha: g.globalAlpha, cut, p, x: n(), y: n(), w: n(), h: n() }); break; }
     default: throw new Fault('badDrawing', 'unknown step');
-  }
+  } }
   for (; held.length; held.pop()) g.restore();
   // Words and photos lie on top, so that they stay clear in every style.
   c.setTransform(1, 0, 0, 1, 0, 0);
@@ -106,12 +111,17 @@ function draw(canvas, { steps, words }, t, style, blanks) {
   if (pixel) { c.imageSmoothingEnabled = false; c.drawImage(low, 0, 0, canvas.width, canvas.height); c.imageSmoothingEnabled = true; }
   if (paper || chalk) { grain ||= grained(); c.save(); c.scale(k * 1.4, k * 1.4); c.fillStyle = c.createPattern(grain, 'repeat'); c.fillRect(0, 0, W, H); c.restore(); }
   const set = m => c.setTransform(m.a * f, m.b * f, m.c * f, m.d * f, m.e * f, m.f * f);
+  // What lies in the same clip is drawn in one go: the clip can be thousands of lines.
+  let within = null;
   for (const q of top) {
-    c.save(); if (q.cut) { set(q.cut.m); i = q.cut.from; c.beginPath(); path(c); c.clip(); } set(q.m); c.globalAlpha = q.alpha;
+    inTime();
+    if (q.cut !== within) { if (within) c.restore(); within = q.cut; if (within) { c.save(); set(within.m); i = within.from; c.beginPath(); path(c); c.clip(); } }
+    c.save(); set(q.m); c.globalAlpha = q.alpha;
     if (q.s === undefined) { if (q.p?.image && !blanks) c.drawImage(q.p.image, q.x, q.y, q.w, q.h); else { c.fillStyle = '#e9e2d6'; c.fillRect(q.x, q.y, q.w, q.h); } }
     else { c.font = clamp(q.size, 0, 2000) + 'px "ZCOOL KuaiLe","PingFang SC",-apple-system,"Noto Sans CJK SC",sans-serif'; c.textAlign = q.align; c.textBaseline = 'middle'; c.fillStyle = chalk && !q.keep ? '#fdf8ee' : css(hex(q.raw), q.raw); c.fillText(q.s, q.x, q.y); }
     c.restore();
   }
+  if (within) c.restore();
   c.setTransform(1, 0, 0, 1, 0, 0);
 }
 function grained() { const s = document.createElement('canvas'); s.width = s.height = 220; const g = s.getContext('2d'); for (let i = 0; i < 5200; i++) { g.fillStyle = rand(i) > .5 ? 'rgba(255,255,255,.16)' : 'rgba(70,45,25,.13)'; g.fillRect(rand(i * 3) * 220, rand(i * 7 + 1) * 220, 1 + rand(i * 5) * 6, 1); } return s; }
@@ -149,7 +159,7 @@ async function roll({ spans, time, style, plays, calm }) {
 }
 
 // ---------- what the app asks for ----------
-let film = { cast: '', shots: new Map() }; const open = new Map();
+let film = { cast: '', shots: new Map() }, loading = Promise.resolve(); const open = new Map();
 function shot(id) {
   const facts = film.shots.get(id); if (!facts) throw new Fault('missing', 'no such shot');
   let made = open.get(id); open.delete(id);
@@ -174,7 +184,8 @@ const stage = {
   }),
   // Goes through a shot from end to end, as playing it would, and times the code alone.
   check: ({ id, every }) => answer(async () => {
-    const { start, end } = film.shots.get(id) || {}, times = [], canvas = document.createElement('canvas'); canvas.width = 480; canvas.height = 270; let seen = false;
+    if (!film.shots.has(id)) throw new Fault('missing', 'no such shot');
+    const { start, end } = film.shots.get(id), times = [], canvas = document.createElement('canvas'); canvas.width = 480; canvas.height = 270; let seen = false;
     for (let t = start; t < end; t += Math.max(.02, every)) { const from = performance.now(), made = await at(id, t); times.push(performance.now() - from); draw(canvas, made, t, 'flat', true); seen ||= made.steps.length > 0; }
     if (!seen) throw new Fault('blank', 'the shot draws nothing');
     times.sort((a, b) => a - b); return { median: times[times.length >> 1], worst: times[times.length - 1] };

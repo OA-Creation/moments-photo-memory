@@ -13,9 +13,11 @@ const __film = (() => {
 const send = self.postMessage.bind(self), FILL = Float64Array;
 // What shuts the code in is the page's policy, and that a worker has no page
 // and no way to the app. This only turns a forbidden name into an error the
-// AI can be told about, and takes away what would make a frame differ.
-const gone = /^(fetch|XMLHttpRequest|WebSocket|WebTransport|EventSource|Worker|SharedWorker|BroadcastChannel|MessageChannel|importScripts|indexedDB|caches|navigator|location|postMessage|setTimeout|setInterval|requestAnimationFrame|queueMicrotask|OffscreenCanvas|createImageBitmap|FontFace|fonts|Notification|crypto|performance|Date|Intl|close|reportError|WebAssembly|SharedArrayBuffer|Atomics|ArrayBuffer|DataView|Blob|File|.*Array)$/;
-for (let o = self; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) for (const k of Object.getOwnPropertyNames(o)) if (gone.test(k) && k !== 'Array') try { delete o[k]; } catch { }
+// AI can be told about, and takes away what would make a frame differ or go on
+// after it. The names that stay are listed, so a new one of the system's is gone too.
+const listen = self.addEventListener.bind(self), stays = new Set(('Infinity NaN undefined Object Function Array RegExp Iterator String Promise BigInt Symbol Math Number Boolean Map Set WeakMap WeakSet Proxy Reflect JSON console structuredClone '
+  + 'Error AggregateError EvalError RangeError ReferenceError SyntaxError TypeError URIError isNaN isFinite parseInt parseFloat decodeURI decodeURIComponent encodeURI encodeURIComponent escape unescape globalThis self').split(' '));
+for (let o = self; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) for (const k of Object.getOwnPropertyNames(o)) if (!stays.has(k)) try { delete o[k]; } catch { }
 Math.random = () => .5;
 for (const name of ['repeat', 'padStart', 'padEnd']) { const was = String.prototype[name]; String.prototype[name] = function (n, ...rest) { return was.call(this, Math.min(n, 1000), ...rest); }; }
 
@@ -82,14 +84,16 @@ Object.assign(self, { W, H, NOW: 0, G, clamp, lerp, seg, io, out, pop, rand, mix
 return make => {
   let draw;
   const named = e => ({ code: e instanceof Fault ? e.code : 'badCode', detail: String(e && e.message || e).slice(0, 200), line: e && e.line || 0 });
-  self.onmessage = ({ data }) => {
+  // Not self.onmessage: the code could call that itself, and hand out frames nobody asked for.
+  listen('message', ({ data }) => {
+    if (data.idle) return send('idle');
     try {
       if (data.photos) { photos = data.photos; draw = make(); return; }
       main = []; sink = loose = []; words = []; steps = depth = 0; alpha = 1; self.NOW = data.t; draw(data.t, data.u);
       if (depth) throw new Fault('badDrawing', depth + ' save without restore');
       const all = FILL.from(main); send({ steps: all, words }, [all.buffer]);
     } catch (e) { send({ fault: named(e) }); }
-  };
+  });
 };
 })();
 """#
