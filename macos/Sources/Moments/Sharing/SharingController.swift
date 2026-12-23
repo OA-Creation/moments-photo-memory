@@ -1097,6 +1097,7 @@ final class SharingController {
         let folder = SyncStateStore.accountFolder(root: root, accountID: accountID)
         do {
             let store = try SyncStateStore(folder: folder)
+            sharesInAnotherAccount = SyncStateStore.sharesInAnotherAccount(root: root, accountID: accountID)
             settingsStore = store
             settings = store.loadSettings()
             accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: settings.partnerAccountID)
@@ -1793,9 +1794,14 @@ final class SharingController {
         return zoneMembership.withLock { spaces -> Bool? in
             guard let keys = spaces[.shared] else { return nil }
             let held = photoIDs.filter { keys.contains(SyncRecordKey(.mediaItem, $0)) }.count
-            return held == photoIDs.count ? true : (held == 0 ? false : nil)
+            if held == photoIDs.count { return true }
+            // A share of another account may still hold it, unseen from here.
+            return held == 0 && !sharesInAnotherAccount ? false : nil
         }
     }
+
+    /// See ``SyncStateStore/sharesInAnotherAccount(root:accountID:fileManager:)``.
+    private var sharesInAnotherAccount = false
 
     /// The shared zone and the circles of each running engine have each been
     /// read to the end once since launch; a send alone does not count.
@@ -4677,6 +4683,7 @@ extension SharingController {
         filmMembershipReady = true
         syncedSharedTripIDs = ids
     }
+    func testSetSharesInAnotherAccount(_ shares: Bool) { sharesInAnotherAccount = shares }
     func testSetSharedZone(photoIDs: Set<String>?, hasRead: Bool, catchingUp: Bool = false) {
         zoneMembership.withLock { $0[.shared] = photoIDs.map { Set($0.map { SyncRecordKey(.mediaItem, $0) }) } }
         testHasReadSharedZones = hasRead

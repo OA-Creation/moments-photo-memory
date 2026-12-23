@@ -50,6 +50,11 @@ final class MacPhotoAudienceTests: XCTestCase {
         sharing.testSetSharedZone(photoIDs: ["ours", "mine"], hasRead: true)
         XCTAssertNil(line(mine), "taken out here, still in the zone")
         XCTAssertNil(MacPhotoAudience.resolve(photos: [mine], sharing: nil, sentPhotoIDs: []))
+
+        sharing.testSetSharedZone(photoIDs: ["ours"], hasRead: true)
+        sharing.testSetSharesInAnotherAccount(true)
+        XCTAssertNil(line(mine), "an earlier account's share may still hold it")
+        XCTAssertEqual(line(ours), .bothOfUs)
     }
 
     /// A circle can bring an own post in another engine than the shared zone.
