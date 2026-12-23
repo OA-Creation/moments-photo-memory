@@ -34,6 +34,14 @@ final class PhoneShareEngineTests: XCTestCase {
         folders.removeAll()
     }
 
+    /// What goes out once the zone's copies were read: a removal by scope waits for that.
+    private func outgoingAfterReads(_ engine: CloudSyncEngine, now: Date = .now) async -> (saves: [CKRecord], deletes: [CKRecord.ID]) {
+        let unread = await engine.testBuildOutgoingRecords(for: .shared, now: now)
+        XCTAssertTrue(unread.deletes.isEmpty, "nothing leaves the share unread")
+        await engine.testConfirmRemovals()
+        return await engine.testBuildOutgoingRecords(for: .shared, now: now)
+    }
+
     private func makeInMemoryContainer() throws -> ModelContainer {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         containers.append(container)
@@ -231,7 +239,7 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertTrue(removed.contains(SyncRecordKey(.trip, "t1")))
         XCTAssertTrue(removed.contains(SyncRecordKey(.mediaItem, "m1")))
 
-        let unshareOut = await phoneEngine.testBuildOutgoingRecords(for: .shared, now: t0.addingTimeInterval(30))
+        let unshareOut = await outgoingAfterReads(phoneEngine, now: t0.addingTimeInterval(30))
         XCTAssertFalse(unshareOut.deletes.isEmpty)
         let partnerDeletions: [(id: CKRecord.ID, type: CKRecord.RecordType)] = unshareOut.deletes.compactMap { delID in
             guard let orig = sharedOut.saves.first(where: { $0.recordID.recordName == delID.recordName }) else { return nil }
@@ -269,7 +277,7 @@ final class PhoneShareEngineTests: XCTestCase {
         selected.withLock { $0 = [] }
         await engine.phoneUnshareTrips(["late"], remainingSharedTripIDs: [])
         await engine.testAcknowledgePhoneSaves(upload.saves)
-        let removal = await engine.testBuildOutgoingRecords(for: .shared)
+        let removal = await outgoingAfterReads(engine)
         XCTAssertEqual(removal.deletes, [first.recordID])
         selected.withLock { $0 = ["late"] }
         await engine.phoneShareTrips(["late"])
@@ -345,10 +353,10 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertEqual(status?.isInitialFetch, false)
         await engine.testFinishEmptyIncrementalRead()
         await engine.testSimulateEngineFetchReadingNoZone()
-        let first = await engine.testBuildOutgoingRecords(for: .shared)
+        let first = await outgoingAfterReads(engine)
         XCTAssertEqual(first.deletes.map(\.recordName), [SyncRecordName.make(type: .trip, id: "A")])
         removals.withLock { $0 = ["B"] }
-        let second = await engine.testBuildOutgoingRecords(for: .shared)
+        let second = await outgoingAfterReads(engine)
         XCTAssertEqual(second.deletes.map(\.recordName), [SyncRecordName.make(type: .trip, id: "B")])
     }
 
@@ -457,7 +465,7 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertTrue(partial.deletes.isEmpty)
         await engine.testCompleteFetchPass(forZoneID: sharedZoneID)
         await engine.testPhoneCatchUp(for: .shared)
-        let outgoing = await engine.testBuildOutgoingRecords(for: .shared)
+        let outgoing = await outgoingAfterReads(engine)
         XCTAssertEqual(outgoing.deletes, [remote.recordID])
         XCTAssertTrue(outgoing.saves.isEmpty)
         XCTAssertEqual(try container.mainContext.fetch(FetchDescriptor<Trip>()).map(\.id), ["t1"])
