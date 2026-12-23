@@ -26,7 +26,7 @@ final class DrawnFilmGatheringTests: XCTestCase {
         context.insert(spot)
         context.insert(item)
         item.place = spot
-        let trip = Trip(id: tripID, name: "Synthetic trip")
+        let trip = Trip(id: tripID, name: "AUTO-SECRET", overrideName: "Synthetic trip")
         context.insert(trip)
         context.insert(Memory(text: "Mine", authorAccountID: MomentsAccount.localID, mediaItem: item))
         try change(context, item)
@@ -52,6 +52,29 @@ final class DrawnFilmGatheringTests: XCTestCase {
         })
         for word in ["Synthetic trip", "Harbourtown", "Mine", "Theirs", "Rain", "Again", "p1", day] { XCTAssertTrue(text.contains(word), word) }
         for word in ["SECRET", "PRIVATE-NAME", "0.41", "12:00"] { XCTAssertFalse(text.contains(word), word) }
+    }
+
+    func testANameTheAppMadeStaysHome() throws {
+        // The spot the person named, with its day, as `EventSuggestions` names an event.
+        let library = try library { context, _ in
+            for trip in try context.fetch(FetchDescriptor<Trip>()) { trip.overrideName = nil }
+        }
+        XCTAssertFalse(try json(library).contains("SECRET"))
+
+        let group = UserGroup(id: "synthetic-event", name: "SPOT-SECRET · Mar 2", kind: .chapter)
+        library.container.mainContext.insert(group)
+        try library.container.mainContext.save()
+        let source = TimelineSourceTrip(id: "chapter.synthetic-event", name: group.name, itemIDs: ["PHOTO-SECRET"])
+        let noon: Date = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2000, month: 3, day: 2, hour: 12)))
+        let snapshot = TimelineItemSnapshot(id: "PHOTO-SECRET", date: noon, tripID: source.id, dayKey: day)
+        let document: TimelineDocument = TimelineBuilder(calendar: .current).build(items: [snapshot], trips: [source])
+        let event: TimelineTrip = try XCTUnwrap(document.trips.first { $0.id == source.id })
+        XCTAssertFalse(try json((library.container, event)).contains("SECRET"))
+    }
+
+    func testACopyOfSomebodyElsesDailyMomentIsNotSent() throws {
+        let copy = try library { _, item in item.dailySourceJSON = "{}" }
+        XCTAssertFalse(try json(copy).contains("p1"))
     }
 
     func testLettersNotesAndSealedWordsAreNotRead() throws {

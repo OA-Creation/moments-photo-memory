@@ -42,7 +42,10 @@ enum DrawnFilmGathering {
             for item in try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { chunk.contains($0.id) })) {
                 items[item.id] = item
             }
-            for face in try context.fetch(FetchDescriptor<FaceObservation>(predicate: #Predicate { chunk.contains($0.mediaID) && $0.personID != nil })) {
+            var named = FetchDescriptor<FaceObservation>(predicate: #Predicate { chunk.contains($0.mediaID) && $0.personID != nil })
+            // Who is in the photo and nothing else: not the face crop or the embedding.
+            named.propertiesToFetch = [\.mediaID, \.personID]
+            for face in try context.fetch(named) {
                 if let person = face.personID { faces[face.mediaID, default: []].append(person) }
             }
         }
@@ -69,7 +72,8 @@ enum DrawnFilmGathering {
                 id: id,
                 isOwn: SyncModelCoding.isOwnPhoto(item),
                 isDeleted: item.deletedAt != nil,
-                isPicture: item.kind != .video && !item.isScreenshot,
+                // A copy of somebody else's daily moment is not a photo of the two.
+                isPicture: item.kind != .video && !item.isScreenshot && item.dailySourceJSON == nil,
                 dayKey: PhotoNoteDay.key(for: item),
                 takenAt: item.effectiveCaptureDate,
                 coordinate: coordinate,
@@ -92,8 +96,9 @@ enum DrawnFilmGathering {
                 dayWords.append((memory.scopeKey, words))
             }
         }
+        let title: DrawnFilmSource.Words? = try typedTitle(of: trip.id, context: context)
         let source = DrawnFilmSource(
-            title: try title(of: trip.id, context: context), isShared: isShared, photos: photos,
+            title: title?.text ?? "", titleIsOwn: title?.isOwn ?? true, isShared: isShared, photos: photos,
             dayWords: dayWords, chapterWords: chapterWords, ownPlaces: knownPlaces.coordinates
         )
         return Chapter(source: source, thumbnails: thumbnails)
@@ -134,15 +139,15 @@ enum DrawnFilmGathering {
 
     // MARK: Pieces
 
-    /// The chapter's shared name, never the private one this person gave a
-    /// chapter of the partner's. Empty when the chapter is not there.
-    private static func title(of id: String, context: ModelContext) throws -> String {
-        if let trip = try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id })).first {
-            return ChapterDisplayTitleResolver.realTitleForSharing(trip)
-        }
-        // A chapter made by hand; its page's id has a prefix before the group's.
-        let groupID: String = id.hasPrefix("chapter.") ? String(id.dropFirst("chapter.".count)) : id
-        return try context.fetch(FetchDescriptor<UserGroup>(predicate: #Predicate { $0.id == groupID })).first?.name ?? ""
+    /// The chapter's shared name when somebody typed it, never the private one
+    /// this person gave a chapter of the partner's. A name the app made is not
+    /// sent: it holds the town or even the spot (`TripNaming`,
+    /// `EventSuggestions.name`), also around home. A chapter the app made from
+    /// an event does not record whether its name was typed, so it has none here.
+    private static func typedTitle(of id: String, context: ModelContext) throws -> DrawnFilmSource.Words? {
+        guard let trip = try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id })).first,
+              let typed = trip.overrideName?.trimmingCharacters(in: .whitespacesAndNewlines), !typed.isEmpty else { return nil }
+        return DrawnFilmSource.Words(isOwn: AuthorNames.isLocal(trip.updatedBy), text: typed)
     }
 
     /// The town a place is in, by the name the import looked up: not the
