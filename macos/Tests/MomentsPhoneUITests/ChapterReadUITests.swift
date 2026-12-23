@@ -494,10 +494,12 @@ final class ChapterReadUITests: PhoneUITestCase {
             .matching(NSPredicate(format: "label BEGINSWITH %@", "2月3日"))
             .firstMatch
         XCTAssertTrue(targetDayHeader.waitForExistence(timeout: timeout), "Jumping to Day 3 did not bring 2月3日 day header into view")
+        let topBarBottom: CGFloat = collapsedTopBarBottom()
+        XCTAssertTrue(topBarTitle.exists)
         XCTAssertGreaterThanOrEqual(
             targetDayHeader.frame.minY,
-            topBarTitle.frame.maxY - 2,
-            "Jumped day header must sit below the collapsed top bar (dayMinY=\(targetDayHeader.frame.minY), topBarMaxY=\(topBarTitle.frame.maxY))"
+            topBarBottom,
+            "Jumped day header must sit below the collapsed top bar (dayMinY=\(targetDayHeader.frame.minY), topBarBottom=\(topBarBottom))"
         )
         XCTAssertLessThan(
             targetDayHeader.frame.minY,
@@ -522,8 +524,44 @@ final class ChapterReadUITests: PhoneUITestCase {
         settle(1.8)
         XCTAssertTrue(targetDayHeader.waitForExistence(timeout: timeout), "The second jump did not bring the day into view")
         let secondMinY: CGFloat = targetDayHeader.frame.minY
-        XCTAssertGreaterThanOrEqual(secondMinY, topBarTitle.frame.maxY - 2, "The second jump went past the day header (dayMinY=\(secondMinY))")
+        XCTAssertGreaterThanOrEqual(secondMinY, topBarBottom, "The second jump went past the day header (dayMinY=\(secondMinY))")
         XCTAssertLessThan(secondMinY, windowFrame.height * 0.7, "The second jump stopped short of the day (dayMinY=\(secondMinY))")
+    }
+
+    /// With the largest text the bar at the bottom takes twice the room, which
+    /// used to pull the day's heading up under the bar at the top.
+    func testRouteJumpKeepsTheDayHeadingClearOfTheTopBarWithTheLargestText() {
+        launch(open: "chapter/journeyB", language: "zh-Hans", more: [
+            "-MomentsPhoneUITestChapterRouteSamples",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge",
+        ])
+        let stop2: XCUIElement = app.descendants(matching: .any)["chapter.route.stop.2"].firstMatch
+        for _ in 0..<8 where !(stop2.exists && stop2.isHittable) {
+            app.swipeUp(velocity: .slow)
+            settle(0.4)
+        }
+        XCTAssertTrue(stop2.isHittable, "Could not bring the route card's second stop into view")
+        // The first tap selects the stop, the second goes to its day.
+        stop2.tap()
+        settle(0.5)
+        stop2.tap()
+        settle(2)
+
+        expect("chapter.bar.title", "The jump should collapse the top bar")
+        let heading: XCUIElement = app.descendants(matching: .any)
+            .matching(identifier: "chapter.day")
+            .staticTexts
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "2月3日"))
+            .firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: timeout), "The jump did not bring 2月3日 into view")
+        let topBarBottom: CGFloat = collapsedTopBarBottom()
+        XCTAssertGreaterThanOrEqual(heading.frame.minY, topBarBottom, "The top bar covers the day heading (dayMinY=\(heading.frame.minY), topBarBottom=\(topBarBottom))")
+        XCTAssertLessThan(heading.frame.minY, topBarBottom + 60, "The jump stopped short of the day (dayMinY=\(heading.frame.minY))")
+    }
+
+    /// The bar reaches 10 pt below its buttons.
+    private func collapsedTopBarBottom() -> CGFloat {
+        app.descendants(matching: .any)["chapter.back"].firstMatch.frame.maxY + 10
     }
 
     /// PS-6: Partner reading a received shared chapter sees her private alias on the cover,
