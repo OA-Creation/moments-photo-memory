@@ -41,6 +41,10 @@ public struct AIStreamReader: Sendable {
     private let endpoint: AIEndpoint
     /// Lines that are no events: a service that answered in one piece.
     private var plain = ""
+    /// Inside a `<think>` some models write into their text.
+    private var isThinking = false
+    /// The end of the text so far, when it may be the start of a tag.
+    private var held = ""
 
     public init(endpoint: AIEndpoint) {
         self.endpoint = endpoint
@@ -55,8 +59,9 @@ public struct AIStreamReader: Sendable {
         }
         let data = Data(line.dropFirst(5).trimmingCharacters(in: .whitespaces).utf8)
         guard let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return "" }
-        if event["error"] is [String: Any] || event["type"] as? String == "error" { throw failure(event, data) }
-        let text = try endpoint.style == .anthropic ? anthropic(event) : openAI(event)
+        let said = event["error"]
+        if said is [String: Any] || said is String || event["type"] as? String == "error" { throw failure(event, data) }
+        let text = withoutThinking(try endpoint.style == .anthropic ? anthropic(event) : openAI(event))
         if !text.isEmpty { hasText = true }
         return text
     }
@@ -64,10 +69,12 @@ public struct AIStreamReader: Sendable {
     /// The end of the lines. An answer that came in one piece, from a
     /// service that does not stream, is returned whole.
     public mutating func close() throws -> String {
-        guard end == nil else { return "" }
-        guard !hasText, !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        // What was held back for a tag that never came.
+        defer { held = "" }
+        guard end == nil else { return isThinking ? "" : held }
+        guard !hasText, held.isEmpty, !isThinking, !plain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             end = .cut
-            return ""
+            return isThinking ? "" : held
         }
         let body = Data(plain.utf8)
         let text = try AIService.text(status: 200, body: body, endpoint: endpoint)
@@ -101,8 +108,34 @@ public struct AIStreamReader: Sendable {
     private mutating func openAI(_ event: [String: Any]) throws -> String {
         count(event["usage"])
         guard let choice = (event["choices"] as? [[String: Any]])?.first else { return "" }
+        let delta = choice["delta"] as? [String: Any]
+        // A refusal has a field of its own, and ends with a plain "stop".
+        if let refusal = delta?["refusal"] as? String, !refusal.isEmpty { throw AIFailure(.refused, status: 200, model: endpoint.model) }
         try stop(choice["finish_reason"] as? String)
-        return (choice["delta"] as? [String: Any])?["content"] as? String ?? ""
+        return delta?["content"] as? String ?? ""
+    }
+
+    /// Leaves out what stands between `<think>` and `</think>`, as
+    /// `AIReasoning.stripThinkTags` does for a whole answer. A tag can come
+    /// in pieces, so an end that may be the start of one waits for the next.
+    private mutating func withoutThinking(_ piece: String) -> String {
+        guard !piece.isEmpty else { return "" }
+        var rest = held + piece
+        var text = ""
+        held = ""
+        while true {
+            let tag = isThinking ? "</think>" : "<think>"
+            if let found = rest.range(of: tag, options: .caseInsensitive) {
+                if !isThinking { text += rest[..<found.lowerBound] }
+                rest = String(rest[found.upperBound...])
+                isThinking.toggle()
+                continue
+            }
+            let lowered = rest.lowercased()
+            let length = (1..<tag.count).last { lowered.hasSuffix(tag.prefix($0)) } ?? 0
+            held = String(rest.suffix(length))
+            return isThinking ? text : text + rest.dropLast(length)
+        }
     }
 
     private mutating func stop(_ reason: String?) throws {
@@ -124,10 +157,11 @@ public struct AIStreamReader: Sendable {
     }
 
     /// An error told in mid-answer has no status of its own: Anthropic
-    /// names its kind, and the words say the rest.
+    /// names its kind, some services give the status as a number, and for
+    /// the others the words are read, as for an error answered with 200.
     private func failure(_ event: [String: Any], _ data: Data) -> AIFailure {
         let error = event["error"] as? [String: Any]
-        let status: Int
+        let status: Int?
         switch error?["type"] as? String {
         case "overloaded_error": status = 529
         case "rate_limit_error": status = 429
@@ -135,7 +169,13 @@ public struct AIStreamReader: Sendable {
         case "billing_error": status = 402
         case "permission_error": status = 403
         case "invalid_request_error": status = 400
-        default: status = (error?["code"] as? NSNumber)?.intValue ?? 500
+        case "api_error": status = 500
+        default: status = (error?["code"] as? NSNumber).map(\.intValue).flatMap { (400..<600).contains($0) ? $0 : nil }
+        }
+        guard let status else {
+            var failure = AIService.unreadable(event, body: data, status: 200, endpoint: endpoint)
+            if failure.kind == .badAnswer { failure.kind = .serverError }
+            return failure
         }
         return AIFailure.http(status: status, body: data, model: endpoint.model, key: endpoint.apiKey)
     }
@@ -164,20 +204,26 @@ extension AIService {
         of endpoint: AIEndpoint,
         open: (URLRequest) async throws -> AIStreamedReply,
         used: (AIUsage) -> Void = { _ in },
+        now: () -> Date = { Date() },
         text: (String) throws -> Void
     ) async throws -> AIStreamReader.End {
-        let asked = Date()
+        // The wait before a failure counts from the last sign of life: an
+        // answer rightly takes minutes.
+        var heard = now()
         var reader = AIStreamReader(endpoint: endpoint)
         defer { used(reader.usage) }
         do {
             let reply = try await open(request)
+            heard = now()
             guard (200..<300).contains(reply.status) else {
                 var body = ""
                 for try await line in reply.lines where body.utf8.count < 100_000 { body += line + "\n" }
+                try Task.checkCancellation()
                 throw AIFailure.http(status: reply.status, headers: reply.headers, body: Data(body.utf8), model: endpoint.model, key: endpoint.apiKey)
             }
             for try await line in reply.lines {
                 try Task.checkCancellation()
+                heard = now()
                 let piece = try reader.read(line)
                 if !piece.isEmpty { try text(piece) }
             }
@@ -189,7 +235,7 @@ extension AIService {
         } catch let failure as AIFailure {
             throw failure
         } catch {
-            throw try AIFailure.reading(error, waited: Date().timeIntervalSince(asked).rounded(.down))
+            throw try AIFailure.reading(error, waited: now().timeIntervalSince(heard).rounded(.down))
         }
     }
 }
