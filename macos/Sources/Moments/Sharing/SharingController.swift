@@ -1799,16 +1799,9 @@ final class SharingController {
     }
 
     private func noteZoneReads(of engine: CloudSyncEngine) async {
-        var next = SharedZoneReads()
-        for (zoneID, kind) in await engine.registeredZoneKinds where kind.space == .shared || kind.space == .circle {
-            next.wanted.insert(zoneID)
-            if await engine.isZoneComplete(zoneID: zoneID) { next.read.insert(zoneID) }
-        }
+        let reads: SharedZoneReads = await engine.sharedZoneReads
         guard privateEngine === engine || sharedEngine === engine else { return }
-        // A zone counts as incomplete again while the next fetch runs; what
-        // was read stays read.
-        next.read.formUnion(zoneReads[engine.contextID]?.read ?? [])
-        if zoneReads[engine.contextID] != next { zoneReads[engine.contextID] = next }
+        if zoneReads[engine.contextID] != reads { zoneReads[engine.contextID] = reads }
     }
 
     func isShared(tripID: String) -> Bool {

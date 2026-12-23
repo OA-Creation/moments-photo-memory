@@ -31,24 +31,21 @@ struct DailySentPhotos {
 
         let sources = Set(seen.values)
         guard !sources.contains("") else { return nil }
-        var found: Set<String> = []
-        for source in sources {
-            guard let ids = Self.libraryPhotoIDs(from: source, in: context), !ids.isEmpty else { return nil }
-            found.formUnion(ids)
-        }
-        return found
+        return try? Self.libraryPhotoIDs(from: sources, in: context)
     }
 
-    /// A photo sent from the library is named by its library ID, one sent
-    /// from Recent by its ID in Apple Photos. The copy that keeping a post
-    /// in a chapter made does not count: the photo itself can be in the
-    /// library as well, unrecognized.
-    private static func libraryPhotoIDs(from source: String, in context: ModelContext) -> [String]? {
-        let byID = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == source })
-        guard let direct = try? context.fetch(byID) else { return nil }
-        if !direct.isEmpty { return direct.map(\.id) }
-        let byPhotosID = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.photosLocalIdentifier == source })
-        guard let matches = try? context.fetch(byPhotosID) else { return nil }
-        return matches.filter { $0.dailySourceJSON == nil }.map(\.id)
+    /// The photos the sources name, or nil when one of them names none. A
+    /// photo sent from the library is named by its library ID, one sent from
+    /// Recent by its ID in Apple Photos. The copy that keeping a post in a
+    /// chapter made does not count: the photo itself can be in the library as
+    /// well, unrecognized.
+    private static func libraryPhotoIDs(from sources: Set<String>, in context: ModelContext) throws -> Set<String>? {
+        let byID = Set(try ChunkedFetch.itemsOrThrow(withIDs: sources, context: context).map(\.id))
+        let rest: Set<String> = sources.subtracting(byID)
+        let byPhotosID: [MediaItem] = try ChunkedFetch
+            .photosItemsOrThrow(withLocalIdentifiers: rest, onlyPhotosSource: false, context: context)
+            .filter { $0.dailySourceJSON == nil }
+        guard rest.isSubset(of: Set(byPhotosID.compactMap(\.photosLocalIdentifier))) else { return nil }
+        return byID.union(byPhotosID.map(\.id))
     }
 }

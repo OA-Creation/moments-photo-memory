@@ -3090,7 +3090,9 @@ struct WritingPage: View {
         let chapterID: String? = photo.tripID ?? shelf.chapterID(containingPhoto: photo.id)
         let isChapterShared: Bool = status.isShareStateSettled
             && chapterID.map { shelf.sharedChapterIDs?.contains($0) ?? true } == true
-        let inZone: Bool? = status.sharedZoneHolds(photoIDs: [photo.id, targetID], isChapterShared: isChapterShared)
+        // With the partner's copy of the same photo, which is folded into it.
+        let copies = Set([photo.id, targetID] + shelf.foldedPhotoIDs(for: photo.id))
+        let inZone: Bool? = status.sharedZoneHolds(photoIDs: copies, isChapterShared: isChapterShared)
         let audience: PhotoAudience?
         if isWriting {
             audience = PhotoAudience.whileWriting(
