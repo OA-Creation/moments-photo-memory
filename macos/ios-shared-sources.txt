@@ -51,7 +51,7 @@ Design/WaitingLine.swift
 Diagnostics/MomentsLog.swift
 Diagnostics/SaveProblems.swift
 
-# Drawn films
+DrawnFilm/DrawnFilmGathering.swift
 DrawnFilm/DrawnFilmStage.swift
 
 # Export
