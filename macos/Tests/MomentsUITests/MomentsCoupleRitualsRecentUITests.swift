@@ -160,6 +160,88 @@ final class MomentsCoupleRitualsRecentUITests: XCTestCase {
         app.terminate()
     }
 
+    /// "About a chapter": none at first, chosen from the drop-down, kept when the letter is
+    /// retracted, taken back; an opened letter leads to its chapter. In the smallest window.
+    func testALetterCanBeAboutAChapterAndOpensItWhenRead() {
+        let app = launchRecent(
+            language: "zh-Hans", locale: "zh_CN",
+            extraArguments: ["-MomentsCoupleRituals", "YES", "-MomentsUITestCoupleRitualsSeed", "-MomentsUITestSmallWindow"]
+        )
+        func press(_ id: String) {
+            let part = element(app, id)
+            XCTAssertTrue(part.waitForExistence(timeout: timeout), "Missing \(id)")
+            part.click()
+        }
+        func chosen() -> String {
+            let row = element(app, "capsule.seal.chapter")
+            XCTAssertTrue(row.waitForExistence(timeout: timeout), "The chapter row is missing")
+            return row.value as? String ?? ""
+        }
+        openCapsuleList(app)
+        press("recent.capsule.retract.seed-sealed")
+        XCTAssertEqual(chosen(), "不选")
+        press("capsule.seal.chapter")
+        let menu = element(app, "capsule.chapter.menu")
+        XCTAssertTrue(menu.waitForExistence(timeout: timeout))
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(waitUntilGone(menu, timeout: 6), "Esc must close the drop-down")
+        XCTAssertFalse(waitUntilGone(element(app, "capsule.seal.text"), timeout: 1), "Esc must not close the letter with the drop-down")
+        press("capsule.seal.chapter")
+        press("capsule.chapter.option.journeyB")
+        XCTAssertTrue(waitUntilGone(element(app, "capsule.chapter.menu"), timeout: 6))
+        XCTAssertFalse(["", "不选"].contains(chosen()), "The chosen chapter is not shown")
+        let window = app.windows.firstMatch.frame
+        XCTAssertTrue(window.contains(element(app, "capsule.seal.confirm").frame), "Seal must fit inside the 900x600 window")
+        capture(app, "letter-chapter-mac-M3-900x600")
+        press("capsule.seal.confirm")
+
+        press("recent.capsule.retract.seed-sealed")
+        XCTAssertNotEqual(chosen(), "不选", "Retracting lost the chapter")
+        press("capsule.seal.chapter")
+        press("capsule.chapter.none")
+        XCTAssertTrue(waitUntilGone(element(app, "capsule.chapter.menu"), timeout: 6))
+        XCTAssertEqual(chosen(), "不选")
+        press("capsule.seal.confirm")
+
+        press("recent.capsule.open.seed-due")
+        press("capsule.read.openChapter")
+        XCTAssertTrue(waitUntilGone(element(app, "capsules.list.sheet"), timeout: 6), "The list must close with the letter")
+        XCTAssertTrue(waitUntilGone(element(app, "recent.page"), timeout: 6), "The letter did not open its chapter")
+        app.terminate()
+    }
+
+    /// "Other Chapters…" puts the keyboard in its search field: typing right away
+    /// searches and leaves the letter's title alone, and Esc closes only the drop-down.
+    func testOtherChaptersSearchTakesTheKeyboardFromTheLetter() {
+        let app = launchRecent(
+            language: "zh-Hans", locale: "zh_CN",
+            extraArguments: ["-MomentsCoupleRituals", "YES", "-MomentsUITestCoupleRitualsSeed", "-MomentsUITestChapters", "8"]
+        )
+        openCapsuleList(app)
+        for id in ["recent.capsule.retract.seed-sealed", "capsule.seal.title", "capsule.seal.chapter", "capsule.chapter.others"] {
+            let part = element(app, id)
+            XCTAssertTrue(part.waitForExistence(timeout: timeout), "Missing \(id)")
+            part.click()
+        }
+        let search = element(app, "capsule.chapter.search")
+        XCTAssertTrue(search.waitForExistence(timeout: timeout), "The search field is missing")
+        Thread.sleep(forTimeInterval: 0.5)
+        app.typeText("journeyB")
+        XCTAssertEqual(search.value as? String, "journeyB", "Typing must go into the search field")
+        XCTAssertEqual(element(app, "capsule.seal.title").value as? String, "Next Year Note", "Typing must not change the letter's title")
+        XCTAssertTrue(element(app, "capsule.chapter.option.journeyB").waitForExistence(timeout: timeout))
+        capture(app, "letter-chapter-mac-search")
+
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(waitUntilGone(element(app, "capsule.chapter.menu"), timeout: 6), "Esc must close the drop-down")
+        XCTAssertFalse(waitUntilGone(element(app, "capsule.seal.text"), timeout: 1), "Esc must not close the letter with the drop-down")
+        let title = element(app, "capsule.seal.title")
+        title.click()
+        app.typeText("2")
+        XCTAssertTrue((title.value as? String ?? "").contains("2"), "The letter must take the keyboard again")
+        app.terminate()
+    }
+
     func testRecentDaysCapsuleFitsSmallWindowInEnglish() {
         let app = launchRecent(
             language: "en",

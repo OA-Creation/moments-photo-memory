@@ -1453,9 +1453,42 @@ extension MomentsApp {
             ))
         }
 
+        // `-MomentsUITestMacDailyFeedShapes`: an own portrait photo without
+        // words, and a partner photo with more replies than a card shows.
+        let portraitID = "demo-daily-own-portrait", talkativeID = "demo-daily-partner-replies"
+        let seedsShapes = ProcessInfo.processInfo.arguments.contains("-MomentsUITestMacDailyFeedShapes")
+        if seedsShapes, !existingMoments.contains(portraitID) {
+            let posted = now.addingTimeInterval(-60)
+            context.insert(DailyMoment(
+                id: portraitID, circleID: SyncModelCoding.coupleCircleID, authorAccountID: MomentsAccount.localID,
+                captureDate: posted, createdAt: posted, updatedAt: posted, mediaKind: .photo, placeName: "Demo harbor", remarkText: ""
+            ))
+            context.insert(DailyMoment(
+                id: talkativeID, circleID: SyncModelCoding.coupleCircleID, authorAccountID: "partner-synthetic", authorDisplayName: "Lina",
+                captureDate: posted, createdAt: posted.addingTimeInterval(-60), updatedAt: posted, mediaKind: .photo,
+                placeName: "München", remarkText: "Demo walk along the river."
+            ))
+            for index in 1...8 {
+                let at = posted.addingTimeInterval(Double(index))
+                context.insert(DailyReply(
+                    id: "demo-daily-reply-many-\(index)", dailyMomentID: talkativeID, authorAccountID: "partner-synthetic", authorDisplayName: "Lina",
+                    text: "Demo reply \(index): a synthetic sentence long enough to wrap onto a second line beside the photo.", createdAt: at, updatedAt: at
+                ))
+            }
+        }
+
         try context.save()
 
         if let previews = SharedPreviewFiles.standard {
+            if seedsShapes {
+                for (momentID, width, height) in [(portraitID, 480, 640), (talkativeID, 640, 480)] {
+                    let key = SharedPreview.dailyMomentPreviewKey(momentID: momentID)
+                    if previews.data(mediaID: key) == nil,
+                       let data = Self.makeSyntheticDailyPreviewJPEG(r: 0.70, g: 0.76, b: 0.84, width: width, height: height) {
+                        _ = try? previews.write(data, mediaID: key)
+                    }
+                }
+            }
             let palette: [(String, (CGFloat, CGFloat, CGFloat))] = [
                 (partnerMomentID, (0.86, 0.72, 0.62)),
                 (DemoSeeder.demoOwnDailyMomentID, (0.72, 0.80, 0.76)),
@@ -1471,8 +1504,7 @@ extension MomentsApp {
         }
     }
 
-    private static func makeSyntheticDailyPreviewJPEG(r: CGFloat, g: CGFloat, b: CGFloat) -> Data? {
-        let width = 320, height = 240
+    private static func makeSyntheticDailyPreviewJPEG(r: CGFloat, g: CGFloat, b: CGFloat, width: Int = 320, height: Int = 240) -> Data? {
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(
                   data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -1483,9 +1515,9 @@ extension MomentsApp {
         ctx.setFillColor(red: r * 0.72, green: g * 0.72, blue: b * 0.72, alpha: 1)
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height / 3))
         ctx.setFillColor(red: 0.98, green: 0.95, blue: 0.90, alpha: 0.9)
-        ctx.fillEllipse(in: CGRect(x: 118, y: 92, width: 84, height: 84))
+        ctx.fillEllipse(in: CGRect(x: width / 2 - 42, y: height / 2 - 28, width: 84, height: 84))
         guard let cgImage = ctx.makeImage() else { return nil }
-        return SharedPreview.render(cgImage, maxPixelSize: 480, stripMetadata: true)?.data
+        return SharedPreview.render(cgImage, maxPixelSize: max(480, width, height), stripMetadata: true)?.data
     }
     #endif
 }

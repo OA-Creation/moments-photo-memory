@@ -277,6 +277,9 @@ final class PhoneActions {
     @ObservationIgnored private let autosaveDelay: Duration
     @ObservationIgnored private let commentDraftsDefaults: UserDefaults?
     @ObservationIgnored private let onLocalSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void
+    /// The person kept or cleared words given back by `giveBackUnsentWords`,
+    /// so the unsent daily drafts holding them can go.
+    @ObservationIgnored var onUnsentWordsSettled: (Set<String>) -> Void = { _ in }
     @ObservationIgnored private let voiceAudioStore: VoiceAudioStore
     @ObservationIgnored private let voiceRecorder: VoiceRecorder
     @ObservationIgnored private let voicePlayer: VoicePlayer
@@ -295,6 +298,10 @@ final class PhoneActions {
     @ObservationIgnored private var writingSessions: [String: WritingSession] = [:]
     @ObservationIgnored private var contextSaveGeneration = 0
     @ObservationIgnored private var mediaSaveGeneration = 0
+    /// Moves with each save that may change the memories, comments or voice
+    /// memories Recent lists. Other saves (a favorite, a read mark, a draft)
+    /// leave it, so they do not read the whole library again.
+    @ObservationIgnored private var activitySaveGeneration = 0
     @ObservationIgnored private var nonMediaLocalSaveDepth = 0
     /// Tracks re-entrant `saveNonMediaLocally()` depth while saving favorites so
     /// our own `ModelContext.didSave` notification does not double-flush while
@@ -414,6 +421,8 @@ final class PhoneActions {
         var intermediateRevisionIDs: [String] = []
         /// Suppresses intermediate autosaves/background commits while answering a sealed blind box.
         var deferAutosave = false
+        /// Unsent daily drafts whose words were given back to this sitting.
+        var unsentDraftIDs: Set<String> = []
         var saveTask: Task<Void, Never>?
     }
 
@@ -460,6 +469,7 @@ final class PhoneActions {
         let capsuleEntityName = String(describing: TimeCapsule.self)
         let stampEntityName = String(describing: MemoryStamp.self)
         let voiceEntityName = String(describing: VoiceMemory.self)
+        let activityEntityNames: Set<String> = [String(describing: Memory.self), String(describing: Comment.self), voiceEntityName]
         contextSaveObserver = NotificationCenter.default.addObserver(
             forName: ModelContext.didSave,
             object: nil,
@@ -476,6 +486,7 @@ final class PhoneActions {
             let touchesCapsules = !changes.isKnown || changes.touchedEntities.contains(capsuleEntityName)
             let touchesStamps: Bool = !changes.isKnown || changes.touchedEntities.contains(stampEntityName)
             let touchesVoice: Bool = !changes.isKnown || changes.touchedEntities.contains(voiceEntityName)
+            let touchesActivity: Bool = !changes.isKnown || !changes.touchedEntities.isDisjoint(with: activityEntityNames)
             let hasInsertedOrDeletedMedia: Bool = !changes.isKnown
                 || changes.inserted.contains(where: { $0.entityName == mediaEntityName })
                 || changes.deleted.contains(where: { $0.entityName == mediaEntityName })
@@ -483,6 +494,7 @@ final class PhoneActions {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.contextSaveGeneration &+= 1
+                    if touchesActivity { self.activitySaveGeneration &+= 1 }
                     if touchesCapsules { self.capsuleRevision &+= 1 }
                     if touchesStamps && self.nonMediaLocalSaveDepth == 0 { self.stampsRevision &+= 1 }
                     if touchesVoice && self.nonMediaLocalSaveDepth == 0 { self.voiceRevision &+= 1 }
@@ -501,6 +513,7 @@ final class PhoneActions {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.contextSaveGeneration &+= 1
+                    if touchesActivity { self.activitySaveGeneration &+= 1 }
                     if touchesCapsules { self.capsuleRevision &+= 1 }
                     if touchesStamps { self.stampsRevision &+= 1 }
                     if touchesVoice { self.voiceRevision &+= 1 }
@@ -882,7 +895,9 @@ final class PhoneActions {
                     }
                 }
                 memory.text = initial.text
-                memory.updatedAt = initial.updatedAt
+                // Taking a remark back is a change too: with the old time, the
+                // Mac would take it for an older copy and keep the remark.
+                memory.updatedAt = .now
                 memory.revision = initial.revision
                 savedKeys.insert(SyncRecordKey(.memory, memory.id))
             }
@@ -901,17 +916,28 @@ final class PhoneActions {
         }
     }
 
-    /// Restores a daily-sent remark into an active writing draft on Undo without
-    /// scheduling an immediate chapter SwiftData commit.
-    func restoreDraftForDailyUndo(_ text: String, for photoID: String) {
-        if writingSessions[photoID] == nil {
-            beginWriting(for: photoID)
+    /// Puts the words of daily sends that never went out back into the open
+    /// writing box. They count as untouched: leaving without editing saves
+    /// nothing, because words meant for a friend circle must not slip into a
+    /// chapter the partner reads. They come back the next time. Words the box
+    /// holds already are noted too, so sending or keeping them settles them.
+    func giveBackUnsentWords(_ unsent: [(id: String, text: String)], for photoID: String) {
+        guard let session = writingSessions[photoID], !session.wasEdited, session.unsentDraftIDs.isEmpty,
+              memoryDrafts[photoID] == nil else { return }
+        writingSessions[photoID]?.unsentDraftIDs = Set(unsent.map(\.id))
+        if let draft = UnsentDailyWords.draft(saved: session.textAtStart, unsent: unsent.map(\.text)) {
+            memoryDrafts[photoID] = draft
         }
-        writingSessions[photoID]?.saveTask?.cancel()
-        writingSessions[photoID]?.saveTask = nil
-        memoryDrafts[photoID] = text
+    }
+
+    /// The person tapped the checkmark on words given back: saves them on
+    /// leaving although nothing was typed.
+    func keepUnsentWords(for photoID: String) {
+        guard !unsentDraftIDs(for: photoID).isEmpty else { return }
         writingSessions[photoID]?.wasEdited = true
     }
+
+    func unsentDraftIDs(for photoID: String) -> Set<String> { writingSessions[photoID]?.unsentDraftIDs ?? [] }
 
     /// Updates the in-progress draft and schedules a debounced save unless `deferAutosave` is true.
     func updateDraft(_ text: String, for photoID: String, deferAutosave: Bool = false) {
@@ -944,6 +970,7 @@ final class PhoneActions {
         let result: DraftPersistResult = persistDraft(for: photoID, clearDraftOnSuccess: false)
         if result == .saved {
             writingSessions[photoID]?.didPersistIntermediateDraft = true
+            if !session.unsentDraftIDs.isEmpty { onUnsentWordsSettled(session.unsentDraftIDs) }
             draftSavedCount[photoID, default: 0] += 1
         }
         return result != .failed
@@ -993,6 +1020,8 @@ final class PhoneActions {
     @discardableResult
     func commitForBackground(for photoID: String) -> Bool {
         if writingSessions[photoID]?.deferAutosave == true { return true }
+        // Untouched words given back stay in the box while the page is open.
+        if let session = writingSessions[photoID], !session.wasEdited, !session.unsentDraftIDs.isEmpty { return true }
         let saved: Bool = leaveWriting(for: photoID)
         guard isOrganizingMemory(for: photoID) else { return saved }
         var taskID: UIBackgroundTaskIdentifier = .invalid
@@ -1031,6 +1060,11 @@ final class PhoneActions {
         guard let session = writingSessions[photoID] else {
             pendingSealedPhotoIDs.remove(photoID)
             return true
+        }
+        defer {
+            if writingSessions[photoID] == nil, session.wasEdited, !session.unsentDraftIDs.isEmpty {
+                onUnsentWordsSettled(session.unsentDraftIDs)
+            }
         }
         let before: String = session.textAtStart
         let text: String = memoryDrafts[photoID] ?? before
@@ -1316,7 +1350,7 @@ final class PhoneActions {
         let key = CommentsCacheKey(
             commentsRevision: commentsRevision,
             writtenTextRevision: store.writtenTextRevision,
-            saveGeneration: contextSaveGeneration
+            saveGeneration: activitySaveGeneration
         )
         if cachedCommentsKey == key {
             return cachedCommentsByMemoryID
@@ -1342,7 +1376,7 @@ final class PhoneActions {
         let key = MemoryDatesCacheKey(
             writtenTextRevision: store.writtenTextRevision,
             chapterSourcesRevision: store.chapterSourcesRevision,
-            saveGeneration: contextSaveGeneration
+            saveGeneration: activitySaveGeneration
         )
         if cachedMemoryDatesKey == key {
             return cachedMemoryDates
@@ -1492,17 +1526,22 @@ final class PhoneActions {
 
     /// Adds a local comment under `memoryID` (optionally replying to
     /// `parentCommentID`). Returns the saved comment, or nil when the text is
-    /// blank, the memory does not exist, or saving failed.
+    /// blank, the memory does not exist, or saving failed. A line written on
+    /// a notification brings the `id` it was given before the app opened and
+    /// leaves the draft under that comment alone.
     @discardableResult
     func addComment(
         _ text: String,
         to memoryID: String,
         replyingTo parentCommentID: String? = nil,
+        id: String = UUID().uuidString,
+        clearsDraft: Bool = true,
         now: Date = .now
     ) -> PhoneComment? {
         let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, memoryExists(id: memoryID) else { return nil }
         let comment = Comment(
+            id: id,
             memoryID: memoryID,
             parentCommentID: parentCommentID,
             text: trimmed,
@@ -1516,8 +1555,10 @@ final class PhoneActions {
             return nil
         }
         onLocalSave([SyncRecordKey(.comment, comment.id)], [])
-        commentDrafts.removeValue(forKey: Self.commentDraftKey(memoryID: memoryID, parentCommentID: parentCommentID))
-        persistCommentDrafts()
+        if clearsDraft {
+            commentDrafts.removeValue(forKey: Self.commentDraftKey(memoryID: memoryID, parentCommentID: parentCommentID))
+            persistCommentDrafts()
+        }
         commentsRevision &+= 1
         return PhoneComment(comment)
     }
@@ -1797,7 +1838,7 @@ final class PhoneActions {
             commentsRevision: commentsRevision,
             writtenTextRevision: store.writtenTextRevision,
             chapterSourcesRevision: store.chapterSourcesRevision,
-            saveGeneration: contextSaveGeneration
+            saveGeneration: activitySaveGeneration
         )
     }
 
@@ -1848,6 +1889,13 @@ final class PhoneActions {
             photosLocalIdentifier: item.photosLocalIdentifier,
             photosCloudIdentifier: item.photosCloudIdentifier
         )
+    }
+
+    /// The chapter the photo says it is in, also when this phone does not have
+    /// that chapter.
+    func storedChapterID(ofPhoto photoID: String) -> String? {
+        _ = store.chapterSourcesRevision
+        return liveItem(id: photoID)?.tripID
     }
 
     /// Resolves a local Apple Photos `localIdentifier` on this iPhone for
@@ -2296,7 +2344,7 @@ final class PhoneActions {
     func voiceRecordsByPhotoID() -> [String: [PhoneVoiceRecord]] {
         guard isVoiceMemoriesEnabled else { return [:] }
         _ = voiceRevision; _ = store.writtenTextRevision
-        let key = VoiceCacheKey(voiceRevision: voiceRevision, writtenTextRevision: store.writtenTextRevision, saveGeneration: contextSaveGeneration)
+        let key = VoiceCacheKey(voiceRevision: voiceRevision, writtenTextRevision: store.writtenTextRevision, saveGeneration: activitySaveGeneration)
         if cachedVoiceKey == key { return cachedVoiceRecordsByPhotoID }
         let rows = (try? context.fetch(FetchDescriptor<VoiceMemory>(sortBy: [SortDescriptor(\VoiceMemory.createdAt), SortDescriptor(\VoiceMemory.id)]))) ?? []
         var grouped: [String: [PhoneVoiceRecord]] = [:]

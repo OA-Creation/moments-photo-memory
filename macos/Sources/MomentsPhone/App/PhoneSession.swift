@@ -51,6 +51,12 @@ final class PhoneSession {
     private var library: PhoneLibrary?
     private var defaults: UserDefaults = .standard
     var shareInbox: ShareExtensionInbox?
+    /// Lines written on notifications, waiting for the library; nil for an
+    /// in-memory library.
+    var notificationReplies: NotificationReplyInbox?
+    /// The account mark the open library carries, if any.
+    var libraryOwner: String? { library?.owner }
+    var isOffline: Bool { network?.isOnline == false }
     private var inboxLibraryGeneration: String?
     private var inboxNeedsAccountConfirmation = false
     private var sharePreviews: SharedPreviewFiles?
@@ -147,7 +153,7 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
-            container: container, shelf: shelf, status: status, sharing: sharing,
+            library: store, container: container, shelf: shelf, actions: actions, status: status, sharing: sharing,
             previews: dailyPreviews, pendingStoreURL: dailySendPendingStoreURL,
             defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
@@ -215,7 +221,7 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
-            container: container, shelf: shelf, status: status, sharing: sharing,
+            library: store, container: container, shelf: shelf, actions: actions, status: status, sharing: sharing,
             previews: dailyPreviews, pendingStoreURL: dailySendPendingStoreURL,
             defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
@@ -267,7 +273,7 @@ final class PhoneSession {
     }
 
     private static func makeDailyStore(
-        container: ModelContainer, shelf: ChapterShelf, status: PhoneStatus, sharing: SharingController?,
+        library: LibraryStore, container: ModelContainer, shelf: ChapterShelf, actions: PhoneActions, status: PhoneStatus, sharing: SharingController?,
         previews: SharedPreviewFiles?, pendingStoreURL: URL? = nil, defaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in }
@@ -282,6 +288,7 @@ final class PhoneSession {
             isAccountLocked: { [weak status] in status?.connection == .otherAccount },
             onLocalSave: onLocalSave
         )
+        store.dailyMomentRevision = { [weak library] in library?.dailyMomentRevision ?? 0 }
         store.quickSend = PhoneDailyQuickSend(
             container: container, sharing: sharing, previews: previews,
             pendingStoreURL: pendingStoreURL,
@@ -289,6 +296,7 @@ final class PhoneSession {
             dailyCirclesEnabled: dailyCirclesEnabled,
             onMomentsChanged: { [weak store] in store?.refresh() }
         )
+        actions.onUnsentWordsSettled = { [weak store] in store?.quickSend?.discardUnsentWords(draftIDs: $0) }
         return store
     }
 
@@ -451,6 +459,7 @@ final class PhoneSession {
         #endif
         session.library = library
         session.defaults = defaults
+        session.notificationReplies = NotificationReplyInbox(library: library)
         session.shareInbox = inbox
         if inbox != nil {
             sharing.onInboxVerification = { [weak session] token in
@@ -1841,6 +1850,8 @@ final class PhoneApp {
                     self?.pendingInvitation = nil
                     session.acceptInvitation(invitation)
                 }
+                // What an earlier launch was stopped over.
+                Task { await session.fileNotificationReplies() }
             } catch {
                 MomentsLog.error(.app, "phone-store-unavailable", error: error)
                 self?.lastOpenErrorCode = DiagnosticSanitizer.errorChain(of: error)
@@ -1887,6 +1898,7 @@ final class PhoneApp {
     func cameToFront() async {
         await reopenIfFailed()
         await session?.drainShareInbox()
+        await session?.fileNotificationReplies()
         await session?.sharing?.appBecameActive()
         if !launch.isUnitTestHost, let session {
             session.requestWidgetSnapshotRefresh()

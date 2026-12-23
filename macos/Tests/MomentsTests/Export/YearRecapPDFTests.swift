@@ -104,6 +104,63 @@ final class YearRecapPDFTests: XCTestCase {
         XCTAssertFalse(current.automaticIDs.contains(removed))
     }
 
+    func testPageEditsStayInTheirMonthAndNeverShowHiddenWords() throws {
+        let moments = (1...8).map { RecapMomentInput(id: "p\($0)", captureDate: fixedDate(2026, 3, $0)) }
+            + [RecapMomentInput(id: "april", captureDate: fixedDate(2026, 4, 2))]
+        let data = try makeData(moments: moments, photosByID: Dictionary(uniqueKeysWithValues: moments.map {
+            ($0.id, MemoryBookPhoto(id: $0.id, date: $0.captureDate, memories: [
+                .init(text: "own-\($0.id)", isOwn: true), .init(text: "partner-\($0.id)", isOwn: false),
+            ]))
+        }), sources: Dictionary(uniqueKeysWithValues: moments.map { ($0.id, syntheticSource(id: $0.id)) }))
+        var options = YearRecapPDFOptions()
+        options.scope = .monthlyOnly
+        func plan() -> YearRecapPDFPlan { MemoryBookPDF.yearRecapPlan(data: data, options: options, calendar: utcCalendar) }
+        func inside(_ plan: YearRecapPDFPlan) -> Set<String> { Set(plan.pages.dropFirst().flatMap(\.photoIDs)) }
+        let automatic = plan()
+        let shown = try XCTUnwrap(automatic.document.days.first?.photos.last?.id)
+        let spare = try XCTUnwrap(moments.first { !inside(automatic).contains($0.id) }?.id)
+
+        let month = try XCTUnwrap(automatic.document.days.first?.id)
+        XCTAssertEqual(Set(automatic.spares[month] ?? []), Set((1...8).map { "p\($0)" }).subtracting(automatic.pages.flatMap(\.photoIDs)))
+        func page(_ id: String, _ plan: YearRecapPDFPlan) throws -> AlbumPageInfo {
+            try XCTUnwrap(plan.pages.compactMap(\.album).first { $0.photoIDs.contains(id) })
+        }
+        let shownPage = try page(shown, automatic)
+        options.edits.swap(shown, for: spare, on: shownPage)
+        let swapped = plan()
+        XCTAssertFalse(swapped.spares[month]?.contains(spare) ?? true)
+        XCTAssertFalse(swapped.spares[month]?.contains(shown) ?? true)
+        XCTAssertEqual(inside(swapped), inside(automatic).subtracting([shown]).union([spare]))
+        XCTAssertEqual(swapped.standIns, [spare: shown])
+        XCTAssertEqual(try page(spare, swapped).originals, [spare: shown])
+        let text = swapped.pages.map(\.text).joined()
+        XCTAssertTrue(text.contains("own-\(spare)") && text.contains("partner-\(spare)"))
+        XCTAssertFalse(text.contains("own-\(shown)") || text.contains("partner-\(shown)"))
+        XCTAssertEqual(swapped.pages.count, automatic.pages.count)
+        // The photo put in as the cover too: the one it replaced stays out.
+        var withCover = options.edits
+        withCover.chooseCover(spare, automatic: swapped.automaticIDs, standIns: swapped.standIns)
+        options.edits = withCover
+        let covered = plan()
+        XCTAssertEqual(covered.pages.first?.photoIDs, [spare])
+        XCTAssertEqual(inside(covered), inside(swapped))
+        options.includesPartnerWriting = false
+        XCTAssertFalse(plan().pages.map(\.text).joined().contains("partner-"))
+        options.includesPartnerWriting = true
+
+        let page = try XCTUnwrap(swapped.pages.first { $0.photoIDs.contains(spare) && $0.album != nil }?.album)
+        options.edits.setWordless(true, on: page)
+        let quiet = plan().pages.map(\.text).joined()
+        for id in page.photoIDs { XCTAssertFalse(quiet.contains("own-\(id)") || quiet.contains("partner-\(id)")) }
+
+        // A photo of another month, or one already in the book, never stands in.
+        for other in ["april", try XCTUnwrap(automatic.document.days.first?.photos.first?.id)] {
+            options.edits = AnnualAlbumEdits()
+            options.edits.swap(shown, for: other, on: shownPage)
+            XCTAssertEqual(plan().pages.map(\.photoIDs), automatic.pages.map(\.photoIDs))
+        }
+    }
+
     func testAutomaticCoverSkipsMonthlyReserveInEitherMonthOrder() throws {
         for reserveMonth in [1, 2] {
             let reserve = RecapMomentInput(id: "reserve", captureDate: fixedDate(2026, reserveMonth, 1), hasOwnMemory: true)
@@ -195,9 +252,10 @@ final class YearRecapPDFTests: XCTestCase {
         XCTAssertEqual(monthPlan.document.days.map(\.id), ["month-2026-2", "month-2026-10"])
         XCTAssertTrue(monthPlan.pages.contains { page in page.pieces.contains { if case .routeMap = $0.content { return true }; return false } })
         assertPagesWithinBounds(monthPlan.pages, metrics: monthPlan.metrics)
-        let february = try XCTUnwrap(monthPlan.pages.firstIndex { $0.photoIDs.contains("feb-1") && $0.text.contains("February") })
+        let february = try XCTUnwrap(monthPlan.pages.firstIndex { $0.text.contains("February") })
         XCTAssertFalse(february.isMultiple(of: 2))
-        XCTAssertTrue(monthPlan.pages[february + 1].text.contains("October"))
+        XCTAssertEqual(monthPlan.pages[february + 1].photoIDs, ["feb-1"])
+        XCTAssertTrue(monthPlan.pages[february + 2].text.contains("October"))
 
         // Turning off footprints summary removes both chapterMemories and route map.
         var noFootprints = onlyMonths
@@ -269,12 +327,36 @@ final class YearRecapPDFTests: XCTestCase {
         XCTAssertGreaterThan(allMemA5.pageCount, curatedA5.pageCount)
         assertPagesWithinBounds(allMemA5.pages, metrics: allMemA5.metrics)
 
-        // Larger A4 pages fit more per page than A5 for the same content.
+        // Every month opens on a left page and a page takes up to four small
+        // photos on any paper, so A4 may need as many pages; it prints the
+        // photos larger.
         var allMemA4 = allMem
         allMemA4.pageSize = .a4
         let planA4 = MemoryBookPDF.yearRecapPlan(data: data, options: allMemA4, locale: Locale(identifier: "en_US"), calendar: utcCalendar)
-        XCTAssertLessThan(planA4.pageCount, allMemA5.pageCount)
+        XCTAssertLessThanOrEqual(planA4.pageCount, allMemA5.pageCount)
         assertPagesWithinBounds(planA4.pages, metrics: planA4.metrics)
+        func photoArea(_ plan: YearRecapPDFPlan) -> Double {
+            plan.pages.dropFirst().flatMap(\.pieces).reduce(0) { sum, piece in
+                if case .photo = piece.content { return sum + piece.frame.width * piece.frame.height }
+                return sum
+            }
+        }
+        XCTAssertGreaterThan(photoArea(planA4), photoArea(allMemA5))
+
+        // Words are the same size on both papers, so an A4 page holds more.
+        let day = fixedDate(2026, 6, 3)
+        let words = String(repeating: "We walked past the harbour market and stayed until dusk watching the ferries cross. ", count: 240)
+        let long = try makeData(
+            moments: [RecapMomentInput(id: "long", captureDate: day, localDayKey: "2026-06-03", hasOwnMemory: true, featuredMemoryText: "Harbour.")],
+            photosByID: ["long": MemoryBookPhoto(id: "long", date: day, memories: [MemoryBookMemory(text: words, isOwn: true)])],
+            sources: ["long": syntheticSource(id: "long", ratio: 1.5)]
+        )
+        let longA5 = MemoryBookPDF.yearRecapPlan(data: long, options: YearRecapPDFOptions(), locale: Locale(identifier: "en_US"), calendar: utcCalendar)
+        var a4Options = YearRecapPDFOptions()
+        a4Options.pageSize = .a4
+        let longA4 = MemoryBookPDF.yearRecapPlan(data: long, options: a4Options, locale: Locale(identifier: "en_US"), calendar: utcCalendar)
+        XCTAssertLessThan(longA4.pageCount, longA5.pageCount)
+        XCTAssertGreaterThan(longA4.pages.map(\.text.count).max() ?? 0, longA5.pages.map(\.text.count).max() ?? 0)
     }
 
     func testPagePlanWrapsLongMemoriesInGermanOnA5WithoutOverlap() throws {
@@ -396,6 +478,17 @@ final class YearRecapPDFTests: XCTestCase {
             XCTAssertTrue(error is CancellationError)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: cancelURL.path))
+
+        // A disk that fills up half way leaves the book saved before as it was.
+        do {
+            _ = try await MemoryBookPDF.PDFFile.$byteLimit.withValue(rawPDF.count / 2) {
+                try await MemoryBookPDF.exportYearRecap(a5Plan, sources: sources, to: a5URL, coverFocus: CoverFocus(x: 0.5, y: 0.5)) { _ in }
+            }
+            XCTFail("Expected a full disk")
+        } catch {
+            XCTAssertEqual((error as? POSIXError)?.code, .ENOSPC, "\(error)")
+        }
+        XCTAssertEqual(try Data(contentsOf: a5URL), rawPDF)
     }
 
     @MainActor
@@ -580,7 +673,8 @@ final class YearRecapPDFTests: XCTestCase {
         var photos: [String: MemoryBookPhoto] = [:]
         for i in 1...3 {
             let id = "frame-\(i)", date = fixedDate(2026, 4, i)
-            moments.append(.init(id: id, captureDate: date, isOwnFavorite: i == 1, isChapterCover: i == 1))
+            // Marked by both, it fills a page: sharp enough on the cover, not there.
+            moments.append(.init(id: id, captureDate: date, isOwnFavorite: i == 1, isPartnerFavorite: i == 1, isChapterCover: i == 1))
             sources[id] = syntheticSource(id: id, url: i == 1 ? small : large, ratio: i == 1 ? 0.72 : 1.5)
             photos[id] = MemoryBookPhoto(id: id, date: date)
         }
@@ -664,16 +758,26 @@ final class YearRecapPDFTests: XCTestCase {
         let data = try makeData(moments: [m1], photosByID: ["fp-1": photo], sources: ["fp-1": syntheticSource(id: "fp-1")])
 
         let withPartner = MemoryBookPDF.yearRecapPlan(data: data, options: YearRecapPDFOptions(), locale: Locale(identifier: "en_US"), calendar: utcCalendar)
-        let footprintsPageWith = try XCTUnwrap(withPartner.pages.first { $0.text.contains("Year Footprints") })
-        XCTAssertFalse(footprintsPageWith.text.contains(" — Robin"), "Year Footprints must never print a spurious author byline: \(footprintsPageWith.text)")
-        XCTAssertTrue(footprintsPageWith.text.contains("Memories: 2 · Replies: 3"), "With partner ON, stats should include both authors: \(footprintsPageWith.text)")
+        // Without a map the summary takes the two pages after the cover.
+        func footprints(_ plan: YearRecapPDFPlan) throws -> String {
+            let start = try XCTUnwrap(plan.pages.firstIndex { $0.text.contains("Year Footprints") })
+            let spread = plan.pages[start...].prefix(2)
+            XCTAssertEqual(start, 1)
+            XCTAssertEqual(spread.count, 2)
+            XCTAssertTrue(spread.allSatisfy { $0.photoIDs.isEmpty && !$0.text.isEmpty })
+            return spread.map(\.text).joined(separator: "\n")
+        }
+        let textWith = try footprints(withPartner)
+        XCTAssertFalse(textWith.contains(" — Robin"), "Year Footprints must never print a spurious author byline: \(textWith)")
+        XCTAssertTrue(textWith.contains("Memories: 2 · Replies: 3"), "With partner ON, stats should include both authors: \(textWith)")
 
         var partnerOff = YearRecapPDFOptions()
         partnerOff.includesPartnerWriting = false
         let withoutPartner = MemoryBookPDF.yearRecapPlan(data: data, options: partnerOff, locale: Locale(identifier: "en_US"), calendar: utcCalendar)
-        let footprintsPageOff = try XCTUnwrap(withoutPartner.pages.first { $0.text.contains("Year Footprints") })
-        XCTAssertFalse(footprintsPageOff.text.contains(" — Robin"), "Year Footprints must never print a spurious author byline")
-        XCTAssertTrue(footprintsPageOff.text.contains("Memories: 1 · Replies: 1"), "With partner OFF, stats must count own memories and replies only: \(footprintsPageOff.text)")
+        let textOff = try footprints(withoutPartner)
+        XCTAssertFalse(textOff.contains(" — Robin"), "Year Footprints must never print a spurious author byline")
+        XCTAssertTrue(textOff.contains("Memories: 1 · Replies: 1"), "With partner OFF, stats must count own memories and replies only: \(textOff)")
+        XCTAssertFalse(textOff.contains("Memories: 2") || textOff.contains("Replies: 3"), textOff)
     }
 
     func testSmartCollectionsAreChronologicalDeduplicatedAndRespectPartnerFilter() throws {
@@ -888,7 +992,12 @@ final class YearRecapPDFTests: XCTestCase {
                     XCTAssertEqual(page.pieces.count, 1)
                     continue
                 }
-                XCTAssertTrue(bounds.contains(piece.frame), "Piece \(piece.frame) escaped page bounds \(bounds)", file: file, line: line)
+                // A large sideways photo spans the paper, above the footer.
+                if case .photo(_, false) = piece.content, piece.frame.x == 0, piece.frame.width == metrics.pageWidth {
+                    XCTAssertTrue(piece.frame.y >= 0 && piece.frame.maxY <= bounds.maxY, file: file, line: line)
+                } else {
+                    XCTAssertTrue(bounds.contains(piece.frame), "Piece \(piece.frame) escaped page bounds \(bounds)", file: file, line: line)
+                }
                 for other in page.pieces[(i + 1)...] {
                     XCTAssertFalse(piece.frame.intersects(other.frame), "Overlapping pieces \(piece.frame) and \(other.frame)", file: file, line: line)
                 }
