@@ -214,12 +214,12 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         let shared = try CloudSyncEngine.makeForTesting(
             container: container, scope: .sharedDatabase,
             zones: [.init(space: .shared, zoneID: host, stateFolder: folder.appending(path: "p-shared"), isPartner: true)],
-            accounts: accounts, previews: previews)
+            accounts: accounts, previews: previews, deviceID: "dev-invited")
         let own = try CloudSyncEngine.makeForTesting(
             container: container, scope: .privateDatabase,
             zones: [.init(space: .own, zoneID: ownZone, stateFolder: folder.appending(path: "p-own"), isPartner: true,
                           recordNameKey: Data(repeating: 0x44, count: 32))],
-            accounts: accounts, previews: previews)
+            accounts: accounts, previews: previews, deviceID: "dev-invited")
         let board = PlaceBoard()
         let clock = self.clock
         for (engine, fake) in [(shared, sharedFake), (own, ownFake)] {
@@ -244,7 +244,8 @@ final class OwnZonePlaceEngineTests: XCTestCase {
             sharedFake.records(in: host).filter { $0.recordType == "Memory" }.compactMap { $0["text"] as? String }
         }
         for _ in 0..<6 { await pass() }
-        XCTAssertEqual(words(), ["first"])
+        let trace = await shared.testOwnPlaceTrace()
+        XCTAssertEqual(words(), ["first"], trace)
 
         await own.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: { _, _ in CKError(.networkUnavailable) })
         try write("offline", at: 60)
