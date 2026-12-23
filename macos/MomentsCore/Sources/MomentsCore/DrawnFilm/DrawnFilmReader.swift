@@ -10,7 +10,8 @@ public struct DrawnFilmReader {
         case film(title: String, story: String)
         case cast(String)
         case shot(title: String, start: Double, end: Double, code: String)
-        /// A dividing line that cannot be understood; the parts after it still come.
+        /// A dividing line that cannot be understood, or one with no code under
+        /// it; the parts after it still come.
         case unreadable(DrawnFilmFault)
     }
 
@@ -26,12 +27,9 @@ public struct DrawnFilmReader {
     private static let kinds = ["film", "cast", "shot"]
     private var line = ""
     private var head: (kind: String, facts: String)?
-    private var body = ""
+    private var body: [String] = []
     private var bytes = 0
     private var isThinking = false
-    private var isFenced = false
-    /// The code block was closed: what follows is talk, until the next dividing line.
-    private var isOver = false
 
     public init() {}
 
@@ -62,37 +60,60 @@ public struct DrawnFilmReader {
             isThinking = false
             return read(String(text[close.upperBound...]))
         }
-        if text.hasPrefix("```") {
-            let closes: Bool = isFenced || !body.allSatisfy(\.isWhitespace)
-            isFenced = !closes
-            isOver = closes
-            return nil
-        }
         let rest: Substring = text.hasPrefix(Self.mark) ? text.dropFirst(Self.mark.count) : ""
         let kind = String(rest.prefix { $0.isLetter })
         guard Self.kinds.contains(kind) else {
             // Before the first dividing line there may be a greeting.
-            if head != nil, !isOver { body += text + "\n" }
+            if head != nil { body.append(text) }
             return nil
         }
         let part: Part? = closed()
         head = (kind, String(rest.dropFirst(kind.count)))
-        body = ""
-        isOver = false
+        body = []
         return part
     }
 
     private func closed() -> Part? {
         guard let head else { return nil }
-        if head.kind == "cast" { return .cast(body) }
-        func unreadable(_ why: String) -> Part {
-            .unreadable(DrawnFilmFault(.badManifest, detail: "\(why): \(Self.mark)\(head.kind)\(head.facts)"))
+        func unreadable(_ why: String, _ code: DrawnFilmFault.Code = .badManifest) -> Part {
+            .unreadable(DrawnFilmFault(code, detail: "\(why): \(Self.mark)\(head.kind)\(head.facts)"))
         }
+        let code: String = Self.code(in: body)
+        let isEmpty: Bool = code.allSatisfy(\.isWhitespace)
+        if head.kind == "cast" { return isEmpty ? unreadable("no code follows this line", .badCode) : .cast(code) }
         guard let facts = try? JSONDecoder().decode(Head.self, from: Data(head.facts.utf8)) else {
             return unreadable("the JSON on this line cannot be read")
         }
         if head.kind == "film" { return .film(title: facts.title ?? "", story: facts.story ?? "") }
         guard let start = facts.start, let end = facts.end else { return unreadable("a shot needs start and end") }
-        return .shot(title: facts.name ?? "", start: start, end: end, code: body)
+        guard !isEmpty else { return unreadable("no code follows this line", .badCode) }
+        return .shot(title: facts.name ?? "", start: start, end: end, code: code)
+    }
+
+    /// The code under one dividing line, without code fences and the talk
+    /// around them. Each part is read by itself, so a fence left open or one
+    /// around the whole answer never reaches the next part.
+    private static func code(in lines: [String]) -> String {
+        var fenced = ""
+        var bare = ""
+        var isOpen = false
+        for line in lines {
+            let text: String = line.trimmingCharacters(in: .whitespaces)
+            guard text.hasPrefix("```") else {
+                if isOpen { fenced += line + "\n" } else if fenced.isEmpty { bare += line + "\n" }
+                continue
+            }
+            if text.count > 3 {
+                // With a language it always opens; what came before was talk.
+                isOpen = true
+            } else if isOpen {
+                isOpen = false
+            } else if fenced.isEmpty {
+                // The end of a block that began before the dividing line.
+                guard bare.allSatisfy(\.isWhitespace) else { return bare }
+                isOpen = true
+            }
+        }
+        return fenced.allSatisfy(\.isWhitespace) ? bare : fenced
     }
 }

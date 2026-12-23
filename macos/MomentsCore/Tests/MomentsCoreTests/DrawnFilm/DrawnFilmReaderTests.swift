@@ -68,6 +68,35 @@ final class DrawnFilmReaderTests: XCTestCase {
         XCTAssertEqual(try parts(two + two), [shot, shot])
     }
 
+    func testAFenceNeverReachesTheNextPart() throws {
+        let car = "//# shot {\"name\":\"Car\",\"start\":0,\"end\":3}\n"
+        let snow = "//# shot {\"name\":\"Snow\",\"start\":3,\"end\":6}\n"
+        let expected: [DrawnFilmReader.Part] = [
+            .cast("const A = 1;\n"),
+            .shot(title: "Car", start: 0, end: 3, code: "car();\n"),
+            .shot(title: "Snow", start: 3, end: 6, code: "snow();\n"),
+        ]
+        let answers: [String: String] = [
+            "a closing fence is missing": "//# cast\n```js\nconst A = 1;\n" + car + "```js\ncar();\n```\n" + snow + "```js\nsnow();\n```",
+            "one fence around the answer and one around each part":
+                "```\n//# cast\n```js\nconst A = 1;\n```\n" + car + "```\ncar();\n```\n" + snow + "```js\nsnow();\n```\n```\nI hope you like it.",
+            "a sentence before the fence": "//# cast\nThe colours:\n```js\nconst A = 1;\n```\n" + car + "Now the car:\n```js\ncar();\n```\n" + snow + "```js\nsnow();\n```",
+            "the dividing line inside the fence":
+                "```js\n//# cast\nconst A = 1;\n```\nNext:\n```js\n" + car + "car();\n```\nNext:\n```js\n" + snow + "snow();\n```",
+        ]
+        for (name, answer) in answers { XCTAssertEqual(try parts(answer, pieces: 5), expected, name) }
+    }
+
+    func testAPartWithoutCodeIsNamed() throws {
+        let found = try parts("//# cast\n\n//# shot {\"name\":\"Car\",\"start\":0,\"end\":3}\n```js\n```\n//# shot {\"start\":3,\"end\":6}\nsnow();")
+        XCTAssertEqual(found.count, 3)
+        for part in found.prefix(2) {
+            guard case .unreadable(let fault) = part else { return XCTFail("empty code goes unnoticed") }
+            XCTAssertEqual(fault.code, .badCode)
+        }
+        XCTAssertEqual(found.last, .shot(title: "", start: 3, end: 6, code: "snow();\n"))
+    }
+
     func testAnAnswerThatIsNotAFilm() throws {
         XCTAssertEqual(try parts("I cannot draw this."), [])
         var reader = DrawnFilmReader()
