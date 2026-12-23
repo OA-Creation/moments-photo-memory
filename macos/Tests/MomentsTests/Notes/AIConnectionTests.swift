@@ -45,6 +45,14 @@ final class AIConnectionTests: XCTestCase {
         }
     }
 
+    /// A key and the words never travel on to an address the service names;
+    /// `DirectSessionTests` in the package watches the other address.
+    func testNoConnectionToAModelFollowsARedirect() {
+        for session: URLSession in [AIConnection.organizing, AIConnection.judging, AIConnection.testing] {
+            XCTAssertTrue(session.delegate is RedirectRefusal)
+        }
+    }
+
     func testTwelveQuestionsGoAtOnceOverPlainHTTP() async throws {
         // One connection each (the service closes it after answering): the
         // system's own few a session takes (six on the Mac) would hold half

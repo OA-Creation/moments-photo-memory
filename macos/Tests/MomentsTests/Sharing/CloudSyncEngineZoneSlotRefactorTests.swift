@@ -244,6 +244,8 @@ final class CloudSyncEngineZoneSlotRefactorTests: XCTestCase {
         await zoneEngine.testMarkZoneComplete(forZoneID: ownZoneID)
         _ = await legacyEngine.reconcile(sharingScope: .selectedTrips([]), localChanges: SyncLocalChanges(deleted: [legDeletedID]))
         _ = await zoneEngine.reconcile(sharingScope: .selectedTrips([]), localChanges: SyncLocalChanges(deleted: [zoneDeletedID]))
+        await legacyEngine.testConfirmRemovals()
+        await zoneEngine.testConfirmRemovals()
 
         let legShared2 = OutgoingSnapshot(batch: await legacyEngine.testBuildOutgoingRecords(for: .shared, now: t0))
         let zoneShared2 = OutgoingSnapshot(batch: await zoneEngine.testBuildOutgoingRecords(forZoneID: sharedZoneID, now: t0))
