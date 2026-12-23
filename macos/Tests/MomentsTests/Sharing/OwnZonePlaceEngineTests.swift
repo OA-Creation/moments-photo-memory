@@ -136,6 +136,50 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// The own zone can be read, but iCloud is full: the words stay queued
+    /// for that. The passes must come further and further apart, not every
+    /// few seconds for as long as it is full.
+    func testAReadThatDoesNotEmptyTheQueueDoesNotStartTheWaitsOver() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await settledEngine(fake)
+        try write("no room", at: 60)
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+        await engine.noteExternalStorageFull(CKError(.quotaExceeded))
+        for round in 1...4 {
+            await pass(engine)
+            await engine.ownZoneReadIsDue()
+            let tries = await engine.testOwnZoneReadTries()
+            XCTAssertEqual(tries, round)
+        }
+        XCTAssertEqual(sharedWords(fake), ["first"])
+        await engine.tryNow()
+        for _ in 0..<3 { await pass(engine) }
+        XCTAssertEqual(sharedWords(fake), ["no room"])
+        let tries = await engine.testOwnZoneReadTries()
+        XCTAssertEqual(tries, 0)
+        await engine.stop()
+    }
+
+    /// One record of the own zone could not be read, and it may be the move
+    /// of a photo: nothing leaves on the strength of that listing. When it is
+    /// known to be one photo's, only that photo waits.
+    func testAListingThatMissedARecordDoesNotCountAsARead() async throws {
+        let engine = try await settledEngine(FakeCloudSyncBackend(initialZones: [sharedZone, ownZone]))
+        let found = await engine.testCoordinator(for: .own)
+        let own = try XCTUnwrap(found)
+        let before = own.completedReads
+        await engine.testCompleteDirectReadTokenListing(for: .own, libraryMissing: 1, didApplyChanges: true)
+        XCTAssertEqual(own.completedReads, before)
+        let photo = SyncRecordKey(.mediaItem, "photo")
+        await engine.testCompleteDirectReadTokenListing(for: .own, libraryMissing: 1, unreadPhotos: [photo], didApplyChanges: true)
+        XCTAssertEqual(own.completedReads, before + 1)
+        XCTAssertEqual(own.unreadPhotos, [photo])
+        await engine.testCompleteDirectReadTokenListing(for: .own)
+        XCTAssertEqual(own.completedReads, before + 2)
+        XCTAssertTrue(own.unreadPhotos.isEmpty)
+        await engine.stop()
+    }
+
     /// CloudKit's engine may send by itself between two passes. Nothing of
     /// this person's photos goes out then, though the own zone was read before.
     func testNothingOfAPhotoIsSentBetweenPasses() async throws {

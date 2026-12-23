@@ -421,7 +421,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private let coupleRitualsEnabledProvider: @Sendable () -> Bool
     private let voiceMemoriesEnabledProvider: @Sendable () -> Bool
     private let scaleEnabledProvider: @Sendable () -> Bool
-    private var slots: [ZoneSlot]
+    private(set) var slots: [ZoneSlot]
     private(set) var slotsByZoneID: [CKRecordZone.ID: ZoneSlot]
     private var zoneIDByKind: [ZoneSlotKind: CKRecordZone.ID]
     private(set) var engine: CKSyncEngine?
@@ -4376,6 +4376,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func finishIncrementalRead(for slot: ZoneSlot, applied: Bool, pages: Int) {
         slot.coordinator.zoneIsComplete = true
+        slot.coordinator.noteCompletedRead()
         zoneReadToTheEnd(for: slot, fromStart: false)
         let isFirstRead: Bool = slot.noteReadSinceStart()
         slot.troubles.ended(.fetch)
@@ -4649,6 +4650,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         for slot: ZoneSlot,
         missing: Int,
         libraryMissing: Int = 0,
+        unreadPhotos: Set<SyncRecordKey>? = nil,
         drainedAllPages: Bool = true,
         didApplyChanges: Bool = false
     ) -> Bool {
@@ -4669,6 +4671,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         if formatsComplete, !libraryOwesASave {
             slot.ownZoneMissingRemotely = false
+            // A record that could not be read may be a move made elsewhere.
+            if libraryMissing == 0 || unreadPhotos != nil {
+                slot.coordinator.unreadPhotos = unreadPhotos ?? []
+                slot.coordinator.noteCompletedRead()
+            }
             removePendingZoneSaves(for: slot.zoneID)
             if slot.formats != nil {
                 zoneReadToTheEnd(for: slot, fromStart: true)
@@ -4816,6 +4823,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 for: slot,
                 missing: missing,
                 libraryMissing: libraryMissing,
+                unreadPhotos: Self.unreadPhotos(unlisted: present.subtracting(listedNames), failed: listed.filter { failedNames.contains($0.recordID.recordName) }, in: slot),
                 drainedAllPages: token != nil || drainedFakePages,
                 didApplyChanges: didApplyChanges
             )
@@ -4904,6 +4912,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func engineFetchedTheZone(for slot: ZoneSlot) {
         guard slot.engineReadTheZone else { return }
+        slot.coordinator.noteCompletedRead()
         zoneReadToTheEnd(for: slot, fromStart: !startedFromSavedState && !slot.fetchedSinceStart)
     }
 
@@ -4913,7 +4922,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func zoneReadToTheEnd(for slot: ZoneSlot, fromStart: Bool) {
-        slot.coordinator.noteCompletedRead()
         guard let formats = slot.formats else { return }
         if fromStart { formats.fetchFromStartCompleted() } else { formats.fetchCompleted() }
         saveLocal()
@@ -5849,6 +5857,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         for space: SyncSpace,
         missing: Int = 0,
         libraryMissing: Int = 0,
+        unreadPhotos: Set<SyncRecordKey>? = nil,
         drainedAllPages: Bool = true,
         didApplyChanges: Bool = false
     ) -> Bool {
@@ -5857,6 +5866,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             for: s,
             missing: missing,
             libraryMissing: libraryMissing,
+            unreadPhotos: unreadPhotos,
             drainedAllPages: drainedAllPages,
             didApplyChanges: didApplyChanges
         )
