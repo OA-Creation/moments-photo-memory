@@ -445,14 +445,21 @@ final class RecentlyDeletedTests: XCTestCase {
         context.insert(partners)
         try context.save()
         let selection = SelectionModel()
+        let systemBeep = PhotoDeletion.beep
+        defer { PhotoDeletion.beep = systemBeep }
+        var beeps = 0
+        PhotoDeletion.beep = { beeps += 1 }
 
         PhotoDeletion.request(["mine", "partners"], confirm: true, selection: selection, context: context, undoManager: nil)
         XCTAssertEqual(selection.pendingDeletion, PendingDeletion(itemIDs: ["mine"], othersCount: 1))
         XCTAssertNil(mine.deletedAt, "nothing moves before the alert is confirmed")
+        XCTAssertEqual(beeps, 0)
 
         selection.pendingDeletion = nil
         PhotoDeletion.request(["partners"], confirm: true, selection: selection, context: context, undoManager: nil)
         XCTAssertNil(selection.pendingDeletion, "only a partner's photo: nothing to ask")
+        XCTAssertEqual(beeps, 1, "it says once that there is nothing to delete")
+        XCTAssertTrue(AppSound.isSilenced, "the test host itself makes no sound")
     }
 
     func testViewerMovesOnFromADeletedPhoto() {

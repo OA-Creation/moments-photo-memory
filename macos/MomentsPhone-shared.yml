@@ -108,6 +108,8 @@ targets:
       - path: Sources/Moments/Sharing/CircleSharingManager.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnerExitRetry.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+RemovalWait.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+Rules.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+SendRecord.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine.swift
       - path: Sources/Moments/Sharing/CloudSyncZoneRegistration.swift

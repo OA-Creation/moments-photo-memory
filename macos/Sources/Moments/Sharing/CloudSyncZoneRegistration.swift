@@ -146,3 +146,36 @@ extension CloudSyncEngine {
         }
     }
 }
+
+/// Which zones other people can read one engine has read to the end since
+/// launch, out of those it has. Until all are read, a copy of a photo can be
+/// in one of them without this device knowing.
+struct SharedZoneReads: Equatable {
+    var wanted: Set<CKRecordZone.ID> = []
+    var read: Set<CKRecordZone.ID> = []
+    var isDone: Bool { wanted.isSubset(of: read) }
+}
+
+extension CloudSyncEngine {
+    /// The zones other people can read, and which of them were read to the
+    /// end since launch.
+    var sharedZoneReads: SharedZoneReads {
+        let shared: [ZoneSlot] = slotsByZoneID.values.filter { $0.space == .shared || $0.space == .circle }
+        return SharedZoneReads(
+            wanted: Set(shared.map(\.zoneID)),
+            read: Set(shared.filter(\.wasReadSinceStart).map(\.zoneID))
+        )
+    }
+}
+
+extension CloudSyncEngine.ZoneSlot {
+    /// Remembers that this zone was read to the end since launch, by the
+    /// engine or directly; true the first time. Unlike `zoneIsComplete` it
+    /// stays so while a later fetch runs, or when that fetch finds nothing
+    /// new and skips the zone. Call it after `zoneIsComplete` was set.
+    func noteReadSinceStart() -> Bool {
+        guard !wasReadSinceStart, coordinator.zoneIsComplete else { return false }
+        wasReadSinceStart = true
+        return true
+    }
+}
