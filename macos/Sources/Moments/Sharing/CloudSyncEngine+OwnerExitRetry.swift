@@ -12,8 +12,6 @@ extension CloudSyncEngine {
         guard canRunDirectRead, slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion,
               slot.directReadGate.isReady(now: directReadNow()),
               !isDailyCirclesEnabled || directReadSharedGate.isReady(now: directReadNow()) else {
-            // The phone's first try has no delay: do not spin while blocked.
-            if slot.phonePushOnly { ownerExitRetryFailures += 1 }
             scheduleOwnerExitRetry(for: slot)
             return
         }
@@ -163,9 +161,11 @@ extension CloudSyncEngine {
     private func ownerExitRetryDelay(for slot: ZoneSlot) -> TimeInterval {
         let now = directReadNow()
         let deadline = max(slot.directReadGate.notBefore, directReadSharedGate.notBefore)
-        // The phone may be put away right after unsharing: read at once.
-        let backoff = slot.phonePushOnly && ownerExitRetryFailures == 0
-            ? 0 : min(900.0, 15.0 * pow(2.0, Double(min(ownerExitRetryFailures, 6))))
+        // The phone may be put away right after unsharing: read at once, or
+        // as soon as the gates open. Not while a fetch runs or everything
+        // left is on its way up: nothing could be read, over and over.
+        let readsAtOnce = slot.phonePushOnly && ownerExitRetryFailures == 0 && canRunDirectRead && !ownerExitRetryKeys.isEmpty
+        let backoff = readsAtOnce ? 0 : min(900.0, 15.0 * pow(2.0, Double(min(ownerExitRetryFailures, 6))))
         let retryDeadline = max(deadline, ownerExitRetryAfter ?? .distantPast)
         return max(backoff, retryDeadline.timeIntervalSince(now))
     }

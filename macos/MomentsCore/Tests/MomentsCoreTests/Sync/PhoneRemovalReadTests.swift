@@ -28,7 +28,7 @@ final class PhoneRemovalReadTests: XCTestCase {
         func text(_ key: SyncRecordKey) -> String? { local.record(for: key)?.string("text") }
     }
 
-    private func open(_ local: SyncLocalStore) throws -> Phone {
+    private func open(_ local: SyncLocalStore, token: Int? = nil) throws -> Phone {
         let sync = SyncCoordinator(
             accounts: SyncAccountMap(currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount),
             state: try SyncStateStore(folder: folder), database: .privateDatabase, local: local)
@@ -37,7 +37,7 @@ final class PhoneRemovalReadTests: XCTestCase {
             isOwner: { true }, ownerSharedTripIDs: { [unowned self] in shared }))
         writer.ownerRemovalScope = { [unowned self] in .init(epoch: 1, ids: removed) }
         writer.refreshRemovals()
-        return Phone(local: local, writer: writer, driver: InMemorySyncDriver(coordinator: sync, server: server, token: server.latestToken))
+        return Phone(local: local, writer: writer, driver: InMemorySyncDriver(coordinator: sync, server: server, token: token ?? server.latestToken))
     }
 
     private func unshare(_ phone: Phone) throws {
@@ -169,6 +169,53 @@ final class PhoneRemovalReadTests: XCTestCase {
             }
             phone.driver.sync()
             XCTAssertEqual(phone.text(key), "private")
+            expectLeft(phone)
+            tearDown()
+        }
+    }
+
+    /// The app was closed with a new memory on the photo. Its first fetch, or
+    /// its first read, brings the move before anything else ran.
+    func testAMoveThatArrivesRightAfterALaunchDoesNotTakePrivateWords() throws {
+        for fetched in [true, false] {
+            setUp()
+            var phone = try unshared()
+            let local = phone.local as! InMemorySyncLocalStore, seen = server.latestToken
+            let fresh = F.memory("fresh", media: photo.id, text: "private", at: 60)
+            local.write(fresh)
+            phone.writer.saved([fresh.key], deleted: [])
+            try phone.sync.flush(force: true)
+            try elsewhere(photo.key, ["tripID": .reference("other")])
+            phone = try open(local, token: seen)
+            phone.writer.noteWordsWrittenBefore(localRecords: Array(local.records.values))
+            if fetched { phone.driver.fetch() } else { phone.driver.send() }
+            for _ in 0..<3 {
+                phone.writer.catchUp(localRecords: Array(local.records.values))
+                phone.driver.sync()
+                XCTAssertFalse(zoneTexts().contains("private"), "fetched \(fetched)")
+            }
+            XCTAssertEqual(phone.text(fresh.key), "private")
+            expectLeft(phone)
+            tearDown()
+        }
+    }
+
+    /// Already out of the zone: sent before without an answer, or taken out
+    /// by the Mac. The removal is over at once, and nothing leaves the
+    /// library when a fetch lists the deletions afterwards.
+    func testAlreadyGoneFromTheZone() throws {
+        for listed in [false, true] {
+            setUp()
+            var phone = try unshared()
+            let seen = server.latestToken
+            for key in [words.key, photo.key, trip.key] {
+                server.delete(key.type, recordName: SyncRecordName.make(type: key.type, id: key.id))
+            }
+            if listed { phone = try open(phone.local, token: seen) }
+            phone.driver.send()
+            XCTAssertTrue(phone.sync.pending.isEmpty, "listed \(listed)")
+            phone.driver.fetch()
+            for row in [trip, photo, words] { XCTAssertNotNil(phone.local.record(for: row.key), "listed \(listed)") }
             expectLeft(phone)
             tearDown()
         }

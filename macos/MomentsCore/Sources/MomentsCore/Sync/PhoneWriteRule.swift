@@ -808,6 +808,18 @@ public final class PhoneSyncWriter {
         }
     }
 
+    /// At launch, before anything is fetched or read: words on a photo whose
+    /// removal is still queued, written before the app was closed. A move of
+    /// the photo that arrives before the first ``catchUp(localRecords:)``
+    /// must not take them into the share.
+    public func noteWordsWrittenBefore(localRecords: [SyncRecord]) {
+        guard !coordinator.authorizedZoneRemovals.isEmpty else { return }
+        for record in localRecords where record.type.spaces.contains(coordinator.space)
+            && rule.isOwnWords(record) && !coordinator.isInZone(record.key) {
+            coordinator.notePrivateWords(record)
+        }
+    }
+
     /// Owner-only explicit push of chosen trips and their `SharingScopeResolver`
     /// subgraph into `moments-shared`. Caller must include `tripIDs` in
     /// `libraryWritePolicy.ownerSharedTripIDs` beforehand.

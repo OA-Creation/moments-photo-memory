@@ -326,6 +326,40 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertEqual(Set(outgoing.deletes.map(\.recordName)), ["A", "B"])
     }
 
+    /// Removals on their way up cannot be read yet: the next try waits
+    /// instead of starting over at once, again and again.
+    func testRemovalsOnTheirWayUpAreNotReadOverAndOver() async throws {
+        let folder = tempDir("in-flight")
+        precondition(folder.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL)
+        let container = try makeInMemoryContainer()
+        let state = try SyncStateStore(folder: folder)
+        try state.saveEngineState(Data("synthetic-token".utf8), for: .privateDatabase)
+        let trip = Trip(id: "A", name: "Synthetic", startDate: t0, endDate: t0, updatedAt: t0, updatedBy: MomentsAccount.localID)
+        container.mainContext.insert(trip)
+        try container.mainContext.save()
+        state.setBase(SyncModelCoding.record(trip), recordName: SyncRecordName.make(type: .trip, id: "A"), systemFields: nil)
+        try state.flushBases()
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [.init(space: .shared, zoneID: sharedZoneID, stateFolder: folder,
+                          phonePushOnly: true, isOwner: true, ownerSharedTripIDsProvider: { [] })],
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            previews: SharedPreviewFiles(folder: tempDir("in-flight-previews")))
+        await engine.setPhoneRemovalIDs { .init(epoch: 1, ids: ["A"]) }
+        await engine.testInitializeSlotsForStart()
+        await engine.testFinishEmptyIncrementalRead()
+        await engine.testSimulateEngineFetchReadingNoZone()
+        await engine.testConfirmRemovals()
+        let sent = await engine.testEncodeNextBatch(for: .shared)
+        XCTAssertEqual(sent.deletes.count, 1)
+        await engine.testConfigureDirectRead { _, _ in nil }
+        let scheduled = await engine.testScheduleOwnerExitRetry()
+        XCTAssertTrue(scheduled)
+        let retry = await engine.testOwnerExitRetryState()
+        XCTAssertGreaterThan(retry.delay, 10)
+        await engine.stop()
+    }
+
     func testWarmPhoneEmptyIncrementalReadThenNoZoneFetch() async throws {
         let folder = tempDir("warm")
         precondition(folder.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL)

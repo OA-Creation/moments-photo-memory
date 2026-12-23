@@ -687,11 +687,11 @@ public final class SyncCoordinator {
     private var untakenLateChanges = Set<SyncRecordKey>()
 
     /// Photos on their way out of the share on which something was written on
-    /// this phone since. Not saved: ``PhoneSyncWriter/catchUp(localRecords:)``
-    /// finds the words again after a restart.
+    /// this phone since. Not saved: after a restart
+    /// ``PhoneSyncWriter/noteWordsWrittenBefore(localRecords:)`` finds them.
     private var photosWithPrivateWords = Set<SyncRecordKey>()
 
-    private func notePrivateWords(_ record: SyncRecord) {
+    func notePrivateWords(_ record: SyncRecord) {
         guard removalWriter != nil, record.type != .mediaItem, let photo = photoKey(of: record),
               authorizedZoneRemovals.contains(photo) else { return }
         photosWithPrivateWords.insert(photo)
@@ -889,7 +889,11 @@ public final class SyncCoordinator {
     private func verifiedRemoval(_ read: ExitRead, record: SyncRecord?, systemFields: Data?, recordChangeTag: String?) {
         let key = read.key
         guard let record else {
-            _ = finishExit(key) || settleOwnDeletion(key)
+            if finishExit(key) || settleOwnDeletion(key) { return }
+            // On the phone, too, nothing is left to remove. Settled now, the
+            // library keeps its copy when a fetch lists the deletion later.
+            // Not when the own zone dropped it too: then it was deleted.
+            if isPhoneMode, ownZoneDropped?(key) != true, let change = pending.pending(key) { didDelete(change) }
             return
         }
         guard formats?.admits(record) != false else { return }
