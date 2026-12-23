@@ -52,7 +52,8 @@ final class MemoryBookInsideCropTests: XCTestCase {
         for (index, ratio) in [0.6, 0.8].enumerated() {
             let id = "photo-\(index)"
             let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 4, day: index + 1, hour: 10)))
-            moments.append(RecapMomentInput(id: id, captureDate: date))
+            // A photo both marked as a favourite fills its page.
+            moments.append(RecapMomentInput(id: id, captureDate: date, isOwnFavorite: index == 0, isPartnerFavorite: index == 0))
             photos[id] = MemoryBookPhoto(id: id, date: date)
             sources[id] = MemoryBookImages.Source(
                 id: id, original: PeopleMediaDescriptor(id: id, bookmarkData: nil, photosLocalIdentifier: nil),

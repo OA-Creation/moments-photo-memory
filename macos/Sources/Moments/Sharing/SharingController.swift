@@ -102,6 +102,13 @@ final class SharingController {
         return .init(id: id, acceptedInvitation: invitation)
     }
 
+    /// The owner shares chosen chapters, so `sharedTripIDs` says all there is
+    /// to say, also when it is empty; false while the whole library is shared.
+    var ownerSharesChosenChapters: Bool {
+        guard settings.role == .owner, case .selectedTrips = settings.scope else { return false }
+        return true
+    }
+
     /// All chapter IDs currently shared with the partner (never includes
     /// private own-zone chapters).
     var effectiveSharedTripIDs: Set<String> {

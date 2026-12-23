@@ -334,6 +334,22 @@ final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
         _ = session.actions.memoryUpdatedDates()
         XCTAssertEqual(session.actions.memoryDatesFetchCount, baselineDateFetches + 1)
 
+        // A favorite changes nothing Recent lists: its whole-library pass and
+        // the comment and memory reads stay cached. A comment still renews them.
+        _ = session.actions.commentsByMemoryID()
+        let versionBeforeFavorite: RecentActionsActivityVersion = session.actions.recentActivityVersion
+        let commentFetchesBeforeFavorite: Int = session.actions.commentsFetchCount
+        XCTAssertNotNil(session.actions.toggleFavorite(for: photoID))
+        _ = session.actions.commentsByMemoryID()
+        _ = session.actions.memoryUpdatedDates()
+        XCTAssertEqual(session.actions.recentActivityVersion, versionBeforeFavorite)
+        XCTAssertEqual(session.actions.commentsFetchCount, commentFetchesBeforeFavorite)
+        XCTAssertEqual(session.actions.memoryDatesFetchCount, baselineDateFetches + 1)
+        XCTAssertNotNil(session.actions.toggleFavorite(for: photoID))
+        let reply: PhoneComment = try XCTUnwrap(session.actions.addComment("Renews Recent.", to: targetMemoryID))
+        XCTAssertNotEqual(session.actions.recentActivityVersion, versionBeforeFavorite)
+        XCTAssertTrue(session.actions.deleteComment(id: reply.id))
+
         // 5. Writing supplementary cache: RAM-only probe returns nil before warm-up,
         // hits RAM after writingSupplementary(for:), and invalidates after undoAI / save.
         let baselineSuppFetches: Int = session.actions.writingSupplementaryFetchCount

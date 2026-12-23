@@ -2980,6 +2980,16 @@ final class OwnZoneEngineTests: XCTestCase {
         await phone.stop()
     }
 
+    /// Who reads before a removal: whoever can take something out of the
+    /// share by scope, so not the partner's phone, and no other zone.
+    func testWhoReadsBeforeRemoving() {
+        XCTAssertTrue(CloudSyncEngine.readsRemovals(.partnerShared, .privateDatabase, isPhone: false))
+        XCTAssertTrue(CloudSyncEngine.readsRemovals(.partnerShared, .privateDatabase, isPhone: true))
+        XCTAssertTrue(CloudSyncEngine.readsRemovals(.partnerShared, .sharedDatabase, isPhone: false))
+        XCTAssertFalse(CloudSyncEngine.readsRemovals(.partnerShared, .sharedDatabase, isPhone: true))
+        XCTAssertFalse(CloudSyncEngine.readsRemovals(.own, .privateDatabase, isPhone: false))
+    }
+
     @MainActor
     func testOwnerExitNonRateFailuresBackOffAndCapAtFifteenMinutes() async throws {
         let (engine, fake, coordinator, _, _) = try await makeUnresolvedExit()

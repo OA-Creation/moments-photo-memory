@@ -505,6 +505,25 @@ final class ChapterReadUITests: PhoneUITestCase {
             "Jumped day header should sit in the upper viewport (dayMinY=\(targetDayHeader.frame.minY))"
         )
         attachShot("m4-route-jump-\(suffix)")
+
+        // Back at the top, the same day again: it was laid out before and may
+        // have been put away since.
+        let cardStop2: XCUIElement = app.descendants(matching: .any)["chapter.route.stop.2"].firstMatch
+        for _ in 0..<12 where !(cardStop2.exists && cardStop2.isHittable) {
+            app.swipeDown(velocity: .fast)
+            settle(0.3)
+        }
+        XCTAssertTrue(cardStop2.isHittable, "Could not scroll back up to the route card")
+        settle(0.8)
+        // Stop 2 is still selected from before, so one tap goes to its day;
+        // a second one would hide a first that did nothing.
+        XCTAssertTrue(summary.label.contains("宇治"), "Stop 2 should still be selected on the card: \(summary.label)")
+        cardStop2.tap()
+        settle(1.8)
+        XCTAssertTrue(targetDayHeader.waitForExistence(timeout: timeout), "The second jump did not bring the day into view")
+        let secondMinY: CGFloat = targetDayHeader.frame.minY
+        XCTAssertGreaterThanOrEqual(secondMinY, topBarTitle.frame.maxY - 2, "The second jump went past the day header (dayMinY=\(secondMinY))")
+        XCTAssertLessThan(secondMinY, windowFrame.height * 0.7, "The second jump stopped short of the day (dayMinY=\(secondMinY))")
     }
 
     /// PS-6: Partner reading a received shared chapter sees her private alias on the cover,

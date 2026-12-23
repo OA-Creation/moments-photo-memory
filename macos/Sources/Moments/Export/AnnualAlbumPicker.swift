@@ -200,7 +200,7 @@ struct AnnualAlbumPicker: View {
             if choosingCover { choose(id) }
             else {
                 var edits = options.edits
-                edits.set(id, selected: !selected, automatic: plan.automaticIDs)
+                edits.set(id, selected: !selected, automatic: plan.automaticIDs, standIns: plan.standIns)
                 save(edits)
             }
         } label: {
@@ -236,7 +236,7 @@ struct AnnualAlbumPicker: View {
 
     private func choose(_ id: String) {
         var edits = options.edits
-        edits.chooseCover(id, automatic: plan.automaticIDs)
+        edits.chooseCover(id, automatic: plan.automaticIDs, standIns: plan.standIns)
         choosingCover = false
         save(edits)
     }
