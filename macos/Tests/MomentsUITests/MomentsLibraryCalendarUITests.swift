@@ -159,12 +159,18 @@ final class MomentsLibraryCalendarUITests: XCTestCase {
             // February back to December: a month without photos opens like any other.
             element("calendar.month.prev").click()
             element("calendar.month.prev").click()
-            // Where the button stands at rest: while the month grows, the
-            // frame that is read is already old when the click comes.
+            // Where the button stands on August at rest: while a month grows,
+            // the frame that is read is already old when the click comes. Not
+            // December's: that title is longer, and in a small window the
+            // buttons go to a line of their own.
+            for _ in 0..<4 { element("calendar.month.prev").click() }
+            XCTAssertTrue(element("calendar.day.1999-08-31").waitForExistence(timeout: timeout), "August did not open")
             let open: CGRect = element("calendar.year.open").frame
             let corner: CGPoint = app.windows.firstMatch.frame.origin
             let openPlace: XCUICoordinate = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: open.midX - corner.x, dy: open.midY - corner.y))
+            for _ in 0..<4 { element("calendar.month.next").click() }
+            XCTAssertTrue(element("calendar.day.1999-12-31").waitForExistence(timeout: timeout), "December did not come back")
             element("calendar.year.open").click()
             let december = element("calendar.year.month.12")
             XCTAssertTrue(december.waitForExistence(timeout: timeout), "December's card is not in sight")
