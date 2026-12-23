@@ -188,7 +188,7 @@ public enum DrawnFilmBrief {
     function person(x, y, s, who, pose) {...}
     //# shot {"name":"四到六个字","start":0,"end":3.2,"in":"这一段从什么画面开始","out":"到什么画面结束"}
     sky('#f6d7a8', '#e9a77c');
-    person(300 + u * 200, 470, 1.2, A, { run: t * 9 });
+    person(300 + u * 200, 470, 1.2, A, { run: t * 11, go: 1 });
     //# shot {...}
     ```
 
@@ -199,12 +199,14 @@ public enum DrawnFilmBrief {
 
     ## 能用的工具（只有这些，加上 Math 和普通 JavaScript）
     - W=960 H=540，NOW 等于 t，G 只有这些：save restore translate rotate scale beginPath moveTo lineTo quadraticCurveTo bezierCurveTo arc arcTo ellipse rect roundRect closePath clip setLineDash globalAlpha（用完要 restore）
-    - clamp(x,a=0,b=1) lerp(a,b,k) seg(t,a,b) 得到 0 到 1；io(x) 慢进慢出；out(x) 先快后慢；pop(x) 弹一下；rand(n) 固定的随机数；mix('#aabbcc','#ddeeff',k)
+    - clamp(x,a=0,b=1) lerp(a,b,k) seg(t,a,b) 得到 0 到 1；io(x) 慢进慢出；out(x) 先快后慢；rand(n) 固定的随机数；mix('#aabbcc','#ddeeff',k)
     - 颜色只用 #rrggbb。画面有四种画风，由程序换，所以上色必须经过下面的函数，不要直接 G.fill。
     - paint(g=>{路径}, 颜色, {flat:1}?) 填色；背景大色块和小细节加 flat:1，画得更快
     - line(g=>{路径}, 颜色, 粗细)；rect(x,y,w,h,c,o) rr(x,y,w,h,圆角,c,o) circ(x,y,r,c,o) oval(x,y,rx,ry,c,o) poly([[x,y]…],c,o)
     - at(x,y,缩放,旋转,()=>{…}) 在新的位置里画；clip(g=>{路径},()=>{…}) 只在形状里画；sky('#上','#中','#下') 铺满渐变
     - text(字,x,y,字号,色,{align}) ；say(字,x,y,字号,色,出现时间,消失时间) 一个字一个字落下来，时间是全片的秒；textWidth(字,字号)
     - photo(id,x,y,宽) 画一张带白边的照片，x y 是中心，id 是资料里的 code
+
+    \(DrawnFilmLook.figure)
     """
 }

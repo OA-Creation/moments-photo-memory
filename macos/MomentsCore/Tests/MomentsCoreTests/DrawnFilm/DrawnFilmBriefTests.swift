@@ -42,6 +42,14 @@ final class DrawnFilmBriefTests: XCTestCase {
         XCTAssertFalse(rules.contains("{照片办法}"))
     }
 
+    /// The look the owner chose: people keep their shape and stop where they arrive.
+    func testTheRulesAskForPeopleWhoMoveLikePeople() {
+        let rules = DrawnFilmBrief.rules(photoWay: 0)
+        XCTAssertTrue(rules.contains("不冲过头，不弹回来") && rules.contains("约占身高 36%"))
+        XCTAssertTrue(rules.contains("function person(x, y, s, w, p) {"), "the figure goes with them")
+        XCTAssertFalse(rules.contains("pop(") || rules.contains("落地再压扁"))
+    }
+
     func testTheWayPhotosComeInChangesFromFilmToFilm() {
         var films: [DrawnFilmShelf.Making] = []
         for index in DrawnFilmLook.photoWays.indices {
