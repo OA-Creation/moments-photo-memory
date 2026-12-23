@@ -87,7 +87,7 @@ struct PhoneSharingManageView: View {
         .onAppear { seedPreselection() }
         .onChange(of: shelf.cards.map(\.id)) { seedPreselection() }
         .sheet(isPresented: $isShowingChapterPicker) {
-            PhoneShareChaptersPickerView(ownChapters: ownChapters, initialSharedIDs: effectiveSharedTripIDs) { toShare, toUnshare in
+            PhoneShareChaptersPickerView(ownChapters: ownChapters, sharedIDs: effectiveSharedTripIDs) { toShare, toUnshare in
                 toShare.forEach { status.setTrip($0, shared: true) }; toUnshare.forEach { status.setTrip($0, shared: false) }
             }
         }
