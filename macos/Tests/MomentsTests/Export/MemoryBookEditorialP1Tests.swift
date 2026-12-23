@@ -241,8 +241,8 @@ final class MemoryBookEditorialP1Tests: XCTestCase {
             photoTimeZoneOffsets: [:], includesRouteMap: true, pageSize: .a4
         )
         let layoutPages = plan.pages
-        // The cover on the right; the map and the chapter's memory open together; then Day 1 on the left.
-        XCTAssertEqual(layoutPages.count, 4)
+        // The cover; the map and the chapter's memory together; then Day 1: its words on the left, its photo on the right.
+        XCTAssertEqual(layoutPages.count, 5)
         XCTAssertTrue(layoutPages[2].text.contains("Packing light for the ridge."))
         XCTAssertTrue(layoutPages[3].text.contains("Day 1") && layoutPages[3].text.contains("First morning by the bay."))
         XCTAssertTrue(layoutPages[1].pieces.contains {
@@ -264,7 +264,7 @@ final class MemoryBookEditorialP1Tests: XCTestCase {
             progress: { _ in }
         )
         let pdf = try XCTUnwrap(PDFDocument(url: destination))
-        XCTAssertEqual(pdf.pageCount, 4)
+        XCTAssertEqual(pdf.pageCount, 5)
         let text = try XCTUnwrap(pdf.string)
         XCTAssertTrue(text.contains("Harbour Bay"))
         XCTAssertTrue(text.contains("Pine Ridge"))
