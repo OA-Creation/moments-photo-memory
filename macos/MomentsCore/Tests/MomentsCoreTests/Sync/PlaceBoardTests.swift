@@ -115,6 +115,32 @@ final class PlaceBoardTests: XCTestCase {
         XCTAssertFalse(sharedWords(shared).contains("private"))
     }
 
+    /// The own zone's record of one photo could not be read: it may have moved
+    /// there. That photo and its words wait here, and nothing else does.
+    func testAPhotoTheOwnZoneCouldNotReadWaitsAlone() throws {
+        let (shared, own) = try zones()
+        let mac = try Mac(shared, own, rows + [F.media("q", trip: "a"), F.memory("n", media: "q", text: "other", at: 10)])
+        for _ in 0..<4 { mac.pass() }
+        XCTAssertEqual(sharedWords(shared), ["first", "other"])
+        mac.own.unreadPhotos = [photo]
+        try edit(mac, words, "text", .string("held"), at: 20)
+        try edit(mac, SyncRecordKey(.memory, "n"), "text", .string("sent"), at: 20)
+        for _ in 0..<2 { mac.pass() }
+        XCTAssertEqual(sharedWords(shared), ["first", "sent"])
+        // Known from the start by a board made later, too.
+        let later = PlaceBoard()
+        later.attach(mac.own)
+        later.attach(mac.shared)
+        XCTAssertEqual(mac.shared.ownZone?.isUnread(photo), true)
+        mac.board.attach(mac.own)
+        mac.board.attach(mac.shared)
+
+        mac.own.unreadPhotos = []
+        for _ in 0..<2 { mac.pass() }
+        XCTAssertEqual(sharedWords(shared), ["held", "sent"])
+        XCTAssertTrue(mac.shared.pending.isEmpty)
+    }
+
     /// Opened again, a zone tells what it already held; forgotten, nothing.
     func testAttachingFillsTheBoardAndAResetEmptiesIt() throws {
         let (shared, own) = try zones()

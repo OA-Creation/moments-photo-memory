@@ -70,6 +70,34 @@ final class PhotoPlaceTests: XCTestCase {
         XCTAssertEqual(sharedWords(shared), ["later"])
     }
 
+    /// One record that cannot be read holds its own photo, however often the
+    /// zone is read, and nothing else. Once it can be read, that goes too.
+    func testARecordThatCannotBeReadHoldsOnlyItsOwnPhoto() throws {
+        let shared = InMemorySyncServer(), own = InMemorySyncServer()
+        let one = try mac(shared, own, start(in: "a") + [F.media("q", trip: "a"), F.memory("n", media: "q", text: "other", at: 10)])
+        settle(one)
+        try edit(one, words, "text", .string("waits"), at: 20)
+        try edit(one, SyncRecordKey(.memory, "n"), "text", .string("goes"), at: 20)
+        one.own.coordinator.unreadPhotos = [photo]
+        for _ in 0..<4 { one.macSync() }
+        XCTAssertEqual(sharedWords(shared), ["first", "goes"])
+        one.own.coordinator.unreadPhotos = []
+        settle(one)
+        XCTAssertEqual(sharedWords(shared), ["goes", "waits"])
+    }
+
+    /// Taking the photo out of the share does not wait for that record.
+    func testARecordThatCannotBeReadDoesNotKeepAPhotoInTheShare() throws {
+        let shared = InMemorySyncServer(), own = InMemorySyncServer()
+        let one = try mac(shared, own, start(in: "a"))
+        settle(one)
+        one.own.coordinator.unreadPhotos = [photo]
+        try edit(one, photo, "tripID", .reference("s"), at: 20)
+        for _ in 0..<3 { one.macSync() }
+        XCTAssertEqual(sharedWords(shared), [])
+        XCTAssertTrue(shared.records(of: .mediaItem).isEmpty)
+    }
+
     /// Turned off, the shared zone sends by itself again.
     func testPartedZonesGoByThemselves() throws {
         let shared = InMemorySyncServer(), own = InMemorySyncServer()

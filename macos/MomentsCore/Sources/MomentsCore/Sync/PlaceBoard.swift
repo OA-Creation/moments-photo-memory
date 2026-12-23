@@ -13,6 +13,7 @@ public final class PlaceBoard: @unchecked Sendable {
     private var versions: [SyncSpace: [SyncRecordKey: SyncRecord]] = [:]
     private var reads = 0
     private var knowsOnlyPart = false
+    private var unread = Set<SyncRecordKey>()
     private var readsAtPassStart: Int?
     private var shareWaits = false
 
@@ -30,12 +31,14 @@ public final class PlaceBoard: @unchecked Sendable {
         lock.withLock { versions[space] = filled }
         if space == .own {
             coordinator.sharedZoneVersion = { [weak self] in self?.version(of: $0, in: .shared) }
+            noteUnread(coordinator.unreadPhotos)
         } else {
             coordinator.ownZone = .init(
                 version: { [weak self] in self?.version(of: $0, in: .own) },
                 completedReads: { [weak self] in self?.lock.withLock { self?.reads } ?? 0 },
                 knowsOnlyPart: { [weak self] in self?.lock.withLock { self?.knowsOnlyPart } ?? false }
             )
+            coordinator.ownZone?.isUnread = { [weak self] key in self?.lock.withLock { self?.unread.contains(key) } ?? false }
             coordinator.ownZoneUnreadInPass = { [weak self] in self?.isUnreadInPass ?? true }
         }
     }
@@ -57,6 +60,7 @@ public final class PlaceBoard: @unchecked Sendable {
 
     func noteCompletedRead() { lock.withLock { reads += 1; knowsOnlyPart = false } }
     func noteKnowsOnlyPart() { lock.withLock { knowsOnlyPart = true } }
+    func noteUnread(_ photos: Set<SyncRecordKey>) { lock.withLock { unread = photos } }
 
     private func note(_ record: SyncRecord?, for key: SyncRecordKey?, in space: SyncSpace) {
         lock.withLock {

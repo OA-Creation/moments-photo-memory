@@ -1,4 +1,5 @@
 // high-risk: sharing: decides when this person's photos and words may enter the shared zone
+import CloudKit
 import Foundation
 import MomentsCore
 
@@ -12,6 +13,8 @@ final class OwnZoneReadState {
     /// On the invited person's devices, where each zone has its own engine:
     /// what the two tell each other. The pass over both is then kept there.
     var board: PlaceBoard?
+    /// `sentBatches` when `tries` last started from zero.
+    var sentBatches = 0
 }
 
 extension CloudSyncEngine {
@@ -71,6 +74,30 @@ extension CloudSyncEngine {
         mirrorPendingIntoEngine(for: sharedSlot)
     }
 
+    /// The photos behind the records a listing could not read. Only they wait
+    /// then, so that one broken record does not stop all sharing. Nil when it
+    /// cannot be told, or when it may be the choice of what is shared:
+    /// everything waits for the next read.
+    static func unreadPhotos(unlisted: Set<String>, failed: [CKRecord], in slot: ZoneSlot) -> Set<SyncRecordKey>? {
+        var photos = Set<SyncRecordKey>()
+        for name in unlisted {
+            guard let photo = slot.coordinator.localKey(type: .mediaItem, recordName: name) else { return nil }
+            photos.insert(photo)
+        }
+        for record in failed {
+            switch SyncWireNames.decode(recordTypeName: record.recordType, in: slot.space) {
+            case .mediaItem:
+                // One unknown here waits by itself: the own zone has no version of it.
+                if let photo = slot.coordinator.localKey(type: .mediaItem, recordName: record.recordID.recordName) { photos.insert(photo) }
+            case .peopleGroup:
+                let key = slot.coordinator.localKey(type: .peopleGroup, recordName: record.recordID.recordName)
+                if key == nil || key?.id == CrossDeviceSyncKeys.ownerSharingScopeRecordID { return nil }
+            default: continue
+            }
+        }
+        return photos
+    }
+
     func beginOwnZonePass() {
         ownZoneRead.readsAtPassStart = slots.first { $0.kind == .own }?.coordinator.completedReads
     }
@@ -84,12 +111,21 @@ extension CloudSyncEngine {
     /// When that read fails, or comes too soon after the last one, another
     /// pass follows: soon at first, at most every fifteen minutes later. Until
     /// then the changes stay queued here and count as not sent yet.
+    ///
+    /// A read alone does not start the waits over: what is still queued after
+    /// it waits for something else, a full iCloud say, and asking every few
+    /// seconds would not end. Only an empty queue or a batch that went does.
     func scheduleOwnZoneRead() {
         if let shared = sharedSlot?.coordinator { ownZoneRead.board?.noteShare(waits: !shared.pending.isEmpty) }
         // Of two engines, the one with the shared zone asks for the next pass.
         guard awaitsOwnZoneRead, !forgotten, ownZoneRead.board == nil || sharedSlot != nil else {
-            cancelOwnZoneRead()
+            let nothingLeft = sharedSlot?.coordinator.pending.isEmpty != false
+            cancelOwnZoneRead(startingOver: nothingLeft || forgotten)
             return
+        }
+        if ownZoneRead.sentBatches != sentBatches {
+            ownZoneRead.sentBatches = sentBatches
+            ownZoneRead.tries = 0
         }
         guard ownZoneRead.task == nil else { return }
         let now = directReadNow()
@@ -106,21 +142,22 @@ extension CloudSyncEngine {
     func ownZoneReadIsDue() {
         ownZoneRead.task?.cancel()
         ownZoneRead.task = nil
-        guard awaitsOwnZoneRead, !forgotten else { return cancelOwnZoneRead() }
+        guard awaitsOwnZoneRead, !forgotten else { return scheduleOwnZoneRead() }
         ownZoneRead.tries += 1
         // The pass asks for the next one if it does not help either.
         onTroubleRetry?()
     }
 
-    func cancelOwnZoneRead() {
+    private func cancelOwnZoneRead(startingOver: Bool) {
         ownZoneRead.task?.cancel()
         ownZoneRead.task = nil
-        ownZoneRead.tries = 0
+        if startingOver { ownZoneRead.tries = 0 }
     }
 
     #if DEBUG
     func testJoinOwnPlaces() { Self.joinOwnPlaces(slots, pass: ownZoneRead, enabled: true) }
     func testOwnZoneReadIsScheduled() -> Bool { ownZoneRead.task != nil }
+    func testOwnZoneReadTries() -> Int { ownZoneRead.tries }
 
     /// What a save that stays queued may be waiting for, for a test's message.
     func testOwnPlaceTrace() -> String {

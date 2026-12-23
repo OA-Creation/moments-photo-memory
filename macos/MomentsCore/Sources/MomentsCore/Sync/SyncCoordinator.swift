@@ -69,6 +69,8 @@ public final class SyncCoordinator {
         public let version: (SyncRecordKey) -> SyncRecord?
         public let completedReads: () -> Int
         public let knowsOnlyPart: () -> Bool
+        /// Whether the own zone's record of a photo could not be read.
+        public var isUnread: (SyncRecordKey) -> Bool = { _ in false }
 
         public init(version: @escaping (SyncRecordKey) -> SyncRecord?, completedReads: @escaping () -> Int, knowsOnlyPart: @escaping () -> Bool) {
             self.version = version
@@ -86,6 +88,7 @@ public final class SyncCoordinator {
             completedReads: { [weak own] in own?.completedReads ?? 0 },
             knowsOnlyPart: { [weak own] in own?.knowsOnlyPart == true }
         )
+        shared.ownZone?.isUnread = { [weak own] in own?.unreadPhotos.contains($0) == true }
         own.sharedZoneVersion = { [weak shared] in shared?.state.base(for: $0) }
     }
 
@@ -140,6 +143,11 @@ public final class SyncCoordinator {
     public private(set) var knowsOnlyPart = false
     /// Where the other zone looks this one up when it runs in another engine.
     weak var placeBoard: PlaceBoard?
+    /// Photos whose record in this zone could not be read, by the last listing
+    /// of it. They may have moved: only they wait, not the whole library.
+    public var unreadPhotos = Set<SyncRecordKey>() {
+        didSet { if space == .own, unreadPhotos != oldValue { placeBoard?.noteUnread(unreadPhotos) } }
+    }
     /// How often the own zone had been read when a save was queued here. Words
     /// and the first save of a photo wait for the next read.
     private var queuedAtRead: [SyncRecordKey: Int] = [:]
@@ -704,7 +712,7 @@ public final class SyncCoordinator {
         guard let ownZone, space == .shared, !deleting || !unsettledPlaces.isEmpty, let photoKey = ownPhotoKey(of: key) else { return false }
         if let reads = unsettledPlaces[photoKey], ownZone.completedReads() <= reads { return true }
         if deleting { return false }
-        if ownZoneUnreadInPass?() == true { return true }
+        if ownZoneUnreadInPass?() == true || ownZone.isUnread(photoKey) { return true }
         // Since a launch, a refused save may have shown only part of it.
         if ownZone.completedReads() == 0 { return true }
         if let reads = queuedAtRead[key], ownZone.completedReads() <= reads, key.type != .mediaItem || !state.hasBase(for: photoKey) { return true }
@@ -3366,6 +3374,7 @@ public final class SyncCoordinator {
         noteUnsettledPlace(server)
         // In the zone again: a late save's drop no longer holds.
         droppedDuringFetch.remove(key)
+        unreadPhotos.remove(key)
         let removingFromShare = ownerShare && exitedSaves[key] == nil && pending.pending(key)?.operation == .delete
             && sharedKeys?.contains(key) == false
         if takeLateChange(server) || settleExit(server) || removingFromShare {
