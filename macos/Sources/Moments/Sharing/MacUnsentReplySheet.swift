@@ -1,3 +1,4 @@
+// high-risk: sharing: the only page that shows words that were not sent, and the button that lets them go
 import AppKit
 import MomentsCore
 import SwiftUI
