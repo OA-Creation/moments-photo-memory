@@ -255,8 +255,8 @@ final class MomentsTabUITests: PhoneUITestCase {
 
     /// The photo under the fingers stays under them: after a pinch from
     /// three to five a row and back, it is still in the row under the
-    /// fingers (it moves only sideways, into its column in the new tier, as
-    /// in Photos; maple 2026-12-12).
+    /// fingers, and in the column nearest them (maple 2026-12-22; until then
+    /// it moved sideways into its column in the new tier).
     func testPinchKeepsThePhotoUnderTheFingers() {
         launch(more: ["-MomentsPhoneBulkPhotos", "600"])
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
@@ -271,12 +271,14 @@ final class MomentsTabUITests: PhoneUITestCase {
         var held: XCUIElement = centerPhoto()
         let label: String = held.label
         var fingersY: CGFloat = held.frame.midY
+        let fingersX: CGFloat = held.frame.midX
         held.pinch(withScale: 0.72, velocity: -0.4)
         XCTAssertTrue(waitForColumns(5, of: grid), "closing two fingers slowly did not settle on five a row")
         settle(0.6)
         held = photo(labelled: label)
         XCTAssertTrue(held.exists, "the photo under the fingers left the screen (3 to 5)")
         XCTAssertEqual(held.frame.midY, fingersY, accuracy: held.frame.height * 0.6, "the photo under the fingers moved away from them (3 to 5)")
+        XCTAssertEqual(held.frame.midX, fingersX, accuracy: held.frame.width * 0.6, "the photo under the fingers moved sideways (3 to 5)")
 
         fingersY = held.frame.midY
         held.pinch(withScale: 1.5, velocity: 0.4)

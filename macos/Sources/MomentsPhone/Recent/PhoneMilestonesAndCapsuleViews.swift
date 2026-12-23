@@ -59,7 +59,7 @@ protocol PhoneCoupleRitualsStoring: AnyObject {
     @discardableResult func addMilestone(title: String, kind: MilestoneDate.Kind, day: CalendarDay, repeatsYearly: Bool, note: String?, now: Date) -> PhoneMilestoneItem?
     func deleteMilestone(id: String)
     func loadCapsules(now: Date, calendar: Calendar) -> [PhoneTimeCapsuleItem]
-    @discardableResult func sealCapsule(editingID: String?, title: String?, text: String, unlockDay: CalendarDay, now: Date, calendar: Calendar, policy: CoupleRitualPolicy) -> PhoneTimeCapsuleItem?
+    @discardableResult func sealCapsule(editingID: String?, title: String?, text: String, tripID: String?, unlockDay: CalendarDay, now: Date, calendar: Calendar, policy: CoupleRitualPolicy) -> PhoneTimeCapsuleItem?
     @discardableResult func deleteRetractableCapsule(id: String, now: Date, calendar: Calendar, policy: CoupleRitualPolicy) -> Bool
     func openedCapsuleIDs() -> Set<String>
     @discardableResult func markCapsulesOpened(_ ids: [String]) -> Set<String>
@@ -108,8 +108,8 @@ final class LocalDecisionCoupleRitualsStore: PhoneCoupleRitualsStoring {
         var items = loadMilestones(); items.append(item); save(items, key: Self.milestonesDecisionKey); return item
     }
     func deleteMilestone(id: String) { var items = loadMilestones(); items.removeAll { $0.id == id }; save(items, key: Self.milestonesDecisionKey) }
-    @discardableResult func sealCapsule(editingID: String?, title: String?, text: String, unlockDay: CalendarDay, now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default) -> PhoneTimeCapsuleItem? {
-        capsules.seal(editingID: editingID, title: title, text: text, unlockDay: unlockDay, now: now, calendar: calendar, policy: policy)
+    @discardableResult func sealCapsule(editingID: String?, title: String?, text: String, tripID: String? = nil, unlockDay: CalendarDay, now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default) -> PhoneTimeCapsuleItem? {
+        capsules.seal(editingID: editingID, title: title, text: text, tripID: tripID, unlockDay: unlockDay, now: now, calendar: calendar, policy: policy)
     }
     @discardableResult func deleteRetractableCapsule(id: String, now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default) -> Bool {
         capsules.withdraw(id: id, now: now, calendar: calendar, policy: policy)
@@ -136,7 +136,7 @@ enum PhoneCoupleRitualsStore {
                 .init(id: PhoneMilestoneItem.togetherStartID, title: "", kindRaw: MilestoneDate.Kind.togetherStart.rawValue, dayKey: start.isoString, repeatsYearly: true, note: nil, createdAt: now, updatedAt: now, updatedBy: MomentsAccount.localID),
                 .init(id: "seed-birthday", title: zh ? "对方的生日" : "Partner’s Birthday", kindRaw: MilestoneDate.Kind.birthday.rawValue, dayKey: today.addingDays(42).isoString, repeatsYearly: true, note: nil, createdAt: now, updatedAt: now, updatedBy: MomentsAccount.localID),
             ], seedCapsules: [
-                .init(id: "seed-due", groupID: nil, mediaID: nil, tripID: nil, authorAccountID: "partner-seed", title: zh ? "冬日来信" : "Winter Letter", text: zh ? "希望拆开这封信的时候，我们依然会在雪夜里捧着热茶笑出声来。" : "Hope we still laugh over warm tea and snowy trains when we open this together.", unlockDayKey: today.isoString, sealedAt: yearAgo, createdAt: yearAgo, updatedAt: yearAgo),
+                .init(id: "seed-due", groupID: nil, mediaID: nil, tripID: "journeyB", authorAccountID: "partner-seed", title: zh ? "冬日来信" : "Winter Letter", text: zh ? "希望拆开这封信的时候，我们依然会在雪夜里捧着热茶笑出声来。" : "Hope we still laugh over warm tea and snowy trains when we open this together.", unlockDayKey: today.isoString, sealedAt: yearAgo, createdAt: yearAgo, updatedAt: yearAgo),
                 .init(id: "seed-sealed", groupID: nil, mediaID: nil, tripID: nil, authorAccountID: MomentsAccount.localID, title: zh ? "写给明年的约定" : "Next Year Note", text: zh ? "到期前不准偷看的秘密正文。" : "Secret body that must stay hidden until unlock day.", unlockDayKey: CalendarDay.clamped(year: today.year + 1, month: today.month, day: today.day).isoString, sealedAt: twoHoursAgo, createdAt: twoHoursAgo, updatedAt: twoHoursAgo),
             ])
         }
@@ -630,11 +630,12 @@ struct PhoneTimeCapsuleSealSheet: View {
     @Environment(\.dismiss) private var dismiss; @Environment(\.locale) private var locale; @Environment(\.calendar) private var calendar
     private enum DateChoice: Equatable { case oneYear, anniversary, custom }
     @State private var title: String; @State private var text: String; @State private var choice: DateChoice; @State private var customDate: Date
+    @State private var tripID: String?
 
     init(editingCapsule: PhoneTimeCapsuleItem? = nil, coupleStartDay: CalendarDay? = nil, store: any PhoneCoupleRitualsStoring, onMutated: @escaping () -> Void) {
         self.editingCapsule = editingCapsule; self.coupleStartDay = coupleStartDay; self.store = store; self.onMutated = onMutated
         let p = TimeCapsuleRules.presets(from: .now, coupleStartDay: coupleStartDay, calendar: .autoupdatingCurrent)
-        _title = State(initialValue: editingCapsule?.title ?? ""); _text = State(initialValue: editingCapsule?.text ?? "")
+        _title = State(initialValue: editingCapsule?.title ?? ""); _text = State(initialValue: editingCapsule?.text ?? ""); _tripID = State(initialValue: editingCapsule?.tripID)
         if let ex = editingCapsule, let d = PhoneCoupleRitualsStore.parseDayKey(ex.unlockDayKey) {
             _choice = State(initialValue: d == p.oneYearFromToday ? .oneYear : (d == p.nextAnniversary ? .anniversary : .custom))
             _customDate = State(initialValue: d.startOfDay(in: .autoupdatingCurrent))
@@ -658,6 +659,7 @@ struct PhoneTimeCapsuleSealSheet: View {
                         TextField(String(localized: "Write a letter to open together later…", table: "Recent"), text: $text, axis: .vertical).textFieldStyle(.plain).font(PaperType.memory).foregroundStyle(Paper.ink).lineLimit(4...8)
                             .padding(14).background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)).accessibilityIdentifier("capsule.seal.text")
                     }
+                    PhoneCapsuleChapterRow(tripID: $tripID)
                     VStack(alignment: .leading, spacing: 8) {
                         Text("When should it open?", tableName: "Recent").font(.footnote.weight(.medium)).foregroundStyle(Paper.muted)
                         VStack(spacing: 0) {
@@ -683,7 +685,7 @@ struct PhoneTimeCapsuleSealSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() }.accessibilityIdentifier("capsule.seal.close") }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(editingCapsule == nil ? String(localized: "Seal", table: "Recent") : String(localized: "Seal Again", table: "Recent")) {
-                        if store.sealCapsule(editingID: editingCapsule?.id, title: title, text: text, unlockDay: chosenDay, now: .now, calendar: calendar, policy: .default) != nil {
+                        if store.sealCapsule(editingID: editingCapsule?.id, title: title, text: text, tripID: tripID, unlockDay: chosenDay, now: .now, calendar: calendar, policy: .default) != nil {
                             UIAccessibility.post(notification: .announcement, argument: String(localized: "Sealed in a time capsule", table: "Recent")); onMutated(); dismiss()
                         }
                     }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !isDateValid).accessibilityIdentifier("capsule.seal.confirm")
@@ -730,14 +732,10 @@ struct PhoneTimeCapsuleReadSheet: View {
                             }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).phoneCard(padding: 20)
+                    PhoneCapsuleChapterLink(tripID: primary?.tripID) { dismiss(); onOpenChapter($0) }
                     HStack(spacing: 8) {
                         Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(Paper.positive).accessibilityHidden(true)
                         Text("Saved here so you can read it anytime", tableName: "Recent").font(.caption).foregroundStyle(Paper.muted)
-                        Spacer(minLength: 8)
-                        if let tripID = primary?.tripID, !tripID.isEmpty {
-                            Button(String(localized: "Open Chapter", table: "Recent")) { dismiss(); onOpenChapter(tripID) }
-                                .font(.caption.weight(.medium)).foregroundStyle(Paper.accent).accessibilityIdentifier("capsule.read.openChapter")
-                        }
                     }.padding(.horizontal, 4)
                 }
             }.phoneSheetFillsScreen().navigationTitle(sealedSubtitle)
