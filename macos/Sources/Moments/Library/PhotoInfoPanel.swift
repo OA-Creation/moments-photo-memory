@@ -273,12 +273,17 @@ struct PhotoInfoPanel: View {
         .onChange(of: isVoiceInteractionActive) { _, value in isEditing = field != nil || value }
         // Paging away while typing: keep what was typed and give the keys back.
         .onDisappear {
-            commitPlace()
-            if isRenamingTrip || isCreatingTrip { commitTripName() }
-            if let id = namingFaceID, let face = faces.first(where: { $0.id == id }) { commitFaceName(face) }
+            commitTypedWords()
             isVoiceInteractionActive = false
             isEditing = false
         }
+        .savesBeforeQuit(when: field != nil) { commitTypedWords() }
+    }
+
+    private func commitTypedWords() {
+        commitPlace()
+        if isRenamingTrip || isCreatingTrip { commitTripName() }
+        if let id = namingFaceID, let face = faces.first(where: { $0.id == id }) { commitFaceName(face) }
     }
 
     private func row<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
