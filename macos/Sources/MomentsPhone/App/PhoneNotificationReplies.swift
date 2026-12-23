@@ -27,7 +27,14 @@ extension PhoneApp {
         let work: Task<Void, Never> = Task { @MainActor in await self.answer(answer) }
         let hold = BackgroundHold()
         hold.begin(named: "Moments answering") { work.cancel() }
+        let late: Task<Void, Never> = Task { @MainActor in
+            do { try await Task.sleep(for: Self.savedNoticeDelay) } catch { return }
+            await self.tellSaved(answer)
+        }
         await work.value
+        late.cancel()
+        await late.value
+        await tellSaved(answer)
         hold.end()
     }
 

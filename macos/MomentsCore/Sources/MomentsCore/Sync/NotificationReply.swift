@@ -130,4 +130,15 @@ public struct NotificationReply: Codable, Equatable, Identifiable, Sendable {
     let notification: String
     let digest: String
     var failedSaves: Int
+
+    /// Written on this delivered notification.
+    public func answers(_ notification: String) -> Bool { self.notification == notification }
+
+    /// The record it becomes.
+    public var recordKey: SyncRecordKey {
+        switch target {
+        case .memory, .comment: SyncRecordKey(.comment, id)
+        case .dailyMoment: SyncRecordKey(.dailyReply, id)
+        }
+    }
 }

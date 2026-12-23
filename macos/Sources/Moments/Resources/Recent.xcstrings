@@ -5221,6 +5221,28 @@
         }
       }
     },
+    "They’ll go to %@ once you’re online." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sie gehen an %@, sobald du online bist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "They’ll go to %@ once you’re online."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "联网后会自动发给%@。"
+          }
+        }
+      }
+    },
     "This circle only sees daily photos you choose to send here. It never sees your chapters, library, or people, and location coordinates and camera details are removed before sending." : {
       "localizations" : {
         "de" : {
@@ -6127,6 +6149,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "天"
+          }
+        }
+      }
+    },
+    "Your words are saved" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deine Worte sind gesichert"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your words are saved"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已经存好了"
           }
         }
       }

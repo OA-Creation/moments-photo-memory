@@ -124,6 +124,7 @@ targets:
       - path: Sources/Moments/Sharing/CloudSyncEngine+RemovalWait.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+Rules.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+SendRecord.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+Words.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine.swift
       - path: Sources/Moments/Sharing/CloudSyncZoneRegistration.swift
       - path: Sources/Moments/Sharing/DailyCirclesFlag.swift
@@ -137,6 +138,7 @@ targets:
       - path: Sources/Moments/Sharing/PhotoAudienceCopy.swift
       - path: Sources/Moments/Sharing/PartnerNotifier.swift
       - path: Sources/Moments/Sharing/PartnerPhotosAutoSaver.swift
+      - path: Sources/Moments/Sharing/SavedReplyNotice.swift
       - path: Sources/Moments/Sharing/SharedPreview.swift
       - path: Sources/Moments/Sharing/SharedPreviewProducer.swift
       - path: Sources/Moments/Sharing/SharingController.swift

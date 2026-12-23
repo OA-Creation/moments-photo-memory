@@ -1155,6 +1155,7 @@ final class PhoneSession {
         let status = PhoneStatus(
             fixed: facts,
             unsentMemoryIDs: Set(demo?.unsentMemoryIDs ?? []),
+            unsentCommentIDs: demo?.unsentMemoryIDs.isEmpty == false ? ["demo-comment-2"] : [],
             ownZoneActive: sharingDemoMode == "ownerSharing"
                 || sharingDemoMode == "ownerPartialSharing"
                 || sharingDemoMode == "ownerMixedChapters"
@@ -1814,6 +1815,8 @@ final class PhoneApp {
     /// The library a line written on a notification is kept beside, before
     /// it opens; nil when this launch has only one in memory.
     @ObservationIgnored let replyLibrary: PhoneLibrary?
+    /// The quiet notices that words are saved; replaced in tests.
+    @ObservationIgnored var savedReplyNotices: SavedReplyNotices = .system
 
     init(
         launch: PhoneLaunch,
@@ -1908,6 +1911,7 @@ final class PhoneApp {
         if !launch.isUnitTestHost, let session {
             session.requestWidgetSnapshotRefresh()
         }
+        await withdrawSentReplyNotices(syncingFirst: true)
     }
 
     /// Awaits a direct widget snapshot refresh when the session is active,
@@ -1938,6 +1942,7 @@ final class PhoneApp {
         await start()
         guard !Task.isCancelled else { return }
         await session?.syncOnce(within: PhoneBackground.refreshBudget, readsZone: true)
+        await withdrawSentReplyNotices()
         await refreshWidgetSnapshotIfAllowed()
     }
 

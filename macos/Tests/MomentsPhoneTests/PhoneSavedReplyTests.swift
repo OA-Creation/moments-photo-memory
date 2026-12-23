@@ -1,0 +1,108 @@
+import Foundation
+import MomentsCore
+import SwiftData
+import UserNotifications
+import XCTest
+@testable import MomentsPhone
+
+/// The quiet notice that a line written on a notification is saved (A5), and
+/// "Not synced yet" under it (A6). Nothing reaches the notification center.
+@MainActor
+final class PhoneSavedReplyTests: XCTestCase {
+    private var folder = URL(fileURLWithPath: "/")
+    private var defaults: UserDefaults = .standard
+    private var posted: [SavedReplyNotice] = []
+    private var onShow: [SyncRecordKey] = []
+    private var withdrawn: [SyncRecordKey] = []
+
+    override func setUp() async throws {
+        let name = "PhoneSavedReplyTests-\(UUID().uuidString)"
+        folder = FileManager.default.temporaryDirectory.appending(path: name, directoryHint: .isDirectory)
+        defaults = try XCTUnwrap(temporaryDefaults(name))
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// An app whose session is the demo library, or one that cannot open.
+    private func makeApp(opens: Bool = true) async throws -> PhoneApp {
+        let library = PhoneLibrary(folder: folder)
+        let session: PhoneSession? = opens ? try PhoneSession.openInMemory(
+            scenario: .threeChapters, dailyDefaults: defaults, dailyCirclesEnabled: { true }
+        ) : nil
+        session?.notificationReplies = NotificationReplyInbox(library: library)
+        let launch = PhoneLaunch(library: .own, scenario: nil, link: nil, isUnitTestHost: true)
+        let app = PhoneApp(launch: launch, replyLibrary: library, openSession: { _ in
+            guard let session else { throw CocoaError(.fileReadNoPermission) }
+            return session
+        })
+        app.savedReplyNotices = SavedReplyNotices(
+            post: { [weak self] in self?.posted.append($0) },
+            shown: { [weak self] in self?.onShow ?? [] },
+            withdraw: { [weak self] in self?.withdrawn += $0 }
+        )
+        await app.start()
+        return app
+    }
+
+    private func answer(_ target: NotificationReplyTarget) -> PhoneNotificationDelegate.Answer {
+        PhoneNotificationDelegate.Answer(text: "Yes", target: target, notification: "n")
+    }
+
+    private func kept() throws -> NotificationReply {
+        try XCTUnwrap(NotificationReplyInbox(library: PhoneLibrary(folder: folder)).all().first)
+    }
+
+    func testTheNoticeIsQuietAndNamesTheRecipientButNotTheWords() {
+        let notice = SavedReplyNotice(key: SyncRecordKey(.comment, "c"), recipient: "Lin").request
+        XCTAssertEqual(notice.content.title, String(localized: "Your words are saved", table: "Recent"))
+        XCTAssertTrue(notice.content.body.contains("Lin"))
+        XCTAssertNil(notice.content.sound)
+        XCTAssertEqual(notice.content.interruptionLevel, .passive)
+        XCTAssertEqual(SavedReplyNotice.key(in: notice.content.userInfo), SyncRecordKey(.comment, "c"))
+        XCTAssertNil(PageLink(notification: notice.content.userInfo))
+        XCTAssertEqual(SavedReplyNotice(key: SyncRecordKey(.dailyReply, "d"), recipient: nil).request.content.body, "")
+    }
+
+    func testWordsThatAreNotOutYetAreAnnounced() async throws {
+        let app = try await makeApp()
+        await app.holdingOnToAnswer(answer(.memory(id: "demo-memory-D0017-partner")))
+        let reply = try kept()
+        XCTAssertNotEqual(reply.state, .waiting, "it is in the library")
+        XCTAssertEqual(posted, [SavedReplyNotice(key: SyncRecordKey(.comment, reply.id), recipient: AuthorNames.label(isOwn: false))])
+    }
+
+    func testWordsWaitingForALibraryThatCannotOpenAreAnnounced() async throws {
+        let app = try await makeApp(opens: false)
+        await app.holdingOnToAnswer(answer(.dailyMoment(id: DemoSeeder.demoOwnDailyMomentID)))
+        XCTAssertEqual(posted, [SavedReplyNotice(key: SyncRecordKey(.dailyReply, try kept().id), recipient: nil)])
+    }
+
+    func testWordsThatWillNotGoOutAreNotAnnounced() async throws {
+        let app = try await makeApp()
+        await app.holdingOnToAnswer(answer(.memory(id: "gone")))
+        XCTAssertEqual(try kept().state, .undeliverable(.targetGone))
+        XCTAssertEqual(posted, [])
+    }
+
+    func testANoticeGoesOnlyWhenItsWordsAreOutOrDeleted() async throws {
+        let app = try await makeApp()
+        await app.holdingOnToAnswer(answer(.memory(id: "demo-memory-D0017-partner")))
+        let key = try kept().recordKey
+        onShow = [key]
+        await app.withdrawSentReplyNotices()
+        XCTAssertEqual(withdrawn, [], "saved, not sent")
+
+        let deleted = SyncRecordKey(.comment, "deleted since")
+        onShow = [key, deleted]
+        await app.withdrawSentReplyNotices()
+        XCTAssertEqual(withdrawn, [deleted])
+    }
+
+    func testOnlyUnsentCommentsAreMarked() {
+        let status = PhoneStatus(fixed: SyncStatusFacts(account: .signedIn), unsentCommentIDs: ["a"])
+        XCTAssertEqual(status.unsentCommentIDs, ["a"])
+        XCTAssertEqual(PhoneStatus(fixed: SyncStatusFacts(account: .signedIn)).unsentCommentIDs, [])
+    }
+}
