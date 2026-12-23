@@ -27,6 +27,9 @@ public struct CapsuleChapterPicker: Equatable, Sendable {
         case checking
     }
 
+    /// How many of the newest chapters the Mac's drop-down shows before "Other Chapters…".
+    public static let menuLimit = 5
+
     /// The chapters offered, newest first.
     public let options: [CapsuleChapterOption]
     /// Whether the page says that only shared chapters are listed.
