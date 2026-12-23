@@ -116,7 +116,7 @@ struct MacDrawnFilmSheet: View {
     private var film: some View {
         PaperSheet(title) {
             HStack(alignment: .top, spacing: 20) {
-                VStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
                     DrawnFilmWindow(page: page, quotes: quotes, corner: PaperRadius.group)
                     DrawnFilmControls(page: page)
                     DrawnFilmStrip(page: page)
@@ -131,45 +131,60 @@ struct MacDrawnFilmSheet: View {
                         DrawnFilmStyles(page: page)
                     }
                 }
-                .frame(width: 300)
+                .frame(width: sideWidth)
             }
         } footer: {
-            if let screen = page.screen {
+            // One row over the whole width, so that the line starts under the film.
+            HStack(spacing: 10) {
                 DrawnFilmLine(page: page)
-                Spacer(minLength: 12)
-                if screen.canStop {
-                    Button(String(localized: "Stop")) { page.stop() }
-                        .accessibilityIdentifier("drawnFilm.stop")
-                }
-                if screen.offersSettings {
-                    Button(String(localized: "Open Settings…")) { openAISettings() }
-                        .accessibilityIdentifier("drawnFilm.settings")
-                }
-                if screen.canResume {
-                    Button(String(localized: "Go On Drawing", table: "Review")) { page.resume() }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("drawnFilm.resume")
-                }
-                if screen.canSave {
-                    Button(DrawnFilmWords.save(page.saving)) { page.save(title: title) }
-                        .disabled(page.isSaving)
-                        .background { MacDrawnFilmAnchor(box: saveAnchor) }
-                        .accessibilityIdentifier("drawnFilm.save")
-                }
+                Spacer(minLength: 2)
+                Button(String(localized: "Close")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("drawnFilm.close")
+                if let screen = page.screen { actions(screen) }
             }
-            Button(String(localized: "Close")) { dismiss() }
-                .keyboardShortcut(.cancelAction)
-                .accessibilityIdentifier("drawnFilm.close")
+            .padding(.leading, -10) // the sheet's own gap before its footer
+            .layoutPriority(1)
         }
         .frame(width: size.width, height: size.height)
         .onAppear { size = Self.roomInWindow() }
+    }
+
+    @ViewBuilder
+    private func actions(_ screen: DrawnFilmScreen) -> some View {
+        if screen.canStop {
+            Button(String(localized: "Stop")) { page.stop() }
+                .accessibilityIdentifier("drawnFilm.stop")
+        }
+        if screen.offersSettings {
+            Button(String(localized: "Open Settings…")) { openAISettings() }
+                .accessibilityIdentifier("drawnFilm.settings")
+        }
+        if screen.canResume {
+            Button(String(localized: "Go On Drawing", table: "Review")) { page.resume() }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("drawnFilm.resume")
+        }
+        if screen.canSave {
+            Button(DrawnFilmWords.save(page.saving)) { page.save(title: title) }
+                .buttonStyle(.borderedProminent)
+                .disabled(page.isSaving)
+                .background { MacDrawnFilmAnchor(box: saveAnchor) }
+                .accessibilityIdentifier("drawnFilm.save")
+        }
+    }
+
+    /// The prototype's share for the changes and looks; the film gets the rest
+    /// and is then low enough to fill its column, down to the smallest sheet.
+    private var sideWidth: CGFloat {
+        ((size.width - 2 * PaperMetrics.sheetInset - 20) * 0.43).rounded()
     }
 
     /// As large as the prototype where the window has the room, and never
     /// larger than a 900 × 600 window can hold.
     private static func roomInWindow() -> CGSize {
         let window: CGSize = NSApp.mainWindow?.contentLayoutRect.size ?? CGSize(width: 900, height: 600)
-        return CGSize(width: min(max(window.width - 40, 860), 1060), height: min(max(window.height - 40, 520), 660))
+        return CGSize(width: min(max(window.width - 40, 860), 1060), height: min(max(window.height - 40, 520), 620))
     }
 
     private func openAISettings() {
