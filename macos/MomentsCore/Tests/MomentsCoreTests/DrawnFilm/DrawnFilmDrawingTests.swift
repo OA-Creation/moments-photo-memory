@@ -1,0 +1,293 @@
+import Foundation
+import XCTest
+@testable import MomentsCore
+
+/// A drawn film from the first request to the last, with answers written by
+/// hand: no service is asked.
+final class DrawnFilmDrawingTests: XCTestCase {
+    private var library: URL!
+    private var shelf: DrawnFilmShelf { DrawnFilmShelf(library: library) }
+
+    override func setUpWithError() throws {
+        library = FileManager.default.temporaryDirectory.appendingPathComponent("drawing-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    override func tearDown() { try? FileManager.default.removeItem(at: library) }
+
+    private static let head = "//# film {\"title\":\"Snow\",\"story\":\"s\"}\n//# cast\nconst RED = '#d13f34';\n"
+    private static func shot(_ index: Int, _ code: String? = nil) -> String {
+        "//# shot {\"name\":\"Shot \(index)\",\"start\":\(index * 3),\"end\":\(index * 3 + 3)}\n\(code ?? "draw\(index)();")\n"
+    }
+    private static let film = head + shot(0) + shot(1) + shot(2)
+
+    private func begin(_ service: FakeAI) throws -> (DrawnFilmDrawing, DrawnFilmShelf.Making) {
+        let drawing = DrawnFilmDrawing(shelf: shelf, tools: service.tools, now: { Date(timeIntervalSince1970: 1_000) })
+        return (drawing, try drawing.begin("synthetic-trip", model: "test-film-model"))
+    }
+
+    private func code(_ making: DrawnFilmShelf.Making) throws -> [String] {
+        let folder = DrawnFilmFolder(url: shelf.folder(chapterID: making.chapterID, filmID: making.filmID))
+        return try folder.open().film.segments.map { try folder.code(of: $0) }
+    }
+
+    private func film(_ making: DrawnFilmShelf.Making) throws -> DrawnFilm {
+        try DrawnFilmFolder(url: shelf.folder(chapterID: making.chapterID, filmID: making.filmID)).open().film
+    }
+
+    // MARK: A new film
+
+    func testAFilmIsDrawnLookedAtAndKept() async throws {
+        let service = FakeAI([.text(Self.film), .text("可以。")])
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making, style: "chalk")
+        XCTAssertNil(stop)
+        XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+        let film = try film(making)
+        XCTAssertEqual([film.title, film.state.rawValue, film.style.base], ["Snow", "done", "chalk"])
+        XCTAssertEqual(film.photos, ["p1", "p2"])
+        let kept = try XCTUnwrap(shelf.shown(for: "synthetic-trip"))
+        XCTAssertNotNil(kept.finishedAt)
+        XCTAssertEqual(kept.photoIDs, ["p1": "photo-1", "p2": "photo-2"])
+        XCTAssertEqual(kept.usage, AIUsage(input: 20, output: 10), "both requests are counted")
+        XCTAssertEqual(service.requests.map { $0.pictures }, [2, 1], "the second look has the drawn picture, not the photos again")
+        XCTAssertEqual(service.seen.map(\.count), [0, 0, 1, 2, 3, 3], "the film, its cast, then each shot as soon as it is written")
+    }
+
+    /// Cut off, with the app closed in between: only what is missing is asked for.
+    func testGoingOnAsksOnlyForWhatIsMissing() async throws {
+        let service = FakeAI([.lost(Self.head + Self.shot(0) + Self.shot(1) + "//# shot {\"start\":6"), .text(Self.shot(1) + Self.shot(2)), .text("可以。")])
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertEqual(stop, .offline)
+        XCTAssertEqual(service.requests.count, 1, "nothing is asked again by itself once text came")
+        XCTAssertEqual(try code(making).count, 1, "a shot is whole when the next begins")
+
+        let resumed = try XCTUnwrap(shelf.unfinished(for: "synthetic-trip"))
+        let end = try await drawing.run(resumed)
+        XCTAssertNil(end)
+        XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+        XCTAssertTrue(service.requests[1].model.contains("draw0();"))
+        XCTAssertTrue(service.requests[1].person.contains("请从下一行接着写"))
+    }
+
+    /// At its longest answer the film goes on by itself.
+    func testALongFilmGoesOnByItself() async throws {
+        let service = FakeAI([.long(Self.head + Self.shot(0) + Self.shot(1)), .text(Self.shot(1) + Self.shot(2)), .text("可以。")])
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertNil(stop)
+        XCTAssertEqual(try code(making).count, 3)
+    }
+
+    /// The cast can be nine tenths of the writing: what came of it is paid for.
+    func testAPartThatBrokeOffGoesOnFromItsLastWholeLine() async throws {
+        let first = "//# film {\"title\":\"Snow\"}\n//# cast\nconst RED = 1;\nconst BLU"
+        let service = FakeAI([.lost(first), .long("```js\nconst BLUE = 2;\n" + Self.shot(0) + "//# shot {\"start\":3,\"end\":6}\nhalf();\nhal"), .text("whole();"), .text("可以。")])
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertEqual(stop, .offline)
+        let end = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+        XCTAssertNil(end)
+        XCTAssertTrue(service.requests[1].model.hasSuffix("//# cast\nconst RED = 1;\n"))
+        XCTAssertTrue(service.requests[2].model.hasSuffix("half();\n"))
+        let folder = DrawnFilmFolder(url: shelf.folder(chapterID: making.chapterID, filmID: making.filmID))
+        XCTAssertEqual(try folder.castCode(of: folder.open().film), "const RED = 1;\nconst BLUE = 2;\n")
+        XCTAssertEqual(try code(making), ["draw0();\n", "half();\nwhole();\n"])
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: folder.url.path).contains("unfinished.txt"))
+    }
+
+    func testAShotThatDoesNotFitIsAskedForAgain() async throws {
+        let gap = Self.shot(5)
+        let service = FakeAI([.text(Self.head + Self.shot(0) + gap + Self.shot(6)), .text(Self.shot(1)), .text("可以。")])
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertNil(stop)
+        XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n"])
+        XCTAssertTrue(service.requests[1].person.contains("each shot starts when the one before it ends"))
+    }
+
+    func testAnAIThatNeverGetsOnIsNotPaidForever() async throws {
+        let service = FakeAI([.long(Self.head + Self.shot(0) + Self.shot(1)), .long("//# shot {\"start\":3")])
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertEqual(stop, .badDrawing)
+        XCTAssertEqual(service.requests.count, 2)
+    }
+
+    // MARK: What may no longer go
+
+    /// Before every request the chapter is read again.
+    func testWhatWasTakenAwayIsNotSentAgain() async throws {
+        let quoted = Self.head + Self.shot(0, "say('雪落在围巾上', 1);") + Self.shot(1)
+        let service = FakeAI([.lost(quoted), .text(Self.shot(1)), .text("可以。")])
+        let (drawing, making) = try begin(service)
+        _ = try await drawing.run(making)
+        XCTAssertTrue(service.requests[0].person.contains("雪落在围巾上"))
+
+        service.takeAway()
+        _ = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+        XCTAssertEqual(service.requests[1].pictures, 1)
+        for request in service.requests.dropFirst() {
+            XCTAssertFalse((request.person + request.model).contains("雪落在围巾上"))
+        }
+        XCTAssertTrue(service.requests[1].model.contains("say('…', 1);"))
+        XCTAssertTrue(try code(making)[0].contains("雪落在围巾上"), "the film on the device stays as it was drawn")
+        XCTAssertEqual(service.known, [nil, ["p1": "photo-1", "p2": "photo-2"], ["p1": "photo-1", "p2": "photo-2"]])
+    }
+
+    // MARK: Broken shots
+
+    func testABrokenShotIsDrawnAgainAndAFineOneNeverGetsWorse() async throws {
+        let service = FakeAI([.text(Self.head + Self.shot(0) + Self.shot(1, "broken1();")), .text(Self.shot(0, "broken0();") + Self.shot(1, "good1();"))])
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertNil(stop)
+        XCTAssertEqual(try code(making), ["draw0();\n", "good1();\n"])
+        XCTAssertTrue(service.requests[1].person.contains("badCode"))
+    }
+
+    func testAShotThatStaysBrokenIsMarkedAndTheRestStays() async throws {
+        let service = FakeAI([.text(Self.head + Self.shot(0) + Self.shot(1, "broken();"))] + Array(repeating: .text(Self.shot(1, "broken();")), count: 9))
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertNil(stop)
+        XCTAssertEqual(try film(making).segments.map(\.state), [.ready, .failed])
+        XCTAssertEqual(service.requests.count, 4, "the film, the look and two more tries")
+    }
+
+    /// This device's web page does not open: no shot is drawn again for that.
+    func testADeviceThatCannotTryTheFilmOutPaysForNothingMore() async throws {
+        let service = FakeAI([.text(Self.film), .text(Self.shot(0, "again();"))])
+        service.cannotLook = true
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertNil(stop)
+        XCTAssertEqual(service.requests.count, 1)
+        XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+        XCTAssertEqual(try film(making).segments.map(\.state), [.ready, .ready, .ready])
+    }
+
+    // MARK: Stopping
+
+    func testABusyServiceIsAskedAgainOnlyBeforeItAnswers() async throws {
+        let busy = AIFailure(.overloaded, status: 529, retryAfter: 7)
+        let service = FakeAI([.fails(busy), .text(Self.film), .text("可以。")])
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertNil(stop)
+        XCTAssertEqual(service.waits, [7])
+
+        service.answers = [.lost(Self.head + Self.shot(0) + Self.shot(1), busy)]
+        let second = try drawing.begin("another-trip", model: "test-film-model")
+        let end = try await drawing.run(second)
+        XCTAssertEqual(end, .busy)
+        XCTAssertEqual(service.requests.count, 4)
+    }
+
+    func testWhyItStoppedIsTold() async throws {
+        let cases: [(FakeAI.Answer, DrawnFilmStop)] = [
+            (.fails(AIFailure(.offline)), .offline), (.fails(AIFailure(.noBalance)), .outOfCredit), (.fails(AIFailure(.badKey)), .badKey),
+            (.fails(AIFailure(.badRequest, detail: "this model does not support image input")), .blindModel),
+            (.fails(AIFailure(.refused)), .refused), (.text("I cannot draw this."), .refused), (.fails(AIFailure(.badRequest)), .unknown),
+        ]
+        for (answer, expected) in cases {
+            let (drawing, making) = try begin(FakeAI([answer]))
+            let stop = try await drawing.run(making)
+            XCTAssertEqual(stop, expected)
+        }
+    }
+
+    func testCancellingKeepsWhatIsDrawnAndSendsNothingMore() async throws {
+        let service = FakeAI([.stopped(Self.head + Self.shot(0) + Self.shot(1)), .text(Self.film)])
+        let (drawing, making) = try begin(service)
+        let task = Task { try await drawing.run(making) }
+        do {
+            _ = try await task.value
+            XCTFail("not cancelled")
+        } catch { XCTAssertTrue(error is CancellationError) }
+        XCTAssertEqual(service.requests.count, 1)
+        XCTAssertEqual(try code(making).count, 1)
+        XCTAssertEqual(shelf.unfinished(for: "synthetic-trip")?.usage, AIUsage(input: 10, output: 5), "what was used is still counted")
+    }
+}
+
+/// An AI that answers what the test wrote, and a chapter read afresh for each request.
+final class FakeAI: @unchecked Sendable {
+    enum Answer {
+        case text(String), long(String), lost(String, AIFailure = AIFailure(.offline)), fails(AIFailure), stopped(String)
+    }
+    struct Request { var person: String; var model: String; var pictures: Int }
+
+    private let lock = NSLock()
+    var answers: [Answer]
+    private(set) var requests: [Request] = []
+    private(set) var known: [[String: String]?] = []
+    private(set) var waits: [Int] = []
+    private(set) var seen: [[String]] = []
+    private var isTakenAway = false
+    var cannotLook = false
+
+    init(_ answers: [Answer]) { self.answers = answers }
+
+    func takeAway() { lock.withLock { isTakenAway = true } }
+
+    private static func picture(_ mark: UInt8) -> DrawnFilmPicture {
+        DrawnFilmPicture(cleaning: Data([0xFF, 0xD8, 0xFF, 0xC0, 0, 8, 8, 0, 1, 0, 1, 0, 0xFF, 0xDA, 0, 2, mark, 0xFF, 0xD9]))!
+    }
+
+    var tools: DrawnFilmDrawing.Tools {
+        DrawnFilmDrawing.Tools(gather: gather, ask: ask, look: look, pause: { seconds in self.lock.withLock { self.waits.append(seconds) } }, changed: { film, _ in
+            self.lock.withLock { self.seen.append(film.segments.map(\.id)) }
+        })
+    }
+
+    @Sendable private func gather(_ codes: [String: String]?) async throws -> DrawnFilmDrawing.Material {
+        lock.withLock {
+            known.append(codes)
+            let source = DrawnFilmSource(title: "Synthetic trip", isShared: true, photos: [
+                DrawnFilmSource.Photo(id: "photo-1", isDeleted: isTakenAway, dayKey: "2026-01-02", words: [DrawnFilmSource.Words(isOwn: true, text: "雪落在围巾上")]),
+                DrawnFilmSource.Photo(id: "photo-2", dayKey: "2026-01-03"),
+            ])
+            return DrawnFilmDrawing.Material(packet: DrawnFilmPacket.make(source, keeping: codes), pictures: ["p1": Self.picture(1), "p2": Self.picture(2)])
+        }
+    }
+
+    @Sendable private func ask(_ request: DrawnFilmRequest, _ used: @Sendable (AIUsage) -> Void, _ text: @Sendable (String) throws -> Void) async throws -> AIStreamReader.End {
+        let answer = lock.withLock { () -> Answer in
+            func words(_ isModel: Bool) -> String {
+                request.turns.filter { $0.isModel == isModel }.flatMap(\.parts).map { part in if case .text(let text) = part { text } else { "" } }.joined(separator: "\n")
+            }
+            let pictures = request.turns.flatMap(\.parts).filter { part in if case .picture = part { true } else { false } }.count
+            requests.append(Request(person: words(false), model: words(true), pictures: pictures))
+            return answers.isEmpty ? .fails(AIFailure(.other)) : answers.removeFirst()
+        }
+        func send(_ answer: String) throws {
+            used(AIUsage(input: 10, output: 1))
+            var rest = Substring(answer)
+            while !rest.isEmpty {
+                try text(String(rest.prefix(7)))
+                rest = rest.dropFirst(7)
+            }
+            used(AIUsage(input: 10, output: 5))
+        }
+        switch answer {
+        case .text(let answer): try send(answer); return .finished
+        case .long(let answer): try send(answer); return .length
+        case .lost(let answer, let failure): try send(answer); throw failure
+        case .fails(let failure): throw failure
+        case .stopped(let answer):
+            try send(answer)
+            withUnsafeCurrentTask { $0?.cancel() }
+            throw CancellationError()
+        }
+    }
+
+    @Sendable private func look(_ ids: [String], _ film: DrawnFilm, _ folder: DrawnFilmFolder) async throws -> (faults: [DrawnFilmFault], pictures: [DrawnFilmPicture]) {
+        if cannotLook { return (ids.map { DrawnFilmFault(.engine, segment: $0) }, []) }
+        let isBroken = try folder.castCode(of: film).contains("breakall")
+        let faults = try film.segments.filter { ids.contains($0.id) }.compactMap { segment in
+            try isBroken || folder.code(of: segment).contains("broken") ? DrawnFilmFault(.badCode, segment: segment.id, detail: "broken is not defined") : nil
+        }
+        return (faults, [Self.picture(9)])
+    }
+}
