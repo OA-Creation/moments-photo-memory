@@ -158,6 +158,33 @@ final class MemoryBookExportTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
     }
 
+    func testAFullDiskKeepsTheOlderPDF() async throws {
+        let (book, sources, strings) = try syntheticChapter()
+        let destination = folder.appending(path: "Kept.pdf")
+        let older = Data("the older book".utf8)
+        try older.write(to: destination)
+        @Sendable func export() async throws {
+            _ = try await MemoryBookExporter.export(book, sources: sources, format: .pdf, strings: strings, to: destination, progress: { _ in })
+        }
+        // Full from the start, in the middle, and at the very last bytes.
+        try await export()
+        let whole = try Data(contentsOf: destination).count
+        for limit in [0, whole / 2, whole - 64] {
+            try older.write(to: destination)
+            do {
+                try await MemoryBookPDF.PDFFile.$byteLimit.withValue(limit) { try await export() }
+                XCTFail("a book that is not whole should not be saved, limit \(limit)")
+            } catch {
+                XCTAssertEqual((error as? POSIXError)?.code, .ENOSPC, "\(error)")
+            }
+            XCTAssertEqual(try Data(contentsOf: destination), older)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".pdf") }, ["Kept.pdf"])
+        // With room again the new book takes its place.
+        try await export()
+        XCTAssertNotNil(PDFDocument(url: destination))
+    }
+
     // MARK: Pictures
 
     func testARePackedPhotoKeepsNoLocationCameraOrDate() throws {

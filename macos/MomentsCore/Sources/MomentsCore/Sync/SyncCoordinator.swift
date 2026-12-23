@@ -2915,15 +2915,18 @@ public final class SyncCoordinator {
     /// is as the zone has it (the backup's copy may predate their move).
     /// `sent`: what this Mac sent without an answer, to tell with no common
     /// version who moved it (``staysWhereItIsHere(_:server:sent:)``).
+    /// `lastSeen`: the version seen here before, when the words are merged
+    /// without it: it still says who moved the record.
     private func merged(
-        base: SyncRecord?, local mine: SyncRecord, server: SyncRecord, sent: SyncPendingQueue.FirstWrite? = nil
+        base: SyncRecord?, local mine: SyncRecord, server: SyncRecord, sent: SyncPendingQueue.FirstWrite? = nil,
+        lastSeen: SyncRecord? = nil
     ) -> SyncMergeResult {
         var result = SyncMerger.merge(base: base, local: mine, server: server)
         let restored = base == nil && state.isCatchingUpAfterRestore
         var kept = ownersChoices(result.merged, keptFrom: server, followingItsTrip: !restored)
         if let sent {
             if staysWhereItIsHere(mine, server: server, sent: sent) { Self.keepPlace(of: mine, in: &kept) }
-        } else if let base {
+        } else if let base = base ?? lastSeen {
             if staysWhereItIsHere(mine, server: server, base: base) {
                 Self.keepPlace(of: mine, in: &kept)
             } else if space == .own, movedOnBothSides(mine, server: server, base: base), isPrivate(server, butMaybeNot: mine) {
@@ -3215,6 +3218,14 @@ public final class SyncCoordinator {
                 localEdit = kept
             }
         }
+        // Older than the version last seen here: words that had left the zone
+        // were put back by a device with an old copy. That is no edit of
+        // them, so the later words stay and the older ones are kept.
+        if !catchingUp, let base, Self.changedLater(base, than: server), key.type.spec.fields.contains(where: \.isAuthoredText),
+           let mine = local.record(for: key), accounts.canEdit(mine) {
+            mergeBase = nil
+            if pending.pending(key) == nil { localEdit = localEdit ?? mine }
+        }
         // No save is queued for what is private here (``consider``), so the
         // first copy the zone shows of it must not simply replace it. Also
         // when the photo's own copy came first and put it back in the share.
@@ -3274,7 +3285,7 @@ public final class SyncCoordinator {
         if setAsideKeys.remove(key) != nil, key.type == .mediaItem { photosBack.insert(key) }
         if let localEdit, pushOnly?(localEdit) ?? true { enqueuePendingSave(key) }
         if let mine = localEdit ?? (pending.hasPendingSave(key) ? local.record(for: key) : nil) {
-            let result = merged(base: mergeBase, local: mine, server: server, sent: sent)
+            let result = merged(base: mergeBase, local: mine, server: server, sent: sent, lastSeen: base)
             local.apply(result.merged)
             if pending.hasPendingSave(key) {
                 keep(result.keptRevisions)
