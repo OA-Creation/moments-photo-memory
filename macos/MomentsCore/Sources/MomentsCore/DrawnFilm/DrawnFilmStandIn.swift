@@ -1,3 +1,4 @@
+// not-high-risk: a stand-in that keeps nothing
 import Foundation
 import Observation
 
