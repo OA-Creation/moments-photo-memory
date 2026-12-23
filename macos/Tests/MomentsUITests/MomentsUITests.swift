@@ -378,6 +378,7 @@ final class MomentsUITests: XCTestCase {
         XCTAssertFalse(trace.label.contains("open:faded"), "The print faded instead of growing: \(trace.label)")
         let opened: [CGRect] = flightRects(trace.label, after: "open:flew ")
         XCTAssertEqual(opened.count, 2, "No flight path in \(trace.label)")
+        XCTAssertGreaterThanOrEqual(flightSteps(trace.label, of: "open"), 2, "The photo did not travel with the page: \(trace.label)")
         Thread.sleep(forTimeInterval: 1.6)
         // The cover as laid out ("cover:y,w,h", y from the window's top
         // edge); its accessibility frame takes in the whole
@@ -420,6 +421,7 @@ final class MomentsUITests: XCTestCase {
         waitForExpectations(timeout: launchTimeout)
         let closed: [CGRect] = flightRects(trace.label, after: "close:flew ")
         XCTAssertEqual(closed.count, 2, "The cover did not fly back: \(trace.label)")
+        XCTAssertGreaterThanOrEqual(flightSteps(trace.label, of: "close"), 2, "The photo did not travel with the page: \(trace.label)")
         if closed.count == 2 {
             XCTAssertLessThan(closed[1].width, closed[0].width / 1.5, "The cover did not shrink onto the card")
         }
@@ -549,6 +551,12 @@ final class MomentsUITests: XCTestCase {
     /// The title bar's latest state in the chapter trace: "bar:cover" or "bar:paper".
     private func lastBarState(_ trace: String) -> String? {
         trace.split(separator: ";").last { $0.hasPrefix("bar:") }.map(String.init)
+    }
+
+    /// "close:steps 12" → how many steps on the way the latest flight was drawn at.
+    private func flightSteps(_ trace: String, of verb: String) -> Int {
+        guard let note = trace.split(separator: ";").last(where: { $0.hasPrefix("\(verb):steps ") }) else { return 0 }
+        return Int(note.dropFirst("\(verb):steps ".count)) ?? 0
     }
 
     /// "open:flew 1,2,3,4>5,6,7,8" → the two rectangles of the latest flight.

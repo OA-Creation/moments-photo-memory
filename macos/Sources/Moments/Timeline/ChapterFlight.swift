@@ -13,11 +13,14 @@ import SwiftUI
 /// paper nor its cover photo: both are hidden in one update and, closing,
 /// the page starts to leave in the next, because a page on its way out is
 /// no longer updated.
+///
+/// Page, paper and photo have one clock, the page's transition: at each step
+/// it tells the flight how far it is (`advance`), and the copies are put
+/// there in the same drawing pass. So a slow moment delays all three alike,
+/// and the photo never leaves before the page.
 @MainActor
 @Observable
 final class ChapterFlight {
-    /// Longest wait for the other end to be laid out before giving up.
-    static let patience: Duration = .milliseconds(400)
     /// Wait before accepting a legacy-scroller full-width cover report (short
     /// chapter that never scrolls), giving a tall chapter's `ScrollView` time
     /// to mount its vertical scroller (`710 -> 693`) without starting a second leg.
@@ -45,7 +48,6 @@ final class ChapterFlight {
         var toFocus: CoverFocus = CoverFocus(x: 0.5, y: 0.5)
         /// The paper's way between the card and the page.
         var sheet: ChapterSheetPath? = nil
-        var isFadingOut: Bool = false
 
         static func == (lhs: Shot, rhs: Shot) -> Bool {
             lhs.id == rhs.id
@@ -62,7 +64,6 @@ final class ChapterFlight {
                 && lhs.fromFocus == rhs.fromFocus
                 && lhs.toFocus == rhs.toFocus
                 && lhs.sheet == rhs.sheet
-                && lhs.isFadingOut == rhs.isFadingOut
         }
     }
 
@@ -93,6 +94,16 @@ final class ChapterFlight {
     /// The way each page last took, read by `ChapterSheetReveal`. By chapter:
     /// one page can still be leaving while the next comes in.
     @ObservationIgnored private var paths: [String: ChapterSheetPath] = [:]
+    /// Draws the paper and photo in flight, with its top left corner in
+    /// window coordinates.
+    @ObservationIgnored private weak var stage: MacHeroCompositorView?
+    @ObservationIgnored private var stageOrigin: CGPoint = .zero
+    /// How far the page in flight is: 0 on the card, 1 open.
+    @ObservationIgnored private var progress: Double = 0
+    #if DEBUG
+    /// How many steps between card and page the flight was drawn at.
+    @ObservationIgnored private var stepsOnTheWay: Int = 0
+    #endif
     @ObservationIgnored private var covers: [String: (frame: CGRect, item: MediaItem)] = [:]
     /// The page area, in window coordinates.
     @ObservationIgnored var bounds: CGRect = .zero
@@ -199,12 +210,11 @@ final class ChapterFlight {
         // `legacyScrollerSettleDelay`: if the scroller arrives, cancel with
         // zero extra leg; if the cover stays full-width, smoothly widen the
         // target mid-flight so short chapters never snap on landing.
-        if var shot, shot.direction == .open, shot.tripID == tripID {
+        if let shot, shot.direction == .open, shot.tripID == tripID {
             guard let to = shot.to else {
                 openCoverSettleTask?.cancel()
                 openCoverSettleTask = nil
-                shot.to = frame
-                self.shot = shot
+                settle(shot, on: frame)
                 return
             }
             if Self.isClose(to, frame) {
@@ -224,9 +234,17 @@ final class ChapterFlight {
             }
             openCoverSettleTask?.cancel()
             openCoverSettleTask = nil
-            shot.to = frame
-            self.shot = shot
+            settle(shot, on: frame)
         }
+    }
+
+    /// The cover lies elsewhere than the open flight aimed at.
+    private func settle(_ flying: Shot, on cover: CGRect) {
+        paths[flying.tripID]?.settle(on: cover, at: progress)
+        var next = flying
+        next.to = cover
+        shot = next
+        place()
     }
 
     /// True when `reported` differs from `currentTarget` solely by the legacy
@@ -359,6 +377,7 @@ final class ChapterFlight {
         guard !reduceMotion, shot == nil, let sheet = path(of: tripID), let front = frontPrint(of: tripID) else { return false }
         let targetFocus = Self.resolvedFocus(for: tripID, itemID: front.item.id)
         beginFreezeWindow()
+        start(at: 0)
         shot = Shot(
             tripID: tripID,
             direction: .open,
@@ -398,6 +417,7 @@ final class ChapterFlight {
         else { return false }
         beginFreezeWindow()
         let startFocus = Self.resolvedFocus(for: tripID, itemID: cover.item.id)
+        start(at: 1)
         // The shelf stays laid out behind the page, so the landing is known.
         shot = Shot(
             tripID: tripID,
@@ -421,17 +441,61 @@ final class ChapterFlight {
         return true
     }
 
-    /// Triggers a smooth fade-out when the target never appears (e.g. off-screen card).
-    func giveUp(_ shotID: UUID) {
-        guard var current = shot, current.id == shotID, !current.isFadingOut else { return }
-        current.isFadingOut = true
-        shot = current
+    private func start(at progress: Double) {
+        self.progress = progress
+        #if DEBUG
+        stepsOnTheWay = 0
+        #endif
+    }
+
+    /// Makes the animated change that brings the page in or sends it away;
+    /// the flight is over once that has fully played.
+    func fly(_ animation: Animation?, _ change: () -> Void) {
+        let id: UUID? = shot?.id
+        withAnimation(animation, completionCriteria: .removed) {
+            change()
+        } completion: { [weak self] in
+            if let id { self?.finished(id, how: "landed") }
+        }
+    }
+
+    /// The page is drawn at `progress`: the paper and photo go there with it.
+    func advance(_ tripID: String, to progress: Double) {
+        guard shot?.tripID == tripID else { return }
+        #if DEBUG
+        if progress != self.progress, progress > 0.02, progress < 0.98 { stepsOnTheWay += 1 }
+        #endif
+        self.progress = progress
+        place()
+    }
+
+    /// The view drawing the paper and photo came up, or moved.
+    func attach(_ view: MacHeroCompositorView, origin: CGPoint) {
+        stage = view
+        stageOrigin = origin
+        place()
+    }
+
+    private func place() {
+        guard let shot, let stage, let path = paths[shot.tripID] else { return }
+        let share: CGFloat = CGFloat(min(max(progress, 0), 1))
+        stage.place(MacHeroPose(
+            photo: path.photo(at: progress).offsetBy(dx: -stageOrigin.x, dy: -stageOrigin.y),
+            sheet: path.sheet(at: progress).offsetBy(dx: -stageOrigin.x, dy: -stageOrigin.y),
+            sheetCornerRadius: PaperRadius.card * (1 - share),
+            sheetOpacity: path.sheetOpacity(at: progress),
+            share: shot.direction == .open ? share : 1 - share
+        ))
     }
 
     /// The flight is over: both ends show again.
     func finished(_ shotID: UUID, how: String) {
         guard shot?.id == shotID else { return }
-        Self.note("\(shot?.direction == .open ? "open" : "close"):\(how)")
+        let verb = shot?.direction == .open ? "open" : "close"
+        #if DEBUG
+        Self.note("\(verb):steps \(stepsOnTheWay)")
+        #endif
+        Self.note("\(verb):\(how)")
         clear(restorePreseededTitleBar: how != "landed")
     }
 
@@ -461,7 +525,7 @@ final class ChapterFlight {
         openCoverSettleTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.legacyScrollerSettleDelay)
             guard let self, !Task.isCancelled,
-                  var current = self.shot,
+                  let current = self.shot,
                   current.id == shotID,
                   current.direction == .open,
                   current.tripID == tripID,
@@ -470,8 +534,7 @@ final class ChapterFlight {
                   current.to.map({ !Self.isClose($0, latestCover) }) ?? true
             else { return }
             self.openCoverSettleTask = nil
-            current.to = latestCover
-            self.shot = current
+            self.settle(current, on: latestCover)
         }
     }
 
@@ -519,8 +582,7 @@ final class ChapterFlight {
     }
 }
 
-/// Between the shelf and the chapter's page: the paper and photo in flight
-/// on GPU `CALayer`s.
+/// Between the shelf and the chapter's page: the paper and photo in flight.
 struct ChapterFlightLayer: View {
     @Environment(ChapterFlight.self) private var flight: ChapterFlight?
     /// Exact `.global` frame of the `ZStack` hosting `MacHeroCompositor`
@@ -583,9 +645,8 @@ private struct ChapterFlightTraceProbe: View {
 }
 #endif
 
-/// Bridges a `ChapterFlight.Shot` into the unified `MacHeroCompositor` GPU
-/// `CALayer` presenter with zero CPU frame-resize SwiftUI animation and zero
-/// 16 ms polling loops.
+/// Bridges a `ChapterFlight.Shot` into the unified `MacHeroCompositor`; the
+/// flight itself moves the layers, in step with the page.
 private struct ChapterFlightGPUView: View {
     let shot: ChapterFlight.Shot
     let origin: CGPoint
@@ -594,17 +655,6 @@ private struct ChapterFlightGPUView: View {
     private var spec: MacHeroCardSpec {
         let localFrom = shot.from.offsetBy(dx: -origin.x, dy: -origin.y)
         let localTo = shot.to?.offsetBy(dx: -origin.x, dy: -origin.y)
-        let opening: Bool = shot.direction == .open
-        let sheet: MacHeroSheet? = shot.sheet.map { path in
-            let card = path.card.offsetBy(dx: -origin.x, dy: -origin.y)
-            let page = path.page.offsetBy(dx: -origin.x, dy: -origin.y)
-            return MacHeroSheet(
-                fromRect: opening ? card : page,
-                toRect: opening ? page : card,
-                fromCornerRadius: opening ? PaperRadius.card : 0,
-                toCornerRadius: opening ? 0 : PaperRadius.card
-            )
-        }
         return MacHeroCardSpec(
             id: shot.id.uuidString,
             image: shot.image,
@@ -628,16 +678,15 @@ private struct ChapterFlightGPUView: View {
             backsStepAsideOnStart: false,
             backsReturnDelay: 0,
             fadeOutOnArrival: false,
-            isFadingOut: shot.isFadingOut,
-            sheet: sheet
+            isFadingOut: false,
+            isPlaced: true
         )
     }
 
     var body: some View {
-        MacHeroCompositor(spec: spec) { _, _ in
-            let how = shot.isFadingOut ? "faded" : "landed"
-            flight?.finished(shot.id, how: how)
-        }
+        MacHeroCompositor(spec: spec, onView: { view in
+            flight?.attach(view, origin: origin)
+        })
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear {
             if let to = shot.to {
@@ -648,16 +697,6 @@ private struct ChapterFlightGPUView: View {
             if let next {
                 noteFlight(to: next)
             }
-        }
-        .task(id: shot.id) {
-            guard shot.to == nil else { return }
-            let timeout: Duration = shot.direction == .open ? ChapterFlight.patience : .milliseconds(500)
-            try? await Task.sleep(for: timeout)
-            guard !Task.isCancelled,
-                  let current = flight?.shot,
-                  current.id == shot.id,
-                  current.to == nil else { return }
-            flight?.giveUp(shot.id)
         }
     }
 
@@ -1422,15 +1461,32 @@ struct ChapterSheetReveal: ViewModifier, Animatable {
     func body(content: Content) -> some View {
         let path: ChapterSheetPath? = progress < 1 ? flight?.path(of: tripID) : nil
         let origin: CGPoint = flight?.pageOrigin ?? .zero
+        // In the same drawing pass as the page itself.
+        let _: Void? = flight?.advance(tripID, to: progress)
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .scaleEffect(path?.scale(at: progress) ?? 1, anchor: .topLeading)
-            .offset(path?.shift(at: progress, origin: origin) ?? .zero)
+            // Not `scaleEffect` and `offset`: they count for the layout, and a
+            // page moved away from the title bar no longer reaches under it,
+            // so its cover would sit a title bar's height below the photo.
+            .modifier(ChapterSheetPlacement(
+                scale: path?.scale(at: progress) ?? 1,
+                shift: path?.shift(at: progress, origin: origin) ?? .zero
+            ).ignoredByLayout())
             .clipShape(ChapterSheetClip(
                 sheet: path?.sheet(at: progress).offsetBy(dx: -origin.x, dy: -origin.y),
                 cornerRadius: PaperRadius.card * CGFloat(1 - progress)
             ))
             .opacity(path?.contentOpacity(at: progress) ?? min(max(progress, 0), 1))
+    }
+}
+
+/// Draws the page smaller, scaled around its top left corner, and moved.
+private struct ChapterSheetPlacement: GeometryEffect {
+    let scale: CGFloat
+    let shift: CGSize
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: shift.width, ty: shift.height))
     }
 }
 

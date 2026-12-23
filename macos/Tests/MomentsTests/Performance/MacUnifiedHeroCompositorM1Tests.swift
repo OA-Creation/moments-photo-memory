@@ -684,11 +684,14 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
             XCTAssertEqual(chapterCompositors.count, 1, "\(modeLabel) ChapterFlight must mount 1 MacHeroCompositorView")
             let chapterComp = try XCTUnwrap(chapterCompositors.first)
 
-            // Verify SwiftUI-hosted ChapterFlightLayer ACTUALLY interpolates mid-flight!
-            let splitMidPres = chapterComp.currentHeroPresentationBoundingFrame
-            XCTAssertTrue(chapterComp.hasActiveHeroPresentationLayer, "\(modeLabel) SwiftUI-hosted compositor must have live presentation layer")
-            XCTAssertGreaterThan(splitMidPres.width, expectedPrintFrontRect.width + 20, "\(modeLabel) SwiftUI-hosted mid-flight width (\(splitMidPres.width)) must grow from takeoff (\(expectedPrintFrontRect.width))")
-            XCTAssertLessThan(splitMidPres.width, probe.coverGlobalRect.width - 40, "\(modeLabel) SwiftUI-hosted mid-flight width (\(splitMidPres.width)) must NOT snap to cover (\(probe.coverGlobalRect.width))")
+            // The photo waits on its card until the page moves, then goes with it.
+            let waiting = try XCTUnwrap(chapterComp.currentHeroWindowRectTopDown(usePresentation: false))
+            assertRectClose(waiting, expectedPrintFrontRect, "\(modeLabel) Chapter photo before the page moves")
+            chapterFlight.advance("trip-m1b", to: 0.5)
+            let halfway = try XCTUnwrap(chapterComp.currentHeroWindowRectTopDown(usePresentation: false))
+            let expectedHalfway = try XCTUnwrap(chapterFlight.path(of: "trip-m1b")).photo(at: 0.5)
+            assertRectClose(halfway, expectedHalfway, "\(modeLabel) Chapter photo with the page halfway")
+            chapterFlight.advance("trip-m1b", to: 1)
 
             // Verify MacHeroCompositorView's own AppKit window rect equals ChapterFlight.bounds (0 sidebar/titlebar shift).
             let compAppKitWin = chapterComp.convert(chapterComp.bounds, to: nil)
@@ -730,6 +733,7 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
             let closeComp = try XCTUnwrap(findCompositorViews(in: contentView).first)
             let closeShot = try XCTUnwrap(chapterFlight.shot)
             assertRectClose(closeShot.from, probe.coverGlobalRect, "\(modeLabel) Chapter close shot.from")
+            chapterFlight.advance("trip-m1b", to: 0)
             let closeLandedWin = try XCTUnwrap(closeComp.currentHeroWindowRectTopDown(usePresentation: false))
             assertRectClose(closeLandedWin, expectedPrintFrontRect, "\(modeLabel) Chapter close landing in window coords")
             _ = try captureBitmap(of: contentView)

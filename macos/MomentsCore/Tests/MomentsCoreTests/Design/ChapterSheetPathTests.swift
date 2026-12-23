@@ -67,6 +67,35 @@ final class ChapterSheetPathTests: XCTestCase {
         }
     }
 
+    func testThePaperCoversTheCardBeforeThePageIsFullyIn() throws {
+        let path = try path()
+        XCTAssertEqual(path.sheetOpacity(at: 0), 0)
+        XCTAssertEqual(path.sheetOpacity(at: 0.1), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(path.sheetOpacity(at: 0.2), 1, accuracy: 1e-9)
+        XCTAssertLessThan(path.contentOpacity(at: 0.2), 1)
+    }
+
+    func testACoverFoundElsewhereMidwayIsReachedWithoutAJump() throws {
+        var path = try path()
+        let wider = CGRect(x: 200, y: 0, width: 960, height: 320)
+        let before = path.photo(at: 0.4)
+        path.settle(on: wider, at: 0.4)
+        XCTAssertEqual(path.photo(at: 0.4), before)
+        let halfway = path.photo(at: 0.7)
+        path.settle(on: cover, at: 0.7)
+        XCTAssertEqual(path.photo(at: 0.7).width, halfway.width, accuracy: 1e-9)
+        path.settle(on: wider, at: 0.9)
+        XCTAssertEqual(path.photo(at: 1).width, 960, accuracy: 1e-9)
+        XCTAssertEqual(path.scale(at: 1), 1, accuracy: 1e-9)
+        XCTAssertEqual(path.photo(at: 0), front, "Turned back, it still ends on the card")
+        for step in 0...20 {
+            let progress = Double(step) / 20
+            let right = drawn(CGPoint(x: wider.maxX, y: wider.maxY), path, at: progress)
+            XCTAssertEqual(right.x, path.photo(at: progress).maxX, accuracy: 1e-6)
+            XCTAssertEqual(right.y, path.photo(at: progress).maxY, accuracy: 1e-6)
+        }
+    }
+
     func testNoPathWithoutACardInSight() {
         XCTAssertNil(ChapterSheetPath(card: .zero, page: page, print: front, cover: cover))
         XCTAssertNil(ChapterSheetPath(card: card, page: page, print: front, cover: .zero))

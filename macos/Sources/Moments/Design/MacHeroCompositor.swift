@@ -168,14 +168,15 @@ struct MacHeroBackPrint: Equatable {
     }
 }
 
-/// The sheet of paper under the hero photo while a chapter card opens into
-/// its page: it grows from the card, or shrinks back onto it.
-struct MacHeroSheet: Equatable {
-    /// Local coordinates inside the compositor view.
-    let fromRect: CGRect
-    let toRect: CGRect
-    let fromCornerRadius: CGFloat
-    let toCornerRadius: CGFloat
+/// Where the paper and the photo of a chapter's flight are at one moment, in
+/// the compositor view's own coordinates.
+struct MacHeroPose: Equatable {
+    let photo: CGRect
+    let sheet: CGRect
+    let sheetCornerRadius: CGFloat
+    let sheetOpacity: Double
+    /// How far the photo is from its start (0) to its end (1).
+    let share: CGFloat
 }
 
 /// Declarative specification for one GPU-composited `CALayer` hero flight.
@@ -210,8 +211,9 @@ struct MacHeroCardSpec: Equatable {
     let fadeOutOnArrival: Bool
     /// `true` when the flight gives up waiting and fades out cleanly.
     let isFadingOut: Bool
-    /// The paper growing under the photo, for a chapter card.
-    var sheet: MacHeroSheet? = nil
+    /// `true` for a chapter card: nothing plays by itself; the paper and the
+    /// photo stand still until `MacHeroCompositorView.place(_:)` moves them.
+    var isPlaced: Bool = false
 
     static func == (lhs: MacHeroCardSpec, rhs: MacHeroCardSpec) -> Bool {
         lhs.id == rhs.id
@@ -237,7 +239,7 @@ struct MacHeroCardSpec: Equatable {
             && lhs.backsReturnDelay == rhs.backsReturnDelay
             && lhs.fadeOutOnArrival == rhs.fadeOutOnArrival
             && lhs.isFadingOut == rhs.isFadingOut
-            && lhs.sheet == rhs.sheet
+            && lhs.isPlaced == rhs.isPlaced
     }
 }
 
@@ -249,18 +251,25 @@ struct MacHeroCardSpec: Equatable {
 /// sourced exclusively from `MotionStep.*.tempo(on: .mac)`. Core Animation runs
 /// the spring directly in the Render Server at 120Hz, completely decoupled from
 /// SwiftUI layout and view-graph diffing.
+///
+/// A chapter card is the exception (`isPlaced`): its page moves with it and is
+/// drawn by SwiftUI, so both must follow one clock or they come apart whenever
+/// the main thread is busy.
 struct MacHeroCompositor: NSViewRepresentable {
     let spec: MacHeroCardSpec
     /// Fires on the exact frame the spring lands (before any optional fade-out).
     var onReachedTarget: (@MainActor (_ flightID: String) -> Void)? = nil
     /// Fires when the full flight leg (and optional fade-out) finishes.
     var onComplete: (@MainActor (_ flightID: String, _ isClosing: Bool) -> Void)? = nil
+    /// Hands over the view, for a flight that places the layers itself.
+    var onView: (@MainActor (MacHeroCompositorView) -> Void)? = nil
 
     func makeNSView(context: Context) -> MacHeroCompositorView {
         let view = MacHeroCompositorView()
         view.onReachedTarget = onReachedTarget
         view.onComplete = onComplete
         view.apply(spec: spec)
+        onView?(view)
         return view
     }
 
@@ -268,6 +277,7 @@ struct MacHeroCompositor: NSViewRepresentable {
         nsView.onReachedTarget = onReachedTarget
         nsView.onComplete = onComplete
         nsView.apply(spec: spec)
+        onView?(nsView)
     }
 
     static func dismantleNSView(_ nsView: MacHeroCompositorView, coordinator: ()) {
@@ -467,6 +477,11 @@ final class MacHeroCompositorView: NSView {
             setupFreshFlight(spec, in: root)
         }
 
+        if spec.isPlaced {
+            currentSpec = spec
+            return
+        }
+
         // Late-arriving back prints (off-screen close landing once shelf reports card).
         if backsMountedCount == 0, !spec.backs.isEmpty {
             mountBackLayers(spec.backs, steppedAside: spec.backsStepAsideOnStart, in: root)
@@ -538,11 +553,10 @@ final class MacHeroCompositorView: NSView {
         CATransaction.setDisableActions(true)
         root.opacity = 1
 
-        if let sheet = spec.sheet {
-            place(sheetLayer, at: sheet.fromRect, cornerRadius: sheet.fromCornerRadius)
+        if spec.isPlaced {
             sheetLayer.cornerCurve = .continuous
             sheetLayer.backgroundColor = Paper.cgColor(Paper.canvas)
-            sheetLayer.opacity = spec.step == .open ? 0 : 1
+            sheetLayer.opacity = 0
             sheetLayer.shadowColor = Paper.cgColor(Paper.shadow)
             sheetLayer.shadowOpacity = 0.14
             sheetLayer.shadowRadius = 6
@@ -765,8 +779,7 @@ final class MacHeroCompositorView: NSView {
             paperPosition: curPaperPos,
             paperOpacity: curPaperOpacity
         )
-        let isFirstLeg = !hasAnimatedHero
-        if isFirstLeg {
+        if !hasAnimatedHero {
             firstLegStartedAt = now
         }
         hasAnimatedHero = true
@@ -790,12 +803,6 @@ final class MacHeroCompositorView: NSView {
                     self.onComplete?(flightID, isClosing)
                 }
             }
-        }
-
-        // The paper makes one trip: a new target for the photo does not
-        // move the page it lands on.
-        if isFirstLeg, let sheet = spec.sheet {
-            animateSheet(sheet, step: spec.step)
         }
 
         // Container bounds, position, rotation.
@@ -893,32 +900,40 @@ final class MacHeroCompositorView: NSView {
         CATransaction.commit()
     }
 
-    private func place(_ layer: CALayer, at rect: CGRect, cornerRadius: CGFloat) {
-        layer.bounds = CGRect(origin: .zero, size: rect.size)
-        layer.position = CGPoint(x: rect.midX, y: rect.midY)
-        layer.cornerRadius = cornerRadius
-    }
+    /// Puts the paper and the photo of a placed flight (`isPlaced`) where they
+    /// belong now, in the same drawing pass as the page that called for it.
+    func place(_ pose: MacHeroPose) {
+        guard let spec = currentSpec, spec.isPlaced else { return }
+        func mix(_ from: CGFloat, _ to: CGFloat) -> CGFloat { from + (to - from) * pose.share }
 
-    /// Opening, the paper covers the card's words as it leaves the card;
-    /// closing, it gives way to them on its last stretch.
-    private func animateSheet(_ sheet: MacHeroSheet, step: MotionStep) {
-        let opening = step == .open
-        let fromBounds = CGRect(origin: .zero, size: sheet.fromRect.size)
-        let toBounds = CGRect(origin: .zero, size: sheet.toRect.size)
-        let fromPosition = CGPoint(x: sheet.fromRect.midX, y: sheet.fromRect.midY)
-        let toPosition = CGPoint(x: sheet.toRect.midX, y: sheet.toRect.midY)
-        place(sheetLayer, at: sheet.toRect, cornerRadius: sheet.toCornerRadius)
-        sheetLayer.opacity = opening ? 1 : 0
-        sheetLayer.add(Self.springRect(keyPath: "bounds", from: fromBounds, to: toBounds, step: step), forKey: "hero.sheet.bounds")
-        sheetLayer.add(Self.springPoint(keyPath: "position", from: fromPosition, to: toPosition, step: step), forKey: "hero.sheet.position")
-        sheetLayer.add(Self.springFloat(keyPath: "cornerRadius", from: sheet.fromCornerRadius, to: sheet.toCornerRadius, step: step), forKey: "hero.sheet.cornerRadius")
-        sheetLayer.add(Self.springFloat(
-            keyPath: "opacity",
-            from: opening ? 0 : 1,
-            to: opening ? 1 : 0,
-            step: .quick,
-            delay: opening ? 0 : MotionTiming.chapterSheetFadeDelay
-        ), forKey: "hero.sheet.opacity")
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sheetLayer.bounds = CGRect(origin: .zero, size: pose.sheet.size)
+        sheetLayer.position = CGPoint(x: pose.sheet.midX, y: pose.sheet.midY)
+        sheetLayer.cornerRadius = pose.sheetCornerRadius
+        sheetLayer.opacity = Float(pose.sheetOpacity)
+
+        let bounds = CGRect(origin: .zero, size: pose.photo.size)
+        let middle = CGPoint(x: bounds.midX, y: bounds.midY)
+        let degrees = mix(CGFloat(spec.fromRotation), CGFloat(spec.toRotation))
+        heroContainer.bounds = bounds
+        heroContainer.position = CGPoint(x: pose.photo.midX, y: pose.photo.midY)
+        heroContainer.transform = CATransform3DMakeRotation(degrees * .pi / 180, 0, 0, 1)
+        heroPaperLayer.bounds = bounds
+        heroPaperLayer.position = middle
+        heroPaperLayer.opacity = Float(mix(spec.fromBorder > 0 ? 1 : 0, spec.toBorder > 0 ? 1 : 0))
+        let inner = insetRect(in: bounds, by: mix(spec.fromBorder, spec.toBorder))
+        heroPhotoLayer.bounds = CGRect(origin: .zero, size: inner.size)
+        heroPhotoLayer.position = middle
+        heroPhotoLayer.contentsRect = MacHeroLayout.contentsRect(
+            imageSize: imagePixelSize,
+            boxSize: inner.size,
+            focus: CoverFocus(
+                x: Double(mix(CGFloat(spec.fromFocus.x), CGFloat(spec.toFocus.x))),
+                y: Double(mix(CGFloat(spec.fromFocus.y), CGFloat(spec.toFocus.y)))
+            )
+        )
+        CATransaction.commit()
     }
 
     private func startFadeOut(flightID: String, isClosing: Bool, in root: CALayer) {

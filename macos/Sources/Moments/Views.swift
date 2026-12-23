@@ -363,7 +363,7 @@ struct ContentView: View {
                 if chapterFlight.beginClose(tripID, reduceMotion: motionReduced) {
                     // The cover flies back onto its card: it is hidden in this
                     // update and the page changes in the next.
-                    DispatchQueue.main.async { withAnimation(animation, apply) }
+                    DispatchQueue.main.async { chapterFlight.fly(animation, apply) }
                     return
                 }
             }

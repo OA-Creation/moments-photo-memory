@@ -16,10 +16,24 @@ public struct ChapterSheetPath: Equatable, Sendable {
     public let card: CGRect
     public let page: CGRect
     public let print: CGRect
-    public let cover: CGRect
+    /// The cover as laid out on the page.
+    public private(set) var cover: CGRect
+    /// Where the photo was aimed at when it left.
+    private let aimed: CGRect
+    /// The cover was laid out elsewhere than aimed at, once the photo was
+    /// already on its way: by how much, and how far along it was.
+    private var corrections: [Correction] = []
+
+    private struct Correction: Equatable, Sendable {
+        let from: CGRect
+        let to: CGRect
+        let start: Double
+    }
 
     /// The page has fully come in over the card's words by this progress.
     static let contentFade: Double = 0.35
+    /// The paper has fully covered the card's own words by this progress.
+    static let sheetFade: Double = 0.2
 
     /// Nil when there is nothing to grow from or to: a part without a size,
     /// or a card out of sight.
@@ -30,10 +44,29 @@ public struct ChapterSheetPath: Equatable, Sendable {
         self.page = page
         self.print = print
         self.cover = cover
+        self.aimed = cover
     }
 
     public func sheet(at progress: Double) -> CGRect { Self.mix(card, page, progress) }
-    public func photo(at progress: Double) -> CGRect { Self.mix(print, cover, progress) }
+    public func photo(at progress: Double) -> CGRect {
+        corrections.reduce(Self.mix(print, aimed, progress)) { rect, correction in
+            let part = Self.mix(correction.from, correction.to, (progress - correction.start) / (1 - correction.start))
+            return CGRect(
+                x: rect.minX + part.minX - correction.from.minX,
+                y: rect.minY + part.minY - correction.from.minY,
+                width: rect.width + part.width - correction.from.width,
+                height: rect.height + part.height - correction.from.height
+            )
+        }
+    }
+
+    /// The cover turned out to lie at `landing`: from here on the photo makes
+    /// up the difference little by little, without a jump.
+    public mutating func settle(on landing: CGRect, at progress: Double) {
+        guard landing != cover, landing.width >= 1, landing.height >= 1 else { return }
+        corrections.append(Correction(from: cover, to: landing, start: min(max(progress, 0), 0.99)))
+        cover = landing
+    }
 
     /// The page's size, as a share of its size when open.
     public func scale(at progress: Double) -> CGFloat {
@@ -53,6 +86,10 @@ public struct ChapterSheetPath: Equatable, Sendable {
 
     public func contentOpacity(at progress: Double) -> Double {
         min(max(progress / Self.contentFade, 0), 1)
+    }
+
+    public func sheetOpacity(at progress: Double) -> Double {
+        min(max(progress / Self.sheetFade, 0), 1)
     }
 
     private static func mix(_ from: CGRect, _ to: CGRect, _ progress: Double) -> CGRect {

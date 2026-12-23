@@ -1867,14 +1867,14 @@ struct TripsScreen: View {
         return built
     }
 
-    /// From its card: the card opens into the chapter's page on GPU
-    /// `CALayer`s in the same transaction while `TransitionFreezeGate` pauses
-    /// heavy secondary work, eliminating the Turn-2 main-thread stall.
+    /// From its card: the card opens into the chapter's page in
+    /// the same transaction, while `TransitionFreezeGate` pauses heavy
+    /// secondary work.
     private func open(_ trip: TimelineTrip) {
         guard ChapterFlight.shouldOpen(trip.id, openTripID: openTrip?.id, flight: flight) else { return }
         let animation: Animation? = Motion.animation(Motion.open, reduceMotion: motionReduced)
         if let flight, flight.beginOpen(trip.id, reduceMotion: motionReduced) {
-            withAnimation(animation) {
+            flight.fly(animation) {
                 shelfHeld = true
                 selection.openTripID = trip.id
             }
@@ -1906,7 +1906,7 @@ struct TripsScreen: View {
             if flight.beginClose(id, reduceMotion: motionReduced) {
                 // The page gives its paper and photo to the flight in this
                 // update and leaves in the next.
-                DispatchQueue.main.async { withAnimation(animation) { selection.openTripID = nil } }
+                DispatchQueue.main.async { flight.fly(animation) { selection.openTripID = nil } }
                 return
             }
         }

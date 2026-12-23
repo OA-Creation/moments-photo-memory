@@ -110,9 +110,6 @@ public enum MotionTiming {
     /// ...and after this long the indicator grows a line saying what it waits for.
     public static let waitExplanationDelay: Double = 2.0
 
-    /// Closing a chapter on the Mac: the paper starts to give way to the
-    /// card's own words this much after the page starts shrinking.
-    public static let chapterSheetFadeDelay: Double = 0.08
     /// The cover's sharp image fades in no earlier than this after the click.
     public static let chapterSharpNotBefore: Double = 0.18
 
