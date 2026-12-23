@@ -1,4 +1,4 @@
-import ImageIO
+// not-high-risk: plays what is there and keeps nothing
 import MomentsCore
 import SwiftUI
 import WebKit
@@ -16,6 +16,12 @@ final class DrawnFilmPlayer {
         /// The code of each segment that is ready, by its id.
         var codes: [String: String]
         var pictures: [DrawnFilmStage.Picture]
+
+        var shots: [DrawnFilmStage.Shot] {
+            film.segments.compactMap { segment in
+                codes[segment.id].map { DrawnFilmStage.Shot(id: segment.id, start: segment.start, end: segment.end, code: $0) }
+            }
+        }
     }
 
     /// On the bar of `timeline`, which only counts what can be played.
@@ -87,11 +93,8 @@ final class DrawnFilmPlayer {
         reel = new
         if old?.codes != new.codes || old?.cast != new.cast || old?.pictures != new.pictures {
             if old?.cast != new.cast { broken = [:] }
-            let shots: [DrawnFilmStage.Shot] = new.film.segments.compactMap { segment in
-                new.codes[segment.id].map { DrawnFilmStage.Shot(id: segment.id, start: segment.start, end: segment.end, code: $0) }
-            }
             // A page that is lost here is made anew by the next question.
-            try? await stage.show(cast: new.cast, shots: shots, pictures: new.pictures)
+            try? await stage.show(cast: new.cast, shots: new.shots, pictures: new.pictures)
             guard mine == reads else { return }
         }
         layOut()
@@ -106,9 +109,8 @@ final class DrawnFilmPlayer {
         let task = Task { () -> CGImage? in
             _ = await before?.value
             guard !Task.isCancelled, let segment = reel?.film.segments.first(where: { $0.id == id }), reel?.codes[id] != nil,
-                  let jpeg = try? await stage.still(shot: id, at: segment.start + segment.seconds * 0.6, width: width, style: style),
-                  let source = CGImageSourceCreateWithData(jpeg as CFData, nil) else { return nil }
-            return CGImageSourceCreateImageAtIndex(source, 0, nil)
+                  let jpeg = try? await stage.still(shot: id, at: segment.start + segment.seconds * 0.6, width: width, style: style) else { return nil }
+            return await Task.detached { ImageDecoding.image(from: jpeg) }.value
         }
         lastPicture = task
         return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
