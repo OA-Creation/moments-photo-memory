@@ -125,6 +125,10 @@ public final class SyncCoordinator {
     /// (``keepsPrivatePlace(_:against:)``, ``waitsForOwnZone(_:deleting:)``). Nil
     /// without one: the shared zone is then all there is to go by.
     public var ownZone: OwnZoneView?
+    /// Whether the transport has yet to read the own zone in its current pass.
+    /// Until it has, no save of this person's photos, or of what hangs off
+    /// them, goes into the shared zone. Removals do not wait for this.
+    public var ownZoneUnreadInPass: (() -> Bool)?
     /// For the own zone: the shared zone's version of `key` as this device
     /// last saw it. It says where a photo was before the own zone had it.
     public var sharedZoneVersion: ((SyncRecordKey) -> SyncRecord?)?
@@ -137,8 +141,6 @@ public final class SyncCoordinator {
     /// How often the own zone had been read when a save was queued here. Words
     /// and the first save of a photo wait for the next read.
     private var queuedAtRead: [SyncRecordKey: Int] = [:]
-    /// The latest read any save here, or any unsettled place, waits past.
-    private var waitsPastRead = -1
     /// The photo of this person's that a queued record hangs off. A large
     /// queue is looked through for every batch, and the library is slow. Asked
     /// anew after each read and reconcile: the photo may be deleted by then.
@@ -524,7 +526,7 @@ public final class SyncCoordinator {
         removalWriter?.noteRemovalInput(key)
         if space == .shared, let ownZone {
             ownPhotoKeys[key] = nil
-            if !pending.hasPendingSave(key) { queuedAtRead[key] = ownZone.completedReads(); waitsPastRead = ownZone.completedReads() }
+            if !pending.hasPendingSave(key) { queuedAtRead[key] = ownZone.completedReads() }
         }
         pending.enqueueSave(key)
         pendingDirty = true
@@ -700,6 +702,7 @@ public final class SyncCoordinator {
         guard let ownZone, space == .shared, !deleting || !unsettledPlaces.isEmpty, let photoKey = ownPhotoKey(of: key) else { return false }
         if let reads = unsettledPlaces[photoKey], ownZone.completedReads() <= reads { return true }
         if deleting { return false }
+        if ownZoneUnreadInPass?() == true { return true }
         // Since a launch, a refused save may have shown only part of it.
         if ownZone.completedReads() == 0 { return true }
         if let reads = queuedAtRead[key], ownZone.completedReads() <= reads, key.type != .mediaItem || !state.hasBase(for: photoKey) { return true }
@@ -718,13 +721,6 @@ public final class SyncCoordinator {
     public func noteCompletedRead() {
         completedReads += 1
         knowsOnlyPart = false
-    }
-
-    /// Whether something queued here may be waiting for the own zone to be
-    /// read. May say yes for a queue that waits for something else.
-    public var awaitsOwnZoneRead: Bool {
-        guard let ownZone, space == .shared, !pending.isEmpty else { return false }
-        return ownZone.completedReads() <= max(0, waitsPastRead) || ownZone.knowsOnlyPart()
     }
 
     private func ownPhotoKey(of key: SyncRecordKey) -> SyncRecordKey? {
@@ -750,7 +746,6 @@ public final class SyncCoordinator {
         // Still where it was last seen: only this device moved it since.
         if let base = state.base(for: server.key), ref(base, "tripID") == ref(server, "tripID") { return }
         unsettledPlaces[server.key] = ownZone.completedReads()
-        waitsPastRead = ownZone.completedReads()
     }
 
     /// In the own zone: which side's place a photo takes when they differ.
@@ -3174,7 +3169,6 @@ public final class SyncCoordinator {
             // if it is not.
             state.removeBase(change.key)
             unsettledPlaces[photo.key] = ownZone.completedReads()
-            waitsPastRead = ownZone.completedReads()
             return
         }
         discardPending(change.key)

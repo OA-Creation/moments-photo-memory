@@ -520,7 +520,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     var ownerExitRetryFailures = 0
     var ownerExitRetryAfter: Date?
     var ownerExitRetryKeys: Set<String> = []
-    let ownZoneRead = OwnZoneReadRetry()
+    let ownZoneRead = OwnZoneReadState()
     private(set) var directReadSharedGate = ZoneDirectReadGate(minimumGap: 0, maxHold: ZoneDirectReadGate.maxWaitSeconds)
     private var directReadBatchPolicy = ZoneDirectRead.BatchThrottlePolicy()
     private var batchedDirectReadWasTokenTake: [CKRecordZone.ID: Bool] = [:]
@@ -768,7 +768,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             externalSpaceHolds: externalOtherZoneHolds,
             ownZoneDrops: ownZoneDrops
         )
-        Self.joinOwnPlaces(builtSlots, live: database != nil)
+        Self.joinOwnPlaces(builtSlots, pass: ownZoneRead, live: database != nil)
     }
 
     private final class WeakCoordinator {
@@ -814,7 +814,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             externalSpaceHolds: externalOtherZoneHolds,
             ownZoneDrops: ownZoneDrops
         )
-        Self.joinOwnPlaces(slots, live: database != nil)
+        Self.joinOwnPlaces(slots, pass: ownZoneRead, live: database != nil)
     }
 
     /// Convenience single-zone initializer preserved for tests and callers
@@ -2531,6 +2531,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.status.isSyncing = true
         }
         publishAll()
+        beginOwnZonePass()
+        defer { endOwnZonePass() }
         if readZone || awaitsOwnZoneRead || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
             await readZoneDirectly()
             guard self.engine === engine else {
@@ -5916,6 +5918,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let generationAtStart = engineGeneration
         for slot in slots { slot.status.isSyncing = true }
         publishAll()
+        beginOwnZonePass()
+        defer { endOwnZonePass() }
         if readZone || awaitsOwnZoneRead || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
             await readZoneDirectly()
             guard testFakeEngineActive, engineGeneration == generationAtStart, !forgotten else {

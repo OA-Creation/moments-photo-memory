@@ -60,15 +60,12 @@ final class PhotoPlaceTests: XCTestCase {
         let one = try mac(shared, own, start(in: "a"))
         settle(one)
         let sharing: SyncCoordinator = one.shared.coordinator, private_: SyncCoordinator = one.own.coordinator
-        XCTAssertFalse(sharing.awaitsOwnZoneRead)
         try edit(one, words, "text", .string("later"), at: 20)
         one.syncSharedZone(sending: false)
         private_.zoneIsComplete = false
         private_.zoneIsComplete = true
-        XCTAssertTrue(sharing.awaitsOwnZoneRead)
         XCTAssertTrue(sharing.pendingRecordNames().isEmpty)
         private_.noteCompletedRead()
-        XCTAssertFalse(sharing.awaitsOwnZoneRead)
         settle(one)
         XCTAssertEqual(sharedWords(shared), ["later"])
     }
@@ -79,7 +76,6 @@ final class PhotoPlaceTests: XCTestCase {
         let one = try mac(shared, own, start(in: "a"))
         SyncCoordinator.join(shared: one.shared.coordinator, own: one.own.coordinator, enabled: false)
         one.syncSharedZone()
-        XCTAssertFalse(one.shared.coordinator.awaitsOwnZoneRead)
         XCTAssertEqual(sharedWords(shared), ["first"])
     }
 

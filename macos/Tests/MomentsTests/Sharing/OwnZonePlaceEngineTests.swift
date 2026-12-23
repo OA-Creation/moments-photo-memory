@@ -136,6 +136,21 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// CloudKit's engine may send by itself between two passes. Nothing of
+    /// this person's photos goes out then, though the own zone was read before.
+    func testNothingOfAPhotoIsSentBetweenPasses() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await settledEngine(fake)
+        try write("between", at: 60)
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+        await engine.testMarkZoneComplete(for: .own)
+        let batch = await engine.testBuildOutgoingRecords(for: .shared)
+        XCTAssertFalse(batch.saves.contains { $0.recordType == "Memory" })
+        for _ in 0..<2 { await pass(engine) }
+        XCTAssertEqual(sharedWords(fake), ["between"])
+        await engine.stop()
+    }
+
     /// Words queued before a quit wait for this launch's own first read.
     func testWordsQueuedBeforeARestartWaitForAReadAndThenGo() async throws {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])

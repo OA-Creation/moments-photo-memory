@@ -2,8 +2,11 @@
 import Foundation
 import MomentsCore
 
-/// The timer that asks for another pass while shared changes wait.
-final class OwnZoneReadRetry {
+/// Where the pass now running stands with the own zone, and the timer that
+/// asks for another pass while shared changes wait.
+final class OwnZoneReadState {
+    /// How often the own zone had been read when the pass began; nil between passes.
+    var readsAtPassStart: Int?
     var task: Task<Void, Never>?
     var tries = 0
 }
@@ -16,20 +19,39 @@ extension CloudSyncEngine {
     /// An engine without a database (`live` false) runs only in tests. Most of
     /// those look at one zone's queue by itself, so there the zones are joined
     /// by ``testJoinOwnPlaces()`` or the launch argument, not by default.
-    static func joinOwnPlaces(_ slots: [ZoneSlot], live: Bool) {
+    static func joinOwnPlaces(_ slots: [ZoneSlot], pass: OwnZoneReadState, live: Bool) {
         guard live || UserDefaults.standard.object(forKey: OwnZonePlaceFlag.defaultsKey) != nil else { return }
-        joinOwnPlaces(slots, enabled: OwnZonePlaceFlag.isEnabled())
+        joinOwnPlaces(slots, pass: pass, enabled: OwnZonePlaceFlag.isEnabled())
     }
 
-    private static func joinOwnPlaces(_ slots: [ZoneSlot], enabled: Bool) {
-        guard let shared = slots.first(where: { $0.kind == .partnerShared }),
-              let own = slots.first(where: { $0.kind == .own }) else { return }
-        SyncCoordinator.join(shared: shared.coordinator, own: own.coordinator, enabled: enabled)
+    private static func joinOwnPlaces(_ slots: [ZoneSlot], pass: OwnZoneReadState, enabled: Bool) {
+        guard let shared = slots.first(where: { $0.kind == .partnerShared })?.coordinator,
+              let own = slots.first(where: { $0.kind == .own })?.coordinator else { return }
+        SyncCoordinator.join(shared: shared, own: own, enabled: enabled)
+        // Never when CloudKit's engine sends by itself: a photo made private
+        // on another device would still count as shared here, and its words
+        // would follow.
+        shared.ownZoneUnreadInPass = enabled ? { [weak own, weak pass] in
+            guard let own, let before = pass?.readsAtPassStart else { return true }
+            return own.completedReads <= before
+        } : nil
     }
 
-    /// CloudKit's engine asks the server nothing without a push, so the next
-    /// pass must read the zone itself (``readZoneDirectly()``).
-    var awaitsOwnZoneRead: Bool { sharedSlot?.coordinator.awaitsOwnZoneRead == true }
+    /// CloudKit's engine asks the server nothing without a push, so a pass with
+    /// something to share reads the zones itself (``readZoneDirectly()``).
+    var awaitsOwnZoneRead: Bool {
+        guard let shared = sharedSlot?.coordinator, !shared.pending.isEmpty else { return false }
+        return shared.ownZoneUnreadInPass?() == true
+    }
+
+    func beginOwnZonePass() {
+        ownZoneRead.readsAtPassStart = slots.first { $0.kind == .own }?.coordinator.completedReads
+    }
+
+    func endOwnZonePass() {
+        ownZoneRead.readsAtPassStart = nil
+        scheduleOwnZoneRead()
+    }
 
     /// A change saved here is followed by a pass, which reads the own zone.
     /// When that read fails, or comes too soon after the last one, another
@@ -52,6 +74,7 @@ extension CloudSyncEngine {
     }
 
     func ownZoneReadIsDue() {
+        ownZoneRead.task?.cancel()
         ownZoneRead.task = nil
         guard awaitsOwnZoneRead, !forgotten else { return cancelOwnZoneRead() }
         ownZoneRead.tries += 1
@@ -66,7 +89,7 @@ extension CloudSyncEngine {
     }
 
     #if DEBUG
-    func testJoinOwnPlaces() { Self.joinOwnPlaces(slots, enabled: true) }
+    func testJoinOwnPlaces() { Self.joinOwnPlaces(slots, pass: ownZoneRead, enabled: true) }
     func testOwnZoneReadIsScheduled() -> Bool { ownZoneRead.task != nil }
     #endif
 }
