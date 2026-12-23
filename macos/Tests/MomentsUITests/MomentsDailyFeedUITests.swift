@@ -129,9 +129,8 @@ final class MomentsDailyFeedUITests: XCTestCase {
         }
         XCTAssertTrue(titleBarTitles.isEmpty, "The title bar must not repeat the page's title")
         let avatar = app.descendants(matching: .any).matching(identifier: "toolbar.partnerActivity").firstMatch
-        if avatar.exists {
-            XCTAssertGreaterThan(avatar.frame.midX, window.frame.maxX - 120, "The partner button must stay at the right end of the title bar")
-        }
+        XCTAssertTrue(avatar.waitForExistence(timeout: timeout), "The seeded partner activity should show the partner button")
+        XCTAssertGreaterThan(avatar.frame.midX, window.frame.maxX - 120, "The partner button must stay at the right end of the title bar")
 
         let portrait = find(app, "recent.daily.print.demo-daily-own-portrait")
         XCTAssertEqual(portrait.frame.width, 356, accuracy: 1, "A print is 340 points wide plus its white edge")
@@ -146,9 +145,9 @@ final class MomentsDailyFeedUITests: XCTestCase {
         // Back on Recent, the button is at the right end again.
         find(app, "sidebar.recent").click()
         XCTAssertTrue(find(app, "recent.page").exists)
-        if avatar.waitForExistence(timeout: 4) {
-            XCTAssertGreaterThan(avatar.frame.midX, window.frame.maxX - 120, "The partner button must stay at the right end after coming back")
-        }
+        XCTAssertTrue(avatar.waitForExistence(timeout: timeout), "The partner button is missing after coming back")
+        XCTAssertGreaterThan(avatar.frame.midX, window.frame.maxX - 120, "The partner button must stay at the right end after coming back")
+        capture(app, named: "mac-recent-back-again")
     }
 
     func testSmallWindowKeepsEveryButton() {
