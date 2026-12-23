@@ -4336,6 +4336,16 @@ extension SharingController {
         await ownPreviewSyncTask?.value
     }
 
+    /// What each running engine still has to send, and the codes of its last
+    /// failed pass; empty when no engine runs.
+    func labUnsent() async -> [(zones: [LabUnsent], lastFailure: String?)] {
+        var out: [(zones: [LabUnsent], lastFailure: String?)] = []
+        for active in activeEngines {
+            out.append((zones: await active.labUnsent(), lastFailure: await active.labLastFailure))
+        }
+        return out
+    }
+
     func labPretendOffline(_ offline: Bool) async throws {
         guard offline else {
             guard pretendsOffline else { return }
