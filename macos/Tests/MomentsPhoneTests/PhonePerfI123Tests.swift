@@ -292,6 +292,11 @@ final class PhonePerfI123Tests: XCTestCase {
     /// must show, and must not send Recent over the whole library again. The
     /// printed times are the main-thread cost of each pass.
     func testFavoriteDoesNotSendRecentOverTheWholeLibraryAgain() async throws {
+        // Off in the unit-test host; without it the shelf has no chapters.
+        let wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasReplicaEnabled }
+
         let session = try PhoneSession.openInMemory(scenario: nil, startsStore: true)
         let context = session.container.mainContext
         let base = Date(timeIntervalSince1970: 1_700_000_000)
@@ -318,10 +323,14 @@ final class PhonePerfI123Tests: XCTestCase {
         try context.save()
         session.store.refreshNow()
         let deadline = Date().addingTimeInterval(60)
-        while session.shelf.cards.count < chapterCount && Date() < deadline {
-            _ = await session.shelf.refresh()
+        // True once built from the library as it is now, so no build of the
+        // set-up is still to come while the favorites are counted.
+        var isCurrent = await session.shelf.refresh()
+        while !(isCurrent && session.shelf.cards.count == chapterCount) && Date() < deadline {
             try await Task.sleep(for: .milliseconds(50))
+            isCurrent = await session.shelf.refresh()
         }
+        XCTAssertTrue(isCurrent, "the shelf never caught up with the synthetic library")
         XCTAssertEqual(session.shelf.cards.count, chapterCount)
 
         let page = NavigationStack { RecentPage(ritualsEnabled: false) }
@@ -351,6 +360,10 @@ final class PhonePerfI123Tests: XCTestCase {
             XCTAssertEqual(session.actions.toggleFavorite(for: "recent-\(index)"), true)
             window.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(300))
+            // As the app's root view does after a save.
+            _ = await session.shelf.refresh()
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
         }
         let afterFavorites: [Double] = RecentInputsProbe.milliseconds
         print("MEASURED_RECENT_FAVORITE: photos=\(photoCount) opening_ms=\(opening) after_5_favorites_ms=\(afterFavorites)")
