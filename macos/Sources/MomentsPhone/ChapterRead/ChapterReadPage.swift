@@ -137,7 +137,6 @@ struct ChapterReadPage: View {
     }
     @State private var scrollTracker = ChapterScrollTracker()
     @State private var windowMetrics: ChapterReadWindowMetrics = ChapterReadWindowMetrics.current()
-    @State private var bodyShown = false
     @State private var expandedStackIDs: Set<String> = []
     @State private var editingCollectionMemory: ChapterCollectionMemoryTarget?
     @State private var renamingTarget: ChapterRenameTarget?
@@ -504,8 +503,6 @@ struct ChapterReadPage: View {
                     .padding(.horizontal, PhoneMetrics.screenInset)
                     .padding(.top, 20)
                     .padding(.bottom, 48)
-                    .opacity(bodyShown ? 1 : 0)
-                    .offset(y: bodyShown || reduceMotion ? 0 : CGFloat(MotionTiming.chapterBodyRise))
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -576,12 +573,6 @@ struct ChapterReadPage: View {
         }
         .onAppear {
             refreshWindowMetrics()
-            guard !bodyShown else { return }
-            if reduceMotion {
-                withAnimation(Motion.fadeIn) { bodyShown = true }
-            } else {
-                withAnimation(Motion.move.delay(MotionTiming.chapterBodyDelay)) { bodyShown = true }
-            }
         }
         .sheet(isPresented: $isShowingFilter) {
             ChapterReadFilterSheet(
