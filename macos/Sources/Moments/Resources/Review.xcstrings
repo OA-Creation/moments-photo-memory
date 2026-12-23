@@ -1993,6 +1993,28 @@
         }
       }
     },
+    "Earlier Film" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Früherer Film"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Earlier Film"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旧动画"
+          }
+        }
+      }
+    },
     "Earlier Way to Make Films…" : {
       "localizations" : {
         "de" : {
