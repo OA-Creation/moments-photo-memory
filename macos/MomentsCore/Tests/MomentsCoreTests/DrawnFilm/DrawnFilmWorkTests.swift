@@ -46,6 +46,62 @@ final class DrawnFilmWorkTests: XCTestCase {
         XCTAssertEqual(try work.open().photos, ["p1"])
     }
 
+    /// Many AIs write a part they broke off in from its beginning again, though asked not to.
+    func testAPartWrittenAgainFromItsBeginningTakesThePlaceOfTheHalf() throws {
+        let cast = try work()
+        try take("//# film {\"title\":\"Snow\"}\n//# cast\nfunction cat() {\n  body();\nta", in: cast, isWhole: false)
+        try take("```js\n//# cast\nfunction cat() {\n  body();\n  tail();\n}\n" + Self.shot(0, "cat();") + "```", in: cast)
+        XCTAssertEqual(try cast.folder.castCode(of: cast.open()), "function cat() {\n  body();\n  tail();\n}\n")
+        XCTAssertEqual(try codes(cast), ["cat();\n"])
+
+        let shot = try work()
+        try take(Self.head + "//# shot {\"start\":0,\"end\":3}\nhalf(() => {\n  a(", in: shot, isWhole: false)
+        try take(Self.shot(0, "half(() => {\n  a();\n});") + Self.shot(1, "b();"), in: shot)
+        XCTAssertEqual(try codes(shot), ["half(() => {\n  a();\n});\n", "b();\n"])
+    }
+
+    /// Broken off again before it got as far, the longer half is still there.
+    func testAHalfIsKeptUntilAsMuchHasComeAgain() throws {
+        let work = try work()
+        let half = "//# cast\n" + String(repeating: "body();\n", count: 600)
+        try take("//# film {\"title\":\"Snow\"}\n" + half + "ta", in: work, isWhole: false)
+        try take("//# cast\n" + String(repeating: "body();\n", count: 400), in: work, isWhole: false)
+        XCTAssertEqual(work.unfinished, half)
+        try take("//# cast\nnew();\n//# shot {\"start\":0,\"end\":3}\nx();\ny", in: work, isWhole: false)
+        XCTAssertEqual(try work.folder.castCode(of: work.open()), "new();\n")
+        XCTAssertEqual(work.unfinished, "//# shot {\"start\":0,\"end\":3}\nx();\n")
+    }
+
+    /// What is written later may be deleted, by the partner too: of the words
+    /// that were sent only what the film quotes stays on disk.
+    func testOnlyQuotedWordsAreKept() throws {
+        let work = try work()
+        try work.note { $0.told = ["今天好冷啊，还是去看雪了", "这句没有用到，只有我们知道"] }
+        try take(Self.head + "//# shot {\"start\":0,\"end\":3}\nsay('好冷啊');\nsay('去看雪了');\n", in: work)
+        XCTAssertEqual(work.making.told?.count, 2, "a change may still be taken back")
+        try work.finish(Date(timeIntervalSince1970: 1_000))
+        XCTAssertEqual(work.making.told, ["好冷啊", "去看雪了"])
+    }
+
+    /// A fence that comes after a blank line does not throw away what was there.
+    func testAFenceAfterABlankLineLosesNothing() throws {
+        let work = try work()
+        try take(Self.head + "//# shot {\"start\":0,\"end\":3}\nfirst();\nsec", in: work, isWhole: false)
+        try take("\n```javascript\nsecond();\n```\n" + Self.shot(1, "b();"), in: work)
+        XCTAssertEqual(try codes(work).map { $0.split(whereSeparator: \.isNewline).joined(separator: " ") }, ["first(); second();", "b();"])
+    }
+
+    /// The app is closed just after a shot was put in place.
+    func testAFinishedPartIsNotKeptAsBrokenOff() throws {
+        let work = try work()
+        let taker = DrawnFilmTaker(job: .drawing(style: "flat"), work: work, changed: { _, _ in })
+        try taker.take(Self.head + "//# shot {\"start\":0,\"end\":3}\n" + String(repeating: "a();\n", count: 500))
+        XCTAssertNotNil(work.unfinished)
+        try taker.take("//# shot {\"start\":3,\"end\":6}\n")
+        XCTAssertEqual(try codes(work).count, 1)
+        XCTAssertNil(work.unfinished)
+    }
+
     func testWhatIsThereIsNotWrittenAgain() throws {
         let work = try work()
         try take(Self.head + Self.shot(0, "a();"), in: work)

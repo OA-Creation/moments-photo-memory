@@ -10,6 +10,30 @@ final class DrawnFilmBriefTests: XCTestCase {
         XCTAssertEqual(DrawnFilmBrief.blot("const A = 1;", told: told, now: told), "const A = 1;")
     }
 
+    /// The AI is told it may shorten what it quotes, and it breaks long lines in two.
+    func testAShortPieceOfWithdrawnWordsIsBlottedOutToo() {
+        let told = ["今天好冷啊，还是去看雪了", "明天见"], now = ["明天见"]
+        XCTAssertEqual(DrawnFilmBrief.blot("say('好冷啊', 480, 90); say('还是去', 1); say('看雪了', 2);", told: told, now: now), "say('…', 480, 90); say('…', 1); say('…', 2);")
+        XCTAssertEqual(DrawnFilmBrief.blot("say('明天见', 1); // 画猫", told: told, now: now), "say('明天见', 1); // 画猫")
+    }
+
+    /// The AI goes on with this code: a function called "…ise" would not run.
+    func testAShortWordIsNotBlottedOutOfALongerOne() {
+        XCTAssertEqual(DrawnFilmBrief.blot("noise(1); say('no', 2);", told: ["no"], now: []), "noise(1); say('…', 2);")
+    }
+
+    func testTheQuotedPiecesAreEnoughToBlotWith() {
+        let told = ["今天好冷啊，还是去看雪了", "we went up the hill together", "晚安", "no", "没有用到的一句话"]
+        let code = "say('好冷啊'); say('看雪了'); say('up the hill'); say('晚安'); noise(); // 画一座山"
+        let quoted = DrawnFilmBrief.quoted(told, in: code)
+        XCTAssertEqual(quoted, ["好冷啊", "看雪了", "up the hill", "晚安"])
+        for gone in told.indices {
+            let now = told.enumerated().filter { $0.offset != gone }.map(\.element)
+            XCTAssertEqual(DrawnFilmBrief.blot(code, told: quoted, now: now), DrawnFilmBrief.blot(code, told: told, now: now))
+        }
+        XCTAssertEqual(DrawnFilmBrief.blot(code, told: quoted, now: []), "say('…'); say('…'); say('…'); say('…'); noise(); // 画一座山")
+    }
+
     func testTheWayPhotosComeInChangesFromFilmToFilm() {
         var films: [DrawnFilmShelf.Making] = []
         for index in DrawnFilmBrief.photoWays.indices {

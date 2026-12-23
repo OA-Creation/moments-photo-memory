@@ -151,6 +151,26 @@ final class DrawnFilmDrawingTests: XCTestCase {
         }
     }
 
+    /// A line the AI got wrong is quoted to it, and quotes the chapter.
+    func testTroubleDoesNotBringTakenAwayWordsBack() async throws {
+        let bad = "//# shot {\"name\":\"雪落在围巾上\",\"start\":3\ndraw();\n"
+        let service = FakeAI([.text(Self.head + Self.shot(0) + bad + Self.shot(1)), .text(Self.shot(1)), .text("可以。")])
+        service.takesAwayAfterFirst = true
+        let (drawing, making) = try begin(service)
+        _ = try await drawing.run(making)
+        XCTAssertTrue(service.requests[1].person.contains("上次停下的原因"))
+        XCTAssertFalse(service.requests[1].person.contains("雪落在围巾上"))
+        XCTAssertEqual(shelf.shown(for: "synthetic-trip")?.told, [], "nothing of the chapter is quoted")
+    }
+
+    /// The AI writes them into the film as well.
+    func testNamesAndTownsCountAsTold() {
+        let source = DrawnFilmSource(title: "", isShared: true, photos: [
+            DrawnFilmSource.Photo(id: "photo-1", dayKey: "2026-01-02", coordinate: GeoPoint(latitude: 0.1, longitude: 0.1), town: "Snowtown", people: [.friend(id: "f", name: "小雪人")]),
+        ])
+        XCTAssertEqual(Set(DrawnFilmPacket.make(source).facts.texts), ["小雪人", "Snowtown"])
+    }
+
     // MARK: Broken shots
 
     /// What it changed before it was lost was never tried out.
@@ -274,6 +294,33 @@ final class DrawnFilmDrawingTests: XCTestCase {
         XCTAssertEqual(try code(change)[0], "red0();\n")
     }
 
+    /// What went wrong with a change quotes the chapter just as well.
+    func testTroubleWithAChangeDoesNotBringTakenAwayWordsBack() async throws {
+        let service = FakeAI([.text(Self.film), .text("可以。"), .text("//# cast\nbreakall();\n" + Self.shot(0)), .text(Self.shot(0, "red0();"))])
+        service.detail = "Unexpected identifier '雪落在围巾上'"
+        let (drawing, old) = try begin(service)
+        _ = try await drawing.run(old)
+        let change = try shelf.copy(try XCTUnwrap(shelf.shown(for: "synthetic-trip")), saying: "红一点", now: Date(timeIntervalSince1970: 2_000))
+        service.takesAwayAfterFirst = true
+        let stop = try await drawing.run(change)
+        XCTAssertNil(stop)
+        guard service.requests.count == 4 else { return XCTFail("asked \(service.requests.count) times") }
+        XCTAssertTrue(service.requests[2].person.contains("雪落在围巾上"), "it was still there")
+        XCTAssertTrue(service.requests[3].person.contains("Unexpected identifier"), "what went wrong is told")
+        XCTAssertFalse(service.requests[3].person.contains("雪落在围巾上"))
+    }
+
+    /// A redraw sends the whole chapter as well, and ends without `finish`.
+    func testARedrawKeepsOnlyQuotedWords() async throws {
+        let service = FakeAI([.text(Self.film), .text("可以。"), .text(Self.shot(1, "say('落在围巾');"))])
+        let (drawing, making) = try begin(service)
+        _ = try await drawing.run(making)
+        let stop = try await drawing.redraw("s02", of: try XCTUnwrap(shelf.shown(for: "synthetic-trip")))
+        XCTAssertNil(stop)
+        XCTAssertEqual(service.requests.count, 3)
+        XCTAssertEqual(shelf.shown(for: "synthetic-trip")?.told, ["落在围巾"])
+    }
+
     /// The film on show is the one being redrawn.
     func testARedrawThatBreaksOffLeavesTheFilmAsItWas() async throws {
         let half = "//# cast\nbreakall();\n" + Self.shot(1, "good();")
@@ -358,6 +405,8 @@ final class FakeAI: @unchecked Sendable {
     private(set) var seen: [[String]] = []
     private var isTakenAway = false
     var cannotLook = false
+    var takesAwayAfterFirst = false
+    var detail = "broken is not defined"
 
     init(_ answers: [Answer]) { self.answers = answers }
 
@@ -390,6 +439,7 @@ final class FakeAI: @unchecked Sendable {
                 request.turns.filter { $0.isModel == isModel }.flatMap(\.parts).map { part in if case .text(let text) = part { text } else { "" } }.joined(separator: "\n")
             }
             let pictures = request.turns.flatMap(\.parts).filter { part in if case .picture = part { true } else { false } }.count
+            if takesAwayAfterFirst { isTakenAway = true }
             requests.append(Request(person: words(false), model: words(true), pictures: pictures))
             return answers.isEmpty ? .fails(AIFailure(.other)) : answers.removeFirst()
         }
@@ -419,7 +469,7 @@ final class FakeAI: @unchecked Sendable {
         if cannotLook { return (ids.map { DrawnFilmFault(.engine, segment: $0) }, []) }
         let isBroken = try folder.castCode(of: film).contains("breakall")
         let faults = try film.segments.filter { ids.contains($0.id) }.compactMap { segment in
-            try isBroken || folder.code(of: segment).contains("broken") ? DrawnFilmFault(.badCode, segment: segment.id, detail: "broken is not defined") : nil
+            try isBroken || folder.code(of: segment).contains("broken") ? DrawnFilmFault(.badCode, segment: segment.id, detail: detail) : nil
         }
         return (faults, [Self.picture(9)])
     }
