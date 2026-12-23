@@ -25,11 +25,13 @@ public struct AIUsage: Codable, Equatable, Sendable {
 /// Thinking is left out; a refusal and an error in mid-answer are thrown.
 public struct AIStreamReader: Sendable {
     public enum End: Equatable, Sendable {
-        /// The model said it was finished.
+        /// The model said it was finished, or the service closed the answer
+        /// as it should without giving a reason.
         case finished
         /// It ran into its longest answer.
         case length
-        /// The connection closed before the model was finished.
+        /// It stopped before the model was finished: the connection closed,
+        /// or the service gave a reason that is no finish.
         case cut
     }
 
@@ -38,6 +40,9 @@ public struct AIStreamReader: Sendable {
     public private(set) var end: End?
     /// Text came, or was started, so the request is paid for.
     public private(set) var hasText = false
+    /// The service said that nothing more comes. Some then leave the
+    /// connection open, so nobody waits for it to close.
+    public private(set) var isDone = false
     private let endpoint: AIEndpoint
     /// Lines that are no events: a service that answered in one piece.
     private var plain = ""
@@ -57,7 +62,12 @@ public struct AIStreamReader: Sendable {
             if !isFrame, plain.utf8.count < 4_000_000 { plain += line + "\n" }
             return ""
         }
-        let data = Data(line.dropFirst(5).trimmingCharacters(in: .whitespaces).utf8)
+        let words = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        if words == "[DONE]" {
+            done()
+            return ""
+        }
+        let data = Data(words.utf8)
         guard let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return "" }
         let said = event["error"]
         if said is [String: Any] || said is String || event["type"] as? String == "error" { throw failure(event, data) }
@@ -82,7 +92,9 @@ public struct AIStreamReader: Sendable {
         count(object["usage"])
         let choice = (object["choices"] as? [[String: Any]])?.first
         let reason = object["stop_reason"] as? String ?? choice?["finish_reason"] as? String
-        end = reason == "max_tokens" || reason == "length" ? .length : .finished
+        try stop(reason)
+        // Whole, and no reason given.
+        if end == nil { end = .finished }
         hasText = true
         return text
     }
@@ -99,6 +111,8 @@ public struct AIStreamReader: Sendable {
         case "message_delta":
             count(event["usage"])
             try stop((event["delta"] as? [String: Any])?["stop_reason"] as? String)
+        case "message_stop":
+            done()
         default:
             break
         }
@@ -138,12 +152,23 @@ public struct AIStreamReader: Sendable {
         }
     }
 
+    /// The service's last word. Without a reason before it, an answer that
+    /// holds text is whole.
+    private mutating func done() {
+        isDone = true
+        if end == nil, hasText { end = .finished }
+    }
+
+    /// Only a reason known to mean "finished" counts as one. Services have
+    /// reasons of their own for an answer that broke off, such as DeepSeek's
+    /// "insufficient_system_resource", and more may come.
     private mutating func stop(_ reason: String?) throws {
         guard let reason, !reason.isEmpty else { return }
         switch reason {
-        case "refusal", "content_filter": throw AIFailure(.refused, status: 200, model: endpoint.model)
+        case "stop", "end_turn", "stop_sequence": end = .finished
+        case "refusal", "content_filter", "sensitive": throw AIFailure(.refused, status: 200, model: endpoint.model)
         case "max_tokens", "length", "model_context_window_exceeded": end = .length
-        default: end = .finished
+        default: end = .cut
         }
     }
 
@@ -226,6 +251,7 @@ extension AIService {
                 heard = now()
                 let piece = try reader.read(line)
                 if !piece.isEmpty { try text(piece) }
+                if reader.isDone { break }
             }
             // A cancelled stream may just end.
             try Task.checkCancellation()
@@ -234,6 +260,12 @@ extension AIService {
             return reader.end ?? .cut
         } catch let failure as AIFailure {
             throw failure
+        } catch where reader.end != nil && !Task.isCancelled && (error as NSError).domain == NSURLErrorDomain && (error as NSError).code != -999 {
+            // Lost after the model was finished: the answer is whole and
+            // paid for, so nobody has a reason to ask again.
+            let rest = try reader.close()
+            if !rest.isEmpty { try text(rest) }
+            return reader.end ?? .cut
         } catch {
             throw try AIFailure.reading(error, waited: now().timeIntervalSince(heard).rounded(.down))
         }
