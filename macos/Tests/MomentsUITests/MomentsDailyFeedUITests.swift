@@ -142,6 +142,13 @@ final class MomentsDailyFeedUITests: XCTestCase {
         XCTAssertTrue(find(app, "trips.new").exists)
         XCTAssertEqual(window.title, "篇章")
         capture(app, named: "mac-recent-next-page-title")
+
+        // Back on Recent, the button is at the right end again.
+        find(app, "sidebar.recent").click()
+        XCTAssertTrue(find(app, "recent.page").exists)
+        if avatar.waitForExistence(timeout: 4) {
+            XCTAssertGreaterThan(avatar.frame.midX, window.frame.maxX - 120, "The partner button must stay at the right end after coming back")
+        }
     }
 
     func testSmallWindowKeepsEveryButton() {
