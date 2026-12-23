@@ -1,3 +1,4 @@
+// high-risk: stored data: the list a saved film is read back from
 import Foundation
 
 /// A chapter film the device draws itself: an AI writes how to draw each
@@ -7,6 +8,10 @@ import Foundation
 public struct DrawnFilm: Codable, Equatable, Sendable {
     /// The newest shape of this file, and of the drawing kit the code is
     /// written against, that this app reads. A newer film is refused, never guessed at.
+    /// `format` goes up by one for a new field an older app must not drop or cannot do
+    /// without, for a new value of `state` and for a limit that is raised; an older film
+    /// that is saved with any of these gets the new number too. A limit is never lowered:
+    /// films that were fine before could not be read any more.
     public static let format = 1
     public static let kit = 1
 
@@ -121,10 +126,10 @@ public struct DrawnFilm: Codable, Equatable, Sendable {
             }
             // Rounded, because 2.3 - 1.8 is a little under 0.5.
             guard DrawnFilmLimits.segmentSeconds.contains((segment.seconds * 1000).rounded() / 1000) else { throw refuse("a shot lasts 0.5 to 15 seconds", segment.id) }
-            guard segment.state != .ready || segment.code.map({ $0.rev >= 1 }) == true else { throw refuse("a ready shot names its code", segment.id) }
+            guard segment.state != .ready || segment.code.map({ DrawnFilmLimits.revs.contains($0.rev) }) == true else { throw refuse("a ready shot names its code", segment.id) }
             at = segment.end
         }
-        guard cast.map({ $0.rev >= 1 }) != false else { throw refuse("the cast starts at version 1") }
+        guard cast.map({ DrawnFilmLimits.revs.contains($0.rev) }) != false else { throw refuse("the cast starts at version 1") }
         guard at <= DrawnFilmLimits.filmSeconds + 0.001 else { throw refuse("a film lasts at most 180 seconds") }
     }
 }
@@ -135,6 +140,8 @@ public enum DrawnFilmLimits {
     public static let segmentSeconds: ClosedRange<Double> = 0.5...15
     public static let filmSeconds = 180.0
     public static let photos = 24
+    /// Versions of one piece of code; the next one is always a number that exists.
+    public static let revs = 1...1_000_000
     public static let manifestBytes = 256 * 1024
     public static let segmentBytes = 64 * 1024
     public static let castBytes = 192 * 1024
