@@ -119,4 +119,57 @@ final class PhoneSharingManageModelTests: XCTestCase {
         XCTAssertTrue(delta.requiresUnshareConfirmation)
         XCTAssertFalse(delta.isEmpty)
     }
+
+    /// A chapter shared on the other device while the picker is open is not
+    /// one the person unticked: it must never be taken back with theirs.
+    func testAChapterSharedElsewhereMeanwhileIsNotUnsharedWithTheUntickedOne() {
+        let own: Set<String> = ["a", "b", "x"]
+        let before: Set<String> = ["a", "b", "foreign"]
+        let after: Set<String> = ["a", "b", "x", "foreign"]
+        var pick = PhoneSharingManageModel.ChapterPick()
+        XCTAssertEqual(pick.chosen(shared: before, ownChapterIDs: own), ["a", "b"])
+        pick.set(["a"], chosen: false, shared: before)
+
+        // What the picker did before: ticks kept from when it opened.
+        let old = PhoneSharingManageModel.selectionDelta(initialShared: after, draftSelection: ["b"], ownChapterIDs: own)
+        XCTAssertEqual(old.toUnshare, ["a", "x"])
+
+        XCTAssertEqual(pick.chosen(shared: after, ownChapterIDs: own), ["b", "x"])
+        XCTAssertEqual(pick.delta(shared: after, ownChapterIDs: own), .init(toShare: [], toUnshare: ["a"]))
+
+        // Seen in the list, it can still be unticked on purpose.
+        pick.set(["x"], chosen: false, shared: after)
+        XCTAssertEqual(pick.delta(shared: after, ownChapterIDs: own).toUnshare, ["a", "x"])
+    }
+
+    /// The list of shared chapters can arrive before the chapter itself.
+    func testAChapterThatAppearsAfterItsSharingIsNotUnshared() {
+        let shared: Set<String> = ["a", "b", "x"]
+        let early: Set<String> = ["a", "b", "c"], later: Set<String> = ["a", "b", "c", "x"]
+        var pick = PhoneSharingManageModel.ChapterPick()
+        XCTAssertTrue(pick.delta(shared: shared, ownChapterIDs: later).isEmpty, "Done without a change asks nothing")
+        pick.set(["a"], chosen: false, shared: shared)
+        XCTAssertEqual(pick.chosen(shared: shared, ownChapterIDs: early), ["b"], "the count leaves out what is not listed")
+        XCTAssertEqual(pick.delta(shared: shared, ownChapterIDs: later).toUnshare, ["a"])
+
+        var cleared = PhoneSharingManageModel.ChapterPick()
+        cleared.set(early, chosen: false, shared: shared)
+        XCTAssertEqual(cleared.delta(shared: shared, ownChapterIDs: later).toUnshare, ["a", "b"])
+
+        var all = PhoneSharingManageModel.ChapterPick()
+        all.set(early, chosen: true, shared: shared)
+        XCTAssertEqual(all.delta(shared: shared, ownChapterIDs: later), .init(toShare: ["c"], toUnshare: []))
+    }
+
+    func testAChapterNoLongerSharedElsewhereIsNotSharedAgain() {
+        let own: Set<String> = ["a", "b", "c"]
+        var pick = PhoneSharingManageModel.ChapterPick()
+        pick.set(["c"], chosen: true, shared: ["a", "b"])
+        XCTAssertEqual(pick.delta(shared: ["b"], ownChapterIDs: own), .init(toShare: ["c"], toUnshare: []))
+        // Shared on both devices at once: nothing left to do.
+        XCTAssertTrue(pick.delta(shared: ["b", "c"], ownChapterIDs: own).isEmpty)
+        // A tick taken back leaves nothing behind.
+        pick.set(["c"], chosen: false, shared: ["a", "b"])
+        XCTAssertTrue(pick.delta(shared: ["a", "b"], ownChapterIDs: own).isEmpty)
+    }
 }

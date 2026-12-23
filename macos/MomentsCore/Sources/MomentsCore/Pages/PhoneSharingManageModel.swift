@@ -88,6 +88,37 @@ public enum PhoneSharingManageModel {
         )
     }
 
+    /// What the person ticked and unticked in the picker, and nothing else.
+    /// Sharing, and which chapters are on this device, can change while the
+    /// picker is open, in any order. The rest follows what is shared now, so
+    /// only a chapter the person unticked themselves can stop being shared.
+    public struct ChapterPick: Equatable, Sendable {
+        private var ticked: Set<String> = []
+        private var unticked: Set<String> = []
+
+        public init() {}
+
+        /// The ticks shown in the list, which holds only `ownChapterIDs`.
+        public func chosen(shared: Set<String>, ownChapterIDs: Set<String>) -> Set<String> {
+            shared.union(ticked).subtracting(unticked).intersection(ownChapterIDs)
+        }
+
+        public mutating func set(_ ids: Set<String>, chosen: Bool, shared: Set<String>) {
+            if chosen {
+                unticked.subtract(ids)
+                ticked.formUnion(ids.subtracting(shared))
+            } else {
+                ticked.subtract(ids)
+                unticked.formUnion(ids.intersection(shared))
+            }
+        }
+
+        public func delta(shared: Set<String>, ownChapterIDs: Set<String>) -> SelectionDelta {
+            selectionDelta(initialShared: shared, draftSelection: chosen(shared: shared, ownChapterIDs: ownChapterIDs),
+                           ownChapterIDs: ownChapterIDs)
+        }
+    }
+
     public static func selectionDelta(initialShared: Set<String>, draftSelection: Set<String>, ownChapterIDs: Set<String>) -> SelectionDelta {
         let before = initialShared.intersection(ownChapterIDs), after = draftSelection.intersection(ownChapterIDs)
         return SelectionDelta(toShare: after.subtracting(before), toUnshare: before.subtracting(after))
