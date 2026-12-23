@@ -635,6 +635,11 @@ final class SharingController {
             settings.role = .participant
             settings.zoneOwnerName = "ui-test-owner"
             syncedSharedTripIDs.insert(tripID)
+            if ProcessInfo.processInfo.arguments.contains("-MomentsUITestPhotoAudience") {
+                // Everything is read, and the zone holds this chapter's photos.
+                let photos = (try? ModelContext(container).fetch(FetchDescriptor<MediaItem>())) ?? []
+                testSetSharedZone(photoIDs: Set(photos.filter { $0.tripID == tripID }.map(\.id)), hasRead: true)
+            }
             return
         }
         if Self.uiTestStorageFull {

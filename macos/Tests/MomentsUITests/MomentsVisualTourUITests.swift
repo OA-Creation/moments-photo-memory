@@ -520,6 +520,29 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// The line under the chapter of a shared photo, and its explanation.
+    func test02bViewerAudience() {
+        begin("02b", "大图：谁看得到", arguments: ["-MomentsUITestPartnerSharedChapter", "journeyA", "-MomentsUITestPhotoAudience",
+                                               "-moments.people.partnerName", "Synthetic Kai"])
+        guard firstPhoto() != nil, let photo = find("library.photo.D0003", timeout: 25) else {
+            missing("01", "大图：谁看得到", "没有结伴篇章里的照片")
+            return finish()
+        }
+        photo.doubleClick()
+        if let line = find("viewer.audience") {
+            line.click()
+            if find("viewer.audience.openChapter") != nil {
+                settle(0.5)
+                shot("01", "大图：谁看得到")
+            } else {
+                missing("01", "大图：谁看得到", "点小字没有出说明")
+            }
+        } else {
+            missing("01", "大图：谁看得到", "篇章下面没有小字")
+        }
+        finish()
+    }
+
     /// A burst shown as one stack, in the grid and in the viewer.
     func test03Stack() {
         begin("03", "连拍", arguments: ["-MomentsUITestBurst"])
