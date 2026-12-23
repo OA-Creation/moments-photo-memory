@@ -7,11 +7,11 @@ import XCTest
 final class PhotoAudienceTests: XCTestCase {
     private func line(
         _ sharing: SyncStatusFacts.Sharing, _ words: WordsAudience, inZone: Bool?,
-        chapterShared: Bool = false, sealed: Bool = false
+        chapterShared: Bool = false, sealed: Bool = false, mayBeInDaily: Bool = false
     ) -> PhotoAudience? {
         PhotoAudience.resolve(
             sharing: sharing, words: words, isPhotoInSharedZone: inZone,
-            isChapterShared: chapterShared, areOwnWordsSealed: sealed
+            isChapterShared: chapterShared, areOwnWordsSealed: sealed, mayBeInDaily: mayBeInDaily
         )
     }
 
@@ -27,6 +27,12 @@ final class PhotoAudienceTests: XCTestCase {
         XCTAssertNil(line(.joined, .onlyMe, inZone: true), "taken out here, the other person may still see it")
         XCTAssertNil(line(.joined, .bothOfUs, inZone: false), "not sent yet")
         XCTAssertNil(line(.invited, .unsure, inZone: true), "its chapter is no longer chosen")
+    }
+
+    func testAPhotoThatMayBeInDailyIsNotOnlyYours() {
+        XCTAssertNil(line(.joined, .onlyMe, inZone: false, mayBeInDaily: true))
+        XCTAssertNil(line(.invited, .onlyMe, inZone: false, mayBeInDaily: true))
+        XCTAssertEqual(line(.joined, .bothOfUs, inZone: true, mayBeInDaily: true), .bothOfUs)
     }
 
     func testNotKnowingSaysNothing() {

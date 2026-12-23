@@ -155,6 +155,7 @@ Sharing/CloudSyncZoneRegistration.swift
 Sharing/DailyCirclesFlag.swift
 Sharing/DailyPromotionService.swift
 Sharing/DailySendQueue.swift
+Sharing/DailySentPhotos.swift
 Sharing/OnDemandCloudMediaStore.swift
 Sharing/OwnPreviewTransport.swift
 Sharing/OwnZoneKeychain.swift

@@ -19,13 +19,16 @@ public enum PhotoAudience: Equatable, Sendable, CaseIterable {
     ///     as this device knows; nil when it does not know. It can hold a
     ///     photo that has left its shared chapter, and not yet hold one that
     ///     was just added, so the chapter alone proves neither line.
+    ///   - mayBeInDaily: other people have a copy of the photo in Daily, or
+    ///     this device cannot rule that out.
     ///   - isChapterShared: the photo's chapter is chosen for sharing.
     public static func resolve(
         sharing: SyncStatusFacts.Sharing,
         words: WordsAudience,
         isPhotoInSharedZone: Bool?,
         isChapterShared: Bool,
-        areOwnWordsSealed: Bool
+        areOwnWordsSealed: Bool,
+        mayBeInDaily: Bool
     ) -> PhotoAudience? {
         guard sharing == .joined || sharing == .invited, let isPhotoInSharedZone else { return nil }
         switch words {
@@ -33,7 +36,7 @@ public enum PhotoAudience: Equatable, Sendable, CaseIterable {
             guard isPhotoInSharedZone else { return nil }
             return areOwnWordsSealed ? .wordsSealed : .bothOfUs
         case .onlyMe:
-            return isPhotoInSharedZone ? nil : .onlyMe
+            return isPhotoInSharedZone || mayBeInDaily ? nil : .onlyMe
         case .unsure:
             return sharing == .invited && isChapterShared ? .afterJoining : nil
         }
@@ -52,7 +55,8 @@ public enum PhotoAudience: Equatable, Sendable, CaseIterable {
         let sent = recipients.filter { $0 != .onlyMe }
         switch resolve(
             sharing: sharing, words: words, isPhotoInSharedZone: isPhotoInSharedZone,
-            isChapterShared: false, areOwnWordsSealed: areOwnWordsSealed
+            isChapterShared: false, areOwnWordsSealed: areOwnWordsSealed,
+            mayBeInDaily: false // about the words written here, not the copy in Daily
         ) {
         case .bothOfUs: return sent.allSatisfy { $0 == .couple } ? .bothOfUs : nil
         case .onlyMe: return sent.isEmpty ? .onlyMe : nil

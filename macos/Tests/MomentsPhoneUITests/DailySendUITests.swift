@@ -82,7 +82,12 @@ final class DailySendUITests: PhoneUITestCase {
         expect("writing.audience.openChapter", "The explanation did not open").tap()
         XCTAssertTrue(line.waitForNonExistence(timeout: 5), "The chapter did not open")
 
+        // The demo's own Daily posts do not say which photo they came from, so nothing is "only you".
         launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerPartialSharing"])
+        _ = expect("writing.back", "The photo did not open")
+        XCTAssertNil(find("writing.audience", timeout: 2), "A post that cannot be traced may be this photo")
+
+        launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerPartialSharing", "-MomentsDailyCircles", "NO"])
         XCTAssertEqual(expect("writing.audience", "No line on a private photo").label, "Only you can see this")
 
         launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerMixedChapters"])

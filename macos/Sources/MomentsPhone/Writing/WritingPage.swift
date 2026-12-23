@@ -3101,10 +3101,11 @@ struct WritingPage: View {
         } else {
             audience = PhotoAudience.resolve(
                 sharing: sharing, words: words, isPhotoInSharedZone: inZone,
-                isChapterShared: isChapterShared, areOwnWordsSealed: isWaitingForPartner
+                isChapterShared: isChapterShared, areOwnWordsSealed: isWaitingForPartner,
+                mayBeInDaily: mayBeInDaily(photo.id, targetID)
             )
         }
-        guard let audience, audience != .onlyMe || isWriting || !wasSentToDaily(photo.id, targetID) else { return nil }
+        guard let audience else { return nil }
         return PhotoAudienceLine(
             audience: audience, isWriting: isWriting, myName: myName, partnerName: partnerName,
             chapterName: chapterID.flatMap { id in shelf.cards.first { $0.id == id }?.name },
@@ -3112,11 +3113,12 @@ struct WritingPage: View {
         )
     }
 
-    /// Whether this phone sent the photo to Daily, where others see a copy.
-    private func wasSentToDaily(_ photoIDs: String...) -> Bool {
-        guard let moments = daily?.moments, moments.contains(where: { $0.sentPhotoID != nil }) else { return false }
-        let known = Set(photoIDs + [activePhotoID] + photoIDs.compactMap { actions.mediaPlaybackInfo(for: $0)?.photosLocalIdentifier })
-        return moments.contains { moment in moment.sentPhotoID.map(known.contains) ?? false }
+    /// Whether other people may have a copy of the photo in Daily; true also
+    /// when this phone cannot trace every post this person sent.
+    private func mayBeInDaily(_ photoIDs: String...) -> Bool {
+        guard let sent = daily?.sentPhotoIDs else { return true }
+        let shown = Set(photoIDs.map(shelf.primaryPhotoID(for:)))
+        return sent.contains { photoIDs.contains($0) || shown.contains(shelf.primaryPhotoID(for: $0)) }
     }
 
     private var resolvedQuickSendState: DailyQuickSendState {

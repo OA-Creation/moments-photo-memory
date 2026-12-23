@@ -25,8 +25,6 @@ struct PhoneDailyMoment: Identifiable, Equatable, Hashable, Sendable {
     var aiPlaceName: String? = nil, aiPlaceNote: String? = nil, circleName: String? = nil
     var isCoupleCircle: Bool = false, replies: [PhoneDailyReply] = []
     var likeCount: Int = 0, isLikedByMe: Bool = false, isUnread: Bool = false
-    /// The photo this phone sent it from; unknown for what came from elsewhere.
-    var sentPhotoID: String? = nil
 
     var isPromoted: Bool { promotedMediaID != nil && promotedTripID != nil }
     var canKeepInChapter: Bool { isOwn && !isPromoted }
@@ -47,6 +45,9 @@ final class PhoneDailyStore {
     private(set) var bindingCircles: [PersonBindingCircleSummary] = []
     private(set) var personBindings = PersonRecipientBindings()
     private(set) var readMomentIDs: Set<String>
+    /// The library photos with a copy in Daily; nil while that is not known
+    /// (``DailySentPhotos``).
+    private(set) var sentPhotoIDs: Set<String>?
     private(set) var revision = 0
     private(set) var bindingsRevision = 0
     private(set) var isLockedForForeignAccount = false
@@ -125,6 +126,7 @@ final class PhoneDailyStore {
     /// account is observed mid-session so stale bindings can neither display nor mutate.
     func lockForForeignAccountSwitch() {
         isLockedForForeignAccount = true
+        sentPhotoIDs = nil
         previewCache.removeAllObjects()
         cachedPreviewSizes.removeAll()
         if !moments.isEmpty || !circles.isEmpty { moments = []; circles = []; revision &+= 1 }
@@ -158,6 +160,10 @@ final class PhoneDailyStore {
     }
 
     func refresh() {
+        // Asked for even with Daily off: what was sent before stays sent.
+        let isLocked: Bool = isLockedForForeignAccount || isAccountLockedProvider()
+        let sent: Set<String>? = isLocked ? nil : DailySentPhotos(defaults: defaults).photoIDs(in: ModelContext(container))
+        if sentPhotoIDs != sent { sentPhotoIDs = sent }
         guard isBindingsAvailable else {
             previewCache.removeAllObjects()
             cachedPreviewSizes.removeAll()
@@ -247,8 +253,7 @@ final class PhoneDailyStore {
                 circleName: circleByID[m.circleID]?.name, isCoupleCircle: isCouple,
                 replies: repliesByMoment[m.id] ?? [], likeCount: likes.count,
                 isLikedByMe: likes.contains { $0.accountID == MomentsAccount.localID },
-                isUnread: DailyFeedModel.isUnread(summary, lastReadByCircleID: lastReadMap, readMomentIDs: readMomentIDs),
-                sentPhotoID: isOwn ? m.photosLocalIdentifier : nil
+                isUnread: DailyFeedModel.isUnread(summary, lastReadByCircleID: lastReadMap, readMomentIDs: readMomentIDs)
             )
         }
         moments = DailyFeedModel.orderedNewestFirst(projected) { $0.feedSummary }
