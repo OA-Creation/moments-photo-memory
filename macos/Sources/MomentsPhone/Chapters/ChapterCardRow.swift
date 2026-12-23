@@ -16,6 +16,7 @@ struct ChapterCardRow: View {
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.chapterZoomNamespace) private var zoomNamespace
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
 
     var body: some View {
@@ -36,6 +37,8 @@ struct ChapterCardRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .phoneCard(padding: 16)
+        // The whole card, not its front print, opens into the chapter's page.
+        .chapterZoomSource(id: card.id, in: zoomNamespace)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilitySummary)
     }
@@ -276,8 +279,6 @@ struct ChapterPrintStack: View {
     let photoIDs: [String]
     var chapterID: String? = nil
 
-    @Environment(\.chapterZoomNamespace) private var zoomNamespace
-
     private static let stackSize = CGSize(width: 110, height: 92)
     static let frontPrintSize = CGSize(width: 90, height: 70)
     private static let paperBorder: CGFloat = 3.5
@@ -298,7 +299,6 @@ struct ChapterPrintStack: View {
                         height: Self.frontPrintSize.height * placement.heightScale
                     )
                     ChapterPrintThumbnail(photoID: photoID, chapterID: isFrontCover ? chapterID : nil, size: size)
-                        .chapterZoomSource(id: isFrontCover ? chapterID : nil, in: zoomNamespace)
                         .padding(Self.paperBorder)
                         .background(Paper.printPaper)
                         .shadow(color: Paper.shadow.opacity(0.10), radius: 1, y: 1)
@@ -320,7 +320,6 @@ struct ChapterPrintStack: View {
                     .foregroundStyle(Paper.muted)
             }
             .frame(width: Self.frontPrintSize.width, height: Self.frontPrintSize.height)
-            .chapterZoomSource(id: chapterID, in: zoomNamespace)
             .padding(Self.paperBorder)
             .background(Paper.printPaper)
             .shadow(color: Paper.shadow.opacity(0.10), radius: 1, y: 1)

@@ -33,9 +33,11 @@ targets:
       - path: Sources/Moments/DrawnFilm/DrawnFilmGathering.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmPage.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmParts.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmPlayer.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmSheet.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmStage.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmStandInPlayer.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmVideo.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmWords.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmWorkshop.swift
       - path: Sources/Moments/Export/MemoryBookCollector.swift
@@ -85,6 +87,7 @@ targets:
       - path: Sources/Moments/Library/UserGroupRules.swift
       - path: Sources/Moments/Map/MapPhotoFacts+Models.swift
       - path: Sources/Moments/Map/MapPhotoSource.swift
+      - path: Sources/Moments/Memories/TimeCapsuleDraft.swift
       - path: Sources/Moments/Memories/TimeCapsuleStore.swift
       - path: Sources/Moments/Notes/AuthorNames.swift
       - path: Sources/Moments/Notes/NoteApplier.swift

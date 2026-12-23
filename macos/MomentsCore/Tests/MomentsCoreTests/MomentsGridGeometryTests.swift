@@ -11,8 +11,58 @@ final class MomentsGridGeometryTests: XCTestCase {
         .init(photoCount: 25, headerHeight: 52),
     ]
 
-    private func geometry(_ tier: MomentsGridZoomTier) -> MomentsGridGeometry {
-        MomentsGridGeometry(tier: tier, width: width, top: 100, bottom: 32, sections: sections)
+    private func geometry(_ tier: MomentsGridZoomTier, blanks: Int = 0) -> MomentsGridGeometry {
+        var sections = sections
+        sections[3].blanks = blanks
+        return MomentsGridGeometry(tier: tier, width: width, top: 100, bottom: 32, sections: sections)
+    }
+
+    /// Between any two tiers the pinched photo lands in the column nearest
+    /// the fingers; without a lead it went up to 278 points sideways once
+    /// they lifted (maple 2026-12-22).
+    func testAPinchedPhotoKeepsItsColumnBetweenTiers() {
+        for from in MomentsGridZoomTier.allCases {
+            for to in MomentsGridZoomTier.allCases where to != from {
+                for item in 0..<25 {
+                    let anchor = MomentsGridAnchor(section: 3, item: item, fraction: CGPoint(x: 0.5, y: 0.5))
+                    let fingers = Double(geometry(from).point(of: anchor).x)
+                    let lead = geometry(to).lead(keeping: anchor, atX: fingers, sectionID: "d")
+                    let grid = geometry(to, blanks: lead.blanks)
+                    let half: Double = (grid.tileSide + to.gridSpacing) / 2
+                    XCTAssertLessThanOrEqual(abs(Double(grid.point(of: anchor).x) - fingers), half + 1e-6, "\(from) to \(to), photo \(item)")
+                }
+            }
+        }
+    }
+
+    func testBlanksShiftFramesRowsAndWhatIsUnderAPoint() {
+        let grid = geometry(.fiveColumns, blanks: 4)
+        let plain = geometry(.fiveColumns)
+        XCTAssertEqual(grid.itemFrame(section: 3, item: 0), plain.itemFrame(section: 3, item: 4))
+        XCTAssertEqual(grid.itemFrame(section: 1, item: 2), plain.itemFrame(section: 1, item: 2), "other chapters stay")
+        // 25 photos and 4 empty places need six rows, one more than before.
+        XCTAssertEqual(grid.rowCount(inSection: 3), 6)
+        XCTAssertEqual(grid.contentHeight - plain.contentHeight, grid.tileSide + 2, accuracy: 1e-6)
+        for item in 0..<25 {
+            let frame: CGRect = grid.itemFrame(section: 3, item: item)
+            XCTAssertEqual(grid.anchor(at: CGPoint(x: frame.midX, y: frame.midY))?.item, item)
+            XCTAssertTrue(grid.items(inSection: 3, meeting: Double(frame.midY), Double(frame.midY)).contains(item))
+        }
+        // An empty place answers with the nearest photo, the first.
+        let first: CGRect = grid.itemFrame(section: 3, item: 0)
+        XCTAssertEqual(grid.anchor(at: CGPoint(x: 10, y: first.midY))?.item, 0)
+        XCTAssertEqual(grid.items(inSection: 3, meeting: Double(first.midY), Double(first.midY)), 0..<1)
+    }
+
+    func testALeadHoldsForOneChapterInOneTierAndIsLessThanARow() {
+        let lead = GridLead(sectionID: "a", columns: 5, keeping: 7, atColumn: 4.4)
+        XCTAssertEqual(lead.blanks(in: "a", columns: 5), 2, "photo 7 goes from the third column to the fifth")
+        XCTAssertEqual(lead.blanks(in: "a", columns: 3), 0)
+        XCTAssertEqual(lead.blanks(in: "b", columns: 5), 0)
+        XCTAssertEqual(GridLead(sectionID: "a", columns: 5, keeping: 0, atColumn: 99).blanks, 4)
+        XCTAssertEqual(GridLead(sectionID: "a", columns: 5, keeping: 8, atColumn: -3).blanks, 2)
+        XCTAssertNil(GridLead(sectionID: "a", columns: 1, keeping: 8, atColumn: 0).ifAny)
+        XCTAssertNil(GridLead(sectionID: "a", columns: 5, keeping: 0, atColumn: .nan).ifAny)
     }
 
     func testFramesFollowTheTierAndTheSections() {
