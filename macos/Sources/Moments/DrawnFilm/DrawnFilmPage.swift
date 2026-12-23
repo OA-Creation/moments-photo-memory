@@ -34,6 +34,8 @@ final class DrawnFilmDesk {
     func page(for chapterID: String) -> DrawnFilmPage? {
         guard isOpen, let maker, let screening else { return nil }
         if let page = pages[chapterID] { return page }
+        // No page is made yet, so these are what an earlier run left behind.
+        if pages.isEmpty { try? FileManager.default.removeItem(at: DrawnFilmPage.videoFolder) }
         let page = DrawnFilmPage(chapterID: chapterID, maker: maker, screening: screening(chapterID))
         pages[chapterID] = page
         return page
@@ -72,20 +74,28 @@ final class DrawnFilmPage {
     /// A finished video for the page on screen to offer: it answers with
     /// `handedOut`, and the file is gone after that.
     private(set) var handout: Handout?
+    /// The finished video, kept, also behind a closed page, until it is
+    /// answered for or the film changes.
+    @ObservationIgnored private var video: URL?
     @ObservationIgnored private var answer: CheckedContinuation<Bool?, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// Counts up when the film changes, so a video of the old one is dropped.
     @ObservationIgnored private var saveNumber = 0
-    /// The page is on screen; a video that is ready later is not handed out.
-    @ObservationIgnored private(set) var isShowing = false
+    /// How many windows show the page: on the Mac it can be more than one.
+    @ObservationIgnored private var showing = 0
+    /// A share menu cannot open before the page has come in, which takes `opening`.
+    @ObservationIgnored private var comingIn: Task<Void, Never>?
+    @ObservationIgnored private var canOffer = false
+    private let opening: Duration
     /// The parts of the change going on, to show them once they are ready.
     @ObservationIgnored private var changed: Set<String> = []
 
-    init(chapterID: String, maker: any DrawnFilmMaking, screening: DrawnFilmDesk.Screening) {
+    init(chapterID: String, maker: any DrawnFilmMaking, screening: DrawnFilmDesk.Screening, opening: Duration = .milliseconds(700)) {
         self.chapterID = chapterID
         self.maker = maker
         player = screening.player
         picture = screening.picture
+        self.opening = opening
     }
 
     var status: DrawnFilmStatus { maker.status(for: chapterID) }
@@ -137,11 +147,19 @@ final class DrawnFilmPage {
     // MARK: Watching
 
     func appear(reduceMotion: Bool) {
-        isShowing = true
+        showing += 1
         // A change that ended while the page was closed is not jumped to later.
         if case .revising(let ids) = status.phase { changed = Set(ids) } else { changed = [] }
         comeBack()
         if canPlay, !reduceMotion, status.phase == .done { player.play() }
+        comingIn?.cancel()
+        canOffer = false
+        comingIn = Task {
+            if opening > .zero { try? await Task.sleep(for: opening) }
+            if Task.isCancelled { return }
+            canOffer = true
+            offerVideo()
+        }
     }
 
     /// The app is in front again: a film that only stopped because the app
@@ -151,9 +169,13 @@ final class DrawnFilmPage {
     }
 
     func leave() {
-        isShowing = false
-        handedOut(nil)
         player.pause()
+        showing = max(0, showing - 1)
+        guard showing == 0 else { return }
+        // A video nobody answered for is offered again at the next opening.
+        comingIn?.cancel()
+        canOffer = false
+        handout = nil
     }
 
     func pause() { player.pause() }
@@ -214,16 +236,27 @@ final class DrawnFilmPage {
 
     /// How the handing out went: kept, failed, or (nil) they changed their mind.
     func handedOut(_ kept: Bool?) {
-        guard let answer else { return }
-        self.answer = nil
+        // An answer that comes after the page closed is not about this video.
+        guard handout != nil else { return }
+        settle(kept)
+    }
+
+    private func settle(_ kept: Bool?) {
         handout = nil
-        answer.resume(returning: kept)
+        video = nil
+        answer?.resume(returning: kept)
+        answer = nil
+    }
+
+    private func offerVideo() {
+        guard canOffer, let video else { return }
+        handout = Handout(url: video)
     }
 
     private func dropVideo() {
         saveNumber += 1
         saveTask?.cancel()
-        handedOut(nil)
+        settle(nil)
         saving = .idle
     }
 
@@ -236,12 +269,13 @@ final class DrawnFilmPage {
                 self.saving = .working(share)
             }
             defer { try? FileManager.default.removeItem(at: file) }
-            if number == saveNumber, isShowing {
+            if number == saveNumber {
                 let named: URL = try Self.named(file, title: title)
                 defer { try? FileManager.default.removeItem(at: named.deletingLastPathComponent()) }
                 let kept: Bool? = await withCheckedContinuation { (answer: CheckedContinuation<Bool?, Never>) in
                     self.answer = answer
-                    handout = Handout(url: named)
+                    video = named
+                    offerVideo()
                 }
                 if let kept { ended = kept ? .saved : .failed }
             }
@@ -253,11 +287,15 @@ final class DrawnFilmPage {
         if number == saveNumber { saving = ended }
     }
 
+    /// Where finished videos wait; the next run of the app empties it.
+    static let videoFolder: URL = FileManager.default.temporaryDirectory
+        .appending(path: "Moments Drawn Film Videos", directoryHint: .isDirectory)
+
     /// The video under the chapter's own name, for the file the person keeps.
     static func named(_ file: URL, title: String) throws -> URL {
         let bad = CharacterSet(charactersIn: "/:\\").union(.controlCharacters)
         let name: String = title.components(separatedBy: bad).joined(separator: "-").trimmingCharacters(in: .whitespaces)
-        let folder: URL = file.deletingLastPathComponent().appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let folder: URL = videoFolder.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let named: URL = folder.appending(path: name.isEmpty ? "Moments.mp4" : "\(name.prefix(80)).mp4")
         try FileManager.default.moveItem(at: file, to: named)
