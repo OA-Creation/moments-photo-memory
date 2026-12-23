@@ -83,7 +83,9 @@ struct PhoneAlbumBookView: View {
                 .scrollIndicators(.hidden)
             }
         }
-        .onAppear { shownSpread = browsing.spread }
+        // The book can have got shorter.
+        .onAppear { shownSpread = min(browsing.spread, spreads.count - 1) }
+        .onChange(of: spreads.count) { _, count in if browsing.spread >= count { browsing.spread = count - 1 } }
         .onChange(of: shownSpread) { _, now in if let now { browsing.spread = now } }
         .onChange(of: browsing.spread) { _, now in if shownSpread != now { shownSpread = now } }
         .accessibilityElement(children: .contain).accessibilityIdentifier("phone.album.stage")
