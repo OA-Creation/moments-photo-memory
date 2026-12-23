@@ -87,10 +87,18 @@ public struct DrawnFilmDrawing: Sendable {
             let film = try work.open()
             guard film.segments.contains(where: { $0.id == id }) else { return }
             var faults: [DrawnFilmFault] = []
-            if film.segments.contains(where: { $0.id == id && $0.state == .ready }) { faults = try await tools.look([id], film, work.folder).faults }
+            if film.segments.contains(where: { $0.id == id && $0.state == .ready }) { faults = try await look([id], film, work).faults }
             if faults.isEmpty { faults = [DrawnFilmFault(.badDrawing, segment: id, detail: "the person says this shot came out wrong")] }
             guard try await mend(work, faults) else { throw DrawnFilmHalt(.badDrawing) }
         }
+    }
+
+    /// Tries shots out. Only what the AI can put right counts as a fault: when
+    /// this device cannot open its page, the drawing is not to blame, and
+    /// having it redrawn would cost money for nothing.
+    private func look(_ ids: [String], _ film: DrawnFilm, _ work: DrawnFilmWork) async throws -> (faults: [DrawnFilmFault], pictures: [DrawnFilmPicture]) {
+        let report = try await tools.look(ids, film, work.folder)
+        return (report.faults.filter(\.code.isMendedByRedrawing), report.pictures)
     }
 
     private func folder(_ making: DrawnFilmShelf.Making) -> DrawnFilmFolder {
@@ -151,9 +159,10 @@ public struct DrawnFilmDrawing: Sendable {
     /// The AI sees its own film once; what does not run is drawn again.
     private func check(_ work: DrawnFilmWork) async throws {
         var film = try work.open()
-        let report = try await tools.look(film.segments.filter { $0.state == .ready }.map(\.id), film, work.folder)
+        let report = try await look(film.segments.filter { $0.state == .ready }.map(\.id), film, work)
         var faults: [DrawnFilmFault] = report.faults + Self.missing(film)
-        if work.making.stage == .drawn {
+        // Nothing to mend and nothing to show: the AI would be paid to look at nothing.
+        if work.making.stage == .drawn, !(faults.isEmpty && report.pictures.isEmpty) {
             do {
                 let good = Set(film.segments.filter { segment in segment.state == .ready && !faults.contains { $0.segment == segment.id } }.map(\.id))
                 let old = film
@@ -162,7 +171,7 @@ public struct DrawnFilmDrawing: Sendable {
                 }
                 if answer.end == .finished { try work.note { $0.stage = .looked } }
                 film = try work.open()
-                let again = try await tools.look(film.segments.filter { $0.state == .ready }.map(\.id), film, work.folder)
+                let again = try await look(film.segments.filter { $0.state == .ready }.map(\.id), film, work)
                 faults = again.faults + Self.missing(film)
                 // A shot that was fine before the AI touched it goes back.
                 for fault in faults {
@@ -187,7 +196,7 @@ public struct DrawnFilmDrawing: Sendable {
 
     /// Asks again for the shots that do not run; false when some never did.
     private func mend(_ work: DrawnFilmWork, _ first: [DrawnFilmFault]) async throws -> Bool {
-        var faults: [DrawnFilmFault] = first.filter(\.code.isMendedByRedrawing)
+        var faults: [DrawnFilmFault] = first
         for _ in 0..<Self.mends where !faults.isEmpty {
             let film = try work.open()
             let asked = faults
@@ -198,7 +207,7 @@ public struct DrawnFilmDrawing: Sendable {
             // Not written again: still as broken as it was.
             let untouched = asked.filter { fault in new.segments.contains { $0.id == fault.segment && ($0.state != .ready || $0.rev == revs[$0.id] ?? nil) } }
             let fresh = ids.filter { id in !untouched.contains { $0.segment == id } }
-            faults = untouched + (fresh.isEmpty ? [] : try await tools.look(fresh, new, work.folder).faults.filter(\.code.isMendedByRedrawing))
+            faults = untouched + (fresh.isEmpty ? [] : try await look(fresh, new, work).faults)
         }
         guard !faults.isEmpty else { return true }
         var film = try work.open()
@@ -226,7 +235,7 @@ public struct DrawnFilmDrawing: Sendable {
         }
         guard work.making.stage != nil else { throw DrawnFilmHalt(.badDrawing) }
         let film = try work.open()
-        let faults = try await tools.look(film.segments.filter { $0.state == .ready }.map(\.id), film, work.folder).faults
+        let faults = try await look(film.segments.filter { $0.state == .ready }.map(\.id), film, work).faults
         // The film before stays on show, so a change is taken whole or not at all.
         guard try await mend(work, faults) else { throw DrawnFilmHalt(.badDrawing) }
     }
@@ -248,7 +257,7 @@ public struct DrawnFilmDrawing: Sendable {
         let untouched = old.segments.filter { segment in
             segment.state == .ready && new.segments.contains(segment) && !faults.contains { $0.segment == segment.id }
         }
-        guard let broken = try await tools.look(untouched.map(\.id), new, work.folder).faults.first(where: \.code.isMendedByRedrawing) else { return answer }
+        guard let broken = try await look(untouched.map(\.id), new, work).faults.first else { return answer }
         let back = try work.folder.putCast(cast, in: old)
         try work.note { $0.changed = changed }
         work.castChanged = false
