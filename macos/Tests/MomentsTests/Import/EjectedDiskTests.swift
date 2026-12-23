@@ -179,8 +179,15 @@ final class EjectedDiskTests: XCTestCase {
                 ["dev-entry": "/dev/disk92"], ["dev-entry": "/dev/disk93s1", "mount-point": path + " 1"]
             ]]
         ])
-        XCTAssertThrowsError(try SyntheticDiskImage.mountedDevice(records, at: path))
-        XCTAssertEqual(try SyntheticDiskImage.mountedDevice(records, at: path + " 1"), "/dev/disk92")
+        XCTAssertThrowsError(try SyntheticDiskImage.mountedDevice(records, at: path, step: "attach")) { error in
+            let message: String = error.localizedDescription
+            XCTAssertTrue(message.hasPrefix("attach: "), "the step is missing: \(message)")
+            XCTAssertTrue(
+                message.contains("1 records: /dev/disk92 at [\(path) 1]"),
+                "what hdiutil listed is missing: \(message)"
+            )
+        }
+        XCTAssertEqual(try SyntheticDiskImage.mountedDevice(records, at: path + " 1", step: "attach"), "/dev/disk92")
     }
 
     private func makeImporter() -> FolderImporter {
@@ -312,10 +319,16 @@ fileprivate final class SyntheticDiskImage {
         throw failure("Keeping \(image.path) for recovery. \(failures.joined(separator: " | "))")
     }
 
-    static func mountedDevice(_ records: [Attachment], at path: String) throws -> String {
+    /// `step` and the records go into the error: a failure here once left
+    /// nothing to tell an attach from an eject, or what hdiutil had listed.
+    static func mountedDevice(_ records: [Attachment], at path: String, step: String) throws -> String {
         guard records.count == 1, let record = records.first, let device = record.device,
               record.mounts.contains(path) else {
-            throw failure("Cannot verify the synthetic image owns \(path)")
+            let listed: [String] = records.map { record in
+                "\(record.device ?? "no whole device") at [\(record.mounts.joined(separator: ", "))]"
+            }
+            throw failure("\(step): cannot verify the synthetic image owns \(path); "
+                + "\(records.count) records: \(listed.joined(separator: " | "))")
         }
         return device
     }
@@ -326,15 +339,15 @@ fileprivate final class SyntheticDiskImage {
             ["attach", "-nobrowse", "-noautoopen", "-noverify", image.path],
             until: { FileManager.default.fileExists(atPath: path) }
         )
-        _ = try Self.mountedDevice(Self.inspect(image), at: path)
+        _ = try Self.mountedDevice(Self.inspect(image), at: path, step: "attach")
         XCTAssertTrue(FileManager.default.fileExists(atPath: path), "the disk image is not at \(path)")
     }
 
     func eject() throws {
         let path = volume.path
-        let device = try Self.mountedDevice(Self.inspect(image), at: path)
+        let device = try Self.mountedDevice(Self.inspect(image), at: path, step: "before eject")
         try Self.run(["detach", device], until: { try Self.inspect(image).isEmpty }, validate: {
-            guard try Self.mountedDevice(Self.inspect(image), at: path) == device else {
+            guard try Self.mountedDevice(Self.inspect(image), at: path, step: "before detach") == device else {
                 throw Self.failure("Synthetic device changed before eject")
             }
         })
