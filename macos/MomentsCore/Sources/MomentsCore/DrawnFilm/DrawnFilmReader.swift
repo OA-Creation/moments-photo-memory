@@ -57,6 +57,14 @@ public struct DrawnFilmReader {
         return parts.compactMap { $0 }
     }
 
+    /// The part still being written, up to its last whole line and with its
+    /// dividing line: an answer that broke off can go on from there. Nil
+    /// while there is no code in it.
+    public var unfinished: String? {
+        guard let head, body.contains(where: { !$0.allSatisfy(\.isWhitespace) }) else { return nil }
+        return "\(Self.mark)\(head.kind)\(head.facts)\n" + body.joined(separator: "\n") + "\n"
+    }
+
     private mutating func read(_ text: String) -> Part? {
         // Some models think aloud first, and may draft dividing lines there.
         if head == nil, text.contains("<think>") { isThinking = true }
