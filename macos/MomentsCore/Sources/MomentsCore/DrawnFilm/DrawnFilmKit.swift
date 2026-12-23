@@ -1,3 +1,4 @@
+// not-high-risk: the drawing kit; keeps nothing
 /// The drawing kit an AI's code is written against (`DrawnFilm.kit`), as the
 /// JavaScript that runs before it in a worker of its own. The code in there is
 /// not trusted. A worker has no page and no way to the app; the page's policy
