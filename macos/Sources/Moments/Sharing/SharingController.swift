@@ -647,7 +647,7 @@ final class SharingController {
         if let trouble = Self.uiTestSyncTrouble {
             // The owner's page as if syncing had run into this.
             phase = .shared(isOwner: true)
-            sync = CloudSyncEngine.Status(lastSync: Date.now.addingTimeInterval(-600), trouble: trouble)
+            sync = CloudSyncEngine.Status(removalsSince: Self.uiTestRemovalsSince, lastSync: Date.now.addingTimeInterval(-600), trouble: trouble)
             return
         }
         if Self.uiTestLeaveOffline {
@@ -713,6 +713,10 @@ final class SharingController {
     /// to iCloud.
     static let uiTestSyncTrouble: SyncTrouble? = UserDefaults.standard.string(forKey: "MomentsUITestSyncTrouble")
         .flatMap { (name: String) -> SyncTrouble? in SyncTrouble(rawValue: name) }
+    /// With it: something taken out of the share has waited this many seconds
+    /// to leave (`-MomentsUITestRemovalWaiting 600`).
+    static let uiTestRemovalsSince: Date? = UserDefaults.standard.string(forKey: "MomentsUITestRemovalWaiting")
+        .flatMap { (text: String) -> Date? in TimeInterval(text).map { Date.now.addingTimeInterval(-$0) } }
     /// UI tests: the Sharing page as if the zone held a newer sync format than
     /// this build reads. Nothing talks to iCloud.
     static let uiTestNeedsUpdate = ProcessInfo.processInfo.arguments.contains("-MomentsUITestNeedsUpdate")
