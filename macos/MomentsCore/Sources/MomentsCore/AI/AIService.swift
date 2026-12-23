@@ -306,7 +306,7 @@ public enum AIService {
 
     /// A success status without the model's text. Some gateways answer an
     /// error with 200: read its words the way a failure's are read.
-    private static func unreadable(_ object: [String: Any], body: Data, status: Int, endpoint: AIEndpoint) -> AIFailure {
+    static func unreadable(_ object: [String: Any], body: Data, status: Int, endpoint: AIEndpoint) -> AIFailure {
         // Nothing but blank lines: a busy service (DeepSeek) closing a
         // question it never started.
         if String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
