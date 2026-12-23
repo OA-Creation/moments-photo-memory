@@ -118,6 +118,20 @@ final class PhoneRouter {
         }
     }
 
+    /// Opens a chapter from a photo's page: back to it when the photo was
+    /// opened from it, else on top of the photo.
+    func showChapter(_ chapterID: String) {
+        let opened: Int? = rootPath.lastIndex { (route: PhoneRoute) -> Bool in
+            if case .chapter(let id, _) = route { return id == chapterID }
+            return false
+        }
+        if let opened {
+            rootPath = Array(rootPath.prefix(through: opened))
+        } else {
+            rootPath.append(.chapter(chapterID))
+        }
+    }
+
     /// Opens a link on the appropriate tab: `.daily` opens `DailyFeedPage` on
     /// the Recent tab when `dailyCirclesEnabled` is true (dropped when off);
     /// chapter/photo/memory links open on the Chapters tab once `shelf` holds

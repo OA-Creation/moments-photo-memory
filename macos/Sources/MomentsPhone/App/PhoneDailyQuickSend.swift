@@ -186,6 +186,18 @@ final class PhoneDailyQuickSend {
         memorySnapshotByDraftID.removeValue(forKey: draftID)
     }
 
+    /// Words sent from any of `photoIDs` that never went out.
+    func unsentWords(forPhotoIDs photoIDs: Set<String>) -> [(id: String, text: String, recipients: [DailyRecipient])] {
+        sendQueue.undeliveredItems.compactMap { item in
+            let draftPhotoIDs: [String] = [item.draft.photosLocalIdentifier].compactMap { $0 } + (item.draft.otherPhotoIDs ?? [])
+            guard !photoIDs.isDisjoint(with: draftPhotoIDs),
+                  !item.draft.remarkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return (id: item.id, text: item.draft.remarkText, recipients: item.draft.recipients)
+        }
+    }
+
+    func discardUnsentWords(draftIDs: Set<String>) { sendQueue.discardUndelivered(draftIDs: draftIDs) }
+
     func dismissFailedSend(draftID: String) { dismissedFailedDraftIDs.insert(draftID) }
 
     @discardableResult
@@ -196,6 +208,7 @@ final class PhoneDailyQuickSend {
                 lastSendMemory = snapshot.memory; isColdLaunchSession = snapshot.cold
             }
             sendKeysByDraftID.removeValue(forKey: draftID)
+            sendQueue.keepUndone(restored)
             lastRestoredDraft = restored; dismissUndoBanner(); return restored
         }
         if sendQueue.lastUndoRejectionDraftID == draftID, let meta = activeBannerMeta {

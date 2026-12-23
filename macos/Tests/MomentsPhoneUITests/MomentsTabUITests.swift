@@ -626,7 +626,7 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertTrue(PhoneTouchSynth.isAvailable, "this Xcode's XCTest cannot play staggered fingers")
         launch(more: ["-MomentsPhoneBulkPhotos", "4000"])
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
-        _ = expect("moments.grid", "the Moments grid is missing", timeout: 60)
+        let grid: XCUIElement = expect("moments.grid", "the Moments grid is missing", timeout: 60)
         expect("moments.photo", "Moments photo grid tile is missing")
         let windowEl: XCUIElement = app.windows.firstMatch
         let window: CGRect = windowEl.frame
@@ -717,6 +717,7 @@ final class MomentsTabUITests: PhoneUITestCase {
             )
             let startCenter = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY)
             let endCenter = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY + entry.dyMove)
+            let columnsBefore: Int? = columns(of: grid)
             try playStaggeredPinch(
                 from: startCenter,
                 to: endCenter,
@@ -726,6 +727,8 @@ final class MomentsTabUITests: PhoneUITestCase {
                 firstLiftEarly: entry.earlyLift
             )
             settle(0.9)
+            XCTAssertNil(find("writing.back", timeout: 0.2), "\(entry.name): two fingers opened a photo")
+            XCTAssertNotEqual(columns(of: grid), columnsBefore, "\(entry.name): the pinch did not change the photos per row")
 
             let visible = snapshotPhotos()
             let found = try XCTUnwrap(

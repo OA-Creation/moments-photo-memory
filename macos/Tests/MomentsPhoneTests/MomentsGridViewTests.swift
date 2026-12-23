@@ -483,6 +483,34 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertEqual(early.tile.photoID, "s0-39")
     }
 
+    /// Two fingers on two photos, not (yet) seen as a pinch: whether the
+    /// second one's photo is picked while both are down or as they lift, it
+    /// does not open; the next tap does.
+    func testTheSecondOfTwoFingersLiftingIsNoTap() throws {
+        let router = PhoneRouter()
+        let controller = try makeGrid(sectionSizes: [12], tier: .threeColumns, router: router)
+        let recognizer = try XCTUnwrap(controller.pinch.recognizer)
+        let first = UITouch()
+        let second = UITouch()
+        recognizer.touchesBegan([first], with: UIEvent())
+        XCTAssertFalse(recognizer.isTapFromTwoTouches, "one finger is a tap")
+        recognizer.touchesBegan([second], with: UIEvent())
+        for _ in 0..<30 {
+            recognizer.touchesMoved([first, second], with: UIEvent())
+        }
+        XCTAssertFalse(controller.pinch.isActive, "not seen as a pinch")
+        controller.collectionView(controller.collectionView, didSelectItemAt: IndexPath(item: 4, section: 0))
+        XCTAssertTrue(router.momentsPath.isEmpty, "both fingers are down")
+        recognizer.touchesEnded([first], with: UIEvent())
+        recognizer.touchesEnded([second], with: UIEvent())
+        controller.collectionView(controller.collectionView, didSelectItemAt: IndexPath(item: 4, section: 0))
+        XCTAssertTrue(router.momentsPath.isEmpty)
+
+        RunLoop.main.run(until: Date().addingTimeInterval(MomentsGridPinchPolicy.postPinchTapSuppressionInterval + 0.05))
+        controller.collectionView(controller.collectionView, didSelectItemAt: IndexPath(item: 4, section: 0))
+        XCTAssertEqual(router.momentsPath, [.photo("s0-4", memoryID: nil)])
+    }
+
     /// Deep inside a 4,080-photo library, pinching across every tier keeps the
     /// anchor photo under the two-finger midpoint (well within half a tile)
     /// and updates the collection view in a single anchored layout pass via
