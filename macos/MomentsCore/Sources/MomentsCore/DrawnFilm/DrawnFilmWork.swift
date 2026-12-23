@@ -113,6 +113,15 @@ final class DrawnFilmWork: @unchecked Sendable {
         }
     }
 
+    /// Of the words that were sent, keeps only what the film quotes: the
+    /// others may be deleted later, and would stay here and in every backup.
+    /// Only when nobody can go back to a `Moment` any more, which may quote others.
+    func keepOnlyQuotedWords() {
+        guard let told = making.told, let film = try? open(), let code = try? DrawnFilmBrief.film(film, in: folder) else { return }
+        let quoted = DrawnFilmBrief.quoted(told, in: code + "\n" + (unfinished ?? ""))
+        if quoted != told { try? note { $0.told = quoted } }
+    }
+
     /// Never stops the film: a full disk is told by the next shot.
     func count(_ usage: AIUsage) {
         guard usage != AIUsage() else { return }
@@ -126,6 +135,7 @@ final class DrawnFilmWork: @unchecked Sendable {
             try folder.save(film)
         }
         keep(unfinished: nil)
+        keepOnlyQuotedWords()
         try note { $0.finishedAt = $0.finishedAt ?? now }
         shelf.tidy(making.chapterID)
     }
@@ -144,6 +154,10 @@ final class DrawnFilmTaker: @unchecked Sendable {
     /// The answer goes on with a part that broke off, and has not begun yet.
     private var isGoingOn = false
     private var opening = ""
+    /// What broke off, while the answer writes it again from its beginning.
+    private var half: String?
+    /// A part was put in place since the rest was last kept.
+    private var hasNewPart = false
     private var unkept = 0
 
     private struct State {
@@ -177,17 +191,28 @@ final class DrawnFilmTaker: @unchecked Sendable {
             if !text.isEmpty { state.hasText = true }
             var text = text
             if isGoingOn {
-                // A fence here would make the code before it look like talk.
                 opening += text
-                guard let end = opening.firstIndex(where: \.isNewline) else { return }
-                if opening.hasPrefix("```") { opening.removeSubrange(...end) }
+                var first = ""
+                while first.isEmpty {
+                    guard let end = opening.firstIndex(where: \.isNewline) else { return }
+                    first = opening[..<end].trimmingCharacters(in: .whitespaces)
+                    // A fence here would make the code before it look like talk.
+                    if first.isEmpty || first.hasPrefix("```") {
+                        opening.removeSubrange(...end)
+                        first = ""
+                    }
+                }
+                if reader.beginsAgain(with: first) {
+                    half = reader.unfinished
+                    reader = DrawnFilmReader()
+                }
                 text = opening
                 isGoingOn = false
             }
             try put { try reader.take(text) }
             unkept += text.utf8.count
             // The app may be closed at any moment; what came is paid for.
-            if unkept > 2_000 { keep() }
+            if hasNewPart || unkept > 2_000 { keep() }
         }
     }
 
@@ -208,12 +233,21 @@ final class DrawnFilmTaker: @unchecked Sendable {
     private func keep() {
         guard case .drawing = job else { return }
         unkept = 0
-        work.keep(unfinished: state.fault == nil ? reader.unfinished : nil)
+        hasNewPart = false
+        let rest: String? = state.fault == nil ? reader.unfinished : nil
+        // Until as much has come again, what was there before is worth more.
+        if let half, state.fault == nil, (rest?.utf8.count ?? 0) < half.utf8.count { return }
+        half = nil
+        work.keep(unfinished: rest)
     }
 
     private func put(_ parts: () throws -> [DrawnFilmReader.Part]) throws {
         do {
-            for part in try parts() { try put(part) }
+            for part in try parts() {
+                try put(part)
+                half = nil
+                hasNewPart = true
+            }
         } catch let fault as DrawnFilmFault {
             state.fault = fault
             throw fault
