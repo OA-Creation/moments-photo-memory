@@ -57,10 +57,12 @@ DrawnFilm/DrawnFilmGathering.swift
 DrawnFilm/DrawnFilmPage.swift
 DrawnFilm/DrawnFilmParts.swift
 DrawnFilm/DrawnFilmPlayer.swift
+DrawnFilm/DrawnFilmSheet.swift
 DrawnFilm/DrawnFilmStage.swift
 DrawnFilm/DrawnFilmStandInPlayer.swift
 DrawnFilm/DrawnFilmVideo.swift
 DrawnFilm/DrawnFilmWords.swift
+DrawnFilm/DrawnFilmWorkshop.swift
 
 # Export
 Export/ChapterBookPlan.swift

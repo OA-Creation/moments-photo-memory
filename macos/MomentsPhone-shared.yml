@@ -35,10 +35,12 @@ targets:
       - path: Sources/Moments/DrawnFilm/DrawnFilmPage.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmParts.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmPlayer.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmSheet.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmStage.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmStandInPlayer.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmVideo.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmWords.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmWorkshop.swift
       - path: Sources/Moments/Export/ChapterBookPlan.swift
       - path: Sources/Moments/Export/MemoryBookCollector.swift
       - path: Sources/Moments/Export/MemoryBookExporter.swift
