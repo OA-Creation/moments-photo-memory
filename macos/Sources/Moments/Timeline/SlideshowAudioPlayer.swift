@@ -69,7 +69,7 @@ final class AVFoundationSlideshowAudioBackend: SlideshowAudioBackend {
             audioPlayer.numberOfLoops = -1
             audioPlayer.volume = 0
             guard audioPlayer.prepareToPlay(), audioPlayer.play() else { throw SlideshowAudioBackendError.corruptAudioFile }
-            audioPlayer.setVolume(volume, fadeDuration: fadeIn)
+            audioPlayer.setVolume(AppSound.volume(volume), fadeDuration: fadeIn)
             player = audioPlayer
         } catch let err as SlideshowAudioBackendError {
             throw err
@@ -89,7 +89,7 @@ final class AVFoundationSlideshowAudioBackend: SlideshowAudioBackend {
         guard let player else { return false }
         player.volume = 0
         guard player.play() else { return false }
-        player.setVolume(volume, fadeDuration: fadeIn)
+        player.setVolume(AppSound.volume(volume), fadeDuration: fadeIn)
         return true
     }
 

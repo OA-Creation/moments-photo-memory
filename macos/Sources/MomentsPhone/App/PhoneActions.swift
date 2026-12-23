@@ -882,7 +882,9 @@ final class PhoneActions {
                     }
                 }
                 memory.text = initial.text
-                memory.updatedAt = initial.updatedAt
+                // Taking a remark back is a change too: with the old time, the
+                // Mac would take it for an older copy and keep the remark.
+                memory.updatedAt = .now
                 memory.revision = initial.revision
                 savedKeys.insert(SyncRecordKey(.memory, memory.id))
             }
