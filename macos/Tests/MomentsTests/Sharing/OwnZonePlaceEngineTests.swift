@@ -1,0 +1,156 @@
+import CloudKit
+import MomentsCore
+import os
+import SwiftData
+import XCTest
+@testable import Moments
+
+/// The app's side of "the own zone says where a photo is": when the shared
+/// zone waits, what ends the wait, and that nothing waits for ever.
+/// The rule itself is in `PhotoPlaceTests` (MomentsCore).
+@MainActor
+final class OwnZonePlaceEngineTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+    private let sharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+    private let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+    private let clock = OSAllocatedUnfairLock(initialState: Date.now)
+    private var folder: URL!
+    private var container: ModelContainer!
+    private var memory: Memory!
+
+    override func setUp() async throws {
+        folder = FileManager.default.temporaryDirectory
+            .appending(path: "OwnZonePlaceEngineTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        container = try MomentsPersistence.makeContainer(inMemory: true)
+        let trip = Trip(id: "t-shared", name: "Shared", updatedAt: t0)
+        let photo = MediaItem(id: "photo", captureDate: t0, width: 100, height: 100, title: "", trip: trip, updatedAt: t0)
+        photo.ownerAccountID = MomentsAccount.localID
+        memory = Memory(id: "words", text: "first", authorAccountID: MomentsAccount.localID,
+                        createdAt: t0, updatedAt: t0, mediaID: "photo")
+        let context = container.mainContext
+        context.insert(trip)
+        context.insert(photo)
+        context.insert(memory)
+        try context.save()
+    }
+
+    override func tearDown() async throws {
+        memory = nil
+        container = nil
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    private func makeEngine(_ fake: FakeCloudSyncBackend) async throws -> CloudSyncEngine {
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZone, stateFolder: folder.appending(path: "shared")),
+                .init(space: .own, zoneID: ownZone, stateFolder: folder.appending(path: "own"),
+                      recordNameKey: Data(repeating: 0x33, count: 32))
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")))
+        await engine.testJoinOwnPlaces()
+        await engine.testAttachFakeSyncBackend(fake)
+        let clock = self.clock
+        await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+        await engine.start()
+        return engine
+    }
+
+    private func pass(_ engine: CloudSyncEngine) async {
+        clock.withLock { $0 = $0.addingTimeInterval(20) }
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+        _ = await engine.syncNow()
+    }
+
+    private func write(_ text: String, at seconds: TimeInterval) throws {
+        memory.text = text
+        memory.updatedAt = t0.addingTimeInterval(seconds)
+        try container.mainContext.save()
+    }
+
+    private func sharedWords(_ fake: FakeCloudSyncBackend) -> [String] {
+        fake.records(in: sharedZone).filter { $0.recordType == "Memory" }.compactMap { $0["text"] as? String }
+    }
+
+    private func pendingShared(_ engine: CloudSyncEngine) async -> Int {
+        await engine.status(for: .shared).pendingCount
+    }
+
+    /// A first share ends with everything sent, and nothing is left waiting.
+    private func settledEngine(_ fake: FakeCloudSyncBackend) async throws -> CloudSyncEngine {
+        let engine = try await makeEngine(fake)
+        for _ in 0..<6 { await pass(engine) }
+        XCTAssertEqual(sharedWords(fake), ["first"])
+        let left = await pendingShared(engine)
+        XCTAssertEqual(left, 0)
+        return engine
+    }
+
+    /// A pass just after another may not read again yet. The words stay
+    /// queued, the timer is set, and the next pass that reads sends them.
+    func testWordsWaitForTheNextReadThenGo() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await settledEngine(fake)
+        _ = await engine.syncNow(readZone: true)
+        try write("later", at: 60)
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+        _ = await engine.syncNow()
+        XCTAssertEqual(sharedWords(fake), ["first"], "read less than fifteen seconds ago")
+        let waiting = await engine.awaitsOwnZoneRead
+        let timer = await engine.testOwnZoneReadIsScheduled()
+        XCTAssertTrue(waiting)
+        XCTAssertTrue(timer)
+
+        await pass(engine)
+        await pass(engine)
+        XCTAssertEqual(sharedWords(fake), ["later"])
+        let left = await pendingShared(engine)
+        let stillTimed = await engine.testOwnZoneReadIsScheduled()
+        XCTAssertEqual(left, 0)
+        XCTAssertFalse(stillTimed)
+        await engine.stop()
+    }
+
+    /// While the own zone cannot be read nothing goes out, the timer asks for
+    /// another pass each time, and the words go once it can.
+    func testAZoneThatCannotBeReadHoldsWordsAndKeepsAsking() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await settledEngine(fake)
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        await engine.setTroubleRetryHandler { asked.withLock { $0 += 1 } }
+        let clock = self.clock
+        await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: { _, _ in CKError(.networkUnavailable) })
+        try write("offline", at: 60)
+        for round in 1...3 {
+            await pass(engine)
+            XCTAssertEqual(sharedWords(fake), ["first"])
+            await engine.ownZoneReadIsDue()
+            XCTAssertEqual(asked.withLock { $0 }, round)
+        }
+        await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+        clock.withLock { $0 = $0.addingTimeInterval(900) }
+        for _ in 0..<3 { await pass(engine) }
+        XCTAssertEqual(sharedWords(fake), ["offline"])
+        await engine.stop()
+    }
+
+    /// Words queued before a quit wait for this launch's own first read.
+    func testWordsQueuedBeforeARestartWaitForAReadAndThenGo() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let first = try await settledEngine(fake)
+        try write("before quitting", at: 60)
+        _ = await first.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+        await first.stop()
+
+        let second = try await makeEngine(fake)
+        let batch = await second.testBuildOutgoingRecords(for: .shared)
+        XCTAssertFalse(batch.saves.contains { $0.recordType == "Memory" })
+        for _ in 0..<3 { await pass(second) }
+        XCTAssertEqual(sharedWords(fake), ["before quitting"])
+        let left = await pendingShared(second)
+        XCTAssertEqual(left, 0)
+        await second.stop()
+    }
+}

@@ -53,6 +53,36 @@ final class PhotoPlaceTests: XCTestCase {
         XCTAssertEqual(sharedWords(shared), ["first"])
     }
 
+    /// A pass that failed, or asked iCloud nothing, leaves the zone marked
+    /// complete. Words written since still wait for a pass that read it.
+    func testWordsWaitForAReadNotForAPassThatReadNothing() throws {
+        let shared = InMemorySyncServer(), own = InMemorySyncServer()
+        let one = try mac(shared, own, start(in: "a"))
+        settle(one)
+        let sharing: SyncCoordinator = one.shared.coordinator, private_: SyncCoordinator = one.own.coordinator
+        XCTAssertFalse(sharing.awaitsOwnZoneRead)
+        try edit(one, words, "text", .string("later"), at: 20)
+        one.syncSharedZone(sending: false)
+        private_.zoneIsComplete = false
+        private_.zoneIsComplete = true
+        XCTAssertTrue(sharing.awaitsOwnZoneRead)
+        XCTAssertTrue(sharing.pendingRecordNames().isEmpty)
+        private_.noteCompletedRead()
+        XCTAssertFalse(sharing.awaitsOwnZoneRead)
+        settle(one)
+        XCTAssertEqual(sharedWords(shared), ["later"])
+    }
+
+    /// Turned off, the shared zone sends by itself again.
+    func testPartedZonesGoByThemselves() throws {
+        let shared = InMemorySyncServer(), own = InMemorySyncServer()
+        let one = try mac(shared, own, start(in: "a"))
+        SyncCoordinator.join(shared: one.shared.coordinator, own: one.own.coordinator, enabled: false)
+        one.syncSharedZone()
+        XCTAssertFalse(one.shared.coordinator.awaitsOwnZoneRead)
+        XCTAssertEqual(sharedWords(shared), ["first"])
+    }
+
     /// The photo went private on one device while another, which had no
     /// common version in the own zone, only changed its date later.
     func testALaterDateDoesNotBringAPrivatePhotoBack() throws {

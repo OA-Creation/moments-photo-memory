@@ -106,6 +106,7 @@ targets:
       - path: Sources/Moments/Postcards/StoryCardRenderer.swift
       - path: Sources/Moments/Sharing/CircleSharingManager.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+OwnZonePlace.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnerExitRetry.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+SendRecord.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine.swift

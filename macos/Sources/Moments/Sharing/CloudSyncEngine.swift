@@ -452,7 +452,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var onFetchSettled: (@Sendable () -> Void)?
     private var onFetchCompleted: (@Sendable (_ broughtShare: Bool) -> Void)?
     private var onConfirmShare: (@Sendable () -> Void)?
-    private var onTroubleRetry: (@Sendable () -> Void)?
+    var onTroubleRetry: (@Sendable () -> Void)?
     private var onStorageRetry: (@Sendable () -> Void)?
     private var onOwnZoneRecreated: (@Sendable () -> Void)?
     private var onOwnerSharedTripsFetched: (@Sendable ([(id: String, updatedAt: Date)]) -> Void)?
@@ -515,6 +515,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     var ownerExitRetryFailures = 0
     var ownerExitRetryAfter: Date?
     var ownerExitRetryKeys: Set<String> = []
+    let ownZoneRead = OwnZoneReadRetry()
     private(set) var directReadSharedGate = ZoneDirectReadGate(minimumGap: 0, maxHold: ZoneDirectReadGate.maxWaitSeconds)
     private var directReadBatchPolicy = ZoneDirectRead.BatchThrottlePolicy()
     private var batchedDirectReadWasTokenTake: [CKRecordZone.ID: Bool] = [:]
@@ -762,6 +763,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             externalSpaceHolds: externalOtherZoneHolds,
             ownZoneDrops: ownZoneDrops
         )
+        Self.joinOwnPlaces(builtSlots, live: database != nil)
     }
 
     private final class WeakCoordinator {
@@ -807,6 +809,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             externalSpaceHolds: externalOtherZoneHolds,
             ownZoneDrops: ownZoneDrops
         )
+        Self.joinOwnPlaces(slots, live: database != nil)
     }
 
     /// Convenience single-zone initializer preserved for tests and callers
@@ -2620,7 +2623,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.status.isSyncing = true
         }
         publishAll()
-        if readZone || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
+        if readZone || awaitsOwnZoneRead || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
             await readZoneDirectly()
             guard self.engine === engine else {
                 for slot in slots { slot.status.isSyncing = false }
@@ -4990,6 +4993,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func zoneReadToTheEnd(for slot: ZoneSlot, fromStart: Bool) {
+        slot.coordinator.noteCompletedRead()
         guard let formats = slot.formats else { return }
         if fromStart { formats.fetchFromStartCompleted() } else { formats.fetchCompleted() }
         saveLocal()
@@ -5162,6 +5166,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             clearStorageHold()
         }
         publishAll()
+        scheduleOwnZoneRead()
         if let engine {
             mirrorPendingIntoEngine(slots: slots, on: engine)
             return
@@ -5538,6 +5543,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func testMarkZoneComplete(forZoneID zoneID: CKRecordZone.ID) {
         guard let slot = slotsByZoneID[zoneID] else { return }
         slot.coordinator.zoneIsComplete = true
+        slot.coordinator.noteCompletedRead()
         slot.formats?.fetchFromStartCompleted()
     }
 
@@ -5548,6 +5554,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         guard let slot = slotsByZoneID[zoneID] else { return }
         finishInitialFetchIfNeeded(for: slot)
         slot.coordinator.zoneIsComplete = true
+        slot.coordinator.noteCompletedRead()
         slot.formats?.fetchFromStartCompleted()
         if canAnnounceSlot(slot) {
             slot.announcesArrivals = true
@@ -6018,7 +6025,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let generationAtStart = engineGeneration
         for slot in slots { slot.status.isSyncing = true }
         publishAll()
-        if readZone || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
+        if readZone || awaitsOwnZoneRead || anySlotFormatsWaitForARead || anySlotNeedsPhoneOwnZoneProbe || slots.contains(where: \.recoveringCircle) {
             await readZoneDirectly()
             guard testFakeEngineActive, engineGeneration == generationAtStart, !forgotten else {
                 for slot in slots { slot.status.isSyncing = false }

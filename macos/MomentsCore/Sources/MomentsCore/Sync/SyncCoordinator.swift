@@ -77,8 +77,10 @@ public final class SyncCoordinator {
         }
     }
 
-    /// Joins one library's two zones on one device (``ownZone``).
-    public static func join(shared: SyncCoordinator, own: SyncCoordinator) {
+    /// Joins one library's two zones on one device (``ownZone``), or parts
+    /// them: each then goes by itself, as before the own zone had a say.
+    public static func join(shared: SyncCoordinator, own: SyncCoordinator, enabled: Bool = true) {
+        guard enabled else { shared.ownZone = nil; own.sharedZoneVersion = nil; return }
         shared.ownZone = OwnZoneView(
             version: { [weak own] in own?.state.base(for: $0) },
             completedReads: { [weak own] in own?.completedReads ?? 0 },
@@ -126,7 +128,8 @@ public final class SyncCoordinator {
     /// For the own zone: the shared zone's version of `key` as this device
     /// last saw it. It says where a photo was before the own zone had it.
     public var sharedZoneVersion: ((SyncRecordKey) -> SyncRecord?)?
-    /// How often this zone was read to its end in this session.
+    /// How often this zone was read to its end in this session
+    /// (``noteCompletedRead()``).
     public private(set) var completedReads = 0
     /// A refused save brought one record of this zone without what changed
     /// around it: words, say, without the move of their photo.
@@ -134,6 +137,13 @@ public final class SyncCoordinator {
     /// How often the own zone had been read when a save was queued here. Words
     /// and the first save of a photo wait for the next read.
     private var queuedAtRead: [SyncRecordKey: Int] = [:]
+    /// The latest read any save here, or any unsettled place, waits past.
+    private var waitsPastRead = -1
+    /// The photo of this person's that a queued record hangs off. A large
+    /// queue is looked through for every batch, and the library is slow. Asked
+    /// anew after each read and reconcile: the photo may be deleted by then.
+    private var ownPhotoKeys: [SyncRecordKey: SyncRecordKey] = [:]
+    private var ownPhotoKeysRead = 0
     /// Photos the shared zone has elsewhere than this library, and how often
     /// the own zone had been read then. Nothing of them leaves the shared
     /// zone until the next such read: the move may be on its way.
@@ -311,10 +321,7 @@ public final class SyncCoordinator {
             guard let formats else { return true }
             return !formats.needsUpdate && !formats.hasRefusedRecords
         }
-        set {
-            fetchedWholeZone = newValue
-            if newValue { completedReads += 1; knowsOnlyPart = false }
-        }
+        set { fetchedWholeZone = newValue }
     }
     private var fetchedWholeZone: Bool
     /// Set when a scope update on the partner's Mac left things in place
@@ -515,7 +522,10 @@ public final class SyncCoordinator {
         }
         if authorizedZoneRemovals.remove(key) != nil { authorizedZoneRemovalsDirty = true }
         removalWriter?.noteRemovalInput(key)
-        if space == .shared, let ownZone, !pending.hasPendingSave(key) { queuedAtRead[key] = ownZone.completedReads() }
+        if space == .shared, let ownZone {
+            ownPhotoKeys[key] = nil
+            if !pending.hasPendingSave(key) { queuedAtRead[key] = ownZone.completedReads(); waitsPastRead = ownZone.completedReads() }
+        }
         pending.enqueueSave(key)
         pendingDirty = true
         pendingMustFlushImmediately = true
@@ -687,18 +697,43 @@ public final class SyncCoordinator {
     /// own zone holds the photo where it is here: its answer is where moves
     /// made on two devices meet, before anyone else sees the words.
     private func waitsForOwnZone(_ key: SyncRecordKey, deleting: Bool) -> Bool {
-        guard let ownZone, space == .shared, let photo = ownPhoto(of: key) else { return false }
-        if let reads = unsettledPlaces[photo.key], ownZone.completedReads() <= reads { return true }
+        guard let ownZone, space == .shared, !deleting || !unsettledPlaces.isEmpty, let photoKey = ownPhotoKey(of: key) else { return false }
+        if let reads = unsettledPlaces[photoKey], ownZone.completedReads() <= reads { return true }
         if deleting { return false }
         // Since a launch, a refused save may have shown only part of it.
         if ownZone.completedReads() == 0 { return true }
-        if let reads = queuedAtRead[key], ownZone.completedReads() <= reads, key.type != .mediaItem || state.base(for: photo.key) == nil { return true }
+        if let reads = queuedAtRead[key], ownZone.completedReads() <= reads, key.type != .mediaItem || !state.hasBase(for: photoKey) { return true }
         // Deleted there, but kept here for a change made since: the own zone
         // will not have it again before it is shared.
-        guard let known = ownZone.version(photo.key) else { return ownZoneDropped?(photo.key) != true }
+        guard let known = ownZone.version(photoKey) else { return ownZoneDropped?(photoKey) != true }
         // Words on a photo that left the zone go back only with the photo.
-        if key != photo.key, heldBackKeys.contains(photo.key), !pending.hasPendingSave(photo.key) { return true }
+        if key != photoKey, heldBackKeys.contains(photoKey), !pending.hasPendingSave(photoKey) { return true }
+        guard let photo = local.record(for: photoKey) ?? state.base(for: photoKey) else { return false }
         return ref(known, "tripID") != ref(photo, "tripID") || ownZone.knowsOnlyPart()
+    }
+
+    /// This zone was read to its end now, not merely found complete earlier: a
+    /// pass that failed, or asked iCloud nothing, says nothing about the moves
+    /// made on other devices.
+    public func noteCompletedRead() {
+        completedReads += 1
+        knowsOnlyPart = false
+    }
+
+    /// Whether something queued here may be waiting for the own zone to be
+    /// read. May say yes for a queue that waits for something else.
+    public var awaitsOwnZoneRead: Bool {
+        guard let ownZone, space == .shared, !pending.isEmpty else { return false }
+        return ownZone.completedReads() <= max(0, waitsPastRead) || ownZone.knowsOnlyPart()
+    }
+
+    private func ownPhotoKey(of key: SyncRecordKey) -> SyncRecordKey? {
+        if let reads = ownZone?.completedReads(), reads != ownPhotoKeysRead { ownPhotoKeys = [:]; ownPhotoKeysRead = reads }
+        if let known = ownPhotoKeys[key] { return known }
+        let photo = ownPhoto(of: key)?.key
+        // Only a photo found: one still unknown here may arrive later.
+        if let photo { ownPhotoKeys[key] = photo }
+        return photo
     }
 
     /// This person's photo that a record is, or hangs off.
@@ -711,7 +746,9 @@ public final class SyncCoordinator {
 
     private func noteUnsettledPlace(_ server: SyncRecord) {
         guard let ownZone, server.type == .mediaItem, let mine = local.record(for: server.key) else { return }
-        unsettledPlaces[server.key] = keepsPrivatePlace(mine, against: server) ? ownZone.completedReads() : nil
+        let keeps = keepsPrivatePlace(mine, against: server)
+        unsettledPlaces[server.key] = keeps ? ownZone.completedReads() : nil
+        if keeps { waitsPastRead = ownZone.completedReads() }
     }
 
     /// In the own zone: which side's place a photo takes when they differ.
@@ -1581,6 +1618,7 @@ public final class SyncCoordinator {
         localRecords: [SyncRecord], unchanged: [SyncRecordKey: UInt64]?, previouslyDeferred: Set<SyncRecordKey>
     ) {
         guard !isPhoneMode else { return }
+        ownPhotoKeys = [:]
         _ = discardIgnoredPending()
         let localRecords = localRecords.filter { $0.type.spaces.contains(space) && !isIgnored($0.key) }
         if state.isCatchingUpAfterRestore { noteRestoredLibrary(localRecords) }
@@ -2634,7 +2672,7 @@ public final class SyncCoordinator {
         // Scope checks below can hold a whole prefix. Count only eligible
         // owner operations against the limit so a delete behind it can run.
         return pending.nextBatch(limit: ownerShare ? .max : limit, holding: {
-            deletesOnly || waitsForOwnZone($0, deleting: false) || (waiting && $0.type.spaces.contains(space) && !heldBackKeys.contains($0))
+            deletesOnly || (!ownerShare && waitsForOwnZone($0, deleting: false)) || (waiting && $0.type.spaces.contains(space) && !heldBackKeys.contains($0))
                 || waitsForCatchUp($0) || holdLocalSave?($0) == true || held?.contains($0) == true
         }).filter { $0.operation == .save || !waitsForOwnZone($0.key, deleting: true) }
     }
@@ -2656,6 +2694,7 @@ public final class SyncCoordinator {
         result.reserveCapacity(min(queued.count, max(0, limit)))
         for change in queued {
             if result.count >= limit { break }
+            if ownerShare, change.operation == .save, waitsForOwnZone(change.key, deleting: false) { continue }
             let valid = change.key.type.spaces.contains(space) && !isIgnored(change.key)
                 && (change.operation == .delete || !heldBackKeys.contains(change.key))
             guard valid else { discardPending(change.key); continue }
@@ -2715,6 +2754,7 @@ public final class SyncCoordinator {
         defer { phaseRows = nil }
         for change in queued {
             if batch.count >= limit { break }
+            if ownerShare, change.operation == .save, waitsForOwnZone(change.key, deleting: false) { continue }
             switch change.operation {
             case .save:
                 guard change.key.type.spaces.contains(space), !heldBackKeys.contains(change.key), !isIgnored(change.key) else {
@@ -3127,6 +3167,7 @@ public final class SyncCoordinator {
             // if it is not.
             state.removeBase(change.key)
             unsettledPlaces[photo.key] = ownZone.completedReads()
+            waitsPastRead = ownZone.completedReads()
             return
         }
         discardPending(change.key)
