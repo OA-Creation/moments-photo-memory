@@ -236,6 +236,15 @@ final class MacDailyFeedTests: XCTestCase {
         XCTAssertFalse(fallbackReply.authorDisplayName.isEmpty)
     }
 
+    func testPrintSizesFollowTheFeedWidth() {
+        // Full width of the page, and a 900-point window with the sidebar at its widest and usual width.
+        XCTAssertEqual(MacDailyPhotoLayout.size(isNarrow: MacDailyPhotoLayout.isNarrow(feedWidth: 880)), CGSize(width: 340, height: 255))
+        XCTAssertEqual(MacDailyPhotoLayout.size(isNarrow: MacDailyPhotoLayout.isNarrow(feedWidth: 592)), CGSize(width: 280, height: 210))
+        XCTAssertEqual(MacDailyPhotoLayout.size(isNarrow: MacDailyPhotoLayout.isNarrow(feedWidth: 642)), CGSize(width: 280, height: 210))
+        // A 3:4 portrait still fills the widest print at 2x.
+        XCTAssertGreaterThanOrEqual(CGFloat(MacDailyPhotoLayout.maxPixelSize) * 3 / 4, 340 * 2)
+    }
+
     func testDailyPreviewLoaderValidatesAndDecodesOffMainThread() async throws {
         let tempFolder = FileManager.default.temporaryDirectory
             .appendingPathComponent("MacDailyPreviewLoaderTests-\(UUID().uuidString)", isDirectory: true)

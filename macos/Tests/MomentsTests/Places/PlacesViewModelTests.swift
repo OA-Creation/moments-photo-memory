@@ -158,6 +158,25 @@ final class PlacesViewModelTests: XCTestCase {
         XCTAssertEqual(Set(snapshot.routeSegments.map(\.id)).count, snapshot.routeSegments.count)
     }
 
+    /// The map reads both rows of a doubled id
+    /// (`MapPhotoSourceTests.testTwoRowsWithOneIdAreEachReadFromTheirModel`).
+    func testTwoStopsWithOneIDDoNotTrapAtAnyLevel() {
+        let viewModel = PlacesViewModel()
+        let items: [MediaItem] = [
+            item("same", hours: 0, latitude: 0.1, longitude: 0.1),
+            item("same", hours: 1, latitude: 5, longitude: 5),
+            item("other", hours: 2, latitude: 9, longitude: 9)
+        ]
+        let stops: [PhotoStop] = viewModel.photoStops(from: items, visibleItemIDs: nil)
+        XCTAssertEqual(stops.count, 3)
+
+        for delta in [10.0, 1.0, 0.1] {
+            let snapshot = viewModel.snapshot(stops: stops, latitudeDelta: delta)
+            XCTAssertEqual(Set(snapshot.coordinateByID.keys), ["same", "other"])
+            XCTAssertEqual(snapshot.coordinateByID["same"]?.latitude, 0.1)
+        }
+    }
+
     private func item(_ id: String, hours: TimeInterval, latitude: Double, longitude: Double) -> MediaItem {
         MediaItem(
             id: id,

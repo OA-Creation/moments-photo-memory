@@ -330,12 +330,12 @@ struct FolderImporter {
             if Self.isUnlinkedOwnSynced(existingItem) {
                 rebindOwnSyncedItem(existingItem, to: item)
             } else if relocated != nil, existingItem.importSourceIDs.contains(source.id), existingItem.source == .file {
-                // The moved folder's photo: open it from its new place.
+                // The moved folder's photo: open it from its new place. Where
+                // the file is stays on this Mac, so it is no change of the photo.
                 existingItem.originalBookmarkData = item.bookmarkData
                 if item.pairedVideoBookmarkData != nil {
                     existingItem.pairedVideoBookmarkData = item.pairedVideoBookmarkData
                 }
-                existingItem.updatedAt = .now
             }
             existingItem.addImportSource(source.id)
             if existingItem.deletedAt != nil, RecentlyDeleted.canDelete(existingItem), !recovered.contains(where: { $0 === existingItem }) {
@@ -595,6 +595,9 @@ struct FolderImporter {
     }
 
     private func rebindOwnSyncedItem(_ existing: MediaItem, to item: ImportedMediaMetadata) {
+        // As in `PhotosImporter.rebindOwnSyncedItem`: only what other devices
+        // get counts as a change of the photo.
+        var syncedChange = false
         existing.source = .file
         existing.originalBookmarkData = item.bookmarkData
         if item.pairedVideoBookmarkData != nil {
@@ -611,9 +614,11 @@ struct FolderImporter {
         }
         if existing.originalContentHash == nil {
             existing.originalContentHash = item.contentHash
+            syncedChange = true
         }
         if existing.perceptualHash == nil, let perceptualHash = item.perceptualHash {
             existing.perceptualHash = perceptualHash
+            syncedChange = true
         }
         if existing.captureDateSourceRaw == nil {
             existing.captureDateSourceRaw = item.captureDateSource.rawValue
@@ -624,7 +629,7 @@ struct FolderImporter {
         if existing.importedAt == nil {
             existing.importedAt = .now
         }
-        existing.updatedAt = .now
+        if syncedChange { existing.updatedAt = .now }
     }
 
     /// An import that found nothing to bring in.
