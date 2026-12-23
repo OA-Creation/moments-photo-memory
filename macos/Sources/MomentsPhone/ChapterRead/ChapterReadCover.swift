@@ -292,7 +292,6 @@ struct ChapterReadCover: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sharpImage: ThumbnailImage?
     @State private var fallbackFocus: CoverFocus?
-    @State private var titleShown = false
 
     var body: some View {
         let space: String = scrollSpaceName
@@ -313,8 +312,6 @@ struct ChapterReadCover: View {
         .padding(.horizontal, PhoneMetrics.textInset)
         .padding(.top, topClearance)
         .padding(.bottom, 20)
-        .opacity(titleShown ? 1 : 0)
-        .offset(y: titleShown || reduceMotion ? 0 : CGFloat(MotionTiming.chapterTitleRise))
         .frame(maxWidth: .infinity, minHeight: height, alignment: .bottomLeading)
         .background {
             ZStack {
@@ -338,14 +335,6 @@ struct ChapterReadCover: View {
             Double(proxy.frame(in: .named(space)).maxY)
         } action: { (maxY: Double) in
             onBottomEdgeChange(maxY)
-        }
-        .onAppear {
-            guard !titleShown else { return }
-            if reduceMotion {
-                withAnimation(Motion.fadeIn) { titleShown = true }
-            } else {
-                withAnimation(Motion.move.delay(MotionTiming.chapterTitleDelay)) { titleShown = true }
-            }
         }
         .task(id: coverTaskID) {
             fallbackFocus = nil
