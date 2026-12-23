@@ -112,5 +112,19 @@ extension CloudSyncEngine {
     #if DEBUG
     func testJoinOwnPlaces() { Self.joinOwnPlaces(slots, pass: ownZoneRead, enabled: true) }
     func testOwnZoneReadIsScheduled() -> Bool { ownZoneRead.task != nil }
+
+    /// What a save that stays queued may be waiting for, for a test's message.
+    func testOwnPlaceTrace() -> String {
+        let shared = sharedSlot?.coordinator
+        let own = slots.first { $0.kind == .own }?.coordinator
+        let waiting: [String] = (shared?.pending.keys(for: .save) ?? []).map { key in
+            let known = shared?.ownZone?.version(key)?.fields["tripID"]
+            return "\(key.type)/\(key.id) ownZoneHasIt=\(shared?.ownZone?.version(key) != nil) trip=\(String(describing: known))"
+        }
+        return "joined=\(shared?.ownZone != nil) unread=\(String(describing: shared?.ownZoneUnreadInPass?()))"
+            + " reads=\(shared?.ownZone?.completedReads() ?? -1) onlyPart=\(String(describing: shared?.ownZone?.knowsOnlyPart()))"
+            + " sharedMaySend=\(String(describing: shared?.formats?.maySend)) ownMaySend=\(String(describing: own?.formats?.maySend))"
+            + " ownQueue=\(own?.pending.count ?? -1) waiting=\(waiting)"
+    }
     #endif
 }
