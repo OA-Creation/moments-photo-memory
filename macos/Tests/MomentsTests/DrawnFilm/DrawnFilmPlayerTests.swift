@@ -89,6 +89,46 @@ final class DrawnFilmPlayerTests: XCTestCase {
         XCTAssertEqual(player.time, 1.7)
     }
 
+    func testPausingWhileThePageOpensHolds() async throws {
+        draw(fine, fine, fine, fine)
+        reel.film.state = .done
+        await player.refresh()
+        player.play()
+        try await Task.sleep(for: .milliseconds(20))
+        player.pause()
+        try await Task.sleep(for: .seconds(2))
+        let first: Double? = await player.stage.now()
+        try await Task.sleep(for: .milliseconds(500))
+        let second: Double? = await player.stage.now()
+        XCTAssertEqual(first, second)
+    }
+
+    /// The maker's status changes more often than the film does.
+    func testAShotIsNotMissedWhenTheFilmIsReadTwice() async throws {
+        draw(fine)
+        await player.refresh()
+        try await Task.sleep(for: .milliseconds(20))
+        draw(fine)
+        let first = Task { await player.refresh() }
+        try await Task.sleep(for: .milliseconds(20))
+        await player.refresh()
+        await first.value
+        XCTAssertEqual(player.timeline.spans.count, 2)
+    }
+
+    func testPhotosThatComeInWhileItPlaysLeaveNoShotOut() async throws {
+        draw(fine, fine, fine, fine, fine, fine)
+        await player.refresh()
+        let photo: Data = try await player.stage.still(shot: "s01", at: 0.2, width: 1920, style: "paper")
+        player.play()
+        try await until("it moves") { self.player.time > 0.2 }
+        for id in reel.codes.keys { reel.codes[id] = fine + "photo('p1', 300, 300, 200);" }
+        reel.pictures = (1...12).map { DrawnFilmStage.Picture(id: "p\($0)", jpeg: photo) }
+        await player.refresh()
+        try await until("it waits at the end") { self.player.isWaiting }
+        XCTAssertEqual(player.timeline.spans.count, 6)
+    }
+
     func testALostPageComesBackPlayingAndStandingStill() async throws {
         draw(fine, fine, fine, fine)
         reel.film.state = .done

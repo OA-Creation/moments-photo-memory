@@ -12,10 +12,11 @@ SOURCES = Path(__file__).resolve().parents[1] / 'macos/MomentsCore/Sources/Momen
 RUN = r'''
 const vm = require('vm'), [kit, shots] = JSON.parse(require('fs').readFileSync(0));
 const answers = shots.map(([cast, code, t]) => {
-  const got = [], self = vm.createContext({ postMessage: m => got.push(JSON.stringify(m, (k, v) => ArrayBuffer.isView(v) ? [...v] : v)), fetch() {} });
+  const got = []; let ask;
+  const self = vm.createContext({ addEventListener: (_, f) => { ask = f; }, dispatchEvent() {}, TextEncoder, AbortSignal, postMessage: m => got.push(JSON.stringify(m, (k, v) => ArrayBuffer.isView(v) ? [...v] : v)), fetch() {} });
   vm.runInContext('var self = globalThis;' + kit + '\n__film(() => {\n' + cast + '\nreturn function (t, u) {\n' + code + '\n}; });', self);
-  self.onmessage({ data: { photos: { p1: { index: 0, ratio: .75 } } } });
-  self.onmessage({ data: { t, u: .5 } }); self.onmessage({ data: { t, u: .5 } });
+  ask({ data: { photos: { p1: { index: 0, ratio: .75 } } } });
+  ask({ data: { t, u: .5 } }); ask({ data: { t, u: .5 } });
   return got.map(JSON.parse);
 });
 console.log(JSON.stringify(answers));
@@ -50,6 +51,9 @@ class DrawnFilmKitTests(unittest.TestCase):
             'fetch("https://example.org")': 'badCode',
             'document.title': 'badCode',
             'new Uint8Array(9)': 'badCode',
+            'new TextEncoder().encode("")': 'badCode',
+            'AbortSignal.timeout(9)': 'badCode',
+            'dispatchEvent(1)': 'badCode',
             'null.x': 'badCode',
             'photo("p2", 1, 1, 9)': 'badCode',
             'circ(NaN, 1, 2, "#fff")': 'badDrawing',

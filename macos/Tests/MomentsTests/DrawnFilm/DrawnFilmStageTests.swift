@@ -114,7 +114,7 @@ final class DrawnFilmStageTests: XCTestCase {
         try Data("secret".utf8).write(to: secret)
         defer { try? FileManager.default.removeItem(at: secret) }
         // In the worker the names are not even there.
-        for code in ["RTCPeerConnection", "new WebSocket('wss://127.0.0.1/')", "navigator.sendBeacon('https://127.0.0.1/')", "fetch('\(secret.absoluteString)')", "importScripts('\(secret.absoluteString)')", "indexedDB.open('x')", "webkit.messageHandlers", "document.cookie", "localStorage.x", "eval('1')", "new WebAssembly.Memory({ initial: 1 })"] {
+        for code in ["RTCPeerConnection", "new WebSocket('wss://127.0.0.1/')", "navigator.sendBeacon('https://127.0.0.1/')", "fetch('\(secret.absoluteString)')", "importScripts('\(secret.absoluteString)')", "indexedDB.open('x')", "webkit.messageHandlers", "document.cookie", "localStorage.x", "eval('1')", "new WebAssembly.Memory({ initial: 1 })", "new TextEncoder().encode('')", "AbortSignal.timeout(9)", "dispatchEvent(new Event('message'))"] {
             try await show([code])
             let checked = await stage.check(shot: "s01")
             XCTAssertEqual(checked.fault?.code, .badCode, code)
@@ -151,6 +151,32 @@ final class DrawnFilmStageTests: XCTestCase {
         try await Task.sleep(for: .seconds(3))
         XCTAssertLessThan(cpuSeconds(process) - before, 0.6)
         #endif
+    }
+
+    /// One frame, and nothing asked after it: the code still has to stop.
+    func testCodeThatGoesOnAfterItsFrameIsEnded() async throws {
+        try await show([fine + "Promise.resolve().then(() => { for (;;); });", fine])
+        let picture: Data = try await stage.still(shot: "s01", at: 1, width: 320, style: "flat")
+        XCTAssertFalse(picture.isEmpty)
+        _ = try await stage.still(shot: "s02", at: 3, width: 320, style: "flat")
+        let web = try XCTUnwrap(stage.webView)
+        try await Task.sleep(for: .seconds(3))
+        let ended = try await web.callAsyncJavaScript("return [...open].filter(([, shot]) => shot.broken?.code === 'hung').map(([id]) => id).join()", arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(ended as? String, "s01")
+    }
+
+    /// The player goes on asking for frames while a mended shot is being loaded.
+    func testAMendedShotReplacesTheOneOnShow() async throws {
+        try await show(["circ(480, 270, 200, '#d13f34');"])
+        let before: Data = try await stage.still(shot: "s01", at: 1, width: 320, style: "flat")
+        let photo: Data = try await stage.still(shot: "s01", at: 1, width: 1920, style: "paper")
+        let pictures: [DrawnFilmStage.Picture] = (1...12).map { DrawnFilmStage.Picture(id: "p\($0)", jpeg: photo) }
+        let player: DrawnFilmStage = stage
+        let playing = Task { for _ in 0..<40 { _ = try? await player.still(shot: "s01", at: 1, width: 320, style: "flat") } }
+        try await stage.show(cast: "", shots: [DrawnFilmStage.Shot(id: "s01", start: 0, end: 2, code: fine)], pictures: pictures)
+        await playing.value
+        let after: Data = try await stage.still(shot: "s01", at: 1, width: 320, style: "flat")
+        XCTAssertNotEqual(before, after)
     }
 
     func testAFrameWithFarTooMuchInItIsRefused() async throws {
