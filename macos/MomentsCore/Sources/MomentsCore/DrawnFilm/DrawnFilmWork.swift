@@ -1,0 +1,217 @@
+// high-risk: writes an AI's answer into a drawn film on disk while it arrives
+import Foundation
+
+/// The film being worked on. One run at a time uses it; the lock is there
+/// because the answer arrives on the network's own thread.
+final class DrawnFilmWork: @unchecked Sendable {
+    let folder: DrawnFilmFolder
+    private let shelf: DrawnFilmShelf
+    private let lock = NSLock()
+    private var kept: DrawnFilmShelf.Making
+    private var newCast = false
+
+    init(making: DrawnFilmShelf.Making, folder: DrawnFilmFolder, shelf: DrawnFilmShelf) {
+        kept = making
+        self.folder = folder
+        self.shelf = shelf
+    }
+
+    var making: DrawnFilmShelf.Making { lock.withLock { kept } }
+    var castChanged: Bool {
+        get { lock.withLock { newCast } }
+        set { lock.withLock { newCast = newValue } }
+    }
+
+    func open() throws -> DrawnFilm { try folder.open().film }
+
+    func note(_ change: (inout DrawnFilmShelf.Making) -> Void) throws {
+        try lock.withLock {
+            var new = kept
+            change(&new)
+            try shelf.save(new)
+            kept = new
+        }
+    }
+
+    // MARK: The part that broke off
+
+    /// Not one of the film's own files: no backup takes it, nothing plays it.
+    private var unfinishedFile: URL { folder.url.appendingPathComponent("unfinished.txt") }
+
+    var unfinished: String? {
+        guard let data = try? Data(contentsOf: unfinishedFile), !data.isEmpty, data.count <= DrawnFilmLimits.castBytes else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    func keep(unfinished text: String?) {
+        if let text {
+            try? Data(text.utf8).write(to: unfinishedFile, options: .atomic)
+        } else {
+            try? FileManager.default.removeItem(at: unfinishedFile)
+        }
+    }
+
+    /// Never stops the film: a full disk is told by the next shot.
+    func count(_ usage: AIUsage) {
+        guard usage != AIUsage() else { return }
+        try? note { $0.usage = $0.usage + usage }
+    }
+
+    func finish(_ now: Date) throws {
+        var film = try open()
+        film.state = .done
+        try folder.save(film)
+        keep(unfinished: nil)
+        try note { $0.finishedAt = $0.finishedAt ?? now }
+        shelf.tidy(making.chapterID)
+    }
+}
+
+/// Puts one answer on disk, shot by shot, as it comes.
+final class DrawnFilmTaker: @unchecked Sendable {
+    enum Job { case drawing(style: String), changing }
+
+    private let job: Job
+    private let work: DrawnFilmWork
+    private let changed: @Sendable (DrawnFilm, [String]) -> Void
+    private let lock = NSLock()
+    private var reader = DrawnFilmReader()
+    private var state = State()
+    /// The answer goes on with a part that broke off, and has not begun yet.
+    private var isGoingOn = false
+    private var opening = ""
+    private var unkept = 0
+
+    private struct State {
+        var usage = AIUsage()
+        var hasText = false
+        /// A shot the film cannot take, told to the AI in the next request.
+        var fault: DrawnFilmFault?
+        /// The disk's: nothing the AI could put right.
+        var error: (any Error)?
+    }
+
+    init(job: Job, work: DrawnFilmWork, changed: @escaping @Sendable (DrawnFilm, [String]) -> Void) {
+        self.job = job
+        self.work = work
+        self.changed = changed
+        if case .drawing = job, let text = work.unfinished {
+            isGoingOn = true
+            _ = try? reader.take(text)
+        }
+    }
+
+    var usage: AIUsage { lock.withLock { state.usage } }
+    var hasText: Bool { lock.withLock { state.hasText } }
+    var fault: DrawnFilmFault? { lock.withLock { state.fault } }
+    var error: (any Error)? { lock.withLock { state.error } }
+
+    func count(_ usage: AIUsage) { lock.withLock { state.usage = usage } }
+
+    func take(_ text: String) throws {
+        try lock.withLock {
+            if !text.isEmpty { state.hasText = true }
+            var text = text
+            if isGoingOn {
+                // A fence here would make the code before it look like talk.
+                opening += text
+                guard let end = opening.firstIndex(where: \.isNewline) else { return }
+                if opening.hasPrefix("```") { opening.removeSubrange(...end) }
+                text = opening
+                isGoingOn = false
+            }
+            try put { try reader.take(text) }
+            unkept += text.utf8.count
+            // The app may be closed at any moment; what came is paid for.
+            if unkept > 2_000 { keep() }
+        }
+    }
+
+    /// The answer is over. A whole one gives its last shot; of one that broke
+    /// off, what it had written of the next is kept.
+    func finish(isWhole: Bool) throws {
+        try lock.withLock {
+            if isWhole {
+                if isGoingOn { try put { try reader.take(opening) } }
+                try put { reader.finish() }
+                if case .drawing = job { work.keep(unfinished: nil) }
+            } else {
+                keep()
+            }
+        }
+    }
+
+    private func keep() {
+        guard case .drawing = job else { return }
+        unkept = 0
+        work.keep(unfinished: state.fault == nil ? reader.unfinished : nil)
+    }
+
+    private func put(_ parts: () throws -> [DrawnFilmReader.Part]) throws {
+        do {
+            for part in try parts() { try put(part) }
+        } catch let fault as DrawnFilmFault {
+            state.fault = fault
+            throw fault
+        } catch {
+            state.error = error
+            throw error
+        }
+    }
+
+    private func put(_ part: DrawnFilmReader.Part) throws {
+        switch job {
+        case .drawing(let style): try draw(part, style: style)
+        case .changing: try change(part)
+        }
+    }
+
+    private func draw(_ part: DrawnFilmReader.Part, style: String) throws {
+        func begun(_ title: String = "") throws -> DrawnFilm {
+            if FileManager.default.fileExists(atPath: work.folder.url.appendingPathComponent(DrawnFilmFolder.manifestName).path) { return try work.open() }
+            let film = DrawnFilm(id: work.making.filmID, title: title, style: DrawnFilm.Style(base: style), photos: work.making.photoIDs.keys.sorted { ($0.count, $0) < ($1.count, $1) })
+            try work.folder.save(film)
+            return film
+        }
+        var film: DrawnFilm
+        switch part {
+        case .film(let title, _):
+            film = try begun(title)
+        case .cast(let code):
+            film = try begun()
+            // Going on, it was asked not to write it again.
+            guard film.cast == nil else { return }
+            film = try work.folder.putCast(code, in: film)
+        case .shot(let title, let start, let end, let code):
+            film = try begun()
+            let last: Double = film.segments.last?.end ?? 0
+            // One that is there already.
+            if end <= last + 0.001, !film.segments.isEmpty { return }
+            film = try work.folder.append(code, title: title, start: abs(start - last) < 0.05 ? last : start, end: end, to: film)
+        case .unreadable(let fault):
+            throw fault
+        }
+        changed(film, [])
+    }
+
+    private func change(_ part: DrawnFilmReader.Part) throws {
+        var film = try work.open()
+        switch part {
+        case .film:
+            return
+        case .cast(let code):
+            let old = try work.folder.castCode(of: film)
+            film = try work.folder.putCast(old.isEmpty ? code : old + "\n" + code, in: film)
+            work.castChanged = true
+        case .shot(_, let start, let end, let code):
+            // The shots keep their times, so a time is as good as a name.
+            guard let id = film.segments.first(where: { abs($0.start - start) < 0.05 && abs($0.end - end) < 0.05 })?.id else { return }
+            film = try work.folder.put(code, segment: id, in: film)
+            try work.note { $0.changed = ($0.changed ?? []).filter { $0 != id } + [id] }
+        case .unreadable:
+            // Whatever it was for is still as it was, and is looked at after.
+            return
+        }
+        changed(film, work.making.changed ?? [])
+    }
+}

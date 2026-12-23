@@ -32,6 +32,20 @@ public struct DrawnFilmShelf: Sendable {
         public var model: String
         /// Everything the film used so far, tries and changes included.
         public var usage: AIUsage
+        /// How far a film got: `drawn` once the AI wrote its last shot,
+        /// `looked` once it saw its own pictures. Nil before.
+        public var stage: Stage?
+        /// The film this one changes, and what the person asked for.
+        public var revises: UUID?
+        public var saying: String?
+        /// The shots a change has redrawn so far.
+        public var changed: [String]?
+        /// Which of `DrawnFilmBrief.photoWays` brings the photos in.
+        public var photoWay: Int?
+        /// Every text sent for this film, to tell later what may no longer go.
+        public var told: [String]?
+
+        public enum Stage: String, Codable, Sendable { case drawn, looked }
 
         public init(chapterID: String, filmID: UUID, startedAt: Date, finishedAt: Date? = nil, photoIDs: [String: String], model: String, usage: AIUsage = AIUsage()) {
             format = Self.format
@@ -77,6 +91,37 @@ public struct DrawnFilmShelf: Sendable {
     /// The film still being drawn, if there is one newer than any finished.
     public func unfinished(for chapterID: String) -> Making? {
         films(of: chapterID).first.flatMap { $0.finishedAt == nil ? $0 : nil }
+    }
+
+    /// Every film on this device.
+    public func all() -> [Making] {
+        Self.filmFolders(in: root).compactMap { making(in: $0.url) }
+    }
+
+    /// A copy to change, so the film stays as it is until the change is whole.
+    public func copy(_ making: Making, saying: String, now: Date) throws -> Making {
+        var new = Making(chapterID: making.chapterID, filmID: UUID(), startedAt: now, photoIDs: making.photoIDs, model: making.model)
+        new.revises = making.filmID
+        new.saying = saying
+        new.photoWay = making.photoWay
+        new.told = making.told
+        let old = DrawnFilmFolder(url: folder(chapterID: making.chapterID, filmID: making.filmID))
+        var film = try old.open().film
+        let folder = DrawnFilmFolder(url: folder(chapterID: new.chapterID, filmID: new.filmID))
+        film.id = new.filmID
+        do {
+            try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+            for file in Self.files(in: old.url) where file.hasSuffix(".js") {
+                try FileManager.default.copyItem(at: old.url.appendingPathComponent(file), to: folder.url.appendingPathComponent(file))
+            }
+            try folder.save(film)
+            // Last: without it the copy is not a film yet.
+            try save(new)
+        } catch {
+            try? FileManager.default.removeItem(at: folder.url)
+            throw error
+        }
+        return new
     }
 
     public func save(_ making: Making) throws {
