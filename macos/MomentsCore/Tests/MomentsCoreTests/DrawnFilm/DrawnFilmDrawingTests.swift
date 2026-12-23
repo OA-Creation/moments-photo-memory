@@ -337,6 +337,40 @@ final class DrawnFilmDrawingTests: XCTestCase {
         }
     }
 
+    /// The page can call a shot broken that runs: a redraw that does not come
+    /// out must not cost the picture that was there.
+    func testARedrawThatDoesNotComeOutLeavesTheShotAsItWas() async throws {
+        let bad = FakeAI.Answer.text(Self.shot(1, "broken();"))
+        for answers in [[bad, bad], [.text("可以。"), .text("可以。")]] {
+            let service = FakeAI([.text(Self.film), .text("可以。")] + answers)
+            let (drawing, making) = try begin(service)
+            _ = try await drawing.run(making)
+            let before = try film(making)
+            XCTAssertEqual(before.segments.map(\.state), [.ready, .ready, .ready])
+            let stop = try await drawing.redraw("s02", of: try XCTUnwrap(shelf.shown(for: "synthetic-trip")))
+            XCTAssertEqual(stop, .badDrawing)
+            XCTAssertEqual(service.requests.count, 4)
+            // Its code may be written again under a new number.
+            XCTAssertEqual(try film(making).segments.map(\.state), [.ready, .ready, .ready])
+            XCTAssertEqual(try film(making).segments.map(\.sha256), before.segments.map(\.sha256))
+            XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+            shelf.removeAll(of: "synthetic-trip")
+        }
+    }
+
+    /// One that was broken before stays so, and can be asked for again.
+    func testABrokenShotStaysBrokenWhenARedrawDoesNotComeOut() async throws {
+        let bad = FakeAI.Answer.text(Self.shot(1, "broken();"))
+        let service = FakeAI([.text(Self.head + Self.shot(0) + Self.shot(1, "broken();")), .text("可以。"), bad, bad, bad, bad])
+        let (drawing, making) = try begin(service)
+        _ = try await drawing.run(making)
+        let before = try film(making)
+        XCTAssertEqual(before.segments.map(\.state), [.ready, .failed])
+        let stop = try await drawing.redraw("s02", of: try XCTUnwrap(shelf.shown(for: "synthetic-trip")))
+        XCTAssertEqual(stop, .badDrawing)
+        XCTAssertEqual(try film(making), before)
+    }
+
     // MARK: Stopping
 
     func testABusyServiceIsAskedAgainOnlyBeforeItAnswers() async throws {
