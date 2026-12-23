@@ -906,18 +906,6 @@ final class PhoneActions {
         }
     }
 
-    /// Restores a daily-sent remark into an active writing draft on Undo without
-    /// scheduling an immediate chapter SwiftData commit.
-    func restoreDraftForDailyUndo(_ text: String, for photoID: String) {
-        if writingSessions[photoID] == nil {
-            beginWriting(for: photoID)
-        }
-        writingSessions[photoID]?.saveTask?.cancel()
-        writingSessions[photoID]?.saveTask = nil
-        memoryDrafts[photoID] = text
-        writingSessions[photoID]?.wasEdited = true
-    }
-
     /// Puts the words of daily sends that never went out back into the open
     /// writing box. They count as untouched: leaving without editing saves
     /// nothing, because words meant for a friend circle must not slip into a

@@ -168,6 +168,39 @@ final class PhoneUnsentDailyWordsTests: XCTestCase {
         XCTAssertEqual(settled, [["unsent"], ["later"]])
     }
 
+    func testUndoneWordsKeepTheirRecipientsAndSaveNothingUntouched() async throws {
+        let (session, item) = try await openSession()
+        let sending = try quickSend(window: 5)
+        let circle = try await sending.createCircle(name: "Friends")
+        let draft = DailySendDraft(
+            id: "undone", recipients: [.circle(id: circle.id)], remarkText: "For the friends", photosLocalIdentifier: item.id
+        )
+        guard case .success = sending.enqueueSend(draft: draft, imageSource: .encodedData(try jpeg()), recipientNames: ["Friends"]) else {
+            return XCTFail("Expected the send to be queued")
+        }
+        let restored = try XCTUnwrap(sending.undoActiveSend())
+        let router = PhoneRouter()
+        router.tab = .chapters
+        XCTAssertTrue(PhoneDailyUndoRestorer.restore(restored: restored, shelf: session.shelf, router: router))
+        XCTAssertEqual(router.chaptersPath.last, .photo(item.id, memoryID: nil, opensForWriting: true))
+
+        // Quitting right after undoing keeps them too.
+        for quickSend in [sending, try quickSend()] {
+            let words = quickSend.unsentWords(forPhotoIDs: [item.id])
+            XCTAssertEqual(words.map(\.text), ["For the friends"])
+            XCTAssertEqual(words.first?.recipients, [.circle(id: circle.id)])
+        }
+
+        // What the page does with them; leaving without a touch saves nothing.
+        let words = sending.unsentWords(forPhotoIDs: [item.id])
+        session.actions.beginWriting(for: item.id)
+        session.actions.giveBackUnsentWords(words.map { (id: $0.id, text: $0.text) }, for: item.id)
+        XCTAssertEqual(session.actions.memoryText(for: item.id), "For the friends")
+        XCTAssertTrue(session.actions.leaveWriting(for: item.id))
+        XCTAssertNil(item.ownMemory)
+        XCTAssertEqual(sending.unsentWords(forPhotoIDs: [item.id]).count, 1)
+    }
+
     func testWordsOfADeletedPhotoAreNotSavedAnywhereAndNotForgotten() async throws {
         let (session, item) = try await openSession()
         let actions = session.actions
