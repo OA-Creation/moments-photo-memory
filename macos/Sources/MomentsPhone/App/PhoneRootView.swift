@@ -119,6 +119,7 @@ private struct PhoneSessionView: View {
                     checkForNewPartnerActivity()
                     #if DEBUG
                     session.offerDebugUnsentReply()
+                    NotificationRound.startIfAsked(session.container)
                     if !didOpenLaunchYearRecapPDF,
                        ProcessInfo.processInfo.arguments.contains("-MomentsPhoneYearRecapPDF"),
                        router.yearRecapPDFRequest == nil,
