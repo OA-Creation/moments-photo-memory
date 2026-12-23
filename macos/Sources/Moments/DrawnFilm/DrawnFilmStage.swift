@@ -52,6 +52,9 @@ final class DrawnFilmStage: NSObject {
         var worst: Double?
     }
 
+    /// No page could be opened, which is nothing a shot did.
+    struct NoPage: Error {}
+
     struct Picture: Equatable, Sendable { var id: String; var jpeg: Data? }
 
     private struct Content { var cast: String; var shots: [Shot]; var pictures: [Picture] }
@@ -78,11 +81,16 @@ final class DrawnFilmStage: NSObject {
 
     /// Draws the film as it stands at a moment and, if it plays, goes on until
     /// it ends or anything else is asked for.
-    /// - Parameter calm: one picture for each shot instead of movement.
-    func roll(_ spans: [DrawnFilmTimeline.Span], from time: Double, style: String, plays: Bool, calm: Bool) async throws -> Run {
+    /// - Parameters:
+    ///   - calm: one picture for each shot instead of movement.
+    ///   - isWanted: asked once the page is there; opening it can take a second, and someone may have paused.
+    func roll(_ spans: [DrawnFilmTimeline.Span], from time: Double, style: String, plays: Bool, calm: Bool, isWanted: () -> Bool) async throws -> Run {
+        let web: WKWebView
+        do { web = try await page() } catch { throw NoPage() }
+        guard isWanted() else { throw CancellationError() }
         let list: [[String: Any]] = spans.map { ["id": $0.segment.id, "start": $0.start, "end": $0.end, "from": $0.segment.start] }
         // No time limit of its own: `now()` finds out when the page hangs.
-        let answer: Answer = try await ask("roll", ["spans": list, "time": time, "style": style, "plays": plays, "calm": calm], about: nil, within: nil)
+        let answer: Answer = try await ask(web, "roll", ["spans": list, "time": time, "style": style, "plays": plays, "calm": calm], about: nil, within: nil)
         return Run(time: answer.time ?? time, frames: answer.frames ?? 0, medianMilliseconds: answer.median ?? 0, worstMilliseconds: answer.worst ?? 0, late: answer.late ?? 0)
     }
 
