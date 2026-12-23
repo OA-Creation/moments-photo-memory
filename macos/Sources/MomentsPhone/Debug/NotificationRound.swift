@@ -22,6 +22,7 @@ enum NotificationRound {
 
     /// Nil unless this is the test app, on its own library, without iCloud
     /// (the synthetic chapter is in no share), and was asked.
+    @MainActor
     static func delay(
         bundleIdentifier: String? = Bundle.main.bundleIdentifier,
         defaults: UserDefaults = .standard,
