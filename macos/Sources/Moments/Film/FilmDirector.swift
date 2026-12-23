@@ -1352,6 +1352,9 @@ enum FilmNotifier {
         let center = UNUserNotificationCenter.current()
         let confirm = UNNotificationAction(identifier: confirmAction, title: String(localized: "Confirm"), options: [])
         let decline = UNNotificationAction(identifier: declineAction, title: String(localized: "Cancel"), options: [])
+        #if DEBUG
+        NotificationReplyFlag.rememberLaunchArgument()
+        #endif
         let ask = UNNotificationCategory(identifier: askCategory, actions: [confirm, decline], intentIdentifiers: [])
         NotificationCategories.add([ask] + (NotificationReplyFlag.isEnabled() ? NotificationCategories.partnerCategories() : []))
         MacNotificationReplies.shared.prepare()
@@ -1452,7 +1455,6 @@ final class FilmNotificationHandler: NSObject, UNUserNotificationCenterDelegate,
             return
         }
         if let id = userInfo["filmJob"] as? String {
-            await MacNotificationReplies.shared.waitForLibrary()
             switch response.actionIdentifier {
             case FilmNotifier.confirmAction:
                 await FilmDirector.shared.confirm(job: id)

@@ -37,7 +37,7 @@ struct MomentsApp: App {
     @State private var photosImportController = PhotosImportController(importer: PhotosImporter(source: PhotoKitAssetSource.shared))
     #endif
     @State private var showingPhotosImport = false
-    @State private var sharing = SharingController()
+    @State private var sharing: SharingController
     @State private var backups = BackupController()
     /// Built-in updates (Sparkle): Moments › Check for Updates… and the
     /// switch in Settings › About.
@@ -195,6 +195,8 @@ struct MomentsApp: App {
         MainThreadTurns.start()
         #endif
         FilmNotifier.prepare()
+        let sharing = SharingController()
+        _sharing = State(initialValue: sharing)
         let backups = BackupController()
         _backups = State(initialValue: backups)
         #if DEBUG
@@ -367,6 +369,8 @@ struct MomentsApp: App {
                 isInitialLoadInProgress: store.isInitialLoadInProgress
             )
             _selection = State(initialValue: SelectionModel(initialPage: initialPage))
+            // An answer to a notification may launch the app without a window.
+            MacNotificationReplies.shared.open(container) { sharing.configure(container: container) }
             #if DEBUG
             // The sharing lab starts at launch, not when the window appears.
             // In a test user's background session macOS sometimes restores
@@ -375,8 +379,6 @@ struct MomentsApp: App {
             // an app that never opened its window. The window's own call
             // later finds both already done.
             if SharingLab.isEnabled {
-                let sharing = SharingController()
-                _sharing = State(initialValue: sharing)
                 Task { @MainActor in
                     sharing.configure(container: container)
                     SharingLabRemote.startIfRequested(sharing: sharing, container: container)
@@ -489,7 +491,6 @@ struct MomentsApp: App {
                         // temp files & orphaned film folders, and watch partner
                         // requests only when linked.
                         FilmDirector.shared.resumeAtLaunch(container: modelContainer)
-                        MacNotificationReplies.shared.open(modelContainer)
                         if let pendingLink = MacNotificationRouter.shared.consumePendingLink() {
                             Self.openPageLink(pendingLink, selection: selection, container: modelContainer)
                         }

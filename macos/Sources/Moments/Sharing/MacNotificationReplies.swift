@@ -23,6 +23,10 @@ final class MacNotificationReplies {
     var hasDelivered: @MainActor (SyncRecordKey) async -> Bool = { await SharingController.current?.hasDelivered($0) ?? false }
     var notices: SavedReplyNotices = .system
     var onTheWay: RepliesOnTheWay = .shared
+    /// What this Mac knows about sharing; nil while iCloud is still asked.
+    var share: @MainActor () -> NotificationReplyReach.Share? = { MacNotificationReplies.readShare(SharingController.current) }
+    var sharingLimit: Duration = .seconds(6)
+    private var startSharing: (@MainActor () -> Void)?
     private var isFollowing = false
 
     /// At launch, before the library opens.
@@ -36,25 +40,38 @@ final class MacNotificationReplies {
         }
     }
 
-    /// The library is open: what still waits goes in.
-    func open(_ container: ModelContainer) {
+    /// The library is open: what still waits goes in. `startSharing` is for
+    /// a launch without a window, which nothing else starts it in.
+    func open(_ container: ModelContainer, startSharing: @escaping @MainActor () -> Void) {
+        // Tests start this app with a library of their own; the real app's
+        // notices and list are not theirs to clear.
+        if self === Self.shared, TestDataIsolationGuard.isTestProcess { return }
         self.container = container
+        self.startSharing = startSharing
         Task { await lookAgain() }
     }
 
-    /// Film requests need the library too; an answer to one can launch the app.
-    func waitForLibrary(within limit: Duration = .seconds(30)) async {
+    /// Whether something is still shared is known only once iCloud has
+    /// answered; offline there is nothing to wait for.
+    private func waitForSharing() async {
         let clock = ContinuousClock()
-        let deadline: ContinuousClock.Instant = clock.now + limit
-        while container == nil, clock.now < deadline {
+        let start: ContinuousClock.Instant = clock.now
+        while isOnline(), clock.now < start + sharingLimit, share() == nil {
+            if clock.now > start + sharingLimit / 3 {
+                startSharing?()
+                startSharing = nil
+            }
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
+        // Offline too, so that the words go out when the network is back.
+        if share() == nil { startSharing?() }
+        startSharing = nil
     }
 
     // MARK: An answer
 
-    /// The words are on disk and, if it is open, in the library when this
-    /// returns. What it returns waits until they are out or the notice came.
+    /// The words are on disk when this returns. The task puts them into the
+    /// library and ends when they are out or the notice came.
     @discardableResult
     func answer(_ text: String, to target: NotificationReplyTarget, notification: String) -> Task<Void, Never>? {
         guard let inbox else {
@@ -69,11 +86,11 @@ final class MacNotificationReplies {
             MomentsLog.error(.sharing, "notification-reply-not-kept", error: error)
             return nil
         }
-        fileWaiting()
         return Task {
             // No nap while the words go out.
             let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Sending an answer")
             defer { ProcessInfo.processInfo.endActivity(activity) }
+            await fileWaiting()
             await tellSaved(kept.id)
         }
     }
@@ -115,13 +132,13 @@ final class MacNotificationReplies {
 
     /// Puts in what waits and takes away the notices that are done.
     func lookAgain() async {
-        fileWaiting()
+        await fileWaiting()
         await withdrawSent()
         follow()
     }
 
     private func withdrawSent() async {
-        guard container != nil, sharing()?.lockedForAccountSwitch != true else { return }
+        guard container != nil else { return }
         let waiting: Set<String> = Set((inbox?.all() ?? []).filter { $0.state == .waiting }.map(\.id))
         var done: [SyncRecordKey] = []
         for key in onTheWay.keys where !waiting.contains(key.id) {
@@ -153,8 +170,9 @@ final class MacNotificationReplies {
 
     // MARK: Into the library
 
-    func fileWaiting() {
-        guard let inbox, container != nil, sharing()?.lockedForAccountSwitch != true else { return }
+    private func fileWaiting() async {
+        guard let inbox, container != nil, inbox.all().contains(where: { $0.state == .waiting }) else { return }
+        await waitForSharing()
         for reply in inbox.replay(library: nil, file: { file($0) }) {
             guard case .undeliverable(let reason) = reply.state else { continue }
             switch reason {
@@ -164,10 +182,12 @@ final class MacNotificationReplies {
         }
     }
 
-    private var share: NotificationReplyReach.Share {
-        guard let sharing = sharing(), sharing.accountProblem == nil else { return .unknown }
+    static func readShare(_ sharing: SharingController?) -> NotificationReplyReach.Share? {
+        guard let sharing else { return nil }
+        guard sharing.accountProblem == nil else { return .unknown }
         switch sharing.phase {
-        case .unavailable, .checking, .signedOut: return .unknown
+        case .checking: return nil
+        case .unavailable, .signedOut: return .unknown
         case .notShared: return .ended
         case .invited, .shared(isOwner: true):
             return .chapters(sharing.sharedTripIDs, isComplete: sharing.ownerSharesChosenChapters)
@@ -180,7 +200,7 @@ final class MacNotificationReplies {
     private var missing: NotificationReplyInbox.Outcome {
         let sync: CloudSyncEngine.Status? = sharing()?.sync
         let hasReadZone: Bool = sync.map { $0.lastSync != nil && !$0.isInitialFetch && !$0.catchingUp } ?? false
-        return NotificationReplyReach.missingIsGone(share: share, hasReadZone: hasReadZone) ? .targetGone : .notYet
+        return NotificationReplyReach.missingIsGone(share: share() ?? .unknown, hasReadZone: hasReadZone) ? .targetGone : .notYet
     }
 
     /// Each try has a context of its own, so a save that fails leaves
@@ -249,14 +269,14 @@ final class MacNotificationReplies {
 
     private func isReached(_ photo: MediaItem) -> Bool {
         photo.deletedAt == nil && NotificationReplyReach.reaches(
-            share: share, isOwnPhoto: AuthorNames.isLocal(photo.ownerAccountID), chapterID: photo.trip?.id ?? photo.tripID
+            share: share() ?? .unknown, isOwnPhoto: AuthorNames.isLocal(photo.ownerAccountID), chapterID: photo.trip?.id ?? photo.tripID
         )
     }
 
     private func isReached(_ moment: DailyMoment, in context: ModelContext) throws -> Bool {
         let group: DailyCircle? = try smallGroup(of: moment, in: context)
         return moment.deletedAt == nil && NotificationReplyReach.reaches(
-            share: share, isCouple: isForCouple(moment), knowsCircle: group != nil
+            share: share() ?? .unknown, isCouple: isForCouple(moment), knowsCircle: group != nil
         )
     }
 

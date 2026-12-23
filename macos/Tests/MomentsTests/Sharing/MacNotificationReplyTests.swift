@@ -40,13 +40,14 @@ final class MacNotificationReplyTests: XCTestCase {
         replies.inbox = NotificationReplyInbox(folder: folder)
         replies.sharing = { nil }
         replies.isOnline = { false }
+        replies.share = { .unknown }
         replies.hasDelivered = { [weak self] in self?.delivered.contains($0) == true }
         replies.notices = SavedReplyNotices(
             post: { [weak self] in self?.posted.append($0) },
             withdraw: { [weak self] in self?.withdrawn += $0 }
         )
         replies.onTheWay = RepliesOnTheWay(defaults: defaults)
-        if opens { replies.open(try XCTUnwrap(container)) }
+        if opens { replies.open(try XCTUnwrap(container), startSharing: {}) }
         return replies
     }
 
@@ -85,7 +86,7 @@ final class MacNotificationReplyTests: XCTestCase {
         await replies.answer("Later", to: .memory(id: "mem"), notification: "n")?.value
         XCTAssertEqual(try comments().count, 0)
         XCTAssertEqual(posted.map(\.recipient), [nil], "no promise about a network")
-        replies.open(try XCTUnwrap(container))
+        replies.open(try XCTUnwrap(container), startSharing: {})
         await replies.lookAgain()
         XCTAssertEqual(try comments().map(\.text), ["Later"])
     }
@@ -99,6 +100,28 @@ final class MacNotificationReplyTests: XCTestCase {
         await replies.lookAgain()
         XCTAssertEqual(withdrawn.count, 1)
         XCTAssertEqual(replies.onTheWay.keys, [])
+    }
+
+    /// An answer that launches the app: whether the photo is still shared is
+    /// known only a moment later.
+    func testAnAnswerWaitsToHearThatSharingEndedAndKeepsItsWords() async throws {
+        let replies = try makeReplies(opens: false)
+        var isSharingStarted = false
+        var asked = 0
+        replies.isOnline = { true }
+        replies.sharingLimit = .seconds(3)
+        replies.share = {
+            asked += 1
+            return isSharingStarted ? .ended : nil
+        }
+        replies.open(try XCTUnwrap(container)) { isSharingStarted = true }
+        await replies.answer("Too late", to: .memory(id: "mem"), notification: "n")?.value
+        XCTAssertTrue(isSharingStarted, "started without a window")
+        XCTAssertGreaterThan(asked, 1)
+        XCTAssertEqual(try comments().count, 0)
+        XCTAssertEqual(replies.inbox?.all().map(\.state), [.undeliverable(.targetGone)])
+        XCTAssertEqual(replies.inbox?.all().map(\.text), ["Too late"])
+        XCTAssertEqual(posted, [])
     }
 
     func testWhatIsNotHereYetWaitsWithItsWords() async throws {
