@@ -479,8 +479,11 @@ final class SettingsUITests: PhoneUITestCase {
         expect("sharing.picker.clear", "Clear button is missing").tap()
         _ = scrollToElement("sharing.picker.unshare-hint", message: "Unshare hint should appear when shared chapters are unchecked", listIdentifier: "sharing.picker.sheet")
 
-        scrollToTopAndExpect("sharing.picker.row.journeyC", listIdentifier: "sharing.picker.sheet").tap()
-        scrollToElement("sharing.picker.row.journeyB", message: "journeyB missing from picker", listIdentifier: "sharing.picker.sheet").tap()
+        // The Clear button is above the first row: with it back in view, the
+        // row is no longer half under the navigation bar.
+        _ = scrollToTopAndExpect("sharing.picker.clear", listIdentifier: "sharing.picker.sheet")
+        choose(expect("sharing.picker.row.journeyC", "journeyC missing from picker"))
+        choose(scrollToElement("sharing.picker.row.journeyB", message: "journeyB missing from picker", listIdentifier: "sharing.picker.sheet"))
         expect("sharing.picker.done", "Done button missing in picker").tap()
 
         let confirmUnshare = app.buttons["不再共享"].firstMatch
@@ -515,13 +518,29 @@ final class SettingsUITests: PhoneUITestCase {
         XCTAssertTrue(expect("sharing.chapter.journeyB", "journeyB disappeared after resend").exists)
     }
 
+    /// Taps a chapter in the picker once the list stands still, and checks
+    /// that this chapter is the one now chosen.
+    private func choose(_ row: XCUIElement) {
+        var last: CGRect = row.frame
+        for _ in 0..<10 {
+            Thread.sleep(forTimeInterval: 0.2)
+            let now: CGRect = row.frame
+            if now == last { break }
+            last = now
+        }
+        XCTAssertEqual(row.value as? String, "unselected", "\(row.identifier) was chosen before the tap")
+        row.tap()
+        let chosen = expectation(for: NSPredicate(format: "value == %@", "selected"), evaluatedWith: row)
+        XCTAssertEqual(XCTWaiter.wait(for: [chosen], timeout: timeout), .completed, "The tap did not choose \(row.identifier)")
+    }
+
     private func scrollToTopAndExpect(_ identifier: String, listIdentifier: String) -> XCUIElement {
         if let found = find(identifier, timeout: 1.5), found.isHittable { return found }
         let list: XCUIElement = app.collectionViews[listIdentifier].firstMatch
         let target: XCUIElement = list.exists ? list : app
         for _ in 0..<4 {
             target.swipeDown()
-            if let found = find(identifier, timeout: 1.0) { return found }
+            if let found = find(identifier, timeout: 1.0), found.isHittable { return found }
         }
         return expect(identifier, "expected \(identifier) near top of \(listIdentifier)")
     }
