@@ -450,6 +450,17 @@ final class YearRecapPDFTests: XCTestCase {
             XCTAssertTrue(error is CancellationError)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: cancelURL.path))
+
+        // A disk that fills up half way leaves the book saved before as it was.
+        do {
+            _ = try await MemoryBookPDF.PDFFile.$byteLimit.withValue(rawPDF.count / 2) {
+                try await MemoryBookPDF.exportYearRecap(a5Plan, sources: sources, to: a5URL, coverFocus: CoverFocus(x: 0.5, y: 0.5)) { _ in }
+            }
+            XCTFail("Expected a full disk")
+        } catch {
+            XCTAssertEqual((error as? POSIXError)?.code, .ENOSPC, "\(error)")
+        }
+        XCTAssertEqual(try Data(contentsOf: a5URL), rawPDF)
     }
 
     @MainActor

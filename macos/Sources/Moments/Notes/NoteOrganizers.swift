@@ -1307,7 +1307,7 @@ extension AIThrottle {
 /// and chapter covers share `judging`. Each takes as many connections to a
 /// service at once as its throttle may send (`AIThrottle`): left at the
 /// system's few, a service on plain HTTP/1.1 would have the rest wait
-/// unseen in the session.
+/// unseen in the session. None follows a redirect (`DirectSession`).
 enum AIConnection {
     static let organizingWait: Double = 120
     static let judgingWait: Double = 60
@@ -1329,6 +1329,6 @@ enum AIConnection {
         configuration.timeoutIntervalForRequest = silence
         configuration.timeoutIntervalForResource = whole
         configuration.httpMaximumConnectionsPerHost = connectionsPerService
-        return URLSession(configuration: configuration)
+        return DirectSession.session(configuration: configuration)
     }
 }
