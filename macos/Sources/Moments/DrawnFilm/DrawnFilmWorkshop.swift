@@ -34,7 +34,9 @@ enum DrawnFilmWorkshop {
             ended: { (chapterID: String, status: DrawnFilmStatus) in tell(chapterID, status) },
             defaults: defaults
         )
-        let maker = DrawnFilmMaker(shelf: DrawnFilmShelf(library: library), app: app)
+        let shelf = DrawnFilmShelf(library: library)
+        Task.detached(priority: .utility) { letGo(shelf, container: container) }
+        let maker = DrawnFilmMaker(shelf: shelf, app: app)
         #if !os(macOS)
         pauseInBackground(maker)
         #endif
@@ -59,6 +61,24 @@ enum DrawnFilmWorkshop {
         }
     }
     #endif
+
+    /// Removes the films of chapters deleted for good. That is after the 30
+    /// days a deleted photo has too: until then a chapter may come back.
+    @discardableResult
+    nonisolated static func letGo(_ shelf: DrawnFilmShelf, container: ModelContainer, now: Date = .now) -> [String] {
+        // A library that cannot be read is no library without chapters.
+        guard let present = try? chapterIDs(container: container) else { return [] }
+        return shelf.removeFilms(ofChaptersNotIn: present, goneFor: RecentlyDeleted.retention, now: now)
+    }
+
+    /// The ids `trip(_:container:)` finds.
+    private nonisolated static func chapterIDs(container: ModelContainer) throws -> Set<String> {
+        let context = ModelContext(container)
+        let kind: String = UserGroup.Kind.chapter.rawValue
+        let trips: [String] = try context.fetch(FetchDescriptor<Trip>()).map(\.id)
+        let groups: [String] = try context.fetch(FetchDescriptor<UserGroup>(predicate: #Predicate { $0.kindRaw == kind })).map(\.chapterPageID)
+        return Set(trips + groups)
+    }
 
     // MARK: What goes out
 

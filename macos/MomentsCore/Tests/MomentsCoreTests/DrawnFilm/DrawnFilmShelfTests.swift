@@ -114,6 +114,37 @@ final class DrawnFilmShelfTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: unknown.path))
     }
 
+    func testFilmsGoOnlyOnceTheirChapterHasBeenGoneLongEnough() throws {
+        let day: TimeInterval = 86_400
+        func sweep(_ present: Set<String>, day number: Double) -> [String] {
+            shelf.removeFilms(ofChaptersNotIn: present, goneFor: 30 * day, now: Date(timeIntervalSince1970: number * day))
+        }
+        XCTAssertEqual(sweep(["trip.a"], day: 1), [], "a library without films")
+        let staying = try film("trip.a", started: 1, finished: 2), gone = try film("trip.b", started: 1, finished: 2)
+        XCTAssertEqual(sweep([], day: 0), [], "a library that is not there yet says nothing")
+        XCTAssertEqual(sweep(["trip.a"], day: 40), [], "missed for the first time")
+        XCTAssertEqual(sweep(["trip.a"], day: 69), [])
+        XCTAssertEqual(sweep(["trip.a", "trip.b"], day: 70), [], "it was undone")
+        XCTAssertEqual(sweep(["trip.a"], day: 71), [])
+        XCTAssertEqual(sweep(["trip.a"], day: 100), [], "counted from the second time")
+        XCTAssertEqual(shelf.films(of: "trip.b"), [gone])
+        XCTAssertEqual(sweep(["trip.a"], day: 101), ["trip.b"])
+        XCTAssertEqual(shelf.films(of: "trip.b"), [])
+        XCTAssertEqual(shelf.films(of: "trip.a"), [staying])
+        XCTAssertEqual(sweep(["trip.a"], day: 200), [])
+    }
+
+    func testAClockThatWasAheadOrALostListOnlyStartsTheWaitAgain() throws {
+        let gone = try film("trip.b", started: 1, finished: 2)
+        func sweep(_ seconds: Double) -> [String] { shelf.removeFilms(ofChaptersNotIn: ["trip.a"], goneFor: 100, now: Date(timeIntervalSince1970: seconds)) }
+        XCTAssertEqual(sweep(9_000), [])
+        XCTAssertEqual(sweep(1_000), [])
+        try Data("broken".utf8).write(to: shelf.root.appendingPathComponent(".missed.json"))
+        XCTAssertEqual(sweep(1_100), [])
+        XCTAssertEqual(shelf.films(of: "trip.b"), [gone])
+        XCTAssertEqual(sweep(1_200), ["trip.b"])
+    }
+
     func testOneFilmThatCannotBeCopiedDoesNotKeepTheOthers() throws {
         let films = try [film(started: 1), film(started: 2), film(started: 3)].sorted { $0.filmID.uuidString < $1.filmID.uuidString }
         let copy = library.appendingPathComponent("copy", isDirectory: true)
