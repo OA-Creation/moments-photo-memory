@@ -455,6 +455,9 @@ class FakeApp(threading.Thread):
         if op == 'unsent':
             result = self.status()
             if 'no-engine-after-stop' in self.faults:
+                # As in the app: without an engine the own zone is not active.
+                result['ownZoneActive'] = False
+            if not result['ownZoneActive']:
                 result['engines'] = []
                 return result
             stuck = 'stays-unsent' in self.faults or self.unsent_asked == 0 and 'slow-to-send' in self.faults
@@ -1344,10 +1347,29 @@ class ScenarioTests(unittest.TestCase):
             self.assertRegex(detail, rf'^{role}: still not sent \d+ s after sharing ended: '
                                      r'own: 5 save MediaItem, own: 2 save Trip; '
                                      r'last sync error: CKErrorDomain/2 > CKErrorDomain/26$')
+            # The next pair uses the same folders: these must not answer for it.
+            for app in self.apps:
+                app.stopped.set()
+                app.join(timeout=2)
 
     def test_no_engine_after_the_stop_is_not_taken_for_all_sent(self):
         detail, _, _ = self.all_sent_step(owner_faults={'no-engine-after-stop'})
-        self.assertIn('owner: no sync engine runs after sharing ended', detail)
+        self.assertRegex(detail, r'^owner: still not sent \d+ s after sharing ended: no sync engine runs; ')
+
+    def test_an_own_zone_still_catching_up_is_not_taken_for_all_sent(self):
+        owner, partner = self.start()
+        self.apps[0].own_catching_up = True
+        now = [0.0]
+        scenario = self.scenario(owner, partner, clock=lambda: now[0],
+                                 sleep=lambda s: now.__setitem__(0, now[0] + max(s, 3.0)))
+        with self.assertRaisesRegex(lab.LabError, 'own: still catching up'):
+            scenario.step_all_sent()
+
+    def test_a_mac_that_never_had_its_own_zone_needs_no_engine_after_the_stop(self):
+        owner, partner = self.start(owner_faults={'no-own-zone'})
+        scenario = self.scenario(owner, partner)
+        scenario.note_own_zone(owner, owner.send('ping'))
+        self.assertIn('owner had nothing waiting', scenario.step_all_sent())
 
     def test_the_offline_step_needs_a_run_that_can_start_the_app_again(self):
         owner, partner = self.start()
