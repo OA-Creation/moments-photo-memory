@@ -204,6 +204,9 @@ struct YearRecapPDFSheet: View {
     @State private var selectedYear: Int
     @State private var options = YearRecapPDFOptions()
     @State private var model = YearRecapPDFModel()
+    @State private var spread = 0
+    @State private var bookSize = CGSize(width: 870, height: 520)
+    private let showsWholeBook = AlbumPreviewFlag.isEnabled()
 
     init(initialYear: Int, availableYears: [Int], coverIDs: Set<String>, itemByID: [String: MediaItem]) {
         self.availableYears = availableYears.contains(initialYear) ? availableYears : [initialYear] + availableYears
@@ -220,15 +223,22 @@ struct YearRecapPDFSheet: View {
                 )).id(data.year)
             } else if picking && !isFailed {
                 WaitingIndicator().frame(maxWidth: .infinity, minHeight: 240)
+            } else if showsWholeBook {
+                HStack(alignment: .top, spacing: 20) {
+                    AlbumBookView(book: book, isPlanning: model.isPlanning, spread: $spread)
+                    settingsColumn.frame(width: 238)
+                }.disabled(model.isExporting)
             } else {
                 HStack(alignment: .top, spacing: 20) { spreadPreview; settingsColumn }.disabled(model.isExporting)
             }
         } footer: { footer }
-        .frame(width: picking ? 870 : 720, height: picking ? 520 : nil)
+        .frame(width: picking ? 870 : showsWholeBook ? bookSize.width : 720,
+               height: picking ? 520 : showsWholeBook ? bookSize.height : nil)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("recapPDF.sheet")
         .task(id: selectedYear) {
             picking = true
+            spread = 0
             options.edits = AnnualAlbumChoices.read(year: selectedYear)
             await model.load(year: selectedYear, options: options, store: store, container: modelContext.container,
                              coverIDs: coverIDs, myName: myName, partnerName: partnerName, locale: locale)
@@ -240,6 +250,21 @@ struct YearRecapPDFSheet: View {
         }
         .onChange(of: options) { _, updated in model.updateOptions(updated, locale: locale) }
         .onDisappear { model.cancelAll() }
+    }
+
+    /// The whole book. The last layout stays while a new one is worked out.
+    private var book: AlbumBook? {
+        guard let plan = model.plan ?? model.pickerPlan, let data = model.data, data.year == selectedYear else { return nil }
+        return AlbumBook(
+            pages: plan.pages, metrics: plan.metrics, routeStops: plan.routeStops, sources: data.sources,
+            headings: Dictionary(plan.document.days.map { ($0.id, plan.strings.heading(for: $0)) }, uniquingKeysWith: { first, _ in first })
+        )
+    }
+
+    /// As large as the window allows, never smaller than the picker.
+    private static func bookSize(in window: CGSize?) -> CGSize {
+        guard let window else { return CGSize(width: 870, height: 520) }
+        return CGSize(width: min(1_040, max(870, window.width - 60)), height: min(690, max(520, window.height - 80)))
     }
 
     private var sheetSubtitle: String? {
@@ -386,7 +411,10 @@ struct YearRecapPDFSheet: View {
         Spacer(minLength: 0)
         Button(String(localized: "Cancel", table: "Review")) { dismiss() }
             .keyboardShortcut(.cancelAction).accessibilityIdentifier("recapPDF.cancel")
-        Button(String(localized: "Next: Preview Layout", table: "Review")) { picking = false }
+        Button(String(localized: "Next: Preview Layout", table: "Review")) {
+            bookSize = Self.bookSize(in: NSApp.windows.first { $0.attachedSheet != nil }?.frame.size)
+            picking = false
+        }
             .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             .disabled(!model.canExport || model.plan?.uniquePhotoCount == 0 || model.plannedOptions != options)
             .accessibilityIdentifier("recapPDF.next")
