@@ -257,12 +257,12 @@ struct MacHeroCardSpec: Equatable {
 /// the main thread is busy.
 struct MacHeroCompositor: NSViewRepresentable {
     let spec: MacHeroCardSpec
+    /// Hands over the view, for a flight that places the layers itself.
+    var onView: (@MainActor (MacHeroCompositorView) -> Void)? = nil
     /// Fires on the exact frame the spring lands (before any optional fade-out).
     var onReachedTarget: (@MainActor (_ flightID: String) -> Void)? = nil
     /// Fires when the full flight leg (and optional fade-out) finishes.
     var onComplete: (@MainActor (_ flightID: String, _ isClosing: Bool) -> Void)? = nil
-    /// Hands over the view, for a flight that places the layers itself.
-    var onView: (@MainActor (MacHeroCompositorView) -> Void)? = nil
 
     func makeNSView(context: Context) -> MacHeroCompositorView {
         let view = MacHeroCompositorView()
