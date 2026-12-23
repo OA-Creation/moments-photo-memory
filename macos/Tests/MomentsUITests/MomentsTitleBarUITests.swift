@@ -35,11 +35,12 @@ final class MomentsTitleBarUITests: XCTestCase {
     /// Recent's title bar has no title: a space fills it. The empty bar still
     /// zooms the window, and the partner button at its end keeps its clicks.
     func testRecentWithoutATitleZoomsFromTheEmptyBarOnly() {
+        let log = "/tmp/moments-titlebar-\(UUID().uuidString).log"
         let app = XCUIApplication()
         app.launchArguments = [
             "-MomentsUITesting", "-MomentsDailyCircles", "YES", "-MomentsUITestTranslation", "-MomentsUITestMacDailyFeed",
             "-AppleActionOnDoubleClick", "None", "-MomentsUITestTitleBarAction", "Maximize",
-            "-AppleLanguages", "(en)", "-AppleLocale", "en",
+            "-MomentsUITestTitleBarLog", log, "-AppleLanguages", "(en)", "-AppleLocale", "en",
         ]
         app.launch()
         app.activate()
@@ -53,6 +54,8 @@ final class MomentsTitleBarUITests: XCTestCase {
         assertDoubleClickTogglesZoom(window, at: bar.withOffset(CGVector(dx: 560, dy: 26)), "the middle of Recent's empty bar")
         assertDoubleClickLeavesWindow(window, at: partner.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), "the partner button")
         assertDoubleClickLeavesWindow(window, at: partner.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)), "the partner button's edge")
+        let report = (try? String(contentsOfFile: log, encoding: .utf8)) ?? "(no log)"
+        print("TITLEBAR-LOG-BEGIN\n\(report)\nTITLEBAR-LOG-END")
     }
 
     private func checkTopBar(extraArguments: [String], expect: String?) {
