@@ -111,6 +111,7 @@ enum MemoryBookPDF {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = lineSpacing(text.style)
         paragraph.lineBreakMode = .byWordWrapping
+        if text.isTrailing { paragraph.alignment = .right }
         let result = NSMutableAttributedString()
         for run in text.runs {
             var attributes: [NSAttributedString.Key: Any] = [
@@ -755,6 +756,9 @@ struct YearRecapPDFData: Sendable {
     let routeStops: [TripRouteStop]
     let myName, partnerName: String
     var selection: AnnualAlbumSelection? = nil
+    /// The faces already found on this device (normalized, top-left origin).
+    /// Only used to decide whether a photo may fill its page.
+    var faces: [String: [CoverCrop.Rect]] = [:]
 }
 
 struct YearRecapPDFPreviewLine: Equatable, Sendable {
@@ -811,7 +815,7 @@ extension MemoryBookPDF {
     static func yearRecapPlan(
         data: YearRecapPDFData, options: YearRecapPDFOptions = YearRecapPDFOptions(),
         locale: Locale = .autoupdatingCurrent, calendar: Calendar = .autoupdatingCurrent,
-        policy: YearRecapPDFPolicy = .default, measure: MemoryBookLayout.Measure = MemoryBookPDF.measure
+        policy: YearRecapPDFPolicy = .default, measure: @escaping MemoryBookLayout.Measure = MemoryBookPDF.measure
     ) -> YearRecapPDFPlan {
         let year = data.year
         let title = String(format: localizedReview("Our %lld", locale: locale), Int64(year))
@@ -999,14 +1003,30 @@ extension MemoryBookPDF {
                 return Self.formattedYearBookPhotoCaption(date: date, timeZone: zone, placeName: place, locale: locale)
             }
         }
-        let pages = MemoryBookLayout.annualPages(
+        let ranks = selection.ranks, aspectRatios = data.sources.compactMapValues(\.aspectRatio)
+        var weights: [String: AlbumWeight] = [:]
+        for id in Set(days.flatMap { $0.photos.map(\.id) }) {
+            var weight = AlbumWeight(rank: ranks[id] ?? .max)
+            if let moment = momentByID[id] {
+                weight.ownFavorite = moment.isOwnFavorite
+                weight.partnerFavorite = moment.isPartnerFavorite
+            }
+            if let faces = data.faces[id], let ratio = aspectRatios[id] {
+                weight.keepsWhole = CoverCrop.cutsFace(
+                    faces, imageSize: CoverCrop.Size(width: ratio, height: 1),
+                    boxSize: CoverCrop.Size(width: metrics.pageWidth, height: metrics.pageHeight)
+                )
+            }
+            weights[id] = weight
+        }
+        let pages = MemoryBookLayout.albumPages(
             MemoryBookLayout.Input(
-                document: document, strings: strings, aspectRatios: data.sources.compactMapValues(\.aspectRatio),
+                document: document, strings: strings, aspectRatios: aspectRatios,
                 coverPhotoID: coverID, coverFooterRight: Date.now.formatted(.dateTime.year().month(.wide).locale(locale)),
                 madeWith: localizedReview("Made with Moments", locale: locale),
                 photoTimeZoneOffsets: data.photoTimeZoneOffsets, photoCaptionInZone: captionInZone, includesRouteMap: includesRouteMap
             ),
-            metrics: metrics, measure: measure
+            weights: weights, metrics: metrics, measure: measure
         )
         let uniquePhotoIDs = Set(pages.flatMap(\.photoIDs))
         let previewDay = days.first { $0.photos.contains(where: \.hasMemory) } ?? days.first

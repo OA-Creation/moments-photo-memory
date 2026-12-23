@@ -16,6 +16,16 @@ public struct AlbumWeight: Equatable, Sendable {
     }
 }
 
+extension CoverCrop {
+    /// Whether filling `boxSize` cuts into one of the known faces (normalized,
+    /// top-left origin), even with the crop that keeps the most of them.
+    public static func cutsFace(_ faces: [Rect], imageSize: Size, boxSize: Size) -> Bool {
+        guard let focus = focus(keeping: faces, imageSize: imageSize, boxSize: boxSize) else { return false }
+        let shown = visibleNormalizedRect(imageSize: imageSize, boxSize: boxSize, focus: focus)
+        return faces.contains { $0.x < shown.x - 0.001 || $0.y < shown.y - 0.001 || $0.maxX > shown.maxX + 0.001 || $0.maxY > shown.maxY + 0.001 }
+    }
+}
+
 extension MemoryBookLayout {
     /// A book laid out in spreads: every section opens on a left page, its
     /// most meaningful photo is the largest, and photos are printed whole.
