@@ -19,6 +19,8 @@ struct AlbumBook {
     let sources: [String: MemoryBookImages.Source]
     /// The headings of its sections, by `AlbumPageInfo.sectionID`.
     let headings: [String: String]
+    /// What the pages between the cover and the first section are called.
+    let frontTitle: String
     /// A photo's day and place, for VoiceOver.
     let caption: (String) -> String
 }
@@ -114,7 +116,6 @@ struct AlbumBookView: View {
     /// The page being changed.
     @Binding var selectedPage: AlbumPageInfo?
 
-    @Environment(\.locale) private var locale
     @State private var stripPosition: Int?
 
     init(book: AlbumBook?, isWaiting: Bool, spread: Binding<Int>, selectedPage: Binding<AlbumPageInfo?>) {
@@ -245,7 +246,7 @@ struct AlbumBookView: View {
         var names: [String] = []
         for index in spread.pages {
             let name = index == 0 ? String(localized: "Cover", table: "Review")
-                : book.pages[index].album.flatMap { book.headings[$0.sectionID] } ?? MemoryBookPDF.localizedReview("Year Footprints", locale: locale)
+                : book.pages[index].album.flatMap { book.headings[$0.sectionID] } ?? book.frontTitle
             if !names.contains(name) { names.append(name) }
         }
         return names.joined(separator: " · ")
@@ -256,6 +257,30 @@ struct AlbumBookView: View {
     private func numbers(of spread: AlbumSpread) -> String {
         guard let first = spread.pages.first, let last = spread.pages.last, first != last else { return pageName(spread.pages.first ?? 0) }
         return String(localized: "Pages \(first + 1)–\(last + 1)", table: "Review")
+    }
+}
+
+extension AlbumBookView {
+    /// The sheet around it: as large as the window allows, never smaller
+    /// than the year book's picker.
+    static func sheetSize(in window: CGSize?) -> CGSize {
+        guard let window else { return CGSize(width: 870, height: 520) }
+        return CGSize(width: min(1_040, max(870, window.width - 60)), height: min(690, max(520, window.height - 80)))
+    }
+}
+
+/// One setting beside the book: its name, then its control.
+struct AlbumSettingRow<Control: View>: View {
+    let label: String
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(label).font(.callout).foregroundStyle(Paper.ink).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            control
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
     }
 }
 

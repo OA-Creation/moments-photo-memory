@@ -107,6 +107,8 @@ enum MemoryBookExporter {
         routeStops: [TripRouteStop] = [],
         facts: ChapterBookFacts = ChapterBookFacts(),
         pageSize: MemoryBookPageSize = .a4,
+        edits: AnnualAlbumEdits = AnnualAlbumEdits(),
+        everything: MemoryBookDocument? = nil,
         imageLoader: MemoryBookPDFImageLoader? = nil,
         progress: @escaping @Sendable (MemoryBookProgress) -> Void
     ) async throws -> Result {
@@ -117,7 +119,7 @@ enum MemoryBookExporter {
         defer { try? fileManager.removeItem(at: workFolder) }
 
         let work = workFolder.appending(path: destination.lastPathComponent)
-        let dayOfPhoto = dayLabels(book, strings: strings)
+        var dayOfPhoto = dayLabels(book, strings: strings)
         let total = book.photos.count
         var done = 0
         var thumbnails = 0
@@ -144,8 +146,11 @@ enum MemoryBookExporter {
             let includesRouteMap = MemoryBookCollector.hasDistinctRoute(routeStops)
             let plan = ChapterBookPlan(
                 book, sources: sources, facts: facts, strings: strings, coverPhotoID: coverID,
-                photoTimeZoneOffsets: photoTimeZoneOffsets, includesRouteMap: includesRouteMap, pageSize: pageSize
+                photoTimeZoneOffsets: photoTimeZoneOffsets, includesRouteMap: includesRouteMap, pageSize: pageSize,
+                edits: edits, everything: everything
             )
+            // A swapped photo is reported under its own day.
+            dayOfPhoto.merge(dayLabels(plan.document, strings: strings)) { first, _ in first }
             var resolvedCoverFocus = coverFocus
             if resolvedCoverFocus == nil, let coverID {
                 let loaded = await loadImage(coverID)
