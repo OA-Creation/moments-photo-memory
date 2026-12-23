@@ -14,6 +14,7 @@ import UserNotifications
 /// only in the test app without iCloud: the real app's library and
 /// notifications are never touched. The second argument is remembered, as
 /// the launch the system makes for the answer has none.
+@MainActor
 enum NotificationRound {
     static let argument = "MomentsPhoneNotificationRound"
     static let texts = ["那天的海风还记得", "下次还想一起去"]
@@ -22,19 +23,18 @@ enum NotificationRound {
 
     /// Nil unless this is the test app, on its own library, without iCloud
     /// (the synthetic chapter is in no share), and was asked.
-    @MainActor
     static func delay(
         bundleIdentifier: String? = Bundle.main.bundleIdentifier,
         defaults: UserDefaults = .standard,
         launch: PhoneLaunch = .current,
-        container: String? = SharingController.configuredContainerIdentifier
+        hasICloud: Bool? = nil
     ) -> TimeInterval? {
-        guard bundleIdentifier?.hasSuffix(".dev") == true, launch.library == .own, container == nil else { return nil }
+        let isSynced: Bool = hasICloud ?? (SharingController.configuredContainerIdentifier != nil)
+        guard bundleIdentifier?.hasSuffix(".dev") == true, launch.library == .own, !isSynced else { return nil }
         let seconds: Double = defaults.double(forKey: argument)
         return seconds >= 1 ? seconds : nil
     }
 
-    @MainActor
     static func seed(_ container: ModelContainer) throws {
         let context = ModelContext(container)
         let first: String = memoryID(0)
@@ -51,7 +51,6 @@ enum NotificationRound {
     }
 
     /// The same notifications the partner's words bring, but later.
-    @MainActor
     static func requests(after delay: TimeInterval, repliesEnabled: Bool = NotificationReplyFlag.isEnabled()) -> [UNNotificationRequest] {
         texts.enumerated().map { index, text in
             let arrival = SyncArrival(kind: .memory, recordID: memoryID(index), memoryID: memoryID(index), text: text)
@@ -70,12 +69,12 @@ enum NotificationRound {
         }
     }
 
-    private static let started = OneTime()
+    private static var hasStarted = false
 
     /// Once per launch, when the pages are up.
-    @MainActor
     static func startIfAsked(_ container: ModelContainer) {
-        guard let seconds: TimeInterval = delay(), started.isFirst() else { return }
+        guard let seconds: TimeInterval = delay(), !hasStarted else { return }
+        hasStarted = true
         guard NotificationReplyFlag.isEnabled() else {
             MomentsLog.notice(.sharing, "notification-round-needs-the-reply-button")
             return
@@ -89,16 +88,6 @@ enum NotificationRound {
             } catch {
                 MomentsLog.error(.sharing, "notification-round", error: error)
             }
-        }
-    }
-
-    @MainActor
-    private final class OneTime {
-        private var isDone = false
-        nonisolated init() {}
-        func isFirst() -> Bool {
-            defer { isDone = true }
-            return !isDone
         }
     }
 }

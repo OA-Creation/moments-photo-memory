@@ -15,12 +15,12 @@ final class NotificationRoundTests: XCTestCase {
         let own = PhoneLaunch(library: .own, scenario: nil, link: nil, isUnitTestHost: false)
         let memory = PhoneLaunch(library: .inMemory, scenario: nil, link: nil, isUnitTestHost: false)
         let test = "com.momentsphotomemory.Moments.dev"
-        XCTAssertNil(NotificationRound.delay(bundleIdentifier: test, defaults: defaults, launch: own, container: nil))
+        XCTAssertNil(NotificationRound.delay(bundleIdentifier: test, defaults: defaults, launch: own, hasICloud: false))
         defaults.set("60", forKey: NotificationRound.argument)
-        XCTAssertEqual(NotificationRound.delay(bundleIdentifier: test, defaults: defaults, launch: own, container: nil), 60)
-        XCTAssertNil(NotificationRound.delay(bundleIdentifier: "com.momentsphotomemory.Moments", defaults: defaults, launch: own, container: nil))
-        XCTAssertNil(NotificationRound.delay(bundleIdentifier: test, defaults: defaults, launch: memory, container: nil))
-        XCTAssertNil(NotificationRound.delay(bundleIdentifier: test, defaults: defaults, launch: own, container: "iCloud.test"))
+        XCTAssertEqual(NotificationRound.delay(bundleIdentifier: test, defaults: defaults, launch: own, hasICloud: false), 60)
+        XCTAssertNil(NotificationRound.delay(bundleIdentifier: "com.momentsphotomemory.Moments", defaults: defaults, launch: own, hasICloud: false))
+        XCTAssertNil(NotificationRound.delay(bundleIdentifier: test, defaults: defaults, launch: memory, hasICloud: false))
+        XCTAssertNil(NotificationRound.delay(bundleIdentifier: test, defaults: defaults, launch: own, hasICloud: true))
     }
 
     func testTheNotificationsLeadToMemoriesThatAreThere() throws {
@@ -32,7 +32,8 @@ final class NotificationRoundTests: XCTestCase {
         let requests: [UNNotificationRequest] = NotificationRound.requests(after: 60, repliesEnabled: true)
         XCTAssertEqual(requests.map(\.content.body), NotificationRound.texts)
         for (index, request) in requests.enumerated() {
-            let memory: Memory = try XCTUnwrap(memories.first { $0.id == NotificationRound.memoryID(index) })
+            let id: String = NotificationRound.memoryID(index)
+            let memory: Memory = try XCTUnwrap(memories.first { $0.id == id })
             XCTAssertEqual(memory.mediaItem?.trip?.name, "测试篇章")
             XCTAssertEqual(PageLink(notification: request.content.userInfo), .memory(memory.id))
             XCTAssertEqual(request.content.categoryIdentifier, NotificationCategories.reply)
