@@ -21,9 +21,9 @@ enum DrawnFilmTrial {
 
     /// - Parameter pace: between two pieces of 1,000 letters.
     static func maker(answer: String, photos: [String], shelf: DrawnFilmShelf, pace: Duration) -> DrawnFilmMaker {
-        let material: DrawnFilmDrawing.Material = material(photos)
+        let given: DrawnFilmDrawing.Material = material(photos)
         let tools = DrawnFilmDrawing.Tools(
-            gather: { _ in material },
+            gather: { _ in given },
             ask: { request, _, text in
                 guard !request.turns.contains(where: \.isModel) else {
                     try text("可以。")
@@ -41,7 +41,7 @@ enum DrawnFilmTrial {
             changed: { _, _ in }
         )
         let app = DrawnFilmMaker.App(
-            endpoint: { AIEndpoint.anthropic(apiKey: "", model: "trial") }, packet: { _ in material.packet }, tools: { _, _ in tools },
+            endpoint: { AIEndpoint.anthropic(apiKey: "", model: "trial") }, packet: { _ in given.packet }, tools: { _, _ in tools },
             ended: { _, _ in }, defaults: UserDefaults(suiteName: "moments.drawnFilmTrial") ?? .standard
         )
         return DrawnFilmMaker(shelf: shelf, app: app)
