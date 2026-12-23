@@ -48,7 +48,13 @@ enum DrawnFilmWorkshop {
     /// covers, chapters and translations.
     static func connectedAI(settings: AISettings = .load(), apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)) -> AIEndpoint? {
         guard settings.enabled, settings.engine == .cloud else { return nil }
-        return try? NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: apiKey).get()
+        var film: AISettings = settings
+        // With no model named, notes go to Haiku, which draws poor films.
+        if settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           settings.provider == .claude || AIService.isAnthropic(settings.baseURL) {
+            film.model = ClaudeModel.sonnet.rawValue
+        }
+        return try? NoteOrganizerFactory.cloudEndpoint(settings: film, apiKey: apiKey).get()
     }
 
     /// Everything a film sends passes here, a second try too. Once AI is

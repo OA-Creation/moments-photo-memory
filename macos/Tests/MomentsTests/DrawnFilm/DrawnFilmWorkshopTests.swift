@@ -33,6 +33,33 @@ final class DrawnFilmWorkshopTests: XCTestCase {
         XCTAssertNil(DrawnFilmWorkshop.connectedAI(settings: settings, apiKey: key), "the model on the device is chosen")
     }
 
+    func testWithNoModelNamedAFilmUsesSonnetAndNotesStayWithHaiku() throws {
+        let key: (CloudProvider) -> String? = { _ in "test-key" }
+        var old = AISettings()
+        old.enabled = true
+        old.engine = .cloud
+        old.provider = .claude
+        var custom: AISettings = old
+        custom.provider = .openAICompatible
+        custom.baseURL = "https://api.anthropic.com/v1"
+        custom.keyHost = AIKeyGuard.tie(for: custom.baseURL)
+        for var settings in [old, custom] {
+            settings.model = " "
+            let film: AIEndpoint = try XCTUnwrap(DrawnFilmWorkshop.connectedAI(settings: settings, apiKey: key))
+            XCTAssertEqual(film.model, "claude-sonnet-5-5")
+            let cost: ClosedRange<Double> = try XCTUnwrap(DrawnFilmPrice.range(endpoint: film, films: []))
+            XCTAssertEqual(cost.lowerBound, 0.48, accuracy: 0.001, "the page tells Sonnet's price")
+            let notes: AIEndpoint = try NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: key).get()
+            XCTAssertEqual(notes.model, "claude-haiku-5-5")
+            settings.model = "claude-haiku-5-5"
+            XCTAssertEqual(DrawnFilmWorkshop.connectedAI(settings: settings, apiKey: key)?.model, "claude-haiku-5-5", "a model that was named stays")
+        }
+        custom.baseURL = "https://ai.example.org/v1"
+        custom.keyHost = AIKeyGuard.tie(for: custom.baseURL)
+        custom.model = ""
+        XCTAssertNil(DrawnFilmWorkshop.connectedAI(settings: custom, apiKey: key), "another service has no model of ours")
+    }
+
     func testNothingMoreIsSentOnceTheAIIsOffOrAnother() async throws {
         let film = AIEndpoint.anthropic(apiKey: "test-key", model: "a")
         let request = URLRequest(url: film.url)
