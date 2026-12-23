@@ -63,7 +63,8 @@ enum DrawnFilmWorkshop {
     #endif
 
     /// Removes the films of chapters deleted for good. That is after the 30
-    /// days a deleted photo has too: until then a chapter may come back.
+    /// days a deleted photo has too, or later when the app is seldom opened:
+    /// until then a chapter may come back.
     @discardableResult
     nonisolated static func letGo(_ shelf: DrawnFilmShelf, container: ModelContainer, now: Date = .now) -> [String] {
         // A library that cannot be read is no library without chapters.

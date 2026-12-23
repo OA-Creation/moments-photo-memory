@@ -114,19 +114,17 @@ final class DrawnFilmShelfTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: unknown.path))
     }
 
+    private func sweep(_ present: Set<String>, day: Double) -> [String] {
+        shelf.removeFilms(ofChaptersNotIn: present, goneFor: 30 * 86_400, now: Date(timeIntervalSince1970: day * 86_400))
+    }
+
     func testFilmsGoOnlyOnceTheirChapterHasBeenGoneLongEnough() throws {
-        let day: TimeInterval = 86_400
-        func sweep(_ present: Set<String>, day number: Double) -> [String] {
-            shelf.removeFilms(ofChaptersNotIn: present, goneFor: 30 * day, now: Date(timeIntervalSince1970: number * day))
-        }
         XCTAssertEqual(sweep(["trip.a"], day: 1), [], "a library without films")
         let staying = try film("trip.a", started: 1, finished: 2), gone = try film("trip.b", started: 1, finished: 2)
-        XCTAssertEqual(sweep([], day: 0), [], "a library that is not there yet says nothing")
-        XCTAssertEqual(sweep(["trip.a"], day: 40), [], "missed for the first time")
-        XCTAssertEqual(sweep(["trip.a"], day: 69), [])
+        for day in 40...69 { XCTAssertEqual(sweep(["trip.a"], day: Double(day)), []) }
+        XCTAssertEqual(sweep([], day: 70), [], "a library that is not there yet says nothing")
         XCTAssertEqual(sweep(["trip.a", "trip.b"], day: 70), [], "it was undone")
-        XCTAssertEqual(sweep(["trip.a"], day: 71), [])
-        XCTAssertEqual(sweep(["trip.a"], day: 100), [], "counted from the second time")
+        for day in 71...100 { XCTAssertEqual(sweep(["trip.a"], day: Double(day)), [], "counted from the second time") }
         XCTAssertEqual(shelf.films(of: "trip.b"), [gone])
         XCTAssertEqual(sweep(["trip.a"], day: 101), ["trip.b"])
         XCTAssertEqual(shelf.films(of: "trip.b"), [])
@@ -134,15 +132,23 @@ final class DrawnFilmShelfTests: XCTestCase {
         XCTAssertEqual(sweep(["trip.a"], day: 200), [])
     }
 
-    func testAClockThatWasAheadOrALostListOnlyStartsTheWaitAgain() throws {
+    /// Nobody looked in between: the chapter may have been there all the time.
+    func testALongTimeWithoutLookingCountsForLittle() throws {
         let gone = try film("trip.b", started: 1, finished: 2)
-        func sweep(_ seconds: Double) -> [String] { shelf.removeFilms(ofChaptersNotIn: ["trip.a"], goneFor: 100, now: Date(timeIntervalSince1970: seconds)) }
-        XCTAssertEqual(sweep(9_000), [])
-        XCTAssertEqual(sweep(1_000), [])
-        try Data("broken".utf8).write(to: shelf.root.appendingPathComponent(".missed.json"))
-        XCTAssertEqual(sweep(1_100), [])
+        for day in [0.0, 60, 120, 180] { XCTAssertEqual(sweep(["trip.a"], day: day), []) }
         XCTAssertEqual(shelf.films(of: "trip.b"), [gone])
-        XCTAssertEqual(sweep(1_200), ["trip.b"])
+        for day in 1...6 { XCTAssertEqual(sweep(["trip.a"], day: 180 + Double(day) * 7), []) }
+        XCTAssertEqual(sweep(["trip.a"], day: 400), ["trip.b"], "but ten looks are enough")
+    }
+
+    func testAClockThatWasAheadOrALostListRemovesNothing() throws {
+        let gone = try film("trip.b", started: 1, finished: 2)
+        XCTAssertEqual(sweep(["trip.a"], day: 9_000), [])
+        for day in 1...29 { XCTAssertEqual(sweep(["trip.a"], day: Double(day)), []) }
+        try Data("broken".utf8).write(to: shelf.root.appendingPathComponent(".missed.json"))
+        for day in 30...59 { XCTAssertEqual(sweep(["trip.a"], day: Double(day)), []) }
+        XCTAssertEqual(shelf.films(of: "trip.b"), [gone])
+        XCTAssertEqual(sweep(["trip.a"], day: 60), ["trip.b"])
     }
 
     func testOneFilmThatCannotBeCopiedDoesNotKeepTheOthers() throws {

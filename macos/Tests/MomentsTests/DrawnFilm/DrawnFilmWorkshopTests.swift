@@ -66,7 +66,9 @@ final class DrawnFilmWorkshopTests: XCTestCase {
         XCTAssertEqual(DrawnFilmWorkshop.letGo(shelf, container: container, now: late), [], "both chapters are there")
         context.delete(trip)
         try context.save()
-        XCTAssertEqual(DrawnFilmWorkshop.letGo(shelf, container: container, now: late), [])
+        for day in 0..<RecentlyDeleted.retentionDays {
+            XCTAssertEqual(DrawnFilmWorkshop.letGo(shelf, container: container, now: late.addingTimeInterval(Double(day) * 86_400)), [])
+        }
         XCTAssertEqual(DrawnFilmWorkshop.letGo(shelf, container: container, now: late.addingTimeInterval(RecentlyDeleted.retention)), ["trip-1"])
         XCTAssertEqual(shelf.films(of: group.chapterPageID).count, 1)
     }
