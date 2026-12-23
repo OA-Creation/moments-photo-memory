@@ -26,8 +26,29 @@ public struct AlbumPageInfo: Equatable, Sendable {
     public var photoIDs: [String]
     /// The photos on it that stand in for another one, with that one.
     public var originals: [String: String]
-    /// How many layouts it has and the one in use; 0 is the automatic one.
-    public var layoutCount, layout: Int
+    /// The page in each of its layouts, and the one in use; 0 is the
+    /// automatic one.
+    public var layouts: [MemoryBookPage]
+    public var layout: Int
+}
+
+extension AlbumPageInfo {
+    /// Where this page is after the book was laid out again: under the same
+    /// key, else the page of its section with the most of its photos. A swap
+    /// or hidden words can take a page away.
+    public func index(in pages: [MemoryBookPage]) -> Int? {
+        if let same = pages.firstIndex(where: { $0.album?.key == key }) { return same }
+        let own = automaticIDs
+        var best: (index: Int, shared: Int)?
+        for (index, page) in pages.enumerated() {
+            guard let album = page.album, album.sectionID == sectionID else { continue }
+            let shared = album.automaticIDs.intersection(own).count
+            if shared > (best?.shared ?? 0) { best = (index, shared) }
+        }
+        return best?.index
+    }
+
+    private var automaticIDs: Set<String> { Set(photoIDs.map { originals[$0] ?? $0 }) }
 }
 
 /// Changes made to single pages by hand.
@@ -164,7 +185,8 @@ struct AlbumComposer {
             let wanted = choices.layouts[key] ?? 0, layout = layouts.indices.contains(wanted) ? wanted : 0
             var result = layouts[layout]
             result.info = AlbumPageInfo(key: key, sectionID: section.id, photoIDs: draft.photos,
-                                        originals: originals.filter { $0.key != $0.value && draft.photos.contains($0.key) }, layoutCount: layouts.count, layout: layout)
+                                        originals: originals.filter { $0.key != $0.value && draft.photos.contains($0.key) }, layouts: [], layout: layout)
+            result.others = layouts
             return result
         }
     }
@@ -226,7 +248,14 @@ struct AlbumComposer {
             pieces: draft.edge + draft.column.map { MemoryBookPiece(content: $0.content, frame: $0.frame.offsetBy(dx: x, dy: 0)) },
             footer: footer, contentX: x, contentWidth: m.usableContentWidth
         )
-        page.album = draft.info
+        if var info = draft.info {
+            info.layouts = draft.others.map { layout in
+                var plain = layout
+                plain.info = nil
+                return self.page(plain, at: index)
+            }
+            page.album = info
+        }
         return page
     }
 

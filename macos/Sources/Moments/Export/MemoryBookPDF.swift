@@ -779,6 +779,8 @@ struct YearRecapPDFPlan: Sendable {
     let estimatedBytes: Int64
     let previewMonthHeading, previewDateCaption, previewPhotoID: String?
     let previewLines: [YearRecapPDFPreviewLine]
+    /// Photos of each section that are not in the book, by section.
+    var spares: [String: [String]] = [:]
     /// The photos printed in another one's place, with that one.
     var standIns: [String: String] = [:]
     var pageCount: Int { pages.count }
@@ -943,12 +945,13 @@ extension MemoryBookPDF {
         // sections pick. A photo stands in only for one of its own section.
         var choices = AlbumPageChoices(layouts: edits.layouts)
         let picked = Set(days.flatMap { $0.photos.map(\.id) })
-        var standIns: [String: String] = [:]
+        var standIns: [String: String] = [:], pools: [String: Set<String>] = [:]
         for day in days.indices {
             let section = days[day]
             let pool = section.id.hasPrefix("collection-")
                 ? Set(data.collections.first { section.id == "collection-\($0.kind.rawValue)" }?.photoIDs ?? [])
                 : Set((byMonth[section.date.map { gregorian.component(.month, from: $0) } ?? 0] ?? []).map(\.id))
+            pools[section.id] = pool
             for index in section.photos.indices {
                 let original = section.photos[index]
                 var photo = original
@@ -1033,6 +1036,12 @@ extension MemoryBookPDF {
         let coverID = edits.cover.flatMap { data.sources[$0] == nil ? nil : $0 }
             ?? automaticCover.flatMap { edits.removed.contains($0) ? nil : $0 }
             ?? document.photos.first?.id
+        // The cover's photo is in the book too.
+        let inBook = picked.union(standIns.keys).union([coverID].compactMap { $0 })
+        let spares = pools.mapValues { pool in
+            pool.subtracting(inBook).compactMap { momentByID[$0] }
+                .filter { data.photosByID[$0.id] != nil }.sorted(by: chronological).map(\.id)
+        }
         let includesRouteMap = options.includesFootprintsSummary && MemoryBookCollector.hasDistinctRoute(data.routeStops)
         let captionInZone: (@Sendable (Date?, Int?, String?) -> String)?
         if data.photoTimeZoneOffsets.isEmpty {
@@ -1082,7 +1091,7 @@ extension MemoryBookPDF {
             previewDateCaption: previewPhoto?.date.map { $0.formatted(.dateTime.month(.abbreviated).day().locale(locale)) },
             previewPhotoID: previewPhoto?.id ?? coverID,
             previewLines: (previewPhoto?.memories ?? []).prefix(2).map { YearRecapPDFPreviewLine(author: strings.author($0.isOwn), text: $0.text, isOwn: $0.isOwn) },
-            standIns: standIns
+            spares: spares, standIns: standIns
         )
     }
 
