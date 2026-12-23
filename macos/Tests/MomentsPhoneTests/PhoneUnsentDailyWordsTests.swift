@@ -47,8 +47,12 @@ final class PhoneUnsentDailyWordsTests: XCTestCase {
         return try XCTUnwrap(image.jpegData(compressionQuality: 0.8))
     }
 
-    private func send(_ text: String, id: String, photoID: String, with quickSend: PhoneDailyQuickSend) async throws {
-        let draft = DailySendDraft(id: id, recipients: [.couple], remarkText: text, photosLocalIdentifier: photoID)
+    private func send(
+        _ text: String, id: String, photoID: String, otherPhotoIDs: [String]? = nil, with quickSend: PhoneDailyQuickSend
+    ) async throws {
+        let draft = DailySendDraft(
+            id: id, recipients: [.couple], remarkText: text, photosLocalIdentifier: photoID, otherPhotoIDs: otherPhotoIDs
+        )
         let result = quickSend.enqueueSend(draft: draft, imageSource: .encodedData(try jpeg()), recipientNames: ["Us"])
         guard case .success = result else { return XCTFail("Expected the send to be queued") }
     }
@@ -84,6 +88,20 @@ final class PhoneUnsentDailyWordsTests: XCTestCase {
 
         let after = try quickSend()
         XCTAssertEqual(after.unsentWords(forPhotoIDs: ["photo"]).map(\.text), ["Sunset"])
+    }
+
+    /// A photo sent from Recent goes by the system photo's ID; in chapters
+    /// and Moments the same photo has the library's.
+    func testWordsSentFromRecentComeBackFromTheOtherPagesToo() async throws {
+        let before = try quickSend(failing: true)
+        try await send("Coffee", id: "failed", photoID: "system", otherPhotoIDs: ["cloud", "library"], with: before)
+        await before.waitForInFlightSends()
+
+        let after = try quickSend()
+        for photoID in ["system", "library", "cloud"] {
+            XCTAssertEqual(after.unsentWords(forPhotoIDs: [photoID]).map(\.text), ["Coffee"], photoID)
+        }
+        XCTAssertEqual(after.unsentWords(forPhotoIDs: ["library"]).first?.recipients, [.couple])
     }
 
     func testTwoFailedSendsOfOnePhotoBothStayAndASentOneDoesNot() async throws {
@@ -161,7 +179,7 @@ final class PhoneUnsentDailyWordsTests: XCTestCase {
         actions.beginWriting(for: item.id)
         actions.giveBackUnsentWords([(id: "unsent", text: "Still here")], for: item.id)
         _ = actions.leaveWriting(for: item.id)
-        XCTAssertTrue(item.memories.isEmpty)
+        XCTAssertNil(item.ownMemory)
         XCTAssertTrue(settled.isEmpty)
     }
 }

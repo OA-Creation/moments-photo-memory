@@ -187,11 +187,12 @@ final class PhoneDailyQuickSend {
     }
 
     /// Words sent from any of `photoIDs` that never went out.
-    func unsentWords(forPhotoIDs photoIDs: Set<String>) -> [(id: String, text: String)] {
+    func unsentWords(forPhotoIDs photoIDs: Set<String>) -> [(id: String, text: String, recipients: [DailyRecipient])] {
         sendQueue.undeliveredItems.compactMap { item in
-            guard let photoID = item.draft.photosLocalIdentifier, photoIDs.contains(photoID),
+            let draftPhotoIDs: [String] = [item.draft.photosLocalIdentifier].compactMap { $0 } + (item.draft.otherPhotoIDs ?? [])
+            guard !photoIDs.isDisjoint(with: draftPhotoIDs),
                   !item.draft.remarkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-            return (item.id, item.draft.remarkText)
+            return (id: item.id, text: item.draft.remarkText, recipients: item.draft.recipients)
         }
     }
 

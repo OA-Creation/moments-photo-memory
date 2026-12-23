@@ -342,6 +342,9 @@ struct WritingPage: View {
     /// Unsent daily words given back to a photo not in the library yet, and
     /// what the box held before.
     @State private var localUnsentWords: (draftIDs: Set<String>, given: String, previous: String)?
+    /// Who the words given back on this photo were written for; empty when
+    /// the person must choose.
+    @State private var unsentWordsRecipients: [DailyRecipient]?
     @State private var localAutosaveTask: Task<Void, Never>?
     @State private var quickSendState: DailyQuickSendState?
     @State private var quickSendErrorMessage: String?
@@ -1914,6 +1917,7 @@ struct WritingPage: View {
                 if !activeDraftBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     PhoneRevealTogetherOpenButton(photoID: ownWritingTargetID) {
                         isEditorFocused = false
+                        keepUnsentWords()
                         commitWritingIfNeeded(settleToReading: true)
                     }
                 }
@@ -2497,6 +2501,7 @@ struct WritingPage: View {
             localAutosaveTask?.cancel()
             localAutosaveTask = nil
             localUnsentWords = nil
+            unsentWordsRecipients = nil
             lastFinishedCount = actions.memoryFinishedCount[writingTargetID] ?? 0
             acknowledgedOrganizedCount = 0
             let hasActiveDraft: Bool = actions.isWriting(photoID: writingTargetID) || actions.memoryDrafts[writingTargetID] != nil
@@ -2547,6 +2552,7 @@ struct WritingPage: View {
         localDraftText = initial
         localDraftBaseline = initial
         localUnsentWords = nil
+        unsentWordsRecipients = nil
         hasSavedDraftInSitting = false
         draftHasUnsavedEdits = false
         let explicitWriteEntry: Bool = activeOpensForWriting
@@ -2815,6 +2821,8 @@ struct WritingPage: View {
             return
         }
         let writingTargetID: String = ownWritingTargetID
+        // Untouched words given back stay in the open box, as above.
+        if !actions.unsentDraftIDs(for: writingTargetID).isEmpty, !actions.hasUncommittedEdits(for: writingTargetID) { return }
         let currentID: String = activeLibraryPhotoID ?? activePhotoID
         let saved: Bool = actions.commitForBackground(for: writingTargetID)
         guard saved else { return }
@@ -3101,6 +3109,10 @@ struct WritingPage: View {
         var initial = quickSend.makeQuickSendState(
             hasPartnerShare: hasPartnerShareForQuickSend, myInitial: myInit, partnerInitial: partnerInit
         )
+        if let unsentWordsRecipients {
+            initial.setManualRecipients(unsentWordsRecipients)
+            quickSendManualFlag.setManual(true)
+        }
         quickSendState = initial
         let knownIDs: Set<String> = activeLibraryPhotoID.map { people?.personIDs(forPhoto: $0) ?? [] } ?? []
         let photoIDForMatch = activePhotoID
@@ -3160,6 +3172,7 @@ struct WritingPage: View {
             placeName: activeLibraryPhoto?.placeHint,
             captureDate: activeLibraryPhoto?.date ?? activeDeckPhoto?.date,
             photosLocalIdentifier: capturedID,
+            otherPhotoIDs: samePhotoIDs.subtracting([capturedID]).sorted(),
             authorDisplayName: AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName)
         )
         let names = state.selectedSharedOptions.map(\.name)
@@ -3201,17 +3214,42 @@ struct WritingPage: View {
 
     /// Puts words of a daily send that never went out back into the box.
     private func giveBackUnsentWords() {
-        let photoIDs = Set([activePhotoID, activeLibraryPhotoID, ownWritingTargetID].compactMap { $0 })
-        guard let unsent = daily?.quickSend?.unsentWords(forPhotoIDs: photoIDs), !unsent.isEmpty else { return }
-        guard isLocalOnlyPhoto else {
-            actions.giveBackUnsentWords(unsent, for: ownWritingTargetID)
-            return
+        guard let unsent = daily?.quickSend?.unsentWords(forPhotoIDs: samePhotoIDs), !unsent.isEmpty else { return }
+        let saved: String
+        if isLocalOnlyPhoto {
+            guard localUnsentWords == nil, localDraftText == localDraftBaseline,
+                  let draft = UnsentDailyWords.draft(saved: localDraftText, unsent: unsent.map(\.text)) else { return }
+            saved = localDraftText
+            localUnsentWords = (draftIDs: Set(unsent.map(\.id)), given: draft, previous: saved)
+            localDraftText = draft
+            localDraftBaseline = draft
+        } else {
+            let targetID: String = ownWritingTargetID
+            guard actions.unsentDraftIDs(for: targetID).isEmpty else { return }
+            saved = actions.memoryText(for: targetID)
+            actions.giveBackUnsentWords(unsent.map { (id: $0.id, text: $0.text) }, for: targetID)
+            guard !actions.unsentDraftIDs(for: targetID).isEmpty else { return }
         }
-        guard localUnsentWords == nil, localDraftText == localDraftBaseline,
-              let draft = UnsentDailyWords.draft(saved: localDraftText, unsent: unsent.map(\.text)) else { return }
-        localUnsentWords = (draftIDs: Set(unsent.map(\.id)), given: draft, previous: localDraftText)
-        localDraftText = draft
-        localDraftBaseline = draft
+        // Words written for a friend circle must not come back aimed at the
+        // default recipient, the partner.
+        let recipients = UnsentDailyWords.recipients(saved: saved, unsent: unsent.map { (text: $0.text, recipients: $0.recipients) })
+        unsentWordsRecipients = recipients
+        var state = resolvedQuickSendState
+        state.setManualRecipients(recipients)
+        quickSendManualFlag.setManual(true)
+        quickSendState = state
+    }
+
+    /// Every ID this photo goes by: on the Recent page it is the system
+    /// photo's, in chapters and Moments the library's.
+    private var samePhotoIDs: Set<String> {
+        let info: PhoneMediaPlaybackInfo? = activeLibraryPhotoID.flatMap { actions.mediaPlaybackInfo(for: $0) }
+        let deckCloudID: String? = activeDeckPhoto.flatMap { localDeck?.cloudIdentifier(for: $0) }
+        let ids: [String?] = [
+            activePhotoID, activeLibraryPhotoID, ownWritingTargetID,
+            info?.photosLocalIdentifier, info?.photosCloudIdentifier, deckCloudID,
+        ]
+        return Set(ids.compactMap { $0 }.filter { !$0.isEmpty })
     }
 
     private var untouchedLocalUnsentWords: (draftIDs: Set<String>, given: String, previous: String)? {

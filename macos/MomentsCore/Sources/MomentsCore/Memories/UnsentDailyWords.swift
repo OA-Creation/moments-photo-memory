@@ -16,4 +16,18 @@ public enum UnsentDailyWords {
         }
         return draft == original ? nil : draft
     }
+
+    /// Who the box is set to when words are given back: the people they were
+    /// written for, never the default. Empty means the person must choose,
+    /// because the box also holds saved words or words for other people.
+    public static func recipients(
+        saved: String, unsent: [(text: String, recipients: [DailyRecipient])]
+    ) -> [DailyRecipient] {
+        func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard let first = unsent.first?.recipients,
+              unsent.allSatisfy({ Set($0.recipients) == Set(first) }),
+              let box = draft(saved: saved, unsent: unsent.map(\.text)),
+              trimmed(saved).isEmpty || unsent.contains(where: { trimmed($0.text) == box }) else { return [] }
+        return first
+    }
 }
