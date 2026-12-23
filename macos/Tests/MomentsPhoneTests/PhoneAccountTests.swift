@@ -172,6 +172,35 @@ final class PhoneAccountTests: XCTestCase {
         XCTAssertNotNil(DrawnFilmShelf(library: backup).shown(for: "synthetic-trip"), "moved, not deleted")
     }
 
+    /// The app was closed after the store and its mark had moved, before the films had.
+    func testAMoveThatWasCutShortGoesOnAtTheNextLaunch() throws {
+        let library: PhoneLibrary = try libraryWithATrip(owner: "account-a")
+        try drawFilm(in: library)
+        try FileManager.default.removeItem(at: library.ownerCopyURL)
+        try library.apply(.keep)
+        _ = try MomentsPersistence.backUpStoreSet(at: library.storeURL, now: .now)
+
+        let decision: LibraryOwnership.Decision = LibraryOwnership.decide(owner: library.owner, account: "account-b")
+        XCTAssertEqual(decision, .moveAside(newOwner: "account-b"))
+        let backup: URL = try XCTUnwrap(library.apply(decision))
+        XCTAssertNil(DrawnFilmShelf(library: library.folder).shown(for: "synthetic-trip"))
+        XCTAssertNotNil(DrawnFilmShelf(library: backup).shown(for: "synthetic-trip"))
+        XCTAssertEqual(library.owner, "account-b")
+    }
+
+    /// The films outlive a damaged store, so the new store is still the same account's.
+    func testADamagedStoreIsNotTheNextAccountsWithItsFilms() throws {
+        let library: PhoneLibrary = PhoneLibrary(folder: temporaryFolder())
+        try library.prepare()
+        try library.mark(owner: "account-a")
+        try Data("not a database".utf8).write(to: library.storeURL)
+        try drawFilm(in: library)
+        _ = try library.open(notices: defaults)
+        XCTAssertNotNil(DrawnFilmShelf(library: library.folder).shown(for: "synthetic-trip"))
+        XCTAssertEqual(library.owner, "account-a")
+        XCTAssertEqual(LibraryOwnership.decide(owner: library.owner, account: "account-b"), .moveAside(newOwner: "account-b"))
+    }
+
     // MARK: Helpers
 
     private func drawFilm(in library: PhoneLibrary) throws {

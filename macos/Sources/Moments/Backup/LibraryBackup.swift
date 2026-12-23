@@ -291,7 +291,12 @@ enum LibraryBackup {
                     to: incoming.appending(path: filmMetadataFolderName, directoryHint: .isDirectory)
                 )
             }
-            try DrawnFilmShelf.copyFilms(from: location.drawnFilmsFolder, to: DrawnFilmShelf(library: incoming).root)
+            // A film that cannot be read must not cost the library its backup.
+            do {
+                try DrawnFilmShelf.copyFilms(from: location.drawnFilmsFolder, to: DrawnFilmShelf(library: incoming).root)
+            } catch let error where !isDiskFull(error) {
+                MomentsLog.error(.backup, "backup-drawn-films-failed", error: error)
+            }
             let decisions = try PropertyListSerialization.data(fromPropertyList: LibraryDecisionKeys.snapshot(defaults), format: .binary, options: 0)
             try decisions.write(to: incoming.appending(path: decisionsFileName), options: .atomic)
             let counts = countRows(in: copiedStore)

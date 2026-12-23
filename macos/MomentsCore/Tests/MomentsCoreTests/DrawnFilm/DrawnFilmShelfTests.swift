@@ -91,6 +91,49 @@ final class DrawnFilmShelfTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: list, encoding: .utf8), "{\"newer\":1}")
     }
 
+    func testDeletingAChapterAlsoRemovesWhatCannotBeRead() throws {
+        func put(_ text: String, _ name: String = UUID().uuidString, in chapter: String) throws -> URL {
+            let folder = shelf.folder(chapterID: chapter, filmID: UUID()).deletingLastPathComponent().appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: folder.appendingPathComponent("making.json"))
+            return folder
+        }
+        try film("trip-b", started: 1, finished: 2)
+        let newer = try put(#"{"format":2,"chapterID":"trip-b"}"#, in: "trip-b")
+        let broken = try put("{", in: "trip-b"), half = try put("{", ".incoming-1", in: "trip-b")
+        shelf.removeAll(of: "trip-b")
+        for folder in [newer, broken, half] { XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path)) }
+        XCTAssertEqual(shelf.films(of: "trip-b"), [])
+
+        // "trip.a" and "trip_a" share a folder: whose the broken one is cannot be told.
+        try film("trip.a", started: 1)
+        let other = try film("trip_a", started: 2), unknown = try put("{", in: "trip.a")
+        shelf.removeAll(of: "trip.a")
+        XCTAssertEqual(shelf.films(of: "trip.a"), [])
+        XCTAssertEqual(shelf.films(of: "trip_a"), [other])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unknown.path))
+    }
+
+    func testOneFilmThatCannotBeCopiedDoesNotKeepTheOthers() throws {
+        let films = try [film(started: 1), film(started: 2), film(started: 3)].sorted { $0.filmID.uuidString < $1.filmID.uuidString }
+        let copy = library.appendingPathComponent("copy", isDirectory: true)
+        // A file stands where the first chapter's films would go.
+        try film("a-first", started: 1)
+        try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+        try Data().write(to: copy.appendingPathComponent("a-first"))
+        XCTAssertThrowsError(try DrawnFilmShelf.copyFilms(from: shelf.root, to: copy))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: copy.appendingPathComponent("trip_a").path).sorted(), films.map(\.filmID.uuidString))
+    }
+
+    func testAFilmWithoutItsListIsNotCopied() throws {
+        let making = try film(started: 1)
+        let list = shelf.folder(chapterID: "trip.a", filmID: making.filmID).appendingPathComponent("film.json")
+        try FileManager.default.removeItem(at: list)
+        let copy = library.appendingPathComponent("copy", isDirectory: true)
+        try DrawnFilmShelf.copyFilms(from: shelf.root, to: copy)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: copy.appendingPathComponent("trip_a").path), [])
+    }
+
     func testCopyingFromALibraryWithoutFilmsDoesNothing() throws {
         let copy = library.appendingPathComponent("copy", isDirectory: true)
         try DrawnFilmShelf.copyFilms(from: shelf.root, to: copy)
