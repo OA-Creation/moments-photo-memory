@@ -44,7 +44,7 @@ public enum DrawnFilmBrief {
             text += "这几段跑不起来，必须重写：\n" + faults.map { "- \(name($0.segment, in: film))：\($0.code.rawValue) \($0.detail)" }.joined(separator: "\n") + "\n"
         }
         if hasPictures {
-            text += "后面是画出来的样子，照片的位置用白纸代替。每张图里两列小画面，从左到右、从上到下按时间排，每段两格。看有没有：人物画坏或前后不像、字挡脸或看不清、画面大片空白、接缝跳、看不懂的变形。只改真的有问题的段。\n"
+            text += "后面是画出来的样子，照片的位置用白纸代替。每张图里两列小画面，从左到右、从上到下按时间排，每段两格。看有没有：人物画坏或前后不像、字挡脸、出了画面或看不清、手上的东西太小或没拿在手里、画面大片空白、接缝跳、看不懂的变形。只改真的有问题的段。\n"
         }
         return text + changeRules + (faults.isEmpty ? "\n如果都没问题，只回答两个字：可以。" : "")
     }
@@ -198,13 +198,13 @@ public enum DrawnFilmBrief {
     - 从上到下，后画的在上面。字和照片总是在最上层，所以别指望用图形盖住它们。
 
     ## 能用的工具（只有这些，加上 Math 和普通 JavaScript）
-    - W=960 H=540，NOW 等于 t，G 只有这些：save restore translate rotate scale beginPath moveTo lineTo quadraticCurveTo bezierCurveTo arc arcTo ellipse rect roundRect closePath clip setLineDash globalAlpha（用完要 restore）
+    - W=960 H=540，NOW 等于 t，G 只有这些：save restore translate rotate scale beginPath moveTo lineTo quadraticCurveTo bezierCurveTo arc arcTo ellipse rect roundRect closePath clip setLineDash，还有 globalAlpha。globalAlpha 是一个数，不是函数：G.save(); G.globalAlpha = .5; …; G.restore();
     - clamp(x,a=0,b=1) lerp(a,b,k) seg(t,a,b) 得到 0 到 1；io(x) 慢进慢出；out(x) 先快后慢；rand(n) 固定的随机数；mix('#aabbcc','#ddeeff',k)
     - 颜色只用 #rrggbb。画面有四种画风，由程序换，所以上色必须经过下面的函数，不要直接 G.fill。
     - paint(g=>{路径}, 颜色, {flat:1}?) 填色；背景大色块和小细节加 flat:1，画得更快
     - line(g=>{路径}, 颜色, 粗细)；rect(x,y,w,h,c,o) rr(x,y,w,h,圆角,c,o) circ(x,y,r,c,o) oval(x,y,rx,ry,c,o) poly([[x,y]…],c,o)
     - at(x,y,缩放,旋转,()=>{…}) 在新的位置里画；clip(g=>{路径},()=>{…}) 只在形状里画；sky('#上','#中','#下') 铺渐变，左右各多画一屏，上下只到 0 和 540：镜头会拉远、上下移，或把整个景缩小时，先用 rect 在上面和下面各补一大块同色（flat:1）
-    - text(字,x,y,字号,色,{align}) ；say(字,x,y,字号,色,出现时间,消失时间) 一个字一个字落下来，时间是全片的秒；textWidth(字,字号)
+    - text(字,x,y,字号,色,{align}) ；say(字,x,y,字号,色,出现时间,消失时间) 一个字一个字落下来，时间是全片的秒；textWidth(字,字号)。x 是一行字的正中间，不是左边：放在画面中间就写 480，不要自己减去一半宽度；text 的 align 可以写 'left' 或 'right'
     - photo(id,x,y,宽) 画一张带白边的照片，x y 是中心，id 是资料里的 code
 
     \(DrawnFilmLook.figure)
