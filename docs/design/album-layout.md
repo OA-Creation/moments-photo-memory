@@ -18,6 +18,7 @@ When the partner's words are left out of the book, they do not count here either
 ## Which page
 
 The cover is page 1, the footprints map page 2 and its summary page 3; without a map the summary takes both pages.
+A map without a summary faces the first section when that is a small one; otherwise it closes the book.
 Every section then opens on a left page, and no page is blank.
 
 | Section | Left page | Right page |
