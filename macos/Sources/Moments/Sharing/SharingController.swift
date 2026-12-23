@@ -3362,6 +3362,17 @@ final class SharingController {
         [sharedEngine, privateEngine].compactMap { $0 }
     }
 
+    /// iCloud confirmed this record where the people it is for read it.
+    func hasDelivered(_ key: SyncRecordKey) async -> Bool {
+        for active in activeEngines where await active.hasDelivered(key) { return true }
+        return false
+    }
+
+    /// Comments saved on the iPhone that no sync pass has taken yet.
+    var savedCommentIDs: Set<String> {
+        Set(pendingPhoneSaved.filter { $0.type == .comment }.map(\.id))
+    }
+
     private var ownZoneID: CKRecordZone.ID {
         CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
     }

@@ -205,6 +205,7 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
             await app.start()
             if !Task.isCancelled {
                 await app.session?.syncOnce(within: PhoneBackground.refreshBudget)
+                await app.followUpReplies()
             }
             await app.refreshWidgetSnapshotIfAllowed()
             self.endLaunchHold(endBackgroundTask: endBackgroundTask, cancelling: false)

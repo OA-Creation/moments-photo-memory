@@ -13,7 +13,7 @@ struct UnsentReplySheet: View {
         PhoneNavigationSheet {
             PhoneSheetPage {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(verbatim: Self.reason(for: reply))
+                    Text(verbatim: UnsentReplyNotice.reason(for: reply))
                         .font(.footnote)
                         .foregroundStyle(Paper.muted)
                         .padding(.horizontal, 4)
@@ -56,13 +56,6 @@ struct UnsentReplySheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-    }
-
-    static func reason(for reply: NotificationReply) -> String {
-        guard reply.state != .undeliverable(.notSaved) else {
-            return String(localized: "Moments couldn’t save this, so it wasn’t sent.", table: "Recent")
-        }
-        return String(localized: "What you were answering is no longer there, so this wasn’t sent.", table: "Recent")
     }
 }
 

@@ -136,4 +136,15 @@ public struct NotificationReply: Codable, Equatable, Identifiable, Sendable {
     public var isUndeliverable: Bool {
         if case .undeliverable = state { true } else { false }
     }
+
+    /// Written on this delivered notification.
+    public func answers(_ notification: String) -> Bool { self.notification == notification }
+
+    /// The record it becomes.
+    public var recordKey: SyncRecordKey {
+        switch target {
+        case .memory, .comment: SyncRecordKey(.comment, id)
+        case .dailyMoment: SyncRecordKey(.dailyReply, id)
+        }
+    }
 }

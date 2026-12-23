@@ -24,6 +24,14 @@ enum UnsentReplyNotice {
         return UNNotificationRequest(identifier: reply.map { identifier(of: $0.id) } ?? identifier, content: note, trigger: nil)
     }
 
+    /// Why it was not sent, for the sheet that shows the words.
+    static func reason(for reply: NotificationReply) -> String {
+        guard reply.state != .undeliverable(.notSaved) else {
+            return String(localized: "Moments couldn’t save this, so it wasn’t sent.", table: "Recent")
+        }
+        return String(localized: "What you were answering is no longer there, so this wasn’t sent.", table: "Recent")
+    }
+
     static func isOne(_ userInfo: [AnyHashable: Any]) -> Bool { userInfo[key] is Data }
 
     static func carried(in userInfo: [AnyHashable: Any]) -> NotificationReply? {

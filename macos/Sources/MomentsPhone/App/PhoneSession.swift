@@ -1165,6 +1165,7 @@ final class PhoneSession {
         let status = PhoneStatus(
             fixed: facts,
             unsentMemoryIDs: Set(demo?.unsentMemoryIDs ?? []),
+            unsentCommentIDs: demo?.unsentMemoryIDs.isEmpty == false ? ["demo-comment-2"] : [],
             ownZoneActive: sharingDemoMode == "ownerSharing"
                 || sharingDemoMode == "ownerPartialSharing"
                 || sharingDemoMode == "ownerMixedChapters"
@@ -1826,6 +1827,17 @@ final class PhoneApp {
     @ObservationIgnored let replyLibrary: PhoneLibrary?
     /// The notices about words that were not sent; replaced in tests.
     @ObservationIgnored var replyNotices: any UnsentReplyNotices = UnsentReplyCenter()
+    /// Says that words are saved while they are not out.
+    @ObservationIgnored private(set) lazy var savedReplies = SavedReplies(
+        notices: .system,
+        onTheWay: .shared,
+        inbox: { [weak self] in self?.replyLibrary.map { NotificationReplyInbox(library: $0) } },
+        library: { [weak self] in self?.replyLibrary?.owner },
+        hasDelivered: { [weak self] in await self?.session?.hasDelivered($0) ?? false },
+        stillGoesOut: { [weak self] in self?.session?.stillGoesOut($0) ?? true },
+        recipient: { [weak self] in self?.session?.recipient(of: $0) }
+    )
+    @ObservationIgnored var isFollowingReplies = false
 
     init(
         launch: PhoneLaunch,
@@ -1921,6 +1933,7 @@ final class PhoneApp {
         if !launch.isUnitTestHost, let session {
             session.requestWidgetSnapshotRefresh()
         }
+        await followUpReplies(syncingFirst: true)
     }
 
     /// Awaits a direct widget snapshot refresh when the session is active,
@@ -1951,6 +1964,7 @@ final class PhoneApp {
         await start()
         guard !Task.isCancelled else { return }
         await session?.syncOnce(within: PhoneBackground.refreshBudget, readsZone: true)
+        await followUpReplies()
         await refreshWidgetSnapshotIfAllowed()
     }
 

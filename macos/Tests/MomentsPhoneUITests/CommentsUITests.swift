@@ -62,6 +62,15 @@ final class CommentsUITests: PhoneUITestCase {
         _ = expect("writing.back", "the photo is gone")
     }
 
+    func testACommentWrittenOfflineSaysItIsNotSynced() {
+        launch(scenario: "offline", open: "photo/D0017", language: "zh-Hans")
+        _ = expectScrolled("comments.row.demo-comment-2", "own reply in the thread is missing")
+        let marks: XCUIElementQuery = app.descendants(matching: .any).matching(identifier: "status.unsent")
+        XCTAssertTrue(marks.firstMatch.waitForExistence(timeout: timeout), "the unsent comment has no mark")
+        XCTAssertEqual(marks.firstMatch.label, "还没同步")
+        XCTAssertEqual(marks.count, 1, "only this person's unsent comment is marked")
+    }
+
     func testNotificationOpensWithFocusedReplyComposerAndSends() {
         launch(open: "memory/demo-memory-D0017-partner")
         _ = expect("writing.memory.opened", "photo page did not open for the notification memory")
