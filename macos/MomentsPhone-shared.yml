@@ -30,8 +30,10 @@ targets:
       - path: Sources/Moments/Design/WaitingLine.swift
       - path: Sources/Moments/Diagnostics/MomentsLog.swift
       - path: Sources/Moments/Diagnostics/SaveProblems.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmPage.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmPlayer.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmStage.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmStandInPlayer.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmVideo.swift
       - path: Sources/Moments/Export/MemoryBookCollector.swift
       - path: Sources/Moments/Export/MemoryBookExporter.swift
