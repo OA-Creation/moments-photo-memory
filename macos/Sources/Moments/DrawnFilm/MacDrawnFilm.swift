@@ -1,3 +1,4 @@
+// not-high-risk: the Mac's film page; keeps nothing
 import AppKit
 import MomentsCore
 import SwiftUI
