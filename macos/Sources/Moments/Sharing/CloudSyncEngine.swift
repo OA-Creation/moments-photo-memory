@@ -298,8 +298,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 SyncDeviceRegistry(file: state.deviceListFile, deviceID: id, appVersion: appVersion)
             }
             coordinator.formats = formats
-            // ``verifyOwnerExits()`` reads what is about to leave the share.
-            coordinator.readsBeforeRemoving = scope == .privateDatabase && kind == .partnerShared && !registration.phonePushOnly
+            coordinator.readsBeforeRemoving = CloudSyncEngine.readsRemovals(kind, scope, isPhone: registration.phonePushOnly)
 
             let partnerTripsBox = PartnerTripsBox()
             let sharedCatchUpGate = SharedCatchUpGate()
@@ -1844,6 +1843,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         sharedSlot.coordinator.zoneIsComplete = false
         writer.ownerRemovalScope = provider
         writer.refreshRemovals()
+        // The engine may fetch or read before the first catch-up.
+        if !sharedSlot.coordinator.authorizedZoneRemovals.isEmpty, let records = try? store.allRecordsWithoutPreviews() {
+            writer.noteWordsWrittenBefore(localRecords: records)
+        }
     }
 
     /// Owner-only iPhone explicit removal of chosen trips from `moments-shared` ONLY.
@@ -5253,6 +5256,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private var labBusy = false
+    var labLastFailure: String?
 
     func labPretendBusy(_ busy: Bool) {
         labBusy = busy
@@ -6362,6 +6366,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let targets = targetSlot.map { [$0] } ?? slots
         let pendingCount = targets.reduce(0) { $0 + $1.coordinator.pending.count }
         MomentsLog.error(.sharing, "sync-failed", error: error, count: pendingCount, file: file, line: line)
+        #if DEBUG
+        labNoteFailure(error)
+        #endif
         if let trouble = SyncTrouble.of(error) {
             let code = DiagnosticSanitizer.errorChain(of: error)
             let message = DiagnosticSanitizer.errorMessages(of: error)

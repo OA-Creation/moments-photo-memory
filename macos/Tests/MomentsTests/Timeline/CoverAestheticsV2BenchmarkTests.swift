@@ -537,7 +537,7 @@ final class CoverAestheticsV2BenchmarkTests: XCTestCase {
     // MARK: - V1-A6: PDF Cover Selection, CoverFocus, and Photo Capture TimeZone
 
     func testV1A6PDFExportPrefersChosenCoverAndFormatsPhotoCaptureTimeZone() async throws {
-        // Photo taken at 2026-05-05 12:00 UTC = 20:00 in UTC+8 (+480 min)
+        // Photo taken at 2026-05-05 12:00 UTC = 01:00 on May 6 in UTC+13 (+780 min)
         let moment = Date(timeIntervalSince1970: 1_777_982_400) // 2026-05-05 12:00:00 UTC
         let imgURL = tempFolder.appending(path: "cover.jpg")
         let img = makeSunsetLandscapeImage()
@@ -584,15 +584,15 @@ final class CoverAestheticsV2BenchmarkTests: XCTestCase {
             to: pdfURL,
             coverPhotoID: "p-chosen-cover",
             coverFocus: CoverFocus(x: 0.5, y: 0.2),
-            photoTimeZoneOffsets: ["p-first": 480, "p-chosen-cover": 480],
+            photoTimeZoneOffsets: ["p-first": 780, "p-chosen-cover": 780],
             progress: { _ in }
         )
         let pdf = try XCTUnwrap(PDFDocument(url: pdfURL))
         let fullText = try XCTUnwrap(pdf.string)
-        // 12:00 UTC in UTC+8 is 20:00 (8:00 PM) — verify it was NOT formatted as 12:00!
+        // The caption shows the day where the photo was taken, not the day in UTC.
         XCTAssertTrue(
-            fullText.contains("20:00") || fullText.contains("8:00"),
-            "V1-A6: PDF photo caption must format timestamp in photo's UTC+8 capture time zone, got: \(fullText)"
+            ["May 6 · Harbour", "6 May · Harbour", "6. Mai · Harbour", "5 月 6 日 · Harbour"].contains(where: fullText.contains),
+            "V1-A6: PDF photo caption must use the photo's own capture time zone, got: \(fullText)"
         )
         // Verify MemoryBookLayout placed "p-chosen-cover" as the cover piece on page 0.
         let layoutPages = MemoryBookLayout.pages(

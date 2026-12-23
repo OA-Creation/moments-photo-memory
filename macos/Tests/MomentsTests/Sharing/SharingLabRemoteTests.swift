@@ -189,7 +189,7 @@ final class SharingLabRemoteTests: XCTestCase {
     func testICloudStepsAreRefusedOutsideTheDevelopmentEnvironment() async throws {
         for environment in ["none", "production"] {
             let remote: SharingLabRemote = try makeRemote(environment: environment)
-            let ops: [String] = ["invite", "accept", "sync", "shareTrip", "unshareTrip", "stopSharing", "leave", "wipeCloud", "pretendStorageFull", "retryStorage", "pass", "pretendOffline", "refuseExit", "leavePrompt"]
+            let ops: [String] = ["invite", "accept", "sync", "shareTrip", "unshareTrip", "stopSharing", "leave", "wipeCloud", "pretendStorageFull", "retryStorage", "pass", "pretendOffline", "refuseExit", "leavePrompt", "unsent"]
             let args: [String: String] = ["account": "x", "trips": "t", "url": "https://example.invalid", "trip": "t", "full": "true", "offline": "true", "sendFirst": "true"]
             for op in ops {
                 do {
@@ -271,6 +271,19 @@ final class SharingLabRemoteTests: XCTestCase {
         XCTAssertEqual(off["exitProblem"], .null)
         let prompt: [String: SharingLabValue] = try await run(remote, "leavePrompt")
         XCTAssertEqual(prompt["unsent"], .int(0))
+        let unsent: [String: SharingLabValue] = try await run(remote, "unsent")
+        XCTAssertEqual(unsent["engines"], .array([]), "no engine runs: the script must not read this as all sent")
+    }
+
+    /// The log and the lab's report say which errors are inside a partial failure.
+    func testAPartialFailureNamesTheCodesInside() {
+        let gone = NSError(domain: "CKErrorDomain", code: 26)
+        let busy = NSError(domain: "CKErrorDomain", code: 6)
+        let partial = NSError(domain: "CKErrorDomain", code: 2, userInfo: ["CKPartialErrors": ["a": gone, "b": busy, "c": gone] as [AnyHashable: Any]])
+        let inner = CloudSyncEngine.labInnerFailures(of: partial)
+        XCTAssertEqual(inner.map(\.code), [26, 6])
+        XCTAssertEqual(inner.map(\.count), [2, 1])
+        XCTAssertTrue(CloudSyncEngine.labInnerFailures(of: gone).isEmpty)
     }
 
     /// The script reads why the last try to leave kept this Mac in the share.

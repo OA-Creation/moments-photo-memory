@@ -46,6 +46,7 @@ final class DrawnFilmPlayer {
     /// Counts what was asked for, so that an older answer changes nothing.
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private var reads = 0
+    @ObservationIgnored private var readsUnderWay = 0
     @ObservationIgnored private var rolling = 0
     @ObservationIgnored private var lastPicture: Task<CGImage?, Never>?
 
@@ -87,6 +88,8 @@ final class DrawnFilmPlayer {
     /// Reads the film again: a shot was added or drawn anew, or the style changed.
     func refresh() async {
         reads += 1
+        readsUnderWay += 1
+        defer { readsUnderWay -= 1 }
         let mine: Int = reads
         guard let new = await read(), mine == reads, new != reel else { return }
         if isPlaying, let now = await stage.now() { time = now }
@@ -108,7 +111,9 @@ final class DrawnFilmPlayer {
     /// One shot in small, in any style; they are drawn one after the other.
     func picture(part id: String, style: String, width: Int) async -> CGImage? {
         guard !Task.isCancelled else { return nil }
-        if reel == nil { await refresh() }
+        // All wait for one reading: each new one would put aside the one before, without end.
+        if reel == nil, readsUnderWay == 0 { await refresh() }
+        while reel == nil, readsUnderWay > 0, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
         let before: Task<CGImage?, Never>? = lastPicture
         let task = Task { () -> CGImage? in
             _ = await before?.value
@@ -118,6 +123,17 @@ final class DrawnFilmPlayer {
         }
         lastPicture = task
         return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    /// The film as it can be played now, as a temporary video file that is the
+    /// caller's to move or delete. Cancel the task to stop; no file is left then.
+    func saveVideo(progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
+        // Laid out from this very film: `timeline` lags behind while a change is read.
+        var latest: Reel? = reel
+        if latest == nil { latest = await read() }
+        try Task.checkCancellation()
+        guard let film = latest else { throw DrawnFilmFault(.missing) }
+        return try await DrawnFilmVideo.make(film, spans: laidOut(film).spans, progress: progress)
     }
 
     /// Ends the page and its process. Showing the film again starts anew, where it was.
@@ -133,11 +149,14 @@ final class DrawnFilmPlayer {
     // MARK: - Rolling
 
     private func layOut() {
-        guard let film = reel?.film else { return }
-        let out: [String] = film.segments.filter { segment in
-            reel?.codes[segment.id] == nil && segment.state == .ready || broken[segment.id] != nil && broken[segment.id] == segment.sha256
+        if let reel { timeline = laidOut(reel) }
+    }
+
+    private func laidOut(_ reel: Reel) -> DrawnFilmTimeline {
+        let out: [String] = reel.film.segments.filter { segment in
+            reel.codes[segment.id] == nil && segment.state == .ready || broken[segment.id] != nil && broken[segment.id] == segment.sha256
         }.map(\.id)
-        timeline = DrawnFilmTimeline(film, leavingOut: Set(out))
+        return DrawnFilmTimeline(reel.film, leavingOut: Set(out))
     }
 
     private func roll() {

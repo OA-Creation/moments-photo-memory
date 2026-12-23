@@ -116,6 +116,17 @@ final class MomentsVisualTourUITests: XCTestCase {
                         if find("capsule.seal.sheet", timeout: 5) != nil {
                             settle(0.6)
                             shot("03", "封进时光胶囊弹窗")
+                            if let chapter = find("capsule.seal.chapter", timeout: 4) {
+                                chapter.click()
+                                settle(0.4)
+                                shot("07", "关于哪个篇章 · 下拉菜单")
+                                find("capsule.chapter.option.journeyB", timeout: 4)?.click()
+                                settle(0.4)
+                                shot("08", "封进时光胶囊 · 选了篇章")
+                            } else {
+                                missing("07", "关于哪个篇章 · 下拉菜单", "封存页没有「关于哪个篇章」")
+                                missing("08", "封进时光胶囊 · 选了篇章", "封存页没有「关于哪个篇章」")
+                            }
                             escape()
                             settle(0.4)
                         } else {
@@ -517,6 +528,29 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("07", "大图：删除前确认", "大图没有垃圾桶")
         }
         escape()
+        finish()
+    }
+
+    /// The line under the chapter of a shared photo, and its explanation.
+    func test02bViewerAudience() {
+        begin("02b", "大图：谁看得到", arguments: ["-MomentsUITestPartnerSharedChapter", "journeyA", "-MomentsUITestPhotoAudience",
+                                               "-moments.people.partnerName", "Synthetic Kai"])
+        guard firstPhoto() != nil, let photo = find("library.photo.D0003", timeout: 25) else {
+            missing("01", "大图：谁看得到", "没有结伴篇章里的照片")
+            return finish()
+        }
+        photo.doubleClick()
+        if let line = find("viewer.audience") {
+            line.click()
+            if find("viewer.audience.openChapter") != nil {
+                settle(0.5)
+                shot("01", "大图：谁看得到")
+            } else {
+                missing("01", "大图：谁看得到", "点小字没有出说明")
+            }
+        } else {
+            missing("01", "大图：谁看得到", "篇章下面没有小字")
+        }
         finish()
     }
 

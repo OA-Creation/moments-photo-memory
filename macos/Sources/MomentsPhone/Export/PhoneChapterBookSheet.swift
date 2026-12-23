@@ -18,12 +18,10 @@ struct PhoneChapterBookSnapshot: Sendable {
         let counts = MemoryBookPlan.photoCounts(book.document, includePartner: options.includesPartnerWriting)
         let bounded = MemoryBookPlan.bounded(MemoryBookPlan.prepared(book.document, options: options), maxPhotos: maxPhotos)
         let prepared = bounded.document, coverID = preferredCover ?? prepared.photos.first?.id ?? ""
-        let input = MemoryBookLayout.Input(
-            document: prepared, strings: words, aspectRatios: book.sources.compactMapValues(\.aspectRatio),
-            coverPhotoID: coverID.isEmpty ? nil : coverID, madeWith: "",
-            photoTimeZoneOffsets: offsets, includesRouteMap: MemoryBookCollector.hasDistinctRoute(book.routeStops)
-        )
-        let pageCount = MemoryBookLayout.pages(input, metrics: MemoryBookPDF.metrics, measure: MemoryBookPDF.measure).count
+        let pageCount = ChapterBookPlan(
+            prepared, sources: book.sources, facts: book.facts, strings: words, coverPhotoID: coverID.isEmpty ? nil : coverID,
+            photoTimeZoneOffsets: offsets, includesRouteMap: MemoryBookCollector.hasDistinctRoute(book.routeStops), pageSize: .a4
+        ).pages.count
         let sampleDay = prepared.days.first, samplePhoto = sampleDay?.photos.first(where: \.hasMemory) ?? sampleDay?.photos.first
         let sampleLines = (samplePhoto?.memories ?? []).prefix(2).map { YearRecapPDFPreviewLine(author: words.author($0.isOwn), text: $0.text, isOwn: $0.isOwn) }
         return Self(
@@ -156,7 +154,7 @@ struct PhoneChapterBookSheet: View {
         runner.startPDF(fileName: chapter.name, initialProgress: MemoryBookProgress(done: 0, total: max(ready?.photos.count ?? 1, 1), dayLabel: chapter.name)) { destination, report in
             let prepared = ready ?? MemoryBookPlan.bounded(MemoryBookPlan.prepared(book.document, options: opts), maxPhotos: MemoryBookPlan.iOSMaxPhotos).document
             try Task.checkCancellation()
-            return try await MemoryBookExporter.export(prepared, sources: book.sources, format: .pdf, strings: words, to: destination, coverPhotoID: cover, coverFocus: focus, photoTimeZoneOffsets: offsets, routeStops: book.routeStops, imageLoader: loader, progress: report).url
+            return try await MemoryBookExporter.export(prepared, sources: book.sources, format: .pdf, strings: words, to: destination, coverPhotoID: cover, coverFocus: focus, photoTimeZoneOffsets: offsets, routeStops: book.routeStops, facts: book.facts, imageLoader: loader, progress: report).url
         }
     }
 }

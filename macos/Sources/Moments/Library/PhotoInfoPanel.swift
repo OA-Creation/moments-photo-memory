@@ -39,6 +39,8 @@ struct PhotoInfoPanel: View {
     /// SwiftData `@Query`s on Frame 0.
     @State private var trips: [Trip] = []
     @State private var people: [Person] = []
+    /// The photos with a copy in Daily, as of one state of the posts.
+    @State private var sentPhotos = DailySentPhotos.Answer()
     @State private var renameForMeRequest: PrivateChapterNamePolicy.SheetRequest?
 
     private var protectedPersonNames: [String] {
@@ -158,7 +160,18 @@ struct PhotoInfoPanel: View {
                     }
                 }
                 .entrance(1, active: entrance)
-                row(String(localized: "Chapter")) { tripField }
+                row(String(localized: "Chapter")) {
+                    tripField
+                    if let audience = MacPhotoAudience.resolve(
+                        photos: [item] + counterpartItems, sharing: sharing,
+                        sentPhotoIDs: sentPhotos.photoIDs(at: store.dailyMomentRevision)
+                    ) {
+                        PhotoAudienceRow(
+                            audience: audience, chapterName: item.trip.map(tripDisplayTitle),
+                            onOpenChapter: item.trip.map { trip in { selection.showTrip(trip.id) } }
+                        )
+                    }
+                }
                     .entrance(2, active: entrance)
                 if hasPeople {
                     row(String(localized: "People")) {
@@ -226,6 +239,8 @@ struct PhotoInfoPanel: View {
             }
             guard !Task.isCancelled else { return }
             trips = PhotoInfoPanelCache.loadTrips(in: modelContext, store: store)
+            let readAt: Int = store.dailyMomentRevision
+            sentPhotos = .init(ids: DailySentPhotos(defaults: .standard).photoIDs(in: ModelContext(modelContext.container)), revision: readAt)
             if !faces.isEmpty {
                 people = PhotoInfoPanelCache.loadPeople(in: modelContext, store: store)
             }
@@ -777,6 +792,7 @@ struct PhotoInfoPanel: View {
         hasher.combine(store.writtenTextRevision)
         hasher.combine(store.photoFaceRevision)
         hasher.combine(listRefreshToken)
+        hasher.combine(store.dailyMomentRevision)
         return hasher.finalize()
     }
 

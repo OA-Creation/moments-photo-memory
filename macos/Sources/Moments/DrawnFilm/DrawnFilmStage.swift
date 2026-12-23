@@ -126,6 +126,7 @@ final class DrawnFilmStage: NSObject {
             } catch {
                 let fault: DrawnFilmFault = (error as? DrawnFilmFault) ?? DrawnFilmFault(.engine, segment: id)
                 if fault.code != .engine || content == nil { return Check(fault: fault) }
+                if attempt == 2, error is NoPage { return Check(fault: fault) }
                 // Twice with a fresh process is no accident: it is the shot.
                 if attempt == 2 { return Check(fault: DrawnFilmFault(.tooHeavy, segment: id, detail: "the web process ended or stopped answering")) }
             }
@@ -159,7 +160,8 @@ final class DrawnFilmStage: NSObject {
     // MARK: - Asking the page
 
     private func ask(_ name: String, _ argument: [String: Any], about segment: String?, within seconds: Double? = 20) async throws -> Answer {
-        let web: WKWebView = try await page()
+        let web: WKWebView
+        do { web = try await page() } catch { throw NoPage() }
         return try await ask(web, name, argument, about: segment, within: seconds)
     }
 

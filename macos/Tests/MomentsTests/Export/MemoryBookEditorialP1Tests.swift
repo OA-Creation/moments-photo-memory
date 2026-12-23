@@ -236,21 +236,15 @@ final class MemoryBookEditorialP1Tests: XCTestCase {
             ),
             options: MemoryBookOptions()
         )
-        let metrics = MemoryBookLayoutMetrics.a4
-        let layoutPages = MemoryBookLayout.pages(
-            MemoryBookLayout.Input(
-                document: doc,
-                strings: Self.testStrings,
-                aspectRatios: ["route-p1": 1.5],
-                coverPhotoID: "route-p1",
-                madeWith: "Made with Moments",
-                includesRouteMap: true
-            ),
-            metrics: metrics,
-            measure: Self.measure
+        let plan = ChapterBookPlan(
+            doc, sources: ["route-p1": source], facts: ChapterBookFacts(), strings: Self.testStrings, coverPhotoID: "route-p1",
+            photoTimeZoneOffsets: [:], includesRouteMap: true, pageSize: .a4
         )
-        // Page 0 (recto): cover, Page 1 (verso): route map frontispiece + chapter memory, Page 2 (recto): Day 1.
-        XCTAssertEqual(layoutPages.count, 3)
+        let layoutPages = plan.pages
+        // The cover; the map and the chapter's memory together; then Day 1: its words on the left, its photo on the right.
+        XCTAssertEqual(layoutPages.count, 5)
+        XCTAssertTrue(layoutPages[2].text.contains("Packing light for the ridge."))
+        XCTAssertTrue(layoutPages[3].text.contains("Day 1") && layoutPages[3].text.contains("First morning by the bay."))
         XCTAssertTrue(layoutPages[1].pieces.contains {
             if case .routeMap = $0.content { return true }
             return false
@@ -270,7 +264,7 @@ final class MemoryBookEditorialP1Tests: XCTestCase {
             progress: { _ in }
         )
         let pdf = try XCTUnwrap(PDFDocument(url: destination))
-        XCTAssertEqual(pdf.pageCount, 3)
+        XCTAssertEqual(pdf.pageCount, 5)
         let text = try XCTUnwrap(pdf.string)
         XCTAssertTrue(text.contains("Harbour Bay"))
         XCTAssertTrue(text.contains("Pine Ridge"))

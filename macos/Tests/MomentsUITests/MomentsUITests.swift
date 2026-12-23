@@ -889,6 +889,48 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(tripMemory.exists, "Closing the memory book sheet left the chapter")
     }
 
+    /// The chapter's whole book beside its settings, in the small window.
+    func testChapterShowsItsWholeMemoryBook() {
+        let app = launch(language: "zh-Hans", smallWindow: true, extraArguments: [
+            "-MomentsAlbumPreview", "YES",
+            "-moments.people.myName", "小禾",
+            "-moments.people.partnerName", "阿远",
+        ])
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
+        card.click()
+        let more = element(in: app, identifier: "trips.more")
+        XCTAssertTrue(more.waitForExistence(timeout: launchTimeout))
+        more.click()
+        let item = app.menuItems.matching(NSPredicate(format: "identifier == %@", "trips.exportBook")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: launchTimeout))
+        item.click()
+
+        let sheet = element(in: app, identifier: "memoryBook.sheet")
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout))
+        let next = element(in: app, identifier: "recapPDF.nextPage")
+        XCTAssertTrue(next.waitForExistence(timeout: launchTimeout), "The book was not laid out")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(sheet.frame), "The sheet spills outside the small window")
+        XCTAssertTrue(element(in: app, identifier: "memoryBook.pageSize").exists)
+        XCTAssertTrue(element(in: app, identifier: "memoryBook.names").exists)
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, named: "chapter-book-cover-zh")
+        // The pages after the cover, then the first one that can be changed.
+        let page = element(in: app, identifier: "recapPDF.page")
+        for _ in 0..<3 where !page.exists { next.click() }
+        XCTAssertTrue(page.waitForExistence(timeout: launchTimeout))
+        capture(app, named: "chapter-book-day-zh")
+        page.click()
+        XCTAssertTrue(element(in: app, identifier: "recapPDF.restorePage").waitForExistence(timeout: launchTimeout))
+        capture(app, named: "chapter-book-page-zh")
+        element(in: app, identifier: "recapPDF.pageDone").click()
+        XCTAssertTrue(element(in: app, identifier: "memoryBook.format").waitForExistence(timeout: launchTimeout))
+        element(in: app, identifier: "memoryBook.cancel").click()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: sheet)
+        waitForExpectations(timeout: launchTimeout)
+    }
+
     /// Two clicks closer together than the double-click interval are a double click.
     private func pauseLongerThanADoubleClick() {
         RunLoop.current.run(until: Date().addingTimeInterval(NSEvent.doubleClickInterval + 0.3))
