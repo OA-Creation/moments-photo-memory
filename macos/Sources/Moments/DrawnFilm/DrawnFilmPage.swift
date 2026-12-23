@@ -1,3 +1,4 @@
+// not-high-risk: a page's state in memory; its videos are temporary files, handed to the person or deleted
 import MomentsCore
 import Observation
 import SwiftUI
