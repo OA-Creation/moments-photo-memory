@@ -642,8 +642,8 @@ struct AISettingsSections: View {
                 modelFetchState = .idle
                 if !models.isEmpty {
                     manualModelEntry = false
-                    if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let first = models.first {
-                        model = first.id
+                    if let first = AISettings.modelToFillIn(from: models, model: model, address: baseURL) {
+                        model = first
                         markEdited(.model)
                         AISettings.syncMetadataToKeychain(
                             address: baseURL,
@@ -694,6 +694,8 @@ struct AISettingsSections: View {
     /// an old Anthropic setup could not be moved over yet.
     private func markEdited(_ field: AIKeyGuard.Field, toAnotherHost: Bool = false) {
         edits.changed(field, toAnotherHost: toAnotherHost)
+        // No model to fill in: a new key for a new address is all there is.
+        if field == .key, AISettings.isFilledIn(address: baseURL, model: "", key: apiKey) { edits.changed(.model) }
         // A switch not checked yet (its row out of sight) is settled too:
         // the fields say when.
         seenSetup = "\(enabled)|\(engineRaw)"
@@ -888,8 +890,7 @@ struct AISettingsSections: View {
     /// The address, the model and the key all there, and an address the
     /// test will try.
     private var setupFilledIn: Bool {
-        [baseURL, model, apiKey].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            && Self.looksLikeAddress(baseURL)
+        AISettings.isFilledIn(address: baseURL, model: model, key: apiKey) && Self.looksLikeAddress(baseURL)
     }
 
     private func startTest() {
