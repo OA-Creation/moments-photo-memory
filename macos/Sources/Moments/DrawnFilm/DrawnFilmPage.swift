@@ -52,6 +52,11 @@ final class DrawnFilmPage {
         case failed
     }
 
+    struct Handout: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
     let chapterID: String
     let picture: AnyView
     private let maker: any DrawnFilmMaking
@@ -64,6 +69,13 @@ final class DrawnFilmPage {
     var wish = ""
     private(set) var saving: Saving = .idle
     var isSaving: Bool { if case .working = saving { true } else { false } }
+    /// A finished video for the page on screen to offer: it answers with
+    /// `handedOut`, and the file is gone after that.
+    private(set) var handout: Handout?
+    @ObservationIgnored private var answer: CheckedContinuation<Bool?, Never>?
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// Counts up when the film changes, so a video of the old one is dropped.
+    @ObservationIgnored private var saveNumber = 0
     /// The page is on screen; a video that is ready later is not handed out.
     @ObservationIgnored private(set) var isShowing = false
     /// The parts of the change going on, to show them once they are ready.
@@ -96,19 +108,19 @@ final class DrawnFilmPage {
     }
 
     func start() {
-        saving = .idle
+        dropVideo()
         maker.start(chapterID)
     }
 
-    func resume() { maker.resume(chapterID) }
+    func resume() { dropVideo(); maker.resume(chapterID) }
     func stop() { maker.stop(chapterID) }
-    func redraw(_ part: String) { maker.redraw(chapterID, part: part) }
-    func undo() { maker.undoRevision(chapterID); saving = .idle }
+    func redraw(_ part: String) { dropVideo(); maker.redraw(chapterID, part: part) }
+    func undo() { dropVideo(); maker.undoRevision(chapterID) }
 
     func setStyle(_ id: String) {
         guard id != status.style else { return }
+        dropVideo()
         maker.setStyle(chapterID, to: id)
-        saving = .idle
     }
 
     var canSendWish: Bool {
@@ -117,15 +129,17 @@ final class DrawnFilmPage {
 
     func sendWish() {
         guard canSendWish else { return }
+        dropVideo()
         maker.revise(chapterID, saying: wish.trimmingCharacters(in: .whitespacesAndNewlines))
         wish = ""
-        saving = .idle
     }
 
     // MARK: Watching
 
     func appear(reduceMotion: Bool) {
         isShowing = true
+        // A change that ended while the page was closed is not jumped to later.
+        if case .revising(let ids) = status.phase { changed = Set(ids) } else { changed = [] }
         comeBack()
         if canPlay, !reduceMotion, status.phase == .done { player.play() }
     }
@@ -138,6 +152,7 @@ final class DrawnFilmPage {
 
     func leave() {
         isShowing = false
+        handedOut(nil)
         player.pause()
     }
 
@@ -153,7 +168,7 @@ final class DrawnFilmPage {
             player.seek(to: 0)
             if !reduceMotion { player.play() }
         }
-        if new.phase == .done, !changed.isEmpty {
+        if case .revising = old.phase, new.phase == .done, !changed.isEmpty {
             if let first = new.parts.first(where: { changed.contains($0.id) }) {
                 show(first.id)
                 if !reduceMotion { player.play() }
@@ -180,24 +195,72 @@ final class DrawnFilmPage {
 
     // MARK: Saving
 
-    /// Makes the video, then hands it to `keep`, which puts it where the
-    /// person wants it and answers whether it did (nil: they changed their mind).
-    func save(keep: @escaping @MainActor (URL) async throws -> Bool?) async {
-        guard !isSaving, screen?.canSave == true else { return }
+    /// Makes the video and hands it to the page on screen, under the
+    /// chapter's name. A change to the film drops the video being made.
+    @discardableResult
+    func save(title: String) -> Task<Void, Never>? {
+        guard !isSaving, screen?.canSave == true else { return nil }
+        saveNumber += 1
         saving = .working(0)
+        let number: Int = saveNumber
+        let before: Task<Void, Never>? = saveTask
+        let task = Task {
+            await before?.value
+            await makeVideo(number, title: title)
+        }
+        saveTask = task
+        return task
+    }
+
+    /// How the handing out went: kept, failed, or (nil) they changed their mind.
+    func handedOut(_ kept: Bool?) {
+        guard let answer else { return }
+        self.answer = nil
+        handout = nil
+        answer.resume(returning: kept)
+    }
+
+    private func dropVideo() {
+        saveNumber += 1
+        saveTask?.cancel()
+        handedOut(nil)
+        saving = .idle
+    }
+
+    private func makeVideo(_ number: Int, title: String) async {
+        guard number == saveNumber else { return }
+        var ended: Saving = .idle
         do {
             let file: URL = try await player.saveVideo { [weak self] (share: Double) in
-                self?.saving = .working(share)
+                guard let self, number == self.saveNumber, self.isSaving else { return }
+                self.saving = .working(share)
             }
             defer { try? FileManager.default.removeItem(at: file) }
-            switch try await keep(file) {
-            case true?: saving = .saved
-            case false?: saving = .failed
-            case nil: saving = .idle
+            if number == saveNumber, isShowing {
+                let named: URL = try Self.named(file, title: title)
+                defer { try? FileManager.default.removeItem(at: named.deletingLastPathComponent()) }
+                let kept: Bool? = await withCheckedContinuation { (answer: CheckedContinuation<Bool?, Never>) in
+                    self.answer = answer
+                    handout = Handout(url: named)
+                }
+                if let kept { ended = kept ? .saved : .failed }
             }
         } catch {
+            guard number == saveNumber else { return }
             MomentsLog.error(.trips, "drawn-film-save-failed", error: error)
-            saving = .failed
+            ended = .failed
         }
+        if number == saveNumber { saving = ended }
+    }
+
+    /// The video under the chapter's own name, for the file the person keeps.
+    static func named(_ file: URL, title: String) throws -> URL {
+        let bad = CharacterSet(charactersIn: "/:\\").union(.controlCharacters)
+        let name: String = title.components(separatedBy: bad).joined(separator: "-").trimmingCharacters(in: .whitespaces)
+        let folder: URL = file.deletingLastPathComponent().appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let named: URL = folder.appending(path: name.isEmpty ? "Moments.mp4" : "\(name.prefix(80)).mp4")
+        try FileManager.default.moveItem(at: file, to: named)
+        return named
     }
 }
