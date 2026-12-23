@@ -123,6 +123,11 @@ final class ChapterFlightTogetherTests: XCTestCase {
             let closed: () -> Void = { shelf.openTripID = nil }
             flight.close(tripID, reduceMotion: false, animation: nil, plainly: closed, closed)
         }
+        /// Whether a click below the cover, where the open page lies, goes to it.
+        func takesClicks(_ id: String) -> Bool {
+            guard let page: NSScrollView = flight.pageScrollView(of: id) else { return false }
+            return window.contentView?.hitTest(NSPoint(x: 480, y: 200))?.isDescendant(of: page) ?? false
+        }
         func checkAtRest(_ id: String, _ when: String) throws {
             XCTAssertNil(flight.shot, "The page did not land \(when)")
             let page: NSScrollView = try XCTUnwrap(flight.pageScrollView(of: id), "No page \(when)")
@@ -140,8 +145,14 @@ final class ChapterFlightTogetherTests: XCTestCase {
         XCTAssertNil(flight.shot, "The page did not land")
         XCTAssertNil(flight.shownPageScale(tripID), "The page is still animated at rest")
 
+        XCTAssertTrue(takesClicks(tripID), "The open page takes no clicks")
         close()
-        check(watch(flight, in: window, until: { flight.shot == nil }), "closing")
+        var tookClicks: Bool = false
+        check(watch(flight, in: window, until: {
+            if (flight.shownPageScale(self.tripID) ?? 1) < 0.98, takesClicks(self.tripID) { tookClicks = true }
+            return flight.shot == nil
+        }), "closing")
+        XCTAssertFalse(tookClicks, "The page on its way out takes the shelf's clicks")
         // The page is kept a moment longer; its paper would hide the shelf.
         XCTAssertNil(flight.shot, "The page did not go back into its card")
         XCTAssertFalse(flight.showsOwnPaper(tripID), "The closed page covers the shelf with its paper")
@@ -167,6 +178,9 @@ final class ChapterFlightTogetherTests: XCTestCase {
         check(watch(flight, in: window, until: { flight.shot == nil }), "opening again on the way back")
         try checkAtRest(tripID, "after opening again on the way back")
         XCTAssertTrue(flight.showsOwnPaper(tripID), "The page opened again has no paper")
+        pump(window, seconds: 0.1)
+        XCTAssertTrue(takesClicks(tripID), "The page opened again takes no clicks")
+        try checkAtRest(tripID, "once it takes clicks again")
 
         // Another chapter's card clicked while this one closes.
         close()

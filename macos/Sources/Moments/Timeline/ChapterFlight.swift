@@ -86,7 +86,9 @@ final class ChapterFlight {
     /// Chapters whose page went back into its card, until they are opened
     /// again. SwiftUI keeps such a page a moment longer than the flight and
     /// still updates it: it must neither show its own paper, which would
-    /// cover the shelf, nor take the shelf's clicks.
+    /// cover the shelf, nor take the shelf's clicks. Changed only while the
+    /// page stands still: SwiftUI gives a page that stops or starts taking
+    /// clicks a new parent view, which must not happen under an animation.
     private(set) var left: Set<String> = []
     /// The chapter whose cover is under the window's title bar just now: the
     /// bar is then see-through and its buttons float on the photo. Scrolled
@@ -504,7 +506,6 @@ final class ChapterFlight {
         if isClosing(tripID) {
             // Clicked again on its way back: it opens from where it is.
             isTurned.toggle()
-            left.remove(tripID)
             Self.note("close:turned")
             expireLater()
             closesPlainly = nil
@@ -542,7 +543,6 @@ final class ChapterFlight {
             Self.note("open:turned \(Int((current(tripID).progress * 100).rounded()))")
             expireLater()
             play(tripID, to: 0, step: .close)
-            left.insert(tripID)
             withAnimation(Self.lingering(.close), change)
             return
         }
@@ -550,11 +550,11 @@ final class ChapterFlight {
             // The page gives its paper and photo to the flight in this
             // update and leaves in the next.
             closesPlainly = plainly
+            left.insert(tripID)
             whenStageIsUp { flight in
                 guard flight.isClosing(tripID), flight.closesPlainly != nil else { return }
                 flight.closesPlainly = nil
                 flight.play(tripID, to: 0, step: .close)
-                flight.left.insert(tripID)
                 withAnimation(Self.lingering(.close), change)
             }
             return
@@ -588,8 +588,8 @@ final class ChapterFlight {
     /// on its way out and is used again is an ordinary page.
     func opened(_ tripID: String) {
         if isOpening(tripID) { return }
-        left.remove(tripID)
         cancel()
+        left.remove(tripID)
         pages[tripID]?.rest()
         legs[tripID] = nil
     }
@@ -616,6 +616,8 @@ final class ChapterFlight {
             if arriving == tripID { cancel() }
             return
         }
+        // The same page, only given a new parent view: its animation goes on.
+        if arriving != tripID, pages[tripID]?.scrollView === scrollView { return }
         scrollView.wantsLayer = true
         // SwiftUI may show this chapter in the page another one is leaving.
         for (other, page) in pages where page.scrollView == nil || page.scrollView === scrollView {
@@ -850,6 +852,14 @@ final class ChapterFlight {
         // Not started yet: nothing keeps the page out of sight any more.
         if let arriving { pages[arriving]?.rest() }
         arriving = nil
+        if let shot {
+            // Open again, or never on its way: the page stays or closes plainly.
+            if heading == .open || closesPlainly != nil {
+                left.remove(shot.tripID)
+            } else {
+                left.insert(shot.tripID)
+            }
+        }
         isTurned = false
         shot = nil
         hiddenPrints = nil
