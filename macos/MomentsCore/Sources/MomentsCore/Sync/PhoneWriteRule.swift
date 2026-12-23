@@ -18,7 +18,11 @@ import Foundation
 ///   person's (an edit), or, in the shared zone, when the zone holds what the sharing rules hang it
 ///   off, or will once this phone's queued saves are sent
 ///   (``maySend(_:in:)``): a memory on a shared photo, a comment on a
-///   shared memory, a note about a shared chapter, day or place.
+///   shared memory, a note about a shared chapter, day or place. This
+///   person's own photo counts only while it is in a shared chapter on this
+///   phone too: moved to a private one, it may still be in the zone until a
+///   Mac takes it out, and words written meanwhile stay out
+///   (``leavesTheShare(_:in:)``).
 /// - It deletes from a zone only what its person deleted by hand, with the
 ///   earlier versions SwiftData deletes with a memory
 ///   (``deletionsToSend(_:in:)``): their own record that the zone holds,
@@ -324,7 +328,11 @@ public struct PhoneWriteRule {
             }
             return true
         }
-        if let held = zoneCopy.zoneRecord(for: record.key) { return isPhoneEditable(held) }
+        if let held = zoneCopy.zoneRecord(for: record.key) {
+            guard isPhoneEditable(held) else { return false }
+            if case .shared = zone { return !leavesTheShare(record, in: zoneCopy) }
+            return true
+        }
         switch zone {
         case .own(let belongs):
             return belongs(record)
@@ -341,7 +349,7 @@ public struct PhoneWriteRule {
                 || record.type == .wishlistPlace {
                 return true
             }
-            return restsOnSharedRecord(record, in: zoneCopy)
+            return restsOnSharedRecord(record, in: zoneCopy) && !leavesTheShare(record, in: zoneCopy)
         case .circle(let circleID, let belongs):
             guard isPhoneDailyWrite(record) else { return false }
             switch record.type {
@@ -440,6 +448,64 @@ public struct PhoneWriteRule {
         }
     }
 
+    /// Whether `record` rests on a photo of this person's that is private on
+    /// this phone while the zone still holds it. The own zone can bring a
+    /// move here before a Mac has taken the photo out of the shared zone, and
+    /// a chapter can leave the zone before the invited person's Mac takes
+    /// their photos in it out, so the zone's copy alone does not say that a
+    /// photo is shared. New words
+    /// and edits wait on the phone (and in the own zone); a catch-up sends
+    /// them once the photo is in a shared chapter again. Deletions still go
+    /// out.
+    ///
+    /// Words about a day or a place wait when every photo that keeps that
+    /// day or place in the zone is such a photo.
+    private func leavesTheShare(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
+        func allLeave(_ photos: [SyncRecordKey]?) -> Bool {
+            guard let photos, !photos.isEmpty else { return false }
+            return photos.allSatisfy { photoLeavesTheShare($0, in: zoneCopy) }
+        }
+        func ref(_ field: String) -> String? { record.fields[field]?.stringValue }
+        let source = ref("sourceNoteID").map { SyncRecordKey(.photoNote, $0) }
+        let sourceLeaves = source.map { anchorLeavesTheShare($0, in: zoneCopy) } ?? false
+        switch record.type {
+        case .collectionMemory:
+            switch ref("scopeRaw") {
+            case "trip": return false
+            case "day":
+                return allLeave(ref("scopeKey").flatMap { zoneCopy.zonePhotoIndex().byDay[$0] })
+            default:
+                return sourceLeaves
+            }
+        case .placeNote:
+            // Shared through its place or through the note it was taken from.
+            if let source, !sourceLeaves, zoneCopy.isInZone(source) || zoneCopy.isQueuedToSave(source) { return false }
+            guard let photos = ref("placeKey").flatMap({ zoneCopy.zonePhotoIndex().byPlaceNoteKey[$0] }) else { return sourceLeaves }
+            return allLeave(photos)
+        case .placeOverride where ref("mediaID") == nil:
+            return allLeave(ref("placeID").flatMap { zoneCopy.zonePhotoIndex().byPlaceID[$0] })
+        default:
+            return restsOn(record).contains { anchorLeavesTheShare($0, in: zoneCopy) }
+        }
+    }
+
+    private func anchorLeavesTheShare(_ key: SyncRecordKey, in zoneCopy: SyncZoneCopy) -> Bool {
+        if key.type == .mediaItem { return photoLeavesTheShare(key, in: zoneCopy) }
+        guard let anchor = zoneCopy.localRecord(for: key) ?? zoneCopy.zoneRecord(for: key) else { return false }
+        return leavesTheShare(anchor, in: zoneCopy)
+    }
+
+    private func photoLeavesTheShare(_ key: SyncRecordKey, in zoneCopy: SyncZoneCopy) -> Bool {
+        guard let photo = zoneCopy.localRecord(for: key),
+              accounts.role(of: photo.fields["ownerAccountID"]?.stringValue) == .me else { return false }
+        // The photo can be gone from the zone before the words on it are.
+        if let held = zoneCopy.zoneRecord(for: key),
+           accounts.role(of: held.fields["ownerAccountID"]?.stringValue) != .me { return false }
+        guard let tripID = photo.fields["tripID"]?.stringValue, !zoneCopy.isLeavingZone(tripID: tripID) else { return true }
+        let tripKey = SyncRecordKey(.trip, tripID)
+        return !zoneCopy.isInZone(tripKey) && !isAllowedQueuedSharedParent(tripKey, in: zoneCopy)
+    }
+
     private func restsOnSharedRecord(_ record: SyncRecord, in zoneCopy: SyncZoneCopy) -> Bool {
         func there(_ key: SyncRecordKey) -> Bool {
             if zoneCopy.isInZone(key) { return true }
@@ -475,6 +541,34 @@ public struct PhoneWriteRule {
     }
 }
 
+/// The zone's photos by what they keep in the zone with them.
+public struct ZonePhotoIndex {
+    /// By `localDayKey`.
+    public var byDay: [String: [SyncRecordKey]] = [:]
+    /// By the photo's place and every place that one lies in.
+    public var byPlaceID: [String: [SyncRecordKey]] = [:]
+    /// The same places, as place notes name them.
+    public var byPlaceNoteKey: [String: [SyncRecordKey]] = [:]
+
+    public init() {}
+
+    init(photos: [SyncRecord], places: [SyncRecord]) {
+        let placeByKey = Dictionary(places.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        for photo in photos {
+            if let day = photo.fields["localDayKey"]?.stringValue { byDay[day, default: []].append(photo.key) }
+            let chain = PhoneWriteRule.placeChain(startingAt: photo.fields["placeID"]?.stringValue) { placeByKey[$0] }
+            var names = Set<String>()
+            for id in chain {
+                byPlaceID[id, default: []].append(photo.key)
+                if let name = placeByKey[SyncRecordKey(.place, id)]?.fields["name"]?.stringValue {
+                    names.insert(SharingScopeResolver.placeNoteKey(name))
+                }
+            }
+            for name in names { byPlaceNoteKey[name, default: []].append(photo.key) }
+        }
+    }
+}
+
 /// A zone as one device last fetched it: what the rules ask about it.
 public protocol SyncZoneCopy: AnyObject {
     func isInZone(_ key: SyncRecordKey) -> Bool
@@ -487,12 +581,20 @@ public protocol SyncZoneCopy: AnyObject {
     /// The zone's places, as place notes name them
     /// (``SharingScopeResolver/placeNoteKey(_:)``).
     func zonePlaceNoteKeys() -> Set<String>
+    func zonePhotoIndex() -> ZonePhotoIndex
+    /// This device's own copy of a record, which can be ahead of the zone's.
+    func localRecord(for key: SyncRecordKey) -> SyncRecord?
+    /// A trip its owner stopped sharing that the zone may still hold.
+    func isLeavingZone(tripID: String) -> Bool
     func queuedRecord(for key: SyncRecordKey) -> SyncRecord?
     func queuedSaveRecords() -> [SyncRecord]
     func isPassAllowedLibraryKey(_ key: SyncRecordKey) -> Bool
 }
 
 public extension SyncZoneCopy {
+    func zonePhotoIndex() -> ZonePhotoIndex { ZonePhotoIndex() }
+    func localRecord(for key: SyncRecordKey) -> SyncRecord? { nil }
+    func isLeavingZone(tripID: String) -> Bool { false }
     func queuedRecord(for key: SyncRecordKey) -> SyncRecord? { nil }
     func queuedSaveRecords() -> [SyncRecord] { [] }
     func isPassAllowedLibraryKey(_ key: SyncRecordKey) -> Bool { false }
@@ -514,6 +616,13 @@ extension SyncCoordinator: SyncZoneCopy {
     public func zonePlaceNoteKeys() -> Set<String> {
         Set(zoneRecords(of: .place).compactMap { $0.fields["name"]?.stringValue.map(SharingScopeResolver.placeNoteKey) })
     }
+
+    public func zonePhotoIndex() -> ZonePhotoIndex {
+        ZonePhotoIndex(photos: zoneRecords(of: .mediaItem), places: zoneRecords(of: .place))
+    }
+
+    public func localRecord(for key: SyncRecordKey) -> SyncRecord? { local.record(for: key) }
+    public func isLeavingZone(tripID: String) -> Bool { removalWriter?.isRemoving(tripID: tripID) ?? false }
 
     public func queuedRecord(for key: SyncRecordKey) -> SyncRecord? { pending.hasPendingSave(key) ? local.record(for: key) : nil }
     public func queuedSaveRecords() -> [SyncRecord] { isPhoneMode ? pending.keys(for: .save).compactMap { local.record(for: $0) } : [] }
@@ -696,6 +805,18 @@ public final class PhoneSyncWriter {
                 }
                 coordinator.localRecordChanged(record.key)
             }
+        }
+    }
+
+    /// At launch, before anything is fetched or read: words on a photo whose
+    /// removal is still queued, written before the app was closed. A move of
+    /// the photo that arrives before the first ``catchUp(localRecords:)``
+    /// must not take them into the share.
+    public func noteWordsWrittenBefore(localRecords: [SyncRecord]) {
+        guard !coordinator.authorizedZoneRemovals.isEmpty else { return }
+        for record in localRecords where record.type.spaces.contains(coordinator.space)
+            && rule.isOwnWords(record) && !coordinator.isInZone(record.key) {
+            coordinator.notePrivateWords(record)
         }
     }
 
@@ -1189,6 +1310,7 @@ private final class PassZoneView: SyncZoneCopy {
     private let allowedLibraryKeys: Set<SyncRecordKey>
     private lazy var days: Set<String> = coordinator.zoneDayKeys()
     private lazy var places: Set<String> = coordinator.zonePlaceNoteKeys()
+    private lazy var photos: ZonePhotoIndex = coordinator.zonePhotoIndex()
 
     init(_ coordinator: SyncCoordinator, allowedLibraryKeys: Set<SyncRecordKey> = []) {
         self.coordinator = coordinator
@@ -1200,6 +1322,9 @@ private final class PassZoneView: SyncZoneCopy {
     func isQueuedToSave(_ key: SyncRecordKey) -> Bool { coordinator.isQueuedToSave(key) }
     func zoneDayKeys() -> Set<String> { days }
     func zonePlaceNoteKeys() -> Set<String> { places }
+    func zonePhotoIndex() -> ZonePhotoIndex { photos }
+    func localRecord(for key: SyncRecordKey) -> SyncRecord? { coordinator.localRecord(for: key) }
+    func isLeavingZone(tripID: String) -> Bool { coordinator.isLeavingZone(tripID: tripID) }
     func queuedRecord(for key: SyncRecordKey) -> SyncRecord? { coordinator.queuedRecord(for: key) }
     func queuedSaveRecords() -> [SyncRecord] { coordinator.queuedSaveRecords() }
     func isPassAllowedLibraryKey(_ key: SyncRecordKey) -> Bool { allowedLibraryKeys.contains(key) }

@@ -136,8 +136,9 @@ struct ChapterReadPage: View {
         _isResolvingSearchMatch = State(initialValue: normalized != nil)
     }
     @State private var scrollTracker = ChapterScrollTracker()
+    /// Going to a day picked on the route; a finger on the page ends it.
+    @State private var dayJump: Task<Void, Never>?
     @State private var windowMetrics: ChapterReadWindowMetrics = ChapterReadWindowMetrics.current()
-    @State private var bodyShown = false
     @State private var expandedStackIDs: Set<String> = []
     @State private var editingCollectionMemory: ChapterCollectionMemoryTarget?
     @State private var renamingTarget: ChapterRenameTarget?
@@ -151,6 +152,44 @@ struct ChapterReadPage: View {
     @State private var isShowingMemoryBook = false
 
     private let scrollSpaceName = "chapter.read.scroll"
+
+    /// Scrolls until the day's heading lies just below the bar at the top. The
+    /// days in between are laid out only as they come by, so the first try can
+    /// stop short or go too far; what is off is then set right.
+    private func jump(toDay dayID: String, with proxy: ScrollViewProxy, safeTop: Double, containerHeight: Double) {
+        let anchorID: String = PhoneChapterRoutePolicy.dayAnchorID(dayID)
+        let anchor: UnitPoint = PhoneChapterRoutePolicy.dayJumpAnchor(safeTop: safeTop, containerHeight: containerHeight)
+        let target: Double = Double(anchor.y) * containerHeight
+        dayJump?.cancel()
+        dayJump = Task { @MainActor in
+            var isLaidOut: Bool = scrollTracker.dayPositions[dayID] != nil
+            var hasMoved: Bool = false
+            for _ in 0..<3 {
+                let wentToDay: Bool = !isLaidOut
+                if wentToDay {
+                    // Only the day itself can be found before it is laid out;
+                    // its heading's anchor comes with it.
+                    proxy.scrollTo(dayID, anchor: .top)
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                guard !Task.isCancelled else { return }
+                let before: Double? = scrollTracker.dayPositions[dayID]
+                withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { proxy.scrollTo(anchorID, anchor: anchor) }
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled else { return }
+                let after: Double? = scrollTracker.dayPositions[dayID]
+                // Nothing moved: the position is from an earlier visit, even
+                // if it is the right one, and the day has been put away since.
+                if let after, wentToDay || after != before, abs(after - target) < 24 { return }
+                if after != before { hasMoved = true }
+                // At rest on the page after moving, it is as near as it gets,
+                // with large text or the keyboard up: going to the day again
+                // would only throw the page up and back.
+                let isOnPage: Bool = after.map { (minY: Double) -> Bool in minY >= 0 && minY <= containerHeight } ?? false
+                isLaidOut = after != before || (hasMoved && isOnPage)
+            }
+        }
+    }
 
     var body: some View {
         Group {
@@ -393,17 +432,7 @@ struct ChapterReadPage: View {
 
                         if !visibleDays.isEmpty {
                             PhoneChapterRouteSection(chapter: chapter, visibleDays: visibleDays, shelfRevision: shelf.revision, calendar: calendar) { (dayID: String) in
-                                let anchorID = PhoneChapterRoutePolicy.dayAnchorID(dayID)
-                                let jumpAnchor = PhoneChapterRoutePolicy.dayJumpAnchor(safeTop: safeTop, containerHeight: containerHeight)
-                                if scrollTracker.dayPositions[dayID] != nil {
-                                    withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: jumpAnchor) }
-                                } else {
-                                    scrollProxy.scrollTo(dayID, anchor: .center)
-                                    Task { @MainActor in
-                                        try? await Task.sleep(for: .milliseconds(50))
-                                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: jumpAnchor) }
-                                    }
-                                }
+                                jump(toDay: dayID, with: scrollProxy, safeTop: safeTop, containerHeight: containerHeight)
                             }
                         }
 
@@ -501,12 +530,14 @@ struct ChapterReadPage: View {
                     .padding(.horizontal, PhoneMetrics.screenInset)
                     .padding(.top, 20)
                     .padding(.bottom, 48)
-                    .opacity(bodyShown ? 1 : 0)
-                    .offset(y: bodyShown || reduceMotion ? 0 : CGFloat(MotionTiming.chapterBodyRise))
                 }
             }
             .scrollDismissesKeyboard(.interactively)
             .coordinateSpace(name: scrollSpaceName)
+            .onScrollPhaseChange { (_: ScrollPhase, phase: ScrollPhase) in
+                if phase == .tracking || phase == .interacting { dayJump?.cancel() }
+            }
+            .onDisappear { dayJump?.cancel() }
             .ignoresSafeArea(.container, edges: .top)
             .safeAreaInset(edge: .bottom) {
                 ChapterReadScrollAwareWriteDayBar(
@@ -573,12 +604,6 @@ struct ChapterReadPage: View {
         }
         .onAppear {
             refreshWindowMetrics()
-            guard !bodyShown else { return }
-            if reduceMotion {
-                withAnimation(Motion.fadeIn) { bodyShown = true }
-            } else {
-                withAnimation(Motion.move.delay(MotionTiming.chapterBodyDelay)) { bodyShown = true }
-            }
         }
         .sheet(isPresented: $isShowingFilter) {
             ChapterReadFilterSheet(

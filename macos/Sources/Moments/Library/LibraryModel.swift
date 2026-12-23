@@ -508,6 +508,13 @@ enum LibraryFilterEngine {
         let filtered: [MediaItem]
         let visible: [MediaItem]
         let publishedIDs: Set<String>
+
+        /// The visible photos by id. Two rows can share an id; the first in
+        /// list order wins, as in `LibraryStore`.
+        @MainActor
+        func visibleByID() -> [String: MediaItem] {
+            Dictionary(visible.map { (item: MediaItem) -> (String, MediaItem) in (item.id, item) }, uniquingKeysWith: { first, _ in first })
+        }
     }
 
     /// What `regroup` needs from the filters, with each photo tested once

@@ -132,9 +132,29 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
         )
     }
 
+    /// Two fingers have been down since the grid was last untouched.
+    private var hadTwoTouches = false
+    private var twoTouchesEndedAt: Date = .distantPast
+
+    /// A photo picked now was picked by one of two fingers that are, or were
+    /// a moment ago, down together, seen as a pinch or not: it is no tap.
+    var isTapFromTwoTouches: Bool {
+        hadTwoTouches
+            || Date().timeIntervalSince(twoTouchesEndedAt) < MomentsGridPinchPolicy.postPinchTapSuppressionInterval
+    }
+
+    private func noteTwoTouchesOver() {
+        guard hadTwoTouches else { return }
+        hadTwoTouches = false
+        twoTouchesEndedAt = Date()
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         for touch in touches where !activeTouches.contains(where: { $0 === touch }) {
             activeTouches.append(touch)
+        }
+        if activeTouches.count >= 2 {
+            hadTwoTouches = true
         }
         captureInitialTwoFingerPointsIfNeeded()
         noteSpan(in: event)
@@ -165,6 +185,7 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
             liftTimestamp = nil
         }
         if activeTouches.isEmpty {
+            noteTwoTouchesOver()
             onAllTouchesEnded?()
         }
         super.touchesEnded(touches, with: event)
@@ -185,6 +206,7 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
             liftTimestamp = nil
         }
         if activeTouches.isEmpty {
+            noteTwoTouchesOver()
             onAllTouchesEnded?()
         }
         super.touchesCancelled(touches, with: event)
@@ -193,6 +215,7 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
     override func reset() {
         super.reset()
         activeTouches.removeAll()
+        noteTwoTouchesOver()
         initialTwoFingerContentPoint = nil
         initialTwoFingerViewportPoint = nil
         initialTwoFingerSpan = nil

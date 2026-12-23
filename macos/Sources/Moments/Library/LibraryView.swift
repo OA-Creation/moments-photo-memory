@@ -1905,7 +1905,8 @@ struct LibraryView: View {
         #endif
         let filtered = passes.filtered
         let visible = passes.visible
-        cachedItemByID = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0) })
+        let visibleByID: [String: MediaItem] = passes.visibleByID()
+        cachedItemByID = visibleByID
         #if DEBUG
         step("item by id")
         #endif
@@ -1922,10 +1923,7 @@ struct LibraryView: View {
         #endif
         let unfolded: [LibrarySection]
         if let relevanceScores, !relevanceScores.isEmpty {
-            let dateByID = Dictionary(uniqueKeysWithValues: visible.compactMap { item -> (String, Date)? in
-                guard let date = item.effectiveCaptureDate else { return nil }
-                return (item.id, date)
-            })
+            let dateByID: [String: Date] = visibleByID.compactMapValues { (item: MediaItem) -> Date? in item.effectiveCaptureDate }
             let orderedIDs = Self.relevanceOrderedIDs(
                 itemIDs: visible.map(\.id),
                 scores: relevanceScores,

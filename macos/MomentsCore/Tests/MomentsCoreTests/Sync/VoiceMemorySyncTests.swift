@@ -341,6 +341,8 @@ final class VoiceMemorySyncTests: XCTestCase {
 
         // `.shared` phone writer
         let sharedState = try SyncStateStore(folder: folder.appendingPathComponent("shared"))
+        let sharedTrip = SyncFixtures.trip("t-shared")
+        sharedState.setBase(sharedTrip, recordName: SyncRecordName.make(type: .trip, id: sharedTrip.id), systemFields: nil)
         sharedState.setBase(myPhoto, recordName: SyncRecordName.make(type: .mediaItem, id: myPhoto.id), systemFields: nil)
         sharedState.setBase(partnerPhoto, recordName: SyncRecordName.make(type: .mediaItem, id: partnerPhoto.id), systemFields: nil)
         let sharedLocal = InMemorySyncLocalStore(all)
