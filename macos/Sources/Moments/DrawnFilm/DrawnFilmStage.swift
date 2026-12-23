@@ -39,6 +39,8 @@ final class DrawnFilmStage: NSObject {
         var worstMilliseconds = 0.0
         /// Frames that came more than two sixtieths of a second after the one before.
         var late = 0
+        /// What the page left out to keep up: nothing, the shake (1), the paper too (2).
+        var less = 0
     }
 
     private struct Answer: Decodable {
@@ -46,6 +48,7 @@ final class DrawnFilmStage: NSObject {
         var time: Double?
         var frames: Int?
         var late: Int?
+        var less: Int?
         var fault: Fault?
         var image: String?
         var median: Double?
@@ -91,7 +94,7 @@ final class DrawnFilmStage: NSObject {
         let list: [[String: Any]] = spans.map { ["id": $0.segment.id, "start": $0.start, "end": $0.end, "from": $0.segment.start] }
         // No time limit of its own: `now()` finds out when the page hangs.
         let answer: Answer = try await ask(web, "roll", ["spans": list, "time": time, "style": style, "plays": plays, "calm": calm], about: nil, within: nil)
-        return Run(time: answer.time ?? time, frames: answer.frames ?? 0, medianMilliseconds: answer.median ?? 0, worstMilliseconds: answer.worst ?? 0, late: answer.late ?? 0)
+        return Run(time: answer.time ?? time, frames: answer.frames ?? 0, medianMilliseconds: answer.median ?? 0, worstMilliseconds: answer.worst ?? 0, late: answer.late ?? 0, less: answer.less ?? 0)
     }
 
     /// Where it stands while it plays; nil without a page.

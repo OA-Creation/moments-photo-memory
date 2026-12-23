@@ -165,6 +165,24 @@ final class DrawnFilmStageTests: XCTestCase {
         XCTAssertEqual(ended as? String, "s01")
     }
 
+    /// Shapes drawn by hand are kept and used again: a frame looks the same
+    /// whether or not others came before it. A page too slow for the shake and
+    /// the paper leaves them out while it plays, never in a saved picture.
+    func testTheHandDrawnLookIsTheSameEveryTime() async throws {
+        let code = "sky('#88bbee', '#ffffff'); circ(200 + u * 500, 270, 60 + u * 40, '#d13f34'); line(g => { g.moveTo(100, 400); g.lineTo(800, 300 + u * 90); }, '#335577', 12);"
+        try await show([code])
+        let first: Data = try await stage.still(shot: "s01", at: 0.5, width: 960, style: "flat")
+        for step in 1..<20 { _ = try await stage.still(shot: "s01", at: Double(step) / 10, width: 960, style: "flat") }
+        let web = try XCTUnwrap(stage.webView)
+        let script = "const seen = []; for (const gap of [16, 40, 40]) { for (let i = 0; i < 45; i++) keepUp(gap); seen.push(less); } return seen.join()"
+        let left = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(left as? String, "0,1,2")
+        let again: Data = try await stage.still(shot: "s01", at: 0.5, width: 960, style: "flat")
+        XCTAssertEqual(first, again)
+        let later: Data = try await stage.still(shot: "s01", at: 0.7, width: 960, style: "flat")
+        XCTAssertNotEqual(first, later)
+    }
+
     /// The player goes on asking for frames while a mended shot is being loaded.
     func testAMendedShotReplacesTheOneOnShow() async throws {
         try await show(["circ(480, 270, 200, '#d13f34');"])
