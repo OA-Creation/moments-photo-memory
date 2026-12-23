@@ -194,6 +194,7 @@ struct MomentsApp: App {
         #else
         MainThreadTurns.start()
         #endif
+        FilmNotifier.prepare()
         let backups = BackupController()
         _backups = State(initialValue: backups)
         #if DEBUG
@@ -487,8 +488,8 @@ struct MomentsApp: App {
                         // Resume any in-progress film/character runs, clean stale
                         // temp files & orphaned film folders, and watch partner
                         // requests only when linked.
-                        FilmNotifier.prepare()
                         FilmDirector.shared.resumeAtLaunch(container: modelContainer)
+                        MacNotificationReplies.shared.open(modelContainer)
                         if let pendingLink = MacNotificationRouter.shared.consumePendingLink() {
                             Self.openPageLink(pendingLink, selection: selection, container: modelContainer)
                         }
