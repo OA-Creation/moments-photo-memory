@@ -99,6 +99,25 @@ final class DailySendUITests: PhoneUITestCase {
         XCTAssertNil(find("writing.audience", timeout: 2), "Without sharing the page stays as it was")
     }
 
+    /// At the largest text size the explanation is taller than the screen: it
+    /// stays inside it and scrolls down to its button.
+    func testTheExplanationScrollsWhenTheLargestTextDoesNotFit() {
+        launch(open: "photo/D0029", more: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge",
+        ])
+        let line = expect("writing.audience", "No line about who can see a shared photo")
+        line.tap()
+        let open = expect("writing.audience.openChapter", "The explanation did not open")
+        let scroll: XCUIElement = app.scrollViews.containing(.button, identifier: "writing.audience.openChapter").firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5), "The explanation does not scroll")
+        let screen: CGRect = app.windows.firstMatch.frame
+        XCTAssertTrue(screen.contains(scroll.frame), "The explanation is cut off: \(scroll.frame) in \(screen)")
+        for _ in 0..<5 where !scroll.frame.contains(open.frame) { scroll.swipeUp() }
+        XCTAssertTrue(scroll.frame.contains(open.frame), "The button cannot be scrolled into view")
+        open.tap()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 5), "The chapter did not open")
+    }
+
     /// In a chapter that is not shared, saving is private and says so.
     func testSavingOnAPrivateChapterPhotoStillSaysOnlyMe() {
         // D0001 comes with a memory of one's own, which leaves no prompt to tap.

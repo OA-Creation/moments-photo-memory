@@ -113,7 +113,15 @@ struct PhotoAudienceRow: View {
         }
     }
 
+    /// Scrolls only when the text is too large for the screen.
     private var why: some View {
+        ViewThatFits(in: .vertical) {
+            whyContent
+            ScrollView(.vertical) { whyContent }
+        }
+    }
+
+    private var whyContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: PhotoAudienceCopy.line(audience, partner: partner))
                 .font(.headline)
