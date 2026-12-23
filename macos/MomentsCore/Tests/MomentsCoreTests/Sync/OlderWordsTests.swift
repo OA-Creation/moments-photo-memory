@@ -11,10 +11,10 @@ final class OlderWordsTests: XCTestCase {
 
     /// This Mac and the zone have the later words; then the zone has `row`.
     private func device(getting row: SyncRecord, removedFirst: Bool = true, editedHere: SyncRecord? = nil,
-                        snapshot: Bool) throws -> (SimulatedDevice, InMemorySyncServer) {
+                        also others: [SyncRecord] = [], snapshot: Bool) throws -> (SimulatedDevice, InMemorySyncServer) {
         let server = InMemorySyncServer(), trips: Set<String> = ["trip"]
         let device = try SimulatedDevice(account: F.ownerAccount, partner: F.partnerAccount, server: server,
-                                         database: .privateDatabase, records: [F.trip("trip"), photo, later])
+                                         database: .privateDatabase, records: [F.trip("trip"), photo, later] + others)
         func pass() {
             let rows = Array(device.local.records.values)
             let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: rows)
@@ -63,6 +63,18 @@ final class OlderWordsTests: XCTestCase {
                 XCTAssertEqual(device.text(of: later.id), "edited there")
                 XCTAssertFalse(device.local.records.values.contains { $0.type == .memoryRevision })
             }
+        }
+    }
+
+    /// Words moved here to a private photo do not follow an older copy back
+    /// to the shared one.
+    func testAnOlderCopyDoesNotBringMovedWordsBack() throws {
+        let old = F.memory(later.id, media: photo.id, text: "old", at: 100)
+        let moved = F.memory(later.id, media: "private", text: "for me", at: 300)
+        for snapshot in [false, true] {
+            let (device, server) = try device(getting: old, editedHere: moved, also: [F.trip("other"), F.media("private", trip: "other")], snapshot: snapshot)
+            XCTAssertEqual(device.local.record(for: later.key)?.string("mediaID"), "private")
+            XCTAssertFalse(server.records(of: .memory).contains { $0.string("text") == "for me" })
         }
     }
 }
