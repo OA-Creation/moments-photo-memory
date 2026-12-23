@@ -70,6 +70,7 @@ public struct DrawnFilmDrawing: Sendable {
     /// stopped. Nil when it is whole; cancelling throws.
     public func run(_ making: DrawnFilmShelf.Making, style: String = "flat") async throws -> DrawnFilmStop? {
         let work = DrawnFilmWork(making: making, folder: folder(making), shelf: shelf)
+        defer { work.keepOnlyQuotedWords() }
         return try await stopping {
             if making.revises == nil {
                 try await draw(work, style: style)
@@ -146,7 +147,7 @@ public struct DrawnFilmDrawing: Sendable {
                 guard let film else { return (nil, DrawnFilmBrief.start) }
                 if rest != nil { return (film, DrawnFilmBrief.goOnInside) }
                 guard before > 0 else { return (nil, DrawnFilmBrief.start) }
-                return (film, DrawnFilmBrief.goOn(from: film.segments.last?.end ?? 0, trouble: trouble))
+                return (film, DrawnFilmBrief.goOn(from: film.segments.last?.end ?? 0, trouble: trouble.map { blotted($0, work, packet) }))
             }
             let drawn = try? work.open()
             if answer.fault == nil, answer.end == .finished {
@@ -182,7 +183,7 @@ public struct DrawnFilmDrawing: Sendable {
                     let isClean: Bool = DrawnFilmBrief.blot(written, told: work.making.told ?? [], now: packet.facts.texts) == written
                     let hasPictures: Bool = isClean && !report.pictures.isEmpty
                     guard hasPictures || !faults.isEmpty else { throw NothingToShow() }
-                    return (old, DrawnFilmBrief.look(at: old, faults: faults, hasPictures: hasPictures))
+                    return (old, DrawnFilmBrief.look(at: old, faults: blotted(faults, work, packet), hasPictures: hasPictures))
                 }
                 if answer.end == .finished { try work.note { $0.stage = .looked } }
                 film = try work.open()
@@ -219,7 +220,7 @@ public struct DrawnFilmDrawing: Sendable {
         for _ in 0..<Self.mends where !faults.isEmpty {
             let film = try work.open()
             let asked = faults
-            _ = try await amend(work, asked) { _ in (film, DrawnFilmBrief.look(at: film, faults: asked, hasPictures: false)) }
+            _ = try await amend(work, asked) { packet in (film, DrawnFilmBrief.look(at: film, faults: blotted(asked, work, packet), hasPictures: false)) }
             let new = try work.open()
             let ids: [String] = asked.compactMap(\.segment)
             let revs = Dictionary(uniqueKeysWithValues: film.segments.map { ($0.id, $0.rev) })
@@ -288,6 +289,15 @@ public struct DrawnFilmDrawing: Sendable {
     }
 
     // MARK: One request
+
+    /// What is wrong quotes the AI's own lines, and those quote the chapter.
+    private func blotted(_ words: String, _ work: DrawnFilmWork, _ packet: DrawnFilmPacket) -> String {
+        DrawnFilmBrief.blot(words, told: work.making.told ?? [], now: packet.facts.texts)
+    }
+
+    private func blotted(_ faults: [DrawnFilmFault], _ work: DrawnFilmWork, _ packet: DrawnFilmPacket) -> [DrawnFilmFault] {
+        faults.map { DrawnFilmFault($0.code, segment: $0.segment, detail: blotted($0.detail, work, packet)) }
+    }
 
     private struct NothingToShow: Error {}
     private struct Answer { var end: AIStreamReader.End; var fault: DrawnFilmFault? }
@@ -367,8 +377,12 @@ struct DrawnFilmHalt: Error {
 }
 
 extension DrawnFilmPacket.Facts {
-    /// Everything a person wrote that is in here.
+    /// Everything in here that a film can quote and that may be taken away
+    /// later: what a person wrote, the friends' names and the towns.
     var texts: [String] {
-        ([title] + words.flatMap { [$0.text] + ($0.replies ?? []).map(\.text) }).filter { !$0.isEmpty }
+        let written: [String] = [title] + words.flatMap { [$0.text] + ($0.replies ?? []).map(\.text) }
+        let named: [String] = people.compactMap(\.name) + days.flatMap(\.towns) + photos.compactMap(\.town)
+        var seen: Set<String> = []
+        return (written + named).filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 }
