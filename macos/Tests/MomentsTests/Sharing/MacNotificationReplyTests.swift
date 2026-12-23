@@ -117,6 +117,41 @@ final class MacNotificationReplyTests: XCTestCase {
         XCTAssertEqual(replies.saved.onTheWay.keys, [])
     }
 
+    /// The invited person answers under a photo of their own; then the other
+    /// one takes the only shared chapter out and stays connected.
+    func testAnInvitedPersonHearsThatTheLastChapterWasTakenOut() async throws {
+        let container = try XCTUnwrap(container)
+        let own = MediaItem(id: "own", captureDate: Date(timeIntervalSince1970: 1_790_000_000))
+        own.ownerAccountID = MomentsAccount.localID
+        own.tripID = "trip"
+        container.mainContext.insert(own)
+        container.mainContext.insert(Memory(id: "theirs", text: "Hi", author: .partner, authorAccountID: "partner", mediaItem: own))
+        try container.mainContext.save()
+        let sharing = SharingController()
+        sharing.configureForPrivateChapterNameTests(container: container, isOwner: false, syncedSharedTripIDs: ["trip"])
+        let replies = try makeReplies()
+        replies.share = { MacNotificationReplies.readShare(sharing) }
+        await replies.answer("Lovely", to: .memory(id: "theirs"), notification: "n")?.value
+        XCTAssertEqual(posted.count, 1)
+
+        // Not read yet since launch: an empty list proves nothing.
+        sharing.testSetSyncedSharedTripIDs([])
+        sharing.testSetSharedZone(photoIDs: [], hasRead: false)
+        XCTAssertFalse(sharing.knowsSharedChapters)
+        await replies.lookAgain()
+        XCTAssertEqual(withdrawn, [])
+
+        sharing.testSetSharedZone(photoIDs: [], hasRead: true)
+        XCTAssertTrue(sharing.knowsSharedChapters)
+        await replies.lookAgain()
+        XCTAssertEqual(withdrawn, posted.map(\.key))
+        XCTAssertEqual(replies.saved.onTheWay.keys, [])
+
+        // The list has not caught up with the zone.
+        sharing.testSetSyncedSharedTripIDs(["trip"])
+        XCTAssertFalse(sharing.knowsSharedChapters)
+    }
+
     /// An answer that launches the app: whether the photo is still shared is
     /// known only a moment later.
     func testAnAnswerWaitsToHearThatSharingEndedAndKeepsItsWords() async throws {

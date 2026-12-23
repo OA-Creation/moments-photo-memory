@@ -156,7 +156,10 @@ public final class UnsentReplies {
 
     /// Shows the oldest, unless one is open or was closed on this visit.
     public func offer() {
-        guard !isClosed, current == nil, mayShow() else { return }
+        guard mayShow() else { return }
+        // Shown before the library had its mark: offered again with it.
+        if current?.library != library() { current = nil }
+        guard !isClosed, current == nil else { return }
         current = unsent.first
     }
 

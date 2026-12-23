@@ -134,7 +134,7 @@ extension PhoneSession {
         case .unavailable, .checking, .signedOut: return .unknown
         case .notShared: return .ended
         case .invited, .shared:
-            return .chapters(status.sharedTripIDs, isComplete: sharing.ownerSharesChosenChapters)
+            return .chapters(status.sharedTripIDs, isComplete: sharing.knowsSharedChapters)
         }
     }
 

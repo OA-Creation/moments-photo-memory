@@ -180,6 +180,7 @@ final class MacNotificationReplies {
             _ = sharing.sync
             _ = sharing.ownSync
             _ = sharing.phase
+            _ = sharing.knowsSharedChapters
         } onChange: { [weak self] in
             Task { @MainActor in
                 // The step is still being written down when this is called.
@@ -216,7 +217,7 @@ final class MacNotificationReplies {
         case .invited, .shared(isOwner: true):
             return .chapters(sharing.sharedTripIDs, isComplete: sharing.ownerSharesChosenChapters)
         case .shared(isOwner: false):
-            return .chapters(sharing.effectiveSharedTripIDs, isComplete: false)
+            return .chapters(sharing.effectiveSharedTripIDs, isComplete: sharing.knowsSharedChapters)
         }
     }
 
