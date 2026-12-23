@@ -330,15 +330,18 @@ extension View {
 /// turned off.
 struct PaperFieldStyle: TextFieldStyle {
     var invalid = false
+    /// The least height of the whole field; nil leaves it to the text.
+    var minHeight: CGFloat?
 
     func _body(configuration: TextField<_Label>) -> some View {
-        PaperField(content: configuration, invalid: invalid)
+        PaperField(content: configuration, invalid: invalid, minHeight: minHeight)
     }
 }
 
 private struct PaperField<Content: View>: View {
     let content: Content
     let invalid: Bool
+    let minHeight: CGFloat?
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -349,6 +352,7 @@ private struct PaperField<Content: View>: View {
             .foregroundStyle(Paper.ink)
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
+            .frame(minHeight: minHeight)
             .background(
                 RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
                     .fill(focused ? Paper.raised : Paper.well)
@@ -363,6 +367,7 @@ private struct PaperField<Content: View>: View {
 extension TextFieldStyle where Self == PaperFieldStyle {
     static var paper: PaperFieldStyle { PaperFieldStyle() }
     static func paper(invalid: Bool) -> PaperFieldStyle { PaperFieldStyle(invalid: invalid) }
+    static func paper(minHeight: CGFloat?) -> PaperFieldStyle { PaperFieldStyle(minHeight: minHeight) }
 }
 
 // MARK: - Surfaces

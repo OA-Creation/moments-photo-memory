@@ -147,28 +147,34 @@ struct AlbumComposer {
     }
 
     func pages() -> [MemoryBookPage] {
-        var book = [layout.cover()] + footprints()
-        let sections = input.document.days.filter { !$0.photos.isEmpty }
+        var front = footprints(), back: [Draft] = []
+        let sections = input.document.days.filter(isPrinted)
         // Alternates the side of the main photo from spread to spread.
         var heroWasLeft = false
         var i = 0
+        if front.count == 1 {
+            // A map without words beside it: a small first day faces it, else
+            // it closes the book, so that every day still opens on the left.
+            if let first = sections.first, let page = light(first) {
+                front += chosen([page], in: first)
+                i = 1
+            } else {
+                back = front
+                front = []
+            }
+        }
+        var book = [layout.cover()] + front
         while i < sections.count {
-            let page = light(sections[i])
-            if let page, i + 1 < sections.count, let next = light(sections[i + 1]) {
+            if let page = light(sections[i]), i + 1 < sections.count, let next = light(sections[i + 1]) {
                 book += chosen([page], in: sections[i]) + chosen([next], in: sections[i + 1])
                 heroWasLeft = false
                 i += 2
                 continue
             }
-            // Only a book without a summary beside its map gets here off
-            // its left page; a small month puts it back.
-            if let page, book.count.isMultiple(of: 2) {
-                book += chosen([page], in: sections[i])
-            } else {
-                book += chosen(spreads(sections[i], heroWasLeft: &heroWasLeft), in: sections[i])
-            }
+            book += chosen(spreads(sections[i], heroWasLeft: &heroWasLeft), in: sections[i])
             i += 1
         }
+        book += back
         return book.enumerated().map { index, draft in page(draft, at: index) }
     }
 
@@ -264,14 +270,9 @@ struct AlbumComposer {
     private func footprints() -> [Draft] {
         let document = input.document
         var front = input.includesRouteMap ? [layout.map()] : []
-        guard !document.chapterMemories.isEmpty else { return front }
-        var blocks = [layout.block(MemoryBookText([.plain(input.strings.beforeWeBegin)], style: .sectionLabel))]
-        for note in document.chapterMemories {
-            blocks += MemoryBookLayout.noteBlocks(
-                note.text, author: note.showsAuthor ? input.strings.author(note.isOwn) : "", isOwn: note.isOwn,
-                style: .body, x: 0, width: m.usableContentWidth, measure: layout.measure
-            )
-        }
+        // Only a map: see `pages()` for where it goes.
+        guard !document.chapterMemories.isEmpty, preface() == nil else { return front }
+        let blocks = chapterBlocks()
         let top = 30 * layout.unit, gap = m.blockSpacing
         var texts = layout.flow(blocks, first: m.contentHeight - top, others: m.contentHeight - top, gap: gap)
         if !(front.count + texts.count).isMultiple(of: 2), let last = texts.popLast() { texts += layout.halves(last) }
@@ -279,23 +280,123 @@ struct AlbumComposer {
         return front
     }
 
+    private func chapterBlocks() -> [Block] {
+        [layout.block(MemoryBookText([.plain(input.strings.beforeWeBegin)], style: .sectionLabel))] + input.document.chapterMemories.flatMap { note in
+            MemoryBookLayout.noteBlocks(
+                note.text, author: note.showsAuthor ? input.strings.author(note.isOwn) : "", isOwn: note.isOwn,
+                style: .body, x: 0, width: m.usableContentWidth, measure: layout.measure
+            )
+        }
+    }
+
+    /// Without a map, a few words the people wrote about the chapter stand
+    /// above its first day: a line or two would look lost over two pages.
+    private func preface() -> Block? {
+        let words = input.document.chapterMemories
+        guard !input.includesRouteMap, words.contains(where: \.showsAuthor), input.document.days.contains(where: isPrinted) else { return nil }
+        let all = layout.stack(chapterBlocks(), gap: m.blockSpacing)
+        return all.height <= m.contentHeight * 0.25 ? all : nil
+    }
+
+    private func isPrinted(_ section: MemoryBookDay) -> Bool { !section.photos.isEmpty || !noteBlocks(section).isEmpty }
+
     /// A month of one or two photos without a large one, on a single page.
     private func light(_ section: MemoryBookDay) -> Draft? {
         guard section.photos.count <= 2, !section.id.hasPrefix("collection-"),
-              section.photos.allSatisfy({ tier($0) != .large }) else { return nil }
-        return side(section.photos, heading: heading(section), isLight: true)
+              section.photos.allSatisfy({ tier($0) != .large }), let head = opening(section) else { return nil }
+        return side(section.photos, heading: head, isLight: true)
     }
 
     private func heading(_ section: MemoryBookDay) -> Block {
         var places: [String] = []
         for place in section.photos.compactMap(\.placeName) where !place.isBlank && !places.contains(place) { places.append(place) }
-        return layout.heading(input.strings.heading(for: section), subtitle: subtitles[section.id], places: places)
+        let head = layout.heading(input.strings.heading(for: section), subtitle: subtitles[section.id], places: places)
+        guard let preface = preface(above: section) else { return head }
+        return layout.under(preface, [head])
+    }
+
+    private func preface(above section: MemoryBookDay) -> Block? {
+        section.id == input.document.days.first(where: isPrinted)?.id ? preface() : nil
+    }
+
+    // MARK: A day's own words
+
+    /// What was written about the day and its places, not about one photo.
+    private func noteBlocks(_ section: MemoryBookDay) -> [Block] {
+        func blocks(_ text: String, lead: String? = nil, author: String, isOwn: Bool) -> [Block] {
+            MemoryBookLayout.noteBlocks(text, lead: lead, author: author, isOwn: isOwn, style: .body, x: 0, width: m.usableContentWidth, measure: layout.measure)
+        }
+        return section.memories.flatMap { blocks($0.text, author: $0.showsAuthor ? input.strings.author($0.isOwn) : "", isOwn: $0.isOwn) }
+            + section.placeNotes.flatMap { blocks($0.text, lead: $0.placeName, author: input.strings.author($0.isOwn), isOwn: $0.isOwn) }
+    }
+
+    /// The heading with the day's words when they are short, so they stand
+    /// above the photos; nil when they need room of their own.
+    private func opening(_ section: MemoryBookDay) -> Block? {
+        let head = heading(section), notes = noteBlocks(section)
+        guard !notes.isEmpty else { return head }
+        // The chapter's words above it do not count against the day's own.
+        let all = layout.under(head, notes), above = preface(above: section).map { $0.height + 22 * layout.unit } ?? 0
+        return all.height - above <= m.contentHeight * 0.35 ? all : nil
+    }
+
+    /// A page of the day's own words.
+    private func notes(_ page: Block, heading: Block?) -> Draft {
+        var draft = layout.words(page, heading: heading), foot = layout.words(page, heading: heading, atFoot: true)
+        if foot.column != draft.column {
+            foot.photos = draft.photos
+            draft.others = [foot]
+        }
+        return draft
+    }
+
+    /// The day's long words from the left page on, its photos facing them.
+    /// A day without photos has its heading on the left, its words opposite.
+    private func noted(_ section: MemoryBookDay) -> [Draft] {
+        let head = heading(section), blocks = noteBlocks(section), lead = head.height + 22 * layout.unit
+        var rest = section.photos, after: [Draft] = [], limit = Double.infinity, picture: Draft?
+        if !rest.isEmpty {
+            let main = rest.remove(at: hero(of: rest))
+            picture = hero(main, heading: nil, isLarge: tier(main) == .large)
+            if let picture { limit = picture.largestPhoto * 0.9 }
+            var stories = picture == nil ? [main] : []
+            stories += rest.filter { judge.side([$0]).isEmpty }
+            rest.removeAll { photo in stories.contains { $0.id == photo.id } }
+            after = stories.flatMap { story($0, heading: nil, size: tier($0), fills: false, beside: []) }
+        }
+        func pages(first: Double) -> [Block] { layout.flow(blocks, first: first, others: m.contentHeight, gap: m.blockSpacing) }
+        var texts = pages(first: m.contentHeight - lead), result: [Draft]
+        if texts.count == 1, picture == nil, rest.isEmpty {
+            texts = pages(first: m.contentHeight)
+            result = [notes(Block(height: 0, pieces: []), heading: head)]
+        } else {
+            result = [notes(texts.removeFirst(), heading: head)]
+        }
+        while result.count % 2 == 1 || !texts.isEmpty {
+            if result.count.isMultiple(of: 2) {
+                let left = texts.removeFirst()
+                if texts.isEmpty, rest.isEmpty { result += layout.halves(left).map { notes($0, heading: nil) } } else { result.append(notes(left, heading: nil)) }
+            } else if let main = picture {
+                result.append(main)
+                picture = nil
+            } else if let page = facing(&rest, limit: limit).first {
+                result.append(page)
+            } else if !texts.isEmpty {
+                result.append(notes(texts.removeFirst(), heading: nil))
+            } else {
+                break
+            }
+        }
+        return result + sides(rest, limit: limit) + after
     }
 
     // MARK: One section
 
     private func spreads(_ section: MemoryBookDay, heroWasLeft: inout Bool) -> [Draft] {
-        let head = heading(section)
+        guard !section.photos.isEmpty, let head = opening(section) else {
+            heroWasLeft = false
+            return noted(section)
+        }
         let index = hero(of: section.photos)
         let main = section.photos[index]
         var rest = section.photos
