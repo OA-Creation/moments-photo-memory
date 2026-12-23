@@ -1808,6 +1808,19 @@ final class SharingController {
         }
     }
 
+    /// Whether the list of shared chapters says all there is to say, also when
+    /// it is empty. The owner chose it. An invited person has it from the
+    /// shared zone, once that was read since launch and the list has caught up:
+    /// the other person can take the last chapter out and stay connected.
+    var knowsSharedChapters: Bool {
+        guard phase == .shared(isOwner: false) else { return ownerSharesChosenChapters }
+        guard hasReadSharedZones, !sync.catchingUp else { return false }
+        let inZone: Set<String>? = zoneMembership.withLock { spaces in
+            spaces[.shared].map { keys in Set(keys.lazy.filter { $0.type == .trip }.map(\.id)) }
+        }
+        return inZone == syncedSharedTripIDs
+    }
+
     /// See ``SyncStateStore/sharesInAnotherAccount(root:accountID:fileManager:)``.
     private var sharesInAnotherAccount = false
 

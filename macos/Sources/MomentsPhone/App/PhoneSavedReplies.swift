@@ -39,6 +39,7 @@ extension PhoneApp {
             _ = sharing.sync
             _ = sharing.ownSync
             _ = sharing.phase
+            _ = sharing.knowsSharedChapters
         } onChange: { [weak self] in
             Task { @MainActor in
                 // The step is still being written down when this is called.
