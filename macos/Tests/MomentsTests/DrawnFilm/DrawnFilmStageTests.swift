@@ -205,6 +205,35 @@ final class DrawnFilmStageTests: XCTestCase {
         XCTAssertEqual(limits as? String, "true,true")
     }
 
+    /// A path may move itself, a sky may be see-through and stripes are no sky:
+    /// each pair is one picture written in two ways.
+    func testTheHandDrawnLookDrawsWhatTheCodeSays() async throws {
+        let busy = "for (let k = 0; k < 15; k++) paint(g => { for (let i = 0; i < 31; i++) g.lineTo(i % 2 * 4000, i * 9); }, '#ffffff', { flat: 1 });"
+        let moved = "paint(g => { g.translate(100, 0); g.arc(200, 270, 60, 0, 7); }, '#d13f34'); line(g => { g.translate(100, 0); g.moveTo(400, 200); g.lineTo(600, 200); }, '#335577', 12);"
+        let plain = "paint(g => { g.arc(300, 270, 60, 0, 7); }, '#d13f34'); line(g => { g.moveTo(500, 200); g.lineTo(700, 200); }, '#335577', 12);"
+        let bands = "for (let i = 0; i < 18; i++) rect(-960, i * 30 - 1, 2880, 32, i < 9 ? '#88bbee' : '#ffffff', { flat: 1 });"
+        let stripes = "for (let i = 0; i < 6; i++) rect(0, i * 90, 960, 90, i % 2 ? '#ffffff' : '#d13f34', { flat: 1 });"
+        try await show([moved, plain, busy + moved, busy + plain, "G.globalAlpha = .5; " + bands, "G.globalAlpha = .5; " + bands.replacingOccurrences(of: "2880", with: "2881"), stripes])
+        func picture(_ shot: Int, _ width: Int) async throws -> Data {
+            try await stage.still(shot: "s0\(shot)", at: Double(shot) * 2 - 1, width: width, style: "flat")
+        }
+        let small = try await [picture(1, 320), picture(2, 320)]
+        XCTAssertEqual(small[0], small[1])
+        let crowded = try await [picture(3, 960), picture(4, 960)]
+        XCTAssertEqual(crowded[0], crowded[1])
+        let faint = try await [picture(5, 960), picture(6, 960)]
+        XCTAssertEqual(faint[0], faint[1])
+        // Just above and below the line between two stripes: still one colour and the other.
+        let web = try XCTUnwrap(stage.webView)
+        let script = """
+        const c = document.createElement('canvas'); c.width = 960; c.height = 540; draw(c, await at('s07', 13), 13, 'flat', true, 2);
+        const green = y => c.getContext('2d').getImageData(480, y, 1, 1).data[1];
+        return green(80) < 120 && green(100) > 230;
+        """
+        let clear = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(clear as? Bool, true)
+    }
+
     /// The player goes on asking for frames while a mended shot is being loaded.
     func testAMendedShotReplacesTheOneOnShow() async throws {
         try await show(["circ(480, 270, 200, '#d13f34');"])

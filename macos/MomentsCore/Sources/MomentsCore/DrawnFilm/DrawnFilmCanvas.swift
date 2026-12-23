@@ -166,8 +166,9 @@ function draw(canvas, { steps, words }, t, style, blanks, ease = 0) {
   const moves = hand && canvas.width >= 480 && (drift ||= drifts()), sizes = () => { const m = g.getTransform(); return [Math.hypot(m.a, m.b), Math.hypot(m.c, m.d)].map(v => Math.max(.02, v / rate)); }, zoom = () => { const [a, b] = sizes(); return Math.sqrt(a * b); };
   let spent = 0;
   const moving = ease ? STILL : Math.floor(t * HAND.beats + 1e-6) % PHASES;
+  // Moves inside a path shape only that path, whether it is drawn by hand or not.
   const trace = phase => {
-    if (!moves || spent > FRAME) { path(g); return null; }
+    if (!moves || spent > FRAME) { const m = g.getTransform(); path(g); g.setTransform(m); return null; }
     // Close enough sizes share one drawing.
     const [across, down] = sizes().map(v => Math.round(Math.log2(v) * 8)), from = i; let key = Math.imul(Math.imul(across + 99, 251) + down, 31) + phase, j = i;
     for (; steps[j] in LONG; j += LONG[steps[j]] + 1) for (let q = j; q <= j + LONG[steps[j]]; q++) key = Math.imul(key ^ steps[q] * 4096, 16777619) ^ key >>> 15;
@@ -177,11 +178,11 @@ function draw(canvas, { steps, words }, t, style, blanks, ease = 0) {
   // The outline of what was just filled, from the step `from` on.
   const edge = from => { i = from; g.beginPath(); return trace(moving); };
   const fill = shape => shape ? g.fill(shape) : g.fill(), stroke = shape => shape ? g.stroke(shape) : g.stroke();
-  // A sky comes as wide bands, one below the other. Here each runs into the next instead of ending in a step.
+  // The kit's `sky` comes as 18 bands of one size. Here each runs into the next instead of ending in a step; stripes of any other kind stay stripes.
   let band = null; const smooth = (from, above, g) => {
-    if (steps[from] !== 26 || i !== from + 6 || steps[from + 3] < W || (steps[from - 2] & 255) !== 255) return null;
-    const next = { col: g.fillStyle, x: steps[from + 1], y: steps[from + 2] + steps[from + 4] / 2, w: steps[from + 3], h: steps[from + 4], ends: i };
-    if (above && above.ends === from - 3 && above.h === next.h && next.y > above.y && next.y - above.y <= next.h) { const fade = g.createLinearGradient(0, above.y, 0, next.y); fade.addColorStop(0, above.col); fade.addColorStop(1, next.col); g.fillStyle = fade; g.fillRect(next.x, above.y, next.w, next.y - above.y); }
+    if (steps[from] !== 26 || i !== from + 6 || steps[from + 1] !== -W || steps[from + 3] !== W * 3 || Math.abs(steps[from + 4] - H / 18 - 2) > 1e-6 || (steps[from - 2] & 255) !== 255 || g.globalAlpha !== 1) return null;
+    const next = { col: g.fillStyle, x: steps[from + 1], y: steps[from + 2] + steps[from + 4] / 2, w: steps[from + 3], ends: i };
+    if (above && above.ends === from - 3 && Math.abs(next.y - above.y - H / 18) < 1e-6) { const fade = g.createLinearGradient(0, above.y, 0, next.y); fade.addColorStop(0, above.col); fade.addColorStop(1, next.col); g.fillStyle = fade; g.fillRect(next.x, above.y, next.w, next.y - above.y); }
     return next;
   };
   while (i < steps.length) { inTime(); switch (n()) {
@@ -200,7 +201,7 @@ function draw(canvas, { steps, words }, t, style, blanks, ease = 0) {
     }
     case 10: { const raw = n(), col = hex(raw), w = n(); g.save(); g.beginPath(); g.lineCap = g.lineJoin = 'round';
       // A thick line is an arm or a rope and gets an outline underneath, unless one could see it through the line; a thin one is drawn with the pen itself.
-      const from = i, thick = hand && w > 5, shape = hand ? trace(thick ? STILL : FINE) : path(g); if (thick && (raw & 255) === 255 && g.globalAlpha === 1) { g.strokeStyle = css(mix(col, HAND.ink, HAND.dark), raw); g.lineWidth = w + HAND.outline * 1.75; stroke(edge(from)); if (!shape) { i = from; g.beginPath(); path(g); } }
+      const from = i, thick = hand && w > 5, shape = hand ? trace(thick ? STILL : FINE) : path(g); if (thick && (raw & 255) === 255 && g.globalAlpha === 1) { g.strokeStyle = css(mix(col, HAND.ink, HAND.dark), raw); g.lineWidth = w + HAND.outline * 1.75; stroke(edge(from)); if (!shape) { i = from; g.beginPath(); trace(FINE); } }
       g.strokeStyle = css(chalk ? mix(col, '#ffffff', .8) : hand ? mix(col, HAND.paper, HAND.blend) : col, raw); g.lineWidth = w; stroke(shape); g.restore(); break; }
     case 11: { const s = words[n()]; if (typeof s !== 'string' || s.length > 80) throw new Fault('badDrawing', 'a text is missing'); top.push({ m: g.getTransform(), alpha: g.globalAlpha, cut, s, x: n(), y: n(), size: n(), raw: n(), align: ['center', 'left', 'right'][n()] || 'center', keep: n() === 1 }); break; }
     case 12: { const p = photos[n()]; top.push({ m: g.getTransform(), alpha: g.globalAlpha, cut, p, x: n(), y: n(), w: n(), h: n() }); break; }
