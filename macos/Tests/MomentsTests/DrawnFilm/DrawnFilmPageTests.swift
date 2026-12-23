@@ -51,24 +51,90 @@ final class DrawnFilmPageTests: XCTestCase {
         XCTAssertEqual(stopped.status.phase, .stopped(.byPerson), "what the person stopped stays stopped")
     }
 
+    /// Saves, and answers the hand-out as the page on screen would.
+    private func save(_ page: DrawnFilmPage, kept: Bool?) async throws -> URL {
+        let task: Task<Void, Never> = try XCTUnwrap(page.save(title: "海边/三天:夏"))
+        let file: URL = try await handout(of: page)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        page.handedOut(kept)
+        await task.value
+        return file
+    }
+
+    private func handout(of page: DrawnFilmPage) async throws -> URL {
+        for _ in 0..<1_000 where page.handout == nil { await Task.yield() }
+        return try XCTUnwrap(page.handout).url
+    }
+
     func testSavingSaysHowItWentAndLeavesNoFileBehind() async throws {
         let (page, _, player) = open(.done)
-        var handed: URL?
-        await page.save { (file: URL) in handed = file; return true }
+        page.appear(reduceMotion: true)
+        let file: URL = try await save(page, kept: true)
         XCTAssertEqual(page.saving, .saved)
-        let file: URL = try XCTUnwrap(handed)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(file.lastPathComponent, "海边-三天-夏.mp4")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.deletingLastPathComponent().path))
 
-        await page.save { _ in nil }
+        _ = try await save(page, kept: nil)
         XCTAssertEqual(page.saving, .idle, "they closed the share menu")
+        _ = try await save(page, kept: false)
+        XCTAssertEqual(page.saving, .failed)
         player.failsToSave = true
-        await page.save { _ in true }
+        await page.save(title: "")?.value
         XCTAssertEqual(page.saving, .failed)
     }
 
-    func testAFilmThatIsNotFinishedIsNotSaved() async {
+    func testAVideoBeingSavedReachesThePageOpenedAgain() async throws {
+        let (page, _, player) = open(.done)
+        page.appear(reduceMotion: true)
+        player.holdsVideo = true
+        let task: Task<Void, Never> = try XCTUnwrap(page.save(title: "A"))
+        page.leave()
+        page.appear(reduceMotion: true)
+        player.holdsVideo = false
+        let file: URL = try await handout(of: page)
+        page.leave()
+        await task.value
+        XCTAssertEqual(page.saving, .idle, "closing the page while it is offered must not leave the button stuck")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testAChangeDropsTheVideoOfTheOldFilm() async throws {
+        let (page, _, player) = open(.done)
+        page.appear(reduceMotion: true)
+        player.holdsVideo = true
+        let old: Task<Void, Never> = try XCTUnwrap(page.save(title: "A"))
+        for _ in 0..<1_000 where player.videos == 0 { await Task.yield() }
+        page.setStyle("pixel")
+        XCTAssertEqual(page.saving, .idle)
+        let new: Task<Void, Never> = try XCTUnwrap(page.save(title: "B"))
+        XCTAssertEqual(player.videos, 1, "the second waits for the first to end")
+        player.holdsVideo = false
+        await old.value
+        let file: URL = try await handout(of: page)
+        XCTAssertEqual(file.lastPathComponent, "B.mp4")
+        page.handedOut(true)
+        await new.value
+        XCTAssertEqual(page.saving, .saved)
+        page.redraw("s02")
+        XCTAssertEqual(page.saving, .idle, "the new film was not saved yet")
+    }
+
+    func testAChangeThatEndedBehindAClosedPageIsNotJumpedToLater() {
+        let (page, maker, player) = open(.revising)
+        page.appear(reduceMotion: true)
+        page.leave()
+        while maker.step(id) {}
+        page.appear(reduceMotion: true)
+        let before: DrawnFilmStatus = page.status
+        page.setStyle("pixel")
+        page.follow(from: before, to: page.status, reduceMotion: false)
+        XCTAssertEqual(player.time, 0)
+        XCTAssertFalse(player.isPlaying)
+    }
+
+    func testAFilmThatIsNotFinishedIsNotSaved() {
         let (page, _, _) = open(.drawing)
-        await page.save { _ in XCTFail("half a film was handed out"); return true }
+        XCTAssertNil(page.save(title: "A"))
         XCTAssertEqual(page.saving, .idle)
     }
 
@@ -77,11 +143,16 @@ final class DrawnFilmPageTests: XCTestCase {
         var isPlaying = false
         var isWaiting = false
         var failsToSave = false
+        /// Keeps the video from getting ready.
+        var holdsVideo = false
+        var videos = 0
         func play() { isPlaying = true }
         func pause() { isPlaying = false }
         func seek(to time: Double) { self.time = time }
         func picture(part id: String, style: String, width: Int) async -> CGImage? { nil }
         func saveVideo(progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
+            videos += 1
+            while holdsVideo { await Task.yield() }
             if failsToSave { throw CocoaError(.fileWriteOutOfSpace) }
             let file: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).mp4")
             try Data().write(to: file)
