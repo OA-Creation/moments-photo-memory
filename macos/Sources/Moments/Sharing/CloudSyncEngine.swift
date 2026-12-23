@@ -792,6 +792,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 return spaceChecker?(space, key) ?? false
             }
             guard space == .shared else { continue }
+            slot.coordinator.ownZoneVersion = { key in own?.value?.state.base(for: key) }
             slot.coordinator.ownZoneDropped = { key in
                 if let own { return own.value?.hasDropped(key) == true }
                 return ownZoneDrops?.withLock { $0.contains(key) } ?? false

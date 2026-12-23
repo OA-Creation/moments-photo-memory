@@ -107,6 +107,32 @@ final class AlbumPageLayoutTests: XCTestCase {
         }
     }
 
+    /// The words under a single photo start and end with the photo, or take
+    /// the whole column when it is the main photo.
+    func testWordsUnderASinglePhotoLineUpWithIt() {
+        var narrowed = 0
+        for ratio in [0.5, 0.56, 0.72, 0.8, 1.0, 1.33, 1.78, 3.0] {
+            for length in stride(from: 0, through: 900, by: 15) {
+                let layout = layout([ratio]), photo = photo(0, words: length), heading = layout.heading("六月", subtitle: nil, places: [])
+                func words(_ draft: AlbumPageLayout.Draft) -> (photo: MemoryBookRect, words: [MemoryBookRect]) {
+                    let frame = frames(draft)[0]
+                    return (frame, draft.column.map(\.frame).filter { $0.y >= frame.maxY })
+                }
+                for draft in layout.side([photo]) + layout.side([photo], heading: heading) + layout.side([photo], isLight: true) {
+                    let (frame, words) = words(draft)
+                    XCTAssertTrue(words.allSatisfy { abs($0.x - frame.x) < 0.01 && abs($0.maxX - frame.maxX) < 0.01 }, "ratio \(ratio), \(length) characters: photo \(frame), words \(words)")
+                    if !words.isEmpty { narrowed += 1 }
+                }
+                for draft in layout.hero(photo, heading: heading, isLarge: false) + layout.hero(photo, heading: nil, isLarge: true) {
+                    let (frame, words) = words(draft)
+                    XCTAssertTrue(words.allSatisfy { $0.x == 0 && abs($0.width - Self.a5.usableContentWidth) < 0.01 }, "ratio \(ratio), \(length) characters: photo \(frame), words \(words)")
+                    XCTAssertEqual(frame.x, 0)
+                }
+            }
+        }
+        XCTAssertGreaterThan(narrowed, 0)
+    }
+
     func testMainPhotoAcrossThePageOrWithinTheMargins() {
         let layout = layout([1.5, 0.7]), heading = layout.heading("六月", subtitle: nil, places: ["青湾"])
         let large = layout.hero(photo(0, words: 40), heading: heading, isLarge: true).map(frames)
