@@ -47,7 +47,8 @@ final class PhoneDailyStore {
     private(set) var readMomentIDs: Set<String>
     /// The library photos with a copy in Daily; nil while that is not known
     /// (``DailySentPhotos``).
-    private(set) var sentPhotoIDs: Set<String>?
+    var sentPhotoIDs: Set<String>? { sentPhotos.photoIDs(at: dailyMomentRevision()) }
+    private var sentPhotos = DailySentPhotos.Answer()
     private(set) var revision = 0
     private(set) var bindingsRevision = 0
     private(set) var isLockedForForeignAccount = false
@@ -57,6 +58,8 @@ final class PhoneDailyStore {
     var isDailyCirclesEnabled: Bool { dailyCirclesEnabledProvider() }
     var isBindingsAvailable: Bool { isDailyCirclesEnabled && !isLockedForForeignAccount && !isAccountLockedProvider() }
 
+    /// `LibraryStore.dailyMomentRevision` of the open library.
+    @ObservationIgnored var dailyMomentRevision: @MainActor () -> Int = { 0 }
     @ObservationIgnored private let container: ModelContainer
     @ObservationIgnored private let shelf: ChapterShelf
     @ObservationIgnored private let previews: SharedPreviewFiles?
@@ -126,7 +129,7 @@ final class PhoneDailyStore {
     /// account is observed mid-session so stale bindings can neither display nor mutate.
     func lockForForeignAccountSwitch() {
         isLockedForForeignAccount = true
-        sentPhotoIDs = nil
+        sentPhotos.ids = nil
         previewCache.removeAllObjects()
         cachedPreviewSizes.removeAll()
         if !moments.isEmpty || !circles.isEmpty { moments = []; circles = []; revision &+= 1 }
@@ -162,8 +165,9 @@ final class PhoneDailyStore {
     func refresh() {
         // Asked for even with Daily off: what was sent before stays sent.
         let isLocked: Bool = isLockedForForeignAccount || isAccountLockedProvider()
+        let readAt: Int = dailyMomentRevision()
         let sent: Set<String>? = isLocked ? nil : DailySentPhotos(defaults: defaults).photoIDs(in: ModelContext(container))
-        if sentPhotoIDs != sent { sentPhotoIDs = sent }
+        if sentPhotos.ids != sent || sentPhotos.revision != readAt { sentPhotos = .init(ids: sent, revision: readAt) }
         guard isBindingsAvailable else {
             previewCache.removeAllObjects()
             cachedPreviewSizes.removeAll()

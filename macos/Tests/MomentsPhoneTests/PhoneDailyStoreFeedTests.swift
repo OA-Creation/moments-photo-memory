@@ -90,6 +90,25 @@ final class PhoneDailyStoreFeedTests: XCTestCase {
         XCTAssertNil(sent(), "still not known once its row is gone")
     }
 
+    /// A post that a circle brings while the photo is open takes the earlier
+    /// answer back at once, before anything reads the posts again.
+    func testAPostThatArrivesMakesTheEarlierAnswerUnknown() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let library = LibraryStore()
+        library.start(context: container.mainContext)
+        let daily = PhoneDailyStore(container: container, shelf: ChapterShelf(store: library), defaults: makeIsolatedDefaults())
+        daily.dailyMomentRevision = { library.dailyMomentRevision }
+        daily.refresh()
+        XCTAssertEqual(daily.sentPhotoIDs, [])
+
+        let engineContext = ModelContext(container)
+        engineContext.insert(DailyMoment(id: "p1", circleID: "circle-a", authorAccountID: MomentsAccount.localID))
+        try engineContext.save()
+        XCTAssertNil(daily.sentPhotoIDs, "read before the post came")
+        daily.refresh()
+        XCTAssertNil(daily.sentPhotoIDs, "it cannot be traced")
+    }
+
     func testCirclesFilterChipsUnreadAndMarkRead() throws {
         let defaults = makeIsolatedDefaults()
         let session = try PhoneSession.openInMemory(

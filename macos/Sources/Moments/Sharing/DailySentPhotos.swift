@@ -11,6 +11,15 @@ import SwiftData
 /// makes the whole answer "not known".
 @MainActor
 struct DailySentPhotos {
+    /// An answer and the `LibraryStore.dailyMomentRevision` it was read at.
+    /// Once a post came or went it is not known again until the next read.
+    struct Answer {
+        var ids: Set<String>?
+        var revision = 0
+
+        func photoIDs(at current: Int) -> Set<String>? { revision == current ? ids : nil }
+    }
+
     /// Post ID to the photo it came from; empty when this device cannot tell.
     /// Kept on this device only.
     static let seenPostsKey = "moments.daily.seenOwnPosts"
