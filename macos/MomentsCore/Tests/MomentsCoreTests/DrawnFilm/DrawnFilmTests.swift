@@ -32,6 +32,12 @@ final class DrawnFilmTests: XCTestCase {
             ("a gap", { $0.segments[1].start = 3.5 }),
             ("backwards", { $0.segments[2].end = 5 }),
             ("ready without code", { $0.segments[0].state = .ready }),
+            ("a version no other can follow", { film in
+                film.segments[0].state = .ready
+                film.segments[0].rev = .max
+                film.segments[0].sha256 = "0"
+            }),
+            ("a cast like that", { $0.cast = DrawnFilm.Code(rev: .max, sha256: "0") }),
             ("photo by path", { $0.photos = ["IMG_1.jpg"] }),
         ]
         XCTAssertNil(fault { try film().check() })
