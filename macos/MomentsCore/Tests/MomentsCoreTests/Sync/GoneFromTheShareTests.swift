@@ -72,4 +72,41 @@ final class GoneFromTheShareTests: XCTestCase {
         }
         XCTAssertEqual(ownZone.records(of: .mediaItem).count, 1)
     }
+
+    func testAPhotoPutBackIntoTheShareIsNotHeldBack() throws {
+        let sharedZone = InMemorySyncServer(), ownZone = InMemorySyncServer()
+        let rows = [F.trip("a"), F.trip("s"), F.media("p", trip: "a"), F.memory("m", media: "p", text: "first")]
+        let photo = SyncRecordKey(.mediaItem, "p"), words = SyncRecordKey(.memory, "m")
+        let one = try Mac(rows, sharedZone, ownZone), two = try Mac(rows, sharedZone, ownZone)
+        for _ in 0..<3 { one.sync(); two.sync() }
+        one.edit(photo, "tripID", .reference("s"), at: 20)
+        one.sync(); one.sync()
+        // This one's save says gone; then the other puts the photo back.
+        two.edit(photo, "localDayKey", .string("2024-01-02"), at: 30)
+        two.edit(words, "text", .string("later"), at: 30)
+        two.pass(); two.sharedLink.send()
+        one.edit(photo, "tripID", .reference("a"), at: 40)
+        for _ in 0..<4 { one.sync(); two.sync() }
+        XCTAssertEqual(sharedZone.records(of: .mediaItem).count, 1)
+        XCTAssertEqual(sharedZone.records(of: .memory).count, 1)
+        for mac in [one, two] { XCTAssertTrue(mac.shared.heldBackKeys.isEmpty) }
+    }
+
+    func testAPhotoDeletedElsewhereStaysDeleted() throws {
+        let sharedZone = InMemorySyncServer(), ownZone = InMemorySyncServer()
+        let rows = [F.trip("a"), F.trip("s"), F.media("p", trip: "s")]
+        let photo = SyncRecordKey(.mediaItem, "p")
+        let one = try Mac(rows, sharedZone, ownZone), two = try Mac(rows, sharedZone, ownZone)
+        for _ in 0..<3 { one.sync(); two.sync() }
+        two.local.applyDeletion(photo)
+        two.sync(); two.sync()
+        XCTAssertTrue(ownZone.records(of: .mediaItem).isEmpty)
+        // This one has not fetched that yet when it moves it into the share.
+        one.edit(photo, "tripID", .reference("a"), at: 30)
+        one.pass(); one.sharedLink.send(); one.ownLink.send()
+        for _ in 0..<4 { one.sync(); two.sync() }
+        for mac in [one, two] { XCTAssertNil(mac.local.record(for: photo)) }
+        XCTAssertTrue(sharedZone.records(of: .mediaItem).isEmpty)
+        XCTAssertTrue(ownZone.records(of: .mediaItem).isEmpty)
+    }
 }
