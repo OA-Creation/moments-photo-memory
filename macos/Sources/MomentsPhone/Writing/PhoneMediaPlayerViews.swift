@@ -694,7 +694,7 @@ final class PhoneVideoPlaybackController {
         isSeekInProgress = false
         pendingSeek = nil
 
-        let newPlayer = AVPlayer(playerItem: item)
+        let newPlayer = AVPlayer(playerItem: item).silencedInTests()
         newPlayer.isMuted = isMuted
         newPlayer.actionAtItemEnd = .pause
         player = newPlayer
