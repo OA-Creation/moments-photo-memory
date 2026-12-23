@@ -24,7 +24,7 @@ final class DrawnFilmUITests: PhoneUITestCase {
     }
 
     func testWithTheFlagOffTheChapterLooksAsBefore() {
-        launch(open: "chapter/journeyA", more: ["-MomentsDrawnFilmStandIn", "fresh"])
+        launch(open: "chapter/journeyA", more: ["-MomentsDrawnFilm", "NO", "-MomentsDrawnFilmStandIn", "fresh"])
         expect("chapter.cover", "The chapter did not open")
         XCTAssertNil(find("chapter.drawnFilm", timeout: 1))
     }

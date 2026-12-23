@@ -364,7 +364,6 @@ Change one only with the owner's answer.
   Never originals, videos, screenshots, file names, paths, ids, times of day, EXIF, coordinates, face positions, embeddings or face crops; a town within 25 km of one of the person's own places (home, work) is not named, nor any town while those places cannot be read, and a chapter name the app made is not sent, because it holds the town or the spot.
   Also left out: words to be opened together until both people have written, letters (time capsules), voice memories, notes not organized yet, photos in Recently Deleted, and everything the partner wrote or took when the chapter is not shared, or the app cannot tell.
   `DrawnFilmPacketTests` pins this item by item and `DrawnFilmGatheringTests` from the store.
-  The feature is off until it is finished.
 - **Chapter covers (owner, 2026-12-06):** a chapter's cover is first picked on the device (Vision scores, no upload).
   Only when AI is on with a cloud model (Settings › AI) may the app then send that chapter, **once**, to the model the person set up, to choose the cover among the on-device shortlist: thumbnails of at most 512 px on the long edge of at most 12 shortlisted photos, re-encoded from images already on the device (no EXIF, nothing downloaded for this), numbered only; and the words written on that chapter (both people's memories on its photos, its days and the chapter itself).
   Nothing else: no names, no who is in which photo, no places, dates, coordinates, file names, originals or videos.
