@@ -280,7 +280,8 @@ final class MacAndThumbnailHardeningW6aTests: XCTestCase {
             originalBookmarkData: nil,
             originalContentHash: fileHash,
             localDayKey: "2026-01-01",
-            photosLocalIdentifier: nil
+            photosLocalIdentifier: nil,
+            perceptualHash: "0f0f0f0f0f0f0f0f"
         )
         syncedItem.sourceRaw = SyncModelCoding.sharedSourceRaw
         syncedItem.ownerAccountID = MomentsAccount.localID
@@ -306,6 +307,8 @@ final class MacAndThumbnailHardeningW6aTests: XCTestCase {
         context.insert(face)
         syncedItem.addTag(tag, context: context)
         syncedItem.setFavorite(true, accountID: MomentsAccount.localID, context: context)
+        // Setting a favorite counts as a change now; the photo came by sync at `t0`.
+        syncedItem.updatedAt = t0
         try context.save()
 
         let importer = FolderImporter(
@@ -327,6 +330,7 @@ final class MacAndThumbnailHardeningW6aTests: XCTestCase {
         XCTAssertNotNil(rebound.originalBookmarkData)
         XCTAssertEqual(rebound.originalContentHash, fileHash)
         XCTAssertEqual(rebound.originalFileName, "kyoto-shrine.jpg")
+        XCTAssertEqual(rebound.updatedAt, t0, "claiming a photo changes nothing synced, so it is no later than an edit elsewhere")
         XCTAssertEqual(rebound.trip?.id, "trip-own-folder-kyoto")
         XCTAssertEqual(rebound.memories.map(\.text), ["Morning walk under torii gates"])
         XCTAssertTrue(rebound.isFavorite)

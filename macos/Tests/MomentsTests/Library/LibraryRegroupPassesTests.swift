@@ -224,6 +224,35 @@ final class LibraryRegroupPassesTests: XCTestCase {
         XCTAssertEqual(keptVisibleIDs, keptFilteredIDs)
     }
 
+    // MARK: Two rows with one id
+
+    /// The store keeps both rows of a doubled id
+    /// (`LibraryStoreTests.testTwoPhotosWithTheSameStringIDBothStay`), so the
+    /// Library must open with them.
+    func testTwoVisiblePhotosWithOneIDDoNotTrapAndTheFirstWins() throws {
+        let context = try makeContext()
+        let first = MediaItem(id: "same", captureDate: Date(timeIntervalSince1970: 1_000), title: "First")
+        let second = MediaItem(id: "same", captureDate: Date(timeIntervalSince1970: 2_000), title: "Second")
+        let other = MediaItem(id: "other", captureDate: Date(timeIntervalSince1970: 3_000), title: "Other")
+        for item in [first, second, other] { context.insert(item) }
+        try context.save()
+        let photos: [MediaItem] = [first, second, other]
+
+        let passes: LibraryFilterEngine.RegroupPasses = LibraryFilterEngine.regroupPasses(
+            scopedItems: photos,
+            allItems: photos,
+            hasScope: false,
+            criteria: LibraryFilterCriteria(),
+            editingItemID: nil,
+            personIDsByMediaID: [:]
+        )
+        XCTAssertEqual(passes.visible.count, 3)
+        let byID: [String: MediaItem] = passes.visibleByID()
+        XCTAssertEqual(byID.count, 2)
+        XCTAssertTrue(byID["same"] === first)
+        XCTAssertTrue(byID["other"] === other)
+    }
+
     // MARK: 6 Memory filter without a photo being edited
 
     func testHasMemoryWithoutEditingPhotoMatchesTheOldCalls() throws {
