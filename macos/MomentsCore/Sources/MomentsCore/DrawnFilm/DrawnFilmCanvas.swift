@@ -4,7 +4,7 @@ import Foundation
 /// The page a drawn film plays in: the app's own code, which starts a worker
 /// for each shot, ends one that hangs, checks what it hands out and draws it
 /// in the chosen style.
-public enum DrawnFilmPage {
+public enum DrawnFilmCanvas {
     /// Nothing may be loaded: no address at all but the workers and photos made on the page itself.
     public static func policy(nonce: String) -> String {
         "default-src 'none'; script-src 'nonce-\(nonce)'; worker-src blob:; img-src data:; base-uri 'none'; form-action 'none'"

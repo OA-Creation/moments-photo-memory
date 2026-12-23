@@ -64,7 +64,7 @@ class DrawnFilmKitTests(unittest.TestCase):
             self.assertEqual([a.get('fault', {}).get('code') for a in answers], [wrong[code]] * 2, code)
 
     def test_the_page_script_reads(self):
-        done = subprocess.run(['node', '--check', '-'], input=script('DrawnFilmPage.swift'), capture_output=True, text=True, timeout=60)
+        done = subprocess.run(['node', '--check', '-'], input=script('DrawnFilmCanvas.swift'), capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
 
 
