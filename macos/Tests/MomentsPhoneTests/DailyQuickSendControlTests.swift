@@ -27,7 +27,7 @@ final class DailyQuickSendControlTests: XCTestCase {
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             for mode in modes {
                 let size = hostSize(
-                    of: RecipientSendControl(mode: mode, onOpenPicker: {}, onRemoveAutoChip: { _ in }, onSend: {}),
+                    of: RecipientSendControl(mode: mode, audience: .bothOfUs, onOpenPicker: {}, onRemoveAutoChip: { _ in }, onSend: {}),
                     colorScheme: scheme
                 )
                 XCTAssertGreaterThan(size.width, 44)
@@ -114,11 +114,37 @@ final class DailyQuickSendControlTests: XCTestCase {
         XCTAssertEqual(UndoSendBanner.subtitleKind(for: rejected), .rejected)
     }
 
+    /// "Only me" is promised only when nobody else will read the words.
+    func testSavingWithoutSendingSaysOnlyMeOnlyWhenItIs() {
+        XCTAssertEqual(KeepWordsCopy.pill(.onlyMe), "Only me")
+        XCTAssertEqual(KeepWordsCopy.action(.onlyMe), "Save for Only Me")
+        XCTAssertEqual(KeepWordsCopy.explanation(.onlyMe), "Keep in your own memories without sending")
+        for audience in [WordsAudience.bothOfUs, .unsure] {
+            XCTAssertEqual(KeepWordsCopy.pill(audience), "Just here")
+            XCTAssertEqual(KeepWordsCopy.action(audience), "Keep with the photo")
+            XCTAssertNotEqual(KeepWordsCopy.symbol(audience), KeepWordsCopy.symbol(.onlyMe))
+        }
+        XCTAssertEqual(KeepWordsCopy.explanation(.bothOfUs), "You can both see it. Not sent to Daily.")
+        XCTAssertEqual(KeepWordsCopy.explanation(.unsure), "Not sent to Daily")
+    }
+
+    func testShareStateIsSettledOnlyAfterICloudAnswered() {
+        let settled: [SharingController.Phase] = [.notShared, .invited, .shared(isOwner: true), .shared(isOwner: false)]
+        for phase in settled {
+            XCTAssertTrue(PhoneStatus.isShareStateSettled(phase: phase, connection: .connected))
+            XCTAssertFalse(PhoneStatus.isShareStateSettled(phase: phase, connection: .unknown))
+        }
+        for phase in [SharingController.Phase.unavailable, .checking, .signedOut] {
+            XCTAssertFalse(PhoneStatus.isShareStateSettled(phase: phase, connection: .connected))
+        }
+    }
+
     func testQuickSendStringsResolveFromRecentCatalog() {
         let keys = [
             "Us", "Only me", "Choose…", "Send to", "Undo Send",
             "New Daily Circle", "Manage Circles", "Leave Circle", "Dissolve Circle",
-            "Save for Only Me", "Share with Other Friends…", "Includes others · Tap Send"
+            "Save for Only Me", "Share with Other Friends…", "Includes others · Tap Send",
+            "Just here", "Keep with the photo", "You can both see it. Not sent to Daily.", "Not sent to Daily"
         ]
         for key in keys {
             let value = L10nTable.recent.localized(key)

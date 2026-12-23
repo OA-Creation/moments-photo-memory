@@ -835,7 +835,7 @@ final class OwnerExitMergeTests: XCTestCase {
 }
 
 /// A library that cannot take one kind of record.
-private final class RefusingStore: SyncLocalStore {
+final class RefusingStore: SyncLocalStore {
     private let rows: InMemorySyncLocalStore
     var refused: SyncRecordType?
 
