@@ -89,7 +89,16 @@ public struct DrawnFilmDrawing: Sendable {
             var faults: [DrawnFilmFault] = []
             if film.segments.contains(where: { $0.id == id && $0.state == .ready }) { faults = try await look([id], film, work).faults }
             if faults.isEmpty { faults = [DrawnFilmFault(.badDrawing, segment: id, detail: "the person says this shot came out wrong")] }
-            guard try await mend(work, faults) else { throw DrawnFilmHalt(.badDrawing) }
+            // This is the film on show: a redraw that breaks off leaves no trace.
+            let old = try work.moment()
+            do {
+                guard try await mend(work, faults) else { throw DrawnFilmHalt(.badDrawing) }
+            } catch let halt as DrawnFilmHalt {
+                throw halt
+            } catch {
+                tools.changed(try work.goBack(to: old), [])
+                throw error
+            }
         }
     }
 
@@ -204,7 +213,8 @@ public struct DrawnFilmDrawing: Sendable {
     }
 
     /// Asks again for the shots that do not run; false when some never did.
-    private func mend(_ work: DrawnFilmWork, _ first: [DrawnFilmFault]) async throws -> Bool {
+    /// `marks` them as broken then, for a film that is on show.
+    private func mend(_ work: DrawnFilmWork, _ first: [DrawnFilmFault], marks: Bool = true) async throws -> Bool {
         var faults: [DrawnFilmFault] = first
         for _ in 0..<Self.mends where !faults.isEmpty {
             let film = try work.open()
@@ -219,6 +229,7 @@ public struct DrawnFilmDrawing: Sendable {
             faults = untouched + (fresh.isEmpty ? [] : try await look(fresh, new, work).faults)
         }
         guard !faults.isEmpty else { return true }
+        guard marks else { return false }
         var film = try work.open()
         for index in film.segments.indices where faults.contains(where: { $0.segment == film.segments[index].id }) { film.segments[index].state = .failed }
         try work.folder.save(film)
@@ -246,7 +257,8 @@ public struct DrawnFilmDrawing: Sendable {
         let film = try work.open()
         let faults = try await look(film.segments.filter { $0.state == .ready }.map(\.id), film, work).faults
         // The film before stays on show, so a change is taken whole or not at all.
-        guard try await mend(work, faults) else { throw DrawnFilmHalt(.badDrawing) }
+        // Nothing is marked: going on would take a marked shot for settled.
+        guard try await mend(work, faults, marks: false) else { throw DrawnFilmHalt(.badDrawing) }
     }
 
     /// Has shots changed. The cast belongs to every shot: when what was added

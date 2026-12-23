@@ -257,6 +257,39 @@ final class DrawnFilmDrawingTests: XCTestCase {
         XCTAssertEqual(try code(change)[0], "red0();\n")
     }
 
+    /// Going on asks the AI again; the broken change is never put on show.
+    func testAChangeThatDidNotComeOutIsNotTakenByGoingOn() async throws {
+        let bad = FakeAI.Answer.text(Self.shot(0, "broken();"))
+        let service = FakeAI([.text(Self.film), .text("可以。"), bad, bad, bad, .text(Self.shot(0, "red0();"))])
+        let (drawing, old) = try begin(service)
+        _ = try await drawing.run(old)
+        let change = try shelf.copy(try XCTUnwrap(shelf.shown(for: "synthetic-trip")), saying: "红一点", now: Date(timeIntervalSince1970: 2_000))
+        let stop = try await drawing.run(change)
+        XCTAssertEqual(stop, .badDrawing)
+        XCTAssertEqual(shelf.shown(for: "synthetic-trip")?.filmID, old.filmID)
+        let end = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+        XCTAssertNil(end)
+        XCTAssertEqual(service.requests.count, 6)
+        XCTAssertEqual(try film(change).segments.map(\.state), [.ready, .ready, .ready])
+        XCTAssertEqual(try code(change)[0], "red0();\n")
+    }
+
+    /// The film on show is the one being redrawn.
+    func testARedrawThatBreaksOffLeavesTheFilmAsItWas() async throws {
+        let half = "//# cast\nbreakall();\n" + Self.shot(1, "good();")
+        for answer in [FakeAI.Answer.lost(half), .stopped(half)] {
+            let service = FakeAI([.text(Self.head + Self.shot(0) + Self.shot(1, "broken();")), .text("可以。"), .text("可以。"), .text("可以。"), answer])
+            let (drawing, making) = try begin(service)
+            _ = try await drawing.run(making)
+            let before = try film(making)
+            let shown = try XCTUnwrap(shelf.shown(for: "synthetic-trip"))
+            _ = await Task { try? await drawing.redraw("s02", of: shown) }.value
+            XCTAssertEqual(service.requests.count, 5)
+            XCTAssertEqual(try film(making), before)
+            shelf.removeAll(of: "synthetic-trip")
+        }
+    }
+
     // MARK: Stopping
 
     func testABusyServiceIsAskedAgainOnlyBeforeItAnswers() async throws {
