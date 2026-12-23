@@ -677,9 +677,13 @@ public final class SyncCoordinator {
 
     /// Whether the removal of this record from the share waits for what
     /// others changed in it. On the owner's phone only the removals it was
-    /// told to make (``authorizedZoneRemovals``), not a deletion by hand.
+    /// told to make (``authorizedZoneRemovals``), not a deletion by hand. On
+    /// the partner's Mac what they take out themselves: their own photos and
+    /// words, never anything of the owner's.
     private func mergesBeforeRemoving(_ key: SyncRecordKey) -> Bool {
-        ownerShare || (isPhoneMode && space == .shared && database == .privateDatabase && authorizedZoneRemovals.contains(key))
+        guard space == .shared else { return false }
+        if isPhoneMode { return database == .privateDatabase && authorizedZoneRemovals.contains(key) }
+        return true
     }
 
     /// Late changes the library here could not take, where no exit is kept:
