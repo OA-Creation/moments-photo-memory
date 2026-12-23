@@ -199,7 +199,7 @@ enum MemoryBookPDF {
             guard let stream else { return }
             if failure == nil, fflush(stream) != 0 { failure = Self.lastError() }
             // Some volumes have no fsync; that is not a failed write.
-            if failure == nil, fsync(fileno(stream)) != 0, ![EINVAL, ENOTSUP].contains(errno) { failure = Self.lastError() }
+            if failure == nil, fsync(fileno(stream)) != 0, ![EINVAL, ENOTSUP, EOPNOTSUPP].contains(errno) { failure = Self.lastError() }
             self.stream = nil
             if fclose(stream) != 0, failure == nil { failure = Self.lastError() }
             if let failure { throw failure }
