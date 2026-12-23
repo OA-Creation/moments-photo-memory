@@ -166,6 +166,10 @@ final class PhoneRecentPhotoDeck {
         }
     }
 
+    func cloudIdentifier(for photo: RecentLocalPhoto) -> String? {
+        photosController.cachedCloudIdentifier(forLocalIdentifier: photo.localAssetID ?? photo.id)
+    }
+
     func waitForPendingLookups() async {
         while !pendingCloudLookupTasks.isEmpty {
             let tasks = Array(pendingCloudLookupTasks.values)

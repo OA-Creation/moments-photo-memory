@@ -339,6 +339,12 @@ struct WritingPage: View {
     @State private var weatherSettingsToken = 0
     @State private var localDraftText = ""
     @State private var localDraftBaseline = ""
+    /// Unsent daily words given back to a photo not in the library yet, and
+    /// what the box held before.
+    @State private var localUnsentWords: (draftIDs: Set<String>, given: String, previous: String)?
+    /// Who the words given back on this photo were written for; empty when
+    /// the person must choose.
+    @State private var unsentWordsRecipients: [DailyRecipient]?
     @State private var localAutosaveTask: Task<Void, Never>?
     @State private var quickSendState: DailyQuickSendState?
     @State private var quickSendErrorMessage: String?
@@ -1918,6 +1924,7 @@ struct WritingPage: View {
                 if !activeDraftBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     PhoneRevealTogetherOpenButton(photoID: ownWritingTargetID) {
                         isEditorFocused = false
+                        keepUnsentWords()
                         commitWritingIfNeeded(settleToReading: true)
                     }
                 }
@@ -2503,6 +2510,8 @@ struct WritingPage: View {
             configuredPhotoID = currentID
             localAutosaveTask?.cancel()
             localAutosaveTask = nil
+            localUnsentWords = nil
+            unsentWordsRecipients = nil
             lastFinishedCount = actions.memoryFinishedCount[writingTargetID] ?? 0
             acknowledgedOrganizedCount = 0
             let hasActiveDraft: Bool = actions.isWriting(photoID: writingTargetID) || actions.memoryDrafts[writingTargetID] != nil
@@ -2523,6 +2532,7 @@ struct WritingPage: View {
             mode = initial
             if initial == .typing {
                 actions.beginWriting(for: writingTargetID)
+                giveBackUnsentWords()
                 hasSavedDraftInSitting = hasActiveDraft && (actions.draftSavedCount[writingTargetID] ?? 0) > 0
                 draftHasUnsavedEdits = false
                 let shouldAutoFocus: Bool = WritingPageLayout.shouldAutoFocusOnOpen(
@@ -2551,6 +2561,8 @@ struct WritingPage: View {
         let initial: String = localDeck.initialDraft(for: deckPhoto, actions: actions)
         localDraftText = initial
         localDraftBaseline = initial
+        localUnsentWords = nil
+        unsentWordsRecipients = nil
         hasSavedDraftInSitting = false
         draftHasUnsavedEdits = false
         let explicitWriteEntry: Bool = activeOpensForWriting
@@ -2559,6 +2571,7 @@ struct WritingPage: View {
         }
         mode = explicitWriteEntry ? .typing : .reading
         if explicitWriteEntry {
+            giveBackUnsentWords()
             pendingFocusOnTypingAppear = true
             isEditorFocused = true
             isChromeHidden = false
@@ -2651,6 +2664,7 @@ struct WritingPage: View {
         if !isLocalOnlyPhoto {
             actions.beginWriting(for: ownWritingTargetID)
         }
+        giveBackUnsentWords()
         hasSavedDraftInSitting = false
         draftHasUnsavedEdits = false
         isShowingPlaceDescription = false
@@ -2686,6 +2700,10 @@ struct WritingPage: View {
         let baselineTrimmed: String = localDraftBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
         guard draftHasUnsavedEdits || trimmed != baselineTrimmed else { return false }
         localDeck?.saveDraft(localDraftText, for: deckPhoto, actions: actions)
+        if let localUnsentWords {
+            daily?.quickSend?.discardUnsentWords(draftIDs: localUnsentWords.draftIDs)
+            self.localUnsentWords = nil
+        }
         if markSavedIndicator {
             withAnimation(Motion.fadeIn) {
                 draftHasUnsavedEdits = false
@@ -2725,6 +2743,11 @@ struct WritingPage: View {
     private func commitWritingIfNeeded(settleToReading: Bool) {
         pendingFocusOnTypingAppear = false
         if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
+            if let words = untouchedLocalUnsentWords {
+                localDraftText = words.previous
+                localDraftBaseline = words.previous
+                localUnsentWords = nil
+            }
             let trimmed: String = localDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
             let baselineTrimmed: String = localDraftBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
             let didCommitChangedText: Bool = trimmed != baselineTrimmed
@@ -2797,6 +2820,7 @@ struct WritingPage: View {
 
     private func commitForBackground() {
         if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
+            guard untouchedLocalUnsentWords == nil else { return }
             _ = flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
             localDraftBaseline = localDraftText
             let hasOwnNow: Bool = !localDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -2807,6 +2831,8 @@ struct WritingPage: View {
             return
         }
         let writingTargetID: String = ownWritingTargetID
+        // Untouched words given back stay in the open box, as above.
+        if !actions.unsentDraftIDs(for: writingTargetID).isEmpty, !actions.hasUncommittedEdits(for: writingTargetID) { return }
         let currentID: String = activeLibraryPhotoID ?? activePhotoID
         let saved: Bool = actions.commitForBackground(for: writingTargetID)
         guard saved else { return }
@@ -3157,6 +3183,10 @@ struct WritingPage: View {
         var initial = quickSend.makeQuickSendState(
             hasPartnerShare: hasPartnerShareForQuickSend, myInitial: myInit, partnerInitial: partnerInit
         )
+        if let unsentWordsRecipients {
+            initial.setManualRecipients(unsentWordsRecipients)
+            quickSendManualFlag.setManual(true)
+        }
         quickSendState = initial
         let knownIDs: Set<String> = activeLibraryPhotoID.map { people?.personIDs(forPhoto: $0) ?? [] } ?? []
         let photoIDForMatch = activePhotoID
@@ -3194,6 +3224,7 @@ struct WritingPage: View {
         let state = resolvedQuickSendState
         if state.showsCheckmark {
             isEditorFocused = false
+            keepUnsentWords()
             commitWritingIfNeeded(settleToReading: true)
             return
         }
@@ -3215,6 +3246,7 @@ struct WritingPage: View {
             placeName: activeLibraryPhoto?.placeHint,
             captureDate: activeLibraryPhoto?.date ?? activeDeckPhoto?.date,
             photosLocalIdentifier: capturedID,
+            otherPhotoIDs: samePhotoIDs.subtracting([capturedID]).sorted(),
             authorDisplayName: AuthorNames.label(isOwn: true, myName: myName, partnerName: partnerName)
         )
         let names = state.selectedSharedOptions.map(\.name)
@@ -3227,6 +3259,11 @@ struct WritingPage: View {
         ) {
         case .success(let item):
             didSendDailyQuickSend = true
+            // The new draft carries the words given back, edited or not.
+            quickSend.discardUnsentWords(
+                draftIDs: isLocalOnlyPhoto ? localUnsentWords?.draftIDs ?? [] : actions.unsentDraftIDs(for: ownWritingTargetID)
+            )
+            localUnsentWords = nil
             isDismissing = true
             isEditorFocused = false
             if isLocalOnlyPhoto {
@@ -3247,6 +3284,59 @@ struct WritingPage: View {
                 isEditorFocused = false
             }
         }
+    }
+
+    /// Puts words of a daily send that never went out back into the box.
+    private func giveBackUnsentWords() {
+        guard let unsent = daily?.quickSend?.unsentWords(forPhotoIDs: samePhotoIDs), !unsent.isEmpty else { return }
+        let saved: String
+        if isLocalOnlyPhoto {
+            guard localUnsentWords == nil, localDraftText == localDraftBaseline,
+                  let draft = UnsentDailyWords.draft(saved: localDraftText, unsent: unsent.map(\.text)) else { return }
+            saved = localDraftText
+            localUnsentWords = (draftIDs: Set(unsent.map(\.id)), given: draft, previous: saved)
+            localDraftText = draft
+            localDraftBaseline = draft
+        } else {
+            let targetID: String = ownWritingTargetID
+            guard actions.unsentDraftIDs(for: targetID).isEmpty else { return }
+            saved = actions.memoryText(for: targetID)
+            actions.giveBackUnsentWords(unsent.map { (id: $0.id, text: $0.text) }, for: targetID)
+            guard !actions.unsentDraftIDs(for: targetID).isEmpty else { return }
+        }
+        // Words written for a friend circle must not come back aimed at the
+        // default recipient, the partner.
+        let recipients = UnsentDailyWords.recipients(saved: saved, unsent: unsent.map { (text: $0.text, recipients: $0.recipients) })
+        unsentWordsRecipients = recipients
+        var state = resolvedQuickSendState
+        state.setManualRecipients(recipients)
+        quickSendManualFlag.setManual(true)
+        quickSendState = state
+    }
+
+    /// Every ID this photo goes by: on the Recent page it is the system
+    /// photo's, in chapters and Moments the library's.
+    private var samePhotoIDs: Set<String> {
+        let info: PhoneMediaPlaybackInfo? = activeLibraryPhotoID.flatMap { actions.mediaPlaybackInfo(for: $0) }
+        let deckCloudID: String? = activeDeckPhoto.flatMap { localDeck?.cloudIdentifier(for: $0) }
+        let ids: [String?] = [
+            activePhotoID, activeLibraryPhotoID, ownWritingTargetID,
+            info?.photosLocalIdentifier, info?.photosCloudIdentifier, deckCloudID,
+        ]
+        return Set(ids.compactMap { $0 }.filter { !$0.isEmpty })
+    }
+
+    private var untouchedLocalUnsentWords: (draftIDs: Set<String>, given: String, previous: String)? {
+        guard let localUnsentWords, !draftHasUnsavedEdits, localDraftText == localUnsentWords.given else { return nil }
+        return localUnsentWords
+    }
+
+    /// The checkmark keeps words given back with the photo, typed on or not.
+    private func keepUnsentWords() {
+        actions.keepUnsentWords(for: ownWritingTargetID)
+        guard let words = untouchedLocalUnsentWords else { return }
+        localDraftBaseline = words.previous
+        draftHasUnsavedEdits = true
     }
 
     private func presentExternalShareCard() {
