@@ -4,6 +4,12 @@ import Foundation
 import MomentsCore
 
 extension CloudSyncEngine {
+    /// ``verifyOwnerExits()`` reads what is about to leave the share. The
+    /// partner's phone takes nothing out by scope, so it reads nothing.
+    static func readsRemovals(_ kind: ZoneSlotKind, _ scope: SyncDatabaseScope, isPhone: Bool) -> Bool {
+        kind == .partnerShared && (scope == .privateDatabase || !isPhone)
+    }
+
     /// Unlike incremental pages, this read also finds a replacement whose
     /// fetch token advanced before the owner changed the selection.
     func verifyOwnerExits() async {

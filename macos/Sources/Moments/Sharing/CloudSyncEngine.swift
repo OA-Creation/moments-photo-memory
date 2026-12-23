@@ -298,8 +298,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 SyncDeviceRegistry(file: state.deviceListFile, deviceID: id, appVersion: appVersion)
             }
             coordinator.formats = formats
-            // ``verifyOwnerExits()`` reads what is about to leave the share.
-            coordinator.readsBeforeRemoving = scope == .privateDatabase && kind == .partnerShared
+            coordinator.readsBeforeRemoving = CloudSyncEngine.readsRemovals(kind, scope, isPhone: registration.phonePushOnly)
 
             let partnerTripsBox = PartnerTripsBox()
             let sharedCatchUpGate = SharedCatchUpGate()
