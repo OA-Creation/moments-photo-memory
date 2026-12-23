@@ -327,14 +327,13 @@ struct MemoryBookSheet: View {
 
     private var book: AlbumBook? {
         guard let plan = model.plan, let book = model.book else { return nil }
-        let offsets = model.photoTimeZoneOffsets, fallback = model.modeTimeZone ?? .autoupdatingCurrent
+        let offsets = model.photoTimeZoneOffsets, usual = ChapterEvidenceBuilder.modeTimeZoneOffset(of: Array(offsets.values))
         return AlbumBook(
             pages: plan.pages, metrics: plan.metrics, routeStops: book.routeStops, sources: book.sources, headings: plan.headings,
             frontTitle: String(localized: "Footprints", table: "MainWindow"),
             caption: { id in
                 guard let photo = plan.photos[id] else { return "" }
-                let zone = offsets[id].flatMap { TimeZone(secondsFromGMT: $0 * 60) } ?? fallback
-                return MemoryBookExporter.formattedPhotoCaption(date: photo.date, timeZone: zone, placeName: photo.placeName)
+                return ChapterBookPlan.caption(date: photo.date, offsetMinutes: offsets[id] ?? usual, placeName: photo.placeName)
             }
         )
     }
