@@ -89,14 +89,18 @@ const drifts = () => {
 };
 // Takes a path as a canvas does and hands it on in short pieces, each point a little astray.
 class Hand {
-  // The waves keep their length on the screen and stay on their shape while the camera moves in: two sizes, one fading into the other.
-  constructor(to, ways, zoom, inTime) { const size = Math.log2(zoom), whole = Math.floor(size); Object.assign(this, { to, ways, way: ways[0], zoom, inTime, rate: 2 ** whole / HAND.wave, more: size - whole, piece: HAND.piece / zoom, m: [1, 0, 0, 1, 0, 0], p: null, first: null, points: 0 }); }
+  // The waves keep their length on the screen and stay on their shape while the camera moves in: two sizes, one fading into
+  // the other. `size` is how large the shape is drawn, across and down: one can be squeezed.
+  constructor(to, ways, size, inTime) { const deep = Math.log2(Math.sqrt(size[0] * size[1])), whole = Math.floor(deep), rate = 2 ** (whole - deep) / HAND.wave; Object.assign(this, { to, ways, way: ways[0], size, inTime, rate: [rate * size[0], rate * size[1]], more: deep - whole, m: [1, 0, 0, 1, 0, 0], p: null, first: null, points: 0 }); }
   at(x, y) { const m = this.m; return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]; }
   // Counted from where the shape begins, so that it stays the same shape wherever its points are.
-  put(x, y, begins) { if ((++this.points & 4095) === 0) this.inTime(); this.from ||= [x, y]; const a = (x - this.from[0]) * this.rate, b = (y - this.from[1]) * this.rate, k = this.more, off = f => (soft(f, a, b) * (1 - k) + (k && soft(f, a * 2, b * 2) * k)) / this.zoom; x += off(this.way[0]); y += off(this.way[1]); begins ? this.to.moveTo(x, y) : this.to.lineTo(x, y); }
+  put(x, y, begins) { if ((++this.points & 4095) === 0) this.inTime(); this.from ||= [x, y]; const a = (x - this.from[0]) * this.rate[0], b = (y - this.from[1]) * this.rate[1], k = this.more, off = f => soft(f, a, b) * (1 - k) + (k && soft(f, a * 2, b * 2) * k); x += off(this.way[0]) / this.size[0]; y += off(this.way[1]) / this.size[1]; begins ? this.to.moveTo(x, y) : this.to.lineTo(x, y); }
+  // Into how many pieces a stretch is cut. A path with far too many keeps the ones it came with.
+  pieces(long, least, most) { return this.points > PIECES ? least : clamp(Math.ceil(long / HAND.piece), least, most) || least; }
+  far(a, b) { return Math.hypot((b[0] - a[0]) * this.size[0], (b[1] - a[1]) * this.size[1]); }
   begin(q) { this.put(q[0], q[1], true); this.p = this.first = q; }
-  go(q) { if (!this.p) return this.begin(q); const [a, b] = this.p, n = clamp(Math.ceil(Math.hypot(q[0] - a, q[1] - b) / this.piece), 1, 400) || 1; for (let i = 1; i <= n; i++) this.put(a + (q[0] - a) * i / n, b + (q[1] - b) * i / n); this.p = q; }
-  curve(point, long) { const n = clamp(Math.ceil(long / this.piece), 6, 60) || 6; for (let i = 1; i <= n; i++) { const q = point(i / n); this.put(q[0], q[1]); this.p = q; } }
+  go(q) { if (!this.p) return this.begin(q); const [a, b] = this.p, n = this.pieces(this.far(this.p, q), 1, 400); for (let i = 1; i <= n; i++) this.put(a + (q[0] - a) * i / n, b + (q[1] - b) * i / n); this.p = q; }
+  curve(point, long) { const n = this.pieces(long, 6, 60); for (let i = 1; i <= n; i++) { const q = point(i / n); this.put(q[0], q[1]); this.p = q; } }
   translate(x, y) { const [e, f] = this.at(x, y); this.m[4] = e; this.m[5] = f; }
   rotate(t) { const [a, b, c, d] = this.m, C = Math.cos(t), S = Math.sin(t); this.m.splice(0, 4, a * C + c * S, b * C + d * S, c * C - a * S, d * C - b * S); }
   scale(x, y) { const m = this.m; m[0] *= x; m[1] *= x; m[2] *= y; m[3] *= y; }
@@ -105,7 +109,7 @@ class Hand {
   quadraticCurveTo(a, b, x, y) { this.bezier([this.at(a, b)], this.at(x, y)); }
   bezierCurveTo(a, b, c, d, x, y) { this.bezier([this.at(a, b), this.at(c, d)], this.at(x, y)); }
   bezier(c, q) {
-    if (!this.p) this.begin(c[0]); const p = this.p, all = [p, ...c, q]; let long = 0; for (let i = 1; i < all.length; i++) long += Math.hypot(all[i][0] - all[i - 1][0], all[i][1] - all[i - 1][1]);
+    if (!this.p) this.begin(c[0]); const p = this.p, all = [p, ...c, q]; let long = 0; for (let i = 1; i < all.length; i++) long += this.far(all[i - 1], all[i]);
     this.curve(c.length === 1 ? k => { const j = 1 - k, a = j * j, b = 2 * j * k, d = k * k; return [a * p[0] + b * c[0][0] + d * q[0], a * p[1] + b * c[0][1] + d * q[1]]; }
       : k => { const j = 1 - k, a = j * j * j, b = 3 * j * j * k, d = 3 * j * k * k, e = k * k * k; return [a * p[0] + b * c[0][0] + d * c[1][0] + e * q[0], a * p[1] + b * c[0][1] + d * c[1][1] + e * q[1]]; }, long);
   }
@@ -113,20 +117,28 @@ class Hand {
   ellipse(x, y, rx, ry, turn, a, b, back) {
     const T = Math.PI * 2, C = Math.cos(turn), S = Math.sin(turn), on = q => { const u = rx * Math.cos(q), v = ry * Math.sin(q); return this.at(x + u * C - v * S, y + u * S + v * C); };
     let w = back ? a - b : b - a; w = w >= T ? T : (w % T + T) % T; if (w === T) this.way = this.ways[1]; const from = on(a); this.p ? this.go(from) : this.begin(from);
-    this.curve(k => on(a + (back ? -w : w) * k), Math.max(20 * this.piece, w * Math.max(rx, ry) * Math.hypot(this.m[0], this.m[1]))); if (w === T) this.to.closePath();
+    this.curve(k => on(a + (back ? -w : w) * k), Math.max(20 * HAND.piece, w * Math.max(rx, ry) * Math.hypot(this.m[0], this.m[1]) * Math.max(...this.size))); if (w === T) this.to.closePath();
   }
   // What fills the whole picture has no edge to show, and is most of a sky.
-  rect(x, y, w, h) { const [e, f] = this.at(x, y); if (Math.abs(w * this.m[0]) * this.zoom > W * 1.5 && !this.m[1]) { this.to.rect(e, f, w * this.m[0], h * this.m[3]); return; } this.moveTo(x, y); this.lineTo(x + w, y); this.lineTo(x + w, y + h); this.lineTo(x, y + h); this.closePath(); }
+  rect(x, y, w, h) { const [e, f] = this.at(x, y); if (Math.abs(w * this.m[0]) * this.size[0] > W * 1.5 && !this.m[1]) { this.points += 4; this.to.rect(e, f, w * this.m[0], h * this.m[3]); return; } this.moveTo(x, y); this.lineTo(x + w, y); this.lineTo(x + w, y + h); this.lineTo(x, y + h); this.closePath(); }
   roundRect(x, y, w, h, r) { r = Math.min(r, Math.abs(w) / 2, Math.abs(h) / 2); const X = x + w, Y = y + h; this.moveTo(x + r, y); this.lineTo(X - r, y); this.quadraticCurveTo(X, y, X, y + r); this.lineTo(X, Y - r); this.quadraticCurveTo(X, Y, X - r, Y); this.lineTo(x + r, Y); this.quadraticCurveTo(x, Y, x, Y - r); this.lineTo(x, y + r); this.quadraticCurveTo(x, y, x + r, y); this.closePath(); }
-  arcTo(a, b, c, d, r) { this.lineTo(a, b); this.lineTo(c, d); }
+  // As a canvas does it: a line to where the circle touches, then along the circle to where it touches the other side.
+  arcTo(a, b, c, d, r) {
+    if (!this.p) return this.begin(this.at(a, b));
+    const [A, B, C, D, E, F] = this.m, det = A * D - B * C, X = this.p[0] - E, Y = this.p[1] - F, px = (D * X - C * Y) / det - a, py = (A * Y - B * X) / det - b, qx = c - a, qy = d - b, p = Math.hypot(px, py), q = Math.hypot(qx, qy);
+    const turn = Math.acos(clamp((px * qx + py * qy) / (p * q), -1, 1)), far = r / Math.tan(turn / 2); if (!(r > 0 && far < 1e9 && turn < Math.PI - 1e-6)) return this.lineTo(a, b);
+    const ux = px / p, uy = py / p, vx = qx / q, vy = qy / q, mid = r / Math.sin(turn / 2) / Math.hypot(ux + vx, uy + vy), x = a + (ux + vx) * mid, y = b + (uy + vy) * mid, side = ux * vy - uy * vx > 0;
+    this.arc(x, y, r, Math.atan2(b + uy * far - y, a + ux * far - x), Math.atan2(b + vy * far - y, a + vx * far - x), side);
+  }
   closePath() { if (!this.first) return; this.go(this.first); this.to.closePath(); }
 }
 // Most shapes are the same from frame to frame, only elsewhere: one drawn by hand before is used again, not worked out again.
-// Two halves: when the new one is full, the old one goes.
-const LONG = { 3: 2, 4: 1, 5: 2, 20: 2, 21: 2, 22: 4, 23: 6, 24: 6, 25: 8, 26: 4, 27: 5, 28: 0, 29: 5 }, FULL = 250000; let fresh = new Map(), stale = new Map(), points = 0;
+// Two halves: when the new one is full, the old one goes. `points` counts the numbers a shape came with, too.
+// PIECES: from there on a path is not cut any finer; FRAME: from there on a frame goes on without the hand, as the other styles do.
+const LONG = { 3: 2, 4: 1, 5: 2, 20: 2, 21: 2, 22: 4, 23: 6, 24: 6, 25: 8, 26: 4, 27: 5, 28: 0, 29: 5 }, FULL = 250000, PIECES = 12000, FRAME = 150000; let fresh = new Map(), stale = new Map(), points = 0;
 const same = (kept, steps, from) => { for (let j = 0; j < kept.length; j++) if (kept[j] !== steps[from + j]) return false; return true; };
 const drawnBefore = (key, steps, from) => { let k = fresh.get(key); if (!k && (k = stale.get(key))) keep(key, k); return k && same(k.steps, steps, from) ? k : null; };
-const keep = (key, k) => { if ((points += k.points) > FULL) { stale = fresh; fresh = new Map(); points = k.points; } fresh.set(key, k); };
+const keep = (key, k) => { if (k.points > FULL / 4) return; if ((points += k.points) > FULL) { stale = fresh; fresh = new Map(); points = k.points; } fresh.set(key, k); };
 // The paper: soft specks and fibres. It lies still under the film, and is kept as large as the picture.
 const papered = wide => { if (sheet?.width === wide) return sheet; plain ||= speckled(); sheet = document.createElement('canvas'); sheet.width = wide; sheet.height = Math.round(wide * 9 / 16); sheet.getContext('2d').drawImage(plain, 0, 0, sheet.width, sheet.height); return sheet; };
 const speckled = () => { const s = document.createElement('canvas'), f = field(7); s.width = W; s.height = H; const g = s.getContext('2d'), base = rgb(HAND.sheet), d = g.createImageData(W, H);
@@ -151,19 +163,27 @@ function draw(canvas, { steps, words }, t, style, blanks, ease = 0) {
     case 27: p.roundRect(n(), n(), n(), n(), n()); break; case 28: p.closePath(); break; case 29: p.arcTo(n(), n(), n(), n(), n()); break; default: throw new Fault('badDrawing', 'unknown step ' + k); } } };
   const end = performance.now() + DRAWING, inTime = () => { if (performance.now() > end) throw new Fault('tooHeavy', 'one frame took longer than ' + DRAWING / 1000 + ' s to draw'); };
   // A thumbnail is too small for the difference to show.
-  const moves = hand && canvas.width > 480 && (drift ||= drifts()), zoom = () => { const m = g.getTransform(); return Math.max(.02, Math.hypot(m.a, m.b) / rate); };
+  const moves = hand && canvas.width >= 480 && (drift ||= drifts()), sizes = () => { const m = g.getTransform(); return [Math.hypot(m.a, m.b), Math.hypot(m.c, m.d)].map(v => Math.max(.02, v / rate)); }, zoom = () => { const [a, b] = sizes(); return Math.sqrt(a * b); };
+  let spent = 0;
   const moving = ease ? STILL : Math.floor(t * HAND.beats + 1e-6) % PHASES;
   const trace = phase => {
-    if (!moves) { path(g); return null; }
+    if (!moves || spent > FRAME) { path(g); return null; }
     // Close enough sizes share one drawing.
-    const size = Math.round(Math.log2(zoom()) * 8), from = i; let key = Math.imul(size + 99, 31) + phase, j = i;
+    const [across, down] = sizes().map(v => Math.round(Math.log2(v) * 8)), from = i; let key = Math.imul(Math.imul(across + 99, 251) + down, 31) + phase, j = i;
     for (; steps[j] in LONG; j += LONG[steps[j]] + 1) for (let q = j; q <= j + LONG[steps[j]]; q++) key = Math.imul(key ^ steps[q] * 4096, 16777619) ^ key >>> 15;
-    const before = drawnBefore(key, steps, from); if (before && before.size === size && before.phase === phase) { i = from + before.steps.length; return before.shape; }
-    const shape = new Path2D(), by = new Hand(shape, moves[phase], 2 ** (size / 8), inTime); path(by); keep(key, { shape, size, phase, steps: steps.slice(from, i), points: by.points + 20 }); return shape;
+    const before = drawnBefore(key, steps, from); if (before && before.across === across && before.down === down && before.phase === phase) { i = from + before.steps.length; spent += before.points; return before.shape; }
+    const shape = new Path2D(), by = new Hand(shape, moves[phase], [2 ** (across / 8), 2 ** (down / 8)], inTime); path(by); const cost = by.points + i - from + 20; spent += cost; keep(key, { shape, across, down, phase, steps: steps.slice(from, i), points: cost }); return shape;
   };
   // The outline of what was just filled, from the step `from` on.
-  const edge = from => { if (!moves) return null; i = from; return trace(moving); };
+  const edge = from => { i = from; g.beginPath(); return trace(moving); };
   const fill = shape => shape ? g.fill(shape) : g.fill(), stroke = shape => shape ? g.stroke(shape) : g.stroke();
+  // A sky comes as wide bands, one below the other. Here each runs into the next instead of ending in a step.
+  let band = null; const smooth = (from, above, g) => {
+    if (steps[from] !== 26 || i !== from + 6 || steps[from + 3] < W || (steps[from - 2] & 255) !== 255) return null;
+    const next = { col: g.fillStyle, x: steps[from + 1], y: steps[from + 2] + steps[from + 4] / 2, w: steps[from + 3], h: steps[from + 4], ends: i };
+    if (above && above.ends === from - 3 && above.h === next.h && next.y > above.y && next.y - above.y <= next.h) { const fade = g.createLinearGradient(0, above.y, 0, next.y); fade.addColorStop(0, above.col); fade.addColorStop(1, next.col); g.fillStyle = fade; g.fillRect(next.x, above.y, next.w, next.y - above.y); }
+    return next;
+  };
   while (i < steps.length) { inTime(); switch (n()) {
     case 1: if (held.length > 500) throw new Fault('tooHeavy', 'more than 500 saves inside each other'); g.save(); held.push(cut); break;
     case 2: if (!held.length) throw new Fault('badDrawing', 'restore without save'); g.restore(); cut = held.pop(); break;
@@ -174,13 +194,13 @@ function draw(canvas, { steps, words }, t, style, blanks, ease = 0) {
       const raw = n(), col = hex(raw), flat = n() === 1; g.save(); g.beginPath(); g.translate(dx, dy); const from = i, shape = hand ? trace(flat ? FINE : STILL) : path(g);
       if (chalk) { const q = rgb(col), light = (q[0] * .5 + q[1] * .4 + q[2] * .1) / 255; g.fillStyle = css(mix(col, BOARD, flat ? .62 : light > .72 ? .28 : .56), raw); g.fill(); if (!flat) { g.strokeStyle = css(mix(col, '#ffffff', .45), raw); g.lineWidth = 2.6; g.stroke(); } }
       else if (paper && !flat) { g.shadowColor = 'rgba(50,35,25,.33)'; g.shadowBlur = 7 * rate; g.shadowOffsetY = 4 * rate; g.fillStyle = css(col, raw); g.fill(); g.shadowColor = 'transparent'; g.strokeStyle = 'rgba(255,255,255,.4)'; g.lineWidth = 1.8; g.stroke(); }
-      else if (hand) { g.fillStyle = css(mix(col, HAND.paper, HAND.blend), raw); fill(shape); if (!flat) { g.strokeStyle = css(mix(col, HAND.ink, HAND.dark), raw); g.lineWidth = Math.min(HAND.widest, HAND.outline / Math.sqrt(zoom())); g.lineCap = g.lineJoin = 'round'; stroke(edge(from)); } }
+      else if (hand) { g.fillStyle = css(mix(col, HAND.paper, HAND.blend), raw); fill(shape); if (flat) band = smooth(from, band, g); else { g.strokeStyle = css(mix(col, HAND.ink, HAND.dark), raw); g.lineWidth = Math.min(HAND.widest, HAND.outline / Math.sqrt(zoom())); g.lineCap = g.lineJoin = 'round'; stroke(edge(from)); } }
       else { g.fillStyle = css(col, raw); g.fill(); }
       g.restore(); break;
     }
     case 10: { const raw = n(), col = hex(raw), w = n(); g.save(); g.beginPath(); g.lineCap = g.lineJoin = 'round';
-      // A thick line is an arm or a rope and gets an outline; a thin one is drawn with the pen itself.
-      const from = i, thick = hand && w > 5, shape = hand ? trace(thick ? STILL : FINE) : path(g); if (thick) { g.strokeStyle = css(mix(col, HAND.ink, HAND.dark), raw); g.lineWidth = w + HAND.outline * 1.75; stroke(edge(from)); }
+      // A thick line is an arm or a rope and gets an outline underneath, unless one could see it through the line; a thin one is drawn with the pen itself.
+      const from = i, thick = hand && w > 5, shape = hand ? trace(thick ? STILL : FINE) : path(g); if (thick && (raw & 255) === 255 && g.globalAlpha === 1) { g.strokeStyle = css(mix(col, HAND.ink, HAND.dark), raw); g.lineWidth = w + HAND.outline * 1.75; stroke(edge(from)); if (!shape) { i = from; g.beginPath(); path(g); } }
       g.strokeStyle = css(chalk ? mix(col, '#ffffff', .8) : hand ? mix(col, HAND.paper, HAND.blend) : col, raw); g.lineWidth = w; stroke(shape); g.restore(); break; }
     case 11: { const s = words[n()]; if (typeof s !== 'string' || s.length > 80) throw new Fault('badDrawing', 'a text is missing'); top.push({ m: g.getTransform(), alpha: g.globalAlpha, cut, s, x: n(), y: n(), size: n(), raw: n(), align: ['center', 'left', 'right'][n()] || 'center', keep: n() === 1 }); break; }
     case 12: { const p = photos[n()]; top.push({ m: g.getTransform(), alpha: g.globalAlpha, cut, p, x: n(), y: n(), w: n(), h: n() }); break; }
@@ -218,10 +238,10 @@ Object.assign(document.documentElement.style, { height: '100%', background: '#ff
 const tick = () => new Promise(done => { const late = setTimeout(done, 100); requestAnimationFrame(() => { clearTimeout(late); done(); }); });
 // A device that shows too few frames for most of a second gets less to draw, for good: first no shake, then, from the next
 // shot on, no paper either. One late frame, or the start of a shot, is not enough. A saved video always has everything.
-const SLOW = { of: 45, over: 21, share: .25 }; let less = 0, recent = [];
+const SLOW = { of: 45, over: 21, share: .25 }; let less = 0, recent = [], eased = { shot: null, ease: 0 };
 const keepUp = gap => { if (less < 2 && recent.push(gap) >= SLOW.of) { if (recent.filter(g => g > SLOW.over).length > SLOW.of * SLOW.share) less++; recent = []; } };
 async function roll({ spans, time, style, plays, calm }) {
-  const mine = ++turn, gaps = [], end = spans.length ? spans[spans.length - 1].end : 0; let last = null, warm = null, held = null, ease = less;
+  const mine = ++turn, gaps = [], end = spans.length ? spans[spans.length - 1].end : 0; let last = null, warm = null, held = null;
   now = clamp(time, 0, end); recent = [];
   while (mine === turn && spans.length) {
     let i = spans.length - 1; while (i > 0 && spans[i].start > now) i--;
@@ -232,7 +252,7 @@ async function roll({ spans, time, style, plays, calm }) {
       let made; try { made = await at(s.id, t); } catch (e) { if (mine !== turn) break; if (e.message === CLOSED) continue; e.shot = s.id; throw e; }
       if (mine !== turn) break;
       const wide = clamp(Math.round((screen.clientWidth || W) * devicePixelRatio), 320, 1920); if (screen.width !== wide) { screen.width = wide; screen.height = Math.round(wide * 9 / 16); }
-      try { if (held !== s.id || !ease) ease = held !== s.id ? less : Math.min(less, 1); draw(screen, made, t, style, false, ease); } catch (e) { e.shot = s.id; throw e; } held = s.id;
+      try { eased = eased.shot === s.id ? { shot: s.id, ease: Math.max(eased.ease, Math.min(less, 1)) } : { shot: s.id, ease: less }; draw(screen, made, t, style, false, eased.ease); } catch (e) { e.shot = s.id; throw e; } held = s.id;
     }
     if (!plays || now >= end) break;
     // The next shot reads its code and draws once before its turn; what is wrong with it shows then.

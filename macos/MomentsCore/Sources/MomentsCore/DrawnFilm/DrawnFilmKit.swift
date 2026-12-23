@@ -70,7 +70,7 @@ const oval = (x, y, rx, ry, c, o) => paint(g => g.ellipse(x, y, rx, ry, 0, 0, 7)
 const poly = (pts, c, o) => paint(g => { pts.forEach((p, i) => i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1])); g.closePath(); }, c, o);
 const at = (x, y, s, r, fn) => { if (Math.abs(s) < .01) return; G.save(); G.translate(x, y); G.rotate(r); G.scale(s, s); fn(); G.restore(); };
 const clip = (path, fn) => { G.save(); withPath(shape(path), 8, 1); fn(); G.restore(); };
-const sky = (...stops) => { const n = 90; for (let i = 0; i < n; i++) { const k = (i + .5) / n * (stops.length - 1), j = Math.min(stops.length - 2, Math.floor(k)); rect(-W, i * H / n - 1, W * 3, H / n + 2, stops.length > 1 ? mix(stops[j], stops[j + 1], k - j) : stops[0], { flat: 1 }); } };
+const sky = (...stops) => { const n = 18; for (let i = 0; i < n; i++) { const k = (i + .5) / n * (stops.length - 1), j = Math.min(stops.length - 2, Math.floor(k)); rect(-W, i * H / n - 1, W * 3, H / n + 2, stops.length > 1 ? mix(stops[j], stops[j + 1], k - j) : stops[0], { flat: 1 }); } };
 const text = (s, x, y, size, col, o = {}) => {
   s = String(s); if (s.length > MOST.letters || words.length >= MOST.texts) throw new Fault('tooHeavy', 'at most ' + MOST.texts + ' texts of ' + MOST.letters + ' letters in one frame');
   step(11, words.length, x, y, size, colour(col), { left: 1, start: 1, right: 2, end: 2 }[o.align] || 0, o.keep ? 1 : 0); words.push(s);

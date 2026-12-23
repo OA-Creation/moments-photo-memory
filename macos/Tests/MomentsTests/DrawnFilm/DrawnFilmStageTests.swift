@@ -183,6 +183,28 @@ final class DrawnFilmStageTests: XCTestCase {
         XCTAssertNotEqual(first, later)
     }
 
+    /// Code may ask for paths of any length and squeeze what it draws: neither
+    /// may cost more and more, nor pull a shape apart.
+    func testTheHandDrawnLookStaysWithinItsLimits() async throws {
+        try await show([
+            "paint(g => { for (let i = 0; i < 19000; i++) g.lineTo(i % 2 * 4000, i % 540); }, '#ffffff');",
+            "paint(g => { for (let i = 0; i < 19000; i++) g.rect(-960, i * .01 + t, 2880, 5); }, '#ffffff', { flat: 1 });",
+        ])
+        let zigzag: Data = try await stage.still(shot: "s01", at: 1, width: 960, style: "flat")
+        XCTAssertFalse(zigzag.isEmpty)
+        for step in 0..<8 { _ = try await stage.still(shot: "s02", at: 2 + Double(step) / 8, width: 960, style: "flat") }
+        let web = try XCTUnwrap(stage.webView)
+        // What is kept stays small, and no point strays further than the table says, however the shape is squeezed.
+        let script = """
+        const kept = [...fresh.values(), ...stale.values()], numbers = kept.reduce((sum, k) => sum + k.steps.length, 0);
+        let far = 0, at = 0; const to = { moveTo() { at = 0; }, lineTo(x, y) { at++; far = Math.max(far, Math.abs(y - 50) * 1, Math.abs(x - at * 9 / .1) * .1); }, closePath() { } };
+        for (const way of drifts()) { const by = new Hand(to, way, [.1, 1], () => { }); by.moveTo(0, 50); by.lineTo(9000, 50); }
+        return [numbers <= 2 * FULL, far > .5 && far <= HAND.edge + HAND.shake].join()
+        """
+        let limits = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(limits as? String, "true,true")
+    }
+
     /// The player goes on asking for frames while a mended shot is being loaded.
     func testAMendedShotReplacesTheOneOnShow() async throws {
         try await show(["circ(480, 270, 200, '#d13f34');"])
