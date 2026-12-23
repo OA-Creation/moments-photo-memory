@@ -92,7 +92,7 @@ class DrawnFilmKitTests(unittest.TestCase):
             [[frame, _]] = self.frames([bare, f'person(480, 480, 1.2, {who}, {{}});', 1])
             self.assertNotIn('fault', frame)
             self.assertGreaterEqual(frame['steps'].count(coat), 2, 'the coat and the near arm')
-            self.assertGreaterEqual(frame['steps'].count(dark), 1, 'the far arm')
+            self.assertGreaterEqual(frame['steps'].count(dark), 2, 'the placket and the far arm')
 
     def test_the_page_script_reads(self):
         done = subprocess.run(['node', '--check', '-'], input=script('DrawnFilmCanvas.swift'), capture_output=True, text=True, timeout=60)
