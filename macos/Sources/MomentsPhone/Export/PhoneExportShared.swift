@@ -196,7 +196,7 @@ struct PhoneSpreadPreview: View {
     }
 }
 
-private struct PhoneSpreadThumb: View {
+struct PhoneSpreadThumb: View {
     let photoID: String
     let thumbnails: PhoneThumbnails
     @State private var image: ThumbnailImage?

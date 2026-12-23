@@ -78,13 +78,7 @@ struct AlbumPageEditor: View {
     }
 
     /// The photos of this page that another one can stand in for.
-    private var photos: [String] { page.photoIDs.filter { !choices(for: $0).isEmpty } }
-
-    /// The photo that was here first, then the ones not in the book.
-    private func choices(for shown: String) -> [String] {
-        let first = page.originals[shown].map { [$0] } ?? []
-        return first + spares.filter { !first.contains($0) }
-    }
+    private var photos: [String] { page.photoIDs.filter { !page.choices(for: $0, spares: spares).isEmpty } }
 
     @ViewBuilder
     private func candidates(for shown: String) -> some View {
@@ -92,7 +86,7 @@ struct AlbumPageEditor: View {
         Text(String(localized: "Photos from \(book.headings[page.sectionID] ?? "") that are not in the book. Only this one changes.", table: "Review"))
             .font(.callout).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
         LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 10) {
-            ForEach(choices(for: shown), id: \.self) { id in
+            ForEach(page.choices(for: shown, spares: spares), id: \.self) { id in
                 photo(id, id: "recapPDF.candidate") {
                     edits.swap(shown, for: id, on: page)
                     swapping = nil

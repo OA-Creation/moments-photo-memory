@@ -505,7 +505,7 @@ struct PhoneExportTests {
         let words = MemoryBookExporter.strings(myName: "Alex", partnerName: "Sam")
 
         let allWithPartner = PhoneChapterBookSnapshot.build(
-            book: book, options: MemoryBookOptions(photos: .all, includesPartnerWriting: true),
+            book: book, choices: .init(options: MemoryBookOptions(photos: .all, includesPartnerWriting: true)),
             words: words, offsets: [:], preferredCover: nil
         )
         #expect(allWithPartner.prepared.photos.count == MemoryBookPlan.iOSMaxPhotos)
@@ -516,7 +516,7 @@ struct PhoneExportTests {
         #expect(Set(allWithPartner.prepared.photos.map(\.id)).contains("c-134"))
 
         let ownOnly = PhoneChapterBookSnapshot.build(
-            book: book, options: MemoryBookOptions(photos: .all, includesPartnerWriting: false),
+            book: book, choices: .init(options: MemoryBookOptions(photos: .all, includesPartnerWriting: false)),
             words: words, offsets: [:], preferredCover: nil
         )
         #expect(ownOnly.withMemoriesCount == 1)
@@ -525,6 +525,78 @@ struct PhoneExportTests {
         let capNote = PhoneExportStatus.iOSPhotoCapNote(omitted: ownOnly.omittedPhotos)
         #expect(capNote.contains("\(MemoryBookPlan.iOSMaxPhotos)"))
         #expect(capNote.contains("15"))
+    }
+
+    /// Six photos of one day, three of them with words, so three can stand in.
+    private static func chapterBook() -> MemoryBookCollector.Book {
+        let photos: [MemoryBookPhoto] = (0..<6).map { index in
+            MemoryBookPhoto(id: "p\(index)", memories: index < 3 ? [MemoryBookMemory(text: "words-\(index)", isOwn: true)] : [])
+        }
+        let document = MemoryBookDocument(title: "Coast", days: [MemoryBookDay(id: "d1", photos: photos)])
+        return MemoryBookCollector.Book(document: document, sources: [:], previewOnlyIDs: [])
+    }
+
+    private static func chapterSnapshot(_ choices: PhoneChapterBookSnapshot.Choices) -> PhoneChapterBookSnapshot {
+        PhoneChapterBookSnapshot.build(
+            book: chapterBook(), choices: choices, words: MemoryBookExporter.strings(myName: "Alex", partnerName: "Sam"),
+            offsets: [:], preferredCover: nil
+        )
+    }
+
+    @Test func chapterBookStartsAsA5AndFollowsThePaperChosen() {
+        var choices = PhoneChapterBookSnapshot.Choices()
+        #expect(choices.pageSize == .a5)
+        for size in MemoryBookPageSize.allCases {
+            choices.pageSize = size
+            #expect(Self.chapterSnapshot(choices).plan.metrics == size.albumMetrics)
+        }
+    }
+
+    @Test func chapterBookPageChangesReachThePlanAndTheSavedFile() async throws {
+        var choices = PhoneChapterBookSnapshot.Choices()
+        let automatic = Self.chapterSnapshot(choices)
+        let page = try #require(automatic.plan.pages.compactMap(\.album).first { $0.photoIDs.contains("p1") })
+        #expect(automatic.plan.spares[page.sectionID] == ["p3", "p4", "p5"])
+        #expect(page.choices(for: "p1", spares: ["p3", "p4"]) == ["p3", "p4"])
+        choices.edits.swap("p1", for: "p4", on: page)
+
+        let swapped = Self.chapterSnapshot(choices)
+        #expect(Set(swapped.plan.document.photos.map(\.id)) == ["p0", "p4", "p2"])
+        let changed = try #require(swapped.plan.pages.compactMap(\.album).first { $0.photoIDs.contains("p4") })
+        #expect(choices.edits.changes(changed))
+        // The photo that was there first can come back.
+        #expect(changed.choices(for: "p4", spares: ["p3", "p5"]) == ["p1", "p3", "p5"])
+
+        let url = FileManager.default.temporaryDirectory.appending(path: "PhoneAlbum-\(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = Self.makeSyntheticImage()
+        _ = try await MemoryBookExporter.export(
+            swapped.prepared, sources: [:], format: .pdf, strings: MemoryBookExporter.strings(myName: "Alex", partnerName: "Sam"), to: url,
+            pageSize: choices.pageSize, edits: choices.edits, everything: swapped.everything,
+            imageLoader: { _, _ in (image, .sharedPreview) }, progress: { _ in }
+        )
+        let file = try #require(PDFDocument(url: url))
+        let text = try #require(file.string)
+        #expect(file.pageCount == swapped.plan.pages.count)
+        #expect(text.contains("words-0") && !text.contains("words-1"))
+        let box = try #require(file.page(at: 0)).bounds(for: .mediaBox)
+        #expect(abs(Double(box.width) - MemoryBookPageSize.a5.metrics.pageWidth) < 1)
+    }
+
+    @Test func theOpenPageStaysInViewUntilItIsGone() throws {
+        let pages = Self.chapterSnapshot(.init()).plan.pages
+        let index = try #require(pages.firstIndex { $0.album != nil })
+        let page = try #require(pages[index].album)
+        var browsing = PhoneAlbumBrowsing()
+        browsing.follow(in: pages)
+        #expect(browsing.spread == 0)
+        browsing.open(page)
+        browsing.follow(in: pages)
+        #expect(browsing.path == [.page])
+        #expect(browsing.spread == (index + 1) / 2)
+        browsing.path.append(.swap(photoID: "p0"))
+        browsing.follow(in: [pages[0]])
+        #expect(browsing.path.isEmpty)
     }
 
     @Test func yearRecapPDFPolicyIOSCapsAllWithMemoriesAndReportsOmittedCount() throws {

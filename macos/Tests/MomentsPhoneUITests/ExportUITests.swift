@@ -48,14 +48,59 @@ final class ExportUITests: PhoneUITestCase {
 
         _ = expect("phone.chapterBook.sheet", "Chapter Memory Book PDF sheet should appear")
         _ = expect("phone.chapterBook.preview", "Chapter Memory Book spread preview should render")
-        let partnerSwitch = expect("phone.chapterBook.partner", "Chapter book partner switch should exist")
+        lookThroughBook()
+        _ = expect("phone.chapterBook.preview", "Going back should show the whole book again")
+        let partnerSwitch = reach("phone.chapterBook.partner")
         let before = partnerSwitch.value as? String
         partnerSwitch.tap()
         let after = partnerSwitch.value as? String
         XCTAssertNotEqual(before, after, "Tapping chapter book partner switch should toggle its state")
+        XCTAssertTrue(reach("phone.chapterBook.pageSize").exists)
         _ = expect("phone.chapterBook.share", "Chapter book share button should be visible")
 
         expect("phone.chapterBook.close", "Chapter book close button should exist").tap()
+    }
+
+    /// Turns the pages, opens one, changes it and puts it back.
+    private func lookThroughBook() {
+        let name = expect("phone.album.spreadName", "The book should name the pages in view")
+        let stage = expect("phone.album.stage", "The pages should be there to swipe")
+        let cover = name.label
+        stage.swipeLeft()
+        waitUntil("A swipe should turn the page") { name.label != cover }
+        var page: XCUIElement?
+        for _ in 0..<4 {
+            let middle = stage.frame
+            page = app.buttons.matching(identifier: "phone.album.page").allElementsBoundByIndex
+                .first { $0.isHittable && middle.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+            if page != nil { break }
+            let shown = name.label
+            stage.swipeLeft()
+            waitUntil("A swipe should turn the page") { name.label != shown }
+        }
+        guard let page else { return XCTFail("The book has no page that can be changed") }
+        page.tap()
+        _ = expect("phone.album.editedPage", "Tapping a page should open it")
+        XCTAssertFalse(expect("phone.album.restore", "The page should offer its automatic layout").isEnabled)
+        let layout = app.buttons["phone.album.layout.1"]
+        if layout.exists { layout.tap() } else { reach("phone.album.wordless").tap() }
+        let restore = reach("phone.album.restore")
+        waitUntil("A changed page can be put back") { restore.isEnabled }
+        restore.tap()
+        waitUntil("The page should be automatic again") { !restore.isEnabled }
+        app.navigationBars.buttons.firstMatch.tap()
+    }
+
+    /// Scrolls the sheet until the element is above the footer.
+    private func reach(_ identifier: String) -> XCUIElement {
+        let element = expect(identifier, "\(identifier) should exist")
+        for _ in 0..<4 where !element.isHittable { app.swipeUp() }
+        return element
+    }
+
+    private func waitUntil(_ message: String, _ condition: @escaping () -> Bool) {
+        let done = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [done], timeout: timeout), .completed, message)
     }
 
     func testYearRecapPDFEntryOpensSheetAndUpdatesPlan() {

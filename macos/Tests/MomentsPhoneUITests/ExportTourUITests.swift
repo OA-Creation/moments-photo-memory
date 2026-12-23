@@ -33,6 +33,7 @@ final class ExportTourUITests: PhoneTourCase {
             if let book = find("chapter.more.memoryBook", timeout: 5) {
                 book.tap()
                 shot("03", "做成回忆册 PDF", when: "phone.chapterBook.preview", else: "打开篇章回忆册弹窗后没有预览")
+                shotAlbumPage()
                 find("phone.chapterBook.close", timeout: 3)?.tap()
             } else {
                 missing("03", "做成回忆册 PDF", "篇章更多菜单里没有做成回忆册 PDF")
@@ -46,5 +47,27 @@ final class ExportTourUITests: PhoneTourCase {
         launch(language: language, more: ["-MomentsPhoneYearRecapPDF"])
         shot("04", "存成年度回忆册 PDF", when: "phone.yearPDF.preview", else: "打开年度回忆册弹窗后没有预览")
         finish()
+    }
+
+    /// One page of the book being changed, and the photos it can be given.
+    private func shotAlbumPage() {
+        find("phone.album.spread.2", timeout: 5)?.tap()
+        let page = app.buttons.matching(identifier: "phone.album.page").allElementsBoundByIndex.first { $0.isHittable }
+        guard let page else {
+            missing("05", "回忆册改一页", "翻到第 3 个跨页，没有能点的页")
+            missing("06", "回忆册换照片", "没有打开能改的页")
+            return
+        }
+        page.tap()
+        shot("05", "回忆册改一页", when: "phone.album.editedPage", else: "点一页后没有打开这一页")
+        if let photo = find("phone.album.swap", timeout: 5) {
+            photo.tap()
+            shot("06", "回忆册换照片", when: "phone.album.candidate", else: "点照片后没有可换的照片")
+            app.navigationBars.buttons.firstMatch.tap()
+        } else {
+            missing("06", "回忆册换照片", "这一页没有可换的照片")
+        }
+        _ = find("phone.album.editedPage", timeout: 3)
+        app.navigationBars.buttons.firstMatch.tap()
     }
 }
