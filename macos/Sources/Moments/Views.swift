@@ -359,7 +359,13 @@ struct ContentView: View {
             let motionReduced: Bool = reduceMotion && !ChapterFlight.forcesMotion
             let animation: Animation? = Motion.animation(Motion.close, reduceMotion: motionReduced)
             if let tripID = here.openTripID {
-                chapterFlight.close(tripID, reduceMotion: motionReduced, animation: animation, apply)
+                let closePlainly: () -> Void = {
+                    if shared.openTripID == tripID { shared.openTripID = nil }
+                }
+                chapterFlight.close(tripID, reduceMotion: motionReduced, animation: animation, plainly: closePlainly) {
+                    // Gone elsewhere meanwhile: only the chapter closes.
+                    if shared.currentStop == here { apply() } else { closePlainly() }
+                }
             } else {
                 withAnimation(animation, apply)
             }

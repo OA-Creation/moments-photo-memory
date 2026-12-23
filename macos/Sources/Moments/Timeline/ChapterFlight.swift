@@ -107,6 +107,9 @@ final class ChapterFlight {
     /// The chapter opening from its card whose page has not started yet.
     @ObservationIgnored private var arriving: String?
     @ObservationIgnored private var arrival: Task<Void, Never>?
+    /// Back was asked for and waits for the paper and photo to be ready. When
+    /// something else comes first, this closes the chapter without a flight.
+    @ObservationIgnored private var closesPlainly: (() -> Void)?
     /// The flight was turned around on its way.
     @ObservationIgnored private var isTurned: Bool = false
     #if DEBUG
@@ -497,6 +500,8 @@ final class ChapterFlight {
             isTurned.toggle()
             Self.note("close:turned")
             expireLater()
+            closesPlainly = nil
+            arrival?.cancel()
             arriving = tripID
             play(tripID, to: 1, step: .open)
             withAnimation(Self.lingering(.open), change)
@@ -515,8 +520,14 @@ final class ChapterFlight {
         withAnimation(Self.lingering(.open), change)
     }
 
-    /// Closes the chapter onto its card; `change` sends its page away.
-    func close(_ tripID: String, reduceMotion: Bool, animation: Animation?, _ change: @escaping () -> Void) {
+    /// Closes the chapter onto its card; `change` sends its page away, a
+    /// moment later when something flies. Exactly one of `change` and `plainly`
+    /// runs: `plainly` when another page or chapter is chosen in that moment,
+    /// so it must only close this chapter and leave what was chosen alone.
+    func close(
+        _ tripID: String, reduceMotion: Bool, animation: Animation?,
+        plainly: @escaping () -> Void, _ change: @escaping () -> Void
+    ) {
         if isClosing(tripID) { return }
         let hasPage: Bool = pages[tripID]?.scrollView?.window != nil
         if !reduceMotion, hasPage, isOpening(tripID) {
@@ -530,9 +541,11 @@ final class ChapterFlight {
         if hasPage, beginClose(tripID, reduceMotion: reduceMotion) || beginPaperClose(tripID, reduceMotion: reduceMotion) {
             // The page gives its paper and photo to the flight in this
             // update and leaves in the next.
+            closesPlainly = plainly
             whenStageIsUp { flight in
-                if flight.isOpening(tripID) { return }
-                if flight.isClosing(tripID) { flight.play(tripID, to: 0, step: .close) }
+                guard flight.isClosing(tripID), flight.closesPlainly != nil else { return }
+                flight.closesPlainly = nil
+                flight.play(tripID, to: 0, step: .close)
                 withAnimation(Self.lingering(.close), change)
             }
             return
@@ -561,6 +574,21 @@ final class ChapterFlight {
         legs[tripID] = ChapterFlightLeg(at: progress)
     }
 
+    /// A chapter was opened, from its card or not (a link, a notification,
+    /// another chapter): whatever flew elsewhere is over, and a page that was
+    /// on its way out and is used again is an ordinary page.
+    func opened(_ tripID: String) {
+        if isOpening(tripID) { return }
+        cancel()
+        pages[tripID]?.rest()
+        legs[tripID] = nil
+    }
+
+    /// The scroll view that shows the chapter's page.
+    func pageScrollView(of tripID: String) -> NSScrollView? {
+        pages[tripID]?.scrollView
+    }
+
     /// The page's scroll view is in the window. It is not drawn until it can
     /// start together with the paper and the photo: once it has been laid
     /// out, which is after this pass.
@@ -572,6 +600,12 @@ final class ChapterFlight {
             return
         }
         scrollView.wantsLayer = true
+        // SwiftUI may show this chapter in the page another one is leaving.
+        for (other, page) in pages where page.scrollView == nil || page.scrollView === scrollView {
+            page.rest()
+            pages[other] = nil
+            if other != tripID { legs[other] = nil }
+        }
         let page = ChapterPageLayer(scrollView: scrollView)
         pages[tripID] = page
         guard arriving == tripID, let shot else { return }
@@ -803,6 +837,9 @@ final class ChapterFlight {
         shot = nil
         hiddenPrints = nil
         hiddenCover = nil
+        let closesPlainly = closesPlainly
+        self.closesPlainly = nil
+        closesPlainly?()
     }
 
     /// A flight whose layer went away (the page changed under it) must not

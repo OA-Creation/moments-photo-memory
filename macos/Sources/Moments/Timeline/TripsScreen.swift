@@ -841,6 +841,7 @@ struct TripsScreen: View {
         // shelf comes back at its card. Heavy ordinary-day settling waits
         // until the close flight finishes so frame 0 stays free.
         .onChange(of: selection.openTripID) { (old: String?, new: String?) in
+            if let new { flight?.opened(new) }
             if new == nil, let old {
                 returnTripID = old
                 shelfHeld = false
@@ -1894,13 +1895,20 @@ struct TripsScreen: View {
         }
     }
 
-    private func closeTrip() {
+    /// `atOnce` for a change that takes the chapter away or opens another one
+    /// right after: the page is gone from the model when this returns.
+    private func closeTrip(atOnce: Bool = false) {
         selection.viewerRequest = nil
         returnTripID = selection.openTripID
         let animation: Animation? = Motion.animation(Motion.close, reduceMotion: motionReduced)
-        if let flight, let id = selection.openTripID {
-            flight.close(id, reduceMotion: motionReduced, animation: animation) { selection.openTripID = nil }
+        if !atOnce, let flight, let id = selection.openTripID {
+            let close: () -> Void = {
+                if selection.openTripID == id { selection.openTripID = nil }
+            }
+            flight.close(id, reduceMotion: motionReduced, animation: animation, plainly: close, close)
         } else {
+            flight?.cancel()
+            if let id = selection.openTripID { flight?.forgetPath(of: id) }
             withAnimation(animation) { selection.openTripID = nil }
         }
     }
@@ -1974,7 +1982,7 @@ struct TripsScreen: View {
                 // Only the person who shared a trip deletes it.
                 if case let .trip(trip) = target, isReceivedNow(trip) { return }
                 let name = target.name
-                closeTrip()
+                closeTrip(atOnce: true)
                 // Brought back with Undo, the judge asks about it rather
                 // than taking it away again.
                 var deleted: ChapterJudgeUndo?
@@ -2509,7 +2517,7 @@ struct TripsScreen: View {
         guard kept else { return false }
         if kind == .daily {
             let name = trip.effectiveName
-            if selection.openTripID == trip.id { closeTrip() }
+            if selection.openTripID == trip.id { closeTrip(atOnce: true) }
             let session = TripEdits.Session(context: modelContext)
             var message = String(localized: "“\(name)” is daily life now.")
             var placesBefore: KnownPlaceBook?
@@ -2785,7 +2793,7 @@ struct TripsScreen: View {
         let trip = request.trip
         let name = trip.effectiveName
         let dates = trip.items.compactMap(\.effectiveCaptureDate)
-        closeTrip()
+        closeTrip(atOnce: true)
         let session = TripEdits.Session(context: modelContext)
         var chapterID: String?
         var message: String

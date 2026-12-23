@@ -34,14 +34,13 @@ final class ChapterFlightTogetherTests: XCTestCase {
     private struct Stage: View {
         let flight: ChapterFlight
         let shelf: Shelf
-        let tripID: String
         let item: MediaItem
 
         var body: some View {
             ZStack(alignment: .topLeading) {
                 Color.white
                 ChapterFlightLayer()
-                if shelf.openTripID != nil {
+                if let tripID = shelf.openTripID {
                     ScrollView {
                         VStack(spacing: 0) {
                             Color.red
@@ -53,7 +52,7 @@ final class ChapterFlightTogetherTests: XCTestCase {
                                 }
                             Color.blue.frame(height: 2000)
                         }
-                        .background { ChapterPageAnchor(flight: flight, tripID: tripID) }
+                        .background { ChapterPageAnchor(flight: flight, tripID: tripID).id(tripID) }
                     }
                     .ignoresSafeArea(.container, edges: .top)
                     .transition(ChapterMotion.sheet(of: tripID, flight: flight))
@@ -97,7 +96,7 @@ final class ChapterFlightTogetherTests: XCTestCase {
         let flight = ChapterFlight()
         let shelf = Shelf()
         let item = MediaItem(id: "cover-together", kind: .photo, width: 1200, height: 900)
-        let host = NSHostingView(rootView: Stage(flight: flight, shelf: shelf, tripID: tripID, item: item))
+        let host = NSHostingView(rootView: Stage(flight: flight, shelf: shelf, item: item))
         let window = NSWindow(
             contentRect: NSRect(x: -5000, y: -5000, width: pageSize.width, height: pageSize.height),
             styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false
@@ -111,11 +110,24 @@ final class ChapterFlightTogetherTests: XCTestCase {
         flight.record(prints: CGRect(x: 44, y: 270, width: 210, height: 149), of: tripID, covers: [item], lifted: false, scale: 0.8)
         flight.record(card: CGRect(x: 24, y: 254, width: 880, height: 181), of: tripID)
 
-        func open() {
-            flight.open(tripID, reduceMotion: false, animation: nil) { shelf.openTripID = self.tripID }
+        let otherID: String = "trip-other"
+        flight.record(prints: CGRect(x: 44, y: 471, width: 210, height: 149), of: otherID, covers: [item], lifted: false, scale: 0.8)
+        flight.record(card: CGRect(x: 24, y: 455, width: 880, height: 181), of: otherID)
+
+        func open(_ id: String? = nil) {
+            let id: String = id ?? tripID
+            flight.open(id, reduceMotion: false, animation: nil) { shelf.openTripID = id }
         }
         func close() {
-            flight.close(tripID, reduceMotion: false, animation: nil) { shelf.openTripID = nil }
+            let closed: () -> Void = { shelf.openTripID = nil }
+            flight.close(tripID, reduceMotion: false, animation: nil, plainly: closed, closed)
+        }
+        func checkAtRest(_ id: String, _ when: String) throws {
+            XCTAssertNil(flight.shot, "The page did not land \(when)")
+            let page: NSScrollView = try XCTUnwrap(flight.pageScrollView(of: id), "No page \(when)")
+            XCTAssertNotNil(page.window, "The page is not in the window \(when)")
+            XCTAssertNil(page.layer?.mask, "The page is still cut \(when)")
+            XCTAssertNil(flight.shownPageScale(id), "The page is still animated \(when)")
         }
         func check(_ gaps: [CGFloat], _ when: String) {
             XCTAssertGreaterThanOrEqual(gaps.count, 5, "Too few moments seen \(when)")
@@ -148,8 +160,25 @@ final class ChapterFlightTogetherTests: XCTestCase {
         _ = watch(flight, in: window, until: { (flight.shownPageScale(self.tripID) ?? 1) < 0.8 })
         open()
         check(watch(flight, in: window, until: { flight.shot == nil }), "opening again on the way back")
-        XCTAssertNil(flight.shot, "The page did not land")
-        XCTAssertNil(flight.shownPageScale(tripID), "The page is still animated at rest")
+        try checkAtRest(tripID, "after opening again on the way back")
+
+        // Another chapter's card clicked while this one closes.
+        close()
+        _ = watch(flight, in: window, until: { (flight.shownPageScale(self.tripID) ?? 1) < 0.8 })
+        open(otherID)
+        pump(window, seconds: 1.4, until: { flight.shot == nil })
+        // Long enough for the first one's way back to have ended too.
+        pump(window, seconds: 0.6)
+        try checkAtRest(otherID, "after another chapter was closing")
+
+        // Something else comes before the way back has started.
+        shelf.openTripID = tripID
+        flight.opened(tripID)
+        pump(window, seconds: 0.4)
+        close()
+        XCTAssertEqual(shelf.openTripID, tripID)
+        flight.cancel()
+        XCTAssertNil(shelf.openTripID, "The chapter asked to close stayed open")
     }
 
     func testThePhotoStaysUntilThePageLeaves() throws {
