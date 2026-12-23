@@ -215,6 +215,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Backup` | The automatic daily backup, restoring a library, and Settings' backup rows |
 | `macos/Sources/Moments/Corrections` | Hand corrections to dates, places and people, each undoable |
 | `macos/Sources/Moments/Decisions` | Choices the person made about their library, kept in the store |
+| `macos/Sources/Moments/DrawnFilm` | Chapter films the device draws itself, behind `DrawnFilmFlag` (off): `DrawnFilmStage`, which runs the AI's code in a web view that can load nothing, in a process of its own, and replaces it when it hangs or dies (`MomentsTests/DrawnFilmStageTests`, in both apps' unit tests) |
 | `macos/Sources/Moments/Design` | The shared look (`Paper.swift`: palette in light and dark pairs, type and corner tiers, motion, fields, cards, sheets, banners, empty states, status lines, waiting, confirmations, ink reveal; `WaitingLine.swift`: waiting inside a line of text), the app icon's paper plane for both apps, date comparison helpers, per-feature String Catalog table names (`L10nTable.swift`), the title bar's double click |
 | `macos/Sources/Moments/Diagnostics` | The one logger and the save guard |
 | `macos/Sources/Moments/Export` | Memory books as PDF and "Export All Memories" |

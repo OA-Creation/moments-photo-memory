@@ -51,6 +51,9 @@ Design/WaitingLine.swift
 Diagnostics/MomentsLog.swift
 Diagnostics/SaveProblems.swift
 
+# Drawn films
+DrawnFilm/DrawnFilmStage.swift
+
 # Export
 Export/MemoryBookCollector.swift
 Export/MemoryBookExporter.swift
