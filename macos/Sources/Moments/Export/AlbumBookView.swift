@@ -2,13 +2,23 @@ import AppKit
 import MomentsCore
 import SwiftUI
 
-/// Whether the second step of the memory book shows the whole book. Off
-/// until single pages can be changed there too; `-MomentsAlbumPreview YES`
-/// turns it on for one launch.
+/// Whether the memory book sheets show the whole book, where single pages can
+/// be changed. On unless switched off: `-MomentsAlbumPreview NO` brings the
+/// old sheets back for one launch.
 enum AlbumPreviewFlag {
     static let defaultsKey = "MomentsAlbumPreview"
 
-    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: defaultsKey) }
+    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: defaultsKey) == nil || defaults.bool(forKey: defaultsKey)
+    }
+}
+
+extension MemoryBookPageSize {
+    /// The paper's name without what it suits, which has no room in the
+    /// right column.
+    var shortLabel: String {
+        L10nTable.review.localized(labelKey).prefix { $0 != "(" && $0 != "（" }.trimmingCharacters(in: .whitespaces)
+    }
 }
 
 /// A laid-out book and what its pages are drawn from.

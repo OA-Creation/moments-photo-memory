@@ -822,7 +822,10 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(app.windows.firstMatch.frame.contains(sheet.frame), "The memory book sheet spills outside the small window")
         capture(app, named: "memorybook-01-pdf-small-window-evidence")
 
-        element(in: app, identifier: "memoryBook.format.markdown").click()
+        element(in: app, identifier: "memoryBook.format").click()
+        let markdown = app.menuItems["Text and pictures"].firstMatch
+        XCTAssertTrue(markdown.waitForExistence(timeout: launchTimeout), "Format does not offer text and pictures")
+        markdown.click()
         let spec = element(in: app, identifier: "memoryBook.spec")
         XCTAssertTrue(spec.waitForExistence(timeout: launchTimeout))
         let markdownSpec = NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "A text file", "A text file")
@@ -840,7 +843,6 @@ final class MomentsUITests: XCTestCase {
     /// The chapter's whole book beside its settings, in the small window.
     func testChapterShowsItsWholeMemoryBook() {
         let app = launch(language: "zh-Hans", smallWindow: true, extraArguments: [
-            "-MomentsAlbumPreview", "YES",
             "-moments.people.myName", "小禾",
             "-moments.people.partnerName", "阿远",
         ])
@@ -1368,6 +1370,9 @@ final class MomentsUITests: XCTestCase {
         let item = app.menuItems.matching(NSPredicate(format: "identifier == %@ OR title == %@", "trips.exportBook", "做成回忆册…")).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: launchTimeout), "More has no memory book")
         item.click()
+        let change = element(in: app, identifier: "memoryBook.changeNames")
+        XCTAssertTrue(change.waitForExistence(timeout: launchTimeout), "The memory book does not offer to change the names")
+        change.click()
         let note = element(in: app, identifier: "memoryBook.namesNote")
         let noted: Bool = note.waitForExistence(timeout: launchTimeout)
         capture(app, named: "text-fixes-03-book-names-evidence")
