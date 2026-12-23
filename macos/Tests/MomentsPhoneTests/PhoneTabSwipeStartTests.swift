@@ -298,6 +298,16 @@ private final class ScriptedPan: UIPanGestureRecognizer {
     override func velocity(in view: UIView?) -> CGPoint { CGPoint(x: scriptedSpeed, y: 0) }
 }
 
+/// An empty page that knows whether it is on screen.
+private final class StagePage: UIViewController {
+    private(set) var isOnScreen = false
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        isOnScreen = true
+    }
+}
+
 /// Three empty tabs in a window 400 points wide.
 @MainActor
 private final class TabStage {
@@ -317,7 +327,9 @@ private final class TabStage {
         let commits = Commits()
         self.commits = commits
         let scenes: [UIWindowScene] = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        let scene: UIWindowScene = try XCTUnwrap(scenes.first)
+        let scene: UIWindowScene = try XCTUnwrap(
+            scenes.first { (scene: UIWindowScene) in scene.activationState == .foregroundActive } ?? scenes.first
+        )
         window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
         coordinator = PhoneNativeTabTransitionCoordinator.attach(
@@ -325,10 +337,14 @@ private final class TabStage {
             isAtRoot: { true },
             onTabCommitted: { (index: Int) in commits.tabs.append(index) }
         )
-        tabController.viewControllers = (0..<3).map { (_: Int) in UIViewController() }
+        let pages: [StagePage] = (0..<3).map { (_: Int) in StagePage() }
+        tabController.viewControllers = pages
         window.rootViewController = tabController
-        window.isHidden = false
+        window.makeKeyAndVisible()
         window.layoutIfNeeded()
+        // UIKit switches tabs without a transition until the first page has
+        // appeared, a few turns of the run loop from now.
+        wait { pages[0].isOnScreen && tabController.transitionCoordinator == nil }
     }
 
     func pan(_ state: UIGestureRecognizer.State, x: CGFloat, speed: CGFloat) {
@@ -342,7 +358,11 @@ private final class TabStage {
     func dragHalfway(from source: Int, to target: Int) throws -> PhoneTabSwipeInteraction {
         XCTAssertEqual(tabController.selectedIndex, source)
         pan(.began, x: -10, speed: -200)
-        let slide: PhoneTabSwipeInteraction = try XCTUnwrap(coordinator.interactionController)
+        let slide: PhoneTabSwipeInteraction = try XCTUnwrap(
+            coordinator.interactionController,
+            "no slide: committed \(committed), tab \(tabController.selectedIndex), "
+                + "animations \(UIView.areAnimationsEnabled), scene \(window.windowScene?.activationState.rawValue ?? -9)"
+        )
         wait { slide.hasStarted }
         pan(.changed, x: -200, speed: -200)
         XCTAssertEqual(tabController.selectedIndex, target)

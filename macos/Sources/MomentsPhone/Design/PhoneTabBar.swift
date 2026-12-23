@@ -182,6 +182,11 @@ final class PhoneTabSwipeInteraction: UIPercentDrivenInteractiveTransition {
     private var settleStart: CFTimeInterval = 0
     private var settleTolerance: Double = 0
     private var displayLink: CADisplayLink?
+    /// Completes the transition when UIKit has not done so soon after
+    /// `finish()` or `cancel()`; does nothing once it is complete.
+    var completeIfPending: (() -> Void)?
+    /// Longer than UIKit needs for what is left, `land()` included.
+    static let completionPatience: TimeInterval = 0.1
 
     private struct Release {
         let finishing: Bool
@@ -286,6 +291,12 @@ final class PhoneTabSwipeInteraction: UIPercentDrivenInteractiveTransition {
             finish()
         } else {
             cancel()
+        }
+        // With only a point left, UIKit's own completion sometimes never came
+        // (seen in a test window on the simulator, 2026-12-23). The tabs would
+        // then stay in the transition for good, so it is not left to UIKit.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.completionPatience) {
+            self.completeIfPending?()
         }
     }
 
@@ -764,7 +775,7 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
         transitionDidStart = true
         let sourceIndex: Int = pendingSourceIndex ?? indexOf(fromVC, in: tabBarController) ?? tabBarController.selectedIndex
         let targetIndex: Int = pendingTargetIndex ?? indexOf(toVC, in: tabBarController) ?? tabBarController.selectedIndex
-        return PhoneNativeTabSlideAnimator(
+        let animator = PhoneNativeTabSlideAnimator(
             visualSlideSign: visualSlideSign,
             reduceMotion: UIAccessibility.isReduceMotionEnabled
         ) { [weak self] committed in
@@ -774,6 +785,8 @@ final class PhoneNativeTabTransitionCoordinator: NSObject, UITabBarControllerDel
                 sourceIndex: sourceIndex
             )
         }
+        interactionController?.completeIfPending = { animator.completeIfPending() }
+        return animator
     }
 
     func tabBarController(
@@ -1262,6 +1275,7 @@ final class PhoneNativeTabSlideAnimator: NSObject, UIViewControllerAnimatedTrans
     let visualSlideSign: CGFloat
     let reduceMotion: Bool
     private let onComplete: @MainActor (Bool) -> Void
+    private var pendingCompletion: (() -> Void)?
 
     init(
         visualSlideSign: CGFloat,
@@ -1311,6 +1325,19 @@ final class PhoneNativeTabSlideAnimator: NSObject, UIViewControllerAnimatedTrans
             toView.alpha = 1
         }
 
+        // Set first: with animations off, UIKit completes at once.
+        pendingCompletion = {
+            let cancelled: Bool = transitionContext.transitionWasCancelled
+            fromView.transform = .identity
+            toView.transform = .identity
+            fromView.alpha = 1
+            toView.alpha = 1
+            if cancelled {
+                toView.removeFromSuperview()
+            }
+            transitionContext.completeTransition(!cancelled)
+            self.onComplete(!cancelled)
+        }
         UIView.animate(
             withDuration: transitionDuration(using: transitionContext),
             delay: 0,
@@ -1324,19 +1351,16 @@ final class PhoneNativeTabSlideAnimator: NSObject, UIViewControllerAnimatedTrans
                     toView.transform = .identity
                 }
             },
-            completion: { _ in
-                let cancelled: Bool = transitionContext.transitionWasCancelled
-                fromView.transform = .identity
-                toView.transform = .identity
-                fromView.alpha = 1
-                toView.alpha = 1
-                if cancelled {
-                    toView.removeFromSuperview()
-                }
-                transitionContext.completeTransition(!cancelled)
-                self.onComplete(!cancelled)
-            }
+            completion: { _ in self.completeIfPending() }
         )
+    }
+
+    /// Ends the transition once, whoever asks first: UIKit's animation, or
+    /// the interaction when that one is overdue.
+    func completeIfPending() {
+        let completion = pendingCompletion
+        pendingCompletion = nil
+        completion?()
     }
 }
 
