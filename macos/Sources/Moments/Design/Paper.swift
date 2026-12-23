@@ -193,35 +193,7 @@ extension Animation {
     }
 }
 
-// MARK: - Entrances and waiting
-
-extension View {
-    /// Comes in after the lead of a transition: the follower at `index`
-    /// fades in and rises a few points, `MotionTiming.staggerStep` after the
-    /// one before, starting `after` seconds in. Inactive, it is simply there.
-    func entrance(_ index: Int, after base: Double = 0.08, active: Bool = true) -> some View {
-        modifier(StaggeredEntrance(delay: base + MotionTiming.staggerDelay(index), active: active))
-    }
-}
-
-private struct StaggeredEntrance: ViewModifier {
-    let delay: Double
-    let active: Bool
-    @State private var shown = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        let hidden: Bool = active && !shown
-        content
-            .opacity(hidden ? 0 : 1)
-            .offset(y: hidden && !reduceMotion ? MotionTiming.entryOffset : 0)
-            .onAppear {
-                guard active, !shown else { return }
-                let animation: Animation = reduceMotion ? Motion.fadeIn : Motion.fadeIn.delay(delay)
-                withAnimation(animation) { shown = true }
-            }
-    }
-}
+// MARK: - Counts and waiting
 
 extension View {
     /// A count that rolls smoothly to its new digits without shifting width.

@@ -1740,7 +1740,7 @@ struct ThumbnailView: View {
         // A thumbnail already in memory is drawn in the first frame, so cells
         // that scroll back into view do not blink through the placeholder;
         // after a size change or an edit, the same photo's picture at any
-        // size stands in until the sharp one fades in.
+        // size stands in until the sharp one takes its place.
         let cache = ThumbnailCache.shared
         let best = preferBestCached ? cache.bestCachedImage(for: photoID) : nil
         let exact = best == nil ? cache.cachedImage(for: photoID, width: width, height: height) : nil
@@ -1768,7 +1768,9 @@ struct ThumbnailView: View {
                     shownImage(shown)
                         .resizable()
                         .scaledToFill()
-                        .transition(.opacity)
+                        // In place, with no fade: a screenful of cells each
+                        // fading in on its own reads as flicker.
+                        .transition(.identity)
                 }
             }
             .clipped()
@@ -1792,7 +1794,6 @@ struct ThumbnailView: View {
                 let hadFallback = fallback.picture(for: id) != nil
                 slot.begin(id)
                 guard let resolvedSource = explicitSource ?? item.map(ThumbnailSource.init(item:)) else { return }
-                let hadStandIn = !slot.acceptsPreview(for: id) || hadFallback || ThumbnailCache.shared.bestCachedImage(for: id) != nil
                 let loaded = await ThumbnailCache.shared.image(
                     for: resolvedSource,
                     width: width,
@@ -1809,13 +1810,7 @@ struct ThumbnailView: View {
                 guard !Task.isCancelled else { return }
                 if let loaded {
                     fallback.store(id, image: loaded)
-                    if hadStandIn {
-                        slot.finish(id, loaded: loaded)
-                    } else {
-                        withAnimation(Motion.fadeIn) {
-                            slot.finish(id, loaded: loaded)
-                        }
-                    }
+                    slot.finish(id, loaded: loaded)
                 }
                 #if DEBUG
                 if loaded != nil, let probeToken { PageProbe.thumbnailReady(token: probeToken) }
