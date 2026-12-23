@@ -107,7 +107,9 @@ final class ExportUITests: PhoneUITestCase {
         launch(more: ["-MomentsPhoneYearRecapPDF"])
         _ = expect("phone.yearPDF.sheet", "Year recap PDF sheet should appear via public entry")
         _ = expect("phone.yearPDF.preview", "Year recap spread preview should render")
-        let partnerSwitch = expect("phone.yearPDF.partner", "Year recap partner switch should exist")
+        lookThroughBook()
+        _ = expect("phone.yearPDF.preview", "Going back should show the whole book again")
+        let partnerSwitch = reach("phone.yearPDF.partner")
         let before = partnerSwitch.value as? String
         partnerSwitch.tap()
         let after = partnerSwitch.value as? String

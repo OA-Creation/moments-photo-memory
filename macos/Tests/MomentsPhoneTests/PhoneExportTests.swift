@@ -340,10 +340,13 @@ struct PhoneExportTests {
         model.updateOptions(partnerOff, locale: en)
         #expect(model.plan == nil)
         #expect(model.plannedOptions == nil)
+        // The pages on screen stay until the new ones are there.
+        #expect(model.shownPlan != nil)
         #expect(model.canExport == false)
 
         model.startExport { _, _ in (synthetic, .sharedPreview) }
         await model.waitForCurrentTasksForTesting()
+        #expect(model.shownPlan?.pages.contains { $0.text.contains("Partner secret") } == false)
 
         let payload = try #require(model.sharePayload)
         let exportedText = try #require(PDFDocument(url: payload.url)?.string)
@@ -376,6 +379,22 @@ struct PhoneExportTests {
         #expect(model2.plannedOptions == partnerOff)
         #expect(model2.plan?.previewLines.count == 1)
         #expect(model2.plan?.previewLines.first?.isOwn == true)
+
+        // 4. A page set to print without its words is exported without them,
+        // and another year never shows this one's pages.
+        var wordless = partnerOff
+        let page = try #require(model2.plan?.pages.compactMap(\.album).first { $0.photoIDs.contains("r1") })
+        wordless.edits.setWordless(true, on: page)
+        model2.updateOptions(wordless, locale: en)
+        await model2.waitForCurrentTasksForTesting()
+        model2.startExport { _, _ in (synthetic, .sharedPreview) }
+        await model2.waitForCurrentTasksForTesting()
+        let wordlessFile = try #require(model2.sharePayload)
+        let wordlessText = try #require(PDFDocument(url: wordlessFile.url)?.string)
+        #expect(!wordlessText.contains("Own sunrise note."))
+        model2.runner.cleanupShare()
+        await model2.load(year: 2025, options: partnerOff, locale: en) { nil }
+        #expect(model2.shownPlan == nil)
     }
 
     @MainActor

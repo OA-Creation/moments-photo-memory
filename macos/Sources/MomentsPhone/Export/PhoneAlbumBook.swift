@@ -248,7 +248,7 @@ struct PhoneAlbumPageEditor: View {
                 let caption = book.caption(photo)
                 Button { action(photo) } label: {
                     Color.clear.aspectRatio(1, contentMode: .fit)
-                        .overlay { PhoneSpreadThumb(photoID: photo, thumbnails: thumbnails) }
+                        .overlay { PhoneAlbumThumb(photoID: photo, thumbnails: thumbnails) }
                         .clipShape(RoundedRectangle(cornerRadius: PhoneRadius.thumbnail, style: .continuous))
                         .contentShape(Rectangle())
                 }
