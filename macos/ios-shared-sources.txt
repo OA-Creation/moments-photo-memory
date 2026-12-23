@@ -53,8 +53,10 @@ Diagnostics/SaveProblems.swift
 
 # Drawn films
 DrawnFilm/DrawnFilmPage.swift
+DrawnFilm/DrawnFilmPlayer.swift
 DrawnFilm/DrawnFilmStage.swift
 DrawnFilm/DrawnFilmStandInPlayer.swift
+DrawnFilm/DrawnFilmVideo.swift
 
 # Export
 Export/MemoryBookCollector.swift
