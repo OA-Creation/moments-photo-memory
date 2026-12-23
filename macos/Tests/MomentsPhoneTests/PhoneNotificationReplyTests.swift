@@ -1,0 +1,137 @@
+import Foundation
+import MomentsCore
+import SwiftData
+import XCTest
+@testable import MomentsPhone
+
+/// How a line written on a notification reaches the library once and only
+/// once. Temporary folders and defaults; nothing reaches iCloud.
+@MainActor
+final class PhoneNotificationReplyTests: XCTestCase {
+    private var folder = URL(fileURLWithPath: "/")
+    private var defaults: UserDefaults = .standard
+    private let writtenAt = Date(timeIntervalSince1970: 1_790_000_000)
+
+    override func setUp() async throws {
+        let name = "PhoneNotificationReplyTests-\(UUID().uuidString)"
+        folder = FileManager.default.temporaryDirectory.appending(path: name, directoryHint: .isDirectory)
+        defaults = try XCTUnwrap(temporaryDefaults(name))
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    // MARK: Into the library
+
+    /// The three demo chapters in memory, with an inbox beside them.
+    private func makeSession(saved: @escaping (Set<SyncRecordKey>) -> Void = { _ in }) throws -> PhoneSession {
+        let session = try PhoneSession.openInMemory(
+            scenario: .threeChapters, onLocalSave: { keys, _ in saved(keys) },
+            dailyDefaults: defaults, dailyCirclesEnabled: { true }
+        )
+        session.notificationReplies = NotificationReplyInbox(folder: folder)
+        return session
+    }
+
+    private func keep(_ text: String, _ target: NotificationReplyTarget, in session: PhoneSession, notification: String = "n") throws -> NotificationReply {
+        try XCTUnwrap(session.notificationReplies?.keep(text, for: target, notification: notification, library: nil, now: writtenAt))
+    }
+
+    private let memoryID = "demo-memory-D0031-me"
+
+    func testAnAnswerToACommentIsAReplyAndLeavesTheDraftAlone() async throws {
+        var saved: Set<SyncRecordKey> = []
+        let session = try makeSession { saved.formUnion($0) }
+        let partners = try XCTUnwrap(session.actions.comments(for: memoryID).first)
+        session.actions.setCommentDraft("Half a thought", for: memoryID, parentCommentID: partners.id)
+        let kept = try keep("Next time", .comment(id: partners.id, memoryID: memoryID), in: session)
+
+        await session.fileNotificationReplies()
+        await session.fileNotificationReplies()
+
+        let thread = try XCTUnwrap(session.actions.commentThreads(for: memoryID).first { $0.root.id == partners.id })
+        XCTAssertEqual(thread.replies.map(\.id), [kept.id])
+        XCTAssertEqual(thread.replies.map(\.text), ["Next time"])
+        XCTAssertEqual(thread.replies.map(\.createdAt), [writtenAt])
+        XCTAssertEqual(saved, [SyncRecordKey(.comment, kept.id)])
+        XCTAssertEqual(session.actions.commentDraft(for: memoryID, parentCommentID: partners.id), "Half a thought")
+    }
+
+    func testAnAnswerToAMemoryIsAComment() async throws {
+        let session = try makeSession()
+        let kept = try keep("Lovely", .memory(id: memoryID), in: session)
+        await session.fileNotificationReplies()
+        let comment = try XCTUnwrap(session.actions.comments(for: memoryID).first { $0.id == kept.id })
+        XCTAssertNil(comment.parentCommentID)
+    }
+
+    func testWordsWaitWhileTheMemoryIsSealedAndGoInOnceBothHaveWritten() async throws {
+        let session = try makeSession()
+        let context = session.container.mainContext
+        let photo = MediaItem(id: "sealed-photo", captureDate: writtenAt)
+        context.insert(photo)
+        context.insert(Memory(
+            id: "sealed", text: "Hidden", author: .partner, authorAccountID: DemoSeeder.demoPartnerAccountID,
+            mediaItem: photo, sealedUntilBothWritten: true
+        ))
+        try context.save()
+        let kept = try keep("Lovely", .memory(id: "sealed"), in: session)
+        await session.fileNotificationReplies()
+        XCTAssertEqual(session.actions.comments(for: "sealed"), [])
+        XCTAssertEqual(session.notificationReplies?.all().map(\.state), [.waiting])
+
+        context.insert(Memory(id: "mine", text: "Mine", author: .me, authorAccountID: MomentsAccount.localID, mediaItem: photo))
+        try context.save()
+        await session.fileNotificationReplies()
+        XCTAssertEqual(session.actions.comments(for: "sealed").map(\.id), [kept.id])
+    }
+
+    func testStoppedAfterTheLibrarySavedWritesNoSecondRow() async throws {
+        let session = try makeSession()
+        let kept = try keep("Lovely", .memory(id: memoryID), in: session)
+        // The library has it, the file still says it is waiting.
+        XCTAssertEqual(session.file(kept), .filed)
+        await session.fileNotificationReplies()
+        XCTAssertEqual(session.actions.comments(for: memoryID).filter { $0.id == kept.id }.count, 1)
+    }
+
+    func testAGoneMemoryCommentOrPhotoKeepsTheWords() async throws {
+        let session = try makeSession()
+        _ = try keep("One", .memory(id: "no-such-memory"), in: session, notification: "1")
+        _ = try keep("Two", .comment(id: "no-such-comment", memoryID: memoryID), in: session, notification: "2")
+        _ = try keep("Three", .dailyMoment(id: "no-such-photo"), in: session, notification: "3")
+        let before = session.actions.commentCount(for: memoryID)
+        await session.fileNotificationReplies()
+        let replies = try XCTUnwrap(session.notificationReplies).all()
+        XCTAssertEqual(Set(replies.map(\.text)), ["One", "Two", "Three"])
+        XCTAssertTrue(replies.allSatisfy { $0.state == .undeliverable(.targetGone) })
+        XCTAssertEqual(session.actions.commentCount(for: memoryID), before)
+    }
+
+    func testNothingIsWrittenUnderAMemoryWithoutItsPhoto() async throws {
+        let session = try makeSession()
+        session.container.mainContext.insert(Memory(id: "alone", text: "Hi", author: .partner, authorAccountID: "partner"))
+        try session.container.mainContext.save()
+        let kept = try keep("Lovely", .memory(id: "alone"), in: session)
+        await session.fileNotificationReplies()
+        XCTAssertEqual(session.actions.comments(for: "alone"), [])
+        XCTAssertEqual(session.notificationReplies?.all().first { $0.id == kept.id }?.text, "Lovely")
+    }
+
+    func testADailyAnswerGoesUnderThePhotoAndADeletedOneTakesNone() async throws {
+        let session = try makeSession()
+        let momentID = DemoSeeder.demoOwnDailyMomentID
+        let kept = try keep("See you", .dailyMoment(id: momentID), in: session)
+        await session.fileNotificationReplies()
+        XCTAssertTrue(try XCTUnwrap(session.daily.moment(id: momentID)).replies.contains { $0.id == kept.id && $0.text == "See you" })
+
+        let context = session.container.mainContext
+        let moment = try XCTUnwrap(SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: context))
+        moment.deletedAt = writtenAt
+        try context.save()
+        let late = try keep("Too late", .dailyMoment(id: momentID), in: session)
+        await session.fileNotificationReplies()
+        XCTAssertEqual(session.notificationReplies?.all().first { $0.id == late.id }?.state, .undeliverable(.targetGone))
+    }
+}

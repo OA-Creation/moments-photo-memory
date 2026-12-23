@@ -30,6 +30,7 @@ targets:
       - path: Sources/Moments/Design/WaitingLine.swift
       - path: Sources/Moments/Diagnostics/MomentsLog.swift
       - path: Sources/Moments/Diagnostics/SaveProblems.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmGathering.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmPage.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmParts.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmPlayer.swift
@@ -84,6 +85,7 @@ targets:
       - path: Sources/Moments/Library/UserGroupRules.swift
       - path: Sources/Moments/Map/MapPhotoFacts+Models.swift
       - path: Sources/Moments/Map/MapPhotoSource.swift
+      - path: Sources/Moments/Memories/TimeCapsuleDraft.swift
       - path: Sources/Moments/Memories/TimeCapsuleStore.swift
       - path: Sources/Moments/Notes/AuthorNames.swift
       - path: Sources/Moments/Notes/NoteApplier.swift

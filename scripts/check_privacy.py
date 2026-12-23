@@ -109,6 +109,10 @@ IMAGE_SENDERS={
  # person's own AI, once per chapter; and the test that holds what goes out.
  'macos/MomentsCore/Sources/MomentsCore/Chapters/CoverPrompt.swift',
  'macos/MomentsCore/Tests/MomentsCoreTests/Chapters/CoverPickTests.swift',
+ # Drawn chapter films (owner, 2026-12-23): at most 12 small photos to the
+ # person's own AI when they ask for a film; and the test of the request.
+ 'macos/MomentsCore/Sources/MomentsCore/DrawnFilm/DrawnFilmRequest.swift',
+ 'macos/MomentsCore/Tests/MomentsCoreTests/DrawnFilm/DrawnFilmRequestTests.swift',
 }
 # An image block in Anthropic's or an OpenAI-compatible chat request.
 IMAGE_PAYLOAD=r'"image_url"|"type"\s*:\s*"image"|"media_type"\s*:'
