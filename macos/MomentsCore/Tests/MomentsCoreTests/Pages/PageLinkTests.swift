@@ -7,6 +7,8 @@ final class PageLinkTests: XCTestCase {
         XCTAssertEqual(PageLink(notification: ["memoryID": "memory-1"]), .memory("memory-1"))
         XCTAssertEqual(PageLink(notification: ["memoryID": "memory-1", "photoID": "photo-1"]), .memory("memory-1"))
         XCTAssertEqual(PageLink(notification: ["photoID": "photo-1"]), .photo("photo-1"))
+        XCTAssertEqual(PageLink(notification: ["chapterID": "chapter-1"]), .chapter("chapter-1"))
+        XCTAssertNil(PageLink(notification: ["chapterID": ""]))
         XCTAssertEqual(PageLink(notification: [PageLink.notificationDailyMomentKey: "dm-1"]), .daily("dm-1"))
     }
 
