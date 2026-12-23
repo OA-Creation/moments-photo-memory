@@ -1791,12 +1791,13 @@ final class SharingController {
     /// another device just did can still be missing.
     func sharedZoneHolds(photoIDs: Set<String>) -> Bool? {
         guard hasReadSharedZones, !sync.catchingUp, !photoIDs.isEmpty else { return nil }
+        let mayBeElsewhere: Bool = sharesInAnotherAccount
         return zoneMembership.withLock { spaces -> Bool? in
             guard let keys = spaces[.shared] else { return nil }
             let held = photoIDs.filter { keys.contains(SyncRecordKey(.mediaItem, $0)) }.count
             if held == photoIDs.count { return true }
             // A share of another account may still hold it, unseen from here.
-            return held == 0 && !sharesInAnotherAccount ? false : nil
+            return held == 0 && !mayBeElsewhere ? false : nil
         }
     }
 
