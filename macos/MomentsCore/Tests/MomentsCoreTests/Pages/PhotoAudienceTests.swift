@@ -72,7 +72,7 @@ final class PhotoAudienceTests: XCTestCase {
     func testWithoutSharingThereIsNoLine() {
         for words in [WordsAudience.bothOfUs, .onlyMe, .unsure] {
             XCTAssertNil(line(.none, words, inZone: false))
-            XCTAssertNil(PhotoAudience.whileWriting(sharing: .none, words: words, isPhotoInSharedZone: false, sendingTo: [], areOwnWordsSealed: false))
+            XCTAssertNil(PhotoAudience.whileWriting(sharing: .none, words: words, isPhotoInSharedZone: false, sendingTo: [], areOwnWordsSealed: false, saysOnlyMe: true))
         }
     }
 

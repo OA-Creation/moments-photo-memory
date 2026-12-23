@@ -14,12 +14,13 @@ public enum PhotoAudience: Equatable, Sendable, CaseIterable {
     case wordsSealed
 
     /// Whether the pages may say "only you can see this" and "written here,
-    /// only you can see it". Off for now, though the approved mock-up has both:
+    /// only you can see it", and the iPhone's writing page "Only me" next to
+    /// its send button. Off for now, though the approved mock-ups have them:
     /// a device cannot tell that nobody else has the photo. A circle left
     /// before this device began to keep track (`DailySentPhotos` in the apps)
     /// looks like one that never was, and what another device just sent or
-    /// shared is not known until it arrives. To bring the two lines back, set
-    /// this to true; the rules below for when to say them are kept and tested.
+    /// shared is not known until it arrives. To bring the words back, set this
+    /// to true; the rules below for when to say them are kept and tested.
     public static let saysOnlyMe = false
 
     /// - Parameters:
