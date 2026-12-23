@@ -1,7 +1,7 @@
 /// The drawing kit an AI's code is written against (`DrawnFilm.kit`), as the
 /// JavaScript that runs before it in a worker of its own. The code in there is
 /// not trusted. A worker has no page and no way to the app; the page's policy
-/// (`DrawnFilmPage`) keeps the network and files away from it. It only ever
+/// (`DrawnFilmCanvas`) keeps the network and files away from it. It only ever
 /// hands out numbers and words: what to draw, which the page checks and draws.
 ///
 /// A film must look the same for as long as it is kept: change what a function
