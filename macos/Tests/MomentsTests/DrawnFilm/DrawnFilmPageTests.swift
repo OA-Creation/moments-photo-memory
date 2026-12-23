@@ -198,6 +198,29 @@ final class DrawnFilmPageTests: XCTestCase {
         XCTAssertEqual(page.saving, .saved)
     }
 
+    func testSavingShowsHowFarItIsAndCanBeStopped() async throws {
+        let (page, _, player) = open(.done)
+        page.appear(reduceMotion: true)
+        player.holdsVideo = true
+        let stopped: Task<Void, Never> = try XCTUnwrap(page.save(title: "A"))
+        for _ in 0..<1_000 where player.videos == 0 { await Task.yield() }
+        player.progress?(0.4)
+        XCTAssertEqual(page.savedShare, 0.4)
+        page.stopSaving()
+        XCTAssertEqual(page.saving, .idle)
+        XCTAssertNil(page.savedShare)
+        player.holdsVideo = false
+        await stopped.value
+        XCTAssertNil(page.handout, "a video that was stopped is not offered")
+
+        let again: Task<Void, Never> = try XCTUnwrap(page.save(title: "B"))
+        _ = try await handout(of: page)
+        XCTAssertNil(page.savedShare, "it is made and only waits for where it goes")
+        page.handedOut(true)
+        await again.value
+        XCTAssertEqual(page.saving, .saved)
+    }
+
     func testAChangeDropsTheVideoOfTheOldFilm() async throws {
         let (page, _, player) = open(.done)
         page.appear(reduceMotion: true)
@@ -247,6 +270,7 @@ final class DrawnFilmPageTests: XCTestCase {
         /// Keeps the video from getting ready.
         var holdsVideo = false
         var videos = 0
+        var progress: (@MainActor (Double) -> Void)?
         var file: URL?
         func play() { isPlaying = true }
         func pause() { isPlaying = false }
@@ -254,6 +278,7 @@ final class DrawnFilmPageTests: XCTestCase {
         func picture(part id: String, style: String, width: Int) async -> CGImage? { nil }
         func saveVideo(progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
             videos += 1
+            self.progress = progress
             while holdsVideo { await Task.yield() }
             if failsToSave { throw CocoaError(.fileWriteOutOfSpace) }
             let file: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).mp4")

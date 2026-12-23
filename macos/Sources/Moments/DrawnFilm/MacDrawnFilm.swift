@@ -149,6 +149,10 @@ struct MacDrawnFilmSheet: View {
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("drawnFilm.resume")
                 }
+                DrawnFilmSaving(page: page) {
+                    Button(String(localized: "Stop")) { page.stopSaving() }
+                        .accessibilityIdentifier("drawnFilm.stopSaving")
+                }
                 if screen.canSave {
                     Button(DrawnFilmWords.save(page.saving)) { page.save(title: title) }
                         .disabled(page.isSaving)

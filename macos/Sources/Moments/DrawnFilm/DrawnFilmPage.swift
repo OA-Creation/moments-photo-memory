@@ -89,7 +89,7 @@ final class DrawnFilmPage {
     private(set) var handout: Handout?
     /// The finished video, kept, also behind a closed page, until it is
     /// answered for or the film changes.
-    @ObservationIgnored private var video: URL?
+    private var video: URL?
     @ObservationIgnored private var answer: CheckedContinuation<Bool?, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// Counts up when the film changes, so a video of the old one is dropped.
@@ -249,6 +249,15 @@ final class DrawnFilmPage {
         }
         saveTask = task
         return task
+    }
+
+    /// How much of the video is made; nil when none is being made, also while
+    /// a finished one waits for where it goes.
+    var savedShare: Double? { if case .working(let share) = saving, video == nil { share } else { nil } }
+
+    func stopSaving() {
+        guard savedShare != nil else { return }
+        dropVideo()
     }
 
     /// How the handing out went: kept, failed, or (nil) they changed their mind.

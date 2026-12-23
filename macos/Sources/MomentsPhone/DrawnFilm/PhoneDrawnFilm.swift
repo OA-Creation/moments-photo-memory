@@ -133,6 +133,10 @@ struct PhoneDrawnFilmPage: View {
                         PhoneActionButton(String(localized: "Go On Drawing", table: "Review"), size: .small) { page.resume() }
                             .accessibilityIdentifier("drawnFilm.resume")
                     }
+                    DrawnFilmSaving(page: page) {
+                        PhoneActionButton("Stop", kind: .plain, size: .small) { page.stopSaving() }
+                            .accessibilityIdentifier("drawnFilm.stopSaving")
+                    }
                     if screen.canSave {
                         PhoneActionButton(DrawnFilmWords.save(page.saving), kind: screen.canResume ? .plain : .prominent, size: .small) { page.save(title: title) }
                             .disabled(page.isSaving)

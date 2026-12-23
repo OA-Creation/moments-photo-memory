@@ -325,3 +325,20 @@ struct DrawnFilmLine: View {
         }
     }
 }
+
+/// How far the video is, and a way out: a film of a minute takes about as long.
+struct DrawnFilmSaving<Stop: View>: View {
+    let page: DrawnFilmPage
+    @ViewBuilder let stop: Stop
+
+    var body: some View {
+        if let share = page.savedShare {
+            ProgressView(value: share)
+                .tint(Paper.accent)
+                .frame(maxWidth: 120)
+                .accessibilityLabel(DrawnFilmWords.save(page.saving))
+                .accessibilityIdentifier("drawnFilm.saveProgress")
+            stop
+        }
+    }
+}
