@@ -151,6 +151,26 @@ final class DrawnFilmDrawingTests: XCTestCase {
         }
     }
 
+    /// A line the AI got wrong is quoted to it, and quotes the chapter.
+    func testTroubleDoesNotBringTakenAwayWordsBack() async throws {
+        let bad = "//# shot {\"name\":\"雪落在围巾上\",\"start\":3\ndraw();\n"
+        let service = FakeAI([.text(Self.head + Self.shot(0) + bad + Self.shot(1)), .text(Self.shot(1)), .text("可以。")])
+        service.takesAwayAfterFirst = true
+        let (drawing, making) = try begin(service)
+        _ = try await drawing.run(making)
+        XCTAssertTrue(service.requests[1].person.contains("上次停下的原因"))
+        XCTAssertFalse(service.requests[1].person.contains("雪落在围巾上"))
+        XCTAssertEqual(shelf.shown(for: "synthetic-trip")?.told, [], "nothing of the chapter is quoted")
+    }
+
+    /// The AI writes them into the film as well.
+    func testNamesAndTownsCountAsTold() {
+        let source = DrawnFilmSource(title: "", isShared: true, photos: [
+            DrawnFilmSource.Photo(id: "photo-1", dayKey: "2026-01-02", coordinate: GeoPoint(latitude: 0.1, longitude: 0.1), town: "Snowtown", people: [.friend(id: "f", name: "小雪人")]),
+        ])
+        XCTAssertEqual(Set(DrawnFilmPacket.make(source).facts.texts), ["小雪人", "Snowtown"])
+    }
+
     // MARK: Broken shots
 
     /// What it changed before it was lost was never tried out.
@@ -270,6 +290,7 @@ final class FakeAI: @unchecked Sendable {
     private(set) var seen: [[String]] = []
     private var isTakenAway = false
     var cannotLook = false
+    var takesAwayAfterFirst = false
 
     init(_ answers: [Answer]) { self.answers = answers }
 
@@ -302,6 +323,7 @@ final class FakeAI: @unchecked Sendable {
                 request.turns.filter { $0.isModel == isModel }.flatMap(\.parts).map { part in if case .text(let text) = part { text } else { "" } }.joined(separator: "\n")
             }
             let pictures = request.turns.flatMap(\.parts).filter { part in if case .picture = part { true } else { false } }.count
+            if takesAwayAfterFirst { isTakenAway = true }
             requests.append(Request(person: words(false), model: words(true), pictures: pictures))
             return answers.isEmpty ? .fails(AIFailure(.other)) : answers.removeFirst()
         }
