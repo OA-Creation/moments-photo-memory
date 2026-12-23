@@ -201,6 +201,27 @@ final class PhoneUnsentDailyWordsTests: XCTestCase {
         XCTAssertEqual(sending.unsentWords(forPhotoIDs: [item.id]).count, 1)
     }
 
+    /// Words the photo holds already are not shown twice, but sending or
+    /// keeping them still settles the draft, or it would come back later.
+    func testWordsTheBoxHoldsAlreadyAreSettledToo() async throws {
+        let (session, item) = try await openSession()
+        let actions = session.actions
+        var settled: [Set<String>] = []
+        actions.onUnsentWordsSettled = { (ids: Set<String>) in settled.append(ids) }
+        actions.beginWriting(for: item.id)
+        actions.updateDraft("Morning coffee", for: item.id)
+        XCTAssertTrue(actions.leaveWriting(for: item.id))
+
+        actions.beginWriting(for: item.id)
+        actions.giveBackUnsentWords([(id: "undone", text: "Morning coffee")], for: item.id)
+        XCTAssertEqual(actions.memoryText(for: item.id), "Morning coffee")
+        XCTAssertEqual(actions.unsentDraftIDs(for: item.id), ["undone"])
+        actions.keepUnsentWords(for: item.id)
+        XCTAssertTrue(actions.leaveWriting(for: item.id))
+        XCTAssertEqual(item.ownMemory?.text, "Morning coffee")
+        XCTAssertEqual(settled, [["undone"]])
+    }
+
     func testWordsOfADeletedPhotoAreNotSavedAnywhereAndNotForgotten() async throws {
         let (session, item) = try await openSession()
         let actions = session.actions

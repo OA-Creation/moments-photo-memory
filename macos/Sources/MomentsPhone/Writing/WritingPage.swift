@@ -927,6 +927,9 @@ struct WritingPage: View {
         .onChange(of: focusedCommentTarget) {
             syncZoomSessionState()
         }
+        .onChange(of: daily?.quickSend?.lastRestoredDraft?.id) {
+            showUndoneWordsIfAlreadyOpen()
+        }
         .onChange(of: isPhotoZoomed) {
             syncZoomSessionState()
         }
@@ -2692,6 +2695,7 @@ struct WritingPage: View {
         localDeck?.saveDraft(localDraftText, for: deckPhoto, actions: actions)
         if let localUnsentWords {
             daily?.quickSend?.discardUnsentWords(draftIDs: localUnsentWords.draftIDs)
+            localDraftBaseline = localUnsentWords.previous
             self.localUnsentWords = nil
         }
         if markSavedIndicator {
@@ -3189,12 +3193,19 @@ struct WritingPage: View {
             quickSend.discardUnsentWords(
                 draftIDs: isLocalOnlyPhoto ? localUnsentWords?.draftIDs ?? [] : actions.unsentDraftIDs(for: ownWritingTargetID)
             )
+            let ownTextBefore: String = localUnsentWords?.previous ?? localDraftBaseline
             localUnsentWords = nil
             isDismissing = true
             isEditorFocused = false
             if isLocalOnlyPhoto {
                 localAutosaveTask?.cancel()
                 localAutosaveTask = nil
+                // A pause in typing already saved the words with the photo.
+                // Take them out again, as `discardWritingForDailyQuickSend`
+                // does: that draft becomes a memory once the photo is imported.
+                if hasSavedDraftInSitting, let deckPhoto = activeDeckPhoto {
+                    localDeck?.saveDraft(ownTextBefore, for: deckPhoto, actions: actions)
+                }
                 if let localDeck {
                     router.retainRecentLocalDeckForUndo(localDeck, draftID: item.id)
                 }
@@ -3217,9 +3228,9 @@ struct WritingPage: View {
         guard let unsent = daily?.quickSend?.unsentWords(forPhotoIDs: samePhotoIDs), !unsent.isEmpty else { return }
         let saved: String
         if isLocalOnlyPhoto {
-            guard localUnsentWords == nil, localDraftText == localDraftBaseline,
-                  let draft = UnsentDailyWords.draft(saved: localDraftText, unsent: unsent.map(\.text)) else { return }
+            guard localUnsentWords == nil, localDraftText == localDraftBaseline else { return }
             saved = localDraftText
+            let draft: String = UnsentDailyWords.draft(saved: saved, unsent: unsent.map(\.text)) ?? saved
             localUnsentWords = (draftIDs: Set(unsent.map(\.id)), given: draft, previous: saved)
             localDraftText = draft
             localDraftBaseline = draft
@@ -3238,6 +3249,16 @@ struct WritingPage: View {
         state.setManualRecipients(recipients)
         quickSendManualFlag.setManual(true)
         quickSendState = state
+    }
+
+    /// Undo opens the photo of the send. When this page is that photo's and
+    /// already on top, nothing is opened and the words come back here.
+    private func showUndoneWordsIfAlreadyOpen() {
+        guard !isDismissing, let undoneID = daily?.quickSend?.lastRestoredDraft?.photosLocalIdentifier,
+              router.rootPath.last == PhoneRoute.photo(photoID, memoryID: memoryID, opensForWriting: opensForWriting),
+              undoneID == photoID || samePhotoIDs.contains(undoneID) else { return }
+        if !samePhotoIDs.contains(undoneID) { switchToPhoto(undoneID) }
+        if mode == .typing { giveBackUnsentWords() } else { startEditing() }
     }
 
     /// Every ID this photo goes by: on the Recent page it is the system

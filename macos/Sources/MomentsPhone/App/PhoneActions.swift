@@ -909,13 +909,15 @@ final class PhoneActions {
     /// Puts the words of daily sends that never went out back into the open
     /// writing box. They count as untouched: leaving without editing saves
     /// nothing, because words meant for a friend circle must not slip into a
-    /// chapter the partner reads. They come back the next time.
+    /// chapter the partner reads. They come back the next time. Words the box
+    /// holds already are noted too, so sending or keeping them settles them.
     func giveBackUnsentWords(_ unsent: [(id: String, text: String)], for photoID: String) {
         guard let session = writingSessions[photoID], !session.wasEdited, session.unsentDraftIDs.isEmpty,
-              memoryDrafts[photoID] == nil,
-              let draft = UnsentDailyWords.draft(saved: session.textAtStart, unsent: unsent.map(\.text)) else { return }
+              memoryDrafts[photoID] == nil else { return }
         writingSessions[photoID]?.unsentDraftIDs = Set(unsent.map(\.id))
-        memoryDrafts[photoID] = draft
+        if let draft = UnsentDailyWords.draft(saved: session.textAtStart, unsent: unsent.map(\.text)) {
+            memoryDrafts[photoID] = draft
+        }
     }
 
     /// The person tapped the checkmark on words given back: saves them on
