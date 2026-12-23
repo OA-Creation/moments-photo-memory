@@ -45,6 +45,7 @@ final class DrawnFilmPlayer {
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private var reads = 0
     @ObservationIgnored private var rolling = 0
+    @ObservationIgnored private var closes = 0
     @ObservationIgnored private var lastPicture: Task<CGImage?, Never>?
 
     /// - Parameter read: the film as it is kept now; nil when there is none.
@@ -106,7 +107,8 @@ final class DrawnFilmPlayer {
     func picture(part id: String, style: String, width: Int) async -> CGImage? {
         // Once more when another reading took this one's place.
         var asked = -1
-        while reel == nil, asked != reads, !Task.isCancelled {
+        let open: Int = closes
+        while reel == nil, asked != reads, closes == open, !Task.isCancelled {
             asked = reads + 1
             await refresh()
         }
@@ -136,6 +138,7 @@ final class DrawnFilmPlayer {
     func close() {
         turn += 1
         reads += 1
+        closes += 1
         isPlaying = false
         isWaiting = false
         reel = nil

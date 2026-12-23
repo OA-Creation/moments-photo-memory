@@ -319,6 +319,9 @@ struct MomentsApp: App {
                 try? DemoSeeder.generateSyntheticLibrary(count: count, spacing: Self.uiTestStressSpacing, inTrip: inTrip, context: container.mainContext)
             }
             #endif
+            #if DEBUG
+            if isUITesting { DrawnFilmTrial.openDeskIfAsked(container: container) }
+            #endif
             // Once: words saved before they became memories right away. Test
             // stores start empty, and must not mark the real Mac's flag.
             #if DEBUG

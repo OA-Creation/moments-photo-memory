@@ -1154,6 +1154,7 @@ final class PhoneSession {
             initialSyncInProgress: initialSync
         )
         let cache = ThumbnailCache(directory: nil, photos: nil)
+        DrawnFilmTrial.openDeskIfAsked(container: container, thumbnails: cache)
         let translationSessionHost = TranslationSessionHostController()
         let translationCoordinator: TranslationCoordinator
         if arguments.contains("-MomentsPhoneUITestTranslation") {
