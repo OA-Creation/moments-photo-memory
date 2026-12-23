@@ -352,6 +352,51 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertEqual(second.deletes.map(\.recordName), [SyncRecordName.make(type: .trip, id: "B")])
     }
 
+    /// The shared zone delivers a chapter before the inviter's phone hears it
+    /// was chosen: words on it may go out, so it must not count as private.
+    func testAChapterTheZoneHoldsIsKnownBeforeTheListOfChosenChapters() throws {
+        let folder = tempDir("zone-first")
+        let settings = SyncStateStore.Settings(scope: .selectedTrips(["A"]), partnerAccountID: partnerAccount,
+            role: .owner, zoneOwnerName: ownerAccount, sharingSince: t0)
+        let controller = SharingController(phonePushOnly: true)
+        controller.testConfigureLifecycleState(
+            container: try makeInMemoryContainer(), settingsStore: try SyncStateStore(folder: folder),
+            settings: settings, phase: .shared(isOwner: true)
+        )
+        controller.testSetSyncedSharedTripIDs(["A", "B"])
+        let status = PhoneStatus(sharing: controller, network: NetworkWatch())
+        XCTAssertFalse(status.sharedTripIDs.contains("B"))
+        XCTAssertTrue(status.zoneTripIDs.contains("B"))
+    }
+
+    /// Sharing started on the Mac while the phone stayed open: the phone
+    /// still says "not shared", but the own zone brought the chosen chapters.
+    func testChaptersChosenOnTheMacLeaveNotSharedUnsettled() throws {
+        let container = try makeInMemoryContainer()
+        let controller = SharingController(phonePushOnly: true)
+        controller.testConfigureLifecycleState(
+            container: container, settingsStore: try SyncStateStore(folder: tempDir("chosen-elsewhere")),
+            settings: SyncStateStore.Settings(), phase: .notShared
+        )
+        let status = PhoneStatus(sharing: controller, network: NetworkWatch())
+        status.connection = .connected
+        XCTAssertTrue(status.isShareStateSettled)
+        XCTAssertFalse(controller.hasSharingChosenElsewhere)
+
+        let context = ModelContext(container)
+        var ledger = OwnerSharingScopeLedger(shareEpoch: 1)
+        ledger.record(tripIDs: ["A"], shared: true, at: t0)
+        XCTAssertTrue(try CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: context))
+        try context.save()
+        XCTAssertTrue(controller.hasSharingChosenElsewhere)
+        XCTAssertFalse(status.isShareStateSettled)
+
+        XCTAssertTrue(try CrossDeviceSyncKeys.clearOwnerSharingScope(in: context))
+        try context.save()
+        XCTAssertFalse(controller.hasSharingChosenElsewhere)
+        XCTAssertTrue(status.isShareStateSettled)
+    }
+
     /// The usual launch: nothing is new in any zone, so CKSyncEngine reads none
     /// of them and only the direct read proves they are all here.
     func testAQuietLaunchStillCountsEveryZoneAsRead() async throws {

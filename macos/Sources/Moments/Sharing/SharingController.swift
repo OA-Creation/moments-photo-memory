@@ -1764,6 +1764,14 @@ final class SharingController {
     }
     #endif
 
+    /// The own zone brought the chapters this person shares from another
+    /// device, but this device has not read the share itself yet (the iPhone
+    /// asks only at launch), so `notShared` proves nothing.
+    var hasSharingChosenElsewhere: Bool {
+        guard phase == .notShared, let container = modelContainer else { return false }
+        return CrossDeviceSyncKeys.loadOwnerSharingScope(in: ModelContext(container))?.sharedTripIDs.isEmpty == false
+    }
+
     func isShared(tripID: String) -> Bool {
         sharedTripIDs.contains(tripID)
     }

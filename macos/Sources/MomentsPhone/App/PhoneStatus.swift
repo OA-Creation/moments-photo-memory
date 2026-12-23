@@ -126,6 +126,21 @@ final class PhoneStatus {
         }
     }
 
+    /// True once iCloud has answered whether anything is shared. Until then
+    /// `facts.sharing == .none` only means "not known yet".
+    var isShareStateSettled: Bool {
+        if fixed != nil { return true }
+        guard sharing?.hasSharingChosenElsewhere != true else { return false }
+        return Self.isShareStateSettled(phase: sharing?.phase ?? .checking, connection: connection)
+    }
+    static func isShareStateSettled(phase: SharingController.Phase, connection: Connection) -> Bool {
+        guard connection == .connected else { return false }
+        switch phase {
+        case .notShared, .invited, .shared: return true
+        case .unavailable, .checking, .signedOut: return false
+        }
+    }
+
     var isShareOwner: Bool { sharingRole == .owner }
     var partnerJoinedAt: Date? { fixed != nil ? demoPartnerJoinedAt : sharing?.partnerJoinedAt }
     var hasExplicitSharedTripIDs: Bool { fixed == nil || demoSharedTripIDs != nil }
@@ -138,6 +153,9 @@ final class PhoneStatus {
             effectiveIDs: sharing.effectiveSharedTripIDs
         )
     }
+    /// The chapters the shared zone holds, whether or not they are (still)
+    /// chosen for sharing: words on their photos may go out.
+    var zoneTripIDs: Set<String> { fixed != nil ? [] : (sharing?.effectiveSharedTripIDs ?? []) }
     var isExiting: Bool { isRunningExitAction || (fixed != nil ? demoIsExiting : (sharing?.isExiting ?? false)) }
     var exitProblem: ShareExit.Reason? { fixed != nil ? demoExitProblem : sharing?.exitProblem }
     var lastSharingError: String? { fixed != nil ? demoLastSharingError : sharing?.lastError }

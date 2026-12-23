@@ -1886,6 +1886,13 @@ final class PhoneActions {
         )
     }
 
+    /// The chapter the photo says it is in, also when this phone does not have
+    /// that chapter.
+    func storedChapterID(ofPhoto photoID: String) -> String? {
+        _ = store.chapterSourcesRevision
+        return liveItem(id: photoID)?.tripID
+    }
+
     /// Resolves a local Apple Photos `localIdentifier` on this iPhone for
     /// zero-bandwidth native video / Live Photo playback. Never prompts for
     /// Photos permission; returns nil when unavailable (for example, a partner's

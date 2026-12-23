@@ -336,7 +336,7 @@ final class PhoneDailyQuickSendTests: XCTestCase {
 
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let picker = UIHostingController(rootView: RecipientPickerSheet(
-                state: binding, avatarsByRecipient: [:], onCreateCircle: {}, onShareExternalCard: {}, onConfirm: {}, onClose: {}
+                state: binding, audience: .bothOfUs, avatarsByRecipient: [:], onCreateCircle: {}, onShareExternalCard: {}, onConfirm: {}, onClose: {}
             ).environment(\.colorScheme, scheme))
             picker.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
             picker.view.layoutIfNeeded()
@@ -564,7 +564,7 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         let mediumHeight: CGFloat = 420
         let host = UIHostingController(
             rootView: RecipientPickerSheet(
-                state: binding, avatarsByRecipient: [:],
+                state: binding, audience: .bothOfUs, avatarsByRecipient: [:],
                 onCreateCircle: {}, onShareExternalCard: {}, onConfirm: {}, onClose: {}
             )
             .environment(\.colorScheme, .light)
