@@ -217,6 +217,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Decisions` | Choices the person made about their library, kept in the store |
 | `macos/Sources/Moments/Design` | The shared look (`Paper.swift`: palette in light and dark pairs, type and corner tiers, motion, fields, cards, sheets, banners, empty states, status lines, waiting, confirmations, ink reveal; `WaitingLine.swift`: waiting inside a line of text), the app icon's paper plane for both apps, date comparison helpers, per-feature String Catalog table names (`L10nTable.swift`), the title bar's double click |
 | `macos/Sources/Moments/Diagnostics` | The one logger and the save guard |
+| `macos/Sources/Moments/DrawnFilm` | Films drawn on the device with the person's own AI, behind `DrawnFilmFlag` (off): where the pages get the maker and the player (`DrawnFilmDesk`), the state, pieces and words both apps' film pages share, the Mac's page, and a stand-in player for UI tests |
 | `macos/Sources/Moments/Export` | Memory books as PDF and "Export All Memories" |
 | `macos/Sources/Moments/Film` | Chapter films: this Mac's link to the film relay (the device key in the Keychain), the Settings section (including default director model when the relay offers several), packing a chapter, starting and following runs with per-run model choice, and the chapter page's film button, progress line, panels (characters, style, script, restyle, player with version/model switching) and poster |
 | `macos/Sources/Moments/Footprints` | City-level place names for the footprint counts |
