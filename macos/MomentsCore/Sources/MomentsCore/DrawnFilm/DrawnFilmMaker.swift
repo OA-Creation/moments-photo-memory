@@ -53,6 +53,8 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
     private let now: @Sendable () -> Date
     private var known: [String: DrawnFilmStatus] = [:]
     @ObservationIgnored private var runs: [String: Run] = [:]
+    /// The part whose redraw stopped, by chapter: nothing on disk is unfinished then.
+    @ObservationIgnored private var redraws: [String: String] = [:]
 
     public init(shelf: DrawnFilmShelf, app: App, now: @escaping @Sendable () -> Date = { Date() }) {
         self.shelf = shelf
@@ -123,7 +125,16 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
     }
 
     public func resume(_ chapterID: String) {
-        guard runs[chapterID] == nil, let making = shelf.unfinished(for: chapterID) else { return }
+        guard runs[chapterID] == nil else { return }
+        if let id = redraws[chapterID] {
+            redraw(chapterID, part: id)
+            return
+        }
+        guard let making = shelf.unfinished(for: chapterID) else {
+            // It never began: back to where the person can begin.
+            known[chapterID] = read(chapterID)
+            return
+        }
         guard let endpoint = app.endpoint() else {
             stopped(making, .badKey)
             return
@@ -144,10 +155,12 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
     public func revise(_ chapterID: String, saying words: String) {
         let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard runs[chapterID] == nil, !words.isEmpty, let shown = shelf.shown(for: chapterID), shown.finishedAt != nil, let endpoint = app.endpoint() else { return }
-        // A change that was left halfway makes room for this one.
-        if let half = shelf.unfinished(for: chapterID) { shelf.remove(half) }
+        let half = shelf.unfinished(for: chapterID)
         do {
-            run(try shelf.copy(shown, saying: String(words.prefix(500)), now: now()), .run, endpoint)
+            let change = try shelf.copy(shown, saying: String(words.prefix(500)), now: now())
+            // A change that was left halfway makes room for this one.
+            if let half { shelf.remove(half) }
+            run(change, .run, endpoint)
         } catch {
             known[chapterID] = failed(chapterID)
         }
@@ -162,6 +175,7 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
         guard runs[chapterID] == nil, let shown = shelf.shown(for: chapterID), before(shown) != nil else { return }
         if let half = shelf.unfinished(for: chapterID) { shelf.remove(half) }
         shelf.remove(shown)
+        redraws[chapterID] = nil
         known[chapterID] = read(chapterID)
     }
 
@@ -175,6 +189,7 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
     public func forget(_ chapterID: String) {
         runs[chapterID]?.task?.cancel()
         runs[chapterID] = nil
+        redraws[chapterID] = nil
         shelf.removeAll(of: chapterID)
         known[chapterID] = nil
     }
@@ -183,6 +198,7 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
 
     private func run(_ making: DrawnFilmShelf.Making, _ job: Job, _ endpoint: AIEndpoint, style: String = "flat") {
         let chapterID: String = making.chapterID
+        redraws[chapterID] = nil
         var tools = app.tools(chapterID, endpoint)
         var run = Run(film: making.filmID)
         if case .redraw(let id) = job { run.redrawing = id }
@@ -226,7 +242,10 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
         } else {
             known[chapterID] = read(chapterID)
             // The film itself is whole; only the shot is still broken.
-            if let reason, reason != .byPerson { known[chapterID]?.phase = .stopped(reason) }
+            if let reason, reason != .byPerson {
+                known[chapterID]?.phase = .stopped(reason)
+                redraws[chapterID] = run.redrawing
+            }
         }
         if reason != .byPerson { app.ended(chapterID, status(for: chapterID)) }
     }
