@@ -87,6 +87,16 @@ final class DrawnFilmScreenTests: XCTestCase {
     }
 
     @MainActor
+    func testAFilmThatWasThereAlreadyTakesANewLookFirstThing() async {
+        let maker = DrawnFilmStandIn(.done)
+        maker.setStyle(id, to: "pixel")
+        XCTAssertEqual(maker.status(for: id).style, "pixel")
+        let other = DrawnFilmStandIn(.done)
+        other.undoRevision(id)
+        XCTAssertEqual(other.status(for: id).phase, .done)
+    }
+
+    @MainActor
     func testStoppingBeforeTheFirstPartGoesBackToTheStart() async {
         let maker = DrawnFilmStandIn(.thinking)
         maker.stop(id)
