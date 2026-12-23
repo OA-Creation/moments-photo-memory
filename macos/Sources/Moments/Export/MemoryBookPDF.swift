@@ -916,8 +916,7 @@ extension MemoryBookPDF {
             }
             summary = YearRecapBuilder.build(year: year, from: ownMoments, couple: RecapCouplePeople(), calendar: gregorian)?.summary ?? data.recap.summary
         }
-        var metrics = options.pageSize.metrics
-        if options.pageSize == .a5 { metrics.horizontalMargin = 36 }
+        let metrics = options.pageSize.albumMetrics
         var chapterMemories: [MemoryBookNote] = []
         if options.includesFootprintsSummary {
             var sentence = yearRecapSummarySentence(summary, locale: locale)
@@ -995,12 +994,7 @@ extension MemoryBookPDF {
                 weight.ownFavorite = moment.isOwnFavorite
                 weight.partnerFavorite = moment.isPartnerFavorite
             }
-            if let faces = data.faces[id], let ratio = aspectRatios[id] {
-                weight.keepsWhole = CoverCrop.cutsFace(
-                    faces, imageSize: CoverCrop.Size(width: ratio, height: 1),
-                    boxSize: CoverCrop.Size(width: metrics.pageWidth, height: metrics.pageHeight)
-                )
-            }
+            weight.keepsWhole = metrics.cutsFace(data.faces[id], aspectRatio: aspectRatios[id])
             weights[id] = weight
         }
         let pages = MemoryBookLayout.albumPages(

@@ -52,6 +52,7 @@ Diagnostics/MomentsLog.swift
 Diagnostics/SaveProblems.swift
 
 # Export
+Export/ChapterBookPlan.swift
 Export/MemoryBookCollector.swift
 Export/MemoryBookExporter.swift
 Export/MemoryBookImageSource.swift
