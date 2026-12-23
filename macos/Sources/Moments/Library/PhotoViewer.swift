@@ -36,9 +36,6 @@ struct PhotoViewer: View {
     @State private var revealID = 0
     /// The sharp image of the open photo is still being read or downloaded.
     @State private var isLoadingSharp = false
-    /// Over once the column's lines have come in after opening; paging
-    /// shows the next photo's lines at once.
-    @State private var hasEntered = false
     /// Flips true once the opening GPU flight settles so heavy AppKit controls
     /// (`PhotoInfoPanel`'s interactive fields/mini-map, `pagingButtons`'s
     /// `.regularMaterial`) never block the 0.24 s open animation.
@@ -443,12 +440,6 @@ struct PhotoViewer: View {
                 guard !Task.isCancelled else { return }
                 hasSettledOpenFlight = true
             }
-            let remaining = max(0, 0.5 - Date().timeIntervalSince(runtimeBox.openedAt))
-            if remaining > 0 {
-                try? await Task.sleep(for: .seconds(remaining))
-            }
-            guard !Task.isCancelled else { return }
-            hasEntered = true
         }
         // When a field in the column (including CommentComposer or a popover)
         // lets go of the keyboard, the arrows page again.
@@ -920,7 +911,6 @@ struct PhotoViewer: View {
     /// Shows or hides the right-hand info column (`⌘I` in Apple Photos).
     private func toggleInfo() {
         guard !hasModalOverlay else { return }
-        hasEntered = true
         hasSettledOpenFlight = true
         let next = !showingInfo
         if !next {
@@ -1268,7 +1258,6 @@ struct PhotoViewer: View {
     /// Opens the info column if collapsed and focuses the photo's memory field (`M`).
     private func focusMemoryEditor() {
         guard let item, item.deletedAt == nil else { return }
-        hasEntered = true
         hasSettledOpenFlight = true
         if !showingInfo {
             if reduceMotion {
@@ -1314,7 +1303,6 @@ struct PhotoViewer: View {
                 counterpartItems: counterparts,
                 libraryState: libraryState,
                 isEditing: $isEditingInfo,
-                entrance: !hasEntered,
                 isInFlight: !hasSettledOpenFlight,
                 autoFocusReply: Self.shouldAutoFocusReply(
                     pendingInitialFocus: pendingInitialFocus,
