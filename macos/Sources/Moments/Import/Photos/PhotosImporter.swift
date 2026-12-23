@@ -877,7 +877,7 @@ public struct PhotosImporter {
     ) {
         let asset = mapped.asset
         existing.photosLocalIdentifier = asset.localIdentifier
-        existing.photosCloudIdentifier = asset.cloudIdentifier
+        existing.photosCloudIdentifier = asset.cloudIdentifier ?? existing.photosCloudIdentifier
         existing.photosAlbumIdentifiersRaw = encodeAlbumIDs(asset.albumIdentifiers)
         existing.photosMediaSubtypesRaw = asset.mediaSubtypes.rawValue
         existing.photosAssetMissing = false
@@ -1119,7 +1119,9 @@ public struct PhotosImporter {
                    let place = placeModels[placeID] {
                     existing.place = place
                 }
-                existing.photosCloudIdentifier = asset.cloudIdentifier
+                // Without iCloud Photos there is no answer; the known one
+                // still finds the photo again later or on another Mac.
+                existing.photosCloudIdentifier = asset.cloudIdentifier ?? existing.photosCloudIdentifier
                 existing.photosAlbumIdentifiersRaw = encodeAlbumIDs(asset.albumIdentifiers)
                 existing.photosMediaSubtypesRaw = asset.mediaSubtypes.rawValue
                 existing.photosAssetMissing = false

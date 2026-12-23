@@ -623,6 +623,30 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
         XCTAssertEqual(returned.trip?.id, tripID)
     }
 
+    /// Without iCloud Photos an asset has no iCloud identifier to read:
+    /// following an edit then keeps the one already known.
+    func testFollowingAnEditKeepsTheKnownCloudIdentifier() async throws {
+        let defaults = try makeDefaults()
+        defaults.set(true, forKey: PhotosImportController.automaticDefaultsKey)
+        let source = LaunchPhotosSource(assets: [asset("synthetic-cloud-kept", album: nil, cloud: "cloud-kept")])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container, timing: .immediate)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+
+        source.assets = [asset("synthetic-cloud-kept", album: nil, offset: 3 * 86_400)]
+        source.token = token("t2")
+        source.historyResult = PhotosHistory(batches: [PhotosChangeBatch(updated: ["synthetic-cloud-kept"])], token: token("t2"))
+        let relaunched = makeController(source, defaults: defaults, container: container, timing: .immediate)
+        await relaunched.catchUpAtLaunch()
+        try await wait(relaunched) { $0.editRounds == 1 }
+
+        let item = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<MediaItem>()).first)
+        XCTAssertEqual(item.captureDate, date.addingTimeInterval(3 * 86_400))
+        XCTAssertEqual(item.photosCloudIdentifier, "cloud-kept")
+    }
+
     private func photoIDs(_ range: Range<Int>) -> [String] { range.map { "synthetic-loss-\($0)" } }
 
     private func libraryOfPhotos(_ count: Int) throws -> ModelContainer {
