@@ -205,7 +205,7 @@ final class DrawnFilmPlayerTests: XCTestCase {
             for _ in 0..<1200 where player.isPlaying { try await Task.sleep(for: .milliseconds(100)) }
             let run = try XCTUnwrap(player.lastRun)
             XCTAssertEqual(player.timeline.spans.count, reel.codes.count, "every shot was drawn")
-            report.append("\(style): \(run.frames) frames in \(player.timeline.seconds) s, median \(run.medianMilliseconds) ms, worst \(run.worstMilliseconds) ms, \(run.late) over 34 ms")
+            report.append("\(style): \(run.frames) frames in \(player.timeline.seconds) s, median \(run.medianMilliseconds) ms, worst \(run.worstMilliseconds) ms, \(run.late) over 34 ms, left out \(run.less)")
         }
         print("DRAWN FILM\n" + report.joined(separator: "\n"))
         add(XCTAttachment(string: report.joined(separator: "\n")))

@@ -56,7 +56,8 @@ const G = {
 const W = 960, H = 540;
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), lerp = (a, b, k) => a + (b - a) * k;
 const seg = (t, a, b) => clamp((t - a) / (b - a)), io = x => { x = clamp(x); return x * x * (3 - 2 * x); }, out = x => 1 - (1 - clamp(x)) ** 3;
-const pop = x => { x = clamp(x); return x === 0 ? 0 : 1 + 2.2 * (x - 1) ** 3 + 1.2 * (x - 1) ** 2; };
+// How a letter of `say` lands. A film has nothing that goes too far and comes back: its people would look like jelly.
+const land = x => { x = clamp(x); return x === 0 ? 0 : 1 + 2.2 * (x - 1) ** 3 + 1.2 * (x - 1) ** 2; };
 const rand = n => { const x = Math.sin(n * 127.1) * 43758.5; return x - Math.floor(x); };
 const rgb = h => { h = h.length === 4 ? '#' + [...h.slice(1)].map(c => c + c).join('') : h; return [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)); };
 const mix = (a, b, k) => { const p = rgb(a), q = rgb(b); k = clamp(k); return '#' + p.map((v, i) => Math.round(v + (q[i] - v) * k).toString(16).padStart(2, '0')).join(''); };
@@ -75,12 +76,12 @@ const text = (s, x, y, size, col, o = {}) => {
   step(11, words.length, x, y, size, colour(col), { left: 1, start: 1, right: 2, end: 2 }[o.align] || 0, o.keep ? 1 : 0); words.push(s);
 };
 const widths = (s, size) => [...s].map(c => size * (c === ' ' ? .3 : c < '~' ? .58 : 1.04)), textWidth = (s, size) => widths(s, size).reduce((a, b) => a + b, 0);
-const say = (s, x, y, size, col, a, b, o = {}) => { const t = self.NOW, L = [...s], wd = widths(s, size), all = textWidth(s, size); let run = 0; L.forEach((c, i) => { const dx = run + wd[i] / 2 - all / 2; run += wd[i]; const k = pop((t - a - i * .055) * 4.5) * (1 - io(seg(t, b + i * .03, b + i * .03 + .22))); at(x + dx, y + Math.sin(t * 2.6 + i * .7) * 3, k, (rand(i + 3) - .5) * .12, () => text(c, 0, 0, size, col, o)); }); };
+const say = (s, x, y, size, col, a, b, o = {}) => { const t = self.NOW, L = [...s], wd = widths(s, size), all = textWidth(s, size); let run = 0; L.forEach((c, i) => { const dx = run + wd[i] / 2 - all / 2; run += wd[i]; const k = land((t - a - i * .055) * 4.5) * (1 - io(seg(t, b + i * .03, b + i * .03 + .22))); at(x + dx, y + Math.sin(t * 2.6 + i * .7) * 3, k, (rand(i + 3) - .5) * .12, () => text(c, 0, 0, size, col, o)); }); };
 const photo = (id, x, y, w) => {
   if (!Object.hasOwn(photos, id)) throw new Fault('badCode', 'there is no photo ' + String(id).slice(0, 20)); const p = photos[id], h = w * p.ratio;
   rr(x - w / 2 - w * .03, y - h / 2 - w * .03, w * 1.06, h + w * .1, 5, '#fefefd'); step(12, p.index, x - w / 2, y - h / 2, w, h);
 };
-Object.assign(self, { W, H, NOW: 0, G, clamp, lerp, seg, io, out, pop, rand, mix, paint, line, rect, rr, circ, oval, poly, at, clip, sky, text, textWidth, say, photo });
+Object.assign(self, { W, H, NOW: 0, G, clamp, lerp, seg, io, out, rand, mix, paint, line, rect, rr, circ, oval, poly, at, clip, sky, text, textWidth, say, photo });
 
 return make => {
   let draw;
