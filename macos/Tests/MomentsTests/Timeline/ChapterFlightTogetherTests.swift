@@ -25,7 +25,7 @@ final class ChapterFlightTogetherTests: XCTestCase {
 
     @MainActor
     @Observable
-    private final class Shelf {
+    final class Shelf {
         var openTripID: String?
     }
 
