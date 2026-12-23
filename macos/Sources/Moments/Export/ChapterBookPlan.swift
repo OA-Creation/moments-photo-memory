@@ -28,15 +28,11 @@ struct ChapterBookPlan: Sendable {
         var words = strings, dates: [String: String] = [:]
         words.dayHeading = { [heading = strings.dayHeading] number, _ in heading(number, nil) }
         for day in document.days where day.number != nil {
-            dates[day.id] = day.date?.formatted(.dateTime.weekday(.wide).month(.wide).day())
+            dates[day.id] = day.date.map { AnnualAlbum.caption(date: $0, timeZone: .autoupdatingCurrent, placeName: nil, locale: .autoupdatingCurrent) }
         }
-        var captionInZone: (@Sendable (Date?, Int?, String?) -> String)?
-        if !photoTimeZoneOffsets.isEmpty {
-            captionInZone = { date, offset, place in
-                let zone = offset.flatMap { TimeZone(secondsFromGMT: $0 * 60) } ?? .autoupdatingCurrent
-                return MemoryBookExporter.formattedPhotoCaption(date: date, timeZone: zone, placeName: place)
-            }
-        }
+        // A photo without its own time zone goes by the chapter's usual one.
+        let usual = ChapterEvidenceBuilder.modeTimeZoneOffset(of: Array(photoTimeZoneOffsets.values))
+        words.photoCaption = { Self.caption(date: $0, offsetMinutes: usual, placeName: $1) }
         var weights: [String: AlbumWeight] = [:]
         for photo in document.photos {
             weights[photo.id] = AlbumWeight(
@@ -49,10 +45,18 @@ struct ChapterBookPlan: Sendable {
             MemoryBookLayout.Input(
                 document: document, strings: words, aspectRatios: ratios, coverPhotoID: coverPhotoID,
                 coverFooterRight: Date.now.formatted(.dateTime.year().month(.wide)), madeWith: String(localized: "Made with Moments"),
-                photoTimeZoneOffsets: photoTimeZoneOffsets, photoCaptionInZone: captionInZone, includesRouteMap: includesRouteMap
+                photoTimeZoneOffsets: photoTimeZoneOffsets, photoCaptionInZone: { Self.caption(date: $0, offsetMinutes: $1, placeName: $2) }, includesRouteMap: includesRouteMap
             ),
             weights: weights, subtitles: dates, metrics: metrics, measure: MemoryBookPDF.measure
         )
+    }
+}
+
+extension ChapterBookPlan {
+    /// The day a photo was taken, where it was taken, and the place.
+    static func caption(date: Date?, offsetMinutes: Int?, placeName: String?) -> String {
+        let zone = offsetMinutes.flatMap { TimeZone(secondsFromGMT: $0 * 60) } ?? .autoupdatingCurrent
+        return MemoryBookPDF.formattedYearBookPhotoCaption(date: date, timeZone: zone, placeName: placeName, locale: .autoupdatingCurrent)
     }
 }
 
