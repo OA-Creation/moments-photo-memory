@@ -50,6 +50,8 @@ struct PhotoInfoPanel: View {
 
     @State private var placeText = ""
     @State private var tripNameText = ""
+    /// The name "New chapter…" filled in, to tell it from a typed one.
+    @State private var filledTripName = ""
     @State private var isRenamingTrip = false
     @State private var isCreatingTrip = false
     @State private var showingDatePicker = false
@@ -591,7 +593,8 @@ struct PhotoInfoPanel: View {
                 .disabled(item.trip == nil)
                 Divider()
                 Button(String(localized: "New chapter…")) {
-                    tripNameText = suggestedTripName
+                    filledTripName = suggestedTripName
+                    tripNameText = filledTripName
                     isCreatingTrip = true
                 }
                 if let trip = item.trip {
@@ -636,7 +639,7 @@ struct PhotoInfoPanel: View {
     private func commitTripName() {
         if isCreatingTrip {
             // Quitting makes no chapter out of the suggested name alone.
-            if !(QuitSaves.shared.isQuitting && tripNameText == suggestedTripName) {
+            if !(QuitSaves.shared.isQuitting && tripNameText == filledTripName) {
                 PhotoInfoEditing.moveToNewTrip(named: tripNameText, item: item, context: modelContext)
                 save()
             }
