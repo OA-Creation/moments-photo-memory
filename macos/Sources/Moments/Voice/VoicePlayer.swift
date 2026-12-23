@@ -64,6 +64,7 @@ final class AVFoundationVoicePlaybackBackend: NSObject, VoicePlaybackBackend, AV
         do {
             let audioPlayer = try AVAudioPlayer(contentsOf: fileURL)
             audioPlayer.enableRate = true; audioPlayer.rate = rate; audioPlayer.delegate = self
+            audioPlayer.volume = AppSound.volume(1)
             guard audioPlayer.prepareToPlay(), audioPlayer.play() else {
                 Self.deactivateSessionIfNeeded(activatedSession); throw VoicePlayerError.playbackFailed
             }
