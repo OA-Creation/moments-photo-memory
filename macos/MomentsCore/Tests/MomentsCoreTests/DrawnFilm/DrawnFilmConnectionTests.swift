@@ -102,6 +102,32 @@ import Testing
         #expect(await server.closes())
     }
 
+    /// Stopped in the very moment it begins, it still ends: a run that never
+    /// ends would leave the page drawing for ever. Rare, so it is tried often.
+    @Test func stoppingWhileItBeginsEndsIt() async throws {
+        var request = URLRequest(url: try #require(URL(string: "http://127.0.0.1:9/")))
+        request.httpMethod = "POST"
+        for turn in 0..<4_000 {
+            let (ends, end) = AsyncStream<Bool>.makeStream()
+            let task = Task { [request] in
+                _ = try? await DrawnFilmConnection.open(request)
+                end.yield(true)
+            }
+            for _ in 0..<(turn % 400) { sched_yield() }
+            task.cancel()
+            let limit = Task {
+                try await Task.sleep(for: .seconds(5))
+                end.yield(false)
+            }
+            defer { limit.cancel() }
+            var ended = ends.makeAsyncIterator()
+            guard await ended.next() == true else {
+                Issue.record("try \(turn) never ended")
+                return
+            }
+        }
+    }
+
     @Test func silenceEndsIt() async throws {
         let server = try LocalServer { $0.waitUntilClosed() }
         await #expect(throws: (any Error).self) { _ = try await DrawnFilmConnection.open(server.request, silence: 1) }

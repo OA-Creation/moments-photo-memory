@@ -103,35 +103,86 @@ public enum DrawnFilmBrief {
 
     /// Blots out of `code` what quotes words that may no longer go: their
     /// photo was deleted, the chapter is not shared any more, or they are
-    /// sealed. Quotes may be shortened, so any six characters in a row count.
+    /// sealed. Quotes may be shortened and broken into lines (`Quotes`).
     static func blot(_ code: String, told: [String], now: [String]) -> String {
         let gone = Set(told).subtracting(now)
         guard !gone.isEmpty else { return code }
-        var characters = Array(code)
-        let long = 6
-        func windows(_ texts: some Sequence<String>, _ size: Int) -> Set<[Character]> {
-            var found: Set<[Character]> = []
+        let characters = Array(code)
+        let marked = Quotes(of: gone, without: now).marked(in: characters)
+        guard !marked.isEmpty else { return code }
+        return String(characters.enumerated().compactMap { index, character in
+            marked.contains(index) ? (marked.contains(index - 1) ? nil : "…") : character
+        })
+    }
+
+    /// The pieces of `told` that `code` quotes. `blot` finds no less with them
+    /// than with the whole texts, so nothing more has to be kept of words that
+    /// may since have been deleted, here or by the partner.
+    static func quoted(_ told: [String], in code: String) -> [String] {
+        let quotes = Quotes(of: told, in: Array(code))
+        var pieces: [String] = []
+        for text in told {
+            let characters = Array(text)
+            let marked = quotes.marked(in: characters)
+            var piece = ""
+            for index in characters.indices {
+                if marked.contains(index) { piece.append(characters[index]) }
+                if !piece.isEmpty, !marked.contains(index + 1) {
+                    if !pieces.contains(piece) { pieces.append(piece) }
+                    piece = ""
+                }
+            }
+        }
+        return pieces
+    }
+
+    /// What counts as a quote of some texts: six characters in a row; three
+    /// when none of them is ASCII, since three Chinese characters say as much;
+    /// and a text shorter than that as a whole.
+    private struct Quotes {
+        private var bySize: [Int: Set<[Character]>] = [:]
+
+        init(of texts: some Sequence<String>, without others: [String] = [], in code: [Character]? = nil) {
             for text in texts {
                 let text = Array(text)
-                guard text.count >= size else { continue }
-                for index in 0...(text.count - size) { found.insert(Array(text[index..<(index + size)])) }
+                for size in 2...6 where text.count >= size {
+                    for window in Self.windows(text, size) where Self.counts(window, of: text) { bySize[size, default: []].insert(window) }
+                }
             }
-            return found
+            for (size, windows) in bySize {
+                var left = windows
+                for other in others { left.subtract(Self.windows(Array(other), size)) }
+                if let code { left = Set(Self.places(of: left, in: code).map { Array(code[$0..<($0 + size)]) }) }
+                bySize[size] = left
+            }
         }
-        for size in [6, 5, 4, 3, 2] {
-            // A text shorter than six counts only as a whole.
-            let texts = size == long ? gone.filter { $0.count >= long } : gone.filter { $0.count == size }
-            let hidden = windows(texts, size).subtracting(windows(now, size))
-            guard !hidden.isEmpty, characters.count >= size else { continue }
+
+        func marked(in characters: [Character]) -> Set<Int> {
             var marked = Set<Int>()
-            for index in 0...(characters.count - size) where hidden.contains(Array(characters[index..<(index + size)])) {
-                marked.formUnion(index..<(index + size))
+            for (size, windows) in bySize {
+                for index in Self.places(of: windows, in: characters) { marked.formUnion(index..<(index + size)) }
             }
-            characters = characters.enumerated().compactMap { index, character in
-                marked.contains(index) ? (marked.contains(index - 1) ? nil : "…") : character
-            }
+            return marked
         }
-        return String(characters)
+
+        private static func counts(_ window: [Character], of text: [Character]) -> Bool {
+            window.count == 6 || window.count == text.count || (window.count == 3 && !window.contains(where: \.isASCII))
+        }
+
+        private static func windows(_ text: [Character], _ size: Int) -> [[Character]] {
+            text.count < size ? [] : (0...(text.count - size)).map { Array(text[$0..<($0 + size)]) }
+        }
+
+        private static func places(of windows: Set<[Character]>, in text: [Character]) -> [Int] {
+            guard let size = windows.first?.count, text.count >= size else { return [] }
+            let firsts = Set(windows.compactMap(\.first))
+            /// A short word inside a longer one, such as "no" in "noise", is no quote.
+            func isInWord(_ index: Int) -> Bool {
+                func isPart(_ index: Int) -> Bool { text.indices.contains(index) && text[index].isASCII && (text[index].isLetter || text[index].isNumber || text[index] == "_") }
+                return size < 6 && (isPart(index - 1) && isPart(index) || isPart(index + size - 1) && isPart(index + size))
+            }
+            return (0...(text.count - size)).filter { firsts.contains(text[$0]) && windows.contains(Array(text[$0..<($0 + size)])) && !isInWord($0) }
+        }
     }
 
     private static let rules = """
