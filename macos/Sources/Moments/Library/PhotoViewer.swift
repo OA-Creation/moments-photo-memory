@@ -1954,7 +1954,7 @@ struct PhotoViewer: View {
             switch resolved {
             case .file(let url):
                 if url.startAccessingSecurityScopedResource() { scopedURL = url }
-                let opened = AVPlayer(url: url)
+                let opened = AVPlayer(url: url).silencedInTests()
                 player = opened
                 watchPlayback(of: opened, for: item)
             case .photosAsset(let asset):
@@ -1967,7 +1967,7 @@ struct PhotoViewer: View {
                         videoRequestID = nil
                         isLoadingVideo = false
                         if let playerItem {
-                            let opened = AVPlayer(playerItem: playerItem)
+                            let opened = AVPlayer(playerItem: playerItem).silencedInTests()
                             player = opened
                             watchPlayback(of: opened, for: item)
                         } else {
@@ -2063,7 +2063,7 @@ struct PhotoViewer: View {
                     return
                 }
                 if url.startAccessingSecurityScopedResource() { liveScopedURL = url }
-                let opened = AVPlayer(url: url)
+                let opened = AVPlayer(url: url).silencedInTests()
                 opened.isMuted = isLivePhotoMuted
                 opened.actionAtItemEnd = .pause
                 if let existingObserver = livePlaybackEndObserver {
