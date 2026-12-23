@@ -77,7 +77,7 @@ final class DrawnFilmPage {
     private(set) var handout: Handout?
     /// The finished video, kept, also behind a closed page, until it is
     /// answered for or the film changes.
-    @ObservationIgnored private var video: URL?
+    private var video: URL?
     @ObservationIgnored private var answer: CheckedContinuation<Bool?, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// Counts up when the film changes, so a video of the old one is dropped.
@@ -123,6 +123,10 @@ final class DrawnFilmPage {
         dropVideo()
         maker.start(chapterID)
     }
+
+    /// Work that stops when the iPhone locks itself, so its page keeps the
+    /// screen on: drawing, and making a video until it can be handed out.
+    var needsScreen: Bool { screen?.canStop == true || (isSaving && video == nil) }
 
     func resume() { dropVideo(); maker.resume(chapterID) }
     func stop() { maker.stop(chapterID) }

@@ -52,7 +52,13 @@ struct PhoneDrawnFilmPage: View {
         }
         .phoneSheetFillsScreen()
         .onAppear { page.appear(reduceMotion: reduceMotion) }
-        .onDisappear { page.leave() }
+        .onDisappear {
+            page.leave()
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
+        .onChange(of: page.needsScreen, initial: true) { (_: Bool, needsScreen: Bool) in
+            UIApplication.shared.isIdleTimerDisabled = needsScreen
+        }
         .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
             if phase == .active { page.comeBack() } else if phase == .background { page.pause() }
         }
