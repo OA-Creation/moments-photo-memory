@@ -259,7 +259,9 @@ enum MacCoupleRitualsStore {
             context.saveOrReport(); return existing
         }
         let capsule = TimeCapsule(tripID: tripID, title: resolvedTitle, text: cleanText, unlockDayKey: key, sealedAt: now, createdAt: now, updatedAt: now)
-        context.insert(capsule); context.saveOrReport()
+        context.insert(capsule)
+        // Not on disk: the sheet stays open with the words, and their draft stays kept.
+        guard context.saveOrReport() else { context.delete(capsule); return nil }
         return capsule
     }
 
@@ -708,6 +710,7 @@ struct MacTimeCapsuleSealSheet: View {
     @State private var tripID: String?
     @State private var isChoosingChapter = false
     @State private var chapters: CapsuleChapterPicker?
+    @State private var keeper: TimeCapsuleDraftKeeper
     @FocusState private var bodyFocused: Bool
     @Environment(LibraryStore.self) private var store
     @Environment(SharingController.self) private var sharing: SharingController?
@@ -715,7 +718,11 @@ struct MacTimeCapsuleSealSheet: View {
     init(editingCapsule: TimeCapsule? = nil, coupleStartDay: CalendarDay? = nil) {
         self.editingCapsule = editingCapsule; self.coupleStartDay = coupleStartDay
         let p = TimeCapsuleRules.presets(from: .now, coupleStartDay: coupleStartDay, calendar: .autoupdatingCurrent)
-        _title = State(initialValue: editingCapsule?.title ?? ""); _text = State(initialValue: editingCapsule?.text ?? ""); _tripID = State(initialValue: editingCapsule?.tripID)
+        let draft = editingCapsule == nil
+            ? TimeCapsuleDraft.load(from: LibraryDecisions.shared)
+            : TimeCapsuleDraft(title: editingCapsule?.title ?? "", text: editingCapsule?.text ?? "", tripID: editingCapsule?.tripID)
+        _title = State(initialValue: draft.title); _text = State(initialValue: draft.text); _tripID = State(initialValue: draft.tripID)
+        _keeper = State(initialValue: TimeCapsuleDraftKeeper(store: LibraryDecisions.shared, isNew: editingCapsule == nil))
         if let existing = editingCapsule, let day = MacCoupleRitualsStore.parseDayKey(existing.unlockDayKey) {
             _choice = State(initialValue: day == p.oneYearFromToday ? .oneYear : (day == p.nextAnniversary ? .anniversary : .custom))
             _customDate = State(initialValue: day.startOfDay(in: .autoupdatingCurrent))
@@ -770,10 +777,12 @@ struct MacTimeCapsuleSealSheet: View {
             Button(String(localized: "Cancel")) { dismiss() }.keyboardShortcut(isChoosingChapter ? nil : .cancelAction)
             Button(editingCapsule == nil ? String(localized: "Seal", table: "Recent") : String(localized: "Seal Again", table: "Recent")) {
                 if MacCoupleRitualsStore.sealCapsule(editing: editingCapsule, title: title, text: text, tripID: tripID, unlockDay: chosenDay, in: context) != nil {
+                    keeper.finish()
                     PaperAnnouncement.post(String(localized: "Sealed in a time capsule", table: "Recent")); dismiss()
                 }
             }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !isDateValid).accessibilityIdentifier("capsule.seal.confirm")
         }.frame(width: 460, height: 540)
+            .keepingTimeCapsuleDraft(TimeCapsuleDraft(title: title, text: text, tripID: tripID), with: keeper)
             .onChange(of: sharing?.phase, initial: true) { loadChapters() }
             .onChange(of: sharing?.effectiveSharedTripIDs) { loadChapters() }
     }
