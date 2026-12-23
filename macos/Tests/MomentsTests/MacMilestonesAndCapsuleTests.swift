@@ -157,6 +157,30 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
         XCTAssertEqual(todayHit.yearCount, 2)
     }
 
+    /// Two rows with one id must not trap, and the second one's date must not
+    /// stand beside the first one's title.
+    func testTwoMilestoneRowsWithOneIDKeepOnlyTheFirst() throws {
+        let context = try makeInMemoryContext()
+        let now = try isoDate("2026-12-17T12:00:00Z")
+        func row(_ title: String, _ dayKey: String) -> MilestoneDate {
+            let model = MilestoneDate(id: "same", title: title, kind: .birthday, dayKey: dayKey, repeatsYearly: true, createdAt: now, updatedAt: now)
+            context.insert(model)
+            return model
+        }
+        let later = row("Later", "1995-01-01")
+        let today = row("Today", "1995-12-17")
+        let broken = row("Broken", "not a day")
+
+        XCTAssertNil(MacCoupleRitualsStore.anniversaryToday(in: [later, today], now: now, calendar: utcCalendar))
+        XCTAssertEqual(MacCoupleRitualsStore.anniversaryToday(in: [today, later], now: now, calendar: utcCalendar)?.title, "Today")
+
+        let days = MacCoupleRitualsStore.importantDays(in: [later, today], now: now, calendar: utcCalendar)
+        XCTAssertEqual(days.count, 1)
+        XCTAssertTrue(days.first?.model === later)
+        XCTAssertEqual(days.first?.countdown.isToday, false)
+        XCTAssertTrue(MacCoupleRitualsStore.importantDays(in: [broken, today], now: now, calendar: utcCalendar).isEmpty)
+    }
+
     func testTimeCapsuleSeal24HourUndoAndOpenLifecycle() throws {
         let context = try makeInMemoryContext()
         let defaults = makeSuite()

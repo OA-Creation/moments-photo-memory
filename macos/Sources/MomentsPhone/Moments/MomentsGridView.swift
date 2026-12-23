@@ -863,6 +863,7 @@ final class MomentsGridController: UIViewController,
             return
         }
         collectionView.deselectItem(at: indexPath, animated: false)
+        guard pinch.recognizer?.isTapFromTwoTouches != true else { return }
         switch tier.tapAction(for: photo.id) {
         case .stepDownToFiveColumns:
             pinch.step(to: .fiveColumns, around: indexPath)
