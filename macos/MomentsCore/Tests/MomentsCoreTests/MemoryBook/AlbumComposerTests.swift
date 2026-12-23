@@ -8,7 +8,9 @@ final class AlbumComposerTests: XCTestCase {
     }
 
     private func book(_ months: [[Shot]], collections: [[Shot]] = [], map: Bool = true, summary: String = "一句话\n\n国家：1\n\n城市：青湾",
-                      whole: Bool = false, metrics: MemoryBookLayoutMetrics = AlbumPageLayoutTests.a5) -> [MemoryBookPage] {
+                      whole: Bool = false, metrics: MemoryBookLayoutMetrics = AlbumPageLayoutTests.a5,
+                      layouts: [String: Int] = [:], wordless: Set<String> = [], swaps: [String: Double] = [:]) -> [MemoryBookPage] {
+        var choices = AlbumPageChoices(layouts: layouts)
         var ratios: [String: Double] = [:], weights: [String: AlbumWeight] = [:]
         func day(_ id: String, _ number: Int, _ shots: [Shot]) -> MemoryBookDay {
             MemoryBookDay(id: id, number: number, photos: shots.enumerated().map { i, shot in
@@ -18,7 +20,19 @@ final class AlbumComposerTests: XCTestCase {
                 var memories: [MemoryBookMemory] = []
                 if shot.own > 0 { memories.append(.init(text: String(repeating: "甲", count: shot.own), isOwn: true)) }
                 if shot.theirs > 0 { memories.append(.init(text: String(repeating: "乙", count: shot.theirs), isOwn: false)) }
-                return MemoryBookPhoto(id: photo, placeName: shot.place, memories: memories)
+                var printed = MemoryBookPhoto(id: photo, placeName: shot.place, memories: memories)
+                if wordless.contains(photo) {
+                    choices.originals[photo] = printed
+                    printed.memories = []
+                }
+                // Another shape with the same words, in the same place.
+                if let ratio = swaps[photo] {
+                    let original = printed
+                    printed.id = photo + "*"
+                    ratios[printed.id] = ratio
+                    choices.originals[printed.id] = original
+                }
+                return printed
             })
         }
         let days = months.enumerated().map { day("month-\($0.offset)", $0.offset, $0.element) }
@@ -27,7 +41,7 @@ final class AlbumComposerTests: XCTestCase {
         strings.photoCaption = { _, place in place ?? "" }
         let document = MemoryBookDocument(title: "我们的 2026", placeNames: ["青湾"], chapterMemories: summary.isEmpty ? [] : [.init(text: summary, isOwn: true, showsAuthor: false)], days: days)
         let input = MemoryBookLayout.Input(document: document, strings: strings, aspectRatios: ratios, coverPhotoID: "cover", madeWith: "", includesRouteMap: map)
-        return MemoryBookLayout.albumPages(input, weights: weights, metrics: metrics, measure: AlbumPageLayoutTests.measure)
+        return MemoryBookLayout.albumPages(input, weights: weights, choices: choices, metrics: metrics, measure: AlbumPageLayoutTests.measure)
     }
 
     /// Nothing lost, twice, outside the paper, overlapping or on a blank
@@ -132,6 +146,87 @@ final class AlbumComposerTests: XCTestCase {
         XCTAssertEqual(book([month]).last?.text.components(separatedBy: "青湾").count, 2)
         let blank = book([[Shot(place: nil), Shot(place: nil), Shot(place: nil)]]).last?.pieces ?? []
         XCTAssertFalse(blank.contains { if case .text = $0.content { return true }; return false })
+    }
+
+    func testEveryLayoutOfEveryPageKeepsItsContentAndLeavesTheOthersAlone() throws {
+        let months: [[Shot]] = [
+            [Shot(ratio: 0.67, own: 20, theirs: 20), Shot(), Shot()], [Shot(own: 20, theirs: 20), Shot(), Shot(ratio: 0.7), Shot(), Shot()],
+            [Shot(), Shot(own: 1500), Shot(), Shot()], [Shot(own: 9)], [Shot(), Shot()], [Shot(ratio: 0.7)], [Shot(ratio: 0.7, own: 30), Shot(), Shot(), Shot()],
+        ]
+        for metrics in [AlbumPageLayoutTests.a5, .a4, AlbumPageLayoutTests.letter] {
+            let automatic = book(months, metrics: metrics)
+            XCTAssertTrue(automatic.prefix(3).allSatisfy { $0.album == nil })
+            let infos = automatic.compactMap(\.album)
+            XCTAssertEqual(infos.count, automatic.count - 3)
+            XCTAssertEqual(Set(infos.map(\.key)).count, infos.count)
+            XCTAssertGreaterThan(infos.filter { $0.layoutCount > 1 }.count, infos.count / 2)
+            for (index, page) in automatic.enumerated() {
+                guard let info = page.album else { continue }
+                XCTAssertTrue((1...4).contains(info.layoutCount))
+                for layout in 1..<max(1, info.layoutCount) {
+                    var edited = book(months, metrics: metrics, layouts: [info.key: layout])
+                    check(edited, months, metrics: metrics, "\(info.key) \(layout)")
+                    XCTAssertEqual(edited[index].album?.layout, layout)
+                    XCTAssertNotEqual(edited[index].pieces, page.pieces)
+                    edited[index] = page
+                    XCTAssertEqual(edited, automatic)
+                }
+            }
+            // A layout that is not offered, or a page that is gone, changes nothing.
+            XCTAssertEqual(book(months, metrics: metrics, layouts: [infos[0].key: 9, "gone": 1]), automatic)
+        }
+    }
+
+    func testAPageWithoutWordsKeepsItsPhotosAndTheOtherPages() throws {
+        let months: [[Shot]] = [[Shot(own: 20, theirs: 20), Shot(own: 8), Shot(theirs: 9)], [Shot(own: 9)], [Shot(own: 1500), Shot(), Shot()], [Shot(own: 3)]]
+        let automatic = book(months)
+        let page = try XCTUnwrap(automatic[4].album)
+        XCTAssertEqual(page.photoIDs, ["month-0/1", "month-0/2"])
+        let quiet = book(months, wordless: Set(page.photoIDs))
+        XCTAssertEqual(quiet.map(\.photoIDs), automatic.map(\.photoIDs))
+        XCTAssertEqual(quiet[4].text.filter { "甲乙".contains($0) }.count, 0)
+        XCTAssertTrue(quiet[4].text.contains("青湾"))
+        for index in automatic.indices where index != 4 { XCTAssertEqual(quiet[index], automatic[index]) }
+        // The photo both wrote about stays the largest without its words.
+        XCTAssertEqual(book(months, wordless: ["month-0/0"])[3].photoIDs, ["month-0/0"])
+        // Words over several pages go together; the next month still opens on the left.
+        var bare = months
+        bare[2][0].own = 0
+        let short = book(months, wordless: ["month-2/0"])
+        check(short, bare)
+        XCTAssertTrue(openings(short, 4).allSatisfy { !$0.isMultiple(of: 2) })
+    }
+
+    func testASwapOfAnotherShapeLeavesTheOtherPagesAlone() {
+        var random = SplitMix(seed: 11)
+        let ratios = [0.56, 0.67, 0.75, 1, 1.33, 1.5, 1.78], lengths = [0, 0, 0, 12, 40, 90, 200, 700]
+        var moved: [String] = []
+        for round in 0..<250 {
+            let months = (0..<3).map { _ in
+                (0..<Int.random(in: 1...7, using: &random)).map { _ in
+                    Shot(ratio: ratios.randomElement(using: &random)!, own: lengths.randomElement(using: &random)!, theirs: lengths.randomElement(using: &random)!,
+                         both: Int.random(in: 0..<5, using: &random) == 0)
+                }
+            }
+            let month = Int.random(in: 0..<3, using: &random), index = Int.random(in: 0..<months[month].count, using: &random)
+            let id = "month-\(month)/\(index)", ratio = months[month][index].ratio < 1 ? 1.5 : 0.7
+            let before = book(months), after = book(months, swaps: [id: ratio])
+            check(after, months, "round \(round)")
+            let same = before.count == after.count && zip(before, after).allSatisfy { old, new in
+                old.photoIDs == new.photoIDs.map { $0 == id + "*" ? id : $0 } && (new.photoIDs.contains(id + "*") || old == new)
+            }
+            if !same { moved.append("\(round): \(months[month][index]) of \(months[month].count) to \(ratio)") }
+        }
+        XCTAssertEqual(moved, [])
+    }
+
+    func testAPageIsFilledOnlyWhenNoKnownFaceIsCut() {
+        let page = CoverCrop.Size(width: 419.53, height: 595.28), photo = CoverCrop.Size(width: 0.85, height: 1)
+        func face(_ x: Double) -> CoverCrop.Rect { CoverCrop.Rect(x: x, y: 0.3, width: 0.1, height: 0.1) }
+        XCTAssertFalse(CoverCrop.cutsFace([], imageSize: photo, boxSize: page))
+        XCTAssertFalse(CoverCrop.cutsFace([face(0)], imageSize: photo, boxSize: page))
+        XCTAssertFalse(CoverCrop.cutsFace([face(0.2), face(0.7)], imageSize: photo, boxSize: page))
+        XCTAssertTrue(CoverCrop.cutsFace([face(0), face(0.9)], imageSize: photo, boxSize: page))
     }
 
     func testAThousandPhotosWithWords() {
