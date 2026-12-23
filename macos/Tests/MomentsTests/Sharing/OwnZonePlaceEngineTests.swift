@@ -40,7 +40,8 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    private func makeEngine(_ fake: FakeCloudSyncBackend) async throws -> CloudSyncEngine {
+    /// With a device list, as the app always has one.
+    private func makeEngine(_ fake: FakeCloudSyncBackend, deviceID: String? = "dev-own-place") async throws -> CloudSyncEngine {
         let engine = try CloudSyncEngine.makeForTesting(
             container: container, scope: .privateDatabase,
             zones: [
@@ -49,7 +50,8 @@ final class OwnZonePlaceEngineTests: XCTestCase {
                       recordNameKey: Data(repeating: 0x33, count: 32))
             ],
             accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
-            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")))
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")),
+            deviceID: deviceID)
         await engine.testJoinOwnPlaces()
         await engine.testAttachFakeSyncBackend(fake)
         let clock = self.clock
@@ -79,13 +81,36 @@ final class OwnZonePlaceEngineTests: XCTestCase {
     }
 
     /// A first share ends with everything sent, and nothing is left waiting.
-    private func settledEngine(_ fake: FakeCloudSyncBackend) async throws -> CloudSyncEngine {
-        let engine = try await makeEngine(fake)
+    private func settledEngine(_ fake: FakeCloudSyncBackend, deviceID: String? = "dev-own-place") async throws -> CloudSyncEngine {
+        let engine = try await makeEngine(fake, deviceID: deviceID)
         for _ in 0..<6 { await pass(engine) }
-        XCTAssertEqual(sharedWords(fake), ["first"])
+        let trace = await engine.testOwnPlaceTrace()
+        XCTAssertEqual(sharedWords(fake), ["first"], trace)
         let left = await pendingShared(engine)
-        XCTAssertEqual(left, 0)
+        XCTAssertEqual(left, 0, trace)
         return engine
+    }
+
+    /// A read of the whole zone counts, also where no device list is kept.
+    func testReadsCountWithoutADeviceList() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await settledEngine(fake, deviceID: nil)
+        await engine.stop()
+    }
+
+    /// A record of the own zone that could not be read may be the move that
+    /// makes the photo private: such a read does not let the words go.
+    func testAReadThatMissedARecordDoesNotCount() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await settledEngine(fake, deviceID: nil)
+        let found = await engine.testCoordinator(for: .own)
+        let own = try XCTUnwrap(found)
+        let before = own.completedReads
+        _ = await engine.testCompleteDirectReadTokenListing(for: .own, missing: 0, libraryMissing: 1)
+        XCTAssertEqual(own.completedReads, before)
+        _ = await engine.testCompleteDirectReadTokenListing(for: .own, missing: 0, libraryMissing: 0)
+        XCTAssertEqual(own.completedReads, before + 1)
+        await engine.stop()
     }
 
     /// A pass just after another may not read again yet. The words stay

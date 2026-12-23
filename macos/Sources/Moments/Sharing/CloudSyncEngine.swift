@@ -4376,6 +4376,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func finishIncrementalRead(for slot: ZoneSlot, applied: Bool, pages: Int) {
         slot.coordinator.zoneIsComplete = true
+        slot.coordinator.noteCompletedRead()
         zoneReadToTheEnd(for: slot, fromStart: false)
         let isFirstRead: Bool = slot.noteReadSinceStart()
         slot.troubles.ended(.fetch)
@@ -4669,6 +4670,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         if formatsComplete, !libraryOwesASave {
             slot.ownZoneMissingRemotely = false
+            // A record that could not be read may be a move made elsewhere.
+            if libraryMissing == 0 { slot.coordinator.noteCompletedRead() }
             removePendingZoneSaves(for: slot.zoneID)
             if slot.formats != nil {
                 zoneReadToTheEnd(for: slot, fromStart: true)
@@ -4904,6 +4907,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func engineFetchedTheZone(for slot: ZoneSlot) {
         guard slot.engineReadTheZone else { return }
+        slot.coordinator.noteCompletedRead()
         zoneReadToTheEnd(for: slot, fromStart: !startedFromSavedState && !slot.fetchedSinceStart)
     }
 
@@ -4913,7 +4917,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func zoneReadToTheEnd(for slot: ZoneSlot, fromStart: Bool) {
-        slot.coordinator.noteCompletedRead()
         guard let formats = slot.formats else { return }
         if fromStart { formats.fetchFromStartCompleted() } else { formats.fetchCompleted() }
         saveLocal()
