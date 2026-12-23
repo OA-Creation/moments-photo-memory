@@ -55,11 +55,12 @@ enum DrawnFilmVideo {
         }
     }
 
-    /// A lost page is made anew once for a frame.
+    /// A lost page is made anew once for a frame. When none can be opened, that is
+    /// nothing the shot did: the whole video fails, rather than end early unnoticed.
     private static func frame(of stage: DrawnFilmStage, shot: String, at time: Double, width: Int, style: String) async throws -> Data {
         do {
             return try await stage.still(shot: shot, at: time, width: width, style: style)
-        } catch let fault as DrawnFilmFault where fault.code == .engine {
+        } catch where (error as? DrawnFilmFault)?.code == .engine || error is DrawnFilmStage.NoPage {
             try Task.checkCancellation()
             return try await stage.still(shot: shot, at: time, width: width, style: style)
         }

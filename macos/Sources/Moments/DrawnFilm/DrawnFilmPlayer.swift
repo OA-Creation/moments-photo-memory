@@ -46,6 +46,7 @@ final class DrawnFilmPlayer {
     /// Counts what was asked for, so that an older answer changes nothing.
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private var reads = 0
+    @ObservationIgnored private var readsUnderWay = 0
     @ObservationIgnored private var rolling = 0
     @ObservationIgnored private var lastPicture: Task<CGImage?, Never>?
 
@@ -87,6 +88,8 @@ final class DrawnFilmPlayer {
     /// Reads the film again: a shot was added or drawn anew, or the style changed.
     func refresh() async {
         reads += 1
+        readsUnderWay += 1
+        defer { readsUnderWay -= 1 }
         let mine: Int = reads
         guard let new = await read(), mine == reads, new != reel else { return }
         if isPlaying, let now = await stage.now() { time = now }
@@ -108,12 +111,9 @@ final class DrawnFilmPlayer {
     /// One shot in small, in any style; they are drawn one after the other.
     func picture(part id: String, style: String, width: Int) async -> CGImage? {
         guard !Task.isCancelled else { return nil }
-        // Once more when another reading took this one's place.
-        var asked = -1
-        while reel == nil, asked != reads, !Task.isCancelled {
-            asked = reads + 1
-            await refresh()
-        }
+        // All wait for one reading: each new one would put aside the one before, without end.
+        if reel == nil, readsUnderWay == 0 { await refresh() }
+        while reel == nil, readsUnderWay > 0, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
         let before: Task<CGImage?, Never>? = lastPicture
         let task = Task { () -> CGImage? in
             _ = await before?.value
