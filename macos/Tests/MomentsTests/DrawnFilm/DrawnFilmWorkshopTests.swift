@@ -33,6 +33,30 @@ final class DrawnFilmWorkshopTests: XCTestCase {
         XCTAssertNil(DrawnFilmWorkshop.connectedAI(settings: settings, apiKey: key), "the model on the device is chosen")
     }
 
+    func testNothingMoreIsSentOnceTheAIIsOffOrAnother() async throws {
+        let film = AIEndpoint.anthropic(apiKey: "test-key", model: "a")
+        let request = URLRequest(url: film.url)
+        struct Sent: Error {}
+        func sends(connected: AIEndpoint?) async throws -> Bool {
+            do {
+                _ = try await DrawnFilmWorkshop.send(request, to: film, connected: connected, open: { _ in throw Sent() })
+                return true
+            } catch is Sent {
+                return true
+            } catch let failure as AIFailure {
+                XCTAssertEqual(failure.kind, .notSetUp)
+                return false
+            }
+        }
+        let stillOn: Bool = try await sends(connected: .anthropic(apiKey: "test-key", model: "b"))
+        XCTAssertTrue(stillOn, "the same service, another model")
+        let off: Bool = try await sends(connected: nil)
+        XCTAssertFalse(off)
+        let other = AIEndpoint(style: .openAICompatible, url: URL(string: "https://ai.example.org/v1/chat/completions")!, apiKey: "test-key", model: "a")
+        let elsewhere: Bool = try await sends(connected: other)
+        XCTAssertFalse(elsewhere)
+    }
+
     func testTheOthersPhotosGoOnlyWhileTheChapterIsSharedForSure() {
         func isShared(_ phase: SharingController.Phase, chosen: Set<String> = [], received: Set<String> = []) -> Bool {
             DrawnFilmWorkshop.isCertainlyShared("a", phase: phase, chosen: chosen, received: received)

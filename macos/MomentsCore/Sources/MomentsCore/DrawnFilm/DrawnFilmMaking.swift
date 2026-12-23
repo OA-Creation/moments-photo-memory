@@ -45,6 +45,8 @@ public enum DrawnFilmStop: String, CaseIterable, Equatable, Sendable {
     case refused
     case outOfCredit
     case badKey
+    /// AI was turned off, or no AI is connected any more.
+    case noAI
     case blindModel
     /// The AI service is overloaded or asks to slow down.
     case busy

@@ -136,7 +136,7 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
             return
         }
         guard let endpoint = app.endpoint() else {
-            stopped(making, .badKey)
+            stopped(making, .noAI)
             return
         }
         run(making, .run, endpoint, style: status(for: chapterID).style)
@@ -154,7 +154,11 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
 
     public func revise(_ chapterID: String, saying words: String) {
         let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard runs[chapterID] == nil, !words.isEmpty, let shown = shelf.shown(for: chapterID), shown.finishedAt != nil, let endpoint = app.endpoint() else { return }
+        guard runs[chapterID] == nil, !words.isEmpty, let shown = shelf.shown(for: chapterID), shown.finishedAt != nil else { return }
+        guard let endpoint = app.endpoint() else {
+            known[chapterID] = failed(chapterID, .noAI)
+            return
+        }
         let half = shelf.unfinished(for: chapterID)
         do {
             let change = try shelf.copy(shown, saying: String(words.prefix(500)), now: now())
@@ -167,7 +171,12 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
     }
 
     public func redraw(_ chapterID: String, part id: String) {
-        guard runs[chapterID] == nil, let shown = shelf.shown(for: chapterID), shown.finishedAt != nil, let endpoint = app.endpoint() else { return }
+        guard runs[chapterID] == nil, let shown = shelf.shown(for: chapterID), shown.finishedAt != nil else { return }
+        guard let endpoint = app.endpoint() else {
+            known[chapterID] = failed(chapterID, .noAI)
+            redraws[chapterID] = id
+            return
+        }
         run(shown, .redraw(id), endpoint)
     }
 
@@ -267,10 +276,10 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
         known[chapterID] = read(chapterID)
     }
 
-    /// Nothing could be written, so nothing was sent either.
-    private func failed(_ chapterID: String) -> DrawnFilmStatus {
+    /// Nothing could be written, or there is no AI: nothing was sent.
+    private func failed(_ chapterID: String, _ reason: DrawnFilmStop = .unknown) -> DrawnFilmStatus {
         var status = read(chapterID)
-        status.phase = .stopped(.unknown)
+        status.phase = .stopped(reason)
         return status
     }
 

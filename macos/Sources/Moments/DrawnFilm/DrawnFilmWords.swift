@@ -99,6 +99,7 @@ enum DrawnFilmWords {
         case .refused: String(localized: "The AI didn't want to draw this. Try again, or choose another model in Settings › AI.", table: "Review")
         case .outOfCredit: String(localized: "Your AI account has no credit left. Top it up, then go on drawing.", table: "Review")
         case .badKey: String(localized: "The AI key no longer works. Enter it again in Settings › AI.", table: "Review")
+        case .noAI: String(localized: "Connect an AI once", table: "Review")
         case .blindModel: String(localized: "This AI can't look at photos. Choose another model in Settings › AI.", table: "Review")
         case .busy: String(localized: "The AI service is busy right now. Go on in a little while.", table: "Review")
         case .badDrawing: String(localized: "One part didn't come out right. What is drawn is kept.", table: "Review")
