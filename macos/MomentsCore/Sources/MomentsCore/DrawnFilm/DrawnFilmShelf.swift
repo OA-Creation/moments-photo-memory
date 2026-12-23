@@ -147,8 +147,23 @@ public struct DrawnFilmShelf: Sendable {
     /// chapter that is only missing (a phone that fetches again) keeps them.
     /// Deleting a photo for good leaves the film, with an empty print where
     /// the photo was; a film's code never holds the picture itself.
+    ///
+    /// Also what this app cannot read, a newer app's film or a half-made copy:
+    /// nothing would ever show or remove it again. Only where two chapters
+    /// share a folder does one that names neither of them stay.
     public func removeAll(of chapterID: String) {
-        for making in films(of: chapterID) { remove(making) }
+        struct Head: Decodable { var chapterID: String }
+        let folder = chapterFolder(chapterID)
+        let entries: [String] = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        let found: [(url: URL, chapterID: String?)] = entries.map { name in
+            let url = folder.appendingPathComponent(name)
+            let data = try? Data(contentsOf: url.appendingPathComponent("making.json"))
+            return (url, data.flatMap { try? JSONDecoder().decode(Head.self, from: $0) }?.chapterID)
+        }
+        let isShared: Bool = found.contains { $0.chapterID != nil && $0.chapterID != chapterID }
+        for film in found where film.chapterID == chapterID || (film.chapterID == nil && !isShared) {
+            try? FileManager.default.removeItem(at: film.url)
+        }
     }
 
     /// Removes one film: one stopped before it had a single segment.
@@ -161,28 +176,35 @@ public struct DrawnFilmShelf: Sendable {
     /// Copies every film into `destination` that is not there yet, each one
     /// whole: a film already there, perhaps changed since, is left alone.
     /// The list goes first, so what it names is still there to be copied;
-    /// anything but a film's own files stays behind.
+    /// anything but a film's own files stays behind. One that cannot be copied
+    /// does not keep the others: the first error is thrown at the end.
     public static func copyFilms(from source: URL, to destination: URL) throws {
-        let manager = FileManager.default
+        var failure: (any Error)?
         for film in filmFolders(in: source) {
             let target = destination.appendingPathComponent(film.path, isDirectory: true)
-            guard !manager.fileExists(atPath: target.path) else { continue }
-            let staging = target.deletingLastPathComponent().appendingPathComponent(".incoming-\(UUID().uuidString)", isDirectory: true)
-            try manager.createDirectory(at: staging, withIntermediateDirectories: true)
+            guard !FileManager.default.fileExists(atPath: target.path) else { continue }
+            do { try copy(film.url, to: target) } catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
+    }
+
+    private static func copy(_ film: URL, to target: URL) throws {
+        let manager = FileManager.default
+        let staging = target.deletingLastPathComponent().appendingPathComponent(".incoming-\(UUID().uuidString)", isDirectory: true)
+        // Gone already once it was moved into place.
+        defer { try? manager.removeItem(at: staging) }
+        try manager.createDirectory(at: staging, withIntermediateDirectories: true)
+        for file in files(in: film) {
             do {
-                for file in files(in: film.url) {
-                    do {
-                        try manager.copyItem(at: film.url.appendingPathComponent(file), to: staging.appendingPathComponent(file))
-                    } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
-                        // An older version let go of meanwhile; the list no longer names it.
-                    }
-                }
-                try manager.moveItem(at: staging, to: target)
-            } catch {
-                try? manager.removeItem(at: staging)
-                throw error
+                try manager.copyItem(at: film.appendingPathComponent(file), to: staging.appendingPathComponent(file))
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                // An older version let go of meanwhile; the list no longer names it.
             }
         }
+        // Without its list it is no film (nothing drawn yet, or removed just
+        // now), and an empty one here would keep the whole one from coming back.
+        guard manager.fileExists(atPath: staging.appendingPathComponent("film.json").path) else { return }
+        try manager.moveItem(at: staging, to: target)
     }
 
     /// The bytes `copyFilms` takes.
