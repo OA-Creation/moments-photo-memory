@@ -146,3 +146,12 @@ extension CloudSyncEngine {
         }
     }
 }
+
+/// Which zones other people can read one engine has read to the end since
+/// launch, out of those it has. Until all are read, a copy of a photo can be
+/// in one of them without this device knowing.
+struct SharedZoneReads: Equatable {
+    var wanted: Set<CKRecordZone.ID> = []
+    var read: Set<CKRecordZone.ID> = []
+    var isDone: Bool { wanted.isSubset(of: read) }
+}
