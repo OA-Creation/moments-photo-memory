@@ -30,7 +30,7 @@ enum PhotosLibraryStore {
     /// Points relinked items at this Mac's photo and sets or clears the
     /// "no longer in Apple Photos" mark. Returns whether anything changed.
     @discardableResult
-    static func apply(_ plan: PhotosLibraryReconciliation.Plan, in container: ModelContainer, now: Date = .now) throws -> Bool {
+    static func apply(_ plan: PhotosLibraryReconciliation.Plan, in container: ModelContainer) throws -> Bool {
         guard !plan.isEmpty else { return false }
         let missing = Set(plan.newlyMissing)
         let found = Set(plan.foundAgain)
@@ -53,7 +53,6 @@ enum PhotosLibraryStore {
             } else {
                 continue
             }
-            item.updatedAt = now
             changed = true
         }
         if changed { try context.save() }
@@ -62,7 +61,7 @@ enum PhotosLibraryStore {
 
     /// Marks the items of deleted Apple Photos assets; returns how many.
     @discardableResult
-    static func markMissing(localIdentifiers: [String], in container: ModelContainer, now: Date = .now) throws -> Int {
+    static func markMissing(localIdentifiers: [String], in container: ModelContainer) throws -> Int {
         guard !localIdentifiers.isEmpty else { return 0 }
         let context = ModelContext(container)
         let items = try ChunkedFetch.photosItemsOrThrow(
@@ -74,7 +73,6 @@ enum PhotosLibraryStore {
         for item in items {
             guard item.photosAssetMissing != true else { continue }
             item.photosAssetMissing = true
-            item.updatedAt = now
             count += 1
         }
         if count > 0 { try context.save() }
@@ -88,7 +86,7 @@ enum PhotosLibraryStore {
     /// always points into this Mac's Photos library (a partner's photos come
     /// in as shared items). Returns the local identifiers cleared.
     @discardableResult
-    static func clearMissing(localIdentifiers: [String], in container: ModelContainer, now: Date = .now) throws -> Set<String> {
+    static func clearMissing(localIdentifiers: [String], in container: ModelContainer) throws -> Set<String> {
         guard !localIdentifiers.isEmpty else { return [] }
         let ids = Set(localIdentifiers)
         let context = ModelContext(container)
@@ -100,7 +98,6 @@ enum PhotosLibraryStore {
         for item in try context.fetch(descriptor) {
             guard let local = item.photosLocalIdentifier, ids.contains(local) else { continue }
             item.photosAssetMissing = false
-            item.updatedAt = now
             cleared.insert(local)
         }
         if !cleared.isEmpty { try context.save() }
@@ -138,12 +135,12 @@ enum PhotosLibraryStore {
                 if item.deletedAt == nil, !protectedIDs.contains(item.id), let local = item.photosLocalIdentifier {
                     item.deletedAt = now
                     item.deletedBy = MomentsAccount.localID
+                    item.updatedAt = now
                     item.updatedBy = MomentsAccount.localID
                     trashed.append(local)
                     changed = true
                 }
                 guard changed else { continue }
-                item.updatedAt = now
                 changedAny = true
             }
             guard changedAny else { return [] }
@@ -177,6 +174,7 @@ enum PhotosLibraryStore {
             if item.deletedAt != nil {
                 item.deletedAt = nil
                 item.deletedBy = nil
+                item.updatedAt = now
                 item.updatedBy = MomentsAccount.localID
                 restored.append(local)
             } else if item.photosAssetMissing != true {
@@ -184,7 +182,6 @@ enum PhotosLibraryStore {
             }
             // Brought back by hand already: it is in Photos again.
             item.photosAssetMissing = false
-            item.updatedAt = now
             changed = true
         }
         if changed { try context.save() }
@@ -344,8 +341,7 @@ enum PhotosLibraryStore {
     @discardableResult
     static func rebindSyncedPhotos(
         _ localByMediaID: [String: String],
-        in container: ModelContainer,
-        now: Date = .now
+        in container: ModelContainer
     ) throws -> Set<String> {
         guard !localByMediaID.isEmpty else { return [] }
         let context = ModelContext(container)
@@ -364,7 +360,6 @@ enum PhotosLibraryStore {
                   taken.insert(localID).inserted else { continue }
             item.photosLocalIdentifier = localID
             item.photosAssetMissing = false
-            item.updatedAt = now
             rebound.insert(item.id)
         }
         if !rebound.isEmpty { try context.save() }

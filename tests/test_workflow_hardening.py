@@ -114,6 +114,18 @@ class WorkflowHardening(unittest.TestCase):
                     self.assertRegex(line, r'uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v\d')
         self.assertGreater(found, 20)
 
+    def test_every_container_image_is_pinned_to_a_digest(self):
+        found = 0
+        for path in WORKFLOWS:
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                match = re.match(r'\s*(?:container|image):\s*(\S+)', line)
+                if not match:
+                    continue
+                found += 1
+                with self.subTest(file=path.name, line=number):
+                    self.assertRegex(match.group(1), r'^[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}$')
+        self.assertEqual(found, 1)
+
     def test_a_workflows_token_writes_only_where_it_has_to(self):
         for path in WORKFLOWS:
             text = path.read_text()
