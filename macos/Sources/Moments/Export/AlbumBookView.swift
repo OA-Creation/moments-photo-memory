@@ -19,6 +19,8 @@ struct AlbumBook {
     let sources: [String: MemoryBookImages.Source]
     /// The headings of its sections, by `AlbumPageInfo.sectionID`.
     let headings: [String: String]
+    /// Each photo's day and place, for VoiceOver.
+    let captions: [String: String]
 }
 
 /// Draws one page with the code that writes the PDF, from the thumbnails
@@ -70,9 +72,10 @@ enum AlbumPagePainter {
 
 /// One page as it will be printed. The page before stays until the new one
 /// is drawn, so changing an option does not blink.
-private struct AlbumPageView: View {
+struct AlbumPageView: View {
     let book: AlbumBook
-    let index: Int
+    let page: MemoryBookPage
+    let isCover: Bool
     let width: CGFloat
 
     private struct Request: Equatable {
@@ -85,7 +88,7 @@ private struct AlbumPageView: View {
     @State private var image: CGImage?
 
     var body: some View {
-        let request = Request(page: book.pages[index], metrics: book.metrics, pixelWidth: Int((width * displayScale).rounded()))
+        let request = Request(page: page, metrics: book.metrics, pixelWidth: Int((width * displayScale).rounded()))
         ZStack {
             Paper.printPaper
             if let image { Image(decorative: image, scale: displayScale).resizable() }
@@ -93,7 +96,7 @@ private struct AlbumPageView: View {
         .frame(width: width, height: width * book.metrics.pageHeight / book.metrics.pageWidth)
         .task(id: request) {
             let painted = await AlbumPagePainter.paint(
-                request.page, isCover: index == 0, metrics: request.metrics, routeStops: book.routeStops,
+                request.page, isCover: isCover, metrics: request.metrics, routeStops: book.routeStops,
                 sources: book.sources, pixelWidth: request.pixelWidth
             )
             if let painted, !Task.isCancelled { image = painted }
@@ -107,14 +110,17 @@ struct AlbumBookView: View {
     let book: AlbumBook?
     let isPlanning: Bool
     @Binding var spread: Int
+    /// The page being changed, by `AlbumPageInfo.key`.
+    @Binding var selectedPage: String?
 
     @Environment(\.locale) private var locale
     @State private var stripPosition: Int?
 
-    init(book: AlbumBook?, isPlanning: Bool, spread: Binding<Int>) {
+    init(book: AlbumBook?, isPlanning: Bool, spread: Binding<Int>, selectedPage: Binding<String?>) {
         self.book = book
         self.isPlanning = isPlanning
         _spread = spread
+        _selectedPage = selectedPage
         _stripPosition = State(initialValue: spread.wrappedValue)
     }
 
@@ -151,13 +157,13 @@ struct AlbumBookView: View {
             let width = max(1, min(geometry.size.height * ratio, (geometry.size.width - arrows) / 2))
             HStack(spacing: 12) {
                 arrow("chevron.left", String(localized: "Previous Page", table: "Review"), id: "recapPDF.previousPage", key: .leftArrow, enabled: current > 0) {
-                    spread = current - 1
+                    turn(to: current - 1)
                 }
-                pages(book, shown, width: width)
+                pages(book, shown, width: width, canSelect: true)
                     .shadow(color: Paper.shadow.opacity(0.12), radius: 8, y: 3)
                     .frame(width: width * 2)
                 arrow("chevron.right", String(localized: "Next Page", table: "Review"), id: "recapPDF.nextPage", key: .rightArrow, enabled: current < count - 1) {
-                    spread = current + 1
+                    turn(to: current + 1)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
@@ -173,15 +179,21 @@ struct AlbumBookView: View {
         .help(label).accessibilityLabel(label).accessibilityIdentifier(id)
     }
 
-    private func pages(_ book: AlbumBook, _ shown: AlbumSpread, width: CGFloat) -> some View {
+    private func turn(to next: Int) {
+        spread = next
+        selectedPage = nil
+    }
+
+    private func pages(_ book: AlbumBook, _ shown: AlbumSpread, width: CGFloat, canSelect: Bool = false) -> some View {
         HStack(spacing: 0) {
             ForEach(shown.pages, id: \.self) { index in
-                AlbumPageView(book: book, index: index, width: width)
+                AlbumPageView(book: book, page: book.pages[index], isCover: index == 0, width: width)
                     .overlay(alignment: index.isMultiple(of: 2) ? .leading : .trailing) {
                         if shown.pages.count == 2 { fold(towardsRight: !index.isMultiple(of: 2)).frame(width: width * 0.07) }
                     }
                     .accessibilityElement()
                     .accessibilityLabel(book.pages[index].text.isEmpty ? pageName(index) : pageName(index) + "\n" + book.pages[index].text)
+                    .modifier(PageSelection(key: canSelect ? book.pages[index].album?.key : nil, selected: $selectedPage))
             }
         }
     }
@@ -198,7 +210,7 @@ struct AlbumBookView: View {
             LazyHStack(spacing: 16) {
                 ForEach(spreads) { item in
                     let isCurrent = item.id == current
-                    Button { spread = item.id } label: {
+                    Button { turn(to: item.id) } label: {
                         VStack(spacing: 5) {
                             pages(book, item, width: 34)
                                 .padding(3)
@@ -242,5 +254,27 @@ struct AlbumBookView: View {
     private func numbers(of spread: AlbumSpread) -> String {
         guard let first = spread.pages.first, let last = spread.pages.last, first != last else { return pageName(spread.pages.first ?? 0) }
         return String(localized: "Pages \(first + 1)–\(last + 1)", table: "Review")
+    }
+}
+
+/// Lets a page be clicked to change it. The cover and the map pages have no
+/// key and only show.
+private struct PageSelection: ViewModifier {
+    let key: String?
+    @Binding var selected: String?
+
+    func body(content: Content) -> some View {
+        if let key {
+            let isSelected = key == selected
+            content
+                .overlay { if isSelected { Rectangle().strokeBorder(Paper.accent, lineWidth: 3) } }
+                .contentShape(Rectangle())
+                .onTapGesture { selected = isSelected ? nil : key }
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { selected = isSelected ? nil : key }
+                .accessibilityIdentifier("recapPDF.page")
+        } else {
+            content
+        }
     }
 }

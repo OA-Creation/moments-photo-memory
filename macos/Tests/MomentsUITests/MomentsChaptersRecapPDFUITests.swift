@@ -62,6 +62,36 @@ final class MomentsChaptersRecapPDFUITests: XCTestCase {
         XCTAssertFalse(text(name).hasSuffix("第 2–3 页"), text(name))
         Thread.sleep(forTimeInterval: 0.8)
         capture(app, small ? "album-book-month-small-zh" : "album-book-month-zh")
+        // Select a page, change it, and put it back.
+        element(app, "recapPDF.page").click()
+        let restore = element(app, "recapPDF.restorePage")
+        XCTAssertTrue(restore.waitForExistence(timeout: timeout))
+        XCTAssertFalse(element(app, "recapPDF.year").exists)
+        XCTAssertFalse(restore.isEnabled)
+        capture(app, small ? "album-page-small-zh" : "album-page-zh")
+        let layout = element(app, "recapPDF.layout.1")
+        if layout.exists {
+            layout.click()
+        } else {
+            element(app, "recapPDF.wordless").click()
+        }
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: restore)
+        XCTAssertEqual(XCTWaiter().wait(for: [changed], timeout: timeout), .completed)
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, small ? "album-page-changed-small-zh" : "album-page-changed-zh")
+        restore.click()
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == false"), object: restore)
+        XCTAssertEqual(XCTWaiter().wait(for: [restored], timeout: timeout), .completed)
+        let swap = element(app, "recapPDF.swap")
+        if swap.exists {
+            swap.click()
+            XCTAssertTrue(element(app, "recapPDF.candidate").waitForExistence(timeout: timeout))
+            Thread.sleep(forTimeInterval: 0.8)
+            capture(app, small ? "album-swap-small-zh" : "album-swap-zh")
+            element(app, "recapPDF.swapBack").click()
+        }
+        element(app, "recapPDF.pageDone").click()
+        XCTAssertTrue(element(app, "recapPDF.year").waitForExistence(timeout: timeout))
         element(app, "recapPDF.spread.0").click()
         XCTAssertEqual(text(name), "封面 · 第 1 页")
         XCTAssertTrue(element(app, "recapPDF.export").isHittable)

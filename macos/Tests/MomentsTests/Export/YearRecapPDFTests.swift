@@ -120,8 +120,12 @@ final class YearRecapPDFTests: XCTestCase {
         let shown = try XCTUnwrap(automatic.document.days.first?.photos.last?.id)
         let spare = try XCTUnwrap(moments.first { !inside(automatic).contains($0.id) }?.id)
 
+        let month = try XCTUnwrap(automatic.document.days.first?.id)
+        XCTAssertEqual(Set(automatic.spares[month] ?? []), Set((1...8).map { "p\($0)" }).subtracting(inside(automatic)))
         options.edits.swap(shown, for: spare)
         let swapped = plan()
+        XCTAssertFalse(swapped.spares[month]?.contains(spare) ?? true)
+        XCTAssertFalse(swapped.spares[month]?.contains(shown) ?? true)
         XCTAssertEqual(inside(swapped), inside(automatic).subtracting([shown]).union([spare]))
         let text = swapped.pages.map(\.text).joined()
         XCTAssertTrue(text.contains("own-\(spare)") && text.contains("partner-\(spare)"))

@@ -205,6 +205,7 @@ struct YearRecapPDFSheet: View {
     @State private var options = YearRecapPDFOptions()
     @State private var model = YearRecapPDFModel()
     @State private var spread = 0
+    @State private var selectedPage: String?
     @State private var bookSize = CGSize(width: 870, height: 520)
     private let showsWholeBook = AlbumPreviewFlag.isEnabled()
 
@@ -225,8 +226,8 @@ struct YearRecapPDFSheet: View {
                 WaitingIndicator().frame(maxWidth: .infinity, minHeight: 240)
             } else if showsWholeBook {
                 HStack(alignment: .top, spacing: 20) {
-                    AlbumBookView(book: book, isPlanning: model.isPlanning, spread: $spread)
-                    settingsColumn.frame(width: 238)
+                    AlbumBookView(book: book, isPlanning: model.isPlanning, spread: $spread, selectedPage: $selectedPage)
+                    Group { if let pageEditor { pageEditor } else { settingsColumn } }.frame(width: 238)
                 }.disabled(model.isExporting)
             } else {
                 HStack(alignment: .top, spacing: 20) { spreadPreview; settingsColumn }.disabled(model.isExporting)
@@ -239,6 +240,7 @@ struct YearRecapPDFSheet: View {
         .task(id: selectedYear) {
             picking = true
             spread = 0
+            selectedPage = nil
             options.edits = AnnualAlbumChoices.read(year: selectedYear)
             await model.load(year: selectedYear, options: options, store: store, container: modelContext.container,
                              coverIDs: coverIDs, myName: myName, partnerName: partnerName, locale: locale)
@@ -257,7 +259,26 @@ struct YearRecapPDFSheet: View {
         guard let plan = model.plan ?? model.pickerPlan, let data = model.data, data.year == selectedYear else { return nil }
         return AlbumBook(
             pages: plan.pages, metrics: plan.metrics, routeStops: plan.routeStops, sources: data.sources,
-            headings: Dictionary(plan.document.days.map { ($0.id, plan.strings.heading(for: $0)) }, uniquingKeysWith: { first, _ in first })
+            headings: Dictionary(plan.document.days.map { ($0.id, plan.strings.heading(for: $0)) }, uniquingKeysWith: { first, _ in first }),
+            captions: data.photosByID.mapValues { plan.strings.photoCaption($0.date, $0.placeName) }
+        )
+    }
+
+    /// The selected page in the right column; the settings when none is.
+    private var pageEditor: AlbumPageEditor? {
+        guard let selectedPage, let book, let data = model.data,
+              let index = book.pages.firstIndex(where: { $0.album?.key == selectedPage }), let page = book.pages[index].album else { return nil }
+        let includesPartner = options.includesPartnerWriting
+        return AlbumPageEditor(
+            book: book, index: index, page: page, spares: (model.plan ?? model.pickerPlan)?.spares[page.sectionID] ?? [],
+            hasWords: page.photoIDs.contains { id in
+                data.photosByID[id]?.memories.contains { includesPartner || $0.isOwn } ?? false
+            },
+            edits: Binding(get: { options.edits }, set: { edits in
+                options.edits = edits
+                AnnualAlbumChoices.save(edits, year: data.year)
+            }),
+            close: { self.selectedPage = nil }
         )
     }
 
@@ -271,6 +292,12 @@ struct YearRecapPDFSheet: View {
         if picking {
             guard let plan = model.pickerPlan else { return nil }
             return String(localized: "\(plan.automaticIDs.count) photos chosen for memories, favorites, both of you and sharpness. Click to add or remove photos. You can reset anytime.", table: "Review")
+        }
+        if showsWholeBook {
+            guard let book else { return nil }
+            let hint = String(localized: "\(book.pages.count) pages. Click a page to change it.", table: "Review")
+            let changed = book.pages.compactMap(\.album).filter { options.edits.changes($0) }.count
+            return changed == 0 ? hint : hint + " · " + String(localized: "\(changed) pages changed", table: "Review")
         }
         guard let pages = model.plan?.pageCount else { return nil }
         return String(localized: LocalizedStringResource("Live print spread preview (\(pages) pages · warm-paper print layout)", table: "Review", locale: locale))
@@ -444,8 +471,11 @@ struct YearRecapPDFSheet: View {
             Button(String(localized: "Done", table: "Review")) { dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("recapPDF.done")
         default:
             if model.data != nil {
-                Button(String(localized: "Choose Photos", table: "Review")) { picking = true }
-                    .accessibilityIdentifier("recapPDF.back")
+                Button(String(localized: "Choose Photos", table: "Review")) {
+                    picking = true
+                    selectedPage = nil
+                }
+                .accessibilityIdentifier("recapPDF.back")
             }
             footerLeftStatus
             Spacer(minLength: 0)

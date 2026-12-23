@@ -152,15 +152,17 @@ final class AlbumComposerTests: XCTestCase {
             let infos = automatic.compactMap(\.album)
             XCTAssertEqual(infos.count, automatic.count - 3)
             XCTAssertEqual(Set(infos.map(\.key)).count, infos.count)
-            XCTAssertGreaterThan(infos.filter { $0.layoutCount > 1 }.count, infos.count / 2)
+            XCTAssertGreaterThan(infos.filter { $0.layouts.count > 1 }.count, infos.count / 2)
             for (index, page) in automatic.enumerated() {
                 guard let info = page.album else { continue }
-                XCTAssertTrue((1...4).contains(info.layoutCount))
-                for layout in 1..<max(1, info.layoutCount) {
+                XCTAssertTrue((1...4).contains(info.layouts.count))
+                XCTAssertEqual(info.layouts.first, page)
+                for layout in 1..<max(1, info.layouts.count) {
                     var edited = book(months, metrics: metrics, layouts: [info.key: layout])
                     check(edited, months, metrics: metrics, "\(info.key) \(layout)")
                     XCTAssertEqual(edited[index].album?.layout, layout)
                     XCTAssertNotEqual(edited[index].pieces, page.pieces)
+                    XCTAssertEqual(edited[index], info.layouts[layout])
                     edited[index] = page
                     XCTAssertEqual(edited, automatic)
                 }

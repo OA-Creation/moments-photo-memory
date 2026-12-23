@@ -65,7 +65,8 @@ public struct AnnualAlbumEdits: Codable, Equatable, Sendable {
 
     // MARK: One page
 
-    private func original(of id: String) -> String? { swaps.first { $0.value == id }?.key }
+    /// The photo that `id` stands in for, when it does.
+    public func original(of id: String) -> String? { swaps.first { $0.value == id }?.key }
 
     /// Prints `replacement` where `shown` is now.
     public mutating func swap(_ shown: String, for replacement: String) {

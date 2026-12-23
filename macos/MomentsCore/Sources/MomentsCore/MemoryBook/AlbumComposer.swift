@@ -24,8 +24,10 @@ public struct AlbumPageInfo: Equatable, Sendable {
     public var sectionID: String
     /// The photos shown or written about on it, swapped ones included.
     public var photoIDs: [String]
-    /// How many layouts it has and the one in use; 0 is the automatic one.
-    public var layoutCount, layout: Int
+    /// The page in each of its layouts, and the one in use; 0 is the
+    /// automatic one.
+    public var layouts: [MemoryBookPage]
+    public var layout: Int
 }
 
 /// Changes made to single pages by hand.
@@ -151,7 +153,8 @@ struct AlbumComposer {
             let key = base + "\n#\(part)", layouts = [draft] + draft.others
             let wanted = choices.layouts[key] ?? 0, layout = layouts.indices.contains(wanted) ? wanted : 0
             var result = layouts[layout]
-            result.info = AlbumPageInfo(key: key, sectionID: section.id, photoIDs: draft.photos, layoutCount: layouts.count, layout: layout)
+            result.info = AlbumPageInfo(key: key, sectionID: section.id, photoIDs: draft.photos, layouts: [], layout: layout)
+            result.others = layouts
             return result
         }
     }
@@ -191,7 +194,14 @@ struct AlbumComposer {
             pieces: draft.edge + draft.column.map { MemoryBookPiece(content: $0.content, frame: $0.frame.offsetBy(dx: x, dy: 0)) },
             footer: footer, contentX: x, contentWidth: m.usableContentWidth
         )
-        page.album = draft.info
+        if var info = draft.info {
+            info.layouts = draft.others.map { layout in
+                var plain = layout
+                plain.info = nil
+                return self.page(plain, at: index)
+            }
+            page.album = info
+        }
         return page
     }
 
