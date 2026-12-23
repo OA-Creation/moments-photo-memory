@@ -11,6 +11,34 @@ final class MacDailyFeedTests: XCTestCase {
         return try ModelContainer(for: Schema(versionedSchema: SchemaV13.self), configurations: [config])
     }
 
+    /// A reply that was not sent waits for the next time; sent or emptied, it does not.
+    func testAnUnsentReplyWaitsUntilItIsSent() throws {
+        let store = try XCTUnwrap(temporaryDefaults("moments.test.replydraft.\(UUID().uuidString)"))
+        let first = "synthetic-moment-1"
+        let second = "synthetic-moment-2"
+        DailyReplyDraftKeeper(store: store, momentID: first).keep("Synthetic half a rep")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: first, in: store), "Synthetic half a rep")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: second, in: store), "", "Each moment keeps its own words")
+
+        // The field still reports the sent words while it closes.
+        let sending = DailyReplyDraftKeeper(store: store, momentID: first)
+        sending.finish(sent: "Synthetic reply")
+        sending.keep("Synthetic reply")
+        XCTAssertNil(store.object(forKey: DailyReplyDraftKeeper.key(momentID: first)))
+        // The next reply in the same field is kept again, even the same words.
+        sending.keep("")
+        sending.keep("Synthetic reply")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: first, in: store), "Synthetic reply")
+        sending.keep(" ")
+        XCTAssertNil(store.object(forKey: DailyReplyDraftKeeper.key(momentID: first)), "A reply emptied by hand leaves nothing behind")
+
+        // Two windows: one that changed nothing leaves the other's words alone.
+        let untouched = DailyReplyDraftKeeper(store: store, momentID: second)
+        DailyReplyDraftKeeper(store: store, momentID: second).keep("Synthetic words")
+        untouched.keep("")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: second, in: store), "Synthetic words")
+    }
+
     func testDailyFeedPolicyRespectsFlagAndSinglePersonRules() {
         XCTAssertFalse(
             MacDailyFeedPolicy.showsDailyFeedSection(
