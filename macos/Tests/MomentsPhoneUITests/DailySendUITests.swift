@@ -102,20 +102,44 @@ final class DailySendUITests: PhoneUITestCase {
     /// At the largest text size the explanation is taller than the screen: it
     /// stays inside it and scrolls down to its button.
     func testTheExplanationScrollsWhenTheLargestTextDoesNotFit() {
-        launch(open: "photo/D0029", more: [
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge",
-        ])
-        let line = expect("writing.audience", "No line about who can see a shared photo")
-        line.tap()
-        let open = expect("writing.audience.openChapter", "The explanation did not open")
-        let scroll: XCUIElement = app.scrollViews.containing(.button, identifier: "writing.audience.openChapter").firstMatch
-        XCTAssertTrue(scroll.waitForExistence(timeout: 5), "The explanation does not scroll")
+        let usual: CGFloat = openExplanation().height
+        // UIKit ignores a name it does not know, so check that the text really grew.
+        let largest: CGFloat = openExplanation(more: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ]).height
+        XCTAssertGreaterThan(largest, usual * 1.8, "The app did not take the largest text size")
+
+        let open = expect("writing.audience.openChapter", "The explanation has no button")
         let screen: CGRect = app.windows.firstMatch.frame
-        XCTAssertTrue(screen.contains(scroll.frame), "The explanation is cut off: \(scroll.frame) in \(screen)")
-        for _ in 0..<5 where !scroll.frame.contains(open.frame) { scroll.swipeUp() }
-        XCTAssertTrue(scroll.frame.contains(open.frame), "The button cannot be scrolled into view")
-        open.tap()
-        XCTAssertTrue(line.waitForNonExistence(timeout: 5), "The chapter did not open")
+        let popover: CGRect = app.popovers.firstMatch.frame
+        let scroll: XCUIElement = app.scrollViews.containing(.button, identifier: "writing.audience.openChapter").firstMatch
+        let sizes = "button \(open.frame), popover \(popover), screen \(screen)"
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5), "The explanation does not scroll: \(sizes)")
+        XCTAssertTrue(screen.contains(scroll.frame), "The explanation is cut off: \(scroll.frame), \(sizes)")
+        XCTAssertFalse(scroll.frame.contains(open.frame), "Everything fits, so this proves nothing: \(scroll.frame), \(sizes)")
+        // `swipeUp` finds no visible part of a scroll view in a popover, so drag by coordinates.
+        for _ in 0..<8 where !scroll.frame.contains(open.frame) {
+            let area: CGRect = scroll.frame
+            point(area.midX, area.minY + area.height * 0.8)
+                .press(forDuration: 0.05, thenDragTo: point(area.midX, area.minY + area.height * 0.2))
+        }
+        XCTAssertTrue(scroll.frame.contains(open.frame), "The button cannot be scrolled into view: \(scroll.frame), \(open.frame)")
+        point(open.frame.midX, open.frame.midY).tap()
+        XCTAssertTrue(app.popovers.firstMatch.waitForNonExistence(timeout: 5), "The explanation did not close")
+        XCTAssertTrue(app.descendants(matching: .any)["writing.audience"].waitForNonExistence(timeout: 5), "The chapter did not open")
+    }
+
+    private func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+    }
+
+    /// Opens the explanation of a shared photo; the frame of its first line.
+    private func openExplanation(more: [String] = []) -> CGRect {
+        launch(open: "photo/D0029", more: more)
+        expect("writing.audience", "No line about who can see a shared photo").tap()
+        let title: XCUIElement = app.popovers.staticTexts["You can both see this"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5), "The explanation did not open")
+        return title.frame
     }
 
     /// In a chapter that is not shared, saving is private and says so.
