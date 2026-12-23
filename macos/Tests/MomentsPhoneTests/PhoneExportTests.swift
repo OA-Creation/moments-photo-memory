@@ -340,8 +340,8 @@ struct PhoneExportTests {
         model.updateOptions(partnerOff, locale: en)
         #expect(model.plan == nil)
         #expect(model.plannedOptions == nil)
-        // The pages on screen stay until the new ones are there.
-        #expect(model.shownPlan != nil)
+        // The pages with the partner's words leave the screen at once.
+        #expect(model.shownPlan == nil)
         #expect(model.canExport == false)
 
         model.startExport { _, _ in (synthetic, .sharedPreview) }
@@ -386,6 +386,9 @@ struct PhoneExportTests {
         let page = try #require(model2.plan?.pages.compactMap(\.album).first { $0.photoIDs.contains("r1") })
         wordless.edits.setWordless(true, on: page)
         model2.updateOptions(wordless, locale: en)
+        // Any other change keeps the pages on screen until the new ones are there.
+        #expect(model2.plan == nil)
+        #expect(model2.shownPlan != nil)
         await model2.waitForCurrentTasksForTesting()
         model2.startExport { _, _ in (synthetic, .sharedPreview) }
         await model2.waitForCurrentTasksForTesting()

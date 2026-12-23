@@ -10,8 +10,10 @@ final class PhoneYearRecapPDFModel {
     var data: YearRecapPDFData?
     var plan: YearRecapPDFPlan?
     /// The last layout of this year; it stays on screen while a new one is
-    /// worked out. Only `plan` is ever exported.
+    /// worked out, but not once the partner's words are to be left out. Only
+    /// `plan` is ever exported.
     private(set) var shownPlan: YearRecapPDFPlan?
+    private var shownWithPartner = false
     var isLoading = true
     var isPlanning = false
     var loadError: String?
@@ -52,6 +54,7 @@ final class PhoneYearRecapPDFModel {
 
     func replan(options: YearRecapPDFOptions, locale: Locale) {
         planTask?.cancel(); planTask = nil; plan = nil; plannedYear = nil; plannedOptions = nil
+        if shownWithPartner, !options.includesPartnerWriting { shownPlan = nil }
         if !runner.isExporting { runner.clearStatus() }
         guard let data, data.year == desiredYear else { isPlanning = false; return }
         isPlanning = true; planGeneration &+= 1
@@ -60,7 +63,7 @@ final class PhoneYearRecapPDFModel {
             let work = Task.detached(priority: .utility) { MemoryBookPDF.yearRecapPlan(data: data, options: snapOpts, locale: snapLoc, policy: snapPolicy) }
             let built = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled, let self, self.planGeneration == gen, self.desiredYear == snapYear, self.desiredOptions == snapOpts else { return }
-            self.plan = built; self.shownPlan = built; self.plannedYear = snapYear; self.plannedOptions = snapOpts; self.isPlanning = false
+            self.plan = built; self.shownPlan = built; self.shownWithPartner = snapOpts.includesPartnerWriting; self.plannedYear = snapYear; self.plannedOptions = snapOpts; self.isPlanning = false
         }
     }
 
@@ -162,6 +165,8 @@ public struct PhoneYearRecapPDFSheet: View {
             ]
         }
         return PhoneAlbumBookView(book: album, isWaiting: model.isLoading || model.isPlanning, notes: notes, browsing: $browsing)
+            // New page views, so no drawn page keeps the partner's words.
+            .id(options.includesPartnerWriting)
             .disabled(model.runner.isExporting).accessibilityElement(children: .contain).accessibilityIdentifier("phone.yearPDF.preview")
     }
 
