@@ -5725,6 +5725,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// `.zoneNotFound` or `.userDeletedZone` send failure for `zoneID`.
     func testSimulateZoneNotFound(_ code: CKError.Code, forZoneID zoneID: CKRecordZone.ID) async {
         guard let slot = slotsByZoneID[zoneID] else { return }
+        // As a real failed send does: a read already under way no longer counts.
+        sentBatches += 1
         var handledOwnZoneDeletion = false
         await handleZoneNotFound(
             in: slot,
