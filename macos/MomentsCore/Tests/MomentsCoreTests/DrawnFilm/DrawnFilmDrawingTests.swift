@@ -70,6 +70,80 @@ final class DrawnFilmDrawingTests: XCTestCase {
         XCTAssertTrue(service.requests[1].person.contains("请从下一行接着写"))
     }
 
+    /// Some services and proxies close a lost answer without an error.
+    func testAnAnswerThatJustEndsWaitsForThePersonToo() async throws {
+        let service = FakeAI([.ended(Self.head + Self.shot(0) + Self.shot(1)), .text(Self.shot(1) + Self.shot(2)), .text("可以。")])
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertEqual(stop, .offline)
+        XCTAssertEqual(service.requests.count, 1, "going on would be paid for without asking")
+        let end = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+        XCTAssertNil(end)
+        XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+    }
+
+    /// The same when the film is looked at, mended or changed: one request, then the person.
+    func testNoLaterAnswerThatJustEndsIsAskedForAgain() async throws {
+        let whole = Self.head + Self.shot(0) + Self.shot(1, "broken();")
+        // The look, with a shot still broken; then the mend after a look.
+        for (answers, asked) in [([FakeAI.Answer.text(whole), .ended(Self.shot(1, "good();"))], 2), ([.text(whole), .text("可以。"), .ended(Self.shot(1, "good();"))], 3)] {
+            let service = FakeAI(answers + [.text(Self.shot(1, "good();")), .text("可以。")])
+            let (drawing, making) = try begin(service)
+            let stop = try await drawing.run(making)
+            XCTAssertEqual(stop, .offline)
+            XCTAssertEqual(service.requests.count, asked)
+            let end = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+            XCTAssertNil(end)
+            XCTAssertEqual(try code(making), ["draw0();\n", "good();\n"])
+            try FileManager.default.removeItem(at: library)
+        }
+
+        // A redraw and a change, whose new cast breaks another shot: the film stays as it was.
+        let service = FakeAI([.text(Self.film), .text("可以。"), .ended(Self.shot(1, "good();")), .ended("//# cast\nbreakall();\n" + Self.shot(0, "red0();"))])
+        let (drawing, making) = try begin(service)
+        _ = try await drawing.run(making)
+        let film = try XCTUnwrap(shelf.shown(for: "synthetic-trip"))
+        let redrawn = try await drawing.redraw("s02", of: film)
+        XCTAssertEqual(redrawn, .offline)
+        XCTAssertEqual(service.requests.count, 3)
+        let change = try shelf.copy(film, saying: "all red", now: Date(timeIntervalSince1970: 2_000))
+        let changed = try await drawing.run(change)
+        XCTAssertEqual(changed, .offline)
+        XCTAssertEqual(service.requests.count, 4)
+        XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+    }
+
+    /// A new cast that breaks other shots goes back also when the rest of the answer is lost.
+    func testABreakingCastIsTakenBackAlsoWhenTheAnswerIsLost() async throws {
+        let bad = "//# cast\nbreakall();\n" + Self.shot(0, "red0();")
+        for cut in [FakeAI.Answer.ended(bad), .lost(bad)] {
+            // A look, with one shot broken.
+            let service = FakeAI([.text(Self.head + Self.shot(0) + Self.shot(1, "broken();")), cut, .text(Self.shot(1, "good();"))])
+            let (drawing, making) = try begin(service)
+            let stop = try await drawing.run(making)
+            XCTAssertEqual(stop, .offline)
+            XCTAssertEqual(service.requests.count, 2)
+            let end = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+            XCTAssertNil(end)
+            XCTAssertEqual(try code(making), ["draw0();\n", "good();\n"])
+
+            // A change.
+            service.answers = [cut, .text(Self.shot(0, "red0();"))]
+            let change = try shelf.copy(try XCTUnwrap(shelf.shown(for: "synthetic-trip")), saying: "all red", now: Date(timeIntervalSince1970: 2_000))
+            let changed = try await drawing.run(change)
+            XCTAssertEqual(changed, .offline)
+            let done = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+            XCTAssertNil(done)
+            XCTAssertEqual(service.requests.count, 5)
+            XCTAssertEqual(try code(change), ["red0();\n", "good();\n"])
+            for film in [making, change] {
+                let folder = DrawnFilmFolder(url: shelf.folder(chapterID: film.chapterID, filmID: film.filmID))
+                XCTAssertFalse(try folder.castCode(of: folder.open().film).contains("breakall"))
+            }
+            try FileManager.default.removeItem(at: library)
+        }
+    }
+
     /// At its longest answer the film goes on by itself.
     func testALongFilmGoesOnByItself() async throws {
         let service = FakeAI([.long(Self.head + Self.shot(0) + Self.shot(1)), .text(Self.shot(1) + Self.shot(2)), .text("可以。")])
@@ -427,7 +501,7 @@ final class DrawnFilmDrawingTests: XCTestCase {
 /// An AI that answers what the test wrote, and a chapter read afresh for each request.
 final class FakeAI: @unchecked Sendable {
     enum Answer {
-        case text(String), long(String), lost(String, AIFailure = AIFailure(.offline)), fails(AIFailure), stopped(String), thought(AIFailure)
+        case text(String), long(String), ended(String), lost(String, AIFailure = AIFailure(.offline)), fails(AIFailure), stopped(String), thought(AIFailure)
     }
     struct Request { var person: String; var model: String; var pictures: Int }
 
@@ -489,6 +563,7 @@ final class FakeAI: @unchecked Sendable {
         switch answer {
         case .text(let answer): try send(answer); return .finished
         case .long(let answer): try send(answer); return .length
+        case .ended(let answer): try send(answer); return .cut
         case .lost(let answer, let failure): try send(answer); throw failure
         case .fails(let failure): throw failure
         case .thought(let failure): used(AIUsage(input: 10, output: 900)); throw failure

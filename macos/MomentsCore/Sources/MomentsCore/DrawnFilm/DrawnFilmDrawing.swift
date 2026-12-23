@@ -275,17 +275,28 @@ public struct DrawnFilmDrawing: Sendable {
         let before = try work.moment()
         let changed = work.making.changed
         work.castChanged = false
-        var answer = try await send(work, .changing, sendsPhotos: sendsPhotos, pictures: pictures, talk)
+        var answer = Answer(end: .cut)
+        var lost: AIFailure?
+        do {
+            answer = try await send(work, .changing, sendsPhotos: sendsPhotos, pictures: pictures, talk)
+        } catch let failure as AIFailure where work.castChanged {
+            // What came is still tried out: going on could not take it back.
+            lost = failure
+        }
         guard work.castChanged else { return answer }
         let new = try work.open()
         let untouched = old.segments.filter { segment in
             segment.state == .ready && new.segments.contains(segment) && !faults.contains { $0.segment == segment.id }
         }
-        guard let broken = try await look(untouched.map(\.id), new, work).faults.first else { return answer }
+        guard let broken = try await look(untouched.map(\.id), new, work).faults.first else {
+            if let lost { throw lost }
+            return answer
+        }
         let back = try work.goBack(to: before)
         try work.note { $0.changed = changed }
         work.castChanged = false
         tools.changed(back, changed ?? [])
+        if let lost { throw lost }
         answer.fault = broken
         return answer
     }
@@ -341,6 +352,9 @@ public struct DrawnFilmDrawing: Sendable {
                 defer { work.count(taker.usage) }
                 let end = try await tools.ask(request, { taker.count($0) }, { try taker.take($0) })
                 try taker.finish(isWhole: end == .finished)
+                // Broken off, however politely, is a lost connection: it is paid
+                // for so far, and going on costs again, so the person decides.
+                if end == .cut, taker.fault == nil { throw AIFailure(.offline) }
                 return Answer(end: end, fault: taker.fault)
             } catch {
                 try? taker.finish(isWhole: false)
