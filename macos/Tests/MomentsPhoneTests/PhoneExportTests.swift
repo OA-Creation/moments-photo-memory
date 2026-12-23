@@ -583,6 +583,16 @@ struct PhoneExportTests {
         #expect(abs(Double(box.width) - MemoryBookPageSize.a5.metrics.pageWidth) < 1)
     }
 
+    @Test func aBookWithThePartnersWordsLeavesTheScreenWhenTheyAreSwitchedOff() {
+        let withPartner = PhoneChapterBookSnapshot.Choices()
+        var without = withPartner, onA4 = withPartner
+        without.options.includesPartnerWriting = false
+        onA4.pageSize = .a4
+        #expect(!Self.chapterSnapshot(withPartner).canStay(for: without))
+        #expect(Self.chapterSnapshot(withPartner).canStay(for: onA4))
+        #expect(Self.chapterSnapshot(without).canStay(for: withPartner))
+    }
+
     @Test func theOpenPageStaysInViewUntilItIsGone() throws {
         let pages = Self.chapterSnapshot(.init()).plan.pages
         let index = try #require(pages.firstIndex { $0.album != nil })

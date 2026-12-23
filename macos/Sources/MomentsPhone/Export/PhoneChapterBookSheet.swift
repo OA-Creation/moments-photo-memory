@@ -35,6 +35,12 @@ struct PhoneChapterBookSnapshot: Sendable {
         )
     }
 
+    /// Whether this layout may stay on screen while the one for `wanted` is
+    /// worked out: not once the partner's words are to be left out.
+    func canStay(for wanted: Choices) -> Bool {
+        wanted.options.includesPartnerWriting || !choices.options.includesPartnerWriting
+    }
+
     /// The chapter with all its photos, for swapping one.
     nonisolated static func everything(in book: MemoryBookCollector.Book, options: MemoryBookOptions) -> MemoryBookDocument {
         var options = options
@@ -114,13 +120,16 @@ struct PhoneChapterBookSheet: View {
         PhoneAlbumBookView(
             book: album, isWaiting: isPlanning,
             notes: snapshot.map { [PhoneAlbumWords.summary($0.plan.pages, edits: choices.edits)] } ?? [], browsing: $browsing
-        ).disabled(runner.isExporting).accessibilityElement(children: .contain).accessibilityIdentifier("phone.chapterBook.preview")
+        )
+        // New page views, so no drawn page keeps the partner's words.
+        .id(choices.options.includesPartnerWriting)
+        .disabled(runner.isExporting).accessibilityElement(children: .contain).accessibilityIdentifier("phone.chapterBook.preview")
     }
 
     /// The last layout stays while a new one is worked out.
     private var album: AlbumBook? {
-        guard let plan = snapshot?.plan, let book else { return nil }
-        let offsets = tzOffsets, usual = ChapterEvidenceBuilder.modeTimeZoneOffset(of: Array(offsets.values))
+        guard let snapshot, snapshot.canStay(for: choices), let book else { return nil }
+        let plan = snapshot.plan, offsets = tzOffsets, usual = ChapterEvidenceBuilder.modeTimeZoneOffset(of: Array(offsets.values))
         return AlbumBook(
             pages: plan.pages, metrics: plan.metrics, routeStops: book.routeStops, sources: book.sources, headings: plan.headings,
             frontTitle: String(localized: "Footprints", table: "MainWindow"),
