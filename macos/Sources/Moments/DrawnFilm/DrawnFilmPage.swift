@@ -101,9 +101,6 @@ final class DrawnFilmPage {
     @ObservationIgnored private var comingIn: Task<Void, Never>?
     @ObservationIgnored private var canOffer = false
     private let opening: Duration
-    /// The person had something drawn here since the app was opened. A film
-    /// left behind by an earlier run waits for them to say so again.
-    @ObservationIgnored private var hasAsked = false
     /// The parts of the change going on, to show them once they are ready.
     @ObservationIgnored private var changed: Set<String> = []
 
@@ -142,13 +139,12 @@ final class DrawnFilmPage {
 
     func start() {
         dropVideo()
-        hasAsked = true
         maker.start(chapterID)
     }
 
-    func resume() { dropVideo(); hasAsked = true; maker.resume(chapterID) }
+    func resume() { dropVideo(); maker.resume(chapterID) }
     func stop() { maker.stop(chapterID) }
-    func redraw(_ part: String) { dropVideo(); hasAsked = true; maker.redraw(chapterID, part: part) }
+    func redraw(_ part: String) { dropVideo(); maker.redraw(chapterID, part: part) }
     func undo() { dropVideo(); maker.undoRevision(chapterID) }
 
     func setStyle(_ id: String) {
@@ -164,7 +160,6 @@ final class DrawnFilmPage {
     func sendWish() {
         guard canSendWish else { return }
         dropVideo()
-        hasAsked = true
         maker.revise(chapterID, saying: wish.trimmingCharacters(in: .whitespacesAndNewlines))
         wish = ""
     }
@@ -188,10 +183,9 @@ final class DrawnFilmPage {
     }
 
     /// The app is in front again: a film that only stopped because the app
-    /// was away goes on by itself, but never after the app was opened anew:
-    /// going on costs money.
+    /// was away goes on by itself.
     func comeBack() {
-        if hasAsked, case .stopped(.interrupted) = status.phase { resume() }
+        if maker.comeBack(chapterID) { dropVideo() }
     }
 
     func leave() {
@@ -290,7 +284,6 @@ final class DrawnFilmPage {
 
     /// Its library is no longer open.
     func giveUp() {
-        hasAsked = false
         player.pause()
         dropVideo()
     }

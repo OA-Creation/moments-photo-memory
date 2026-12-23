@@ -95,6 +95,11 @@ public protocol DrawnFilmMaking: AnyObject {
     func start(_ chapterID: String)
     /// Goes on where a stopped film (or a stopped change) was.
     func resume(_ chapterID: String)
+    /// The app is in front again: goes on with what was being drawn when it
+    /// left, and with nothing else. Going on costs money, so a film left
+    /// behind by an earlier run waits for the person. False when it did nothing.
+    @discardableResult
+    func comeBack(_ chapterID: String) -> Bool
     /// The person stopped it; the parts that are drawn stay.
     func stop(_ chapterID: String)
     func revise(_ chapterID: String, saying words: String)
