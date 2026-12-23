@@ -136,8 +136,11 @@ struct ChapterReadPage: View {
         _isResolvingSearchMatch = State(initialValue: normalized != nil)
     }
     @State private var scrollTracker = ChapterScrollTracker()
+    /// Going to a day picked on the route; a finger on the page ends it.
+    @State private var dayJump: Task<Void, Never>?
+    /// Measured: with a filter on, the bar at the top grows with the text.
+    @State private var topBarHeight: Double = 60
     @State private var windowMetrics: ChapterReadWindowMetrics = ChapterReadWindowMetrics.current()
-    @State private var bodyShown = false
     @State private var expandedStackIDs: Set<String> = []
     @State private var editingCollectionMemory: ChapterCollectionMemoryTarget?
     @State private var renamingTarget: ChapterRenameTarget?
@@ -151,6 +154,65 @@ struct ChapterReadPage: View {
     @State private var isShowingMemoryBook = false
 
     private let scrollSpaceName = "chapter.read.scroll"
+
+    /// Scrolls until the day's heading lies just below the bar at the top. The
+    /// days in between are laid out only as they come by, so the first try can
+    /// stop short or go too far; what is off is then set right.
+    private func jump(toDay dayID: String, with proxy: ScrollViewProxy, safeTop: Double, containerHeight: Double) {
+        let anchorID: String = PhoneChapterRoutePolicy.dayAnchorID(dayID)
+        dayJump?.cancel()
+        dayJump = Task { @MainActor in
+            var isLaidOut: Bool = scrollTracker.dayPositions[dayID] != nil
+            var hasMoved: Bool = false
+            var visibleHeight: Double = containerHeight - PhoneChapterRoutePolicy.usualBottomInset
+            for _ in 0..<3 {
+                let anchor: UnitPoint = PhoneChapterRoutePolicy.dayJumpAnchor(topBarBottom: safeTop + topBarHeight, visibleHeight: visibleHeight)
+                let wentToDay: Bool = !isLaidOut
+                if wentToDay {
+                    // Only the day itself can be found before it is laid out;
+                    // its heading's anchor comes with it.
+                    proxy.scrollTo(dayID, anchor: .top)
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                guard !Task.isCancelled else { return }
+                let before: Double? = scrollTracker.dayPositions[dayID]
+                withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { proxy.scrollTo(anchorID, anchor: anchor) }
+                try? await Task.sleep(for: .milliseconds(400))
+                await waitUntilStill(dayID)
+                guard !Task.isCancelled else { return }
+                let after: Double? = scrollTracker.dayPositions[dayID]
+                // Nothing moved: the position is from an earlier visit, even
+                // if it is the right one, and the day has been put away since.
+                if let after, wentToDay || after != before {
+                    if PhoneChapterRoutePolicy.isDayJumpDone(minY: after, topBarBottom: safeTop + topBarHeight) { return }
+                    visibleHeight = PhoneChapterRoutePolicy.visibleHeight(landedAt: after, fraction: Double(anchor.y), containerHeight: containerHeight) ?? visibleHeight
+                }
+                if after != before { hasMoved = true }
+                // At rest on the page after moving, only the anchor is left to
+                // correct: going to the day again would throw the page up and
+                // back.
+                let isOnPage: Bool = after.map { (minY: Double) -> Bool in minY >= 0 && minY <= containerHeight } ?? false
+                isLaidOut = after != before || (hasMoved && isOnPage)
+            }
+        }
+    }
+
+    /// Waits until the day's heading has not moved for 100 ms, at most half a
+    /// second. A heading still gliding passes the right place on its way to
+    /// one under the bar at the top.
+    @MainActor
+    private func waitUntilStill(_ dayID: String) async {
+        var last: Double? = scrollTracker.dayPositions[dayID]
+        var stillCount: Int = 0
+        for _ in 0..<10 {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled else { return }
+            let now: Double? = scrollTracker.dayPositions[dayID]
+            stillCount = now == last ? stillCount + 1 : 0
+            if stillCount == 2 { return }
+            last = now
+        }
+    }
 
     var body: some View {
         Group {
@@ -227,6 +289,7 @@ struct ChapterReadPage: View {
         let resolvedCoverFocus: CoverFocus? = resolvedCoverID.flatMap { shelf.coverFocus(for: chapter.id, photoID: $0) }
         let hasManualCover: Bool = shelf.hasManualCover(for: chapter.id)
         let hasFilm: Bool = shelf.availableFilm(forChapter: chapter.id) != nil
+        let drawsFilms: Bool = DrawnFilmDesk.shared.isOpen && !chapter.isUnsorted
         let photoInputs: [ChapterReadPhotoInput] = makePhotoInputs(for: chapter)
         let matchingIDs: Set<String>? = filter.isEmpty ? nil : filter.matchingIDs(in: photoInputs)
         let visibleDays: [TimelineDay] = filteredDays(of: chapter, matchingIDs: matchingIDs)
@@ -299,7 +362,8 @@ struct ChapterReadPage: View {
                 hasManualCover: menuPolicy.showsCoverControls && hasManualCover,
                 onUseAutomaticCover: menuPolicy.showsCoverControls ? { shelf.setChapterCover(nil, forChapter: chapter.id) } : nil,
                 onMakeStoryCard: { isShowingStoryCard = true },
-                onMakeMemoryBook: { isShowingMemoryBook = true }
+                onMakeMemoryBook: { isShowingMemoryBook = true },
+                onWatchEarlierFilm: drawsFilms && hasFilm ? { startFilmPlayback(for: chapter.id) } : nil
             )
         }
 
@@ -346,6 +410,7 @@ struct ChapterReadPage: View {
                         hasFilm: hasFilm,
                         isLoadingFilm: isLoadingFilm,
                         onWatchFilm: hasFilm ? { startFilmPlayback(for: chapter.id) } : nil,
+                        drawnFilm: drawsFilms ? PhoneDrawnFilmButton(chapter: chapter, title: placeFallbackName, onOpenAISettings: openAISettings) : nil,
                         height: coverHeight,
                         topClearance: CGFloat(safeTop) + PhoneMetrics.control + 20,
                         scrollSpaceName: scrollSpaceName
@@ -393,17 +458,7 @@ struct ChapterReadPage: View {
 
                         if !visibleDays.isEmpty {
                             PhoneChapterRouteSection(chapter: chapter, visibleDays: visibleDays, shelfRevision: shelf.revision, calendar: calendar) { (dayID: String) in
-                                let anchorID = PhoneChapterRoutePolicy.dayAnchorID(dayID)
-                                let jumpAnchor = PhoneChapterRoutePolicy.dayJumpAnchor(safeTop: safeTop, containerHeight: containerHeight)
-                                if scrollTracker.dayPositions[dayID] != nil {
-                                    withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: jumpAnchor) }
-                                } else {
-                                    scrollProxy.scrollTo(dayID, anchor: .center)
-                                    Task { @MainActor in
-                                        try? await Task.sleep(for: .milliseconds(50))
-                                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { scrollProxy.scrollTo(anchorID, anchor: jumpAnchor) }
-                                    }
-                                }
+                                jump(toDay: dayID, with: scrollProxy, safeTop: safeTop, containerHeight: containerHeight)
                             }
                         }
 
@@ -501,12 +556,14 @@ struct ChapterReadPage: View {
                     .padding(.horizontal, PhoneMetrics.screenInset)
                     .padding(.top, 20)
                     .padding(.bottom, 48)
-                    .opacity(bodyShown ? 1 : 0)
-                    .offset(y: bodyShown || reduceMotion ? 0 : CGFloat(MotionTiming.chapterBodyRise))
                 }
             }
             .scrollDismissesKeyboard(.interactively)
             .coordinateSpace(name: scrollSpaceName)
+            .onScrollPhaseChange { (_: ScrollPhase, phase: ScrollPhase) in
+                if phase == .tracking || phase == .interacting { dayJump?.cancel() }
+            }
+            .onDisappear { dayJump?.cancel() }
             .ignoresSafeArea(.container, edges: .top)
             .safeAreaInset(edge: .bottom) {
                 ChapterReadScrollAwareWriteDayBar(
@@ -539,6 +596,11 @@ struct ChapterReadPage: View {
             }
 
             makeTopBar(false)
+                .onGeometryChange(for: Double.self) { (proxy: GeometryProxy) -> Double in
+                    Double(proxy.size.height)
+                } action: { (height: Double) in
+                    topBarHeight = height
+                }
             }
             }
         }
@@ -573,12 +635,6 @@ struct ChapterReadPage: View {
         }
         .onAppear {
             refreshWindowMetrics()
-            guard !bodyShown else { return }
-            if reduceMotion {
-                withAnimation(Motion.fadeIn) { bodyShown = true }
-            } else {
-                withAnimation(Motion.move.delay(MotionTiming.chapterBodyDelay)) { bodyShown = true }
-            }
         }
         .sheet(isPresented: $isShowingFilter) {
             ChapterReadFilterSheet(
@@ -857,6 +913,7 @@ private struct ChapterReadScrollAwareTopBar: View {
     var onUseAutomaticCover: (() -> Void)? = nil
     var onMakeStoryCard: (() -> Void)? = nil
     var onMakeMemoryBook: (() -> Void)? = nil
+    var onWatchEarlierFilm: (() -> Void)? = nil
 
     var body: some View {
         ChapterReadTopBar(
@@ -875,7 +932,8 @@ private struct ChapterReadScrollAwareTopBar: View {
             hasManualCover: hasManualCover,
             onUseAutomaticCover: onUseAutomaticCover,
             onMakeStoryCard: onMakeStoryCard,
-            onMakeMemoryBook: onMakeMemoryBook
+            onMakeMemoryBook: onMakeMemoryBook,
+            onWatchEarlierFilm: onWatchEarlierFilm
         )
     }
 }

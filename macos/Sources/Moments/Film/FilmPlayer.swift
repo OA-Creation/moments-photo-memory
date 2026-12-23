@@ -913,12 +913,14 @@ enum FilmVideoSaver {
     /// Kept while the share menu is open; the picker holds its delegate weakly.
     private static var delegate: PickerDelegate?
 
-    static func share(_ film: URL, title: String, from view: NSView?) {
-        guard let view, let copy = namedCopy(of: film, title: title) else { return }
+    /// False when the menu could not open.
+    @discardableResult
+    static func share(_ film: URL, title: String, from view: NSView?) -> Bool {
+        guard let view, let copy = namedCopy(of: film, title: title) else { return false }
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-MomentsUITesting") {
             cleanUpTemporaryCopy(copy)
-            return
+            return true
         }
         #endif
         let picker = NSSharingServicePicker(items: [copy])
@@ -926,6 +928,7 @@ enum FilmVideoSaver {
         Self.delegate = delegate
         picker.delegate = delegate
         picker.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+        return true
     }
 
     /// The film as "<chapter>.mp4" in a temporary folder, so whoever gets it

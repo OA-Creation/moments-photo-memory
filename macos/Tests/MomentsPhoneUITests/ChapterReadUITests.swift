@@ -120,6 +120,85 @@ final class ChapterReadUITests: PhoneUITestCase {
         expect("writing.memory", "tapping a photo did not open the photo page")
     }
 
+    /// With the largest text the bar at the top used to be wider than the
+    /// screen: Back and More were pushed out, and the page was cut off with them.
+    func testTopBarStaysOnTheScreenWithTheLargestText() {
+        let samples = "-MomentsPhoneUITestChapterRouteSamples"
+        launch(open: "chapter/journeyB", language: "zh-Hans", more: [samples])
+        let usualHeight: CGFloat = expect("chapter.route.selectedSummary", "The route card shows no selected stop").frame.height
+        launch(open: "chapter/journeyB", language: "zh-Hans", more: [
+            samples, "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ])
+        // UIKit ignores a name it does not know, so check that the text really grew.
+        let height: CGFloat = expect("chapter.route.selectedSummary", "The route card shows no selected stop with the largest text").frame.height
+        XCTAssertGreaterThan(height, usualHeight * 1.8, "The app did not take the largest text size")
+        checkTopBarIsOnTheScreen("on the cover")
+
+        filterToNotWrittenYet()
+        checkTopBarIsOnTheScreen("on the cover with a filter on")
+
+        let writeDay: XCUIElement = app.descendants(matching: .any)["chapter.writeDay"].firstMatch
+        for _ in 0..<12 where !writeDay.exists {
+            app.swipeUp(velocity: .slow)
+            settle(0.6)
+        }
+        XCTAssertTrue(writeDay.exists, "The bar at the top did not collapse")
+        checkTopBarIsOnTheScreen("below the cover with a filter on")
+        let screen: CGRect = app.windows.firstMatch.frame
+        XCTAssertTrue(writeDay.frame.minX >= screen.minX && writeDay.frame.maxX <= screen.maxX, "The bar at the bottom is cut off: \(writeDay.frame)")
+    }
+
+    /// Turns on "Not written yet" with the largest text. The sheet opens half
+    /// high, where its button covers most of the list, so pull it up first as
+    /// a person would, and tap the row only once nothing covers it.
+    private func filterToNotWrittenYet() {
+        expect("chapter.filter", "the Filter button did not appear on the cover").tap()
+        expect("chapter.filterSheet", "tapping Filter did not open the filter sheet")
+        let window: XCUIElement = app.windows.firstMatch
+        let screen: CGRect = window.frame
+        let close: XCUIElement = expect("chapter.filter.close", "The filter sheet has no Close button")
+        let apply: XCUIElement = expect("chapter.filter.apply", "the apply button in the filter sheet did not appear")
+        settle(0.6)
+        point(x: screen.midX, y: close.frame.midY, in: window)
+            .press(forDuration: 0.05, thenDragTo: point(x: screen.midX, y: screen.minY + 40, in: window))
+        settle(0.8)
+        XCTAssertLessThan(close.frame.midY, screen.minY + screen.height * 0.25, "The filter sheet could not be pulled up")
+
+        let option: XCUIElement = app.descendants(matching: .any)["chapter.filter.memory.notWrittenYet"].firstMatch
+        func isUncovered() -> Bool {
+            option.exists && option.frame.minY >= close.frame.maxY && option.frame.maxY <= apply.frame.minY
+        }
+        for _ in 0..<8 where !isUncovered() {
+            let from: CGFloat = apply.frame.minY - 30
+            point(x: screen.midX, y: from, in: window)
+                .press(forDuration: 0.05, thenDragTo: point(x: screen.midX, y: from - 120, in: window), withVelocity: .slow, thenHoldForDuration: 0.2)
+            settle(0.4)
+        }
+        XCTAssertTrue(isUncovered(), "Could not reach the filter for photos not written about yet (option=\(option.exists ? option.frame : .zero), apply=\(apply.frame))")
+        option.tap()
+        settle(0.4)
+        XCTAssertTrue(option.isSelected, "Tapping the row did not choose photos not written about yet")
+        apply.tap()
+        XCTAssertTrue(
+            app.descendants(matching: .any)["chapter.filterSheet"].waitForNonExistence(timeout: timeout),
+            "The filter sheet did not close"
+        )
+        XCTAssertTrue(expect("chapter.filter", "the Filter button disappeared").label.contains("1"), "The filter is not on")
+    }
+
+    private func checkTopBarIsOnTheScreen(_ place: String) {
+        settle(0.6)
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "top-bar-largest-text \(place)"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        let screen: CGRect = app.windows.firstMatch.frame
+        for id in ["chapter.back", "chapter.slideshow", "chapter.filter", "chapter.more"] {
+            let frame: CGRect = expect(id, "\(id) is missing \(place)").frame
+            XCTAssertTrue(frame.minX >= screen.minX && frame.maxX <= screen.maxX, "\(id) is not wholly on the screen \(place): \(frame)")
+        }
+    }
+
     func testChapterReadFilterSheetSupportsPartnerWroteAndBothWrote() {
         launch(open: "chapter/journeyA")
 
@@ -494,10 +573,12 @@ final class ChapterReadUITests: PhoneUITestCase {
             .matching(NSPredicate(format: "label BEGINSWITH %@", "2月3日"))
             .firstMatch
         XCTAssertTrue(targetDayHeader.waitForExistence(timeout: timeout), "Jumping to Day 3 did not bring 2月3日 day header into view")
+        let topBarBottom: CGFloat = collapsedTopBarBottom()
+        XCTAssertTrue(topBarTitle.exists)
         XCTAssertGreaterThanOrEqual(
             targetDayHeader.frame.minY,
-            topBarTitle.frame.maxY - 2,
-            "Jumped day header must sit below the collapsed top bar (dayMinY=\(targetDayHeader.frame.minY), topBarMaxY=\(topBarTitle.frame.maxY))"
+            topBarBottom,
+            "Jumped day header must sit below the collapsed top bar (dayMinY=\(targetDayHeader.frame.minY), topBarBottom=\(topBarBottom))"
         )
         XCTAssertLessThan(
             targetDayHeader.frame.minY,
@@ -505,6 +586,106 @@ final class ChapterReadUITests: PhoneUITestCase {
             "Jumped day header should sit in the upper viewport (dayMinY=\(targetDayHeader.frame.minY))"
         )
         attachShot("m4-route-jump-\(suffix)")
+
+        // Back at the top, the same day again: it was laid out before and may
+        // have been put away since.
+        let cardStop2: XCUIElement = app.descendants(matching: .any)["chapter.route.stop.2"].firstMatch
+        for _ in 0..<12 where !(cardStop2.exists && cardStop2.isHittable) {
+            app.swipeDown(velocity: .fast)
+            settle(0.3)
+        }
+        XCTAssertTrue(cardStop2.isHittable, "Could not scroll back up to the route card")
+        settle(0.8)
+        // Stop 2 is still selected from before, so one tap goes to its day;
+        // a second one would hide a first that did nothing.
+        XCTAssertTrue(summary.label.contains("宇治"), "Stop 2 should still be selected on the card: \(summary.label)")
+        cardStop2.tap()
+        settle(1.8)
+        XCTAssertTrue(targetDayHeader.waitForExistence(timeout: timeout), "The second jump did not bring the day into view")
+        let secondMinY: CGFloat = targetDayHeader.frame.minY
+        XCTAssertGreaterThanOrEqual(secondMinY, topBarBottom, "The second jump went past the day header (dayMinY=\(secondMinY))")
+        XCTAssertLessThan(secondMinY, windowFrame.height * 0.7, "The second jump stopped short of the day (dayMinY=\(secondMinY))")
+    }
+
+    /// With the largest text the bar at the bottom takes twice the room, which
+    /// used to pull the day's heading up under the bar at the top.
+    func testRouteJumpKeepsTheDayHeadingClearOfTheTopBarWithTheLargestText() {
+        checkRouteJumpWithTheLargestText(filtering: false)
+    }
+
+    /// A filter puts its count on the bar at the top as text, so the bar is taller.
+    func testRouteJumpKeepsTheDayHeadingClearOfATallerTopBarWithAFilterOn() {
+        checkRouteJumpWithTheLargestText(filtering: true)
+    }
+
+    private func checkRouteJumpWithTheLargestText(filtering: Bool) {
+        let samples = "-MomentsPhoneUITestChapterRouteSamples"
+        launch(open: "chapter/journeyB", language: "zh-Hans", more: [samples])
+        let usualHeight: CGFloat = expect("chapter.route.selectedSummary", "The route card shows no selected stop").frame.height
+        launch(open: "chapter/journeyB", language: "zh-Hans", more: [
+            samples, "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ])
+        let summary: XCUIElement = expect("chapter.route.selectedSummary", "The route card shows no selected stop with the largest text")
+        // UIKit ignores a name it does not know, so check that the text really grew.
+        XCTAssertGreaterThan(summary.frame.height, usualHeight * 1.8, "The app did not take the largest text size")
+        if filtering {
+            filterToNotWrittenYet()
+        }
+        // Going by the words on the card and by the large map: the numbers on
+        // the small map can lie under "Expand map" with text this large.
+        let start: XCUIElement = filtering ? summary : app.descendants(matching: .any)["chapter.route.expand"].firstMatch
+        for _ in 0..<8 where !(start.exists && start.isHittable) {
+            app.swipeUp(velocity: .slow)
+            settle(0.4)
+        }
+        XCTAssertTrue(start.isHittable, "Could not bring the route card into view")
+        let day: String
+        if filtering {
+            // The first stop's day has photos not written about, so the filter
+            // keeps it; 3 February has none.
+            day = "2月1日"
+            XCTAssertTrue(summary.label.contains("京都"), "Another stop is selected: \(summary.label)")
+            XCTAssertGreaterThan(summary.frame.minY, collapsedTopBarBottom() + 60, "The day is already at the top, so a jump proves nothing")
+            summary.tap()
+        } else {
+            // A day not laid out yet: the bar at the bottom is in before the
+            // page stops, which is what used to pull the heading up.
+            day = "2月3日"
+            start.tap()
+            expect("chapter.route.map.chip.2", "The large map does not show the second stop").tap()
+            settle(0.4)
+            expect("chapter.route.map.jumpToDay", "The large map has no button that goes to the day").tap()
+            XCTAssertTrue(
+                app.descendants(matching: .any)["chapter.route.map"].waitForNonExistence(timeout: timeout),
+                "The large map did not close"
+            )
+        }
+        settle(2)
+
+        // With the filter's text this large the bar has no room left for the
+        // title, so only the plain bar shows it.
+        if !filtering { expect("chapter.bar.title", "The jump should collapse the top bar") }
+        let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screen.name = filtering ? "route-jump-largest-text-filter" : "route-jump-largest-text"
+        screen.lifetime = .keepAlways
+        add(screen)
+        let heading: XCUIElement = app.descendants(matching: .any)
+            .matching(identifier: "chapter.day")
+            .staticTexts
+            .matching(NSPredicate(format: "label BEGINSWITH %@", day))
+            .firstMatch
+        XCTAssertTrue(heading.waitForExistence(timeout: timeout), "The jump did not bring \(day) into view")
+        let topBarBottom: CGFloat = collapsedTopBarBottom()
+        XCTAssertGreaterThanOrEqual(heading.frame.minY, topBarBottom, "The top bar covers the day heading (dayMinY=\(heading.frame.minY), topBarBottom=\(topBarBottom))")
+        XCTAssertLessThan(heading.frame.minY, topBarBottom + 60, "The jump stopped short of the day (dayMinY=\(heading.frame.minY))")
+    }
+
+    /// The bar reaches 10 pt below its tallest button.
+    private func collapsedTopBarBottom() -> CGFloat {
+        let buttons: [CGFloat] = ["chapter.back", "chapter.filter"].map { (id: String) -> CGFloat in
+            app.descendants(matching: .any)[id].firstMatch.frame.maxY
+        }
+        return (buttons.max() ?? 0) + 10
     }
 
     /// PS-6: Partner reading a received shared chapter sees her private alias on the cover,

@@ -607,6 +607,28 @@
         }
       }
     },
+    "About a chapter" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zu einem Kapitel"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "About a chapter"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关于哪个篇章"
+          }
+        }
+      }
+    },
     "Add Day" : {
       "localizations" : {
         "de" : {
@@ -2125,6 +2147,28 @@
         }
       }
     },
+    "Just here" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur hier"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Just here"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只留在这里"
+          }
+        }
+      }
+    },
     "Just us" : {
       "localizations" : {
         "de" : {
@@ -2239,6 +2283,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消"
+          }
+        }
+      }
+    },
+    "Keep with the photo" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur beim Foto lassen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep with the photo"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只留在照片下面"
           }
         }
       }
@@ -3189,6 +3255,28 @@
         }
       }
     },
+    "None" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keins"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "None"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不选"
+          }
+        }
+      }
+    },
     "Not added to chapters" : {
       "localizations" : {
         "de" : {
@@ -3207,6 +3295,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "不归入篇章"
+          }
+        }
+      }
+    },
+    "Not sent to Daily" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geht nicht in „Alltag“"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not sent to Daily"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不发到日常"
           }
         }
       }
@@ -3251,6 +3361,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "默认关闭 · 仅在这台 Mac 本机提醒"
+          }
+        }
+      }
+    },
+    "On the day you open the letter, you can go straight to this chapter." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Am Öffnungstag kommt ihr vom Brief direkt zu diesem Kapitel."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "On the day you open the letter, you can go straight to this chapter."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拆信那天，可以从信里直接翻到这个篇章。"
           }
         }
       }
@@ -3387,6 +3519,28 @@
         }
       }
     },
+    "Only shared chapters are listed, so your partner can open it too." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hier stehen nur gemeinsame Kapitel, damit dein Partner es auch öffnen kann."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only shared chapters are listed, so your partner can open it too."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这里只列结伴的篇章，对方拆开时也能翻到。"
+          }
+        }
+      }
+    },
     "Only the first 9 photos are included." : {
       "localizations" : {
         "de" : {
@@ -3448,7 +3602,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开对应篇章"
+            "value" : "打开篇章"
           }
         }
       }
@@ -3603,6 +3757,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "其他"
+          }
+        }
+      }
+    },
+    "Other Chapters…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andere Kapitel …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other Chapters…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他篇章…"
           }
         }
       }
@@ -4047,28 +4223,6 @@
         }
       }
     },
-    "Save for only me" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nur für mich sichern"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Save for only me"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅自己保存"
-          }
-        }
-      }
-    },
     "Save to Moments" : {
       "localizations" : {
         "de" : {
@@ -4351,6 +4505,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "搜索城市或地方"
+          }
+        }
+      }
+    },
+    "Search chapters" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kapitel suchen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search chapters"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "搜索篇章"
           }
         }
       }
@@ -5885,6 +6061,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "今天满 %lld 周年"
+          }
+        }
+      }
+    },
+    "You can both see it. Not sent to Daily." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ihr seht es beide. Es geht nicht in „Alltag“."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can both see it. Not sent to Daily."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你们俩都看得到，不发到日常"
           }
         }
       }

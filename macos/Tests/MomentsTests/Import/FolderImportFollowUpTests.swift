@@ -125,6 +125,10 @@ final class FolderImportFollowUpTests: XCTestCase {
         controller.start(folder: folder)
         try await wait(controller) { $0.state == .finished }
 
+        let imported: [MediaItem] = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        let changeTimes: [String: Date] = Dictionary(uniqueKeysWithValues: imported.map { (item: MediaItem) -> (String, Date) in (item.id, item.updatedAt) })
+        XCTAssertEqual(changeTimes.count, 2)
+
         // Copied to another disk and the original deleted: the bookmark
         // has nothing to follow.
         let copy = parent.appendingPathComponent("synthetic-trip-copy", isDirectory: true)
@@ -143,6 +147,10 @@ final class FolderImportFollowUpTests: XCTestCase {
         let context = ModelContext(container)
         let items = try context.fetch(FetchDescriptor<MediaItem>())
         XCTAssertEqual(items.count, 3, "the moved photos are not imported twice; the new one is added")
+        for (id, changed) in changeTimes {
+            let moved: MediaItem = try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.id == id })
+            XCTAssertEqual(moved.updatedAt, changed, "where the file is stays on this Mac, so it is no change of the photo")
+        }
         for item in items {
             let bookmark = try XCTUnwrap(item.originalBookmarkData)
             let resolved = try OriginalMediaBookmark.resolve(bookmark).url.standardizedFileURL
