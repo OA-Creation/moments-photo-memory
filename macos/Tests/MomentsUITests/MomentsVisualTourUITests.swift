@@ -1673,7 +1673,8 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("02", "小群管理弹窗", "没有找到小群按钮")
         }
 
-        if let promote = find("recent.daily.promote.demo-daily-own-1", timeout: 4) {
+        let promote = app.scrollRecent(to: "recent.daily.promote.demo-daily-own-1")
+        if promote.exists {
             promote.click()
             if find("daily.promote.sheet", timeout: 4) != nil {
                 settle(0.6)

@@ -70,7 +70,7 @@ public final class InMemorySyncServer {
         stored[Self.slot(type, recordName)]?.record
     }
 
-    fileprivate func read(_ name: String) -> (record: SyncRecord, fields: Data)? {
+    func read(_ name: String) -> (record: SyncRecord, fields: Data)? {
         stored[name].map { ($0.record, Self.systemFields($0.tag)) }
     }
 
