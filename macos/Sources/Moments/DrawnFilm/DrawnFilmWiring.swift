@@ -54,7 +54,9 @@ extension DrawnFilmPlayer.Reel {
         let kept: Kept? = await Task.detached(priority: .userInitiated) { () -> Kept? in
             guard let making = shelf.shown(for: chapterID) else { return nil }
             let folder = DrawnFilmFolder(url: shelf.folder(chapterID: chapterID, filmID: making.filmID))
-            guard let opened = try? folder.open() else { return nil }
+            guard var opened = try? folder.open() else { return nil }
+            // Nothing more comes to a film that was finished once: a shot that is damaged is passed over, not waited for.
+            if making.finishedAt != nil { opened.film.state = .done }
             var codes: [String: String] = [:]
             // Without the figures no shot can be drawn; they all wait for them.
             let isCastLost: Bool = opened.faults.contains { $0.segment == "cast" }

@@ -75,6 +75,32 @@ final class DrawnFilmWiringTests: XCTestCase {
         XCTAssertEqual(seconds, player.timeline.seconds, accuracy: 0.1)
     }
 
+    /// Its code can be damaged later, when nobody is drawing any more.
+    func testAFinishedFilmPassesOverADamagedShot() async throws {
+        let shelf = DrawnFilmShelf(library: library)
+        let third = "\n//# shot {\"name\":\"Three\",\"start\":1.2,\"end\":1.8}\nsky('#88bbee', '#ffffff');"
+        let maker: DrawnFilmMaker = DrawnFilmTrial.maker(answer: answer + third, photos: ["photo-1"], shelf: shelf, pace: .zero)
+        maker.start("chapter")
+        try await until("it is drawn", 120) { maker.status(for: "chapter").phase == .done }
+        let making = try XCTUnwrap(shelf.shown(for: "chapter"))
+        let folder: URL = shelf.folder(chapterID: "chapter", filmID: making.filmID)
+        let names: [String] = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        for name in names where name.hasPrefix("seg-s02") {
+            try Data("broken".utf8).write(to: folder.appendingPathComponent(name))
+        }
+
+        let desk = DrawnFilmDesk()
+        desk.open(maker: maker, shelf: shelf, container: container)
+        let player = try XCTUnwrap(desk.screening?("chapter").player as? DrawnFilmPlayer)
+        defer { player.close() }
+        await player.refresh()
+        XCTAssertEqual(player.timeline.spans.map(\.segment.id), ["s01", "s03"])
+        player.play()
+        try await until("it plays to the end", 60) { !player.isPlaying }
+        XCTAssertEqual(player.time, 1.2, accuracy: 0.01)
+        XCTAssertFalse(player.isWaiting)
+    }
+
     private func until(_ what: String, _ seconds: Int, _ isTrue: () -> Bool) async throws {
         for _ in 0..<(seconds * 10) {
             if isTrue() { return }
