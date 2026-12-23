@@ -117,9 +117,9 @@ enum DrawnFilmLook {
 
     用法（s 是人的缩放，位移也要乘 s）：
     - 站：person(x, y, s, A, {})；跑：{ run: t * 11, go: 1 }，起步停步时 go 在 0 和 1 之间慢慢变
-    - 举手：{ arms: [[-2.15, -BEND], [2.15, BEND]], aw: k }，k 从 0 到 1；arms 是两只手臂的 [肩, 肘] 角度，0 朝下，aw 是用它几成
+    - 举手：{ arms: [[-2.15, -BEND], [2.15, BEND]], aw: k }，k 从 0 到 1；arms 是两只手臂的 [肩, 肘] 角度，0 朝下，会再乘 AMT，所以要先把真实角度除以 0.7；legs 和 tilt 就是真实角度；aw 是用它几成
     - 跳：const [air, give] = jump(t * 14); person(x, y - air * 7 * s, s, A, { knee: give })
-    - 往后坐倒，f 从 0 到 1：person(x - 36 * f * s, y, s, A, { down: f, tilt: -1.02 * f, arms: [[2.2, .4], [2.6, .3]], aw: f, legs: [[1.3, -.05], [1.88, .35]] })；往前扑倒：x 加，tilt 取正，再加 face: -1, legs: [[-1.35, .1], [-1.4, .53]]
+    - 往后坐倒，f 从 0 到 1：person(x - 36 * f * s, y, s, A, { down: f, tilt: -1.02 * f, arms: [[2.2, .4], [2.6, .3]], aw: f, legs: [[1.3, -.05], [1.88, .35]] })；往前扑倒：x 加，tilt 取正，再加 face: -1, legs: [[-1.35, .1], [-1.4, .53]]。这是朝右的写法，d 为 -1 时 x 的位移和 tilt 都反号
     - 坐在地上：{ down: 1 }；笑：mouth 从 0 到 1；眯眼：happy: true；看哪边：look 从 -1 到 1；抬头：up 从 0 到 1；风：wind 从 0 到 1，只吹头发和围巾
     """
 }
