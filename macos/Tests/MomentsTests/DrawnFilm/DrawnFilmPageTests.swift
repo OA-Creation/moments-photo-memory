@@ -45,6 +45,19 @@ final class DrawnFilmPageTests: XCTestCase {
         XCTAssertEqual(player.time, 3, accuracy: 0.001, "s02 was named last but comes first in the film")
     }
 
+    func testItIsNotPlayingBeforeThereIsAPicture() {
+        let (page, _, player) = open(.done)
+        player.hasPicture = false
+        player.play()
+        XCTAssertTrue(page.isOpening)
+        XCTAssertFalse(page.isPlaying)
+        page.togglePlaying()
+        XCTAssertTrue(player.isPlaying, "the button does nothing yet")
+        player.hasPicture = true
+        XCTAssertFalse(page.isOpening)
+        XCTAssertTrue(page.isPlaying)
+    }
+
     func testReducedMotionNeverStartsPlayingByItself() {
         let (page, _, player) = open(.done)
         page.appear(reduceMotion: true)
@@ -229,6 +242,7 @@ final class DrawnFilmPageTests: XCTestCase {
         var time: Double = 0
         var isPlaying = false
         var isWaiting = false
+        var hasPicture = true
         var failsToSave = false
         /// Keeps the video from getting ready.
         var holdsVideo = false

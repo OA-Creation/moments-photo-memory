@@ -14,17 +14,40 @@ enum DrawnFilmTrial {
     static func openDeskIfAsked(container: ModelContainer, thumbnails: ThumbnailCache = .shared) {
         guard let path = UserDefaults.standard.string(forKey: "MomentsDrawnFilmTrial"),
               let answer = try? String(contentsOfFile: path, encoding: .utf8) else { return }
-        let items: [MediaItem] = (try? container.mainContext.fetch(FetchDescriptor<MediaItem>())) ?? []
-        let photos: [String] = items.filter { $0.kind != .video && $0.deletedAt == nil }.map(\.id).sorted()
         let shelf = DrawnFilmShelf(library: FileManager.default.temporaryDirectory.appendingPathComponent("DrawnFilmTrial", isDirectory: true))
-        DrawnFilmDesk.shared.open(maker: maker(answer: answer, photos: photos, shelf: shelf, pace: .milliseconds(150)), shelf: shelf, container: container, thumbnails: thumbnails)
+        let maker: DrawnFilmMaker = maker(answer: answer, shelf: shelf, pace: .milliseconds(150)) { (chapterID: String) in try await read(chapterID, container: container) }
+        DrawnFilmDesk.shared.open(maker: maker, shelf: shelf, container: container, thumbnails: thumbnails)
+    }
+
+    /// What a real AI would get of the chapter, so that the page before the
+    /// start counts the same, but with a dot for each picture.
+    private static func read(_ chapterID: String, container: ModelContainer) async throws -> DrawnFilmDrawing.Material {
+        guard let trip: TimelineTrip = try DrawnFilmWorkshop.trip(chapterID, container: container) else { throw CocoaError(.fileNoSuchFile) }
+        let isShared: Bool = DrawnFilmWorkshop.isCertainlyShared(chapterID, sharing: SharingController.current)
+        return material(try DrawnFilmGathering.chapter(trip, isShared: isShared, container: container).source)
+    }
+
+    static func maker(answer: String, photos: [String], shelf: DrawnFilmShelf, pace: Duration) -> DrawnFilmMaker {
+        let source = DrawnFilmSource(title: "Trial", isShared: false, photos: photos.map { DrawnFilmSource.Photo(id: $0, dayKey: "2026-01-02") })
+        let given: DrawnFilmDrawing.Material = material(source)
+        return maker(answer: answer, shelf: shelf, pace: pace) { _ in given }
     }
 
     /// - Parameter pace: between two pieces of 1,000 letters.
-    static func maker(answer: String, photos: [String], shelf: DrawnFilmShelf, pace: Duration) -> DrawnFilmMaker {
-        let given: DrawnFilmDrawing.Material = material(photos)
-        let tools = DrawnFilmDrawing.Tools(
-            gather: { _ in given },
+    private static func maker(
+        answer: String, shelf: DrawnFilmShelf, pace: Duration, given: @escaping @MainActor @Sendable (String) async throws -> DrawnFilmDrawing.Material
+    ) -> DrawnFilmMaker {
+        let app = DrawnFilmMaker.App(
+            endpoint: { AIEndpoint.anthropic(apiKey: "", model: "trial") }, packet: { chapterID in try? await given(chapterID).packet },
+            tools: { chapterID, _ in tools(answer: answer, pace: pace) { try await given(chapterID) } },
+            ended: { _, _ in }, defaults: UserDefaults(suiteName: "moments.drawnFilmTrial") ?? .standard
+        )
+        return DrawnFilmMaker(shelf: shelf, app: app)
+    }
+
+    private static func tools(answer: String, pace: Duration, given: @escaping @MainActor @Sendable () async throws -> DrawnFilmDrawing.Material) -> DrawnFilmDrawing.Tools {
+        DrawnFilmDrawing.Tools(
+            gather: { _ in try await given() },
             ask: { request, _, text in
                 guard !request.turns.contains(where: \.isModel) else {
                     try text("可以。")
@@ -41,19 +64,20 @@ enum DrawnFilmTrial {
             look: { ids, film, folder in try await look(at: ids, of: film, in: folder) },
             changed: { _, _ in }
         )
-        let app = DrawnFilmMaker.App(
-            endpoint: { AIEndpoint.anthropic(apiKey: "", model: "trial") }, packet: { _ in given.packet }, tools: { _, _ in tools },
-            ended: { _, _ in }, defaults: UserDefaults(suiteName: "moments.drawnFilmTrial") ?? .standard
-        )
-        return DrawnFilmMaker(shelf: shelf, app: app)
     }
 
-    private static func material(_ photos: [String]) -> DrawnFilmDrawing.Material {
-        let source = DrawnFilmSource(title: "Trial", isShared: false, photos: photos.prefix(DrawnFilmPacket.photoLimit).map { DrawnFilmSource.Photo(id: $0, dayKey: "2026-01-02") })
-        let packet = DrawnFilmPacket.make(source)
+    private static func material(_ source: DrawnFilmSource) -> DrawnFilmDrawing.Material {
+        var packet = DrawnFilmPacket.make(source)
         // The smallest thing that counts as a JPEG: nobody looks at it.
         let dot = DrawnFilmPicture(cleaning: Data([0xFF, 0xD8, 0xFF, 0xC0, 0, 8, 8, 0, 1, 0, 1, 0, 0xFF, 0xDA, 0, 2, 1, 0xFF, 0xD9]))
-        return DrawnFilmDrawing.Material(packet: packet, pictures: packet.photoIDs.compactMapValues { _ in dot })
+        let pictures: [String: DrawnFilmPicture] = packet.photoIDs.compactMapValues { _ in dot }
+        // The film was written for a chapter with more photos than a synthetic
+        // one may have: the rest of its names stand for the same photos again.
+        let own: [String] = packet.facts.photos.compactMap { packet.photoIDs[$0.code] }
+        if !own.isEmpty {
+            for index in own.count..<max(own.count, DrawnFilmPacket.photoLimit) { packet.photoIDs["p\(index + 1)"] = own[index % own.count] }
+        }
+        return DrawnFilmDrawing.Material(packet: packet, pictures: pictures)
     }
 
     private static func look(at ids: [String], of film: DrawnFilm, in folder: DrawnFilmFolder) async throws -> (faults: [DrawnFilmFault], pictures: [DrawnFilmPicture]) {
@@ -68,6 +92,8 @@ enum DrawnFilmTrial {
         for shot in shots {
             try Task.checkCancellation()
             if let fault = await stage.check(shot: shot.id).fault {
+                // Debug only, and about a text from a file: the whole reason, for whoever watches the trial.
+                print("drawn film trial: \(shot.id) \(fault.code.rawValue) \(fault.detail)") // design-allow: log the diagnostics keep only an error's code
                 faults.append(fault)
             } else if pictures.isEmpty {
                 let jpeg: Data = try await stage.still(shot: shot.id, at: (shot.start + shot.end) / 2, width: 512, style: film.style.base, blanks: true)

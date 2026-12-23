@@ -113,6 +113,8 @@ public protocol DrawnFilmPlaying: AnyObject {
     var isPlaying: Bool { get }
     /// Playback reached a part that is not drawn yet.
     var isWaiting: Bool { get }
+    /// There is a picture to look at; opening one takes a moment.
+    var hasPicture: Bool { get }
     /// The picture could not be opened; playing again tries again.
     var cannotShow: Bool { get }
     func play()
@@ -124,6 +126,7 @@ public protocol DrawnFilmPlaying: AnyObject {
 }
 
 extension DrawnFilmPlaying {
+    public var hasPicture: Bool { true }
     public var cannotShow: Bool { false }
 }
 #endif

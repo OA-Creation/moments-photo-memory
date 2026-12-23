@@ -118,7 +118,10 @@ final class DrawnFilmPage {
     }
 
     var time: Double { player.time }
-    var isPlaying: Bool { player.isPlaying }
+    /// Not before there is a picture that moves.
+    var isPlaying: Bool { player.isPlaying && player.hasPicture }
+    /// Something can be played, but its picture is not there yet.
+    var isOpening: Bool { canPlay && !player.hasPicture && !player.cannotShow }
     var isWaiting: Bool { player.isWaiting }
     var cannotShow: Bool { player.cannotShow }
     var canPlay: Bool { (screen?.readyCount ?? 0) > 0 }
@@ -214,7 +217,7 @@ final class DrawnFilmPage {
     }
 
     func togglePlaying() {
-        guard canPlay else { return }
+        guard canPlay, !isOpening else { return }
         if player.isPlaying { player.pause() } else { player.play() }
     }
 

@@ -73,6 +73,8 @@ const hex = c => '#' + (c >>> 8).toString(16).padStart(6, '0'), rgb = h => [1, 3
 const mix = (a, b, k) => { const p = rgb(a), q = rgb(b); return '#' + p.map((v, i) => Math.round(v + (q[i] - v) * k).toString(16).padStart(2, '0')).join(''); };
 const css = (h, c) => h + (c & 255).toString(16).padStart(2, '0');
 function draw(canvas, { steps, words }, t, style, blanks) {
+  // A small picture gets fewer, so that they can be seen there too.
+  const across = canvas.width > 240 ? 192 : 72; if (low.width !== across) { low.width = across; low.height = across * 9 / 16; }
   const c = canvas.getContext('2d'), pixel = style === 'pixel', chalk = style === 'chalk', paper = style === 'paper', to = pixel ? low : canvas, g = to.getContext('2d'), rate = to.width / W;
   // Whatever a frame before left behind goes with the size.
   g.reset(); if (pixel) c.reset();
