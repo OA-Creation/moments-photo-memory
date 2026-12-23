@@ -11,7 +11,7 @@ final class DrawnFilmPageTests: XCTestCase {
     private func open(_ scene: DrawnFilmStandIn.Scene) -> (DrawnFilmPage, DrawnFilmStandIn, Player) {
         let maker = DrawnFilmStandIn(scene)
         let player = Player()
-        let page = DrawnFilmPage(chapterID: id, maker: maker, screening: .init(player: player, picture: AnyView(EmptyView())))
+        let page = DrawnFilmPage(chapterID: id, maker: maker, screening: .init(player: player, picture: AnyView(EmptyView())), opening: .zero)
         return (page, maker, player)
     }
 
@@ -93,9 +93,63 @@ final class DrawnFilmPageTests: XCTestCase {
         player.holdsVideo = false
         let file: URL = try await handout(of: page)
         page.leave()
+        XCTAssertNil(page.handout)
+        page.handedOut(true)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "the page closed before anyone chose")
+        page.appear(reduceMotion: true)
+        _ = try await handout(of: page)
+        page.handedOut(nil)
         await task.value
-        XCTAssertEqual(page.saving, .idle, "closing the page while it is offered must not leave the button stuck")
+        XCTAssertEqual(page.saving, .idle, "offering it again must not leave the button stuck")
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// Saves, closes the page, and lets the video get ready behind it.
+    private func saveBehindAClosedPage(_ page: DrawnFilmPage, _ player: Player) async throws -> Task<Void, Never> {
+        page.appear(reduceMotion: true)
+        player.holdsVideo = true
+        let task: Task<Void, Never> = try XCTUnwrap(page.save(title: "A"))
+        for _ in 0..<1_000 where player.videos == 0 { await Task.yield() }
+        page.leave()
+        player.holdsVideo = false
+        for _ in 0..<1_000 { await Task.yield() }
+        XCTAssertNotNil(player.file)
+        XCTAssertNil(page.handout, "nobody is there to take it")
+        return task
+    }
+
+    func testAVideoReadyBehindAClosedPageIsOfferedAtTheNextOpening() async throws {
+        let (page, _, player) = open(.done)
+        let task: Task<Void, Never> = try await saveBehindAClosedPage(page, player)
+        XCTAssertTrue(page.isSaving)
+        page.appear(reduceMotion: true)
+        let file: URL = try await handout(of: page)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        page.handedOut(true)
+        await task.value
+        XCTAssertEqual(page.saving, .saved)
+    }
+
+    func testAChangeDropsAVideoThatWaitedBehindAClosedPage() async throws {
+        try? FileManager.default.removeItem(at: DrawnFilmPage.videoFolder)
+        let (page, _, player) = open(.done)
+        let task: Task<Void, Never> = try await saveBehindAClosedPage(page, player)
+        page.setStyle("pixel")
+        await task.value
+        page.appear(reduceMotion: true)
+        for _ in 0..<1_000 { await Task.yield() }
+        XCTAssertNil(page.handout)
+        XCTAssertEqual(page.saving, .idle)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: DrawnFilmPage.videoFolder.path), [], "no file stays behind")
+    }
+
+    func testClosingOneOfTwoWindowsStillOffersTheVideoInTheOther() async throws {
+        let (page, _, _) = open(.done)
+        page.appear(reduceMotion: true)
+        page.appear(reduceMotion: true)
+        page.leave()
+        _ = try await save(page, kept: true)
+        XCTAssertEqual(page.saving, .saved)
     }
 
     func testAChangeDropsTheVideoOfTheOldFilm() async throws {
@@ -146,6 +200,7 @@ final class DrawnFilmPageTests: XCTestCase {
         /// Keeps the video from getting ready.
         var holdsVideo = false
         var videos = 0
+        var file: URL?
         func play() { isPlaying = true }
         func pause() { isPlaying = false }
         func seek(to time: Double) { self.time = time }
@@ -156,6 +211,7 @@ final class DrawnFilmPageTests: XCTestCase {
             if failsToSave { throw CocoaError(.fileWriteOutOfSpace) }
             let file: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).mp4")
             try Data().write(to: file)
+            self.file = file
             return file
         }
     }
