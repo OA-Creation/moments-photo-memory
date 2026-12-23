@@ -34,6 +34,14 @@ final class DrawnFilmBriefTests: XCTestCase {
         XCTAssertEqual(DrawnFilmBrief.blot(code, told: quoted, now: []), "say('…'); say('…'); say('…'); say('…'); noise(); // 画一座山")
     }
 
+    /// The page puts on outline, paper and the slight shake; a film moves and rests.
+    func testTheRulesLeaveOutlineAndPaperToThePage() {
+        let rules = DrawnFilmBrief.rules(photoWay: 0)
+        XCTAssertTrue(rules.contains("有动有停") && rules.contains("都由播放的程序加在每个形状上"))
+        XCTAssertFalse(rules.contains("不要让人站着不动") || rules.contains("镜头也在动"))
+        XCTAssertFalse(rules.contains("{照片办法}"))
+    }
+
     func testTheWayPhotosComeInChangesFromFilmToFilm() {
         var films: [DrawnFilmShelf.Making] = []
         for index in DrawnFilmLook.photoWays.indices {
