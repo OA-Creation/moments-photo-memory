@@ -55,6 +55,7 @@ struct CalendarBrowseView: View {
                     // In the middle: aimed at the lower edge, December ended up
                     // 47 points below it. The first and last rows stop at the page's ends.
                     onYear: { yearPosition = ScrollPosition(id: monthSummary.id, anchor: .center) },
+                    onTurn: { showingYearOverview = $0 },
                     month: { monthBrowseContent }, year: { yearOverviewContent }
                 )
             }
@@ -163,6 +164,7 @@ struct CalendarBrowseView: View {
             accentPill(String(localized: "Through the Year", table: "MainWindow"), trailingChevron: true, id: "calendar.year.open") {
                 showingYearOverview = true
             }
+            .calendarZoomFrame(.toYear, in: zoomFrames)
         }
     }
 
@@ -288,6 +290,7 @@ struct CalendarBrowseView: View {
                     ) {
                         showingYearOverview = false
                     }
+                    .calendarZoomFrame(.toMonth, in: zoomFrames)
                     navPill(String(activeMonth.year + 1), icon: "chevron.right", leading: false, id: "calendar.year.next") {
                         if let next = CalendarYearMonth(year: activeMonth.year + 1, month: activeMonth.month) { jumpToMonth(next) }
                     }
