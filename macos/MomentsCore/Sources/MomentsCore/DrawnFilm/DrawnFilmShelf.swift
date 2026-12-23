@@ -168,6 +168,53 @@ public struct DrawnFilmShelf: Sendable {
         }
     }
 
+    /// Lets go of the films of chapters that have been gone for `retention`.
+    /// A chapter can come back until then: its deletion undone, a library
+    /// fetched again. So the first time one is missed only the day is kept,
+    /// and a chapter that is there again starts anew. Nobody looked between
+    /// two calls, so the time from one to the next counts for `longestGap` at
+    /// most: a library that was half fetched a month ago removes nothing.
+    /// - Parameter present: every chapter of the library. None at all is a
+    ///   library that is not there yet, and says nothing.
+    /// - Returns: the chapters whose films were removed.
+    @discardableResult
+    public func removeFilms(ofChaptersNotIn present: Set<String>, goneFor retention: TimeInterval, now: Date) -> [String] {
+        guard !present.isEmpty else { return [] }
+        struct Head: Decodable { var chapterID: String }
+        let kept: Set<String> = Set(Self.filmFolders(in: root).compactMap { film in
+            (try? Data(contentsOf: film.url.appendingPathComponent("making.json"))).flatMap { try? JSONDecoder().decode(Head.self, from: $0) }?.chapterID
+        })
+        let file = root.appendingPathComponent(Self.missedName)
+        let before: [String: Missed] = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: Missed].self, from: $0) } ?? [:]
+        var missed: [String: Missed] = [:]
+        var removed: [String] = []
+        for chapterID in kept.subtracting(present).sorted() {
+            var gone: Missed = before[chapterID] ?? Missed(seconds: 0, seen: now)
+            // Nothing for a clock that was ahead the last time.
+            gone.seconds += min(max(0, now.timeIntervalSince(gone.seen)), Self.longestGap)
+            gone.seen = now
+            if gone.seconds >= retention {
+                removeAll(of: chapterID)
+                removed.append(chapterID)
+            } else {
+                missed[chapterID] = gone
+            }
+        }
+        if missed != before { try? JSONEncoder().encode(missed).write(to: file, options: .atomic) }
+        return removed
+    }
+
+    private static let longestGap: TimeInterval = 3 * 86_400
+
+    /// How long a chapter has been gone, and when that was last looked at.
+    private struct Missed: Codable, Equatable {
+        var seconds: TimeInterval
+        var seen: Date
+    }
+
+    /// The chapters with films that are gone. No film, so no backup takes it.
+    private static let missedName = ".missed.json"
+
     /// Removes one film: one stopped before it had a single segment.
     public func remove(_ making: Making) {
         try? FileManager.default.removeItem(at: folder(chapterID: making.chapterID, filmID: making.filmID))
