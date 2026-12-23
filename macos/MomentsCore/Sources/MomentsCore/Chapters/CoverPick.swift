@@ -203,6 +203,52 @@ public enum CoverCrop {
         let y = max(0.18, box.y + box.height * 0.35)
         return CoverFocus(x: x, y: y)
     }
+
+    /// Whether filling `boxSize` hides enough of the photo for the choice of
+    /// what stays visible to matter.
+    public static func hidesPart(imageSize: Size, boxSize: Size) -> Bool {
+        let shown = visibleNormalizedRect(imageSize: imageSize, boxSize: boxSize, focus: CoverFocus(x: 0.5, y: 0.5))
+        return min(shown.width, shown.height) < 0.99
+    }
+
+    /// Where to anchor a photo that fills `boxSize` so that whole heads stay
+    /// in the picture: every face when they fit together, else the largest
+    /// ones that do. `faces` are normalized top-left-origin boxes; nil when
+    /// there are none.
+    public static func focus(keeping faces: [Rect], imageSize: Size, boxSize: Size) -> CoverFocus? {
+        let shown = visibleNormalizedRect(imageSize: imageSize, boxSize: boxSize, focus: CoverFocus(x: 0.5, y: 0.5))
+        func union(_ a: Rect, _ b: Rect) -> Rect {
+            let x = min(a.x, b.x), y = min(a.y, b.y)
+            return Rect(x: x, y: y, width: max(a.maxX, b.maxX) - x, height: max(a.maxY, b.maxY) - y)
+        }
+        /// A detected face ends at the brows: add the hair, ears and chin.
+        func head(_ face: Rect) -> Rect {
+            let x = max(0, face.x - face.width * 0.15), y = max(0, face.y - face.height * 0.4)
+            return Rect(x: x, y: y, width: min(1, face.maxX + face.width * 0.15) - x, height: min(1, face.maxY + face.height * 0.1) - y)
+        }
+        let largest = faces.sorted { $0.width * $0.height > $1.width * $1.height }
+        guard let first = largest.first else { return nil }
+        // The faces themselves decide who fits; hair and chin come along
+        // where there is room. The three largest draw the eye, as on a cover.
+        var subject = first, kept = first, heads = head(first), subjects = 1
+        for face in largest.dropFirst() {
+            let wider = union(kept, face)
+            guard wider.width <= shown.width, wider.height <= shown.height else { continue }
+            kept = wider
+            heads = union(heads, head(face))
+            if subjects < 3 { subject = union(subject, face); subjects += 1 }
+        }
+        var focus = faceFocus(unionTopLeftBox: subject)
+        let across = heads.width <= shown.width ? heads : kept
+        let down = heads.height <= shown.height ? heads : kept
+        if across.width <= shown.width {
+            focus.x = min(max(focus.x, across.maxX - shown.width / 2), across.x + shown.width / 2)
+        }
+        if down.height <= shown.height {
+            focus.y = min(max(focus.y, down.maxY - shown.height / 2), down.y + shown.height / 2)
+        }
+        return focus
+    }
 }
 
 public enum CoverRanking {

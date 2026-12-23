@@ -338,6 +338,74 @@ final class ImportCacheAndPredicateLookupTests: XCTestCase {
         XCTAssertNil(afterRestore["del-stay"]?.deletedAt)
     }
 
+    /// What only this Mac knows about a photo (its Photos identifier, whether
+    /// Photos still has it) is not synced, so it must not make the photo look
+    /// changed later than an edit on another device. Going to Recently
+    /// Deleted and coming back are synced, and do count as changes.
+    func testOnlySyncedChangesFromPhotosCountAsAChangeOfThePhoto() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        self.container = container
+        let context = container.mainContext
+        let before = Date(timeIntervalSince1970: 1_700_000_000)
+        let later = Date(timeIntervalSince1970: 1_700_000_500)
+        let prefix = "synthetic-stamp-\(UUID().uuidString)"
+        defer { PhotosDeletedWithPhotos.remove(["\(prefix)-trashed"]) }
+
+        let names: [String] = ["relinked", "missing", "found", "marked", "cleared", "imported", "rebound", "words", "trashed"]
+        for name in names {
+            let item = MediaItem(
+                id: name,
+                source: .photos,
+                photosLocalIdentifier: name == "rebound" ? nil : "\(prefix)-\(name)",
+                photosAssetMissing: name == "found" || name == "cleared"
+            )
+            item.updatedAt = before
+            context.insert(item)
+            if name == "words" { context.insert(Memory(text: "Keep me", mediaItem: item)) }
+        }
+        try context.save()
+
+        func photo(_ id: String) throws -> MediaItem {
+            let items: [MediaItem] = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+            return try XCTUnwrap(items.first { (item: MediaItem) -> Bool in item.id == id })
+        }
+
+        let plan = PhotosLibraryReconciliation.Plan(
+            relinked: ["relinked": "\(prefix)-new"], newlyMissing: ["missing"], foundAgain: ["found"]
+        )
+        XCTAssertTrue(try PhotosLibraryStore.apply(plan, in: container))
+        XCTAssertEqual(try PhotosLibraryStore.markMissing(localIdentifiers: ["\(prefix)-marked"], in: container), 1)
+        XCTAssertEqual(try PhotosLibraryStore.clearMissing(localIdentifiers: ["\(prefix)-cleared"], in: container), ["\(prefix)-cleared"])
+        let importer = makeImporter(source: CachingSyntheticPhotosSource(assets: []))
+        XCTAssertEqual(try importer.markMissing(localIdentifiers: ["\(prefix)-imported"], in: container), 1)
+        XCTAssertEqual(try PhotosLibraryStore.rebindSyncedPhotos(["rebound": "\(prefix)-rebound"], in: container), ["rebound"])
+        let trashed = try PhotosLibraryStore.followDeletions(
+            localIdentifiers: ["\(prefix)-words", "\(prefix)-trashed"], in: container, now: later
+        )
+        XCTAssertEqual(trashed, ["\(prefix)-trashed"])
+
+        XCTAssertEqual(try photo("relinked").photosLocalIdentifier, "\(prefix)-new")
+        XCTAssertEqual(try photo("rebound").photosLocalIdentifier, "\(prefix)-rebound")
+        for name in ["missing", "marked", "imported", "words"] {
+            XCTAssertEqual(try photo(name).photosAssetMissing, true, name)
+        }
+        for name in ["found", "cleared"] {
+            XCTAssertEqual(try photo(name).photosAssetMissing, false, name)
+        }
+        for name in names where name != "trashed" {
+            XCTAssertEqual(try photo(name).updatedAt, before, name)
+        }
+        XCTAssertEqual(try photo("trashed").updatedAt, later)
+
+        let latest = later.addingTimeInterval(500)
+        XCTAssertEqual(
+            try PhotosLibraryStore.followRestores(localIdentifiers: ["\(prefix)-trashed"], in: container, now: latest),
+            ["\(prefix)-trashed"]
+        )
+        XCTAssertNil(try photo("trashed").deletedAt)
+        XCTAssertEqual(try photo("trashed").updatedAt, latest)
+    }
+
     // MARK: - Opt-in Before vs After Benchmark (K2 & K3)
 
     /// Measures K2 (cached PHAsset handles & resident footprint) and K3 (old
