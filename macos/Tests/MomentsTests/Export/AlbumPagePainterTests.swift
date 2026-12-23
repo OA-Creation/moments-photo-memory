@@ -100,4 +100,17 @@ final class AlbumPagePainterTests: XCTestCase {
         XCTAssertNil(PageTurnKeys.step(keyCode: 124, modifiers: own, responder: NSTextView()))
         XCTAssertNil(PageTurnKeys.step(keyCode: 124, modifiers: own, responder: NSSegmentedControl()))
     }
+
+    /// The whole book is shown unless someone switches it off, also when the
+    /// switch comes as text from the command line.
+    func testTheWholeBookIsOnUnlessSwitchedOff() throws {
+        let suite = "AlbumPreviewFlag.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(AlbumPreviewFlag.isEnabled(in: defaults))
+        defaults.set("NO", forKey: AlbumPreviewFlag.defaultsKey)
+        XCTAssertFalse(AlbumPreviewFlag.isEnabled(in: defaults))
+        defaults.set("YES", forKey: AlbumPreviewFlag.defaultsKey)
+        XCTAssertTrue(AlbumPreviewFlag.isEnabled(in: defaults))
+    }
 }

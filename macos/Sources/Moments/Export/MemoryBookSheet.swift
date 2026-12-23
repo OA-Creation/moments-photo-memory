@@ -404,6 +404,7 @@ struct MemoryBookSheet: View {
                         Text(String(localized: "Names")).font(.callout).foregroundStyle(Paper.ink)
                         myNameField
                         partnerNameField
+                        namesNote
                     }
                     .padding(.horizontal, 14).padding(.vertical, 10)
                 } else {
@@ -553,12 +554,16 @@ struct MemoryBookSheet: View {
                     changeNames
                 }
             }
-            Text(String(localized: "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too."))
-                .font(.caption)
-                .foregroundStyle(Paper.muted)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("memoryBook.namesNote")
+            namesNote
         }
+    }
+
+    private var namesNote: some View {
+        Text(String(localized: "Each memory in the book shows who wrote it. Change the names once and “Save Memories as Text” uses them too."))
+            .font(.caption)
+            .foregroundStyle(Paper.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("memoryBook.namesNote")
     }
 
     /// One thing worth knowing before exporting, if any.

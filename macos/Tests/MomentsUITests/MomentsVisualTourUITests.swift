@@ -642,6 +642,7 @@ final class MomentsVisualTourUITests: XCTestCase {
             escape()
             if openMenuItem(more, identifier: "trips.exportBook", title: "Make a Memory Book…") {
                 if find("memoryBook.sheet") != nil {
+                    _ = find("recapPDF.nextPage", timeout: 20)
                     settle(1.5)
                     shot("09", "做成回忆册")
                 } else {
@@ -680,6 +681,7 @@ final class MomentsVisualTourUITests: XCTestCase {
                 if find("recapPDF.checked", timeout: 20) != nil {
                     settle(0.8)
                     shot("13", "年度回忆册：挑照片")
+                    tourTheYearBook()
                 } else {
                     missing("13", "年度回忆册：挑照片", "没有显示自动挑选的照片")
                 }
@@ -711,6 +713,27 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("11", "年度回顾", "篇章顶栏没有「书架 | 回顾」切换")
         }
         finish()
+    }
+
+    /// The year's whole book, then one of its pages in the right column.
+    private func tourTheYearBook() {
+        find("recapPDF.next", timeout: 3)?.click()
+        guard let next = find("recapPDF.nextPage", timeout: 20) else {
+            missing("14", "年度回忆册：翻整本", "没有排出整本")
+            missing("15", "年度回忆册：改一页", "没有排出整本")
+            return
+        }
+        next.click()
+        next.click()
+        settle(1.0)
+        shot("14", "年度回忆册：翻整本")
+        find("recapPDF.page", timeout: 4)?.click()
+        if find("recapPDF.restorePage", timeout: 8) != nil {
+            settle(0.8)
+            shot("15", "年度回忆册：改一页")
+        } else {
+            missing("15", "年度回忆册：改一页", "点一页，右边没有换成这一页")
+        }
     }
 
     /// The question about what some days were, from its banner.
