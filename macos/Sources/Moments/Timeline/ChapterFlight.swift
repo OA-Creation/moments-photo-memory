@@ -542,6 +542,9 @@ final class ChapterFlight {
             isTurned.toggle()
             Self.note("open:turned \(Int((current(tripID).progress * 100).rounded()))")
             expireLater()
+            // It leaves now: nothing may bring it back to full size any more.
+            arrival?.cancel()
+            arriving = nil
             play(tripID, to: 0, step: .close)
             left.insert(tripID)
             withAnimation(Self.lingering(.close), change)
@@ -855,7 +858,7 @@ final class ChapterFlight {
         arriving = nil
         if let shot {
             // Open again, or never on its way: the page stays or closes plainly.
-            if heading == .open || closesPlainly != nil {
+            if heading == .open || self.closesPlainly != nil {
                 left.remove(shot.tripID)
             } else {
                 left.insert(shot.tripID)

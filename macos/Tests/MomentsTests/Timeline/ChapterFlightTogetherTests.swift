@@ -187,6 +187,35 @@ final class ChapterFlightTogetherTests: XCTestCase {
         XCTAssertTrue(takesClicks(tripID), "The page opened again takes no clicks")
         try checkAtRest(tripID, "once it takes clicks again")
 
+        // Back, opened again on the way, and Back once more: it stays out of
+        // sight until SwiftUI has taken it away.
+        close()
+        _ = watch(flight, in: window, until: { (flight.shownPageScale(self.tripID) ?? 1) < 0.8 })
+        open()
+        tick(window)
+        close()
+        XCTAssertTrue(flight.isClosing(tripID), "The page opened again did not turn back")
+        var showsWhole: Bool = false
+        func lookForWholePage() {
+            guard let page: NSScrollView = flight.pageScrollView(of: tripID), page.window != nil else { return }
+            if page.layer?.mask == nil { showsWhole = true }
+        }
+        pump(window, seconds: 1.4, until: {
+            lookForWholePage()
+            return flight.shot == nil
+        })
+        XCTAssertNil(flight.shot, "The page did not go back into its card")
+        pump(window, seconds: 0.4, until: {
+            lookForWholePage()
+            return false
+        })
+        XCTAssertFalse(showsWhole, "The page lay over the shelf at full size after turning back twice")
+        XCTAssertNil(shelf.openTripID)
+        open()
+        pump(window, seconds: 1.4, until: { flight.shot == nil })
+        pump(window, seconds: 0.1)
+        try checkAtRest(tripID, "after turning back twice")
+
         // Another chapter's card clicked while this one closes.
         close()
         _ = watch(flight, in: window, until: { (flight.shownPageScale(self.tripID) ?? 1) < 0.8 })
