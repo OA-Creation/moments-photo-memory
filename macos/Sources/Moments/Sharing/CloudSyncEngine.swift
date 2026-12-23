@@ -3898,7 +3898,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
         }
         if saved, !fetchedOwnerSharedTrips.isEmpty { onOwnerSharedTripsFetched?(fetchedOwnerSharedTrips) }
-        if saved, touchedOwnerSharingScope { onOwnerSharingScopeChanged?() }
+        if touchedOwnerSharingScope {
+            // What is shared is decided anew first; the next pass sends.
+            ownZoneRead.readsAtPassStart = nil
+            if saved { onOwnerSharingScopeChanged?() }
+        }
         if saved, !unsharedPartnerTripIDs.isEmpty {
             if let handler = onPartnerTripsUnshared {
                 handler(unsharedPartnerTripIDs)
