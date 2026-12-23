@@ -112,7 +112,7 @@ final class PhoneCapsuleSyncTests: XCTestCase {
                 onLocalSave: { writer.saved($0, deleted: $1) }
             )
             let letters = actions.rituals
-            let letter = try XCTUnwrap(letters.sealCapsule(editingID: nil, title: "Title", text: "Sealed",
+            let letter = try XCTUnwrap(letters.sealCapsule(editingID: nil, title: "Title", text: "Sealed", tripID: "walk",
                 unlockDay: due, now: now, calendar: calendar, policy: .default))
             let key = SyncRecordKey(.timeCapsule, letter.id)
             XCTAssertTrue(sender.pending.hasPendingSave(key))
@@ -130,26 +130,31 @@ final class PhoneCapsuleSyncTests: XCTestCase {
             if space == .shared {
                 let sealed = try XCTUnwrap(reader.load(now: now, calendar: calendar).first)
                 XCTAssertTrue(sealed.text.isEmpty)
+                XCTAssertNil(sealed.tripID, "The chapter stays hidden until the letter opens")
                 XCTAssertTrue(PhoneCoupleRitualsStore.unlockedLettersToOpen(
                     for: sealed, in: [sealed], openedIDs: [letter.id], now: now, calendar: calendar
                 ).isEmpty)
                 XCTAssertFalse(reader.withdraw(id: letter.id, now: now, calendar: calendar, policy: .default))
-                XCTAssertNil(reader.seal(editingID: letter.id, title: nil, text: "Replace", unlockDay: due,
+                XCTAssertNil(reader.seal(editingID: letter.id, title: nil, text: "Replace", tripID: nil, unlockDay: due,
                                          now: now, calendar: calendar, policy: .default))
             }
-            XCTAssertEqual(reader.load(now: due.startOfDay(in: calendar), calendar: calendar).first?.text, "Sealed")
+            let opened = try XCTUnwrap(reader.load(now: due.startOfDay(in: calendar), calendar: calendar).first)
+            XCTAssertEqual(opened.text, "Sealed")
+            XCTAssertEqual(opened.tripID, "walk")
             writer.catchUp(localRecords: [])
             outgoing.send()
             XCTAssertEqual(server.records(of: .timeCapsule).count, 1, "Missing locally is not a withdrawal")
-            let edited = try XCTUnwrap(letters.sealCapsule(editingID: letter.id, title: nil, text: "Revised",
+            let edited = try XCTUnwrap(letters.sealCapsule(editingID: letter.id, title: nil, text: "Revised", tripID: nil,
                 unlockDay: due, now: now.addingTimeInterval(60), calendar: calendar, policy: .default))
             outgoing.send()
             incoming.fetch()
             try destination.save()
-            XCTAssertEqual(reader.load(now: due.startOfDay(in: calendar), calendar: calendar).first?.text, "Revised")
+            let revised = try XCTUnwrap(reader.load(now: due.startOfDay(in: calendar), calendar: calendar).first)
+            XCTAssertEqual(revised.text, "Revised")
+            XCTAssertNil(revised.tripID, "Taking the chapter back must reach the other device")
             let expired = edited.sealedAt.addingTimeInterval(86_401)
             XCTAssertFalse(letters.deleteRetractableCapsule(id: letter.id, now: expired, calendar: calendar, policy: .default))
-            XCTAssertNil(letters.sealCapsule(editingID: letter.id, title: nil, text: "Late", unlockDay: due,
+            XCTAssertNil(letters.sealCapsule(editingID: letter.id, title: nil, text: "Late", tripID: nil, unlockDay: due,
                                              now: expired, calendar: calendar, policy: .default))
             XCTAssertTrue(letters.deleteRetractableCapsule(id: letter.id, now: edited.sealedAt.addingTimeInterval(60),
                                                           calendar: calendar, policy: .default))
