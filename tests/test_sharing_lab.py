@@ -690,6 +690,29 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
         self.assertEqual([app.role for app in self.apps[2:4]], ['owner', 'partner'])
 
+    def test_an_app_started_empty_is_waited_for_until_its_account_is_checked(self):
+        owner, partner = self.start()
+        phases = []
+
+        def slow_start(device):
+            self.start_empty(device)
+            app = self.apps[-1]
+            status, left = app.status, [3]
+
+            def checking_at_first():
+                left[0] -= 1
+                shown = status()
+                if left[0] >= 0:
+                    shown['phase'] = 'checking'
+                phases.append((app.role, shown['phase']))
+                return shown
+            app.status = checking_at_first
+        scenario = self.scenario(owner, partner, start_empty=slow_start)
+        scenario.step_ready()
+        scenario.step_clean()
+        for role in ('owner', 'partner'):
+            self.assertEqual([phase for name, phase in phases if name == role][:4], ['checking'] * 3 + ['notShared'])
+
     def test_a_library_that_is_not_empty_after_the_wipe_stops_the_run(self):
         owner, partner = self.start()
         self.leave_behind(self.apps[0])

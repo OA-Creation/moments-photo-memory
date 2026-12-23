@@ -640,6 +640,11 @@ class Scenario:
         if self.start_empty is not None:
             for device in (self.owner, self.partner):
                 self.start_empty(device)
+            # Listening comes before the account check: until that is over
+            # nothing syncs, so an empty library would prove nothing and an
+            # invitation would be refused.
+            for device in (self.owner, self.partner):
+                self.wait_phase(device, {"notShared"}, timeout=120)
         for device in (self.owner, self.partner):
             left = device.send("snapshot").get("trips", [])
             if left:
