@@ -70,9 +70,17 @@ final class DrawnFilmPageTests: XCTestCase {
     }
 
     func testComingBackGoesOnOnlyWithAFilmTheAbsenceStopped() {
-        let (away, _, _) = open(.stopped(.interrupted))
+        let (away, maker, _) = open(.fresh)
+        away.start()
+        maker.step(id)
+        maker.halt(id, for: .interrupted)
         away.comeBack()
         XCTAssertEqual(away.status.phase, .drawing)
+        let (earlier, _, _) = open(.stopped(.interrupted))
+        earlier.appear(reduceMotion: true)
+        XCTAssertEqual(earlier.status.phase, .stopped(.interrupted), "after the app was closed it waits for the person")
+        earlier.resume()
+        XCTAssertEqual(earlier.status.phase, .drawing)
         let (stopped, _, _) = open(.stopped(.byPerson))
         stopped.comeBack()
         XCTAssertEqual(stopped.status.phase, .stopped(.byPerson), "what the person stopped stays stopped")
