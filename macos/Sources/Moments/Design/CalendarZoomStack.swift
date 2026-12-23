@@ -7,9 +7,8 @@ import SwiftUI
 final class CalendarZoomFrames {
     nonisolated static let space = "calendar.zoom.page"
 
-    /// The month's day grid, the shown month's card and tones in the year, and
-    /// the button on each page that leads to the other.
-    enum Part: Hashable { case grid, card(String), tones(String), toYear, toMonth }
+    /// The month's day grid, and the shown month's card and tones in the year.
+    enum Part: Hashable { case grid, card(String), tones(String) }
 
     fileprivate var parts: [Part: CGRect] = [:]
     /// The enlarged cards are still rushing past: too early to tap one.
@@ -17,13 +16,6 @@ final class CalendarZoomFrames {
     /// What a scroll view around the calendar shows of it. Nil: the calendar scrolls inside itself.
     var visible: CGRect?
     fileprivate var bounds: CGRect = .zero
-
-    /// Where the button that turns back will stand once this page has landed.
-    /// Nil when it is scrolled out of sight.
-    fileprivate func turnButton(showsYear: Bool) -> CGRect? {
-        guard let rect = parts[showsYear ? .toMonth : .toYear], bounds.contains(rect) else { return nil }
-        return rect
-    }
 
     fileprivate func path(monthID: String, cardRadius: CGFloat) -> CalendarZoomPath? {
         guard let grid = parts[.grid], let card = parts[.card(monthID)], let tones = parts[.tones(monthID)] else { return nil }
@@ -66,8 +58,6 @@ struct CalendarZoomStack<Month: View, Year: View>: View {
     let onYear: () -> Void
     /// Called as a month starts to grow, once its card has been measured.
     let onReturn: () -> Void
-    /// Asks for the year, or for the month, from a tap during the zoom.
-    let onTurn: (Bool) -> Void
     let month: () -> Month
     let year: () -> Year
 
@@ -81,7 +71,6 @@ struct CalendarZoomStack<Month: View, Year: View>: View {
     init(
         showsYear: Bool, monthID: String, frames: CalendarZoomFrames, cardRadius: CGFloat, reduceMotion: Bool,
         onYear: @escaping () -> Void = {}, onReturn: @escaping () -> Void = {},
-        onTurn: @escaping (Bool) -> Void,
         @ViewBuilder month: @escaping () -> Month, @ViewBuilder year: @escaping () -> Year
     ) {
         self.showsYear = showsYear
@@ -91,7 +80,6 @@ struct CalendarZoomStack<Month: View, Year: View>: View {
         self.reduceMotion = reduceMotion
         self.onYear = onYear
         self.onReturn = onReturn
-        self.onTurn = onTurn
         self.month = month
         self.year = year
         _state = State(initialValue: CalendarZoomState(showsYear: showsYear))
@@ -119,19 +107,6 @@ struct CalendarZoomStack<Month: View, Year: View>: View {
                     .accessibilityHidden(state.showsYear)
                     .transition(.identity)
                     .zIndex(1)
-            }
-            // The arriving page's own buttons are drawn elsewhere, or not yet,
-            // until it lands. The one that turns back takes a tap from the
-            // start where it will stand.
-            if zooming, path != nil, let button = frames.turnButton(showsYear: state.showsYear) {
-                Color.clear
-                    .frame(width: button.width, height: button.height)
-                    .contentShape(Rectangle())
-                    .onTapGesture { onTurn(!state.showsYear) }
-                    .offset(x: button.minX, y: button.minY)
-                    .accessibilityHidden(true)
-                    .transition(.identity)
-                    .zIndex(2)
             }
         }
         // Measured rects count from the left, so the zoom is drawn left to
@@ -164,9 +139,9 @@ struct CalendarZoomStack<Month: View, Year: View>: View {
     }
 
     private func turn(toYear year: Bool) {
-        if !state.hasMonth { frames.parts = frames.parts.filter { $0.key != .grid && $0.key != .toYear } }
+        if !state.hasMonth { frames.parts[.grid] = nil }
         if !state.hasYear {
-            frames.parts = frames.parts.filter { $0.key == .grid || $0.key == .toYear }
+            frames.parts = frames.parts.filter { $0.key == .grid }
             onYear()
         }
         guard state.aim(atYear: year, remeasures: pathMonthID != monthID) else { return }

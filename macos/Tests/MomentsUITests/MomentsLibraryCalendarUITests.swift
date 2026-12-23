@@ -159,8 +159,8 @@ final class MomentsLibraryCalendarUITests: XCTestCase {
             // February back to December: a month without photos opens like any other.
             element("calendar.month.prev").click()
             element("calendar.month.prev").click()
-            // Where the button stands on August at rest: while a month grows,
-            // the frame that is read is already old when the click comes. Not
+            // Where the button stands on August at rest: read just after the
+            // card is clicked, its frame is already old when the click comes. Not
             // December's: that title is longer, and in a small window the
             // buttons go to a line of their own.
             for _ in 0..<4 { element("calendar.month.prev").click() }
@@ -177,12 +177,13 @@ final class MomentsLibraryCalendarUITests: XCTestCase {
             XCTAssertTrue(element("calendar.month").waitForNonExistence(timeout: timeout), "The month stayed over the year")
             let window: CGRect = app.windows.firstMatch.frame
             XCTAssertTrue(window.contains(december.frame), "December's card \(december.frame) is outside \(window)")
-            // A month above the lower edge, turned around while it grows: the year stays where it was scrolled.
+            // A month above the lower edge, and straight back. The click comes about when August has
+            // landed, so this does not show a zoom turned around on its way, and the year opens anew.
             let august = element("calendar.year.month.8")
             let before: CGRect = august.frame
             august.click()
             openPlace.click()
-            XCTAssertTrue(element("calendar.year.back").waitForExistence(timeout: timeout), "The button did not take a click while the month grew")
+            XCTAssertTrue(element("calendar.year.back").waitForExistence(timeout: timeout), "The button did not take a click right after August opened")
             XCTAssertTrue(element("calendar.month").waitForNonExistence(timeout: timeout), "The month stayed over the year")
             if motion == "-MomentsUITestForceMotion" { print("CALENDAR-TURN august \(before) -> \(august.frame)") }
             december.click()
