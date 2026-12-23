@@ -68,6 +68,23 @@ class PhoneUITestCase: XCTestCase {
         return element
     }
 
+    /// Accessibility text sizes as launch arguments. UIKit names them this way
+    /// and silently keeps the usual size for a name it does not know, such as
+    /// the ones spelled like `UIContentSizeCategory`'s constants; so a test
+    /// also checks with `expectLargeText` that the text really grew.
+    enum TextSize: String {
+        case accessibility2 = "UICTContentSizeCategoryAccessibilityL"
+        case accessibility3 = "UICTContentSizeCategoryAccessibilityXL"
+        case accessibility5 = "UICTContentSizeCategoryAccessibilityXXXL"
+
+        var arguments: [String] { ["-UIPreferredContentSizeCategoryName", rawValue] }
+    }
+
+    /// `height` is one that `element` reaches only with a larger text size.
+    func expectLargeText(_ element: XCUIElement, tallerThan height: CGFloat) {
+        XCTAssertGreaterThan(element.frame.height, height, "The app did not take the larger text size")
+    }
+
     /// Localized title of one of the three root tabs (`tab.recent`, `tab.chapters`, `tab.moments`).
     func rootTitle(for tabIdentifier: String) -> String {
         Self.tabTitles[tabIdentifier]?[launchedLanguage]
