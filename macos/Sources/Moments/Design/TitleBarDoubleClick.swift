@@ -78,21 +78,37 @@ enum TitleBarDoubleClick {
               event.locationInWindow.y > window.contentLayoutRect.maxY,
               let frameView = window.contentView?.superview else { return false }
         var view = frameView.hitTest(frameView.convert(event.locationInWindow, from: nil))
+        #if DEBUG
         var chain: [String] = []
+        #endif
         var isControl = false
         while let current = view {
             let name = String(describing: type(of: current))
-            chain.append(name)
+            #if DEBUG
+            chain.append(name.contains("ItemViewer") ? name + TitleBarProbe.contents(of: current) : name)
+            #endif
             // The page title is a label (a text field that can't be edited
             // or selected); a double click there belongs to the window.
             let isLabel = (current as? NSTextField).map { !$0.isEditable && !$0.isSelectable } ?? false
-            if (current is NSControl && !isLabel) || current is NSText || name.contains("ItemViewer") { isControl = true }
+            if (current is NSControl && !isLabel) || current is NSText || (name.contains("ItemViewer") && !isSpace(current)) { isControl = true }
             view = current.superview
         }
         #if DEBUG
         TitleBarProbe.record(handled: !isControl, chain: chain)
         #endif
         return !isControl
+    }
+
+    /// Whether a toolbar item's view is a flexible or fixed space. A space is
+    /// empty bar to the eye, and on a page without a title (Recent) it is the
+    /// whole bar. Every other item holds a control or a hosted SwiftUI view.
+    static func isSpace(_ itemViewer: NSView) -> Bool {
+        var queue: [NSView] = itemViewer.subviews
+        while let view = queue.popLast() {
+            if view is NSControl || String(describing: type(of: view)).contains("Host") { return false }
+            queue += view.subviews
+        }
+        return true
     }
 }
 
@@ -102,6 +118,15 @@ enum TitleBarDoubleClick {
 enum TitleBarProbe {
     static func record(handled: Bool, chain: [String]) {
         note("\(handled ? "handled" : "skipped") \(chain.prefix(6).joined(separator: " < "))")
+    }
+
+    /// The kinds of view inside a toolbar item's: "{A{B}, C}".
+    static func contents(of view: NSView) -> String {
+        guard !view.subviews.isEmpty else { return "" }
+        let kinds: [String] = view.subviews.map { (part: NSView) -> String in
+            String(describing: type(of: part)) + contents(of: part)
+        }
+        return "{" + kinds.joined(separator: ", ") + "}"
     }
 
     static func note(_ text: String) {
