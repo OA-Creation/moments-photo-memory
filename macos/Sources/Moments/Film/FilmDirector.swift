@@ -1481,8 +1481,13 @@ final class FilmNotificationHandler: NSObject, UNUserNotificationCenterDelegate,
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        // The system drops a notice that is neither shown nor listed, and
-        // the words it carries with it.
-        UnsentReplyNotice.carried(in: notification.request.content.userInfo) == nil ? [] : .list
+        Self.presentation(of: notification.request.content.userInfo)
+    }
+
+    /// The system drops a notice that is neither shown nor listed. One about
+    /// words that were not sent may carry them, and with the sheet closed on
+    /// this visit it is all that says so.
+    static func presentation(of userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions {
+        UnsentReplyNotice.isOne(userInfo) ? .list : []
     }
 }

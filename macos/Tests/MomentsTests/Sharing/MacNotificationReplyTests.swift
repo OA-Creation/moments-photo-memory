@@ -179,12 +179,30 @@ final class MacNotificationReplyTests: XCTestCase {
         XCTAssertEqual(last.saved.onTheWay.keys, [])
     }
 
-    /// The disk takes no small file: the words travel in a notice until the
-    /// library is open.
+    /// Closed once, the sheet stays away on this visit, so the notice about
+    /// the next line has to reach Notification Center.
+    func testALineThatFailsAfterTheSheetWasClosedIsStillAnnounced() async throws {
+        let replies = try makeReplies()
+        replies.share = { .ended }
+        await replies.answer("First", to: .memory(id: "mem"), notification: "1")?.value
+        XCTAssertEqual(replies.unsent.shown?.text, "First")
+        replies.unsent.close()
+        center.hasPlain = false
+        await replies.answer("Second", to: .memory(id: "mem"), notification: "2")?.value
+        XCTAssertNil(replies.unsent.shown)
+        XCTAssertTrue(center.hasPlain)
+        let plain: [AnyHashable: Any] = UnsentReplyNotice.request(carrying: nil).content.userInfo
+        XCTAssertEqual(FilmNotificationHandler.presentation(of: plain), .list)
+        XCTAssertEqual(FilmNotificationHandler.presentation(of: ["filmJob": "job"]), [])
+    }
+
+    /// The disk makes no folder and takes no small file: the words travel in
+    /// a notice until the library is open.
     func testWordsTheDiskRefusesAreCarriedAndStillGoIn() async throws {
         let replies = try makeReplies(opens: false)
         try Data().write(to: folder)
-        await replies.answer("Lovely", to: .memory(id: "mem"), notification: "n")?.value
+        replies.inbox = NotificationReplyInbox(folder: folder.appending(path: NotificationReplyInbox.folderName))
+        _ = await replies.answer("Lovely", to: .memory(id: "mem"), notification: "n")
         XCTAssertEqual(center.carrying.map(\.text), ["Lovely"])
 
         // Quit and started again: only the notice has them.

@@ -45,15 +45,12 @@ final class MacNotificationReplies {
     private var isFollowing = false
     private var isWatchingReturns = false
 
-    /// At launch, before the library opens.
+    /// At launch, before the library opens. Makes no folder: a disk that
+    /// refuses one must not leave an answer without a place.
     func prepare() {
         guard inbox == nil else { return }
-        do {
-            let folder: URL = try LibraryLocation.live().folder
-            inbox = NotificationReplyInbox(folder: folder.appending(path: NotificationReplyInbox.folderName, directoryHint: .isDirectory))
-        } catch {
-            MomentsLog.error(.sharing, "notification-reply-no-folder", error: error)
-        }
+        let folder: URL = MomentsPersistence.defaultStoreFolder()
+        inbox = NotificationReplyInbox(folder: folder.appending(path: NotificationReplyInbox.folderName, directoryHint: .isDirectory))
     }
 
     /// The library is open: what still waits goes in. `startSharing` is for
@@ -91,11 +88,11 @@ final class MacNotificationReplies {
 
     // MARK: An answer
 
-    /// The words are on disk when this returns; if the disk refuses, the task
-    /// first puts them into a notice. It then takes them to the library, and
-    /// ends when they are out or the notice came.
+    /// The words are on disk when this returns, or in a notice if the disk
+    /// refuses. The task takes them to the library, and ends when they are
+    /// out or the notice came.
     @discardableResult
-    func answer(_ text: String, to target: NotificationReplyTarget, notification: String) -> Task<Void, Never>? {
+    func answer(_ text: String, to target: NotificationReplyTarget, notification: String) async -> Task<Void, Never>? {
         guard let inbox else {
             MomentsLog.notice(.sharing, "notification-reply-no-inbox")
             return nil
@@ -107,14 +104,18 @@ final class MacNotificationReplies {
         } catch {
             MomentsLog.error(.sharing, "notification-reply-not-kept", error: error)
             inHand = NotificationReplyInbox.reply(text, for: target, notification: notification, library: nil)
-            if let inHand { unsent.hold(inHand) }
+            if let inHand {
+                unsent.hold(inHand)
+                await UnsentReplies.putAway(inHand, in: inbox, notices: unsent.notices)
+                // Taken to the library while the notice was on its way.
+                if unsent.isSettled(inHand.id) { unsent.notices.withdraw(carrying: inHand.id) }
+            }
         }
         guard let id: String = (kept ?? inHand)?.id else { return nil }
         return Task {
             // No nap while the words go out.
             let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Sending an answer")
             defer { ProcessInfo.processInfo.endActivity(activity) }
-            if let inHand { await UnsentReplies.putAway(inHand, in: inbox, notices: unsent.notices) }
             await fileWaiting()
             await tellSaved(id)
         }
