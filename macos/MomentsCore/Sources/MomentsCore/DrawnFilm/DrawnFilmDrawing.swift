@@ -164,27 +164,35 @@ public struct DrawnFilmDrawing: Sendable {
         var faults: [DrawnFilmFault] = report.faults + Self.missing(film)
         // Nothing to mend and nothing to show: the AI would be paid to look at nothing.
         if work.making.stage == .drawn, !(faults.isEmpty && report.pictures.isEmpty) {
+            let before = try work.moment()
             do {
                 let good = Set(film.segments.filter { segment in segment.state == .ready && !faults.contains { $0.segment == segment.id } }.map(\.id))
                 let old = film
-                let answer = try await amend(work, faults, pictures: report.pictures) { _ in
-                    (old, DrawnFilmBrief.look(at: old, faults: faults, hasPictures: !report.pictures.isEmpty))
+                let answer = try await amend(work, faults, pictures: report.pictures) { packet in
+                    let written = try DrawnFilmBrief.film(old, in: work.folder)
+                    let isClean: Bool = DrawnFilmBrief.blot(written, told: work.making.told ?? [], now: packet.facts.texts) == written
+                    let hasPictures: Bool = isClean && !report.pictures.isEmpty
+                    guard hasPictures || !faults.isEmpty else { throw NothingToShow() }
+                    return (old, DrawnFilmBrief.look(at: old, faults: faults, hasPictures: hasPictures))
                 }
                 if answer.end == .finished { try work.note { $0.stage = .looked } }
                 film = try work.open()
                 let again = try await look(film.segments.filter { $0.state == .ready }.map(\.id), film, work)
                 faults = again.faults + Self.missing(film)
                 // A shot that was fine before the AI touched it goes back.
-                for fault in faults {
-                    guard let id = fault.segment, good.contains(id), let rev = old.segments.first(where: { $0.id == id })?.rev,
-                          film.segments.first(where: { $0.id == id })?.rev != rev else { continue }
-                    film = try work.folder.restore(rev: rev, segment: id, in: film)
-                    faults.removeAll { $0.segment == id }
+                let worse = Set(faults.compactMap(\.segment)).filter { id in
+                    good.contains(id) && film.segments.first { $0.id == id } != old.segments.first { $0.id == id }
                 }
+                if !worse.isEmpty { film = try work.goBack(to: before, only: worse) }
+                faults.removeAll { fault in fault.segment.map(worse.contains) ?? false }
                 tools.changed(film, work.making.changed ?? [])
+            } catch is NothingToShow {
+                // Not asked: the film stays as it is.
             } catch let failure as AIFailure where faults.isEmpty && !Task.isCancelled {
                 // The film is whole and runs; a second look was only a bonus.
+                // What it had changed by then was never tried out.
                 _ = failure
+                tools.changed(try work.goBack(to: before), work.making.changed ?? [])
             }
         }
         guard !faults.isEmpty else { return }
@@ -249,7 +257,7 @@ public struct DrawnFilmDrawing: Sendable {
         _ talk: (DrawnFilmPacket) throws -> (film: DrawnFilm?, words: String)
     ) async throws -> Answer {
         let old = try work.open()
-        let cast = try work.folder.castCode(of: old)
+        let before = try work.moment()
         let changed = work.making.changed
         work.castChanged = false
         var answer = try await send(work, .changing, sendsPhotos: sendsPhotos, pictures: pictures, talk)
@@ -259,7 +267,7 @@ public struct DrawnFilmDrawing: Sendable {
             segment.state == .ready && new.segments.contains(segment) && !faults.contains { $0.segment == segment.id }
         }
         guard let broken = try await look(untouched.map(\.id), new, work).faults.first else { return answer }
-        let back = try work.folder.putCast(cast, in: old)
+        let back = try work.goBack(to: before)
         try work.note { $0.changed = changed }
         work.castChanged = false
         tools.changed(back, changed ?? [])
@@ -269,6 +277,7 @@ public struct DrawnFilmDrawing: Sendable {
 
     // MARK: One request
 
+    private struct NothingToShow: Error {}
     private struct Answer { var end: AIStreamReader.End; var fault: DrawnFilmFault? }
 
     private func send(
@@ -287,12 +296,15 @@ public struct DrawnFilmDrawing: Sendable {
             let said = try talk(packet)
             var first: [DrawnFilmRequest.Part] = [.text(DrawnFilmBrief.chapter(try packet.json()))]
             if sendsPhotos { first += packet.facts.photos.compactMap { material.pictures[$0.code] }.map { .picture($0) } }
-            let second: [DrawnFilmRequest.Part] = [.text(said.words)] + pictures.map { .picture($0) }
+            var second: [DrawnFilmRequest.Part] = [.text(said.words)]
             var turns: [DrawnFilmRequest.Turn] = [.person(first + second)]
             if let film = said.film {
                 var written = try DrawnFilmBrief.film(film, in: work.folder)
                 if case .drawing = job, let rest = work.unfinished { written += "\n" + rest }
-                turns = [.person(first), .model(DrawnFilmBrief.blot(written, told: told, now: texts)), .person(second)]
+                let clean: String = DrawnFilmBrief.blot(written, told: told, now: texts)
+                // Words that may no longer go are drawn into the stills too.
+                if clean == written { second += pictures.map { .picture($0) } }
+                turns = [.person(first), .model(clean), .person(second)]
             }
             // On disk before it is sent: whatever happens, it is known what went.
             try work.note { making in
@@ -314,8 +326,9 @@ public struct DrawnFilmDrawing: Sendable {
                 if let fault = taker.fault { return Answer(end: .cut, fault: fault) }
                 guard let failure = error as? AIFailure else { throw error }
                 // Nothing came, so nothing was paid for: a busy service is
-                // asked again. After the first word only the person decides.
-                guard !taker.hasText, tries < 2, [.overloaded, .rateLimited, .serverError].contains(failure.kind),
+                // asked again. Once it counted something, thinking included,
+                // only the person decides.
+                guard !taker.hasText, taker.usage == AIUsage(), tries < 2, [.overloaded, .rateLimited, .serverError].contains(failure.kind),
                       let wait = failure.pauseBeforeAskingAgain() else { throw failure }
                 tries += 1
                 try await tools.pause(wait)

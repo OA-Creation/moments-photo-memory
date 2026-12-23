@@ -53,6 +53,48 @@ final class DrawnFilmWork: @unchecked Sendable {
         }
     }
 
+    // MARK: Going back
+
+    /// The film as it was, with its code: a version that was written over
+    /// twice is no longer on disk.
+    struct Moment {
+        var film: DrawnFilm
+        var cast: String
+        var codes: [String: String]
+    }
+
+    func moment() throws -> Moment {
+        let film = try open()
+        var codes: [String: String] = [:]
+        for segment in film.segments where segment.state == .ready { codes[segment.id] = try? folder.code(of: segment) }
+        return Moment(film: film, cast: try folder.castCode(of: film), codes: codes)
+    }
+
+    /// Takes these shots back, or the whole film with its cast. The style
+    /// stays: the person may have chosen another one meanwhile.
+    func goBack(to moment: Moment, only ids: Set<String>? = nil) throws -> DrawnFilm {
+        try Self.list.withLock {
+            var film = try open()
+            if ids == nil, film.cast != moment.film.cast {
+                if moment.film.cast == nil || (try? folder.castCode(of: moment.film)) != nil {
+                    film.cast = moment.film.cast
+                } else {
+                    film = try folder.putCast(moment.cast, in: film)
+                }
+            }
+            for old in moment.film.segments where ids?.contains(old.id) ?? true {
+                guard let index = film.segments.firstIndex(where: { $0.id == old.id }), film.segments[index] != old else { continue }
+                if let code = moment.codes[old.id], (try? folder.code(of: old)) == nil {
+                    film = try folder.put(code, segment: old.id, in: film)
+                } else {
+                    film.segments[index] = old
+                }
+            }
+            try folder.save(film)
+            return film
+        }
+    }
+
     // MARK: The part that broke off
 
     /// Not one of the film's own files: no backup takes it, nothing plays it.
