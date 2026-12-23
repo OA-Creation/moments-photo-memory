@@ -191,6 +191,11 @@ enum PhotosLibraryStore {
 
     private static func keepInsteadOfDeleting(_ items: [MediaItem], context: ModelContext, now: Date) throws {
         let back = try recentlyFollowed(context: context, now: now)
+        // Read before the marks below. A photo or two deleted meanwhile does
+        // not make the loss last longer, or someone who deletes a little
+        // every day would never be followed again.
+        let going = items.filter { $0.deletedAt == nil && $0.photosAssetMissing != true }.count
+        let goesOn = PhotosDeletionBurst.continues(lastSeen: PhotosUnusualLoss.lastSeen(), now: now)
         for item in back {
             item.deletedAt = nil
             item.deletedBy = nil
@@ -200,7 +205,7 @@ enum PhotosLibraryStore {
         for item in items + back where item.photosAssetMissing != true { item.photosAssetMissing = true }
         // Remembered before the save: a step that arrives after a failed save
         // must not be followed as an ordinary deletion.
-        PhotosUnusualLoss.remember(now)
+        if !goesOn || going >= PhotosDeletionBurst.minimumCount { PhotosUnusualLoss.remember(now) }
         if context.hasChanges { try context.save() }
         PhotosDeletedWithPhotos.remove(back.compactMap(\.photosLocalIdentifier))
         MomentsLog.notice(.importing, "photos-unusual-loss-only-marked", count: items.count + back.count)

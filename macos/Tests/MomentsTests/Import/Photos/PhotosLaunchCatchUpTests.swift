@@ -571,6 +571,20 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
         XCTAssertTrue(PhotosDeletedWithPhotos.identifiers().isDisjoint(with: photoIDs(0..<62)))
     }
 
+    /// A photo deleted now and then after a loss does not keep Moments from
+    /// following deletions for good.
+    func testFollowingStartsAgainADayAfterTheLoss() throws {
+        forgetUnusualLoss()
+        let container = try libraryOfPhotos(100)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(try PhotosLibraryStore.followDeletions(localIdentifiers: photoIDs(0..<60), in: container, now: now), [])
+        XCTAssertEqual(try PhotosLibraryStore.followDeletions(localIdentifiers: photoIDs(60..<61), in: container, now: now.addingTimeInterval(20 * 3600)), [])
+        XCTAssertEqual(
+            try PhotosLibraryStore.followDeletions(localIdentifiers: photoIDs(61..<62), in: container, now: now.addingTimeInterval(25 * 3600)),
+            photoIDs(61..<62)
+        )
+    }
+
     func testTidyingUpIsStillFollowed() throws {
         forgetUnusualLoss()
         let container = try libraryOfPhotos(100)
