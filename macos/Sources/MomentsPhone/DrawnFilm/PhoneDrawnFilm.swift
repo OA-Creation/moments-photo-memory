@@ -36,7 +36,6 @@ struct PhoneDrawnFilmPage: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var sharing: PhoneDrawnFilmShare?
 
     var body: some View {
         PhoneNavigationSheet {
@@ -59,10 +58,9 @@ struct PhoneDrawnFilmPage: View {
         .onChange(of: page.status) { (old: DrawnFilmStatus, new: DrawnFilmStatus) in
             page.follow(from: old, to: new, reduceMotion: reduceMotion)
         }
-        .sheet(item: $sharing) { (share: PhoneDrawnFilmShare) in
-            PhoneDrawnFilmShareSheet(share: share) { sharing = nil }
+        .sheet(item: Binding(get: { page.handout }, set: { if $0 == nil { page.handedOut(nil) } })) { (video: DrawnFilmPage.Handout) in
+            PhoneDrawnFilmShareSheet(url: video.url) { (kept: Bool) in page.handedOut(kept ? true : nil) }
                 .presentationDetents([.medium, .large])
-                .onDisappear { share.finish(false) }
         }
     }
 
@@ -136,7 +134,7 @@ struct PhoneDrawnFilmPage: View {
                             .accessibilityIdentifier("drawnFilm.resume")
                     }
                     if screen.canSave {
-                        PhoneActionButton(DrawnFilmWords.save(page.saving), kind: screen.canResume ? .plain : .prominent, size: .small) { save() }
+                        PhoneActionButton(DrawnFilmWords.save(page.saving), kind: screen.canResume ? .plain : .prominent, size: .small) { page.save(title: title) }
                             .disabled(page.isSaving)
                             .accessibilityIdentifier("drawnFilm.save")
                     }
@@ -148,51 +146,17 @@ struct PhoneDrawnFilmPage: View {
             .background(Paper.raised)
         }
     }
-
-    private func save() {
-        Task {
-            await page.save { (file: URL) in
-                guard page.isShowing else { return nil }
-                let named: URL = try DrawnFilmWords.named(file, title: title)
-                return await withCheckedContinuation { (answer: CheckedContinuation<Bool?, Never>) in
-                    sharing = PhoneDrawnFilmShare(url: named, answer: answer)
-                }
-            }
-        }
-    }
 }
 
-/// A finished video on its way out through the system's share sheet, which
-/// saves to Photos or sends it. Answers exactly once.
-@MainActor
-private final class PhoneDrawnFilmShare: Identifiable {
-    let url: URL
-    private var answer: CheckedContinuation<Bool?, Never>?
-
-    init(url: URL, answer: CheckedContinuation<Bool?, Never>) {
-        self.url = url
-        self.answer = answer
-    }
-
-    func finish(_ kept: Bool) {
-        guard let answer else { return }
-        self.answer = nil
-        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
-        answer.resume(returning: kept ? true : nil)
-    }
-}
-
+/// The system's share sheet, which saves the video to Photos or sends it.
 private struct PhoneDrawnFilmShareSheet: UIViewControllerRepresentable {
-    let share: PhoneDrawnFilmShare
-    let close: () -> Void
+    let url: URL
+    let done: @MainActor (_ kept: Bool) -> Void
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        let sheet = UIActivityViewController(activityItems: [share.url], applicationActivities: nil)
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         sheet.completionWithItemsHandler = { _, completed, _, _ in
-            Task { @MainActor in
-                share.finish(completed)
-                close()
-            }
+            Task { @MainActor in done(completed) }
         }
         return sheet
     }
