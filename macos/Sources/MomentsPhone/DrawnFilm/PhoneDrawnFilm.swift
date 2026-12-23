@@ -101,7 +101,7 @@ struct PhoneDrawnFilmPage: View {
     private var film: some View {
         PhoneSheetPage {
             VStack(alignment: .leading, spacing: 12) {
-                DrawnFilmStage(page: page, quotes: quotes, corner: PhoneRadius.thumbnail)
+                DrawnFilmWindow(page: page, quotes: quotes, corner: PhoneRadius.thumbnail)
                 DrawnFilmControls(page: page)
                 DrawnFilmStrip(page: page)
                 DrawnFilmWish(page: page)
