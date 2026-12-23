@@ -2542,6 +2542,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 return false
             }
         }
+        registerWhatTheReadLetGo()
         inSyncNowPass = true
         onDemandOwnZoneCreatedInPass = false
         defer {
@@ -5962,6 +5963,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 return false
             }
         }
+        registerWhatTheReadLetGo()
         inSyncNowPass = true
         onDemandOwnZoneCreatedInPass = false
         defer {

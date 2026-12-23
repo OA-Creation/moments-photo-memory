@@ -50,6 +50,7 @@ extension CloudSyncEngine {
         return shared.ownZoneUnreadInPass?() == true
     }
 
+<<<<<<< HEAD
     /// Joins this engine's zone to the one in the invited person's other engine.
     func setPlaceBoard(_ board: PlaceBoard) {
         ownZoneRead.board = board
@@ -60,6 +61,15 @@ extension CloudSyncEngine {
         guard let board = ownZoneRead.board else { return }
         for slot in slots { board.attach(slot.coordinator) }
         if let shared = sharedSlot?.coordinator { board.noteShare(waits: !shared.pending.isEmpty) }
+=======
+    /// CloudKit's engine asks for a batch only when it was told of a change,
+    /// and it is not told of one that waits. The own zone has been read by now,
+    /// so what waited for it is told before the pass sends.
+    func registerWhatTheReadLetGo() {
+        guard let sharedSlot, sharedSlot.coordinator.ownZone != nil,
+              !sharedSlot.coordinator.pending.isEmpty, !awaitsOwnZoneRead else { return }
+        mirrorPendingIntoEngine(for: sharedSlot)
+>>>>>>> claude/own-zone-place-in-app
     }
 
     func beginOwnZonePass() {
