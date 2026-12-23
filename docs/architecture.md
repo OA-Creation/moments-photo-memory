@@ -217,6 +217,7 @@ so a test never changes the Mac's real AI setup.
 | `macos/Sources/Moments/Decisions` | Choices the person made about their library, kept in the store |
 | `macos/Sources/Moments/Design` | The shared look (`Paper.swift`: palette in light and dark pairs, type and corner tiers, motion, fields, cards, sheets, banners, empty states, status lines, waiting, confirmations, ink reveal; `WaitingLine.swift`: waiting inside a line of text), the app icon's paper plane for both apps, date comparison helpers, per-feature String Catalog table names (`L10nTable.swift`), the title bar's double click |
 | `macos/Sources/Moments/Diagnostics` | The one logger and the save guard |
+| `macos/Sources/Moments/DrawnFilm` | Drawn chapter films: reading a chapter and making its small pictures for the person's AI, shared with the iPhone app |
 | `macos/Sources/Moments/Export` | Memory books as PDF and "Export All Memories" |
 | `macos/Sources/Moments/Film` | Chapter films: this Mac's link to the film relay (the device key in the Keychain), the Settings section (including default director model when the relay offers several), packing a chapter, starting and following runs with per-run model choice, and the chapter page's film button, progress line, panels (characters, style, script, restyle, player with version/model switching) and poster |
 | `macos/Sources/Moments/Footprints` | City-level place names for the footprint counts |
@@ -275,7 +276,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Collections` | Grouping related media, screenshots and screen images |
 | `macos/MomentsCore/Sources/MomentsCore/Design` | The eight motion tempos and timings shared by the Mac and iPhone apps, removal motion, the viewer's zoom path |
 | `macos/MomentsCore/Sources/MomentsCore/Diagnostics` | The diagnostics journal, report and upload, the save guard's core, sync diagnostics |
-| `macos/MomentsCore/Sources/MomentsCore/DrawnFilm` | Drawn chapter films: what of a chapter goes to the person's AI (`DrawnFilmPacket`) |
+| `macos/MomentsCore/Sources/MomentsCore/DrawnFilm` | Drawn chapter films: what of a chapter goes to the person's AI (`DrawnFilmPacket`) and the pictures cleaned for it |
 | `macos/MomentsCore/Sources/MomentsCore/Film` | Chapter films: the relay invite, device-signed requests to the relay (including model selection and returned model IDs), the chapter package (what goes in, which photos get a clear copy, the zip), the script the two people edit before drawing, the progress steps, where films and per-version model labels are kept on the Mac, and an in-memory relay for tests |
 | `macos/MomentsCore/Sources/MomentsCore/Import` | Which files a folder import reads, the line of folder imports (`FolderImportQueue`: waiting, stopped, failed), Apple Photos' change history, progress throttling, duplicates across sources |
 | `macos/MomentsCore/Sources/MomentsCore/Library` | Year recaps and the seasonal shelf-hint policy (`YearRecapBuilder.swift`), the three automatic collections (`SmartCollectionsBuilder.swift`), month calendar aggregation with the gentle four-season tone scale (`CalendarMemorySummary.swift`), and one-tap date quick presets (`DateQuickPreset.swift`) |
@@ -358,7 +359,7 @@ Change one only with the owner's answer.
 - **Drawn chapter films (owner, 2026-12-23):** to have one chapter drawn as a film, when the person asks for it, the app may send the AI the person set up (Settings › AI), without a relay, what `DrawnFilmPacket` holds: at most 12 small photos (at most 512 px on the long edge, re-encoded from images already on the device and cleaned of everything but the picture); the words both people wrote on the chapter, its days and its photos, with their replies; the dates; the names of the towns; and who is in each of those photos.
   Never originals, videos, screenshots, file names, paths, ids, times of day, EXIF, coordinates, face positions, embeddings or face crops; a town within 25 km of one of the person's own places (home, work) is not named.
   Also left out: words to be opened together until both people have written, letters (time capsules), voice memories, notes not organized yet, photos in Recently Deleted, and everything the partner wrote or took when the chapter is not shared, or the app cannot tell.
-  `DrawnFilmPacketTests` pins this item by item.
+  `DrawnFilmPacketTests` pins this item by item and `DrawnFilmGatheringTests` from the store.
   The feature is off until it is finished.
 - **Chapter covers (owner, 2026-12-06):** a chapter's cover is first picked on the device (Vision scores, no upload).
   Only when AI is on with a cloud model (Settings › AI) may the app then send that chapter, **once**, to the model the person set up, to choose the cover among the on-device shortlist: thumbnails of at most 512 px on the long edge of at most 12 shortlisted photos, re-encoded from images already on the device (no EXIF, nothing downloaded for this), numbered only; and the words written on that chapter (both people's memories on its photos, its days and the chapter itself).

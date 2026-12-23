@@ -1,0 +1,97 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import MomentsCore
+import SwiftData
+import XCTest
+@testable import Moments
+
+/// What a drawn film's packet takes from the store. Synthetic library only.
+@MainActor
+final class DrawnFilmGatheringTests: XCTestCase {
+    private let tripID = "synthetic-trip"
+    private let day = "2000-03-02"
+
+    private func library(change: (ModelContext, MediaItem) throws -> Void = { _, _ in }) throws -> (container: ModelContainer, trip: TimelineTrip) {
+        let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        let context: ModelContext = container.mainContext
+        let noon: Date = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2000, month: 3, day: 2, hour: 12)))
+        let item = MediaItem(id: "PHOTO-SECRET", captureDate: noon, width: 1200, height: 800, title: "FILE-SECRET.jpg", localDayKey: day)
+        item.latitude = 0.412345
+        item.longitude = 0.417654
+        item.originalFileName = "FILE-SECRET.jpg"
+        let city = Place(name: "Harbourtown", kind: .city)
+        let spot = Place(name: "SPOT-SECRET", kind: .spot, parent: city)
+        context.insert(city)
+        context.insert(spot)
+        context.insert(item)
+        item.place = spot
+        let trip = Trip(id: tripID, name: "Synthetic trip")
+        context.insert(trip)
+        context.insert(Memory(text: "Mine", authorAccountID: MomentsAccount.localID, mediaItem: item))
+        try change(context, item)
+        try context.save()
+        let snapshot = TimelineItemSnapshot(id: item.id, date: noon, tripID: tripID, dayKey: day)
+        let source = TimelineSourceTrip(id: tripID, name: "PRIVATE-NAME", itemIDs: [item.id])
+        let document: TimelineDocument = TimelineBuilder(calendar: .current).build(items: [snapshot], trips: [source])
+        return (container, try XCTUnwrap(document.trips.first { $0.id == tripID }))
+    }
+
+    private func json(_ library: (container: ModelContainer, trip: TimelineTrip), shared: Bool = true, relations: PersonRelations = PersonRelations()) throws -> String {
+        let chapter = try DrawnFilmGathering.chapter(library.trip, isShared: shared, container: library.container, relations: relations, knownPlaces: KnownPlaceBook())
+        return try DrawnFilmPacket.make(chapter.source).json()
+    }
+
+    func testTheTownTheWordsAndTheSharedTitleGoAndNothingThatNamesTheFile() throws {
+        let text = try json(try library { context, item in
+            let memory = try XCTUnwrap(item.memories.first)
+            context.insert(Comment(memoryID: memory.id, text: "Theirs", authorAccountID: "partner"))
+            context.insert(CollectionMemory(scope: .day, scopeKey: self.day, text: "Rain"))
+            context.insert(CollectionMemory(scope: .trip, scopeKey: self.tripID, text: "Again"))
+            context.insert(CollectionMemory(scope: .trip, scopeKey: "another-trip", text: "OTHER-SECRET"))
+        })
+        for word in ["Synthetic trip", "Harbourtown", "Mine", "Theirs", "Rain", "Again", "p1", day] { XCTAssertTrue(text.contains(word), word) }
+        for word in ["SECRET", "PRIVATE-NAME", "0.41", "12:00"] { XCTAssertFalse(text.contains(word), word) }
+    }
+
+    func testLettersNotesAndSealedWordsAreNotRead() throws {
+        let text = try json(try library { context, item in
+            let memory = try XCTUnwrap(item.memories.first)
+            memory.text = "SEALED-SECRET"
+            memory.sealedUntilBothWritten = true
+            context.insert(TimeCapsule(mediaID: item.id, tripID: self.tripID, title: "LETTER-SECRET", text: "LETTER-SECRET", unlockDayKey: "2999-01-01"))
+            context.insert(PhotoNote(mediaID: item.id, text: "NOTE-SECRET", status: .failed))
+        })
+        XCTAssertFalse(text.contains("SECRET"), text)
+    }
+
+    func testThePartnersPhotoStaysHomeWhenTheChapterIsNotShared() throws {
+        let theirs = try library { _, item in item.ownerAccountID = "partner" }
+        XCTAssertFalse(try json(theirs, shared: false).contains("p1"))
+        XCTAssertTrue(try json(theirs, shared: true).contains("p1"))
+    }
+
+    func testAPhotoDeletedAfterThePageWasBuiltStaysHome() throws {
+        let deleted = try library { _, item in item.deletedAt = Date() }
+        let text = try json(deleted)
+        for word in ["p1", "Mine", "Harbourtown"] { XCTAssertFalse(text.contains(word), word) }
+    }
+
+    func testAPhotoThatCannotBeReadIsLeftOutAndAReadableOneIsSmallAndClean() async throws {
+        let library = try library()
+        let chapter = try DrawnFilmGathering.chapter(library.trip, isShared: true, container: library.container, relations: PersonRelations(), knownPlaces: KnownPlaceBook())
+        let none = try await DrawnFilmGathering.pack(chapter) { _ in nil }
+        XCTAssertTrue(none.packet.facts.photos.isEmpty)
+        XCTAssertTrue(none.pictures.isEmpty)
+
+        let packed = try await DrawnFilmGathering.pack(chapter) { _ in
+            CGContext(data: nil, width: 1600, height: 900, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)?.makeImage()
+        }
+        let picture: DrawnFilmPicture = try XCTUnwrap(packed.pictures["p1"])
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(picture.jpeg as CFData, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil), "still a picture after the cleaning")
+        XCTAssertEqual(max(image.width, image.height), 512)
+        XCTAssertNil(picture.jpeg.range(of: Data("Exif".utf8)))
+    }
+}
