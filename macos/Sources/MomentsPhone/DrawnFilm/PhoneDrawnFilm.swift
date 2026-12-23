@@ -35,6 +35,7 @@ struct PhoneDrawnFilmPage: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -118,8 +119,16 @@ struct PhoneDrawnFilmPage: View {
     @ViewBuilder
     private var foot: some View {
         if let screen = page.screen {
-            VStack(alignment: .leading, spacing: 8) {
+            // One row as in the prototype; the largest text sizes and two
+            // buttons need a row of their own.
+            let buttons: Int = [screen.canStop, screen.offersSettings, screen.canResume, screen.canSave].filter { $0 }.count
+            let stacked: Bool = dynamicTypeSize.isAccessibilitySize || buttons > 1
+            let layout: AnyLayout = stacked
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                : AnyLayout(HStackLayout(spacing: 12))
+            layout {
                 DrawnFilmLine(page: page)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 8) {
                     if screen.canStop {
                         PhoneActionButton("Stop", kind: .plain, size: .small) { page.stop() }
@@ -139,11 +148,11 @@ struct PhoneDrawnFilmPage: View {
                             .accessibilityIdentifier("drawnFilm.save")
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                .frame(maxWidth: stacked ? .infinity : nil, alignment: .trailing)
             }
             .padding(.horizontal, PhoneMetrics.screenInset)
             .padding(.vertical, 10)
-            .background(Paper.raised)
+            .background(Paper.well)
         }
     }
 }
