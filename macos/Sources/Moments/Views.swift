@@ -184,6 +184,11 @@ struct ContentView: View {
                         }
                     }
                 }
+                // Recent's title bar shows no title, and it is the title that
+                // keeps the buttons at the right end.
+                if (selection ?? .recent) == .recent && shared.mapScope == nil {
+                    MissingTitleToolbarSpace()
+                }
                 if shared.mapScope == nil {
                     ToolbarItem(placement: .primaryAction) {
                         PartnerActivityToolbarButton(
@@ -434,6 +439,19 @@ private struct WindowBackToolbarContent: ToolbarContent {
                 .keyboardShortcut("[", modifiers: .command)
                 .accessibilityIdentifier("window.back")
             }
+        }
+    }
+}
+
+/// Fills the place of a removed title (`toolbar(removing: .title)`), so the
+/// buttons declared after it stay at the right end of the title bar.
+private struct MissingTitleToolbarSpace: ToolbarContent {
+    var body: some ToolbarContent {
+        if #available(macOS 26.0, *) {
+            ToolbarSpacer(.flexible, placement: .primaryAction)
+        } else {
+            // Before macOS 26 a lone Spacer becomes the toolbar's flexible space.
+            ToolbarItem(placement: .primaryAction) { Spacer() }
         }
     }
 }

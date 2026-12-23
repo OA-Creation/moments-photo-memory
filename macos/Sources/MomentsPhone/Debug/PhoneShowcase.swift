@@ -70,6 +70,7 @@ struct PhoneShowcase: View {
             if sections == [.recipientSheet] {
                 RecipientPickerSheet(
                     state: $showcaseRecipientState,
+                    audience: .bothOfUs,
                     avatarsByRecipient: [.couple: [SyntheticFace.image(0), SyntheticFace.image(1)], .circle(id: "friends"): [SyntheticFace.image(2), SyntheticFace.image(1)]],
                     onCreateCircle: {}, onShareExternalCard: {}, onConfirm: { showsSheet = false }, onClose: { showsSheet = false }
                 )
@@ -531,16 +532,19 @@ private struct ShowcaseQuickSend: View {
         ShowcaseHeading(title: "Quick send", note: "RecipientSendControl, UndoSendBanner") {
             VStack(spacing: 16) {
                 photoStrip {
-                    RecipientSendControl(mode: .single(couple), avatarsByRecipient: avatars, onOpenPicker: {}, onSend: {})
+                    RecipientSendControl(mode: .single(couple), audience: .onlyMe, avatarsByRecipient: avatars, onOpenPicker: {}, onSend: {})
                 }
                 photoStrip {
-                    RecipientSendControl(mode: .multiple([couple, friends]), avatarsByRecipient: avatars, onOpenPicker: {}, onSend: {})
+                    RecipientSendControl(mode: .multiple([couple, friends]), audience: .onlyMe, avatarsByRecipient: avatars, onOpenPicker: {}, onSend: {})
                 }
                 photoStrip {
-                    RecipientSendControl(mode: .autoPreselectChips([couple, friends]), avatarsByRecipient: avatars, onOpenPicker: {}, onSend: {})
+                    RecipientSendControl(mode: .autoPreselectChips([couple, friends]), audience: .onlyMe, avatarsByRecipient: avatars, onOpenPicker: {}, onSend: {})
                 }
                 photoStrip {
-                    RecipientSendControl(mode: .onlyMe, avatarsByRecipient: avatars, onOpenPicker: {}, onSend: {})
+                    RecipientSendControl(mode: .onlyMe, audience: .onlyMe, avatarsByRecipient: avatars, onOpenPicker: {}, onSend: {})
+                }
+                photoStrip {
+                    RecipientSendControl(mode: .onlyMe, audience: .bothOfUs, avatarsByRecipient: avatars, onOpenPicker: {}, onSend: {})
                 }
                 UndoSendBanner(
                     state: UndoSendBannerState(
@@ -606,6 +610,7 @@ private struct ShowcaseAutoPreselect: View {
                         .clipShape(RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous))
                     RecipientSendControl(
                         mode: state.controlMode,
+                        audience: .onlyMe,
                         avatarsByRecipient: avatars,
                         onOpenPicker: {},
                         onRemoveAutoChip: { _ in },
