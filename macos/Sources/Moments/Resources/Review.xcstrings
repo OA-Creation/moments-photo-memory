@@ -1994,23 +1994,27 @@
       }
     },
     "Earlier Way to Make Films…" : {
+    "Earlier Film" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Früherer Weg zum Film …"
+            "value" : "Früherer Film"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Earlier Way to Make Films…"
+            "value" : "Earlier Film"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "旧的做法…"
+            "value" : "旧动画"
           }
         }
       }
