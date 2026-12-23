@@ -399,7 +399,7 @@ final class DrawnFilmDrawingTests: XCTestCase {
 
     func testWhyItStoppedIsTold() async throws {
         let cases: [(FakeAI.Answer, DrawnFilmStop)] = [
-            (.fails(AIFailure(.offline)), .offline), (.fails(AIFailure(.noBalance)), .outOfCredit), (.fails(AIFailure(.badKey)), .badKey),
+            (.fails(AIFailure(.offline)), .offline), (.fails(AIFailure(.noBalance)), .outOfCredit), (.fails(AIFailure(.badKey)), .badKey), (.fails(AIFailure(.notSetUp)), .noAI),
             (.fails(AIFailure(.badRequest, detail: "this model does not support image input")), .blindModel),
             (.fails(AIFailure(.refused)), .refused), (.text("I cannot draw this."), .refused), (.fails(AIFailure(.badRequest)), .unknown),
         ]

@@ -25,9 +25,9 @@ enum DrawnFilmWorkshop {
                 DrawnFilmDrawing.Tools(
                     gather: { known in try await material(chapterID, keeping: known, container: container) },
                     ask: { request, used, text in
-                        // Turned off since the film began: nothing more is sent.
-                        guard await connectedAI() != nil else { throw AIFailure(.notSetUp) }
-                        return try await request.ask(endpoint, throttle: AIThrottle.shared, open: { try await DrawnFilmConnection.open($0) }, used: used, text: text)
+                        try await request.ask(endpoint, throttle: AIThrottle.shared, open: { (sent: URLRequest) async throws -> AIStreamedReply in
+                            try await send(sent, to: endpoint, connected: connectedAI(), open: { try await DrawnFilmConnection.open($0) })
+                        }, used: used, text: text)
                     },
                     look: { ids, film, folder in try await look(at: ids, of: film, in: folder) },
                     changed: { _, _ in }
@@ -51,6 +51,16 @@ enum DrawnFilmWorkshop {
     static func connectedAI(settings: AISettings = .load(), apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)) -> AIEndpoint? {
         guard settings.enabled, settings.engine == .cloud else { return nil }
         return try? NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: apiKey).get()
+    }
+
+    /// Everything a film sends passes here, a second try too. Once AI is
+    /// turned off, or another service is connected, nothing more goes out.
+    static func send(
+        _ request: URLRequest, to endpoint: AIEndpoint, connected: AIEndpoint?,
+        open: @Sendable (URLRequest) async throws -> AIStreamedReply
+    ) async throws -> AIStreamedReply {
+        guard connected?.url == endpoint.url else { throw AIFailure(.notSetUp) }
+        return try await open(request)
     }
 
     #if !os(macOS)
