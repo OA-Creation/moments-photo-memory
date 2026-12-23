@@ -45,6 +45,19 @@ final class DrawnFilmPageTests: XCTestCase {
         XCTAssertEqual(player.time, 3, accuracy: 0.001, "s02 was named last but comes first in the film")
     }
 
+    func testItIsNotPlayingBeforeThereIsAPicture() {
+        let (page, _, player) = open(.done)
+        player.hasPicture = false
+        player.play()
+        XCTAssertTrue(page.isOpening)
+        XCTAssertFalse(page.isPlaying)
+        page.togglePlaying()
+        XCTAssertTrue(player.isPlaying, "the button does nothing yet")
+        player.hasPicture = true
+        XCTAssertFalse(page.isOpening)
+        XCTAssertTrue(page.isPlaying)
+    }
+
     func testReducedMotionNeverStartsPlayingByItself() {
         let (page, _, player) = open(.done)
         page.appear(reduceMotion: true)
@@ -154,12 +167,57 @@ final class DrawnFilmPageTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: DrawnFilmPage.videoFolder.path), [], "no file stays behind")
     }
 
+    func testAnotherLibraryDropsTheVideosOfTheOneBefore() async throws {
+        try? FileManager.default.removeItem(at: DrawnFilmPage.videoFolder)
+        for isWaiting in [true, false] {
+            let desk = DrawnFilmDesk(isOn: { true })
+            let player = Player()
+            desk.maker = DrawnFilmStandIn(.done)
+            desk.screening = { _ in .init(player: player, picture: AnyView(EmptyView())) }
+            let page: DrawnFilmPage = try XCTUnwrap(desk.page(for: id))
+            player.holdsVideo = !isWaiting
+            let task: Task<Void, Never> = try XCTUnwrap(page.save(title: "A"))
+            for _ in 0..<1_000 where player.videos == 0 { await Task.yield() }
+            if isWaiting { for _ in 0..<1_000 { await Task.yield() } }
+            desk.forgetPages()
+            player.holdsVideo = false
+            await task.value
+            XCTAssertEqual(page.saving, .idle)
+            if let file = player.file { XCTAssertFalse(FileManager.default.fileExists(atPath: file.path)) }
+            let left: [String] = (try? FileManager.default.contentsOfDirectory(atPath: DrawnFilmPage.videoFolder.path)) ?? []
+            XCTAssertEqual(left, [], "no file stays behind")
+        }
+    }
+
     func testClosingOneOfTwoWindowsStillOffersTheVideoInTheOther() async throws {
         let (page, _, _) = open(.done)
         page.appear(reduceMotion: true)
         page.appear(reduceMotion: true)
         page.leave()
         _ = try await save(page, kept: true)
+        XCTAssertEqual(page.saving, .saved)
+    }
+
+    func testSavingShowsHowFarItIsAndCanBeStopped() async throws {
+        let (page, _, player) = open(.done)
+        page.appear(reduceMotion: true)
+        player.holdsVideo = true
+        let stopped: Task<Void, Never> = try XCTUnwrap(page.save(title: "A"))
+        for _ in 0..<1_000 where player.videos == 0 { await Task.yield() }
+        player.progress?(0.4)
+        XCTAssertEqual(page.savedShare, 0.4)
+        page.stopSaving()
+        XCTAssertEqual(page.saving, .idle)
+        XCTAssertNil(page.savedShare)
+        player.holdsVideo = false
+        await stopped.value
+        XCTAssertNil(page.handout, "a video that was stopped is not offered")
+
+        let again: Task<Void, Never> = try XCTUnwrap(page.save(title: "B"))
+        _ = try await handout(of: page)
+        XCTAssertNil(page.savedShare, "it is made and only waits for where it goes")
+        page.handedOut(true)
+        await again.value
         XCTAssertEqual(page.saving, .saved)
     }
 
@@ -207,10 +265,12 @@ final class DrawnFilmPageTests: XCTestCase {
         var time: Double = 0
         var isPlaying = false
         var isWaiting = false
+        var hasPicture = true
         var failsToSave = false
         /// Keeps the video from getting ready.
         var holdsVideo = false
         var videos = 0
+        var progress: (@MainActor (Double) -> Void)?
         var file: URL?
         func play() { isPlaying = true }
         func pause() { isPlaying = false }
@@ -218,6 +278,7 @@ final class DrawnFilmPageTests: XCTestCase {
         func picture(part id: String, style: String, width: Int) async -> CGImage? { nil }
         func saveVideo(progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
             videos += 1
+            self.progress = progress
             while holdsVideo { await Task.yield() }
             if failsToSave { throw CocoaError(.fileWriteOutOfSpace) }
             let file: URL = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).mp4")

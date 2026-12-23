@@ -109,6 +109,31 @@ final class DrawnFilmGatheringTests: XCTestCase {
         XCTAssertTrue(try json(theirs, shared: true).contains("p1"))
     }
 
+    func testThePagesCountAndShowOnlyTheWordsThatAreSent() async throws {
+        let (container, _) = try library { context, item in
+            item.tripID = self.tripID
+            context.insert(Memory(text: "Theirs", authorAccountID: "partner", mediaItem: item))
+        }
+        let item: MediaItem = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<MediaItem>()).first)
+        let snapshot = TimelineItemSnapshot(item: item)
+        let trip: TimelineTrip = try XCTUnwrap(TimelineBuilder(calendar: .current).build(
+            items: [snapshot], trips: [TimelineSourceTrip(id: tripID, name: "Synthetic trip", itemIDs: [item.id])]
+        ).trips.first { $0.id == tripID })
+        for (isShared, expected) in [(true, ["Mine", "Theirs"]), (false, ["Mine"])] {
+            let packet = DrawnFilmPacket.make(try DrawnFilmGathering.chapter(trip, isShared: isShared, container: container, knownPlaces: KnownPlaceBook()).source)
+            let shelf = DrawnFilmShelf(library: FileManager.default.temporaryDirectory.appending(path: "gathering-\(UUID().uuidString)"))
+            let unused: @MainActor (String, AIEndpoint) -> DrawnFilmDrawing.Tools = { _, _ in fatalError("nothing is drawn") }
+            let maker = DrawnFilmMaker(shelf: shelf, app: .init(
+                endpoint: { nil }, packet: { _ in packet }, tools: unused, ended: { _, _ in },
+                defaults: try XCTUnwrap(UserDefaults(suiteName: "DrawnFilmGatheringTests"))
+            ))
+            let offer: DrawnFilmOffer = await maker.offer(for: tripID)
+            XCTAssertEqual(packet.facts.words.map(\.text).sorted(), expected)
+            XCTAssertEqual(offer.memories, expected.count)
+            XCTAssertEqual(DrawnFilmWords.quotes(from: trip, isShared: isShared).sorted(), expected)
+        }
+    }
+
     func testAPhotoDeletedAfterThePageWasBuiltStaysHome() throws {
         let deleted = try library { _, item in item.deletedAt = Date() }
         let text = try json(deleted)
