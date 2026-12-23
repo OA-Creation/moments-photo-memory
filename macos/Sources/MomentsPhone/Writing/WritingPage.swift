@@ -924,21 +924,7 @@ struct WritingPage: View {
             }
             syncZoomSessionState()
         }
-        .onChange(of: focusedCommentTarget) {
-            syncZoomSessionState()
-        }
-        .onChange(of: daily?.quickSend?.lastRestoredDraft?.id) {
-            showUndoneWordsIfAlreadyOpen()
-        }
-        .onChange(of: isPhotoZoomed) {
-            syncZoomSessionState()
-        }
-        .onChange(of: isChromeHidden) {
-            syncZoomSessionState()
-        }
-        .onChange(of: presentingVersions != nil) {
-            syncZoomSessionState()
-        }
+        .modifier(pageStateChanges)
         .onChange(of: isShowingExpandedEditor) { (wasShowing: Bool, isShowing: Bool) in
             if wasShowing && !isShowing {
                 commitWritingIfNeeded(settleToReading: true)
@@ -3251,6 +3237,18 @@ struct WritingPage: View {
         quickSendState = state
     }
 
+    private var pageStateChanges: WritingPageStateChanges {
+        WritingPageStateChanges(
+            commentTarget: focusedCommentTarget,
+            undoneDraftID: daily?.quickSend?.lastRestoredDraft?.id,
+            isPhotoZoomed: isPhotoZoomed,
+            isChromeHidden: isChromeHidden,
+            showsVersions: presentingVersions != nil,
+            onZoomStateChange: { syncZoomSessionState() },
+            onUndoneDraft: { showUndoneWordsIfAlreadyOpen() }
+        )
+    }
+
     /// Undo opens the photo of the send. When this page is that photo's and
     /// already on top, nothing is opened and the words come back here.
     private func showUndoneWordsIfAlreadyOpen() {
@@ -3319,6 +3317,27 @@ struct WritingPage: View {
 private struct DraftSavedToken: Equatable {
     let photoID: String
     let count: Int
+}
+
+/// Part of the page's `onChange` reactions, outside `WritingPage.body`: its
+/// chain of modifiers is as long as the compiler can check in time.
+private struct WritingPageStateChanges: ViewModifier {
+    let commentTarget: CommentsComposerTarget?
+    let undoneDraftID: String?
+    let isPhotoZoomed: Bool
+    let isChromeHidden: Bool
+    let showsVersions: Bool
+    let onZoomStateChange: () -> Void
+    let onUndoneDraft: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: commentTarget) { onZoomStateChange() }
+            .onChange(of: undoneDraftID) { onUndoneDraft() }
+            .onChange(of: isPhotoZoomed) { onZoomStateChange() }
+            .onChange(of: isChromeHidden) { onZoomStateChange() }
+            .onChange(of: showsVersions) { onZoomStateChange() }
+    }
 }
 
 /// Attaches the UIKit pull-down dismiss gesture ONLY on non-zoom
