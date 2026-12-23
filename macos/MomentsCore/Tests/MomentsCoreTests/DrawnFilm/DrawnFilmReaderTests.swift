@@ -89,6 +89,8 @@ final class DrawnFilmReaderTests: XCTestCase {
                 "````js\n//# cast\n```js\nconst A = 1;\n```\n" + car + "```js\ncar();\n```\n" + snow + "```js\nsnow();\n```\n````\nI hope you like it.",
             "a fence around the dividing line alone":
                 "//# cast\nconst A = 1;\n```\n" + car + "```\nHere is the car:\n```js\ncar();\n```\n```\n" + snow + "```\nAnd snow:\n```js\nsnow();\n```",
+            "a fence around the dividing line alone, then an empty line":
+                "//# cast\nconst A = 1;\n```\n" + car + "```\n\n```\ncar();\n```\n```\n" + snow + "```\n\n```\nsnow();\n```",
         ]
         for (name, answer) in answers { XCTAssertEqual(try parts(answer, pieces: 5), expected, name) }
     }

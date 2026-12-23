@@ -115,7 +115,7 @@ public struct DrawnFilmReader {
                 if let block, block.isNamed { fenced += block.text }
                 block = ("", true)
             } else if let whole = block {
-                fenced += whole.text
+                if !whole.text.allSatisfy(\.isWhitespace) { fenced += whole.text }
                 block = nil
             } else if fenced.isEmpty {
                 // The end of a block that began before the dividing line.
