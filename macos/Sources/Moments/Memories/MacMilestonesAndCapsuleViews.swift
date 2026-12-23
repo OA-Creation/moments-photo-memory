@@ -696,12 +696,17 @@ struct MacTimeCapsuleSealSheet: View {
     @State private var text: String
     @State private var choice: DateChoice
     @State private var customDate: Date
+    @State private var keeper: TimeCapsuleDraftKeeper
     @FocusState private var bodyFocused: Bool
 
     init(editingCapsule: TimeCapsule? = nil, coupleStartDay: CalendarDay? = nil) {
         self.editingCapsule = editingCapsule; self.coupleStartDay = coupleStartDay
         let p = TimeCapsuleRules.presets(from: .now, coupleStartDay: coupleStartDay, calendar: .autoupdatingCurrent)
-        _title = State(initialValue: editingCapsule?.title ?? ""); _text = State(initialValue: editingCapsule?.text ?? "")
+        let draft = editingCapsule == nil
+            ? TimeCapsuleDraft.load(from: LibraryDecisions.shared)
+            : TimeCapsuleDraft(title: editingCapsule?.title ?? "", text: editingCapsule?.text ?? "")
+        _title = State(initialValue: draft.title); _text = State(initialValue: draft.text)
+        _keeper = State(initialValue: TimeCapsuleDraftKeeper(store: LibraryDecisions.shared, isNew: editingCapsule == nil))
         if let existing = editingCapsule, let day = MacCoupleRitualsStore.parseDayKey(existing.unlockDayKey) {
             _choice = State(initialValue: day == p.oneYearFromToday ? .oneYear : (day == p.nextAnniversary ? .anniversary : .custom))
             _customDate = State(initialValue: day.startOfDay(in: .autoupdatingCurrent))
@@ -754,10 +759,12 @@ struct MacTimeCapsuleSealSheet: View {
             Button(String(localized: "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
             Button(editingCapsule == nil ? String(localized: "Seal", table: "Recent") : String(localized: "Seal Again", table: "Recent")) {
                 if MacCoupleRitualsStore.sealCapsule(editing: editingCapsule, title: title, text: text, unlockDay: chosenDay, in: context) != nil {
+                    keeper.finish()
                     PaperAnnouncement.post(String(localized: "Sealed in a time capsule", table: "Recent")); dismiss()
                 }
             }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !isDateValid).accessibilityIdentifier("capsule.seal.confirm")
         }.frame(width: 460, height: 540)
+        .keepingTimeCapsuleDraft(TimeCapsuleDraft(title: title, text: text), with: keeper)
     }
 
     private func presetRow(_ label: String, day: CalendarDay, selected: Bool, id: String, action: @escaping () -> Void) -> some View {

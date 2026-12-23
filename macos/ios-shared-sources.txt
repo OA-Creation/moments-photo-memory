@@ -109,6 +109,7 @@ Map/MapPhotoFacts+Models.swift
 Map/MapPhotoSource.swift
 
 # Memories
+Memories/TimeCapsuleDraft.swift
 Memories/TimeCapsuleStore.swift
 
 # Notes

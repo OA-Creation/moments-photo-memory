@@ -61,6 +61,8 @@ protocol PhoneCoupleRitualsStoring: AnyObject {
     func loadCapsules(now: Date, calendar: Calendar) -> [PhoneTimeCapsuleItem]
     @discardableResult func sealCapsule(editingID: String?, title: String?, text: String, unlockDay: CalendarDay, now: Date, calendar: Calendar, policy: CoupleRitualPolicy) -> PhoneTimeCapsuleItem?
     @discardableResult func deleteRetractableCapsule(id: String, now: Date, calendar: Calendar, policy: CoupleRitualPolicy) -> Bool
+    func letterDraft() -> TimeCapsuleDraft
+    func letterDraftKeeper(isNew: Bool) -> TimeCapsuleDraftKeeper
     func openedCapsuleIDs() -> Set<String>
     @discardableResult func markCapsulesOpened(_ ids: [String]) -> Set<String>
     func dismissedTodayRitualKinds(now: Date, calendar: Calendar) -> Set<TodayCardKind>
@@ -114,6 +116,8 @@ final class LocalDecisionCoupleRitualsStore: PhoneCoupleRitualsStoring {
     @discardableResult func deleteRetractableCapsule(id: String, now: Date = .now, calendar: Calendar = .autoupdatingCurrent, policy: CoupleRitualPolicy = .default) -> Bool {
         capsules.withdraw(id: id, now: now, calendar: calendar, policy: policy)
     }
+    func letterDraft() -> TimeCapsuleDraft { TimeCapsuleDraft.load(from: store) }
+    func letterDraftKeeper(isNew: Bool) -> TimeCapsuleDraftKeeper { TimeCapsuleDraftKeeper(store: store, isNew: isNew) }
     func openedCapsuleIDs() -> Set<String> { PhoneCoupleRitualsStore.openedCapsuleIDs(store: store) }
     @discardableResult func markCapsulesOpened(_ ids: [String]) -> Set<String> { PhoneCoupleRitualsStore.markCapsulesOpened(ids, store: store) }
     func dismissedTodayRitualKinds(now: Date = .now, calendar: Calendar = .autoupdatingCurrent) -> Set<TodayCardKind> { PhoneCoupleRitualsStore.dismissedTodayRitualKinds(now: now, calendar: calendar, store: store) }
@@ -630,11 +634,14 @@ struct PhoneTimeCapsuleSealSheet: View {
     @Environment(\.dismiss) private var dismiss; @Environment(\.locale) private var locale; @Environment(\.calendar) private var calendar
     private enum DateChoice: Equatable { case oneYear, anniversary, custom }
     @State private var title: String; @State private var text: String; @State private var choice: DateChoice; @State private var customDate: Date
+    @State private var keeper: TimeCapsuleDraftKeeper
 
     init(editingCapsule: PhoneTimeCapsuleItem? = nil, coupleStartDay: CalendarDay? = nil, store: any PhoneCoupleRitualsStoring, onMutated: @escaping () -> Void) {
         self.editingCapsule = editingCapsule; self.coupleStartDay = coupleStartDay; self.store = store; self.onMutated = onMutated
         let p = TimeCapsuleRules.presets(from: .now, coupleStartDay: coupleStartDay, calendar: .autoupdatingCurrent)
-        _title = State(initialValue: editingCapsule?.title ?? ""); _text = State(initialValue: editingCapsule?.text ?? "")
+        let draft = editingCapsule == nil ? store.letterDraft() : TimeCapsuleDraft(title: editingCapsule?.title ?? "", text: editingCapsule?.text ?? "")
+        _title = State(initialValue: draft.title); _text = State(initialValue: draft.text)
+        _keeper = State(initialValue: store.letterDraftKeeper(isNew: editingCapsule == nil))
         if let ex = editingCapsule, let d = PhoneCoupleRitualsStore.parseDayKey(ex.unlockDayKey) {
             _choice = State(initialValue: d == p.oneYearFromToday ? .oneYear : (d == p.nextAnniversary ? .anniversary : .custom))
             _customDate = State(initialValue: d.startOfDay(in: .autoupdatingCurrent))
@@ -684,12 +691,17 @@ struct PhoneTimeCapsuleSealSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(editingCapsule == nil ? String(localized: "Seal", table: "Recent") : String(localized: "Seal Again", table: "Recent")) {
                         if store.sealCapsule(editingID: editingCapsule?.id, title: title, text: text, unlockDay: chosenDay, now: .now, calendar: calendar, policy: .default) != nil {
+                            keeper.finish()
                             UIAccessibility.post(notification: .announcement, argument: String(localized: "Sealed in a time capsule", table: "Recent")); onMutated(); dismiss()
                         }
                     }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !isDateValid).accessibilityIdentifier("capsule.seal.confirm")
                 }
             }
-        }.presentationDetents([.large]).accessibilityIdentifier("capsule.seal.sheet")
+        }
+        .keepingTimeCapsuleDraft(TimeCapsuleDraft(title: title, text: text), with: keeper)
+        // A sealed letter being changed keeps no draft: no closing it by accident.
+        .interactiveDismissDisabled(editingCapsule.map { (letter: PhoneTimeCapsuleItem) -> Bool in letter.text != text || (letter.title ?? "") != title } ?? false)
+        .presentationDetents([.large]).accessibilityIdentifier("capsule.seal.sheet")
     }
     private func presetRow(_ label: String, day: CalendarDay, selected: Bool, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
