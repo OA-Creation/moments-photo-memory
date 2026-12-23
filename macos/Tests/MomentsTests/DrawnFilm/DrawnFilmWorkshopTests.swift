@@ -58,6 +58,8 @@ final class DrawnFilmWorkshopTests: XCTestCase {
             XCTAssertEqual(later.map(\.model), ["claude-sonnet-5-5", "claude-haiku-5-5"], "starts from the model the key could use")
             let anotherKey: [AIEndpoint] = DrawnFilmWorkshop.connectedAIs(settings: settings, apiKey: { _ in "new-key" }, startingAt: all[2])
             XCTAssertEqual(anotherKey.count, 4, "another key starts over")
+            settings.reasoningEffort = "high"
+            XCTAssertEqual(DrawnFilmWorkshop.connectedAI(settings: settings, apiKey: key)?.reasoningEffort, .low, "that was set for the notes")
             settings.model = "claude-haiku-5-5"
             XCTAssertEqual(DrawnFilmWorkshop.connectedAIs(settings: settings, apiKey: key, startingAt: all[2]).count, 1)
             XCTAssertEqual(DrawnFilmWorkshop.connectedAI(settings: settings, apiKey: key)?.model, "claude-haiku-5-5", "a model that was named stays")

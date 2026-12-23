@@ -133,12 +133,13 @@ public struct DrawnFilmRequest: Equatable, Sendable {
 
     /// Asks the first of `endpoints`, and the next one only when the key
     /// cannot use the model: turned down before any answer, so nothing is
-    /// paid for twice. `switched` hears of each model that is tried instead.
+    /// paid for twice. `switched` hears of the other model once it answers.
     public func ask(
         firstOf endpoints: [AIEndpoint],
         throttle: AIThrottle,
         open: @escaping @Sendable (URLRequest) async throws -> AIStreamedReply,
-        switched: @Sendable (AIEndpoint) async -> Void,
+        isNext: Bool = false,
+        switched: @escaping @Sendable (AIEndpoint) async -> Void,
         used: @escaping @Sendable (AIUsage) -> Void = { _ in },
         text: @escaping @Sendable (String) throws -> Void
     ) async throws -> AIStreamReader.End {
@@ -147,14 +148,16 @@ public struct DrawnFilmRequest: Equatable, Sendable {
         do {
             return try await ask(first, throttle: throttle, open: { request in
                 let reply = try await open(request)
-                if (200..<300).contains(reply.status) { await answer.begin() }
+                if (200..<300).contains(reply.status) {
+                    await answer.begin()
+                    if isNext { await switched(first) }
+                }
                 return reply
             }, used: used, text: text)
         } catch let failure as AIFailure where endpoints.count > 1 && Self.lacksModel(failure) {
             guard await !answer.hasBegun else { throw failure }
             try Task.checkCancellation()
-            await switched(endpoints[1])
-            return try await ask(firstOf: Array(endpoints.dropFirst()), throttle: throttle, open: open, switched: switched, used: used, text: text)
+            return try await ask(firstOf: Array(endpoints.dropFirst()), throttle: throttle, open: open, isNext: true, switched: switched, used: used, text: text)
         }
     }
 

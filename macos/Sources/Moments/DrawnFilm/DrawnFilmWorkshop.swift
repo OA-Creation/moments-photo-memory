@@ -28,7 +28,7 @@ enum DrawnFilmWorkshop {
                 return DrawnFilmDrawing.Tools(
                     gather: { known in try await material(chapterID, keeping: known, container: container) },
                     ask: { request, used, text in
-                        try await request.ask(firstOf: endpoints, throttle: AIThrottle.shared, open: { (sent: URLRequest) async throws -> AIStreamedReply in
+                        try await request.ask(firstOf: startingFromUsable(endpoints), throttle: AIThrottle.shared, open: { (sent: URLRequest) async throws -> AIStreamedReply in
                             try await send(sent, to: endpoint, connected: connectedAI(), open: { try await DrawnFilmConnection.open($0) })
                         }, switched: { (next: AIEndpoint) in await remember(next) }, used: used, text: text)
                     },
@@ -66,9 +66,15 @@ enum DrawnFilmWorkshop {
         let endpoints: [AIEndpoint] = models.compactMap { (model: String) -> AIEndpoint? in
             var film: AISettings = settings
             film.model = model
+            // The effort in Settings was set for Haiku and the notes.
+            if !isNamed, isClaude { film.reasoningEffort = AIReasoningEffort.low.rawValue }
             return try? NoteOrganizerFactory.cloudEndpoint(settings: film, apiKey: apiKey).get()
         }
-        guard !isNamed, let usable, let from = endpoints.firstIndex(where: { $0.apiKey == usable.apiKey && $0.model == usable.model }) else { return endpoints }
+        return isNamed ? endpoints : startingFromUsable(endpoints, usable: usable)
+    }
+
+    private static func startingFromUsable(_ endpoints: [AIEndpoint], usable: AIEndpoint? = DrawnFilmWorkshop.usable) -> [AIEndpoint] {
+        guard let usable, let from = endpoints.firstIndex(where: { $0.apiKey == usable.apiKey && $0.model == usable.model }) else { return endpoints }
         return Array(endpoints[from...])
     }
 

@@ -79,7 +79,15 @@ final class DrawnFilmRequestTests: XCTestCase {
         XCTAssertEqual(box.pieces, ["film"])
         XCTAssertEqual(box.sent, 3)
         let names = await tried.models
-        XCTAssertEqual(names, ["claude-opus-5-5", "claude-sonnet-5-5"])
+        XCTAssertEqual(names, ["claude-sonnet-5-5"], "only the one that answered")
+
+        // A key that may use nothing says nothing about any one model.
+        let refused = StreamingService(models.map { _ in .status(403, #"{"type":"error","error":{"type":"permission_error","message":"no permission"}}"#) })
+        do {
+            _ = try await talk.ask(firstOf: models, throttle: AIThrottle(), open: refused.open, switched: { XCTFail($0.model) }, text: refused.take)
+            XCTFail("no failure")
+        } catch let failure as AIFailure { XCTAssertEqual(failure.kind, .forbidden) }
+        XCTAssertEqual(refused.sent, 4)
     }
 
     /// Any other failure, an answer that had begun and a single named model
