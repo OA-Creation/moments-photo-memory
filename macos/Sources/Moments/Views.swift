@@ -359,16 +359,16 @@ struct ContentView: View {
             let motionReduced: Bool = reduceMotion && !ChapterFlight.forcesMotion
             let animation: Animation? = Motion.animation(Motion.close, reduceMotion: motionReduced)
             if let tripID = here.openTripID {
-                if chapterFlight.isClosing(tripID) { return }
-                if chapterFlight.beginClose(tripID, reduceMotion: motionReduced) {
-                    // The cover flies back onto its card: it is hidden in this
-                    // update and the page changes in the next.
-                    DispatchQueue.main.async { withAnimation(animation, apply) }
-                    return
+                let closePlainly: () -> Void = {
+                    if shared.openTripID == tripID { shared.openTripID = nil }
                 }
+                chapterFlight.close(tripID, reduceMotion: motionReduced, animation: animation, plainly: closePlainly) {
+                    // Gone elsewhere meanwhile: only the chapter closes.
+                    if shared.currentStop == here { apply() } else { closePlainly() }
+                }
+            } else {
+                withAnimation(animation, apply)
             }
-            chapterFlight.cancel()
-            withAnimation(animation, apply)
         } else {
             apply()
         }

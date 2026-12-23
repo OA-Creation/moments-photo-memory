@@ -97,20 +97,6 @@ public enum MotionTiming {
     /// ...and after this long the indicator grows a line saying what it waits for.
     public static let waitExplanationDelay: Double = 2.0
 
-    /// Opening a chapter from its card: the two prints under the front one
-    /// step aside this far, in points, and turn this many degrees more...
-    public static let chapterPrintsAside: Double = 20
-    public static let chapterPrintsTurn: Double = 7
-    /// ...and, closing, come back this much after the cover starts shrinking.
-    public static let chapterPrintsReturnDelay: Double = 0.08
-    /// The page under the cover rises this far, in points, starting this
-    /// much after the click.
-    public static let chapterBodyRise: Double = 36
-    public static let chapterBodyDelay: Double = 0.10
-    /// The chapter's name and dates on the cover rise this far, in points,
-    /// starting this much after the click.
-    public static let chapterTitleRise: Double = 10
-    public static let chapterTitleDelay: Double = 0.05
     /// The cover's sharp image fades in no earlier than this after the click.
     public static let chapterSharpNotBefore: Double = 0.18
 
