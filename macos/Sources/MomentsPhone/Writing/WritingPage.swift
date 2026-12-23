@@ -2506,7 +2506,8 @@ struct WritingPage: View {
                 openedMemoryID: activeMemoryID,
                 hasActiveDraft: hasActiveDraft,
                 hasOwnMemory: hasOwnMemory,
-                opensForWriting: explicitWriteEntry
+                opensForWriting: explicitWriteEntry,
+                hasUnsentWords: explicitWriteEntry && daily?.quickSend?.unsentWords(forPhotoIDs: samePhotoIDs).isEmpty == false
             )
             mode = initial
             if initial == .typing {
