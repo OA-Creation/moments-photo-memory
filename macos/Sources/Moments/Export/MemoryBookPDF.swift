@@ -150,13 +150,17 @@ enum MemoryBookPDF {
     /// Writes the pages to `url`, one page at a time so a big chapter never
     /// holds all its photos at once. `image` gives the prepared photo for
     /// a photo piece (see `MemoryBookImages.forPDF`), keyed by its place on the page; `page` is called after each
-    /// page and throws to stop.
+    /// page and throws to stop. `coverFocus` anchors the cover's crop;
+    /// each cropped photo after it is anchored on its faces, or by
+    /// `insideFocus` when a test gives one (a nil answer means the middle).
+    /// Only the crop uses these: they are not written anywhere.
     static func write(
         _ pages: [MemoryBookPage],
         title: String,
         to url: URL,
         metrics: MemoryBookLayoutMetrics = MemoryBookPDF.metrics,
         coverFocus: CoverFocus? = nil,
+        insideFocus: (@Sendable (CGImage, CGSize) -> CoverFocus?)? = nil,
         routeStops: [TripRouteStop] = [],
         image: (_ id: String, _ frame: MemoryBookRect, _ fills: Bool) async -> CGImage?,
         page: (Int) async throws -> Void
@@ -171,9 +175,23 @@ enum MemoryBookPDF {
         for (index, content) in pages.enumerated() {
             try Task.checkCancellation()
             var images: [Int: CGImage] = [:]
+            var focuses: [Int: CoverFocus] = [:]
             for (position, piece) in content.pieces.enumerated() {
                 if case let .photo(id, fills) = piece.content {
-                    images[position] = await image(id, piece.frame, fills)
+                    let picture = await image(id, piece.frame, fills)
+                    images[position] = picture
+                    guard fills, let picture else { continue }
+                    if index == 0 {
+                        focuses[position] = coverFocus
+                    } else if hidesPart(of: picture, in: piece.frame) {
+                        try Task.checkCancellation()
+                        let box = cgRect(piece.frame).size
+                        focuses[position] = await VisionLane.run { () -> CoverFocus? in
+                            if let insideFocus { return insideFocus(picture, box) }
+                            return ChapterCoverLooks.focus(of: picture, filling: box)
+                        }
+                        try Task.checkCancellation()
+                    }
                 }
             }
             autoreleasepool {
@@ -182,7 +200,7 @@ enum MemoryBookPDF {
                 // Top-left origin, as the layout measures.
                 context.translateBy(x: 0, y: mediaBox.height)
                 context.scaleBy(x: 1, y: -1)
-                draw(content, images: images, metrics: metrics, coverFocus: index == 0 ? coverFocus : nil, routeStops: routeStops, in: context)
+                draw(content, images: images, focuses: focuses, metrics: metrics, routeStops: routeStops, in: context)
                 context.restoreGState()
                 context.endPDFPage()
             }
@@ -196,8 +214,8 @@ enum MemoryBookPDF {
     static func draw(
         _ content: MemoryBookPage,
         images: [Int: CGImage],
+        focuses: [Int: CoverFocus] = [:],
         metrics: MemoryBookLayoutMetrics = MemoryBookPDF.metrics,
-        coverFocus: CoverFocus? = nil,
         routeStops: [TripRouteStop] = [],
         in context: CGContext
     ) {
@@ -212,7 +230,7 @@ enum MemoryBookPDF {
             case let .photo(_, fills):
                 let frame = cgRect(piece.frame)
                 if let image = images[position] {
-                    drawImage(image, in: frame, fills: fills, focus: fills ? coverFocus : nil, context: context)
+                    drawImage(image, in: frame, fills: fills, focus: focuses[position], context: context)
                 } else {
                     context.setFillColor(placeholder)
                     context.fill(frame)
@@ -397,6 +415,13 @@ enum MemoryBookPDF {
             drawText(labelText, in: spot, alignment: .center, context: context)
         }
         context.restoreGState()
+    }
+
+    private static func hidesPart(of image: CGImage, in frame: MemoryBookRect) -> Bool {
+        CoverCrop.hidesPart(
+            imageSize: CoverCrop.Size(width: Double(image.width), height: Double(image.height)),
+            boxSize: CoverCrop.Size(width: frame.width, height: frame.height)
+        )
     }
 
     private static func cgRect(_ rect: MemoryBookRect) -> CGRect {
@@ -940,6 +965,7 @@ extension MemoryBookPDF {
     static func exportYearRecap(
         _ plan: YearRecapPDFPlan, sources: [String: MemoryBookImages.Source], to destination: URL,
         coverFocus: CoverFocus? = nil,
+        insideFocus: (@Sendable (CGImage, CGSize) -> CoverFocus?)? = nil,
         imageLoader: MemoryBookPDFImageLoader? = nil,
         progress: @escaping @Sendable (MemoryBookProgress) -> Void
     ) async throws -> MemoryBookExporter.Result {
@@ -975,7 +1001,7 @@ extension MemoryBookPDF {
             progress(MemoryBookProgress(done: 0, total: photoTotal, dayLabel: plan.title, isFetchingPhotos: true))
         }
         try await write(
-            plan.pages, title: plan.title, to: work, metrics: plan.metrics, coverFocus: focus, routeStops: plan.routeStops,
+            plan.pages, title: plan.title, to: work, metrics: plan.metrics, coverFocus: focus, insideFocus: insideFocus, routeStops: plan.routeStops,
             image: { id, frame, fills in
                 let image: CGImage?
                 let lowerQuality: Bool
