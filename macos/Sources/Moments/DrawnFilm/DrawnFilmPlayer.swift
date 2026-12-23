@@ -116,6 +116,14 @@ final class DrawnFilmPlayer {
         return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
+    /// The film as it can be played now, as a temporary video file that is the
+    /// caller's to move or delete. Cancel the task to stop; no file is left then.
+    func saveVideo(progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
+        if reel == nil { await refresh() }
+        guard let reel else { throw DrawnFilmFault(.missing) }
+        return try await DrawnFilmVideo.make(reel, spans: timeline.spans, progress: progress)
+    }
+
     /// Ends the page and its process. Showing the film again starts anew, where it was.
     func close() {
         turn += 1
