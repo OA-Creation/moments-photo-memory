@@ -11,14 +11,19 @@ import XCTest
 @MainActor
 final class PhoneUnsentDailyWordsTests: XCTestCase {
     private var folder: URL!
+    private var wasReplicaEnabled = false
 
     override func setUp() async throws {
+        // Off in the unit-test host; without it the shelf never lists a photo.
+        wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
         folder = FileManager.default.temporaryDirectory
             .appending(path: "PhoneUnsentDailyWords-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
     override func tearDown() async throws {
+        PhotoReplica.isEnabled = wasReplicaEnabled
         try? FileManager.default.removeItem(at: folder)
     }
 
@@ -64,6 +69,7 @@ final class PhoneUnsentDailyWordsTests: XCTestCase {
             if await session.shelf.refresh(), session.shelf.isBuilt, !session.shelf.cards.isEmpty { break }
             try? await Task.sleep(for: .milliseconds(25))
         }
+        XCTAssertTrue(session.shelf.isBuilt, "The demo chapters did not load")
         let items = try session.container.mainContext.fetch(FetchDescriptor<MediaItem>())
         let item = try XCTUnwrap(items.first { (item: MediaItem) in
             item.ownMemory == nil && session.shelf.photo(id: item.id) != nil
