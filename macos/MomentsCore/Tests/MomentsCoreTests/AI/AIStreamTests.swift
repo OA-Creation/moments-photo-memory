@@ -45,6 +45,31 @@ final class AIStreamTests: XCTestCase {
         XCTAssertEqual(box.usage, AIUsage(input: 5, output: 6))
     }
 
+    /// Some models think aloud in their text, and the tags come in pieces.
+    func testThinkingWrittenIntoTheTextIsLeftOut() async throws {
+        func answer(_ pieces: [String]) async throws -> String {
+            let box = StreamingService([.lines(pieces.map { #"data: {"choices":[{"delta":{"content":"\#($0)"}}]}"# } + [#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#])])
+            _ = try await ask(other, box)
+            return box.pieces.joined()
+        }
+        let cases: [([String], String)] = [
+            (["<think>", "hmm", "</think>", "text"], "text"), (["a <th", "ink>h", "mm</thi", "nk> b"], "a  b"),
+            (["x < 3", " <", "t"], "x < 3 <t"), (["a <thi"], "a <thi"), (["<think>never closed"], ""),
+        ]
+        for (pieces, text) in cases {
+            let got = try await answer(pieces)
+            XCTAssertEqual(got, text, "\(pieces)")
+        }
+    }
+
+    func testAnswerThatIsNoSuccessOrHoldsNothing() async throws {
+        do { _ = try await ask(other, StreamingService([.status(401, #"{"error":{"message":"bad key"}}"#)])); XCTFail("no failure") } catch let failure as AIFailure { XCTAssertEqual(failure.kind, .badKey) }
+        let box = StreamingService([.lines(["", ": wait", "data: [DONE]"])])
+        let end = try await ask(other, box)
+        XCTAssertEqual(end, .cut)
+        XCTAssertEqual(box.pieces, [])
+    }
+
     /// Closed early without an error: said to be cut, never finished.
     func testConnectionThatJustCloses() async throws {
         let box = StreamingService([.lines([#"data: {"choices":[{"delta":{"content":"half"}}]}"#])])
@@ -64,11 +89,28 @@ final class AIStreamTests: XCTestCase {
         XCTAssertEqual(box.sent, 1)
     }
 
+    /// Minutes of writing are no wait: only silence before the loss is.
+    func testConnectionLostAfterALongAnswerIsNoBusyService() async throws {
+        for (silence, kind) in [(1.0, AIFailure.Kind.offline), (90, .overloaded)] {
+            // Asked, opened, one line two minutes later, then silence.
+            var clock = [0, 1, 121, 121 + silence].map { Date(timeIntervalSince1970: $0) }
+            let box = StreamingService([.lines([#"data: {"choices":[{"delta":{"content":"a"}}]}"#], then: NSError(domain: NSURLErrorDomain, code: -1005))])
+            do {
+                _ = try await AIService.stream(URLRequest(url: other.url), of: other, open: box.open, now: { clock.removeFirst() }, text: box.take)
+                XCTFail("no failure")
+            } catch let failure as AIFailure { XCTAssertEqual(failure.kind, kind) }
+        }
+    }
+
     func testErrorsInMidAnswerAreReadByTheirKind() async throws {
         let cases: [(AIEndpoint, String, AIFailure.Kind)] = [
             (claude, #"data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#, .overloaded),
             (claude, #"data: {"type":"message_delta","delta":{"stop_reason":"refusal"},"usage":{}}"#, .refused),
             (other, #"data: {"choices":[{"delta":{},"finish_reason":"content_filter"}]}"#, .refused),
+            (other, #"data: {"choices":[{"delta":{"refusal":"I can't"}}]}"#, .refused),
+            (other, #"data: {"error":"model crashed"}"#, .serverError),
+            (other, #"data: {"error":{"code":503,"message":"busy"}}"#, .overloaded),
+            (other, #"data: {"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"You exceeded your current quota"}}"#, .quotaUsedUp),
         ]
         for (endpoint, line, kind) in cases {
             do { _ = try await ask(endpoint, StreamingService([.lines([line])])); XCTFail("no failure") } catch let failure as AIFailure { XCTAssertEqual(failure.kind, kind) }
@@ -86,6 +128,16 @@ final class AIStreamTests: XCTestCase {
         XCTAssertEqual(box.sent, 1)
     }
 
+    /// Stopped while a failure's words still come: stopped, not failed.
+    func testCancellingWhileAFailureIsReadIsNoFailure() async throws {
+        let box = StreamingService([.endlessFailure])
+        let endpoint = other
+        let task = Task { try await AIService.stream(URLRequest(url: endpoint.url), of: endpoint, open: box.open, used: box.count, text: box.take) }
+        while box.sent == 0 { try await Task.sleep(nanoseconds: 1_000_000) }
+        task.cancel()
+        do { _ = try await task.value; XCTFail("not cancelled") } catch { XCTAssertTrue(error is CancellationError) }
+    }
+
     private func ask(_ endpoint: AIEndpoint, _ box: StreamingService) async throws -> AIStreamReader.End {
         try await AIService.stream(URLRequest(url: endpoint.url), of: endpoint, open: box.open, used: box.count, text: box.take)
     }
@@ -93,7 +145,7 @@ final class AIStreamTests: XCTestCase {
 
 /// A made-up service: answers in order, and what it was asked.
 final class StreamingService: @unchecked Sendable {
-    enum Answer { case status(Int, String), lines([String], then: (any Error)? = nil), endless }
+    enum Answer { case status(Int, String), lines([String], then: (any Error)? = nil), endless, endlessFailure }
 
     private let lock = NSLock()
     private var answers: [Answer]
@@ -124,6 +176,8 @@ final class StreamingService: @unchecked Sendable {
                 for line in lines { stream.yield(line) }
                 stream.finish(throwing: error)
             })
+        case .endlessFailure:
+            return AIStreamedReply(status: 500, lines: AsyncThrowingStream { $0.yield("{") })
         case .endless:
             return AIStreamedReply(status: 200, lines: AsyncThrowingStream { $0.yield(#"data: {"choices":[{"delta":{"content":"a"}}]}"#) })
         }
