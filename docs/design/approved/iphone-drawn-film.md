@@ -1,10 +1,10 @@
 # 用自己的 AI 画篇章动画（iPhone）
 
-<!-- approved: macos/Sources/MomentsPhone/DrawnFilm/*.swift -->
+<!-- approved: macos/Sources/MomentsPhone/DrawnFilm/*.swift macos/Sources/Moments/DrawnFilm/DrawnFilmParts.swift -->
 
 maple 2026-12-23 同意照新方案的样稿做。网页样稿是 https://claude.ai/artifact/XZo7mfRSsmnRKW1bhXQxMB ，下面的图是从它截的。
 App 里和样稿不同、还在等 maple 答复的地方不写进来，写在项目文件夹 `handoff/chapter-film-v2/ui-choices.md`：
-现成的改法、画好后的那句话、画的时候的「停下」、第一次连 AI 的页面、开始前没有「取消」、费用的说法、声音和总段数、封面上按钮的位置。他答了再补。两端共用的零件（`DrawnFilmParts.swift`）归 `drawn-film.md` 管。
+现成的改法、画好后的那句话、画的时候的「停下」、第一次连 AI 的页面、开始前没有「取消」、费用的说法、声音和总段数、封面上按钮的位置。他答了再补。两端共用的零件（`DrawnFilmParts.swift`）两份清单都管，改它时两份都要对照。
 
 | 编号 | 页面 · 状态 | 样稿上有的 | 定稿 | 样稿 | 巡检站 | 测试 |
 |---|---|---|---|---|---|---|
