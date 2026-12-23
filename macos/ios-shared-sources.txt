@@ -52,6 +52,7 @@ Diagnostics/MomentsLog.swift
 Diagnostics/SaveProblems.swift
 
 # Drawn films
+DrawnFilm/DrawnFilmPlayer.swift
 DrawnFilm/DrawnFilmStage.swift
 
 # Export
