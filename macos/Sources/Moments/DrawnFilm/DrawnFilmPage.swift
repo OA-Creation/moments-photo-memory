@@ -35,7 +35,10 @@ final class DrawnFilmDesk {
         guard isOpen, let maker, let screening else { return nil }
         if let page = pages[chapterID] { return page }
         // No page is made yet, so these are what an earlier run left behind.
-        if pages.isEmpty { try? FileManager.default.removeItem(at: DrawnFilmPage.videoFolder) }
+        if pages.isEmpty {
+            try? FileManager.default.removeItem(at: DrawnFilmPage.videoFolder)
+            try? FileManager.default.removeItem(at: DrawnFilmVideo.folder)
+        }
         let page = DrawnFilmPage(chapterID: chapterID, maker: maker, screening: screening(chapterID))
         pages[chapterID] = page
         return page
