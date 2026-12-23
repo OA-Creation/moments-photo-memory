@@ -145,7 +145,7 @@ struct PhoneShareChaptersPickerView: View {
                             let shared = initialSharedIDs.contains(card.id)
                             PhoneShareSelectableChapterRow(
                                 card: card, subtitle: chapterSubtitle(card), isSelected: draftSelection.contains(card.id),
-                                pill: (shared ? String(localized: "Shared") : String(localized: "Only you", table: "Settings"), shared),
+                                pill: Self.pill(isShared: shared),
                                 identifier: "sharing.picker.row.\(card.id)"
                             ) { if draftSelection.contains(card.id) { draftSelection.remove(card.id) } else { draftSelection.insert(card.id) } }
                                 .listRowBackground(Paper.well).listRowSeparatorTint(Paper.line)
@@ -196,6 +196,12 @@ struct PhoneShareChaptersPickerView: View {
             }
         }
         .phoneSheetFillsScreen()
+    }
+
+    /// Only a chapter this device knows is shared is marked. The others get no
+    /// word about who sees them: another device can have shared one a moment ago.
+    static func pill(isShared: Bool) -> (text: String, positive: Bool)? {
+        isShared ? (String(localized: "Shared"), true) : nil
     }
 
     private func handleDone() {

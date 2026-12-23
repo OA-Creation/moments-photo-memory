@@ -150,11 +150,7 @@ struct DailyPromoteSheet: View {
 
     private func chapterRow(_ option: DailyPromotionChapterOption) -> some View {
         let isSelected = picker.selection == .existingChapter(tripID: option.id)
-        let scopeText = option.isSharedWithPartner
-            ? String(localized: "Shared chapter", table: "Recent")
-            : String(localized: "Only you", table: "Recent")
-        let subtitle = Self.dateRangeString(start: option.startDate, end: option.endDate)
-            .map { "\($0) · \(scopeText)" } ?? scopeText
+        let subtitle = Self.subtitle(for: option)
 
         return Button {
             withAnimation(Motion.animation(Motion.quick, reduceMotion: reduceMotion)) {
@@ -169,10 +165,12 @@ struct DailyPromoteSheet: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Paper.ink)
                         .lineLimit(1)
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(Paper.muted)
-                        .lineLimit(1)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(Paper.muted)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 8)
                 selectionIndicator(selected: isSelected)
@@ -307,6 +305,17 @@ struct DailyPromoteSheet: View {
             picker.isSubmitting = false
             errorMessage = String(localized: "Could not keep this photo in the chapter. Try again.", table: "Recent")
         }
+    }
+
+    /// The dates, and that the chapter is shared if this device knows it is.
+    /// A chapter not known to be shared gets no word about who sees it: another
+    /// device can have shared it a moment ago, and the photo then reaches the
+    /// other person.
+    static func subtitle(for option: DailyPromotionChapterOption) -> String? {
+        let dates = dateRangeString(start: option.startDate, end: option.endDate)
+        guard option.isSharedWithPartner else { return dates }
+        let shared = String(localized: "Shared chapter", table: "Recent")
+        return dates.map { "\($0) · \(shared)" } ?? shared
     }
 
     private static func dateRangeString(start: Date?, end: Date?) -> String? {
