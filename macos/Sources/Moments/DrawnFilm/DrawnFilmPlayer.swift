@@ -29,6 +29,8 @@ final class DrawnFilmPlayer {
     private(set) var isPlaying = false
     /// Playback reached what is not drawn yet, and goes on when it is.
     private(set) var isWaiting = false
+    /// No page could be opened, twice in a row. The next play or seek tries again.
+    private(set) var cannotShow = false
     private(set) var timeline = DrawnFilmTimeline(segments: [], stillDrawing: true)
     /// How smoothly the last stretch played.
     private(set) var lastRun: DrawnFilmStage.Run?
@@ -95,7 +97,8 @@ final class DrawnFilmPlayer {
             if old?.cast != new.cast { broken = [:] }
             // A page that is lost here is made anew by the next question.
             try? await stage.show(cast: new.cast, shots: new.shots, pictures: new.pictures)
-            guard mine == reads else { return }
+            // Not `reads`: a later reading that found the same film left this to us.
+            guard reel == new else { return }
         }
         layOut()
         time = min(time, timeline.seconds)
@@ -104,6 +107,7 @@ final class DrawnFilmPlayer {
 
     /// One shot in small, in any style; they are drawn one after the other.
     func picture(part id: String, style: String, width: Int) async -> CGImage? {
+        guard !Task.isCancelled else { return nil }
         if reel == nil { await refresh() }
         let before: Task<CGImage?, Never>? = lastPicture
         let task = Task { () -> CGImage? in
@@ -137,6 +141,7 @@ final class DrawnFilmPlayer {
     }
 
     private func roll() {
+        cannotShow = false
         turn += 1
         let mine: Int = turn
         Task { await roll(mine) }
@@ -145,14 +150,15 @@ final class DrawnFilmPlayer {
     private func roll(_ mine: Int) async {
         rolling += 1
         defer { rolling -= 1 }
-        var losses = 0
+        var lostAt: String?
+        var hadNoPage = false
         while mine == turn, let style = reel?.film.style.base {
             guard !timeline.spans.isEmpty else { return arrive() }
             isWaiting = false
             let clock: Task<Void, Never>? = isPlaying ? follow(mine) : nil
             defer { clock?.cancel() }
             do {
-                let run: DrawnFilmStage.Run = try await stage.roll(timeline.spans, from: time, style: style, plays: isPlaying, calm: isCalm)
+                let run: DrawnFilmStage.Run = try await stage.roll(timeline.spans, from: time, style: style, plays: isPlaying, calm: isCalm) { mine == turn }
                 guard mine == turn else { return }
                 time = run.time
                 guard isPlaying else { return }
@@ -160,11 +166,20 @@ final class DrawnFilmPlayer {
                 return arrive()
             } catch {
                 guard mine == turn, let shown = timeline.span(at: time) else { return }
+                if error is DrawnFilmStage.NoPage {
+                    guard hadNoPage else { hadNoPage = true; continue }
+                    isPlaying = false
+                    cannotShow = true
+                    MomentsLog.error(.app, "drawnFilmNoPage", error: error)
+                    return
+                }
                 let fault: DrawnFilmFault = (error as? DrawnFilmFault) ?? DrawnFilmFault(.engine)
-                losses += fault.code == .engine ? 1 : 0
-                // A lost page is made anew once; twice at the same place is the shot.
-                if fault.code == .engine, losses < 2 { continue }
-                losses = 0
+                // A lost page is made anew once; twice at the same shot is the shot.
+                if fault.code == .engine, lostAt != shown.segment.id {
+                    lostAt = shown.segment.id
+                    continue
+                }
+                lostAt = nil
                 let id: String = fault.segment ?? shown.segment.id
                 broken[id] = timeline.spans.first { $0.segment.id == id }?.segment.sha256 ?? ""
                 MomentsLog.error(.app, "drawnFilmShotLeftOut", error: fault, id: id)
