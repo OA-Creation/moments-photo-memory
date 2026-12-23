@@ -67,7 +67,7 @@ class Shot {
 const FAULTS = new Set(['badCode', 'badDrawing', 'tooHeavy', 'hung', 'engine']);
 
 // ---------- drawing what the worker wrote down ----------
-let photos = [], grain;
+let photos = [], grain, spread;
 // Drawn without the graphics chip. On an iPhone the chip draws a shape's first picture a trace differently from the next ones.
 const PLAIN = { willReadFrequently: true };
 const low = document.createElement('canvas'); low.width = 192; low.height = 108; low.getContext('2d', PLAIN);
@@ -215,7 +215,7 @@ function draw(canvas, { steps, words }, t, style, blanks, ease = 0) {
   c.setTransform(1, 0, 0, 1, 0, 0);
   const f = canvas.width / to.width, k = canvas.width / W;
   if (pixel) { c.imageSmoothingEnabled = false; c.drawImage(low, 0, 0, canvas.width, canvas.height); c.imageSmoothingEnabled = true; }
-  if (paper || chalk) { grain ||= grained(); c.save(); c.scale(k * 1.4, k * 1.4); c.fillStyle = c.createPattern(grain, 'repeat'); c.fillRect(0, 0, W, H); c.restore(); }
+  if (paper || chalk) c.drawImage(grainy(canvas.width), 0, 0);
   if (hand && ease < 2) { c.save(); c.globalCompositeOperation = 'multiply'; c.drawImage(papered(canvas.width), 0, 0); c.restore(); }
   const set = m => c.setTransform(m.a * f, m.b * f, m.c * f, m.d * f, m.e * f, m.f * f);
   // What lies in the same clip is drawn in one go: the clip can be thousands of lines.
@@ -231,12 +231,18 @@ function draw(canvas, { steps, words }, t, style, blanks, ease = 0) {
   if (within) c.restore();
   c.setTransform(1, 0, 0, 1, 0, 0);
 }
+// Laid out once for a size, not anew for every frame.
+function grainy(wide) {
+  if (spread?.width === wide) return spread;
+  grain ||= grained(); spread = document.createElement('canvas'); spread.width = wide; spread.height = Math.round(wide * 9 / 16);
+  const g = spread.getContext('2d'), k = wide / W * 1.4; g.scale(k, k); g.fillStyle = g.createPattern(grain, 'repeat'); g.fillRect(0, 0, W, H); return spread;
+}
 function grained() { const s = document.createElement('canvas'); s.width = s.height = 220; const g = s.getContext('2d'); for (let i = 0; i < 5200; i++) { g.fillStyle = rand(i) > .5 ? 'rgba(255,255,255,.16)' : 'rgba(70,45,25,.13)'; g.fillRect(rand(i * 3) * 220, rand(i * 7 + 1) * 220, 1 + rand(i * 5) * 6, 1); } return s; }
 
 // ---------- playing ----------
 // `spans` are the shots that can be played, end to end on the player's bar.
 // Ends with where it stands, the frames it showed and the gaps between them.
-const screen = document.body.appendChild(document.createElement('canvas')); let turn = 0, now = null;
+const screen = document.body.appendChild(document.createElement('canvas')); let turn = 0, now = null, rolled = null;
 Object.assign(document.documentElement.style, { height: '100%', background: '#fff' }); Object.assign(document.body.style, { margin: 0, height: '100%', overflow: 'hidden' }); Object.assign(screen.style, { width: '100%', height: '100%', display: 'block', objectFit: 'contain' });
 // A page nobody can see gets no animation frames; the clock goes on slowly.
 const tick = () => new Promise(done => { const late = setTimeout(done, 100); requestAnimationFrame(() => { clearTimeout(late); done(); }); });
@@ -246,6 +252,8 @@ const SLOW = { of: 45, over: 21, share: .25 }; let less = 0, recent = [], eased 
 const keepUp = gap => { if (less < 2 && recent.push(gap) >= SLOW.of) { if (recent.filter(g => g > SLOW.over).length > SLOW.of * SLOW.share) less++; recent = []; } };
 async function roll({ spans, time, style, plays, calm }) {
   const mine = ++turn, gaps = [], end = spans.length ? spans[spans.length - 1].end : 0; let last = null, warm = null, held = null;
+  // What the picture book keeps is of no use to another style: it goes before that one plays.
+  if (rolled !== style) { if (rolled === 'flat') { fresh = new Map(); stale = new Map(); points = 0; sheet = null; } rolled = style; }
   now = clamp(time, 0, end); recent = [];
   while (mine === turn && spans.length) {
     let i = spans.length - 1; while (i > 0 && spans[i].start > now) i--;
