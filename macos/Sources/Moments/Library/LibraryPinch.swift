@@ -1743,9 +1743,11 @@ final class LibraryPinchDriver: ObservableObject {
                 let activeLayout = hostView.canvas.activeLayout ?? currentSettle.targetLayout
                 let currentScale = drawnWidth / max(laidOutWidth, 1e-6)
                 if let hitTile = activeLayout.tile(
-                    atViewportPoint: localPoint,
+                    clickedAt: localPoint,
                     scale: currentScale,
-                    pointer: currentSession.displayedPointer
+                    pointer: currentSession.displayedPointer,
+                    resting: currentSettle.targetLayout,
+                    restingPointer: currentSettle.toPointer
                 ) {
                     hitPhotoID = Self.photoID(for: LibraryPinchAnchor(section: hitTile.section, item: hitTile.item, fraction: .zero), in: currentSession.context.snapshot)
                 }

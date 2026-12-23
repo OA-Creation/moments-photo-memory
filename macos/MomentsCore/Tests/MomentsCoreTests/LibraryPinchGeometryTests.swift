@@ -150,6 +150,48 @@ final class LibraryPinchGeometryTests: XCTestCase {
         }
     }
 
+    /// Fingers just lifted from 4 to 8 a row leave paper at the left until the
+    /// grid has glided to rest: a click there picks the photo that rests
+    /// there, one on a drawn photo picks that photo, and the margin none.
+    func testAClickOnThePaperOfAGlidePicksThePhotoThatRestsThere() throws {
+        let gridWidth = 892.0
+        var clicksOnPaper = 0
+        for item in 40..<48 {
+            let anchor = LibraryPinchAnchor(section: 0, item: item, fraction: CGPoint(x: 0.5, y: 0.5))
+            func layout(_ columns: Int, _ blanks: Int) -> LibraryPinchWindowLayout {
+                LibraryPinchWindowLayout.build(
+                    sections: [LibraryPinchSectionSpec(photoCount: 200, headerHeight: 38)],
+                    anchor: anchor, columns: columns, gridWidth: gridWidth,
+                    lead: (section: 0, blanks: blanks), maxUpDistance: 900, maxDownDistance: 900
+                )
+            }
+            let pointer = CGPoint(x: Double(layout(4, 0).anchorPoint.x), y: 300)
+            let lead = LibraryPinchWindowLayout.lead(
+                keeping: anchor, atX: Double(pointer.x), sectionID: "a", columns: 8, gridWidth: gridWidth
+            )
+            let resting = layout(8, lead.blanks)
+            let restingPointer = CGPoint(x: Double(resting.anchorPoint.x), y: 300)
+            let first = try XCTUnwrap(resting.tiles.first { ($0.item + lead.blanks) % 8 == 0 && $0.item > item - 8 && $0.item <= item })
+            let restingOrigin = resting.layerOrigin(scale: 1, pointer: restingPointer)
+            func click(_ x: Double, _ y: Double = 300) -> Int? {
+                resting.tile(
+                    clickedAt: CGPoint(x: x, y: y), scale: 1.02, pointer: pointer,
+                    resting: resting, restingPointer: restingPointer
+                )?.item
+            }
+            let x = Double(first.thumbnailFrame.minX) + 4
+            if resting.tile(atViewportPoint: CGPoint(x: x, y: 300), scale: 1.02, pointer: pointer) == nil {
+                clicksOnPaper += 1
+                XCTAssertEqual(click(x), first.item, "photo \(item)")
+                XCTAssertNil(click(Double(first.thumbnailFrame.minX) - 1), "the margin")
+                let gap = Double(restingOrigin.y) + Double(first.thumbnailFrame.maxY) + 3
+                XCTAssertNil(click(x, gap), "between two rows")
+            }
+            XCTAssertEqual(click(Double(pointer.x)), item)
+        }
+        XCTAssertGreaterThan(clicksOnPaper, 0)
+    }
+
     /// Photos that arrive or leave during a pinch change the photo's number,
     /// not its column.
     func testALeadFollowsAPhotoWhoseNumberChanges() {

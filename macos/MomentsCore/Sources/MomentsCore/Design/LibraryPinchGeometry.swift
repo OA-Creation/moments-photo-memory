@@ -532,6 +532,24 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
         }
         return tiles.first { $0.thumbnailFrame.insetBy(dx: -3, dy: -3).contains(localPoint) }
     }
+
+    /// The photo a click means while the grid glides to rest: the one drawn
+    /// there, or, on paper a pinch leaves at the side until the glide ends,
+    /// the one that comes to rest there, not one a gap away: the grid at rest
+    /// takes a click between photos as one on none.
+    public func tile(
+        clickedAt viewportPoint: CGPoint,
+        scale: Double,
+        pointer: CGPoint,
+        resting: LibraryPinchWindowLayout,
+        restingPointer: CGPoint
+    ) -> LibraryPinchTilePlacement? {
+        tile(atViewportPoint: viewportPoint, scale: scale, pointer: pointer)
+            ?? resting.tiles.first {
+                let origin = resting.layerOrigin(scale: 1, pointer: restingPointer)
+                return $0.thumbnailFrame.contains(CGPoint(x: viewportPoint.x - origin.x, y: viewportPoint.y - origin.y))
+            }
+    }
 }
 
 /// Crossfade opacity curve for Mac grid tier changes on the CALayer canvas
