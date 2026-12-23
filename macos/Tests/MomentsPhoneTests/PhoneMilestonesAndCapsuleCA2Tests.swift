@@ -30,7 +30,7 @@ final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
     /// Closed before it was sealed, a letter is there again; sealed, it is not.
     func testAnUnsealedLetterWaitsUntilItIsSealed() {
         let store = makeSuite()
-        let words = TimeCapsuleDraft(title: "Synthetic title", text: "Synthetic letter")
+        let words = TimeCapsuleDraft(title: "Synthetic title", text: "Synthetic letter", tripID: "synthetic-chapter")
         TimeCapsuleDraftKeeper(store: store, isNew: true).keep(words)
         XCTAssertEqual(TimeCapsuleDraft.load(from: store), words)
 

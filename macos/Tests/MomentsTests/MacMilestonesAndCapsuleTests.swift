@@ -27,7 +27,7 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
     /// Closed before it was sealed, a letter is there again; sealed, it is not.
     func testAnUnsealedLetterWaitsUntilItIsSealed() {
         let store = makeSuite()
-        let words = TimeCapsuleDraft(title: "Synthetic title", text: "Synthetic letter")
+        let words = TimeCapsuleDraft(title: "Synthetic title", text: "Synthetic letter", tripID: "synthetic-chapter")
         TimeCapsuleDraftKeeper(store: store, isNew: true).keep(words)
         XCTAssertEqual(TimeCapsuleDraft.load(from: store), words)
 
@@ -65,7 +65,7 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
         SaveProblems.guard.injectFailure = { _ in CocoaError(.fileWriteUnknown) }
         defer { SaveProblems.guard.injectFailure = nil }
         let day = CalendarDay(date: .now, in: .autoupdatingCurrent).addingDays(30)
-        XCTAssertNil(MacCoupleRitualsStore.sealCapsule(editing: nil, title: nil, text: "Synthetic letter", unlockDay: day, in: context))
+        XCTAssertNil(MacCoupleRitualsStore.sealCapsule(editing: nil, title: nil, text: "Synthetic letter", tripID: nil, unlockDay: day, in: context))
         SaveProblems.guard.injectFailure = nil
         XCTAssertTrue(context.saveOrReport())
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<TimeCapsule>()), 0)
