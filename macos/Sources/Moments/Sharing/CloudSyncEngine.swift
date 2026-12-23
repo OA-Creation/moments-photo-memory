@@ -421,7 +421,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private let coupleRitualsEnabledProvider: @Sendable () -> Bool
     private let voiceMemoriesEnabledProvider: @Sendable () -> Bool
     private let scaleEnabledProvider: @Sendable () -> Bool
-    private var slots: [ZoneSlot]
+    private(set) var slots: [ZoneSlot]
     private(set) var slotsByZoneID: [CKRecordZone.ID: ZoneSlot]
     private var zoneIDByKind: [ZoneSlotKind: CKRecordZone.ID]
     private(set) var engine: CKSyncEngine?
