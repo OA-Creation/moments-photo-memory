@@ -33,6 +33,43 @@ final class DrawnFilmWorkshopTests: XCTestCase {
         XCTAssertNil(DrawnFilmWorkshop.connectedAI(settings: settings, apiKey: key), "the model on the device is chosen")
     }
 
+    func testWithNoModelNamedAFilmUsesOpusAndNotesStayWithHaiku() throws {
+        let key: (CloudProvider) -> String? = { _ in "test-key" }
+        var old = AISettings()
+        old.enabled = true
+        old.engine = .cloud
+        old.provider = .claude
+        var custom: AISettings = old
+        custom.provider = .openAICompatible
+        custom.baseURL = "https://api.anthropic.com/v1"
+        custom.keyHost = AIKeyGuard.tie(for: custom.baseURL)
+        for var settings in [old, custom] {
+            settings.model = " "
+            let film: AIEndpoint = try XCTUnwrap(DrawnFilmWorkshop.connectedAI(settings: settings, apiKey: key))
+            XCTAssertEqual(film.model, "claude-opus-5-6")
+            XCTAssertEqual(film.reasoningEffort, .low)
+            let cost: ClosedRange<Double> = try XCTUnwrap(DrawnFilmPrice.range(endpoint: film, films: []))
+            XCTAssertEqual(cost.lowerBound, 0.96, accuracy: 0.001, "the page tells Opus's price")
+            let notes: AIEndpoint = try NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: key).get()
+            XCTAssertEqual(notes.model, "claude-haiku-5-5")
+            let all: [AIEndpoint] = DrawnFilmWorkshop.connectedAIs(settings: settings, apiKey: key, startingAt: nil)
+            XCTAssertEqual(all.map(\.model), ["claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"])
+            let later: [AIEndpoint] = DrawnFilmWorkshop.connectedAIs(settings: settings, apiKey: key, startingAt: all[2])
+            XCTAssertEqual(later.map(\.model), ["claude-sonnet-5-5", "claude-haiku-5-5"], "starts from the model the key could use")
+            let anotherKey: [AIEndpoint] = DrawnFilmWorkshop.connectedAIs(settings: settings, apiKey: { _ in "new-key" }, startingAt: all[2])
+            XCTAssertEqual(anotherKey.count, 4, "another key starts over")
+            settings.reasoningEffort = "high"
+            XCTAssertEqual(DrawnFilmWorkshop.connectedAI(settings: settings, apiKey: key)?.reasoningEffort, .low, "that was set for the notes")
+            settings.model = "claude-haiku-5-5"
+            XCTAssertEqual(DrawnFilmWorkshop.connectedAIs(settings: settings, apiKey: key, startingAt: all[2]).count, 1)
+            XCTAssertEqual(DrawnFilmWorkshop.connectedAI(settings: settings, apiKey: key)?.model, "claude-haiku-5-5", "a model that was named stays")
+        }
+        custom.baseURL = "https://ai.example.org/v1"
+        custom.keyHost = AIKeyGuard.tie(for: custom.baseURL)
+        custom.model = ""
+        XCTAssertNil(DrawnFilmWorkshop.connectedAI(settings: custom, apiKey: key), "another service has no model of ours")
+    }
+
     func testNothingMoreIsSentOnceTheAIIsOffOrAnother() async throws {
         let film = AIEndpoint.anthropic(apiKey: "test-key", model: "a")
         let request = URLRequest(url: film.url)
