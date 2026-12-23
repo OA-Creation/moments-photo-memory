@@ -62,6 +62,19 @@ final class DrawnFilmBriefTests: XCTestCase {
         XCTAssertFalse(DrawnFilmBrief.rules(photoWay: 0).contains("{照片办法}"))
     }
 
+    /// A film kept from before there were ways, or from when the list was longer.
+    func testAWayThatIsNotInTheListFallsBackToTheFirst() {
+        XCTAssertEqual(DrawnFilmBrief.rules(photoWay: 99), DrawnFilmBrief.rules(photoWay: 0))
+        XCTAssertEqual(DrawnFilmBrief.rules(photoWay: -1), DrawnFilmBrief.rules(photoWay: 0))
+        let films = [nil, 99].map { way in
+            var film = DrawnFilmShelf.Making(chapterID: "trip", filmID: UUID(), startedAt: Date(timeIntervalSince1970: 0), photoIDs: [:], model: "m")
+            film.photoWay = way
+            return film
+        }
+        XCTAssertEqual(DrawnFilmBrief.photoWay(after: films), 0)
+        XCTAssertTrue(DrawnFilmBrief.chapter("{照片办法}").contains("{照片办法}"), "their own words stay as they are")
+    }
+
     /// Given back as its own words, the film reads the same.
     func testAFilmGivenBackReadsAsItWas() throws {
         let folder = DrawnFilmFolder(url: FileManager.default.temporaryDirectory.appendingPathComponent("brief-\(UUID().uuidString)", isDirectory: true))
