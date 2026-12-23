@@ -11,6 +11,20 @@ import XCTest
 /// notification center.
 @MainActor
 final class MacNotificationReplyTests: XCTestCase {
+    private final class Center: UnsentReplyNotices {
+        var carrying: [NotificationReply] = []
+        var hasPlain = false
+        func post(_ reply: NotificationReply?) async {
+            guard let reply else { return hasPlain = true }
+            withdraw(carrying: reply.id)
+            carrying.append(reply)
+        }
+        func withdraw(carrying id: String) { carrying.removeAll { $0.id == id } }
+        func withdrawPlain() { hasPlain = false }
+        func carried() async -> [NotificationReply] { carrying }
+    }
+
+    private var center = Center()
     private var folder = URL(fileURLWithPath: "/")
     private var defaults: UserDefaults = .standard
     private var container: ModelContainer?
@@ -46,6 +60,7 @@ final class MacNotificationReplyTests: XCTestCase {
             post: { [weak self] in self?.posted.append($0) },
             withdraw: { [weak self] in self?.withdrawn += $0 }
         )
+        replies.unsent.notices = center
         replies.saved.onTheWay = RepliesOnTheWay(defaults: defaults)
         if opens { replies.open(try XCTUnwrap(container), startSharing: {}) }
         return replies
@@ -122,6 +137,19 @@ final class MacNotificationReplyTests: XCTestCase {
         XCTAssertEqual(replies.inbox?.all().map(\.state), [.undeliverable(.targetGone)])
         XCTAssertEqual(replies.inbox?.all().map(\.text), ["Too late"])
         XCTAssertEqual(posted, [])
+
+        let shown = try XCTUnwrap(replies.unsent.shown)
+        XCTAssertEqual(shown.text, "Too late")
+        XCTAssertTrue(center.hasPlain)
+        replies.unsent.close()
+        await replies.lookAgain()
+        XCTAssertNil(replies.unsent.shown, "closed, not asked again on this visit")
+        XCTAssertEqual(replies.inbox?.all().map(\.text), ["Too late"], "closing keeps the words")
+        await replies.unsentNotice(nil, opens: true)
+        XCTAssertEqual(replies.unsent.shown?.id, shown.id)
+        replies.unsent.letGo(shown)
+        XCTAssertEqual(replies.inbox?.all(), [])
+        XCTAssertFalse(center.hasPlain)
     }
 
     /// Answered without a network, then quit. The next launch has no window,
@@ -149,6 +177,36 @@ final class MacNotificationReplyTests: XCTestCase {
         await last.lookAgain()
         XCTAssertEqual(Set(withdrawn), [key])
         XCTAssertEqual(last.saved.onTheWay.keys, [])
+    }
+
+    /// The disk takes no small file: the words travel in a notice until the
+    /// library is open.
+    func testWordsTheDiskRefusesAreCarriedAndStillGoIn() async throws {
+        let replies = try makeReplies(opens: false)
+        try Data().write(to: folder)
+        await replies.answer("Lovely", to: .memory(id: "mem"), notification: "n")?.value
+        XCTAssertEqual(center.carrying.map(\.text), ["Lovely"])
+
+        // Quit and started again: only the notice has them.
+        let next = try makeReplies()
+        await next.lookAgain()
+        XCTAssertEqual(try comments().map(\.text), ["Lovely"])
+        XCTAssertEqual(center.carrying, [])
+        XCTAssertNil(next.unsent.shown)
+    }
+
+    func testAClearedNoticePutsItsWordsBackAndOpensNothing() async throws {
+        let reply = try XCTUnwrap(NotificationReplyInbox.reply("Hi", for: .memory(id: "gone"), notification: "n", library: nil))
+        try Data().write(to: folder)
+        let replies = try makeReplies(opens: false)
+        await replies.unsentNotice(reply, opens: false)
+        XCTAssertEqual(center.carrying, [reply], "a new notice while the disk still refuses")
+        XCTAssertNil(replies.unsent.shown)
+
+        try FileManager.default.removeItem(at: folder)
+        await replies.unsentNotice(reply, opens: false)
+        XCTAssertEqual(replies.inbox?.all(), [reply])
+        XCTAssertEqual(center.carrying, [])
     }
 
     func testWhatIsNotHereYetWaitsWithItsWords() async throws {

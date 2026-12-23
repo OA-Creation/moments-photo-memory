@@ -1356,7 +1356,7 @@ enum FilmNotifier {
         NotificationReplyFlag.rememberLaunchArgument()
         #endif
         let ask = UNNotificationCategory(identifier: askCategory, actions: [confirm, decline], intentIdentifiers: [])
-        NotificationCategories.add([ask] + (NotificationReplyFlag.isEnabled() ? NotificationCategories.partnerCategories() : []))
+        NotificationCategories.add([ask] + (NotificationReplyFlag.isEnabled() ? NotificationCategories.partnerCategories() + [UnsentReplyNotice.category] : []))
         MacNotificationReplies.shared.prepare()
         center.delegate = handler
     }
@@ -1454,6 +1454,13 @@ final class FilmNotificationHandler: NSObject, UNUserNotificationCenterDelegate,
             await MacNotificationReplies.shared.answer(text, to: target, notification: delivered)
             return
         }
+        if UnsentReplyNotice.isOne(userInfo) {
+            // Cleared away, it may still have carried the only copy.
+            let opens: Bool = response.actionIdentifier != UNNotificationDismissActionIdentifier
+            if opens { await MainActor.run { NSApp.activate(ignoringOtherApps: true) } }
+            await MacNotificationReplies.shared.unsentNotice(UnsentReplyNotice.carried(in: userInfo), opens: opens)
+            return
+        }
         if let id = userInfo["filmJob"] as? String {
             switch response.actionIdentifier {
             case FilmNotifier.confirmAction:
@@ -1474,6 +1481,8 @@ final class FilmNotificationHandler: NSObject, UNUserNotificationCenterDelegate,
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        []
+        // The system drops a notice that is neither shown nor listed, and
+        // the words it carries with it.
+        UnsentReplyNotice.carried(in: notification.request.content.userInfo) == nil ? [] : .list
     }
 }

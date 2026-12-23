@@ -31,11 +31,19 @@ final class MacNotificationReplies {
         stillGoesOut: { [weak self] in self?.stillGoesOut($0) ?? true },
         recipient: { [weak self] in self?.recipient(of: $0) }
     )
+    /// Takes the words to the library, and shows those that were not sent.
+    private(set) lazy var unsent = UnsentReplies(
+        notices: UnsentReplyCenter(),
+        inbox: { [weak self] in self?.inbox },
+        library: { nil },
+        mayShow: { true }
+    )
     /// What this Mac knows about sharing; nil while iCloud is still asked.
     var share: @MainActor () -> NotificationReplyReach.Share? = { MacNotificationReplies.readShare(SharingController.current) }
     var sharingLimit: Duration = .seconds(6)
     private var startSharing: (@MainActor () -> Void)?
     private var isFollowing = false
+    private var isWatchingReturns = false
 
     /// At launch, before the library opens.
     func prepare() {
@@ -57,6 +65,11 @@ final class MacNotificationReplies {
         self.container = container
         self.startSharing = startSharing
         Task { await lookAgain() }
+        guard self === Self.shared, !isWatchingReturns else { return }
+        isWatchingReturns = true
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in await MacNotificationReplies.shared.lookAgain() }
+        }
     }
 
     /// Whether something is still shared is known only once iCloud has
@@ -78,29 +91,45 @@ final class MacNotificationReplies {
 
     // MARK: An answer
 
-    /// The words are on disk when this returns. The task puts them into the
-    /// library and ends when they are out or the notice came.
+    /// The words are on disk when this returns; if the disk refuses, the task
+    /// first puts them into a notice. It then takes them to the library, and
+    /// ends when they are out or the notice came.
     @discardableResult
     func answer(_ text: String, to target: NotificationReplyTarget, notification: String) -> Task<Void, Never>? {
         guard let inbox else {
             MomentsLog.notice(.sharing, "notification-reply-no-inbox")
             return nil
         }
-        let kept: NotificationReply
+        var kept: NotificationReply?
+        var inHand: NotificationReply?
         do {
-            guard let reply = try inbox.keep(text, for: target, notification: notification, library: nil) else { return nil }
-            kept = reply
+            kept = try inbox.keep(text, for: target, notification: notification, library: nil)
         } catch {
             MomentsLog.error(.sharing, "notification-reply-not-kept", error: error)
-            return nil
+            inHand = NotificationReplyInbox.reply(text, for: target, notification: notification, library: nil)
+            if let inHand { unsent.hold(inHand) }
         }
+        guard let id: String = (kept ?? inHand)?.id else { return nil }
         return Task {
             // No nap while the words go out.
             let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Sending an answer")
             defer { ProcessInfo.processInfo.endActivity(activity) }
+            if let inHand { await UnsentReplies.putAway(inHand, in: inbox, notices: unsent.notices) }
             await fileWaiting()
-            await tellSaved(kept.id)
+            await tellSaved(id)
         }
+    }
+
+    /// The notice about words that were not sent was clicked (`opens`) or
+    /// cleared, and is gone: what it carried is put away first.
+    func unsentNotice(_ carried: NotificationReply?, opens: Bool) async {
+        if let carried, let inbox, !unsent.isSettled(carried.id) {
+            unsent.hold(carried)
+            await UnsentReplies.putAway(carried, in: inbox, notices: unsent.notices)
+        }
+        guard opens else { return }
+        unsent.show(carried?.id)
+        await lookAgain()
     }
 
     /// The quiet notice, unless the words are out in time or will never go.
@@ -162,16 +191,18 @@ final class MacNotificationReplies {
 
     // MARK: Into the library
 
+    /// Takes every waiting line to the library, and shows what will not be sent.
     private func fileWaiting() async {
-        guard let inbox, container != nil, inbox.all().contains(where: { $0.state == .waiting }) else { return }
-        await waitForSharing()
-        for reply in inbox.replay(library: nil, file: { file($0) }) {
-            guard case .undeliverable(let reason) = reply.state else { continue }
-            switch reason {
+        guard container != nil else { return }
+        await unsent.pass(waitUntilReady: { await waitForSharing() }, file: { (reply: NotificationReply) in
+            let outcome: NotificationReplyInbox.Outcome = file(reply)
+            switch outcome {
             case .targetGone: MomentsLog.notice(.sharing, "notification-reply-target-gone")
             case .notSaved: MomentsLog.notice(.sharing, "notification-reply-not-saved")
+            case .filed, .notYet: break
             }
-        }
+            return outcome
+        })
     }
 
     static func readShare(_ sharing: SharingController?) -> NotificationReplyReach.Share? {
