@@ -150,6 +150,26 @@ final class AnnualAlbumTests: XCTestCase {
         }
     }
 
+    /// The words under a single photo start and end with the photo, or take
+    /// the whole column when the photo is too narrow to read under.
+    func testWordsUnderASinglePhotoLineUpWithIt() {
+        var narrowed = 0
+        for ratio in [0.5, 0.56, 0.72, 0.8, 1.0, 1.33, 1.78, 3.0] {
+            for length in stride(from: 0, through: 900, by: 15) {
+                let memory = MemoryBookMemory(text: String(repeating: "忆", count: length), isOwn: true)
+                for page in pages([[ratio]], memory: length == 0 ? [] : [memory]).dropFirst() {
+                    guard let photo = page.pieces.first(where: { if case .photo = $0.content { true } else { false } })?.frame else { continue }
+                    let words = page.pieces.filter { $0.frame.y >= photo.maxY }.map(\.frame)
+                    let wholeColumn = words.allSatisfy { $0.x == page.contentX && $0.width == page.contentWidth }
+                    if !wholeColumn { narrowed += 1 }
+                    let underPhoto = words.allSatisfy { abs($0.x - photo.x) < 0.01 && abs($0.maxX - photo.maxX) < 0.01 }
+                    XCTAssertTrue(wholeColumn || underPhoto, "ratio \(ratio), \(length) characters: photo \(photo), words \(words)")
+                }
+            }
+        }
+        XCTAssertGreaterThan(narrowed, 0)
+    }
+
     func testOversizedMemoryAndReplyContinueWithoutLoss() {
         let memory = MemoryBookMemory(text: String(repeating: "甲", count: 5000), isOwn: true,
                                       comments: [.init(text: String(repeating: "乙", count: 6000), isOwn: false)])

@@ -147,22 +147,89 @@ enum MemoryBookPDF {
         case couldNotCreate
     }
 
+    /// Takes a PDF's bytes to the disk and remembers the first error. Core
+    /// Graphics writing to a URL itself says nothing when the disk is full,
+    /// and half a file would then replace the person's older one.
+    final class PDFFile {
+        /// Tests fail a write after this many bytes, as a full disk does.
+        @TaskLocal static var byteLimit: Int?
+
+        private(set) var failure: POSIXError?
+        private var stream: UnsafeMutablePointer<FILE>?
+        private var room: Int
+
+        init(_ url: URL) throws {
+            room = Self.byteLimit ?? .max
+            stream = fopen(url.path(percentEncoded: false), "wb")
+            if stream == nil { throw Self.lastError() }
+        }
+
+        deinit {
+            if let stream { fclose(stream) }
+        }
+
+        func consumer() -> CGDataConsumer? {
+            var callbacks = CGDataConsumerCallbacks(
+                putBytes: { info, bytes, count in
+                    guard let info else { return 0 }
+                    Unmanaged<PDFFile>.fromOpaque(info).takeUnretainedValue().put(bytes, count)
+                    return count
+                },
+                releaseConsumer: { info in
+                    if let info { Unmanaged<PDFFile>.fromOpaque(info).release() }
+                }
+            )
+            let info = Unmanaged.passRetained(self)
+            guard let consumer = CGDataConsumer(info: info.toOpaque(), cbks: &callbacks) else {
+                info.release()
+                return nil
+            }
+            return consumer
+        }
+
+        private func put(_ bytes: UnsafeRawPointer, _ count: Int) {
+            guard failure == nil, let stream else { return }
+            guard count <= room else { return failure = POSIXError(.ENOSPC) }
+            room -= count
+            if fwrite(bytes, 1, count, stream) < count { failure = Self.lastError() }
+        }
+
+        /// Everything is on the disk, or this throws.
+        func finish() throws {
+            guard let stream else { return }
+            if failure == nil, fflush(stream) != 0 { failure = Self.lastError() }
+            // Some volumes have no fsync; that is not a failed write.
+            if failure == nil, fsync(fileno(stream)) != 0, ![EINVAL, ENOTSUP, EOPNOTSUPP].contains(errno) { failure = Self.lastError() }
+            self.stream = nil
+            if fclose(stream) != 0, failure == nil { failure = Self.lastError() }
+            if let failure { throw failure }
+        }
+
+        private static func lastError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
     /// Writes the pages to `url`, one page at a time so a big chapter never
     /// holds all its photos at once. `image` gives the prepared photo for
     /// a photo piece (see `MemoryBookImages.forPDF`), keyed by its place on the page; `page` is called after each
-    /// page and throws to stop.
+    /// page and throws to stop. `coverFocus` anchors the cover's crop;
+    /// each cropped photo after it is anchored on its faces, or by
+    /// `insideFocus` when a test gives one (a nil answer means the middle).
+    /// Only the crop uses these: they are not written anywhere.
+    /// Throws when any byte did not reach the disk.
     static func write(
         _ pages: [MemoryBookPage],
         title: String,
         to url: URL,
         metrics: MemoryBookLayoutMetrics = MemoryBookPDF.metrics,
         coverFocus: CoverFocus? = nil,
+        insideFocus: (@Sendable (CGImage, CGSize) -> CoverFocus?)? = nil,
         routeStops: [TripRouteStop] = [],
         image: (_ id: String, _ frame: MemoryBookRect, _ fills: Bool) async -> CGImage?,
         page: (Int) async throws -> Void
     ) async throws {
         var mediaBox = CGRect(x: 0, y: 0, width: metrics.pageWidth, height: metrics.pageHeight)
-        guard let context = CGContext(url as CFURL, mediaBox: &mediaBox, [
+        let file = try PDFFile(url)
+        guard let consumer = file.consumer(), let context = CGContext(consumer: consumer, mediaBox: &mediaBox, [
             kCGPDFContextCreator: "Moments",
             kCGPDFContextTitle: title,
         ] as CFDictionary) else { throw Failure.couldNotCreate }
@@ -171,9 +238,23 @@ enum MemoryBookPDF {
         for (index, content) in pages.enumerated() {
             try Task.checkCancellation()
             var images: [Int: CGImage] = [:]
+            var focuses: [Int: CoverFocus] = [:]
             for (position, piece) in content.pieces.enumerated() {
                 if case let .photo(id, fills) = piece.content {
-                    images[position] = await image(id, piece.frame, fills)
+                    let picture = await image(id, piece.frame, fills)
+                    images[position] = picture
+                    guard fills, let picture else { continue }
+                    if index == 0 {
+                        focuses[position] = coverFocus
+                    } else if hidesPart(of: picture, in: piece.frame) {
+                        try Task.checkCancellation()
+                        let box = cgRect(piece.frame).size
+                        focuses[position] = await VisionLane.run { () -> CoverFocus? in
+                            if let insideFocus { return insideFocus(picture, box) }
+                            return ChapterCoverLooks.focus(of: picture, filling: box)
+                        }
+                        try Task.checkCancellation()
+                    }
                 }
             }
             autoreleasepool {
@@ -182,22 +263,24 @@ enum MemoryBookPDF {
                 // Top-left origin, as the layout measures.
                 context.translateBy(x: 0, y: mediaBox.height)
                 context.scaleBy(x: 1, y: -1)
-                draw(content, images: images, metrics: metrics, coverFocus: index == 0 ? coverFocus : nil, routeStops: routeStops, in: context)
+                draw(content, images: images, focuses: focuses, metrics: metrics, routeStops: routeStops, in: context)
                 context.restoreGState()
                 context.endPDFPage()
             }
+            if let failure = file.failure { throw failure }
             try await page(index)
         }
         context.closePDF()
         closed = true
+        try file.finish()
     }
 
     /// One page into a context whose origin is the page's top left.
     static func draw(
         _ content: MemoryBookPage,
         images: [Int: CGImage],
+        focuses: [Int: CoverFocus] = [:],
         metrics: MemoryBookLayoutMetrics = MemoryBookPDF.metrics,
-        coverFocus: CoverFocus? = nil,
         routeStops: [TripRouteStop] = [],
         in context: CGContext
     ) {
@@ -212,7 +295,7 @@ enum MemoryBookPDF {
             case let .photo(_, fills):
                 let frame = cgRect(piece.frame)
                 if let image = images[position] {
-                    drawImage(image, in: frame, fills: fills, focus: fills ? coverFocus : nil, context: context)
+                    drawImage(image, in: frame, fills: fills, focus: focuses[position], context: context)
                 } else {
                     context.setFillColor(placeholder)
                     context.fill(frame)
@@ -397,6 +480,13 @@ enum MemoryBookPDF {
             drawText(labelText, in: spot, alignment: .center, context: context)
         }
         context.restoreGState()
+    }
+
+    private static func hidesPart(of image: CGImage, in frame: MemoryBookRect) -> Bool {
+        CoverCrop.hidesPart(
+            imageSize: CoverCrop.Size(width: Double(image.width), height: Double(image.height)),
+            boxSize: CoverCrop.Size(width: frame.width, height: frame.height)
+        )
     }
 
     private static func cgRect(_ rect: MemoryBookRect) -> CGRect {
@@ -940,6 +1030,7 @@ extension MemoryBookPDF {
     static func exportYearRecap(
         _ plan: YearRecapPDFPlan, sources: [String: MemoryBookImages.Source], to destination: URL,
         coverFocus: CoverFocus? = nil,
+        insideFocus: (@Sendable (CGImage, CGSize) -> CoverFocus?)? = nil,
         imageLoader: MemoryBookPDFImageLoader? = nil,
         progress: @escaping @Sendable (MemoryBookProgress) -> Void
     ) async throws -> MemoryBookExporter.Result {
@@ -975,7 +1066,7 @@ extension MemoryBookPDF {
             progress(MemoryBookProgress(done: 0, total: photoTotal, dayLabel: plan.title, isFetchingPhotos: true))
         }
         try await write(
-            plan.pages, title: plan.title, to: work, metrics: plan.metrics, coverFocus: focus, routeStops: plan.routeStops,
+            plan.pages, title: plan.title, to: work, metrics: plan.metrics, coverFocus: focus, insideFocus: insideFocus, routeStops: plan.routeStops,
             image: { id, frame, fills in
                 let image: CGImage?
                 let lowerQuality: Bool

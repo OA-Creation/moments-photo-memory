@@ -829,8 +829,16 @@ public struct PhotosImporter {
         recoveredCount: inout Int
     ) {
         let asset = mapped.asset
+        // Only what other devices get counts as a change of the photo: the
+        // rest is this Mac's own, and must not make the photo look changed
+        // later than an edit elsewhere.
+        var syncedChange = false
         existing.photosLocalIdentifier = asset.localIdentifier
-        existing.photosCloudIdentifier = asset.cloudIdentifier
+        // Photos can fail to say it: the one that came by sync stays then.
+        if let cloudID = asset.cloudIdentifier, !cloudID.isEmpty, existing.photosCloudIdentifier != cloudID {
+            existing.photosCloudIdentifier = cloudID
+            syncedChange = true
+        }
         existing.photosAlbumIdentifiersRaw = encodeAlbumIDs(asset.albumIdentifiers)
         existing.photosMediaSubtypesRaw = asset.mediaSubtypes.rawValue
         existing.photosAssetMissing = false
@@ -840,6 +848,7 @@ public struct PhotosImporter {
         }
         if existing.perceptualHash == nil, let perceptualHash = mapped.perceptualHash {
             existing.perceptualHash = perceptualHash
+            syncedChange = true
         }
         if existing.captureDateSourceRaw == nil {
             existing.captureDateSourceRaw = mapped.metadata.captureDateSource.rawValue
@@ -854,8 +863,9 @@ public struct PhotosImporter {
             existing.deletedAt = nil
             existing.deletedBy = nil
             recoveredCount += 1
+            syncedChange = true
         }
-        existing.updatedAt = .now
+        if syncedChange { existing.updatedAt = .now }
     }
 
     /// How many small thumbnails are asked of Photos at once. Photos answers
@@ -919,7 +929,6 @@ public struct PhotosImporter {
         var count = 0
         for item in items {
             item.photosAssetMissing = true
-            item.updatedAt = .now
             count += 1
         }
         if count > 0 { try context.save() }
