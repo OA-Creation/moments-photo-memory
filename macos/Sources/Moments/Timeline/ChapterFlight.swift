@@ -107,8 +107,8 @@ final class ChapterFlight {
     /// The chapter opening from its card whose page has not started yet.
     @ObservationIgnored private var arriving: String?
     @ObservationIgnored private var arrival: Task<Void, Never>?
-    /// The open flight was turned back halfway.
-    @ObservationIgnored private var isTurnedBack: Bool = false
+    /// The flight was turned around on its way.
+    @ObservationIgnored private var isTurned: Bool = false
     #if DEBUG
     /// Watches what is really on the screen, for `trace`.
     @ObservationIgnored private var watch: Task<Void, Never>?
@@ -317,12 +317,19 @@ final class ChapterFlight {
         return min(ChapterCoverMetrics.maximumHeight, max(ChapterCoverMetrics.minimumHeight, (pageHeight * ChapterCoverMetrics.pageShare).rounded()))
     }
 
+    /// Where the flight goes now, turned around or not.
+    private var heading: Direction? {
+        guard let direction = shot?.direction else { return nil }
+        guard isTurned else { return direction }
+        return direction == .open ? .close : .open
+    }
+
     func isOpening(_ tripID: String) -> Bool {
-        shot?.direction == .open && shot?.tripID == tripID && !isTurnedBack
+        heading == .open && shot?.tripID == tripID
     }
 
     func isClosing(_ tripID: String) -> Bool {
-        shot?.tripID == tripID && (shot?.direction == .close || isTurnedBack)
+        heading == .close && shot?.tripID == tripID
     }
 
     /// Where the chapter's cover will land on open, known from the page bounds
@@ -394,7 +401,6 @@ final class ChapterFlight {
         beginFreezeWindow()
         start(tripID, at: 0)
         arriving = tripID
-        pages[tripID] = nil
         shot = Shot(
             tripID: tripID,
             direction: .open,
@@ -488,38 +494,45 @@ final class ChapterFlight {
     func open(_ tripID: String, reduceMotion: Bool, animation: Animation?, _ change: @escaping () -> Void) {
         if isClosing(tripID) {
             // Clicked again on its way back: it opens from where it is.
-            isTurnedBack = false
-            cancel()
-            withAnimation(animation, change)
-            pages[tripID]?.rest()
+            isTurned.toggle()
+            Self.note("close:turned")
+            expireLater()
+            arriving = tripID
+            play(tripID, to: 1, step: .open)
+            withAnimation(Self.lingering(.open), change)
             return
         }
-        if shot?.direction == .close || isTurnedBack { cancel() }
+        if heading == .close { cancel() }
         guard beginOpen(tripID, reduceMotion: reduceMotion) else {
             cancel()
             forgetPath(of: tripID)
             withAnimation(animation, change)
             return
         }
+        // Closed only just now, its page may still be here and be used again;
+        // a new one takes its place when it arrives.
+        if let page = pages[tripID]?.scrollView, page.window != nil { pageArrived(tripID, scrollView: page) }
         withAnimation(Self.lingering(.open), change)
     }
 
     /// Closes the chapter onto its card; `change` sends its page away.
     func close(_ tripID: String, reduceMotion: Bool, animation: Animation?, _ change: @escaping () -> Void) {
         if isClosing(tripID) { return }
-        if !reduceMotion, isOpening(tripID), pages[tripID] != nil {
-            isTurnedBack = true
+        let hasPage: Bool = pages[tripID]?.scrollView?.window != nil
+        if !reduceMotion, hasPage, isOpening(tripID) {
+            isTurned.toggle()
             Self.note("open:turned \(Int((current(tripID).progress * 100).rounded()))")
             expireLater()
             play(tripID, to: 0, step: .close)
             withAnimation(Self.lingering(.close), change)
             return
         }
-        if beginClose(tripID, reduceMotion: reduceMotion) || beginPaperClose(tripID, reduceMotion: reduceMotion) {
+        if hasPage, beginClose(tripID, reduceMotion: reduceMotion) || beginPaperClose(tripID, reduceMotion: reduceMotion) {
             // The page gives its paper and photo to the flight in this
             // update and leaves in the next.
-            DispatchQueue.main.async { [weak self] in
-                self?.play(tripID, to: 0, step: .close)
+            whenStageIsUp { flight in
+                if flight.isOpening(tripID) { return }
+                if flight.isClosing(tripID) { flight.play(tripID, to: 0, step: .close) }
                 withAnimation(Self.lingering(.close), change)
             }
             return
@@ -542,7 +555,9 @@ final class ChapterFlight {
     // MARK: On the way
 
     private func start(_ tripID: String, at progress: Double) {
-        isTurnedBack = false
+        isTurned = false
+        // Each flight has a view of its own to draw the paper and photo.
+        stage = nil
         legs[tripID] = ChapterFlightLeg(at: progress)
     }
 
@@ -552,6 +567,8 @@ final class ChapterFlight {
     func pageArrived(_ tripID: String, scrollView: NSScrollView?) {
         guard let scrollView else {
             Self.note("page:no scroll view")
+            // Nothing to move: the page is simply there.
+            if arriving == tripID { cancel() }
             return
         }
         scrollView.wantsLayer = true
@@ -561,19 +578,28 @@ final class ChapterFlight {
         page.hold()
         let shotID: UUID = shot.id
         let since: CFTimeInterval = CACurrentMediaTime()
+        whenStageIsUp { flight in
+            guard flight.shot?.id == shotID, flight.arriving == tripID else { return }
+            flight.arriving = nil
+            Self.note("page:start \(Int(((CACurrentMediaTime() - since) * 1000).rounded()))ms")
+            guard flight.isOpening(tripID) else { return }
+            flight.play(tripID, to: 1, step: .open)
+        }
+    }
+
+    /// Runs `start` once the view drawing the paper and photo is there, which
+    /// is after the update that follows `beginOpen` or `beginClose`; without
+    /// one it does not wait for longer than a moment.
+    private func whenStageIsUp(_ start: @escaping @MainActor (ChapterFlight) -> Void) {
         arrival?.cancel()
         arrival = Task { @MainActor [weak self] in
-            // The layer of the paper and photo comes up in the same update.
             for _ in 0..<12 {
                 await Task.yield()
                 if self?.stage?.window != nil { break }
                 try? await Task.sleep(for: .milliseconds(8))
             }
-            guard let self, !Task.isCancelled, self.shot?.id == shotID, self.arriving == tripID else { return }
-            self.arriving = nil
-            Self.note("page:start \(Int(((CACurrentMediaTime() - since) * 1000).rounded()))ms")
-            if self.isTurnedBack { return }
-            self.play(tripID, to: 1, step: .open)
+            guard let self, !Task.isCancelled else { return }
+            start(self)
         }
     }
 
@@ -633,7 +659,7 @@ final class ChapterFlight {
             page?.rest()
         } else {
             // Still there until SwiftUI takes it away; it stays out of sight.
-            pages[tripID] = nil
+            page?.hold()
         }
         if let shot, shot.tripID == tripID { finished(shot.id, how: "landed") }
     }
@@ -682,9 +708,15 @@ final class ChapterFlight {
 
     /// The view drawing the paper and photo came up, or moved.
     func attach(_ view: MacHeroCompositorView, origin: CGPoint) {
+        let isNew: Bool = stage !== view
         stage = view
         stageOrigin = origin
-        place()
+        if isNew, let tripID = shot?.tripID, let leg = legs[tripID], leg.duration > 0 {
+            // It came up late: the paper and photo join the page.
+            play(tripID, to: leg.end, step: leg.step)
+        } else {
+            place()
+        }
     }
 
     /// Only while nothing plays; a leg that plays has its own way.
@@ -707,7 +739,7 @@ final class ChapterFlight {
     /// The flight is over: both ends show again.
     func finished(_ shotID: UUID, how: String) {
         guard shot?.id == shotID else { return }
-        let verb = shot?.direction == .open && !isTurnedBack ? "open" : "close"
+        let verb = heading == .open ? "open" : "close"
         Self.note("\(verb):\(how)")
         if how != "landed" { pages[shot?.tripID ?? ""]?.rest() }
         clear(restorePreseededTitleBar: how != "landed")
@@ -767,7 +799,7 @@ final class ChapterFlight {
         // Not started yet: nothing keeps the page out of sight any more.
         if let arriving { pages[arriving]?.rest() }
         arriving = nil
-        isTurnedBack = false
+        isTurned = false
         shot = nil
         hiddenPrints = nil
         hiddenCover = nil

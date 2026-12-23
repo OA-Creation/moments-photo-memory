@@ -489,9 +489,9 @@ final class MomentsUITests: XCTestCase {
         capture(app, named: "chapter-back-02-midway-evidence")
     }
 
-    /// Trial of the page moved by Core Animation: open, close and turn back
-    /// halfway five times each, in Chinese and with scroll bars always shown,
-    /// where an earlier version crashed on the first open.
+    /// Open, close and turn back halfway five times each, in Chinese and with
+    /// scroll bars always shown: an earlier way of moving the page crashed on
+    /// the first open there. The page and the photo stay together on screen.
     func testChapterOpensClosesAndTurnsBackFiveTimes() throws {
         let app = launch(language: "zh-Hans", extraArguments: [
             "-MomentsUITestForceMotion", "-MomentsUITestSharedChapter", "journeyA", "-AppleShowScrollBars", "Always",

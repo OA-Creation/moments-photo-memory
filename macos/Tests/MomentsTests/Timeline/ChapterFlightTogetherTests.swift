@@ -64,21 +64,34 @@ final class ChapterFlightTogetherTests: XCTestCase {
         }
     }
 
-    /// Lets the window run until `done`, and collects how far the cover and
-    /// the photo are apart on the screen, by how large the page is drawn.
-    private func watch(_ flight: ChapterFlight, seconds: Double, until done: () -> Bool) -> [CGFloat] {
-        var gaps: [CGFloat] = []
+    /// A window that is never put on a screen, so nothing draws or lays it out
+    /// by itself: this does, for `seconds` or until `done`.
+    private func pump(_ window: NSWindow, seconds: Double, until done: () -> Bool = { false }) {
         let end = Date().addingTimeInterval(seconds)
-        while Date() < end, !done() {
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.008))
+        while Date() < end, !done() { tick(window) }
+    }
+
+    private func tick(_ window: NSWindow) {
+        window.layoutIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.008))
+    }
+
+    /// Runs the window until `done`, and collects how far the cover and
+    /// the photo are apart on the screen, by how large the page is drawn.
+    private func watch(_ flight: ChapterFlight, in window: NSWindow, until done: () -> Bool) -> [CGFloat] {
+        var gaps: [CGFloat] = []
+        pump(window, seconds: 1.4) {
             if let gap: CGFloat = flight.shownGap(tripID), let scale: CGFloat = flight.shownPageScale(tripID), scale < 0.98 {
                 gaps.append(gap)
             }
+            return done()
         }
         return gaps
     }
 
-    /// In a real window with a title bar, measured from Core Animation's
+    /// In a window with a title bar that never comes on a screen, measured from Core Animation's
     /// presentation layers: opening, closing, and turning back halfway.
     func testThePagesCoverLiesOnThePhotoAllTheWay() throws {
         let flight = ChapterFlight()
@@ -92,10 +105,8 @@ final class ChapterFlightTogetherTests: XCTestCase {
         window.alphaValue = 0
         window.isReleasedWhenClosed = false
         window.contentView = host
-        window.orderFrontRegardless()
         defer { window.close() }
-        window.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        pump(window, seconds: 0.2)
         XCTAssertGreaterThan(flight.titleBarHeight, 10, "The window has no title bar over the page")
         flight.record(prints: CGRect(x: 44, y: 270, width: 210, height: 149), of: tripID, covers: [item], lifted: false, scale: 0.8)
         flight.record(card: CGRect(x: 24, y: 254, width: 880, height: 181), of: tripID)
@@ -112,23 +123,33 @@ final class ChapterFlightTogetherTests: XCTestCase {
         }
 
         open()
-        check(watch(flight, seconds: 1.4, until: { flight.shot == nil }), "opening")
+        check(watch(flight, in: window, until: { flight.shot == nil }), "opening")
         XCTAssertNil(flight.shot, "The page did not land")
         XCTAssertNil(flight.shownPageScale(tripID), "The page is still animated at rest")
 
         close()
-        check(watch(flight, seconds: 1.4, until: { flight.shot == nil }), "closing")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        check(watch(flight, in: window, until: { flight.shot == nil }), "closing")
+        pump(window, seconds: 0.4)
 
         open()
-        _ = watch(flight, seconds: 1.4, until: { (flight.shownPageScale(self.tripID) ?? 1) > 0.5 && (flight.shownPageScale(self.tripID) ?? 1) < 0.98 })
+        _ = watch(flight, in: window, until: { (flight.shownPageScale(self.tripID) ?? 1) > 0.5 && (flight.shownPageScale(self.tripID) ?? 1) < 0.98 })
         let before: CGFloat = try XCTUnwrap(flight.shownPageScale(tripID), "The page was not on its way")
         close()
-        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.012))
+        tick(window)
         let after: CGFloat = try XCTUnwrap(flight.shownPageScale(tripID), "The page vanished on turning back")
         XCTAssertEqual(after, before, accuracy: 0.25, "The page jumped on turning back")
-        check(watch(flight, seconds: 1.4, until: { flight.shot == nil }), "turning back")
+        check(watch(flight, in: window, until: { flight.shot == nil }), "turning back")
         XCTAssertNil(flight.shot, "The page did not go back into its card")
+
+        // Opened again at once, and again while it closes: it ends open.
+        open()
+        check(watch(flight, in: window, until: { flight.shot == nil }), "opening again")
+        close()
+        _ = watch(flight, in: window, until: { (flight.shownPageScale(self.tripID) ?? 1) < 0.8 })
+        open()
+        check(watch(flight, in: window, until: { flight.shot == nil }), "opening again on the way back")
+        XCTAssertNil(flight.shot, "The page did not land")
+        XCTAssertNil(flight.shownPageScale(tripID), "The page is still animated at rest")
     }
 
     func testThePhotoStaysUntilThePageLeaves() throws {
