@@ -159,15 +159,17 @@ final class AlbumComposerTests: XCTestCase {
             let infos = automatic.compactMap(\.album)
             XCTAssertEqual(infos.count, automatic.count - 3)
             XCTAssertEqual(Set(infos.map(\.key)).count, infos.count)
-            XCTAssertGreaterThan(infos.filter { $0.layoutCount > 1 }.count, infos.count / 2)
+            XCTAssertGreaterThan(infos.filter { $0.layouts.count > 1 }.count, infos.count / 2)
             for (index, page) in automatic.enumerated() {
                 guard let info = page.album else { continue }
-                XCTAssertTrue((1...4).contains(info.layoutCount))
-                for layout in 1..<max(1, info.layoutCount) {
+                XCTAssertTrue((1...4).contains(info.layouts.count))
+                XCTAssertEqual(info.layouts.first, page)
+                for layout in 1..<max(1, info.layouts.count) {
                     var edited = book(months, metrics: metrics, layouts: [info.key: layout])
                     check(edited, months, metrics: metrics, "\(info.key) \(layout)")
                     XCTAssertEqual(edited[index].album?.layout, layout)
                     XCTAssertNotEqual(edited[index].pieces, page.pieces)
+                    XCTAssertEqual(edited[index], info.layouts[layout])
                     edited[index] = page
                     XCTAssertEqual(edited, automatic)
                 }
@@ -218,6 +220,26 @@ final class AlbumComposerTests: XCTestCase {
             if !same { moved.append("\(round): \(months[month][index]) of \(months[month].count) to \(ratio)") }
         }
         XCTAssertEqual(moved, [])
+    }
+
+    func testThePageBeingChangedIsFoundAgain() throws {
+        // Words over a page: without them the photo's second page is gone.
+        let months: [[Shot]] = [[Shot(own: 1500), Shot(), Shot()], [Shot(own: 1500)]]
+        let long = book(months), short = book(months, wordless: ["month-0/0"])
+        let picture = try XCTUnwrap(long.first { $0.photoIDs == ["month-0/0"] }?.album)
+        XCTAssertFalse(short.contains { $0.album?.key == picture.key })
+        let found = try XCTUnwrap(picture.index(in: short))
+        XCTAssertTrue(short[found].album?.photoIDs.contains("month-0/0") ?? false)
+        // A page after it moves forward and is still the same page.
+        let next = try XCTUnwrap(long.last?.album), moved = try XCTUnwrap(next.index(in: short))
+        XCTAssertEqual(short[moved].album?.key, next.key)
+        XCTAssertLessThan(moved, long.count - 1)
+        // A swapped photo is found under the one it stands for.
+        let page = try XCTUnwrap(book([[Shot(ratio: 0.7), Shot(), Shot()]]).first { $0.photoIDs.contains("month-0/1") }?.album)
+        let swapped = book([[Shot(ratio: 0.7), Shot(own: 1500), Shot()]], swaps: ["month-0/1": 0.6])
+        let index = try XCTUnwrap(page.index(in: swapped))
+        XCTAssertTrue(swapped[index].album?.originals.values.contains("month-0/1") ?? false)
+        XCTAssertNil(picture.index(in: book([[Shot()]]).filter { $0.album == nil }))
     }
 
     func testAPageIsFilledOnlyWhenNoKnownFaceIsCut() {

@@ -4,7 +4,7 @@ import XCTest
 
 final class AnnualAlbumEditsTests: XCTestCase {
     private func page(_ ids: [String], layout: Int = 0, originals: [String: String] = [:]) -> AlbumPageInfo {
-        AlbumPageInfo(key: ids.joined(), sectionID: "month", photoIDs: ids, originals: originals, layoutCount: 3, layout: layout)
+        AlbumPageInfo(key: ids.joined(), sectionID: "month", photoIDs: ids, originals: originals, layouts: [], layout: layout)
     }
 
     private func decode(_ json: String) throws -> AnnualAlbumEdits {

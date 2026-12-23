@@ -120,12 +120,16 @@ final class YearRecapPDFTests: XCTestCase {
         let shown = try XCTUnwrap(automatic.document.days.first?.photos.last?.id)
         let spare = try XCTUnwrap(moments.first { !inside(automatic).contains($0.id) }?.id)
 
+        let month = try XCTUnwrap(automatic.document.days.first?.id)
+        XCTAssertEqual(Set(automatic.spares[month] ?? []), Set((1...8).map { "p\($0)" }).subtracting(automatic.pages.flatMap(\.photoIDs)))
         func page(_ id: String, _ plan: YearRecapPDFPlan) throws -> AlbumPageInfo {
             try XCTUnwrap(plan.pages.compactMap(\.album).first { $0.photoIDs.contains(id) })
         }
         let shownPage = try page(shown, automatic)
         options.edits.swap(shown, for: spare, on: shownPage)
         let swapped = plan()
+        XCTAssertFalse(swapped.spares[month]?.contains(spare) ?? true)
+        XCTAssertFalse(swapped.spares[month]?.contains(shown) ?? true)
         XCTAssertEqual(inside(swapped), inside(automatic).subtracting([shown]).union([spare]))
         XCTAssertEqual(swapped.standIns, [spare: shown])
         XCTAssertEqual(try page(spare, swapped).originals, [spare: shown])
