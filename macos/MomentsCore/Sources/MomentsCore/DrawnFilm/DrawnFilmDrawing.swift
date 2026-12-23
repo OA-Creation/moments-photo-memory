@@ -84,6 +84,7 @@ public struct DrawnFilmDrawing: Sendable {
     /// Draws one broken shot of a whole film again.
     public func redraw(_ id: String, of making: DrawnFilmShelf.Making) async throws -> DrawnFilmStop? {
         let work = DrawnFilmWork(making: making, folder: folder(making), shelf: shelf)
+        defer { work.keepOnlyQuotedWords() }
         return try await stopping {
             let film = try work.open()
             guard film.segments.contains(where: { $0.id == id }) else { return }
@@ -247,7 +248,9 @@ public struct DrawnFilmDrawing: Sendable {
             let done: [String] = work.making.changed ?? []
             let saying: String = work.making.saying ?? ""
             let why = trouble
-            let answer = try await amend(work, [], sendsPhotos: true) { _ in (film, DrawnFilmBrief.change(saying, done: done, in: film, trouble: why)) }
+            let answer = try await amend(work, [], sendsPhotos: true) { packet in
+                (film, DrawnFilmBrief.change(saying, done: done, in: film, trouble: why.map { blotted($0, work, packet) }))
+            }
             trouble = answer.fault?.detail
             if trouble != nil { continue }
             guard answer.end == .finished else { throw DrawnFilmHalt(answer.end == .cut ? .offline : .badDrawing) }
