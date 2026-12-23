@@ -36,12 +36,12 @@ final class DrawnFilmBriefTests: XCTestCase {
 
     func testTheWayPhotosComeInChangesFromFilmToFilm() {
         var films: [DrawnFilmShelf.Making] = []
-        for index in DrawnFilmBrief.photoWays.indices {
+        for index in DrawnFilmLook.photoWays.indices {
             var film = DrawnFilmShelf.Making(chapterID: "trip-\(index)", filmID: UUID(), startedAt: Date(timeIntervalSince1970: Double(index)), photoIDs: [:], model: "m")
             film.photoWay = DrawnFilmBrief.photoWay(after: films)
             films.append(film)
         }
-        XCTAssertEqual(Set(films.compactMap(\.photoWay)).count, DrawnFilmBrief.photoWays.count)
+        XCTAssertEqual(Set(films.compactMap(\.photoWay)).count, DrawnFilmLook.photoWays.count)
         XCTAssertEqual(DrawnFilmBrief.photoWay(after: films), films[0].photoWay, "then from the first again")
         XCTAssertFalse(DrawnFilmBrief.rules(photoWay: 0).contains("{照片办法}"))
     }

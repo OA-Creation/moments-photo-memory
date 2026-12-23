@@ -40,7 +40,7 @@ public struct DrawnFilmShelf: Sendable {
         public var saying: String?
         /// The shots a change has redrawn so far.
         public var changed: [String]?
-        /// Which of `DrawnFilmBrief.photoWays` brings the photos in.
+        /// Which of `DrawnFilmLook.photoWays` brings the photos in.
         public var photoWay: Int?
         /// Why it stopped (`DrawnFilmStop`); nil when the app was closed.
         public var stopped: String?
