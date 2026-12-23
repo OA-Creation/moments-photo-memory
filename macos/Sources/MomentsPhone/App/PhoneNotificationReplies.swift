@@ -28,7 +28,10 @@ extension PhoneSession {
         let changed: [NotificationReply] = inbox.replay(library: libraryOwner) { file($0) }
         for reply in changed {
             if case .undeliverable(let reason) = reply.state {
-                MomentsLog.notice(.sharing, "notification-reply-\(reason.rawValue)")
+                switch reason {
+                case .targetGone: MomentsLog.notice(.sharing, "notification-reply-target-gone")
+                case .notSaved: MomentsLog.notice(.sharing, "notification-reply-not-saved")
+                }
             }
         }
     }
