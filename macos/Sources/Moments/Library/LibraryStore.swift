@@ -3970,6 +3970,7 @@ final class LibraryStore {
         let updatedAt: Date
         let deletedAt: Date?
         let perceptualHash: String?
+        let sourceRaw: String
 
         init(_ item: MediaItem) {
             id = item.id
@@ -3985,6 +3986,7 @@ final class LibraryStore {
             updatedAt = item.updatedAt
             deletedAt = item.deletedAt
             perceptualHash = item.perceptualHash
+            sourceRaw = item.sourceRaw
         }
 
         /// The same fields from the photo replica's record, which reads each
@@ -4003,11 +4005,14 @@ final class LibraryStore {
             updatedAt = record.updatedAt
             deletedAt = record.deletedAt
             perceptualHash = record.perceptualHash
+            sourceRaw = record.sourceRaw
         }
 
         /// Everything pages group or filter by for one photo. `isFavorite` is
         /// left out on purpose: it walks a relation for every photo, and
-        /// `setFavorite` already changes `updatedAt`.
+        /// `setFavorite` already changes `updatedAt`. `sourceRaw` is in: an
+        /// import that claims a synced photo changes it, and gives the photo
+        /// its title, without changing `updatedAt`.
         nonisolated var hash: Int {
             var hasher = Hasher()
             hasher.combine(id)
@@ -4021,11 +4026,13 @@ final class LibraryStore {
             hasher.combine(isScreenshot)
             hasher.combine(updatedAt)
             hasher.combine(deletedAt)
+            hasher.combine(sourceRaw)
             return hasher.finalize()
         }
 
-        /// The same fields as `hash` without `updatedAt`: the layout a page
-        /// groups by, and nothing that a favorite or a rename moves.
+        /// The same fields as `hash` without `updatedAt` and `sourceRaw`: the
+        /// layout a page groups by, and nothing that a favorite or a rename
+        /// moves.
         nonisolated var layoutHash: Int {
             var hasher = Hasher()
             hasher.combine(id)

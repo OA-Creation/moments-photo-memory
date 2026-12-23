@@ -89,6 +89,15 @@ final class SettingsSlimmingAndSyncParityP4Tests: XCTestCase {
         XCTAssertFalse(SharingSyncStatusCombiner.showsOwnSyncSection(isOwnZoneActive: false, own: CloudSyncEngine.Status()))
     }
 
+    /// The page speaks of the other person, so only the shared zone counts.
+    func testTheCombinerKeepsOnlyTheSharedZonesWaitingRemovals() {
+        let since = Date(timeIntervalSince1970: 1_700_000_000)
+        let waiting = CloudSyncEngine.Status(removalsSince: since)
+        let none = CloudSyncEngine.Status()
+        XCTAssertEqual(SharingSyncStatusCombiner.combined(shared: waiting, own: none, includeShared: true).removalsSince, since)
+        XCTAssertNil(SharingSyncStatusCombiner.combined(shared: none, own: waiting, includeShared: true).removalsSince)
+    }
+
     func testSharingSyncStatusCombinerMergesBothZonesByHighestSeverity() {
         var shared = CloudSyncEngine.Status()
         shared.pendingCount = 2

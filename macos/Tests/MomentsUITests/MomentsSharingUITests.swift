@@ -52,6 +52,32 @@ final class MomentsSharingUITests: XCTestCase {
         signedOut.terminate()
     }
 
+    /// Something taken out of the share has waited over a minute with no
+    /// connection: the page says the other person still has it. Not when
+    /// iCloud is only busy, and not when nothing waits to be removed.
+    func testARemovalWaitingOfflineSaysTheOtherPersonStillHasIt() {
+        let waiting = launch(as: ["-MomentsUITestSyncTrouble", "offline", "-MomentsUITestRemovalWaiting", "600"])
+        XCTAssertTrue(troubleLine(in: waiting).exists, "The Sharing page shows no sync problem")
+        assertLine("sharing.sync-trouble", says: "没联网。改动先存在这台 Mac 上，联网后自动同步。", in: waiting,
+                   "The line about no connection is gone")
+        assertLine("sharing.removal-waiting", says: "还没从对方那边移除，连上网后会自动移除。", in: waiting,
+                   "The page does not say the other person still has what was taken out")
+        capture(waiting, named: "removal-waiting-evidence")
+        waiting.terminate()
+
+        let others: [[String]] = [
+            ["-MomentsUITestSyncTrouble", "busy", "-MomentsUITestRemovalWaiting", "600"],
+            ["-MomentsUITestSyncTrouble", "offline"],
+        ]
+        for state in others {
+            let app = launch(as: state)
+            XCTAssertTrue(troubleLine(in: app).exists, "\(state): the Sharing page shows no sync problem")
+            let line = app.descendants(matching: .any).matching(identifier: "sharing.removal-waiting").firstMatch
+            XCTAssertFalse(line.exists, "\(state): the page says something still has to be removed")
+            app.terminate()
+        }
+    }
+
     /// Review item 11, the lines the mock-up did not draw: a busy iCloud
     /// waits with a clock, as no connection does; what could not be saved
     /// here, and anything else, have Send Diagnostics beside them, as being
