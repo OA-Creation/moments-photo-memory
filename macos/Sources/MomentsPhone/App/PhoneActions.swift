@@ -277,6 +277,9 @@ final class PhoneActions {
     @ObservationIgnored private let autosaveDelay: Duration
     @ObservationIgnored private let commentDraftsDefaults: UserDefaults?
     @ObservationIgnored private let onLocalSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void
+    /// The person kept or cleared words given back by `giveBackUnsentWords`,
+    /// so the unsent daily drafts holding them can go.
+    @ObservationIgnored var onUnsentWordsSettled: (Set<String>) -> Void = { _ in }
     @ObservationIgnored private let voiceAudioStore: VoiceAudioStore
     @ObservationIgnored private let voiceRecorder: VoiceRecorder
     @ObservationIgnored private let voicePlayer: VoicePlayer
@@ -414,6 +417,8 @@ final class PhoneActions {
         var intermediateRevisionIDs: [String] = []
         /// Suppresses intermediate autosaves/background commits while answering a sealed blind box.
         var deferAutosave = false
+        /// Unsent daily drafts whose words were given back to this sitting.
+        var unsentDraftIDs: Set<String> = []
         var saveTask: Task<Void, Never>?
     }
 
@@ -882,7 +887,9 @@ final class PhoneActions {
                     }
                 }
                 memory.text = initial.text
-                memory.updatedAt = initial.updatedAt
+                // Taking a remark back is a change too: with the old time, the
+                // Mac would take it for an older copy and keep the remark.
+                memory.updatedAt = .now
                 memory.revision = initial.revision
                 savedKeys.insert(SyncRecordKey(.memory, memory.id))
             }
@@ -912,6 +919,27 @@ final class PhoneActions {
         memoryDrafts[photoID] = text
         writingSessions[photoID]?.wasEdited = true
     }
+
+    /// Puts the words of daily sends that never went out back into the open
+    /// writing box. They count as untouched: leaving without editing saves
+    /// nothing, because words meant for a friend circle must not slip into a
+    /// chapter the partner reads. They come back the next time.
+    func giveBackUnsentWords(_ unsent: [(id: String, text: String)], for photoID: String) {
+        guard let session = writingSessions[photoID], !session.wasEdited, session.unsentDraftIDs.isEmpty,
+              memoryDrafts[photoID] == nil,
+              let draft = UnsentDailyWords.draft(saved: session.textAtStart, unsent: unsent.map(\.text)) else { return }
+        writingSessions[photoID]?.unsentDraftIDs = Set(unsent.map(\.id))
+        memoryDrafts[photoID] = draft
+    }
+
+    /// The person tapped the checkmark on words given back: saves them on
+    /// leaving although nothing was typed.
+    func keepUnsentWords(for photoID: String) {
+        guard !unsentDraftIDs(for: photoID).isEmpty else { return }
+        writingSessions[photoID]?.wasEdited = true
+    }
+
+    func unsentDraftIDs(for photoID: String) -> Set<String> { writingSessions[photoID]?.unsentDraftIDs ?? [] }
 
     /// Updates the in-progress draft and schedules a debounced save unless `deferAutosave` is true.
     func updateDraft(_ text: String, for photoID: String, deferAutosave: Bool = false) {
@@ -944,6 +972,7 @@ final class PhoneActions {
         let result: DraftPersistResult = persistDraft(for: photoID, clearDraftOnSuccess: false)
         if result == .saved {
             writingSessions[photoID]?.didPersistIntermediateDraft = true
+            if !session.unsentDraftIDs.isEmpty { onUnsentWordsSettled(session.unsentDraftIDs) }
             draftSavedCount[photoID, default: 0] += 1
         }
         return result != .failed
@@ -993,6 +1022,8 @@ final class PhoneActions {
     @discardableResult
     func commitForBackground(for photoID: String) -> Bool {
         if writingSessions[photoID]?.deferAutosave == true { return true }
+        // Untouched words given back stay in the box while the page is open.
+        if let session = writingSessions[photoID], !session.wasEdited, !session.unsentDraftIDs.isEmpty { return true }
         let saved: Bool = leaveWriting(for: photoID)
         guard isOrganizingMemory(for: photoID) else { return saved }
         var taskID: UIBackgroundTaskIdentifier = .invalid
@@ -1031,6 +1062,11 @@ final class PhoneActions {
         guard let session = writingSessions[photoID] else {
             pendingSealedPhotoIDs.remove(photoID)
             return true
+        }
+        defer {
+            if writingSessions[photoID] == nil, session.wasEdited, !session.unsentDraftIDs.isEmpty {
+                onUnsentWordsSettled(session.unsentDraftIDs)
+            }
         }
         let before: String = session.textAtStart
         let text: String = memoryDrafts[photoID] ?? before

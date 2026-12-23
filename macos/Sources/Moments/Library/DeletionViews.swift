@@ -12,6 +12,12 @@ enum PhotoDeletion {
     /// with an unindexed full-table scan and multi-hundred-row SQLite write.
     static let backgroundThreshold = 20
 
+    /// Says there is nothing here to delete. Silent in a test run; a test
+    /// puts a counter here.
+    static var beep: @MainActor () -> Void = {
+        if !AppSound.isSilenced { NSSound.beep() }
+    }
+
     /// Asks to delete `ids`. Delete asks first, like Photos; ⌘⌫ (`confirm:
     /// false`) deletes straight away, with Undo right after either way.
     static func request(_ ids: [String], confirm: Bool, selection: SelectionModel, context: ModelContext, undoManager: UndoManager?) {
@@ -19,7 +25,7 @@ enum PhotoDeletion {
         let own = items.filter { RecentlyDeleted.canDelete($0) }
         guard !own.isEmpty else {
             // Nothing here this person may delete.
-            if !items.isEmpty { NSSound.beep() }
+            if !items.isEmpty { beep() }
             return
         }
         if confirm {
