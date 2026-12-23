@@ -126,4 +126,16 @@ final class DrawnFilmReaderTests: XCTestCase {
             XCTAssertEqual(($0 as? DrawnFilmFault)?.code, .tooHeavy)
         }
     }
+
+    /// Fed back in, it goes on as if it had never broken off.
+    func testAPartThatBrokeOffIsKeptUpToItsLastWholeLine() throws {
+        var reader = DrawnFilmReader()
+        _ = try reader.take("//# shot {\"start\":0,\"end\":3}\n")
+        XCTAssertNil(reader.unfinished, "no code yet")
+        _ = try reader.take("a();\nb();\nc(")
+        let rest = try XCTUnwrap(reader.unfinished)
+        XCTAssertTrue(rest.hasSuffix("a();\nb();\n"))
+        var next = DrawnFilmReader()
+        XCTAssertEqual(try next.take(rest + "c();\n") + next.finish(), [.shot(title: "", start: 0, end: 3, code: "a();\nb();\nc();\n")])
+    }
 }
