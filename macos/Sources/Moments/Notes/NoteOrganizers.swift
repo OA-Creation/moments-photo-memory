@@ -535,6 +535,12 @@ public struct AISettings: Equatable, Sendable {
         return needed.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
+    /// A new key leaves no model to choose: none is named, and none has to be.
+    /// A kept name does not count, or its next key could go out by itself.
+    public static func keySettlesModel(address: String, model: String, key: String) -> Bool {
+        model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && isFilledIn(address: address, model: model, key: key)
+    }
+
     private static func restoreKeyHost(_ before: String?, in defaults: UserDefaults) {
         if let before {
             defaults.set(before, forKey: keyHostKey)

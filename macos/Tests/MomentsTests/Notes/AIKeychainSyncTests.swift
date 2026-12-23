@@ -99,6 +99,10 @@ final class AIKeychainSyncTests: XCTestCase {
         XCTAssertFalse(AISettings.isFilledIn(address: claude, model: "", key: " "))
         XCTAssertFalse(AISettings.isFilledIn(address: other, model: "", key: "fake-key"))
         XCTAssertFalse(AISettings.isFilledIn(address: "", model: "chosen", key: "fake-key"))
+        XCTAssertTrue(AISettings.keySettlesModel(address: claude, model: " ", key: "fake-key"))
+        XCTAssertFalse(AISettings.keySettlesModel(address: claude, model: "chosen", key: "fake-key"))
+        XCTAssertFalse(AISettings.keySettlesModel(address: other, model: "", key: "fake-key"))
+        XCTAssertFalse(AISettings.keySettlesModel(address: claude, model: "", key: ""))
 
         // The person's other device: still no name, and ready to use.
         let backend = MockKeychainBackend()

@@ -695,7 +695,7 @@ struct AISettingsSections: View {
     private func markEdited(_ field: AIKeyGuard.Field, toAnotherHost: Bool = false) {
         edits.changed(field, toAnotherHost: toAnotherHost)
         // No model to fill in: a new key for a new address is all there is.
-        if field == .key, AISettings.isFilledIn(address: baseURL, model: "", key: apiKey) { edits.changed(.model) }
+        if field == .key, AISettings.keySettlesModel(address: baseURL, model: model, key: apiKey) { edits.changed(.model) }
         // A switch not checked yet (its row out of sight) is settled too:
         // the fields say when.
         seenSetup = "\(enabled)|\(engineRaw)"
