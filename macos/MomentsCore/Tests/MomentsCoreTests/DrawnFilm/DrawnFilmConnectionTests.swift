@@ -11,10 +11,10 @@ import Testing
 @testable import MomentsCore
 
 /// Against a small server on this machine, so what is proven is the connection itself.
-@Suite struct DrawnFilmConnectionTests {
+@Suite(.timeLimit(.minutes(1))) struct DrawnFilmConnectionTests {
     @Test func linesArriveAsTheyAreSent() async throws {
         let server = try LocalServer { client in
-            client.send("HTTP/1.1 200 OK\r\nX-Kind: test\r\nConnection: close\r\n\r\ndata: 第一\r\n\r\nda")
+            client.send("HTTP/1.1 200 OK\r\nX-Kind: test\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: 第一\r\n\r\nda")
             client.send("ta: two\nlast")
         }
         let reply = try await DrawnFilmConnection.open(server.request)
@@ -41,26 +41,62 @@ import Testing
 
     @Test func stoppingCutsTheConnection() async throws {
         let server = try LocalServer { client in
-            client.send("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ndata: one\n")
+            client.send("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: one\n")
             client.waitUntilClosed()
         }
-        let (heard, hear) = AsyncStream<Void>.makeStream()
-        let task = Task {
-            let reply = try await DrawnFilmConnection.open(server.request)
-            for try await _ in reply.lines { hear.yield() }
-            try Task.checkCancellation()
-        }
-        for await _ in heard { break }
+        let (task, heard) = reading(server, until: 1)
+        #expect(await heard.value)
         #expect(!server.wasClosed)
         task.cancel()
         await #expect(throws: (any Error).self) { try await task.value }
         #expect(await server.closes())
     }
 
+    /// Apple's network code holds back the start of an answer that does not
+    /// say what it is. An answer of any length still comes as it is written.
+    @Test func anAnswerThatDoesNotSayWhatItIsArrivesToo() async throws {
+        let server = try LocalServer { client in
+            client.send("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + String(repeating: "data: a piece of the film\n", count: 200))
+            client.waitUntilClosed()
+        }
+        let (task, heard) = reading(server, until: 100)
+        #expect(await heard.value)
+        task.cancel()
+        _ = try? await task.value
+        #expect(await server.closes())
+    }
+
+    /// Reads on until it is cancelled. `heard`: whether `count` lines came
+    /// within ten seconds; false at once when the connection fails.
+    private func reading(_ server: LocalServer, until count: Int) -> (task: Task<Void, any Error>, heard: Task<Bool, Never>) {
+        let (lines, hear) = AsyncStream<Void>.makeStream()
+        let task = Task {
+            defer { hear.finish() }
+            let reply = try await DrawnFilmConnection.open(server.request)
+            for try await _ in reply.lines { hear.yield() }
+            try Task.checkCancellation()
+        }
+        let heard = Task {
+            let limit = Task {
+                try await Task.sleep(for: .seconds(10))
+                hear.finish()
+            }
+            defer { limit.cancel() }
+            var got = 0
+            for await _ in lines {
+                got += 1
+                if got == count { return true }
+            }
+            return false
+        }
+        return (task, heard)
+    }
+
     @Test func stoppingBeforeTheAnswerCutsTheConnection() async throws {
         let server = try LocalServer { $0.waitUntilClosed() }
         let task = Task { _ = try await DrawnFilmConnection.open(server.request) }
-        while server.visits == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<1000 where server.visits == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(server.visits == 1)
         task.cancel()
         await #expect(throws: (any Error).self) { try await task.value }
         #expect(await server.closes())

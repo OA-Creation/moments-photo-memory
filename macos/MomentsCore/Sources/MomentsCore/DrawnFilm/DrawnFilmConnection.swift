@@ -8,6 +8,10 @@ import FoundationNetworking
 /// chapter goes only to the address in Settings › AI. Letting go of the answer
 /// (the person stops, or the reader is done) closes the connection at once, so
 /// the service stops writing, and charging, too.
+///
+/// Known limit: when a relay leaves out `Content-Type`, Apple's network code
+/// holds the first few hundred bytes back until more has come. No shorter time
+/// limit is set for that: a model may rightly think for minutes before its first word.
 public enum DrawnFilmConnection {
     /// The longest one answer may take. The trial films took under seven minutes.
     static let longest: Double = 60 * 60
