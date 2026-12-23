@@ -23,8 +23,14 @@ public enum DrawnFilmPrice {
     public static func range(endpoint: AIEndpoint, films: [DrawnFilmShelf.Making]) -> ClosedRange<Double>? {
         let used: [Double] = films.filter { $0.finishedAt != nil && $0.revises == nil && $0.model == endpoint.model && $0.usage.output > 0 }
             .sorted { $0.startedAt > $1.startedAt }.prefix(5).compactMap { dollars($0.usage, endpoint: endpoint) }
-        if let least = used.min(), let most = used.max() { return (least * 0.8)...(most * 1.2) }
+        if let least = used.min(), let most = used.max() { return shown(least * 0.8, most * 1.2) }
         guard let least = dollars(guess.least, endpoint: endpoint), let most = dollars(guess.most, endpoint: endpoint) else { return nil }
-        return least...most
+        return shown(least, most)
+    }
+
+    /// The page rounds to ten cents; a film is never said to cost nothing.
+    private static func shown(_ least: Double, _ most: Double) -> ClosedRange<Double> {
+        let top: Double = max(most, 0.1)
+        return min(least, top)...top
     }
 }
