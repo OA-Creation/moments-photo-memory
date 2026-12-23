@@ -51,6 +51,9 @@ Design/WaitingLine.swift
 Diagnostics/MomentsLog.swift
 Diagnostics/SaveProblems.swift
 
+# Drawn films
+DrawnFilm/DrawnFilmStage.swift
+
 # Export
 Export/MemoryBookCollector.swift
 Export/MemoryBookExporter.swift
@@ -157,6 +160,7 @@ Sharing/CloudSyncZoneRegistration.swift
 Sharing/DailyCirclesFlag.swift
 Sharing/DailyPromotionService.swift
 Sharing/DailySendQueue.swift
+Sharing/DailySentPhotos.swift
 Sharing/OnDemandCloudMediaStore.swift
 Sharing/OwnPreviewTransport.swift
 Sharing/OwnZoneKeychain.swift
