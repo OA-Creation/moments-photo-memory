@@ -1,4 +1,5 @@
 // not-high-risk: reads the kept films, and photos already on this device
+import Foundation
 import MomentsCore
 import SwiftData
 import SwiftUI

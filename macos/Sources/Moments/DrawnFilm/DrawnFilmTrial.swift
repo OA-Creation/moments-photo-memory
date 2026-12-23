@@ -1,5 +1,6 @@
 #if DEBUG
 // not-high-risk: Debug only: films in the temporary folder, for a synthetic library
+import Foundation
 import MomentsCore
 import SwiftData
 
