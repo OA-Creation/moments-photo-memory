@@ -1,40 +1,6 @@
 import MomentsCore
 import SwiftUI
 
-/// The words of the "who can see this" line. The page says nothing for the
-/// states ``PhotoAudience`` leaves out.
-enum PhotoAudienceCopy {
-    static func line(_ audience: PhotoAudience, partner: String) -> String {
-        switch audience {
-        case .bothOfUs: String(localized: "You can both see this", table: "MainWindow")
-        case .onlyMe: String(localized: "Only you can see this", table: "MainWindow")
-        case .afterJoining: String(localized: "\(partner) can see this after joining", table: "MainWindow")
-        case .wordsSealed: String(localized: "\(partner) sees the photo, your words stay sealed", table: "MainWindow")
-        }
-    }
-
-    static func whileWriting(_ audience: PhotoAudience, partner: String) -> String {
-        switch audience {
-        case .bothOfUs: String(localized: "Written here, you can both see it", table: "MainWindow")
-        case .onlyMe: String(localized: "Written here, only you can see it", table: "MainWindow")
-        case .afterJoining, .wordsSealed: line(audience, partner: partner)
-        }
-    }
-
-    static func explanation(_ audience: PhotoAudience, partner: String, chapter: String) -> String {
-        switch audience {
-        case .bothOfUs:
-            String(localized: "This is in your shared chapter “\(chapter)”. \(partner) can see the photo, your words (earlier versions too) and the replies.", table: "MainWindow")
-        case .onlyMe:
-            String(localized: "This isn’t in a shared chapter. It syncs only between your own devices. If you move it to one later, \(partner) can see the photo and what you wrote.", table: "MainWindow")
-        case .afterJoining:
-            String(localized: "This is in your shared chapter “\(chapter)”. Once \(partner) accepts your invitation, they can see the photo and what you wrote.", table: "MainWindow")
-        case .wordsSealed:
-            String(localized: "\(partner) can see the photo and that you wrote something. The words open once \(partner) has written too.", table: "MainWindow")
-        }
-    }
-}
-
 /// One small line under the place of an open photo: who can see it and the
 /// words below. A tap says why, and opens the chapter that decides it.
 struct PhotoAudienceLine: View {
@@ -97,7 +63,15 @@ struct PhotoAudienceLine: View {
         )
     }
 
+    /// Scrolls only when the text is too large for the screen.
     private var why: some View {
+        ViewThatFits(in: .vertical) {
+            whyContent
+            ScrollView(.vertical) { whyContent }
+        }
+    }
+
+    private var whyContent: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(verbatim: PhotoAudienceCopy.line(audience, partner: partner))
                 .font(.subheadline.weight(.semibold))

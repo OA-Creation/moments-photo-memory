@@ -540,10 +540,15 @@ final class ChapterReadUITests: PhoneUITestCase {
     }
 
     private func checkRouteJumpWithTheLargestText(filtering: Bool) {
+        let samples = "-MomentsPhoneUITestChapterRouteSamples"
+        launch(open: "chapter/journeyB", language: "zh-Hans", more: [samples])
+        let usualHeight: CGFloat = expect("chapter.route.selectedSummary", "The route card shows no selected stop").frame.height
         launch(open: "chapter/journeyB", language: "zh-Hans", more: [
-            "-MomentsPhoneUITestChapterRouteSamples",
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+            samples, "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
         ])
+        let summary: XCUIElement = expect("chapter.route.selectedSummary", "The route card shows no selected stop with the largest text")
+        // UIKit ignores a name it does not know, so check that the text really grew.
+        XCTAssertGreaterThan(summary.frame.height, usualHeight * 1.8, "The app did not take the largest text size")
         if filtering {
             expect("chapter.filter", "the Filter button did not appear on the cover").tap()
             expect("chapter.filterSheet", "tapping Filter did not open the filter sheet")
@@ -561,22 +566,39 @@ final class ChapterReadUITests: PhoneUITestCase {
             )
             XCTAssertTrue(expect("chapter.filter", "the Filter button disappeared").label.contains("1"), "The filter is not on")
         }
-        // Both photos of 2月3日 are written about, so the filter leaves that day out.
-        let day: String = filtering ? "2月4日" : "2月3日"
-        let stop: XCUIElement = app.descendants(matching: .any)["chapter.route.stop.\(filtering ? 3 : 2)"].firstMatch
-        for _ in 0..<8 where !(stop.exists && stop.isHittable) {
+        // Going by the words on the card and by the large map: the numbers on
+        // the small map can lie under "Expand map" with text this large.
+        let start: XCUIElement = filtering ? summary : app.descendants(matching: .any)["chapter.route.expand"].firstMatch
+        for _ in 0..<8 where !(start.exists && start.isHittable) {
             app.swipeUp(velocity: .slow)
             settle(0.4)
         }
-        XCTAssertTrue(stop.isHittable, "Could not bring the route card's stop into view")
-        // The first tap selects the stop, the second goes to its day.
-        stop.tap()
-        settle(0.5)
-        stop.tap()
+        XCTAssertTrue(start.isHittable, "Could not bring the route card into view")
+        let day: String
+        if filtering {
+            // The first stop's day has photos not written about, so the filter
+            // keeps it; 3 February has none.
+            day = "2月1日"
+            XCTAssertTrue(summary.label.contains("京都"), "Another stop is selected: \(summary.label)")
+            XCTAssertGreaterThan(summary.frame.minY, collapsedTopBarBottom() + 60, "The day is already at the top, so a jump proves nothing")
+            summary.tap()
+        } else {
+            // A day not laid out yet: the bar at the bottom is in before the
+            // page stops, which is what used to pull the heading up.
+            day = "2月3日"
+            start.tap()
+            expect("chapter.route.map.chip.2", "The large map does not show the second stop").tap()
+            settle(0.4)
+            expect("chapter.route.map.jumpToDay", "The large map has no button that goes to the day").tap()
+            XCTAssertTrue(
+                app.descendants(matching: .any)["chapter.route.map"].waitForNonExistence(timeout: timeout),
+                "The large map did not close"
+            )
+        }
         settle(2)
 
-        // With the filter's text this large the bar may have no room for the
-        // title; the heading below proves the jump either way.
+        // With the filter's text this large the bar has no room left for the
+        // title, so only the plain bar shows it.
         if !filtering { expect("chapter.bar.title", "The jump should collapse the top bar") }
         let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screen.name = filtering ? "route-jump-largest-text-filter" : "route-jump-largest-text"
@@ -588,7 +610,6 @@ final class ChapterReadUITests: PhoneUITestCase {
             .matching(NSPredicate(format: "label BEGINSWITH %@", day))
             .firstMatch
         XCTAssertTrue(heading.waitForExistence(timeout: timeout), "The jump did not bring \(day) into view")
-        XCTAssertGreaterThan(expect("chapter.writeDay", "The bar at the bottom is missing").frame.height, 60, "The text is not at its largest")
         let topBarBottom: CGFloat = collapsedTopBarBottom()
         XCTAssertGreaterThanOrEqual(heading.frame.minY, topBarBottom, "The top bar covers the day heading (dayMinY=\(heading.frame.minY), topBarBottom=\(topBarBottom))")
         XCTAssertLessThan(heading.frame.minY, topBarBottom + 60, "The jump stopped short of the day (dayMinY=\(heading.frame.minY))")

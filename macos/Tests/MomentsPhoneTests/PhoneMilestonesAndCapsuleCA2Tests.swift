@@ -27,6 +27,41 @@ final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
         return defaults
     }
 
+    /// Closed before it was sealed, a letter is there again; sealed, it is not.
+    func testAnUnsealedLetterWaitsUntilItIsSealed() {
+        let store = makeSuite()
+        let words = TimeCapsuleDraft(title: "Synthetic title", text: "Synthetic letter", tripID: "synthetic-chapter")
+        TimeCapsuleDraftKeeper(store: store, isNew: true).keep(words)
+        XCTAssertEqual(TimeCapsuleDraft.load(from: store), words)
+
+        // Changing a sealed letter leaves the waiting one alone.
+        let changing = TimeCapsuleDraftKeeper(store: store, isNew: false)
+        changing.keep(TimeCapsuleDraft(title: "", text: "Synthetic sealed letter"))
+        changing.finish()
+        XCTAssertEqual(TimeCapsuleDraft.load(from: store), words)
+
+        let sealing = TimeCapsuleDraftKeeper(store: store, isNew: true)
+        sealing.finish()
+        // The sheet still reports its words while it closes.
+        sealing.keep(words)
+        XCTAssertNil(store.object(forKey: TimeCapsuleDraft.key))
+
+        TimeCapsuleDraftKeeper(store: store, isNew: true).keep(words)
+        TimeCapsuleDraftKeeper(store: store, isNew: true).keep(TimeCapsuleDraft(title: " ", text: "\n"))
+        XCTAssertNil(store.object(forKey: TimeCapsuleDraft.key), "A letter emptied by hand leaves nothing behind")
+
+        // Two windows: one that changed nothing neither clears the other's
+        // letter nor brings back one the other sealed.
+        let untouched = TimeCapsuleDraftKeeper(store: store, isNew: true)
+        TimeCapsuleDraftKeeper(store: store, isNew: true).keep(words)
+        untouched.keep(TimeCapsuleDraft())
+        XCTAssertEqual(TimeCapsuleDraft.load(from: store), words)
+        let sameLetter = TimeCapsuleDraftKeeper(store: store, isNew: true)
+        TimeCapsuleDraftKeeper(store: store, isNew: true).finish()
+        sameLetter.keep(words)
+        XCTAssertNil(store.object(forKey: TimeCapsuleDraft.key))
+    }
+
     private func isoDate(_ iso: String) throws -> Date {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]

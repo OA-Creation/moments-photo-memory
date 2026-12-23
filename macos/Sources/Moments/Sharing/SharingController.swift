@@ -102,6 +102,13 @@ final class SharingController {
         return .init(id: id, acceptedInvitation: invitation)
     }
 
+    /// The owner shares chosen chapters, so `sharedTripIDs` says all there is
+    /// to say, also when it is empty; false while the whole library is shared.
+    var ownerSharesChosenChapters: Bool {
+        guard settings.role == .owner, case .selectedTrips = settings.scope else { return false }
+        return true
+    }
+
     /// All chapter IDs currently shared with the partner (never includes
     /// private own-zone chapters).
     var effectiveSharedTripIDs: Set<String> {
@@ -635,6 +642,11 @@ final class SharingController {
             settings.role = .participant
             settings.zoneOwnerName = "ui-test-owner"
             syncedSharedTripIDs.insert(tripID)
+            if ProcessInfo.processInfo.arguments.contains("-MomentsUITestPhotoAudience") {
+                // Everything is read, and the zone holds this chapter's photos.
+                let photos = (try? ModelContext(container).fetch(FetchDescriptor<MediaItem>())) ?? []
+                testSetSharedZone(photoIDs: Set(photos.filter { $0.tripID == tripID }.map(\.id)), hasRead: true)
+            }
             return
         }
         if Self.uiTestStorageFull {
@@ -1092,6 +1104,7 @@ final class SharingController {
         let folder = SyncStateStore.accountFolder(root: root, accountID: accountID)
         do {
             let store = try SyncStateStore(folder: folder)
+            sharesInAnotherAccount = SyncStateStore.sharesInAnotherAccount(root: root, accountID: accountID)
             settingsStore = store
             settings = store.loadSettings()
             accounts = SyncAccountMap(currentAccountID: accountID, partnerAccountID: settings.partnerAccountID)
@@ -1785,12 +1798,18 @@ final class SharingController {
     /// another device just did can still be missing.
     func sharedZoneHolds(photoIDs: Set<String>) -> Bool? {
         guard hasReadSharedZones, !sync.catchingUp, !photoIDs.isEmpty else { return nil }
+        let mayBeElsewhere: Bool = sharesInAnotherAccount
         return zoneMembership.withLock { spaces -> Bool? in
             guard let keys = spaces[.shared] else { return nil }
             let held = photoIDs.filter { keys.contains(SyncRecordKey(.mediaItem, $0)) }.count
-            return held == photoIDs.count ? true : (held == 0 ? false : nil)
+            if held == photoIDs.count { return true }
+            // A share of another account may still hold it, unseen from here.
+            return held == 0 && !mayBeElsewhere ? false : nil
         }
     }
+
+    /// See ``SyncStateStore/sharesInAnotherAccount(root:accountID:fileManager:)``.
+    private var sharesInAnotherAccount = false
 
     /// The shared zone and the circles of each running engine have each been
     /// read to the end once since launch; a send alone does not count.
@@ -4329,6 +4348,16 @@ extension SharingController {
         await ownPreviewSyncTask?.value
     }
 
+    /// What each running engine still has to send, and the codes of its last
+    /// failed pass; empty when no engine runs.
+    func labUnsent() async -> [(zones: [LabUnsent], lastFailure: String?)] {
+        var out: [(zones: [LabUnsent], lastFailure: String?)] = []
+        for active in activeEngines {
+            out.append((zones: await active.labUnsent(), lastFailure: await active.labLastFailure))
+        }
+        return out
+    }
+
     func labPretendOffline(_ offline: Bool) async throws {
         guard offline else {
             guard pretendsOffline else { return }
@@ -4672,6 +4701,7 @@ extension SharingController {
         filmMembershipReady = true
         syncedSharedTripIDs = ids
     }
+    func testSetSharesInAnotherAccount(_ shares: Bool) { sharesInAnotherAccount = shares }
     func testSetSharedZone(photoIDs: Set<String>?, hasRead: Bool, catchingUp: Bool = false) {
         zoneMembership.withLock { $0[.shared] = photoIDs.map { Set($0.map { SyncRecordKey(.mediaItem, $0) }) } }
         testHasReadSharedZones = hasRead

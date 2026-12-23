@@ -24,6 +24,53 @@ final class MacMilestonesAndCapsuleTests: XCTestCase {
         return defaults
     }
 
+    /// Closed before it was sealed, a letter is there again; sealed, it is not.
+    func testAnUnsealedLetterWaitsUntilItIsSealed() {
+        let store = makeSuite()
+        let words = TimeCapsuleDraft(title: "Synthetic title", text: "Synthetic letter", tripID: "synthetic-chapter")
+        TimeCapsuleDraftKeeper(store: store, isNew: true).keep(words)
+        XCTAssertEqual(TimeCapsuleDraft.load(from: store), words)
+
+        // Changing a sealed letter leaves the waiting one alone.
+        let changing = TimeCapsuleDraftKeeper(store: store, isNew: false)
+        changing.keep(TimeCapsuleDraft(title: "", text: "Synthetic sealed letter"))
+        changing.finish()
+        XCTAssertEqual(TimeCapsuleDraft.load(from: store), words)
+
+        let sealing = TimeCapsuleDraftKeeper(store: store, isNew: true)
+        sealing.finish()
+        // The sheet still reports its words while it closes.
+        sealing.keep(words)
+        XCTAssertNil(store.object(forKey: TimeCapsuleDraft.key))
+
+        TimeCapsuleDraftKeeper(store: store, isNew: true).keep(words)
+        TimeCapsuleDraftKeeper(store: store, isNew: true).keep(TimeCapsuleDraft(title: " ", text: "\n"))
+        XCTAssertNil(store.object(forKey: TimeCapsuleDraft.key), "A letter emptied by hand leaves nothing behind")
+
+        // Two windows: one that changed nothing neither clears the other's
+        // letter nor brings back one the other sealed.
+        let untouched = TimeCapsuleDraftKeeper(store: store, isNew: true)
+        TimeCapsuleDraftKeeper(store: store, isNew: true).keep(words)
+        untouched.keep(TimeCapsuleDraft())
+        XCTAssertEqual(TimeCapsuleDraft.load(from: store), words)
+        let sameLetter = TimeCapsuleDraftKeeper(store: store, isNew: true)
+        TimeCapsuleDraftKeeper(store: store, isNew: true).finish()
+        sameLetter.keep(words)
+        XCTAssertNil(store.object(forKey: TimeCapsuleDraft.key))
+    }
+
+    /// A letter that could not be saved is not sealed: its sheet and draft keep the words.
+    func testALetterThatCannotBeSavedIsNotSealed() throws {
+        let context = try makeInMemoryContext()
+        SaveProblems.guard.injectFailure = { _ in CocoaError(.fileWriteUnknown) }
+        defer { SaveProblems.guard.injectFailure = nil }
+        let day = CalendarDay(date: .now, in: .autoupdatingCurrent).addingDays(30)
+        XCTAssertNil(MacCoupleRitualsStore.sealCapsule(editing: nil, title: nil, text: "Synthetic letter", tripID: nil, unlockDay: day, in: context))
+        SaveProblems.guard.injectFailure = nil
+        XCTAssertTrue(context.saveOrReport())
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<TimeCapsule>()), 0)
+    }
+
     private func isoDate(_ iso: String) throws -> Date {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]

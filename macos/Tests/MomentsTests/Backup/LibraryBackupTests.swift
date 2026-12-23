@@ -91,6 +91,28 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(LibraryBackup.list(location: location).map(\.folderName), [backup.lastPathComponent])
     }
 
+    func testDrawnFilmsTravelWithABackupAndNewerOnesStay() throws {
+        try addItems(["synthetic-a"])
+        let shelf = DrawnFilmShelf(library: location.folder)
+        func draw(_ started: Double) throws -> DrawnFilmShelf.Making {
+            let making = DrawnFilmShelf.Making(chapterID: "synthetic-trip", filmID: UUID(), startedAt: Date(timeIntervalSince1970: started), photoIDs: ["p1": "synthetic-a"], model: "test-film-model")
+            try shelf.save(making)
+            try Data("{}".utf8).write(to: shelf.folder(chapterID: making.chapterID, filmID: making.filmID).appending(path: "film.json"))
+            return making
+        }
+        let old = try draw(1)
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: origin)
+        shelf.remove(old)
+        let new = try draw(2)
+
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults))
+        XCTAssertNil(notice.failure)
+        XCTAssertEqual(shelf.films(of: "synthetic-trip"), [new, old])
+        let list: URL = shelf.folder(chapterID: "synthetic-trip", filmID: old.filmID).appending(path: "film.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: list.path))
+    }
+
     func testBackupWhileTheStoreIsOpenSeesSavedChanges() throws {
         let container: ModelContainer = try MomentsPersistence.makeContainer(url: location.storeURL)
         container.mainContext.insert(MediaItem(id: "synthetic-open"))
