@@ -86,6 +86,15 @@ public struct AnnualAlbumSelection: Sendable {
         months = Dictionary(grouping: winners, by: \.month)
     }
 
+    /// Each photo's place in its month's order, the best 0.
+    public var ranks: [String: Int] {
+        var result: [String: Int] = [:]
+        for month in months.values {
+            for (rank, candidate) in month.enumerated() { result[candidate.id] = rank }
+        }
+        return result
+    }
+
     /// A month can need a reserve even when the year has a better cover.
     public func automaticCover(recap: String?, selected: [String]) -> String? {
         let onlyReserves = reserveIDs.count == survivors.count

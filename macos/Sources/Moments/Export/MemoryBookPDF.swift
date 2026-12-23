@@ -111,6 +111,7 @@ enum MemoryBookPDF {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = lineSpacing(text.style)
         paragraph.lineBreakMode = .byWordWrapping
+        if text.isTrailing { paragraph.alignment = .right }
         let result = NSMutableAttributedString()
         for run in text.runs {
             var attributes: [NSAttributedString.Key: Any] = [
@@ -755,6 +756,9 @@ struct YearRecapPDFData: Sendable {
     let routeStops: [TripRouteStop]
     let myName, partnerName: String
     var selection: AnnualAlbumSelection? = nil
+    /// The faces already found on this device (normalized, top-left origin).
+    /// Only used to decide whether a photo may fill its page.
+    var faces: [String: [CoverCrop.Rect]] = [:]
 }
 
 struct YearRecapPDFPreviewLine: Equatable, Sendable {
@@ -775,6 +779,10 @@ struct YearRecapPDFPlan: Sendable {
     let estimatedBytes: Int64
     let previewMonthHeading, previewDateCaption, previewPhotoID: String?
     let previewLines: [YearRecapPDFPreviewLine]
+    /// Photos of each section that are not in the book, by section.
+    var spares: [String: [String]] = [:]
+    /// The photos printed in another one's place, with that one.
+    var standIns: [String: String] = [:]
     var pageCount: Int { pages.count }
 }
 
@@ -811,7 +819,7 @@ extension MemoryBookPDF {
     static func yearRecapPlan(
         data: YearRecapPDFData, options: YearRecapPDFOptions = YearRecapPDFOptions(),
         locale: Locale = .autoupdatingCurrent, calendar: Calendar = .autoupdatingCurrent,
-        policy: YearRecapPDFPolicy = .default, measure: MemoryBookLayout.Measure = MemoryBookPDF.measure
+        policy: YearRecapPDFPolicy = .default, measure: @escaping MemoryBookLayout.Measure = MemoryBookPDF.measure
     ) -> YearRecapPDFPlan {
         let year = data.year
         let title = String(format: localizedReview("Our %lld", locale: locale), Int64(year))
@@ -825,18 +833,19 @@ extension MemoryBookPDF {
         var days: [MemoryBookDay] = []
         var usedPhotoIDs: Set<String> = []
 
-        func addSection(id: String, heading: String, date: Date?, photoIDs: [String]) {
-            let photos = photoIDs.compactMap { id -> MemoryBookPhoto? in
-                guard let source = data.photosByID[id] else { return nil }
-                var photo = filteredPhoto(source, includePartner: options.includesPartnerWriting)
-                let moment = momentByID[id]
-                photo.placeName = AnnualAlbum.place(photo.placeName, alternative: moment?.cityName)
-                if let name = photo.placeName {
-                    let key = (moment?.countryKey.map { $0.uppercased() + ":" } ?? "") + name
-                    photo.placeName = AnnualAlbum.place(name, alternative: albumTownNames[key])
-                }
-                return photo
+        func printed(_ id: String) -> MemoryBookPhoto? {
+            guard let source = data.photosByID[id] else { return nil }
+            var photo = filteredPhoto(source, includePartner: options.includesPartnerWriting)
+            let moment = momentByID[id]
+            photo.placeName = AnnualAlbum.place(photo.placeName, alternative: moment?.cityName)
+            if let name = photo.placeName {
+                let key = (moment?.countryKey.map { $0.uppercased() + ":" } ?? "") + name
+                photo.placeName = AnnualAlbum.place(name, alternative: albumTownNames[key])
             }
+            return photo
+        }
+        func addSection(id: String, heading: String, date: Date?, photoIDs: [String]) {
+            let photos = photoIDs.compactMap(printed)
             guard !photos.isEmpty else { return }
             let index = sectionTitles.count + 1
             sectionTitles[index] = heading
@@ -902,11 +911,21 @@ extension MemoryBookPDF {
             : selection.automaticCover(recap: recapCover, selected: days.flatMap { $0.photos.map(\.id) })
         if let automaticCover { automaticIDs.insert(automaticCover) }
         let edits = options.edits.available(in: Set(momentByID.keys))
-        if edits != AnnualAlbumEdits() {
+        if edits.changesSelection {
             let collections = days.filter { $0.id.hasPrefix("collection-") }
             let inCollections = Set(collections.flatMap { $0.photos.map(\.id) })
             var monthly = Set(days.flatMap { $0.photos.map(\.id) }).subtracting(inCollections).union(edits.added)
-            if let cover = edits.cover, !inCollections.contains(cover) { monthly.insert(cover) }
+            // A cover that stands in for another photo is in the book already.
+            let coverStandsIn = edits.swaps.contains { original, shown in
+                guard shown == edits.cover, !edits.removed.contains(original) else { return false }
+                if inCollections.contains(original) {
+                    return data.collections.contains { $0.photoIDs.contains(shown) && $0.photoIDs.contains(original) }
+                }
+                return monthly.contains(original) && byMonth.values.contains { month in
+                    month.contains { $0.id == shown } && month.contains { $0.id == original }
+                }
+            }
+            if let cover = edits.cover, !inCollections.contains(cover), !coverStandsIn { monthly.insert(cover) }
             monthly.subtract(edits.removed)
             let oldTitles = sectionTitles
             days.removeAll()
@@ -919,6 +938,34 @@ extension MemoryBookPDF {
             for section in collections {
                 let ids = section.photos.map(\.id).filter { !edits.removed.contains($0) && !monthly.contains($0) }
                 addSection(id: section.id, heading: oldTitles[section.number ?? 0] ?? "", date: nil, photoIDs: ids)
+            }
+        }
+
+        // Single-page edits come last: they never change which photos the
+        // sections pick. A photo stands in only for one of its own section.
+        var choices = AlbumPageChoices(layouts: edits.layouts)
+        let picked = Set(days.flatMap { $0.photos.map(\.id) })
+        var standIns: [String: String] = [:], pools: [String: Set<String>] = [:]
+        for day in days.indices {
+            let section = days[day]
+            let pool = section.id.hasPrefix("collection-")
+                ? Set(data.collections.first { section.id == "collection-\($0.kind.rawValue)" }?.photoIDs ?? [])
+                : Set((byMonth[section.date.map { gregorian.component(.month, from: $0) } ?? 0] ?? []).map(\.id))
+            pools[section.id] = pool
+            for index in section.photos.indices {
+                let original = section.photos[index]
+                var photo = original
+                if let id = edits.swaps[original.id], pool.contains(id), !picked.contains(id),
+                   standIns[id] == nil, let standIn = printed(id) {
+                    standIns[id] = original.id
+                    photo = standIn
+                    choices.originals[id] = original
+                }
+                if edits.wordless.contains(photo.id), photo.hasMemory {
+                    choices.originals[photo.id] = original
+                    photo.memories = []
+                }
+                days[day].photos[index] = photo
             }
         }
 
@@ -989,6 +1036,12 @@ extension MemoryBookPDF {
         let coverID = edits.cover.flatMap { data.sources[$0] == nil ? nil : $0 }
             ?? automaticCover.flatMap { edits.removed.contains($0) ? nil : $0 }
             ?? document.photos.first?.id
+        // The cover's photo is in the book too.
+        let inBook = picked.union(standIns.keys).union([coverID].compactMap { $0 })
+        let spares = pools.mapValues { pool in
+            pool.subtracting(inBook).compactMap { momentByID[$0] }
+                .filter { data.photosByID[$0.id] != nil }.sorted(by: chronological).map(\.id)
+        }
         let includesRouteMap = options.includesFootprintsSummary && MemoryBookCollector.hasDistinctRoute(data.routeStops)
         let captionInZone: (@Sendable (Date?, Int?, String?) -> String)?
         if data.photoTimeZoneOffsets.isEmpty {
@@ -999,14 +1052,30 @@ extension MemoryBookPDF {
                 return Self.formattedYearBookPhotoCaption(date: date, timeZone: zone, placeName: place, locale: locale)
             }
         }
-        let pages = MemoryBookLayout.annualPages(
+        let ranks = selection.ranks, aspectRatios = data.sources.compactMapValues(\.aspectRatio)
+        var weights: [String: AlbumWeight] = [:]
+        for id in Set(days.flatMap { $0.photos.map(\.id) }).union(choices.originals.values.map(\.id)) {
+            var weight = AlbumWeight(rank: ranks[id] ?? .max)
+            if let moment = momentByID[id] {
+                weight.ownFavorite = moment.isOwnFavorite
+                weight.partnerFavorite = moment.isPartnerFavorite
+            }
+            if let faces = data.faces[id], let ratio = aspectRatios[id] {
+                weight.keepsWhole = CoverCrop.cutsFace(
+                    faces, imageSize: CoverCrop.Size(width: ratio, height: 1),
+                    boxSize: CoverCrop.Size(width: metrics.pageWidth, height: metrics.pageHeight)
+                )
+            }
+            weights[id] = weight
+        }
+        let pages = MemoryBookLayout.albumPages(
             MemoryBookLayout.Input(
-                document: document, strings: strings, aspectRatios: data.sources.compactMapValues(\.aspectRatio),
+                document: document, strings: strings, aspectRatios: aspectRatios,
                 coverPhotoID: coverID, coverFooterRight: Date.now.formatted(.dateTime.year().month(.wide).locale(locale)),
                 madeWith: localizedReview("Made with Moments", locale: locale),
                 photoTimeZoneOffsets: data.photoTimeZoneOffsets, photoCaptionInZone: captionInZone, includesRouteMap: includesRouteMap
             ),
-            metrics: metrics, measure: measure
+            weights: weights, choices: choices, metrics: metrics, measure: measure
         )
         let uniquePhotoIDs = Set(pages.flatMap(\.photoIDs))
         let previewDay = days.first { $0.photos.contains(where: \.hasMemory) } ?? days.first
@@ -1021,7 +1090,8 @@ extension MemoryBookPDF {
             previewMonthHeading: previewDay?.number.flatMap { sectionTitles[$0] },
             previewDateCaption: previewPhoto?.date.map { $0.formatted(.dateTime.month(.abbreviated).day().locale(locale)) },
             previewPhotoID: previewPhoto?.id ?? coverID,
-            previewLines: (previewPhoto?.memories ?? []).prefix(2).map { YearRecapPDFPreviewLine(author: strings.author($0.isOwn), text: $0.text, isOwn: $0.isOwn) }
+            previewLines: (previewPhoto?.memories ?? []).prefix(2).map { YearRecapPDFPreviewLine(author: strings.author($0.isOwn), text: $0.text, isOwn: $0.isOwn) },
+            spares: spares, standIns: standIns
         )
     }
 

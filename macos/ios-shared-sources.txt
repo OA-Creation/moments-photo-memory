@@ -51,8 +51,15 @@ Design/WaitingLine.swift
 Diagnostics/MomentsLog.swift
 Diagnostics/SaveProblems.swift
 
+# Drawn films
 DrawnFilm/DrawnFilmGathering.swift
+DrawnFilm/DrawnFilmPage.swift
+DrawnFilm/DrawnFilmParts.swift
+DrawnFilm/DrawnFilmPlayer.swift
 DrawnFilm/DrawnFilmStage.swift
+DrawnFilm/DrawnFilmStandInPlayer.swift
+DrawnFilm/DrawnFilmVideo.swift
+DrawnFilm/DrawnFilmWords.swift
 
 # Export
 Export/MemoryBookCollector.swift
@@ -112,6 +119,7 @@ Map/MapPhotoFacts+Models.swift
 Map/MapPhotoSource.swift
 
 # Memories
+Memories/TimeCapsuleDraft.swift
 Memories/TimeCapsuleStore.swift
 
 # Notes
