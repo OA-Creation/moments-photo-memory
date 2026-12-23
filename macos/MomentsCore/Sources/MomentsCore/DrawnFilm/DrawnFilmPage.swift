@@ -33,7 +33,7 @@ const rand = n => { const x = Math.sin(n * 127.1) * 43758.5; return x - Math.flo
 // ---------- one shot, in a worker of its own ----------
 class Shot {
   constructor(cast, code) {
-    this.castLines = cast.split('\n').length; this.last = Promise.resolve(); this.isFresh = true;
+    this.castLines = cast.split('\n').length; this.last = Promise.resolve(); this.busy = 0; this.isFresh = true;
     const source = KIT + '\n__film(() => {\n' + cast + '\nreturn function (t, u) {\n' + code + '\n}; });', url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
     this.top = KIT.split('\n').length + 1;
     this.worker = new Worker(url); this.url = url;
@@ -43,10 +43,10 @@ class Shot {
   }
   where(line) { const n = line - this.top; return n < 1 ? '' : n <= this.castLines ? ' (cast, line ' + n + ')' : ' (shot, line ' + (n - this.castLines - 1) + ')'; }
   // One frame at a time; a frame that takes too long ends the worker for good.
-  frame(t, u) { return this.last = this.last.catch(() => { }).then(() => new Promise((done, fail) => {
+  frame(t, u) { this.busy++; return this.last = this.last.catch(() => { }).then(() => new Promise((done, fail) => {
     const lost = f => fail(new Fault(FAULTS.has(f.code) ? f.code : 'badCode', String(f.detail).slice(0, 200) + this.where(+f.line)));
     if (this.broken) return lost(this.broken);
-    const timer = setTimeout(() => { this.broken = { code: 'hung', detail: 'one frame took longer than ' + (this.isFresh ? FIRST : NEXT) / 1000 + ' s', line: 0 }; this.close(); this.settle = null; lost(this.broken); }, this.isFresh ? FIRST : NEXT);
+    const timer = setTimeout(() => { this.broken = { code: 'hung', detail: 'one frame took longer than ' + (this.isFresh ? FIRST : NEXT) / 1000 + ' s', line: 0 }; this.settle = null; this.close(); lost(this.broken); }, this.isFresh ? FIRST : NEXT);
     this.settle = data => {
       clearTimeout(timer); this.settle = null; this.isFresh = false;
       if (data && data.fault) return lost(data.fault);
@@ -54,10 +54,11 @@ class Shot {
       done(data);
     };
     this.worker.postMessage({ t, u });
-  })); }
-  close() { this.worker.terminate(); URL.revokeObjectURL(this.url); }
+  })).finally(() => { this.busy--; }); }
+  // Whoever still waits for a frame hears that it was closed, not that the code hung.
+  close() { this.worker.terminate(); URL.revokeObjectURL(this.url); this.broken ||= { code: 'engine', detail: 'closed', line: 0 }; this.settle?.({ fault: this.broken }); }
 }
-const FAULTS = new Set(['badCode', 'badDrawing', 'tooHeavy', 'hung']);
+const FAULTS = new Set(['badCode', 'badDrawing', 'tooHeavy', 'hung', 'engine']);
 
 // ---------- drawing what the worker wrote down ----------
 let photos = [], grain;
@@ -120,7 +121,7 @@ function shot(id) {
   let made = open.get(id); open.delete(id);
   if (!made || made.broken) { made?.close(); made = new Shot(film.cast, facts.code); }
   // The shots before and after the one on show stay warm, the others go.
-  open.set(id, made); for (const [old, w] of open) { if (open.size <= 3) break; w.close(); open.delete(old); }
+  open.set(id, made); for (const [old, w] of open) { if (open.size <= 3) break; if (w.busy || w === made) continue; w.close(); open.delete(old); }
   return made;
 }
 const at = (id, t) => { const { start, end } = film.shots.get(id) || { start: 0, end: 1 }; t = clamp(t, start, end - .001); return shot(id).frame(t, clamp((t - start) / (end - start))); };
