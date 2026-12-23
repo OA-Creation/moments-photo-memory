@@ -86,9 +86,9 @@ final class ChapterFlight {
     /// Chapters whose page went back into its card, until they are opened
     /// again. SwiftUI keeps such a page a moment longer than the flight and
     /// still updates it: it must neither show its own paper, which would
-    /// cover the shelf, nor take the shelf's clicks. Changed only while the
-    /// page stands still: SwiftUI gives a page that stops or starts taking
-    /// clicks a new parent view, which must not happen under an animation.
+    /// cover the shelf, nor take the shelf's clicks. SwiftUI gives a page
+    /// that stops or starts taking clicks a new parent view, so this changes
+    /// while the page stands still, except when it is turned back on its way.
     private(set) var left: Set<String> = []
     /// The chapter whose cover is under the window's title bar just now: the
     /// bar is then see-through and its buttons float on the photo. Scrolled
@@ -543,6 +543,7 @@ final class ChapterFlight {
             Self.note("open:turned \(Int((current(tripID).progress * 100).rounded()))")
             expireLater()
             play(tripID, to: 0, step: .close)
+            left.insert(tripID)
             withAnimation(Self.lingering(.close), change)
             return
         }

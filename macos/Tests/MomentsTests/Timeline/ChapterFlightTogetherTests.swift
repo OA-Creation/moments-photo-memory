@@ -166,7 +166,12 @@ final class ChapterFlightTogetherTests: XCTestCase {
         tick(window)
         let after: CGFloat = try XCTUnwrap(flight.shownPageScale(tripID), "The page vanished on turning back")
         XCTAssertEqual(after, before, accuracy: 0.25, "The page jumped on turning back")
-        check(watch(flight, in: window, until: { flight.shot == nil }), "turning back")
+        tookClicks = false
+        check(watch(flight, in: window, until: {
+            if takesClicks(self.tripID) { tookClicks = true }
+            return flight.shot == nil
+        }), "turning back")
+        XCTAssertFalse(tookClicks, "The page turned back takes the shelf's clicks")
         XCTAssertNil(flight.shot, "The page did not go back into its card")
 
         // Opened again at once, and again while it closes: it ends open.
