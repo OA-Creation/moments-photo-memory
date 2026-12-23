@@ -34,6 +34,17 @@ final class DrawnFilmPageTests: XCTestCase {
         XCTAssertEqual(page.screen?.canUndo, true)
     }
 
+    func testPartsNamedOneByOneAreAllCountedAsChanged() {
+        let (page, _, player) = open(.done)
+        var film: DrawnFilmStatus = page.status
+        for phase: DrawnFilmStatus.Phase in [.revising([]), .revising(["s04"]), .revising(["s04", "s02"]), .done] {
+            let before: DrawnFilmStatus = film
+            film.phase = phase
+            page.follow(from: before, to: film, reduceMotion: false)
+        }
+        XCTAssertEqual(player.time, 3, accuracy: 0.001, "s02 was named last but comes first in the film")
+    }
+
     func testReducedMotionNeverStartsPlayingByItself() {
         let (page, _, player) = open(.done)
         page.appear(reduceMotion: true)
