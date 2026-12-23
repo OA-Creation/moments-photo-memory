@@ -72,6 +72,21 @@ final class DrawnFilmGatheringTests: XCTestCase {
         XCTAssertFalse(try json((library.container, event)).contains("SECRET"))
     }
 
+    func testNoTownIsNamedWhileOnesOwnPlacesCannotBeRead() throws {
+        let defaults: UserDefaults = try XCTUnwrap(temporaryDefaults("drawn-film-\(UUID().uuidString)"))
+        XCTAssertNil(DrawnFilmGathering.ownPlaces(defaults: defaults))
+        defaults.set("not a book", forKey: KnownPlaceStore.key)
+        XCTAssertNil(DrawnFilmGathering.ownPlaces(defaults: defaults))
+        defaults.set(KnownPlaceBook().encoded(), forKey: KnownPlaceStore.key)
+        XCTAssertNotNil(DrawnFilmGathering.ownPlaces(defaults: defaults))
+
+        let library = try library()
+        let chapter = try DrawnFilmGathering.chapter(library.trip, isShared: true, container: library.container, relations: PersonRelations(), knownPlaces: nil)
+        let text: String = try DrawnFilmPacket.make(chapter.source).json()
+        XCTAssertFalse(text.contains("Harbourtown"))
+        XCTAssertTrue(text.contains("Mine"))
+    }
+
     func testACopyOfSomebodyElsesDailyMomentIsNotSent() throws {
         let copy = try library { _, item in item.dailySourceJSON = "{}" }
         XCTAssertFalse(try json(copy).contains("p1"))

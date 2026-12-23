@@ -26,12 +26,14 @@ enum DrawnFilmGathering {
 
     /// Reads the chapter on a context of its own. `isShared`: this chapter is
     /// in the share right now; pass false while that is not known.
+    /// `knownPlaces` is nil when the person's own places cannot be read, or
+    /// were never kept on this device: any town may be theirs, so none is named.
     static func chapter(
         _ trip: TimelineTrip,
         isShared: Bool,
         container: ModelContainer,
         relations: PersonRelations = PeopleRelationStore.relations(),
-        knownPlaces: KnownPlaceBook = KnownPlaceStore.book()
+        knownPlaces: KnownPlaceBook? = ownPlaces()
     ) throws -> Chapter {
         let context = ModelContext(container)
         let ids: [String] = trip.orderedItems.map(\.id)
@@ -77,7 +79,7 @@ enum DrawnFilmGathering {
                 dayKey: PhotoNoteDay.key(for: item),
                 takenAt: item.effectiveCaptureDate,
                 coordinate: coordinate,
-                town: item.place.flatMap(town(of:)),
+                town: knownPlaces == nil ? nil : item.place.flatMap(town(of:)),
                 isFavorite: item.favorites.contains(where: \.isFavorite),
                 people: (faces[id] ?? []).compactMap { people[$0] },
                 words: words
@@ -99,7 +101,7 @@ enum DrawnFilmGathering {
         let title: DrawnFilmSource.Words? = try typedTitle(of: trip.id, context: context)
         let source = DrawnFilmSource(
             title: title?.text ?? "", titleIsOwn: title?.isOwn ?? true, isShared: isShared, photos: photos,
-            dayWords: dayWords, chapterWords: chapterWords, ownPlaces: knownPlaces.coordinates
+            dayWords: dayWords, chapterWords: chapterWords, ownPlaces: knownPlaces?.coordinates ?? []
         )
         return Chapter(source: source, thumbnails: thumbnails)
     }
@@ -138,6 +140,13 @@ enum DrawnFilmGathering {
     }
 
     // MARK: Pieces
+
+    /// The person's own places; nil when nothing readable is kept, which
+    /// `KnownPlaceStore.book` would give as "no places".
+    static func ownPlaces(defaults: any DecisionStore = TripAssignmentLocks.store) -> KnownPlaceBook? {
+        guard let kept = defaults.string(forKey: KnownPlaceStore.key) else { return nil }
+        return try? JSONDecoder().decode(KnownPlaceBook.self, from: Data(kept.utf8))
+    }
 
     /// The chapter's shared name when somebody typed it, never the private one
     /// this person gave a chapter of the partner's. A name the app made is not
