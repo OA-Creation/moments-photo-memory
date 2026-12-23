@@ -102,6 +102,89 @@ final class AIStreamTests: XCTestCase {
         }
     }
 
+    /// The model was finished before the connection was lost: the whole
+    /// answer is there and paid for.
+    func testLostAfterTheEndIsFinished() async throws {
+        let cases: [(AIEndpoint, [String])] = [
+            (other, [#"data: {"choices":[{"delta":{"content":"all"},"finish_reason":"stop"}]}"#]),
+            (claude, [#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"all"}}"#, #"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#]),
+        ]
+        for (endpoint, lines) in cases {
+            let box = StreamingService([.lines(lines, then: URLError(.networkConnectionLost))])
+            let end = try await ask(endpoint, box)
+            XCTAssertEqual(end, .finished)
+            XCTAssertEqual(box.pieces, ["all"])
+        }
+    }
+
+    /// A service that says it is done and leaves the connection open is not
+    /// waited for: nothing after its last word is read.
+    func testNothingIsReadAfterTheServiceIsDone() async throws {
+        let cases: [(AIEndpoint, [String])] = [
+            (other, [#"data: {"choices":[{"delta":{"content":"all"}}]}"#, "data: [DONE]", #"data: {"error":{"message":"late"}}"#]),
+            (claude, [#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#, #"data: {"type":"message_stop"}"#, #"data: {"type":"error","error":{}}"#]),
+        ]
+        for (endpoint, lines) in cases {
+            let end = try await ask(endpoint, StreamingService([.lines(lines)]))
+            XCTAssertEqual(end, .finished)
+        }
+    }
+
+    /// Only a reason that says so is a finish. Every other one, known today
+    /// or not, leaves half an answer, however properly the stream ends.
+    func testOnlyAKnownReasonIsAFinish() async throws {
+        let reasons: [(AIEndpoint, String, AIStreamReader.End)] = [
+            (other, "stop", .finished), (claude, "end_turn", .finished), (claude, "stop_sequence", .finished),
+            (other, "length", .length), (claude, "max_tokens", .length), (claude, "model_context_window_exceeded", .length),
+            (other, "insufficient_system_resource", .cut), (other, "aborted", .cut), (other, "network_error", .cut),
+            (other, "repetition_truncation", .cut), (other, "tool_calls", .cut), (other, "error", .cut), (other, "never_heard_of", .cut),
+            (claude, "pause_turn", .cut), (claude, "tool_use", .cut), (claude, "never_heard_of", .cut),
+        ]
+        for (endpoint, reason, expected) in reasons {
+            let isClaude = endpoint.style == .anthropic
+            let streamed = isClaude ? [
+                #"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"text"}}"#,
+                #"data: {"type":"message_delta","delta":{"stop_reason":"\#(reason)"}}"#, #"data: {"type":"message_stop"}"#,
+            ] : [
+                #"data: {"choices":[{"delta":{"content":"text"},"finish_reason":null}]}"#,
+                #"data: {"choices":[{"delta":{},"finish_reason":"\#(reason)"}]}"#, "data: [DONE]",
+            ]
+            let whole = isClaude
+                ? #"{"content":[{"type":"text","text":"text"}],"stop_reason":"\#(reason)"}"#
+                : #"{"choices":[{"message":{"content":"text"},"finish_reason":"\#(reason)"}]}"#
+            for lines in [streamed, [whole]] {
+                let box = StreamingService([.lines(lines)])
+                let end = try await ask(endpoint, box)
+                XCTAssertEqual(end, expected, "\(reason), \(lines.count) lines")
+                XCTAssertEqual(box.pieces, ["text"], reason)
+            }
+        }
+    }
+
+    /// No reason, but the end each kind of service puts to a whole answer.
+    func testAnswerWithoutAReasonIsFinishedWhenItEndsAsItShould() async throws {
+        let openAI = #"data: {"choices":[{"delta":{"content":"text"}}]}"#
+        let anthropic = #"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"text"}}"#
+        let cases: [(AIEndpoint, [String], AIStreamReader.End)] = [
+            (other, [openAI, "data: [DONE]"], .finished), (other, [openAI], .cut),
+            (claude, [anthropic, #"data: {"type":"message_stop"}"#], .finished), (claude, [anthropic], .cut),
+            (other, [#"{"choices":[{"message":{"content":"text"}}]}"#], .finished),
+            (claude, [#"{"content":[{"type":"text","text":"text"}]}"#], .finished),
+        ]
+        for (endpoint, lines, expected) in cases {
+            let end = try await ask(endpoint, StreamingService([.lines(lines)]))
+            XCTAssertEqual(end, expected, "\(lines)")
+        }
+    }
+
+    /// Zhipu's and Tencent's word for a filtered answer.
+    func testFilteredAnswerIsRefused() async throws {
+        for reason in ["content_filter", "sensitive"] {
+            let lines = [#"data: {"choices":[{"delta":{"content":"half"},"finish_reason":"\#(reason)"}]}"#, "data: [DONE]"]
+            do { _ = try await ask(other, StreamingService([.lines(lines)])); XCTFail("no failure") } catch let failure as AIFailure { XCTAssertEqual(failure.kind, .refused) }
+        }
+    }
+
     func testErrorsInMidAnswerAreReadByTheirKind() async throws {
         let cases: [(AIEndpoint, String, AIFailure.Kind)] = [
             (claude, #"data: {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#, .overloaded),
