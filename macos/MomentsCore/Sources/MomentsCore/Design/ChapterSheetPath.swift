@@ -52,10 +52,10 @@ public struct ChapterSheetPath: Equatable, Sendable {
         corrections.reduce(Self.mix(print, aimed, progress)) { rect, correction in
             let part = Self.mix(correction.from, correction.to, (progress - correction.start) / (1 - correction.start))
             return CGRect(
-                x: rect.minX + part.minX - correction.from.minX,
-                y: rect.minY + part.minY - correction.from.minY,
-                width: rect.width + part.width - correction.from.width,
-                height: rect.height + part.height - correction.from.height
+                x: rect.minX + (part.minX - correction.from.minX),
+                y: rect.minY + (part.minY - correction.from.minY),
+                width: rect.width + (part.width - correction.from.width),
+                height: rect.height + (part.height - correction.from.height)
             )
         }
     }

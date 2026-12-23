@@ -191,12 +191,18 @@ final class ChapterOpenClosePerfTests: XCTestCase {
         XCTAssertTrue(flight.beginOpen("trip-a", reduceMotion: false))
         let opening = try XCTUnwrap(flight.path(of: "trip-a"))
         // The cover has a different place by now; the page must not jump to it.
+        flight.advance("trip-a", to: 0.5)
         flight.record(cover: CGRect(x: 200, y: 0, width: 900, height: 320), of: "trip-a", item: covers[0])
+        let settled = try XCTUnwrap(flight.path(of: "trip-a"))
+        XCTAssertEqual(settled.photo(at: 0.5), opening.photo(at: 0.5), "The photo jumped to the cover's new place")
+        XCTAssertEqual(settled.sheet(at: 0.5), opening.sheet(at: 0.5))
+        XCTAssertEqual(settled.photo(at: 0), opening.photo(at: 0), "Turning back no longer ends on the card")
+        XCTAssertEqual(settled.photo(at: 1).width, 900, accuracy: 0.001, "The photo does not land on the cover")
         XCTAssertFalse(flight.beginClose("trip-a", reduceMotion: false))
-        XCTAssertEqual(flight.path(of: "trip-a"), opening)
+        XCTAssertEqual(flight.path(of: "trip-a"), settled)
         XCTAssertTrue(flight.cancel())
         XCTAssertFalse(flight.cancel(), "Nothing flies any more")
-        XCTAssertEqual(flight.path(of: "trip-a"), opening, "The page turns back on the way it came")
+        XCTAssertEqual(flight.path(of: "trip-a"), settled, "The page turns back on the way it came")
 
         // At rest, a new way: from the cover as laid out.
         XCTAssertTrue(flight.beginClose("trip-a", reduceMotion: false))
