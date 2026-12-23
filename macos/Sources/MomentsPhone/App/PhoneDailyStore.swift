@@ -25,6 +25,8 @@ struct PhoneDailyMoment: Identifiable, Equatable, Hashable, Sendable {
     var aiPlaceName: String? = nil, aiPlaceNote: String? = nil, circleName: String? = nil
     var isCoupleCircle: Bool = false, replies: [PhoneDailyReply] = []
     var likeCount: Int = 0, isLikedByMe: Bool = false, isUnread: Bool = false
+    /// The photo this phone sent it from; unknown for what came from elsewhere.
+    var sentPhotoID: String? = nil
 
     var isPromoted: Bool { promotedMediaID != nil && promotedTripID != nil }
     var canKeepInChapter: Bool { isOwn && !isPromoted }
@@ -245,7 +247,8 @@ final class PhoneDailyStore {
                 circleName: circleByID[m.circleID]?.name, isCoupleCircle: isCouple,
                 replies: repliesByMoment[m.id] ?? [], likeCount: likes.count,
                 isLikedByMe: likes.contains { $0.accountID == MomentsAccount.localID },
-                isUnread: DailyFeedModel.isUnread(summary, lastReadByCircleID: lastReadMap, readMomentIDs: readMomentIDs)
+                isUnread: DailyFeedModel.isUnread(summary, lastReadByCircleID: lastReadMap, readMomentIDs: readMomentIDs),
+                sentPhotoID: isOwn ? m.photosLocalIdentifier : nil
             )
         }
         moments = DailyFeedModel.orderedNewestFirst(projected) { $0.feedSummary }

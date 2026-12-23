@@ -369,6 +369,24 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertTrue(status.zoneTripIDs.contains("B"))
     }
 
+    /// "Only you can see this" needs the shared zone to be known not to hold
+    /// the photo, not just an empty answer.
+    func testWhatTheSharedZoneHoldsIsUnknownUntilASyncHasFinished() {
+        let controller = SharingController(phonePushOnly: true)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["a"]))
+        controller.testSetSharedZone(photoIDs: ["a"], lastSync: nil)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["b"]))
+        controller.testSetSharedZone(photoIDs: ["a"], lastSync: t0, isInitialFetch: true)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["b"]))
+        controller.testSetSharedZone(photoIDs: nil, lastSync: t0)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["b"]))
+
+        controller.testSetSharedZone(photoIDs: ["a"], lastSync: t0)
+        XCTAssertEqual(controller.sharedZoneHolds(photoIDs: ["a"]), true)
+        XCTAssertEqual(controller.sharedZoneHolds(photoIDs: ["b"]), false)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["a", "b"]))
+    }
+
     /// Sharing started on the Mac while the phone stayed open: the phone
     /// still says "not shared", but the own zone brought the chosen chapters.
     func testChaptersChosenOnTheMacLeaveNotSharedUnsettled() throws {

@@ -1768,6 +1768,20 @@ final class SharingController {
         return CrossDeviceSyncKeys.loadOwnerSharingScope(in: ModelContext(container))?.sharedTripIDs.isEmpty == false
     }
 
+    /// Whether the shared zone holds these photos, as far as this device
+    /// knows: nil until a sync has finished since launch, and when it holds
+    /// only some of them. What another device just did can still be missing.
+    /// Reading `sync` lets a page follow a finished sync.
+    func sharedZoneHolds(photoIDs: Set<String>) -> Bool? {
+        let hasSynced = !sync.isInitialFetch && !sync.catchingUp && sync.lastSync != nil
+        guard hasSynced, !photoIDs.isEmpty else { return nil }
+        return zoneMembership.withLock { spaces -> Bool? in
+            guard let keys = spaces[.shared] else { return nil }
+            let held = photoIDs.filter { keys.contains(SyncRecordKey(.mediaItem, $0)) }.count
+            return held == photoIDs.count ? true : (held == 0 ? false : nil)
+        }
+    }
+
     func isShared(tripID: String) -> Bool {
         sharedTripIDs.contains(tripID)
     }
@@ -4630,6 +4644,11 @@ extension SharingController {
     func testSetSyncedSharedTripIDs(_ ids: Set<String>) {
         filmMembershipReady = true
         syncedSharedTripIDs = ids
+    }
+    func testSetSharedZone(photoIDs: Set<String>?, lastSync: Date?, isInitialFetch: Bool = false) {
+        zoneMembership.withLock { $0[.shared] = photoIDs.map { Set($0.map { SyncRecordKey(.mediaItem, $0) }) } }
+        sync.lastSync = lastSync
+        sync.isInitialFetch = isInitialFetch
     }
     func testWirePartnerSharedHandlers() async {
         guard let shared = sharedEngine else { return }

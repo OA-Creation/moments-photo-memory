@@ -72,6 +72,28 @@ final class DailySendUITests: PhoneUITestCase {
         )
     }
 
+    /// The line under an open photo says who can see it, a tap says why, and
+    /// the explanation leads to the chapter that decides it.
+    func testTheLineUnderAPhotoSaysWhoCanSeeItAndWhy() {
+        launch(open: "photo/D0029")
+        let line = expect("writing.audience", "No line about who can see a shared photo")
+        XCTAssertEqual(line.label, "You can both see this")
+        line.tap()
+        expect("writing.audience.openChapter", "The explanation did not open").tap()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 5), "The chapter did not open")
+
+        launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerPartialSharing"])
+        XCTAssertEqual(expect("writing.audience", "No line on a private photo").label, "Only you can see this")
+
+        launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerMixedChapters"])
+        _ = expect("writing.back", "The photo did not open")
+        XCTAssertNil(find("writing.audience", timeout: 2), "Unsure who sees it, so the page must say nothing")
+
+        launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "notSharedOwnChapters"])
+        _ = expect("writing.back", "The photo did not open")
+        XCTAssertNil(find("writing.audience", timeout: 2), "Without sharing the page stays as it was")
+    }
+
     /// In a chapter that is not shared, saving is private and says so.
     func testSavingOnAPrivateChapterPhotoStillSaysOnlyMe() {
         launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerPartialSharing"])

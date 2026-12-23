@@ -1651,7 +1651,8 @@ struct WritingPage: View {
                     aiStatusMark: aiStatusMark,
                     aiLastOrganizedAt: aiLastOrganizedAt,
                     availableOverlayHeight: availableOverlayHeight,
-                    ritual: ritual
+                    ritual: ritual,
+                    audienceLine: audienceLine(for: photo, isWaitingForPartner: ritual.isWaitingForPartner)
                 )
             case .reading:
                 floatingReadingCard(
@@ -1664,7 +1665,8 @@ struct WritingPage: View {
                     aiLastOrganizedAt: aiLastOrganizedAt,
                     versionsByMemoryID: supplementary.versionsByMemoryID,
                     screenHeight: screenHeight,
-                    ritual: ritual
+                    ritual: ritual,
+                    audienceLine: audienceLine(for: photo, isWaitingForPartner: ritual.isWaitingForPartner)
                 )
             }
         }
@@ -1810,7 +1812,8 @@ struct WritingPage: View {
         aiLastOrganizedAt: Date?,
         availableOverlayHeight: CGFloat,
         notImportedHint: String? = nil,
-        ritual: PhoneWritingRitualState = .disabled
+        ritual: PhoneWritingRitualState = .disabled,
+        audienceLine: PhotoAudienceLine? = nil
     ) -> some View {
         let capsuleShape = RoundedRectangle(cornerRadius: PhoneRadius.group, style: .continuous)
         let inputWellShape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
@@ -1875,6 +1878,8 @@ struct WritingPage: View {
                     .accessibilityIdentifier("writing.composer.expand")
                 }
             }
+
+            if let audienceLine { audienceLine }
 
             let editorField = TextField(ritual.isAnsweringBlindBox ? PhoneCoupleRitualPolicy.answerBlindBoxPrompt : String(localized: "Write a memory…"), text: activeDraftBinding, axis: .vertical)
                 .textFieldStyle(.plain)
@@ -2015,7 +2020,8 @@ struct WritingPage: View {
         versionsByMemoryID: [String: WritingMemoryVersionHistory],
         screenHeight: CGFloat,
         notImportedHint: String? = nil,
-        ritual: PhoneWritingRitualState = .disabled
+        ritual: PhoneWritingRitualState = .disabled,
+        audienceLine: PhotoAudienceLine? = nil
     ) -> some View {
         let maxHeight: CGFloat = CGFloat(
             WritingComposerMetrics.readingOverlayMaxHeight(
@@ -2032,6 +2038,8 @@ struct WritingPage: View {
             if ritual.showsOpenedTogether {
                 HStack(alignment: .firstTextBaseline, spacing: 8) { metadataRow; Spacer(minLength: 4); PhoneOpenedTogetherBadge(itemID: activeLibraryPhotoID ?? activePhotoID) }
             } else { metadataRow }
+
+            if let audienceLine { audienceLine }
 
             if isShowingPlaceDescription, let description = placeState.description {
                 WritingPlaceDescriptionCard(
@@ -3070,6 +3078,45 @@ struct WritingPage: View {
             isPhotoUnplaced: activeLibraryPhoto == nil,
             isChapterMissing: chapterID.map { id in !shelf.cards.contains { $0.id == id } } ?? false
         )
+    }
+
+    /// The line under the open photo's place, or nil when there is nothing
+    /// certain to say.
+    private func audienceLine(for photo: TimelineItemSnapshot, isWaitingForPartner: Bool) -> PhotoAudienceLine? {
+        let targetID: String = ownWritingTargetID
+        let isWriting: Bool = mode == .typing
+        let sharing: SyncStatusFacts.Sharing = status.facts.sharing
+        let words: WordsAudience = wordsAudience
+        let chapterID: String? = photo.tripID ?? shelf.chapterID(containingPhoto: photo.id)
+        let isChapterShared: Bool = status.isShareStateSettled
+            && chapterID.map { shelf.sharedChapterIDs?.contains($0) ?? true } == true
+        let inZone: Bool? = status.sharedZoneHolds(photoIDs: [photo.id, targetID], isChapterShared: isChapterShared)
+        let audience: PhotoAudience?
+        if isWriting {
+            audience = PhotoAudience.whileWriting(
+                sharing: sharing, words: words, isPhotoInSharedZone: inZone,
+                sendingTo: isDailyQuickSendActive ? resolvedQuickSendState.selectedRecipients : [],
+                areOwnWordsSealed: actions.isOwnMemorySealed(for: targetID)
+            )
+        } else {
+            audience = PhotoAudience.resolve(
+                sharing: sharing, words: words, isPhotoInSharedZone: inZone,
+                isChapterShared: isChapterShared, areOwnWordsSealed: isWaitingForPartner
+            )
+        }
+        guard let audience, audience != .onlyMe || isWriting || !wasSentToDaily(photo.id, targetID) else { return nil }
+        return PhotoAudienceLine(
+            audience: audience, isWriting: isWriting, myName: myName, partnerName: partnerName,
+            chapterName: chapterID.flatMap { id in shelf.cards.first { $0.id == id }?.name },
+            onOpenChapter: chapterID.map { id in { router.showChapter(id) } }
+        )
+    }
+
+    /// Whether this phone sent the photo to Daily, where others see a copy.
+    private func wasSentToDaily(_ photoIDs: String...) -> Bool {
+        guard let moments = daily?.moments, moments.contains(where: { $0.sentPhotoID != nil }) else { return false }
+        let known = Set(photoIDs + [activePhotoID] + photoIDs.compactMap { actions.mediaPlaybackInfo(for: $0)?.photosLocalIdentifier })
+        return moments.contains { moment in moment.sentPhotoID.map(known.contains) ?? false }
     }
 
     private var resolvedQuickSendState: DailyQuickSendState {
