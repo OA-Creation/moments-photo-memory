@@ -108,23 +108,24 @@ public struct DrawnFilm: Codable, Equatable, Sendable {
         guard format >= 1, kit >= 1 else { throw refuse("unknown format") }
         guard segments.count <= DrawnFilmLimits.segments else { throw refuse("at most \(DrawnFilmLimits.segments) shots") }
         guard photos.count <= DrawnFilmLimits.photos, Set(photos).count == photos.count,
-              photos.allSatisfy({ $0.range(of: "^[a-z][a-z0-9]{0,15}$", options: .regularExpression) != nil }) else {
+              photos.allSatisfy({ $0.range(of: "\\A[a-z][a-z0-9]{0,15}\\z", options: .regularExpression) != nil }) else {
             throw refuse("photo ids are short lower-case names, each once, at most \(DrawnFilmLimits.photos)")
         }
         guard Set(segments.map(\.id)).count == segments.count else { throw refuse("two shots share an id") }
         var at = 0.0
         for segment in segments {
             // The id becomes part of a file's name.
-            guard segment.id.range(of: "^s[0-9]{2}$", options: .regularExpression) != nil else { throw refuse("shot ids are s01, s02, …") }
+            guard segment.id.range(of: "\\As[0-9]{2}\\z", options: .regularExpression) != nil else { throw refuse("shot ids are s01, s02, …") }
             guard segment.start.isFinite, segment.end.isFinite, abs(segment.start - at) < 0.001 else {
                 throw refuse("each shot starts when the one before it ends", segment.id)
             }
-            guard DrawnFilmLimits.segmentSeconds.contains(segment.seconds) else { throw refuse("a shot lasts 0.5 to 15 seconds", segment.id) }
+            // Rounded, because 2.3 - 1.8 is a little under 0.5.
+            guard DrawnFilmLimits.segmentSeconds.contains((segment.seconds * 1000).rounded() / 1000) else { throw refuse("a shot lasts 0.5 to 15 seconds", segment.id) }
             guard segment.state != .ready || segment.code.map({ $0.rev >= 1 }) == true else { throw refuse("a ready shot names its code", segment.id) }
             at = segment.end
         }
         guard cast.map({ $0.rev >= 1 }) != false else { throw refuse("the cast starts at version 1") }
-        guard at <= DrawnFilmLimits.filmSeconds else { throw refuse("a film lasts at most 180 seconds") }
+        guard at <= DrawnFilmLimits.filmSeconds + 0.001 else { throw refuse("a film lasts at most 180 seconds") }
     }
 }
 
