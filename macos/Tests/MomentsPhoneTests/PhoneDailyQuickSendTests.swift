@@ -548,8 +548,11 @@ final class PhoneDailyQuickSendTests: XCTestCase {
         session.actions.beginWriting(for: existingID)
         session.actions.updateDraft("Temporary daily remark", for: existingID)
         XCTAssertTrue(session.actions.saveDraft(for: existingID))
+        let remarkSavedAt: Date = try XCTUnwrap(existingItem.ownMemory?.updatedAt)
         session.actions.discardWritingForDailyQuickSend(for: existingID)
         XCTAssertEqual(existingItem.ownMemory?.text, originalText, "Existing chapter Memory must be rolled back to its pre-sitting text")
+        let takenBackAt: Date = try XCTUnwrap(existingItem.ownMemory?.updatedAt)
+        XCTAssertTrue(remarkSavedAt < takenBackAt, "Taking the remark back must count as a later change on the person's other devices")
         XCTAssertEqual(existingItem.ownMemory?.revisions.count ?? 0, originalRevisionsCount, "Intermediate edit revision must be rolled back")
     }
 
