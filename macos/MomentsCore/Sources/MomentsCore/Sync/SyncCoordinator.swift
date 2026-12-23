@@ -138,6 +138,8 @@ public final class SyncCoordinator {
     /// A refused save brought one record of this zone without what changed
     /// around it: words, say, without the move of their photo.
     public private(set) var knowsOnlyPart = false
+    /// Where the other zone looks this one up when it runs in another engine.
+    weak var placeBoard: PlaceBoard?
     /// How often the own zone had been read when a save was queued here. Words
     /// and the first save of a photo wait for the next read.
     private var queuedAtRead: [SyncRecordKey: Int] = [:]
@@ -721,6 +723,7 @@ public final class SyncCoordinator {
     public func noteCompletedRead() {
         completedReads += 1
         knowsOnlyPart = false
+        if space == .own { placeBoard?.noteCompletedRead() }
     }
 
     private func ownPhotoKey(of key: SyncRecordKey) -> SyncRecordKey? {
@@ -3100,6 +3103,7 @@ public final class SyncCoordinator {
         }
         removedWrites[change.key] = nil
         knowsOnlyPart = true
+        if space == .own { placeBoard?.noteKnowsOnlyPart() }
         noteUnsettledPlace(server)
         _ = settleWithdrawnDelete(change.key)
         removalWriter?.recordServerLearned(server)
