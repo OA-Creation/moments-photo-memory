@@ -17,6 +17,66 @@ final class MomentsChaptersRecapPDFUITests: XCTestCase {
         verifyPicker(small: true)
     }
 
+    func testWholeBookCanBeLookedThrough() {
+        lookThroughBook(small: false)
+    }
+
+    func testWholeBookInSmallWindow() {
+        lookThroughBook(small: true)
+    }
+
+    private func lookThroughBook(small: Bool) {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-MomentsUITesting", "-MomentsAlbumPreview", "YES",
+            "-AppleLanguages", "(zh-Hans)",
+            "-AppleLocale", "zh_CN",
+        ]
+        if small { app.launchArguments.append("-MomentsUITestSmallWindow") }
+        app.launch()
+        app.activate()
+        let trips = element(app, "sidebar.trips")
+        XCTAssertTrue(trips.waitForExistence(timeout: timeout))
+        trips.click()
+        let modeControl = element(app, "trips.mode")
+        XCTAssertTrue(modeControl.waitForExistence(timeout: 25))
+        segment(in: modeControl, id: "trips.mode.recap", index: 1).click()
+        let exportButton = element(app, "recap.exportPDF")
+        XCTAssertTrue(exportButton.waitForExistence(timeout: timeout))
+        exportButton.click()
+        let next = element(app, "recapPDF.next")
+        XCTAssertTrue(next.waitForExistence(timeout: timeout))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: next)
+        XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: timeout), .completed)
+        next.click()
+
+        let name = element(app, "recapPDF.spreadName")
+        XCTAssertTrue(name.waitForExistence(timeout: timeout))
+        XCTAssertEqual(text(name), "封面 · 第 1 页")
+        XCTAssertFalse(element(app, "recapPDF.previousPage").isEnabled)
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, small ? "album-book-cover-small-zh" : "album-book-cover-zh")
+        element(app, "recapPDF.nextPage").click()
+        XCTAssertTrue(text(name).hasSuffix("第 2–3 页"), text(name))
+        XCTAssertTrue(element(app, "recapPDF.nextPage").isEnabled)
+        app.typeKey(.rightArrow, modifierFlags: [])
+        // The key may be handled a moment after `typeKey` returns.
+        let turned = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in !text(name).hasSuffix("第 2–3 页") }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [turned], timeout: 5), .completed, text(name))
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, small ? "album-book-month-small-zh" : "album-book-month-zh")
+        element(app, "recapPDF.spread.0").click()
+        XCTAssertEqual(text(name), "封面 · 第 1 页")
+        XCTAssertTrue(element(app, "recapPDF.export").isHittable)
+        XCTAssertTrue(element(app, "recapPDF.pageSize").isHittable)
+        element(app, "recapPDF.cancel").click()
+        XCTAssertTrue(waitUntilGone(element(app, "recapPDF.sheet"), timeout: 6))
+    }
+
+    private func text(_ element: XCUIElement) -> String {
+        (element.value as? String).flatMap { $0.isEmpty ? nil : $0 } ?? element.label
+    }
+
     private func verifyPicker(small: Bool) {
         let app = XCUIApplication()
         app.launchArguments = [
