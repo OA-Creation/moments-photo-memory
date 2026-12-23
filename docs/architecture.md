@@ -282,6 +282,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Media` | The paper plane's arrival, where the memory card floats, QuickTime metadata |
 | `macos/MomentsCore/Sources/MomentsCore/Memories` | Couple ritual pure logic: the 5 heart stamps, blind-box open-together mask state machine, days-together and milestone countdowns, time capsule 24-hour undo rule, and centralized policy/copy keys |
 | `macos/MomentsCore/Sources/MomentsCore/MemoryBook` | What goes into a memory book, its page layout and Markdown, "Export All Memories" |
+| `macos/MomentsCore/Sources/MomentsCore/Networking` | Connections for requests to an AI service, which never follow a redirect (`DirectSession`) |
 | `macos/MomentsCore/Sources/MomentsCore/Pages` | What pages show worked out without the store: the single-slot Today card policy (`TodayCardPolicy.swift`) shared by Mac and iPhone Recent, how iCloud and sharing read on the first screen, the Chapters page and the notices, links to a page, whose library is on the phone, the synthetic demo states |
 | `macos/MomentsCore/Sources/MomentsCore/People` | Face grouping maths, assigning faces to people, the face index, relations |
 | `macos/MomentsCore/Sources/MomentsCore/Places` | Finding trips (`TripSegmenter.swift`), clustering places, routes, the map's viewport, camera flight and pins, known places, long stays, big days, Set Location rules, the built-in offline map of countries, towns and time zones (`OfflinePlaces.swift`, data built by `scripts/build_offline_places.py`), photos taken on the way (`InTransitPhotos.swift`) |
@@ -327,6 +328,7 @@ These are the owner's decisions, flow by flow; `.claude/rules/outgoing.md` holds
 Change one only with the owner's answer.
 
 - **What the app sends to an AI or any other third party** is the owner's decision, one flow at a time (the people's own iCloud and the partner are not third parties here).
+  Requests to an AI service go through `DirectSession`: a redirect to another address is a failed connection and nothing is sent there.
   Originals, videos, file names, paths, EXIF and exact coordinates never go out.
   Face data (people's names, who is in which photo, face positions, embeddings, face crops) never goes to an AI or any third party, except for the two kinds of chapter films below (translation refinement only marks names that already appear in the text being translated to keep them unchanged, and never sends the people list or face data).
   Memory organizing sends only the user's own words, the photo's date and its place name to the AI the user set up.
