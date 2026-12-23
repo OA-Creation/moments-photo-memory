@@ -806,9 +806,11 @@ private struct SharingLibrarySections: View {
                 // by itself with a clock and nothing to press, anything else
                 // with "Send Diagnostics…" (docs/design/approved/sync-trouble.md).
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    PaperStatus(trouble.clearsItself ? .waiting : .problem, troubleLine(trouble))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("sharing.sync-trouble")
+                    RemovalWaitingLine(since: trouble == .offline ? status.removalsSince : nil) {
+                        PaperStatus(trouble.clearsItself ? .waiting : .problem, troubleLine(trouble))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("sharing.sync-trouble")
+                    }
                     Spacer(minLength: 0)
                     if !trouble.clearsItself {
                         SendDiagnosticsButton(hasStore: true, asLink: true)
@@ -1244,6 +1246,7 @@ enum SharingSyncStatusCombiner {
         var merged = CloudSyncEngine.Status()
         merged.isSyncing = shared.isSyncing || own.isSyncing
         merged.pendingCount = shared.pendingCount + own.pendingCount
+        merged.removalsSince = shared.removalsSince
         merged.pendingMemoryIDs = shared.pendingMemoryIDs.union(own.pendingMemoryIDs)
         merged.storageFull = shared.storageFull || own.storageFull
         merged.needsUpdate = shared.needsUpdate || own.needsUpdate
