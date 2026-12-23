@@ -3187,7 +3187,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
         }
         let saved = saveLocal()
-        if saved, touchedOwnerSharingScope { onOwnerSharingScopeChanged?() }
+        if touchedOwnerSharingScope {
+            // As in ``applyFetched``: the next pass sends by the new choice.
+            ownZoneRead.readsAtPassStart = nil
+            if saved { onOwnerSharingScopeChanged?() }
+        }
         if saved, touchedPrivateChapterNames {
             Task { @MainActor in LibraryDecisions.shared.reloadKeyFromStore(CrossDeviceSyncKeys.privateChapterNamesKey) }
         }
@@ -4651,6 +4655,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         for slot: ZoneSlot,
         missing: Int,
         libraryMissing: Int = 0,
+        unreadPhotos: Set<SyncRecordKey>? = nil,
         drainedAllPages: Bool = true,
         didApplyChanges: Bool = false
     ) -> Bool {
@@ -4672,7 +4677,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if formatsComplete, !libraryOwesASave {
             slot.ownZoneMissingRemotely = false
             // A record that could not be read may be a move made elsewhere.
-            if libraryMissing == 0 { slot.coordinator.noteCompletedRead() }
+            if libraryMissing == 0 || unreadPhotos != nil {
+                slot.coordinator.unreadPhotos = unreadPhotos ?? []
+                slot.coordinator.noteCompletedRead()
+            }
             removePendingZoneSaves(for: slot.zoneID)
             if slot.formats != nil {
                 zoneReadToTheEnd(for: slot, fromStart: true)
@@ -4820,6 +4828,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 for: slot,
                 missing: missing,
                 libraryMissing: libraryMissing,
+                unreadPhotos: Self.unreadPhotos(unlisted: present.subtracting(listedNames), failed: listed.filter { failedNames.contains($0.recordID.recordName) }, in: slot),
                 drainedAllPages: token != nil || drainedFakePages,
                 didApplyChanges: didApplyChanges
             )
@@ -5853,6 +5862,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         for space: SyncSpace,
         missing: Int = 0,
         libraryMissing: Int = 0,
+        unreadPhotos: Set<SyncRecordKey>? = nil,
         drainedAllPages: Bool = true,
         didApplyChanges: Bool = false
     ) -> Bool {
@@ -5861,6 +5871,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             for: s,
             missing: missing,
             libraryMissing: libraryMissing,
+            unreadPhotos: unreadPhotos,
             drainedAllPages: drainedAllPages,
             didApplyChanges: didApplyChanges
         )
