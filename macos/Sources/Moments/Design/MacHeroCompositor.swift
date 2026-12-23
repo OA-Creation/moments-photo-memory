@@ -212,8 +212,10 @@ struct MacHeroCardSpec: Equatable {
     /// `true` when the flight gives up waiting and fades out cleanly.
     let isFadingOut: Bool
     /// `true` for a chapter card: nothing plays by itself; the paper and the
-    /// photo stand still until `MacHeroCompositorView.place(_:)` moves them.
+    /// photo stand still until `MacHeroCompositorView.play(_:duration:)`.
     var isPlaced: Bool = false
+    /// `false` when only the paper flies.
+    var showsPhoto: Bool = true
 
     static func == (lhs: MacHeroCardSpec, rhs: MacHeroCardSpec) -> Bool {
         lhs.id == rhs.id
@@ -240,6 +242,7 @@ struct MacHeroCardSpec: Equatable {
             && lhs.fadeOutOnArrival == rhs.fadeOutOnArrival
             && lhs.isFadingOut == rhs.isFadingOut
             && lhs.isPlaced == rhs.isPlaced
+            && lhs.showsPhoto == rhs.showsPhoto
     }
 }
 
@@ -252,9 +255,8 @@ struct MacHeroCardSpec: Equatable {
 /// the spring directly in the Render Server at 120Hz, completely decoupled from
 /// SwiftUI layout and view-graph diffing.
 ///
-/// A chapter card is the exception (`isPlaced`): its page moves with it and is
-/// drawn by SwiftUI, so both must follow one clock or they come apart whenever
-/// the main thread is busy.
+/// A chapter card is the exception (`isPlaced`): its page moves with it, so the
+/// flight gives both the same keyframes in one transaction (`play(_:duration:)`).
 struct MacHeroCompositor: NSViewRepresentable {
     let spec: MacHeroCardSpec
     /// Hands over the view, for a flight that places the layers itself.
@@ -635,7 +637,7 @@ final class MacHeroCompositorView: NSView {
             heroContainer.shadowOpacity = 0
         }
 
-        root.addSublayer(heroContainer)
+        if spec.showsPhoto { root.addSublayer(heroContainer) }
         updateLayerScales()
         CATransaction.commit()
     }
@@ -900,32 +902,47 @@ final class MacHeroCompositorView: NSView {
         CATransaction.commit()
     }
 
-    /// Puts the paper and the photo of a placed flight (`isPlaced`) where they
-    /// belong now, in the same drawing pass as the page that called for it.
+    /// Puts the paper and the photo of a placed flight (`isPlaced`) somewhere.
     func place(_ pose: MacHeroPose) {
         guard let spec = currentSpec, spec.isPlaced else { return }
-        func mix(_ from: CGFloat, _ to: CGFloat) -> CGFloat { from + (to - from) * pose.share }
-
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        sheetLayer.bounds = CGRect(origin: .zero, size: pose.sheet.size)
-        sheetLayer.position = CGPoint(x: pose.sheet.midX, y: pose.sheet.midY)
-        sheetLayer.cornerRadius = pose.sheetCornerRadius
-        sheetLayer.opacity = Float(pose.sheetOpacity)
+        for change in changes(for: pose, spec: spec) {
+            change.layer.removeAnimation(forKey: ChapterFlightKeyframes.key(change.keyPath))
+            change.layer.setValue(change.value, forKeyPath: change.keyPath)
+        }
+        CATransaction.commit()
+    }
+
+    /// Takes them through `poses`, evenly spaced in time, to the last one.
+    func play(_ poses: [MacHeroPose], duration: Double) {
+        guard let spec = currentSpec, spec.isPlaced, let last = poses.last else { return }
+        let frames: [[PoseChange]] = poses.map { (pose: MacHeroPose) -> [PoseChange] in changes(for: pose, spec: spec) }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (index, change) in changes(for: last, spec: spec).enumerated() {
+            change.layer.setValue(change.value, forKeyPath: change.keyPath)
+            let values: [Any] = frames.map { (frame: [PoseChange]) -> Any in frame[index].value }
+            ChapterFlightKeyframes.add(change.keyPath, values: values, duration: duration, to: change.layer)
+        }
+        CATransaction.commit()
+    }
+
+    private struct PoseChange {
+        let layer: CALayer
+        let keyPath: String
+        let value: NSValue
+    }
+
+    /// The same layers and key paths in the same order for every pose.
+    private func changes(for pose: MacHeroPose, spec: MacHeroCardSpec) -> [PoseChange] {
+        func mix(_ from: CGFloat, _ to: CGFloat) -> CGFloat { from + (to - from) * pose.share }
+        func number(_ value: CGFloat) -> NSNumber { NSNumber(value: Double(value)) }
 
         let bounds = CGRect(origin: .zero, size: pose.photo.size)
-        let middle = CGPoint(x: bounds.midX, y: bounds.midY)
-        let degrees = mix(CGFloat(spec.fromRotation), CGFloat(spec.toRotation))
-        heroContainer.bounds = bounds
-        heroContainer.position = CGPoint(x: pose.photo.midX, y: pose.photo.midY)
-        heroContainer.transform = CATransform3DMakeRotation(degrees * .pi / 180, 0, 0, 1)
-        heroPaperLayer.bounds = bounds
-        heroPaperLayer.position = middle
-        heroPaperLayer.opacity = Float(mix(spec.fromBorder > 0 ? 1 : 0, spec.toBorder > 0 ? 1 : 0))
-        let inner = insetRect(in: bounds, by: mix(spec.fromBorder, spec.toBorder))
-        heroPhotoLayer.bounds = CGRect(origin: .zero, size: inner.size)
-        heroPhotoLayer.position = middle
-        heroPhotoLayer.contentsRect = MacHeroLayout.contentsRect(
+        let middle = NSValue(point: CGPoint(x: bounds.midX, y: bounds.midY))
+        let inner: CGRect = insetRect(in: bounds, by: mix(spec.fromBorder, spec.toBorder))
+        let crop: CGRect = MacHeroLayout.contentsRect(
             imageSize: imagePixelSize,
             boxSize: inner.size,
             focus: CoverFocus(
@@ -933,7 +950,22 @@ final class MacHeroCompositorView: NSView {
                 y: Double(mix(CGFloat(spec.fromFocus.y), CGFloat(spec.toFocus.y)))
             )
         )
-        CATransaction.commit()
+        let turn: CGFloat = mix(CGFloat(spec.fromRotation), CGFloat(spec.toRotation)) * .pi / 180
+        return [
+            PoseChange(layer: sheetLayer, keyPath: "bounds", value: NSValue(rect: CGRect(origin: .zero, size: pose.sheet.size))),
+            PoseChange(layer: sheetLayer, keyPath: "position", value: NSValue(point: CGPoint(x: pose.sheet.midX, y: pose.sheet.midY))),
+            PoseChange(layer: sheetLayer, keyPath: "cornerRadius", value: number(pose.sheetCornerRadius)),
+            PoseChange(layer: sheetLayer, keyPath: "opacity", value: NSNumber(value: pose.sheetOpacity)),
+            PoseChange(layer: heroContainer, keyPath: "bounds", value: NSValue(rect: bounds)),
+            PoseChange(layer: heroContainer, keyPath: "position", value: NSValue(point: CGPoint(x: pose.photo.midX, y: pose.photo.midY))),
+            PoseChange(layer: heroContainer, keyPath: "transform.rotation.z", value: number(turn)),
+            PoseChange(layer: heroPaperLayer, keyPath: "bounds", value: NSValue(rect: bounds)),
+            PoseChange(layer: heroPaperLayer, keyPath: "position", value: middle),
+            PoseChange(layer: heroPaperLayer, keyPath: "opacity", value: number(mix(spec.fromBorder > 0 ? 1 : 0, spec.toBorder > 0 ? 1 : 0))),
+            PoseChange(layer: heroPhotoLayer, keyPath: "bounds", value: NSValue(rect: CGRect(origin: .zero, size: inner.size))),
+            PoseChange(layer: heroPhotoLayer, keyPath: "position", value: middle),
+            PoseChange(layer: heroPhotoLayer, keyPath: "contentsRect", value: NSValue(rect: crop)),
+        ]
     }
 
     private func startFadeOut(flightID: String, isClosing: Bool, in root: CALayer) {

@@ -1873,17 +1873,14 @@ struct TripsScreen: View {
     private func open(_ trip: TimelineTrip) {
         guard ChapterFlight.shouldOpen(trip.id, openTripID: openTrip?.id, flight: flight) else { return }
         let animation: Animation? = Motion.animation(Motion.open, reduceMotion: motionReduced)
-        if let flight, flight.beginOpen(trip.id, reduceMotion: motionReduced) {
-            flight.fly(animation) {
-                shelfHeld = true
-                selection.openTripID = trip.id
-            }
+        let bringIn: () -> Void = {
+            if !motionReduced { shelfHeld = true }
+            selection.openTripID = trip.id
+        }
+        if let flight {
+            flight.open(trip.id, reduceMotion: motionReduced, animation: animation, bringIn)
         } else {
-            flight?.cancel()
-            withAnimation(animation) {
-                if !motionReduced { shelfHeld = true }
-                selection.openTripID = trip.id
-            }
+            withAnimation(animation, bringIn)
         }
     }
 
@@ -1902,16 +1899,7 @@ struct TripsScreen: View {
         returnTripID = selection.openTripID
         let animation: Animation? = Motion.animation(Motion.close, reduceMotion: motionReduced)
         if let flight, let id = selection.openTripID {
-            if flight.isClosing(id) { return }
-            if flight.beginClose(id, reduceMotion: motionReduced) {
-                // The page gives its paper and photo to the flight in this
-                // update and leaves in the next.
-                DispatchQueue.main.async { flight.fly(animation) { selection.openTripID = nil } }
-                return
-            }
-        }
-        if flight?.cancel() == true {
-            DispatchQueue.main.async { withAnimation(animation) { selection.openTripID = nil } }
+            flight.close(id, reduceMotion: motionReduced, animation: animation) { selection.openTripID = nil }
         } else {
             withAnimation(animation) { selection.openTripID = nil }
         }
@@ -4672,6 +4660,7 @@ private struct TripDetailView: View {
             .onAppear { PageProbe.contentReady(token: PageProbe.phaseToken) }
             #endif
             }
+            .background { ChapterPageAnchor(flight: flight, tripID: trip.id).id(trip.id) }
         }
         .scrollDisabled(isRepositioningCover)
         .onChange(of: isRepositioningCover) { _, active in

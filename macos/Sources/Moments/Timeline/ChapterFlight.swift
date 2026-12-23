@@ -14,10 +14,10 @@ import SwiftUI
 /// the page starts to leave in the next, because a page on its way out is
 /// no longer updated.
 ///
-/// Page, paper and photo have one clock, the page's transition: at each step
-/// it tells the flight how far it is (`advance`), and the copies are put
-/// there in the same drawing pass. So a slow moment delays all three alike,
-/// and the photo never leaves before the page.
+/// Page, paper and photo are moved by Core Animation, with the same keyframes
+/// started in one transaction (`ChapterFlightLeg`). The page itself stays laid
+/// out where it rests when open; only what is drawn moves (`ChapterPageLayer`).
+/// SwiftUI's part is to bring the page in and to keep it until it has left.
 @MainActor
 @Observable
 final class ChapterFlight {
@@ -48,6 +48,8 @@ final class ChapterFlight {
         var toFocus: CoverFocus = CoverFocus(x: 0.5, y: 0.5)
         /// The paper's way between the card and the page.
         var sheet: ChapterSheetPath? = nil
+        /// False when the cover is scrolled out of sight: only the paper flies.
+        var showsPhoto: Bool = true
 
         static func == (lhs: Shot, rhs: Shot) -> Bool {
             lhs.id == rhs.id
@@ -64,6 +66,7 @@ final class ChapterFlight {
                 && lhs.fromFocus == rhs.fromFocus
                 && lhs.toFocus == rhs.toFocus
                 && lhs.sheet == rhs.sheet
+                && lhs.showsPhoto == rhs.showsPhoto
         }
     }
 
@@ -98,11 +101,18 @@ final class ChapterFlight {
     /// window coordinates.
     @ObservationIgnored private weak var stage: MacHeroCompositorView?
     @ObservationIgnored private var stageOrigin: CGPoint = .zero
-    /// How far the page in flight is: 0 on the card, 1 open.
-    @ObservationIgnored private var progress: Double = 0
+    /// How each page last moved. By chapter, like `paths`.
+    @ObservationIgnored private var legs: [String: ChapterFlightLeg] = [:]
+    @ObservationIgnored private var pages: [String: ChapterPageLayer] = [:]
+    /// The chapter opening from its card whose page has not started yet.
+    @ObservationIgnored private var arriving: String?
+    @ObservationIgnored private var arrival: Task<Void, Never>?
+    /// The open flight was turned back halfway.
+    @ObservationIgnored private var isTurnedBack: Bool = false
     #if DEBUG
-    /// How many steps between card and page the flight was drawn at.
-    @ObservationIgnored private var stepsOnTheWay: Int = 0
+    /// Watches what is really on the screen, for `trace`.
+    @ObservationIgnored private var watch: Task<Void, Never>?
+    @ObservationIgnored private var watched: (steps: Int, gap: CGFloat) = (0, 0)
     #endif
     @ObservationIgnored private var covers: [String: (frame: CGRect, item: MediaItem)] = [:]
     /// The page area, in window coordinates.
@@ -240,11 +250,16 @@ final class ChapterFlight {
 
     /// The cover lies elsewhere than the open flight aimed at.
     private func settle(_ flying: Shot, on cover: CGRect) {
-        paths[flying.tripID]?.settle(on: cover, at: progress)
+        let now = current(flying.tripID)
+        paths[flying.tripID]?.settle(on: cover, at: now.progress)
         var next = flying
         next.to = cover
         shot = next
-        place()
+        if let leg = legs[flying.tripID], leg.duration > 0 {
+            play(flying.tripID, to: leg.end, step: leg.step, from: now)
+        } else {
+            place()
+        }
     }
 
     /// True when `reported` differs from `currentTarget` solely by the legacy
@@ -303,11 +318,11 @@ final class ChapterFlight {
     }
 
     func isOpening(_ tripID: String) -> Bool {
-        shot?.direction == .open && shot?.tripID == tripID
+        shot?.direction == .open && shot?.tripID == tripID && !isTurnedBack
     }
 
     func isClosing(_ tripID: String) -> Bool {
-        shot?.direction == .close && shot?.tripID == tripID
+        shot?.tripID == tripID && (shot?.direction == .close || isTurnedBack)
     }
 
     /// Where the chapter's cover will land on open, known from the page bounds
@@ -377,7 +392,9 @@ final class ChapterFlight {
         guard !reduceMotion, shot == nil, let sheet = path(of: tripID), let front = frontPrint(of: tripID) else { return false }
         let targetFocus = Self.resolvedFocus(for: tripID, itemID: front.item.id)
         beginFreezeWindow()
-        start(at: 0)
+        start(tripID, at: 0)
+        arriving = tripID
+        pages[tripID] = nil
         shot = Shot(
             tripID: tripID,
             direction: .open,
@@ -417,7 +434,7 @@ final class ChapterFlight {
         else { return false }
         beginFreezeWindow()
         let startFocus = Self.resolvedFocus(for: tripID, itemID: cover.item.id)
-        start(at: 1)
+        start(tripID, at: 1)
         // The shelf stays laid out behind the page, so the landing is known.
         shot = Shot(
             tripID: tripID,
@@ -441,31 +458,225 @@ final class ChapterFlight {
         return true
     }
 
-    private func start(at progress: Double) {
-        self.progress = progress
-        #if DEBUG
-        stepsOnTheWay = 0
-        #endif
+    /// The cover is scrolled out of sight: only the paper goes back into the
+    /// card, with the page on it.
+    private func beginPaperClose(_ tripID: String, reduceMotion: Bool) -> Bool {
+        guard !reduceMotion, shot == nil, let item = covers[tripID]?.item,
+              let sheet = path(of: tripID), let front = frontPrint(of: tripID)
+        else { return false }
+        beginFreezeWindow()
+        start(tripID, at: 1)
+        shot = Shot(
+            tripID: tripID,
+            direction: .close,
+            item: item,
+            image: nil,
+            from: sheet.cover,
+            fromRotation: 0,
+            fromBorder: 0,
+            to: front.rect,
+            sheet: sheet,
+            showsPhoto: false
+        )
+        hiddenCover = tripID
+        Self.note("close:paper")
+        expireLater()
+        return true
     }
 
-    /// Makes the animated change that brings the page in or sends it away;
-    /// the flight is over once that has fully played.
-    func fly(_ animation: Animation?, _ change: () -> Void) {
-        let id: UUID? = shot?.id
-        withAnimation(animation, completionCriteria: .removed) {
-            change()
-        } completion: { [weak self] in
-            if let id { self?.finished(id, how: "landed") }
+    /// Opens the chapter from its card; `change` brings its page in.
+    func open(_ tripID: String, reduceMotion: Bool, animation: Animation?, _ change: @escaping () -> Void) {
+        if isClosing(tripID) {
+            // Clicked again on its way back: it opens from where it is.
+            isTurnedBack = false
+            cancel()
+            withAnimation(animation, change)
+            pages[tripID]?.rest()
+            return
+        }
+        if shot?.direction == .close || isTurnedBack { cancel() }
+        guard beginOpen(tripID, reduceMotion: reduceMotion) else {
+            cancel()
+            forgetPath(of: tripID)
+            withAnimation(animation, change)
+            return
+        }
+        withAnimation(Self.lingering(.open), change)
+    }
+
+    /// Closes the chapter onto its card; `change` sends its page away.
+    func close(_ tripID: String, reduceMotion: Bool, animation: Animation?, _ change: @escaping () -> Void) {
+        if isClosing(tripID) { return }
+        if !reduceMotion, isOpening(tripID), pages[tripID] != nil {
+            isTurnedBack = true
+            Self.note("open:turned \(Int((current(tripID).progress * 100).rounded()))")
+            expireLater()
+            play(tripID, to: 0, step: .close)
+            withAnimation(Self.lingering(.close), change)
+            return
+        }
+        if beginClose(tripID, reduceMotion: reduceMotion) || beginPaperClose(tripID, reduceMotion: reduceMotion) {
+            // The page gives its paper and photo to the flight in this
+            // update and leaves in the next.
+            DispatchQueue.main.async { [weak self] in
+                self?.play(tripID, to: 0, step: .close)
+                withAnimation(Self.lingering(.close), change)
+            }
+            return
+        }
+        let wasFlying: Bool = cancel()
+        forgetPath(of: tripID)
+        if wasFlying {
+            DispatchQueue.main.async { withAnimation(animation, change) }
+        } else {
+            withAnimation(animation, change)
         }
     }
 
-    /// The page is drawn at `progress`: the paper and photo go there with it.
+    private static func lingering(_ step: MotionStep) -> Animation {
+        let tempo = step.tempo(on: .mac) ?? MotionTempo(duration: MotionTiming.settle, bounce: 0)
+        let leg = ChapterFlightLeg(from: 0, velocity: 0, to: 1, step: step)
+        return Animation(LingeringSpring(duration: tempo.duration, bounce: tempo.bounce, lasts: leg.duration + 0.08))
+    }
+
+    // MARK: On the way
+
+    private func start(_ tripID: String, at progress: Double) {
+        isTurnedBack = false
+        legs[tripID] = ChapterFlightLeg(at: progress)
+    }
+
+    /// The page's scroll view is in the window. It is not drawn until it can
+    /// start together with the paper and the photo: once it has been laid
+    /// out, which is after this pass.
+    func pageArrived(_ tripID: String, scrollView: NSScrollView?) {
+        guard let scrollView else {
+            Self.note("page:no scroll view")
+            return
+        }
+        scrollView.wantsLayer = true
+        let page = ChapterPageLayer(scrollView: scrollView)
+        pages[tripID] = page
+        guard arriving == tripID, let shot else { return }
+        page.hold()
+        let shotID: UUID = shot.id
+        let since: CFTimeInterval = CACurrentMediaTime()
+        arrival?.cancel()
+        arrival = Task { @MainActor [weak self] in
+            // The layer of the paper and photo comes up in the same update.
+            for _ in 0..<12 {
+                await Task.yield()
+                if self?.stage?.window != nil { break }
+                try? await Task.sleep(for: .milliseconds(8))
+            }
+            guard let self, !Task.isCancelled, self.shot?.id == shotID, self.arriving == tripID else { return }
+            self.arriving = nil
+            Self.note("page:start \(Int(((CACurrentMediaTime() - since) * 1000).rounded()))ms")
+            if self.isTurnedBack { return }
+            self.play(tripID, to: 1, step: .open)
+        }
+    }
+
+    /// Where the page is on the screen, and how fast it moves.
+    private func current(_ tripID: String) -> (progress: Double, velocity: Double) {
+        guard let leg = legs[tripID] else { return (1, 0) }
+        guard leg.duration > 0 else { return (leg.end, 0) }
+        let elapsed: Double = CACurrentMediaTime() - leg.startedAt
+        guard let path = paths[tripID], let scale = pages[tripID]?.shownScale else { return leg.state(at: elapsed) }
+        let nearest: Int = leg.samples.indices.min { (a: Int, b: Int) -> Bool in
+            abs(path.scale(at: leg.samples[a]) - scale) < abs(path.scale(at: leg.samples[b]) - scale)
+        } ?? 0
+        let time: Double = Double(nearest) * ChapterFlightLeg.sampleInterval
+        // Not drawn yet: the layer still answers with the page at full size.
+        if time > elapsed + 0.05 { return leg.state(at: 0) }
+        return leg.state(at: time)
+    }
+
+    /// Starts page, paper and photo together, from where they are.
+    private func play(_ tripID: String, to end: Double, step: MotionStep, from start: (progress: Double, velocity: Double)? = nil) {
+        guard let path = paths[tripID] else { return }
+        let start = start ?? current(tripID)
+        let leg = ChapterFlightLeg(from: start.progress, velocity: start.velocity, to: end, step: step)
+        legs[tripID] = leg
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.arrived(tripID, leg: leg)
+            }
+        }
+        if let page = pages[tripID], !page.play(leg, along: path, cornerRadius: PaperRadius.card) {
+            Self.note("page:not in window")
+        }
+        if let shot, shot.tripID == tripID, let stage {
+            stage.play(leg.samples.map { (progress: Double) -> MacHeroPose in pose(at: progress, along: path, of: shot) }, duration: leg.duration)
+        }
+        CATransaction.commit()
+        #if DEBUG
+        watchFlight(tripID, leg: leg)
+        #endif
+    }
+
+    private func arrived(_ tripID: String, leg: ChapterFlightLeg) {
+        guard legs[tripID]?.id == leg.id else { return }
+        let page: ChapterPageLayer? = pages[tripID]
+        if let page, page.scrollView?.window != nil, !page.isAnimated { Self.note("page:lost animation") }
+        #if DEBUG
+        if Self.forcesMotion, shot?.tripID == tripID {
+            let verb: String = leg.end >= 1 ? "open" : "close"
+            Self.note("\(verb):steps \(watched.steps)")
+            Self.note("\(verb):gap \(String(format: "%.1f", Double(watched.gap)))")
+        }
+        #endif
+        legs[tripID] = ChapterFlightLeg(at: leg.end)
+        if leg.end >= 1 {
+            page?.rest()
+        } else {
+            // Still there until SwiftUI takes it away; it stays out of sight.
+            pages[tripID] = nil
+        }
+        if let shot, shot.tripID == tripID { finished(shot.id, how: "landed") }
+    }
+
+    #if DEBUG
+    /// Compares, about every frame, where the page's cover and the photo in
+    /// flight really are on the screen.
+    private func watchFlight(_ tripID: String, leg: ChapterFlightLeg) {
+        guard Self.forcesMotion else { return }
+        watch?.cancel()
+        watched = (0, 0)
+        watch = Task { @MainActor [weak self] in
+            while !Task.isCancelled, let self, self.legs[tripID]?.id == leg.id {
+                if let gap = self.shownGap(tripID), let shown = self.pages[tripID]?.shownScale, shown < 0.98 {
+                    self.watched = (self.watched.steps + 1, max(self.watched.gap, gap))
+                }
+                try? await Task.sleep(for: .milliseconds(8))
+            }
+        }
+    }
+    #endif
+
+    /// How far the page's cover and the photo in flight are apart on the
+    /// screen just now, at the edge that is furthest off.
+    func shownGap(_ tripID: String) -> CGFloat? {
+        // The cover as laid out, not where the path thinks it is.
+        guard let shot, shot.tripID == tripID, shot.showsPhoto, let laidOut = covers[tripID]?.frame,
+              let cover = pages[tripID]?.shownRect(of: laidOut),
+              let photo = stage?.currentHeroWindowRectTopDown(usePresentation: true)
+        else { return nil }
+        // The photo grows into the cover's shape; the page hangs on its lower edge.
+        return max(abs(cover.minX - photo.minX), abs(cover.maxX - photo.maxX), abs(cover.maxY - photo.maxY))
+    }
+
+    /// How large the page is drawn just now; nil at rest.
+    func shownPageScale(_ tripID: String) -> CGFloat? {
+        pages[tripID]?.shownScale
+    }
+
+    /// Puts a flight that is standing still where it belongs.
     func advance(_ tripID: String, to progress: Double) {
         guard shot?.tripID == tripID else { return }
-        #if DEBUG
-        if progress != self.progress, progress > 0.02, progress < 0.98 { stepsOnTheWay += 1 }
-        #endif
-        self.progress = progress
+        legs[tripID] = ChapterFlightLeg(at: progress)
         place()
     }
 
@@ -476,26 +687,29 @@ final class ChapterFlight {
         place()
     }
 
+    /// Only while nothing plays; a leg that plays has its own way.
     private func place() {
-        guard let shot, let stage, let path = paths[shot.tripID] else { return }
+        guard let shot, let stage, let path = paths[shot.tripID], let leg = legs[shot.tripID], leg.duration == 0 else { return }
+        stage.place(pose(at: leg.end, along: path, of: shot))
+    }
+
+    private func pose(at progress: Double, along path: ChapterSheetPath, of shot: Shot) -> MacHeroPose {
         let share: CGFloat = CGFloat(min(max(progress, 0), 1))
-        stage.place(MacHeroPose(
+        return MacHeroPose(
             photo: path.photo(at: progress).offsetBy(dx: -stageOrigin.x, dy: -stageOrigin.y),
             sheet: path.sheet(at: progress).offsetBy(dx: -stageOrigin.x, dy: -stageOrigin.y),
             sheetCornerRadius: PaperRadius.card * (1 - share),
             sheetOpacity: path.sheetOpacity(at: progress),
             share: shot.direction == .open ? share : 1 - share
-        ))
+        )
     }
 
     /// The flight is over: both ends show again.
     func finished(_ shotID: UUID, how: String) {
         guard shot?.id == shotID else { return }
-        let verb = shot?.direction == .open ? "open" : "close"
-        #if DEBUG
-        Self.note("\(verb):steps \(stepsOnTheWay)")
-        #endif
+        let verb = shot?.direction == .open && !isTurnedBack ? "open" : "close"
         Self.note("\(verb):\(how)")
+        if how != "landed" { pages[shot?.tripID ?? ""]?.rest() }
         clear(restorePreseededTitleBar: how != "landed")
     }
 
@@ -548,6 +762,12 @@ final class ChapterFlight {
             coverUnderTitleBar = nil
         }
         titleBarPreseededFor = nil
+        arrival?.cancel()
+        arrival = nil
+        // Not started yet: nothing keeps the page out of sight any more.
+        if let arriving { pages[arriving]?.rest() }
+        arriving = nil
+        isTurnedBack = false
         shot = nil
         hiddenPrints = nil
         hiddenCover = nil
@@ -679,7 +899,8 @@ private struct ChapterFlightGPUView: View {
             backsReturnDelay: 0,
             fadeOutOnArrival: false,
             isFadingOut: false,
-            isPlaced: true
+            isPlaced: true,
+            showsPhoto: shot.showsPhoto
         )
     }
 
@@ -1443,10 +1664,9 @@ struct ChapterTogetherBadge: View {
     }
 }
 
-/// Takes a chapter's page between its card and its place (`ChapterSheetPath`):
-/// drawn smaller, hanging on the photo in flight and cut to the paper it
-/// lies on. Without a card in sight the page only fades. Open and at rest it
-/// changes nothing.
+/// Brings a chapter's page in and keeps it until it has left. With a card in
+/// sight Core Animation moves the page (`ChapterPageLayer`) and nothing is
+/// done here; without one the page fades.
 struct ChapterSheetReveal: ViewModifier, Animatable {
     let flight: ChapterFlight?
     let tripID: String
@@ -1459,47 +1679,11 @@ struct ChapterSheetReveal: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
-        let path: ChapterSheetPath? = progress < 1 ? flight?.path(of: tripID) : nil
-        let origin: CGPoint = flight?.pageOrigin ?? .zero
-        // In the same drawing pass as the page itself.
-        let _: Void? = flight?.advance(tripID, to: progress)
-        content
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // Not `scaleEffect` and `offset`: they count for the layout, and a
-            // page moved away from the title bar no longer reaches under it,
-            // so its cover would sit a title bar's height below the photo.
-            .modifier(ChapterSheetPlacement(
-                scale: path?.scale(at: progress) ?? 1,
-                shift: path?.shift(at: progress, origin: origin) ?? .zero
-            ).ignoredByLayout())
-            .clipShape(ChapterSheetClip(
-                sheet: path?.sheet(at: progress).offsetBy(dx: -origin.x, dy: -origin.y),
-                cornerRadius: PaperRadius.card * CGFloat(1 - progress)
-            ))
-            .opacity(path?.contentOpacity(at: progress) ?? min(max(progress, 0), 1))
-    }
-}
-
-/// Draws the page smaller, scaled around its top left corner, and moved.
-private struct ChapterSheetPlacement: GeometryEffect {
-    let scale: CGFloat
-    let shift: CGSize
-
-    func effectValue(size: CGSize) -> ProjectionTransform {
-        ProjectionTransform(CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: shift.width, ty: shift.height))
-    }
-}
-
-/// The paper the page lies on, in the page's own coordinates; without one it
-/// reaches far past the page, so nothing is cut (the cover goes on above the
-/// page's top edge, under the title bar).
-private struct ChapterSheetClip: Shape {
-    let sheet: CGRect?
-    let cornerRadius: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        guard let sheet else { return Path(rect.insetBy(dx: -4000, dy: -4000)) }
-        return Path(roundedRect: sheet, cornerRadius: max(0, cornerRadius), style: .continuous)
+        let flies: Bool = flight?.path(of: tripID) != nil
+        let shown: Double = min(max(progress, 0), 1)
+        // The very first frame is never drawn, should the page's layer not
+        // have been found yet.
+        content.opacity(flies ? (progress > 0 ? 1 : 0) : shown)
     }
 }
 

@@ -23,54 +23,112 @@ final class ChapterFlightTogetherTests: XCTestCase {
         return flight
     }
 
-    /// A page like a chapter's: a red cover from the window's top edge, blue
-    /// days below.
-    private struct Page: View {
-        let coverHeight: CGFloat
+    @MainActor
+    @Observable
+    private final class Shelf {
+        var openTripID: String?
+    }
+
+    /// A shelf and a page like a chapter's: a cover from the window's top
+    /// edge, days below, in a scroll view that reaches under the title bar.
+    private struct Stage: View {
+        let flight: ChapterFlight
+        let shelf: Shelf
+        let tripID: String
+        let item: MediaItem
 
         var body: some View {
-            VStack(spacing: 0) {
-                Color(red: 1, green: 0, blue: 0).frame(height: coverHeight)
-                Color(red: 0, green: 0, blue: 1)
+            ZStack(alignment: .topLeading) {
+                Color.white
+                ChapterFlightLayer()
+                if shelf.openTripID != nil {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            Color.red
+                                .frame(height: flight.coverHeight)
+                                .onGeometryChange(for: CGRect.self) { proxy in
+                                    proxy.frame(in: .global)
+                                } action: { frame in
+                                    flight.record(cover: frame, of: tripID, item: item)
+                                }
+                            Color.blue.frame(height: 2000)
+                        }
+                        .background { ChapterPageAnchor(flight: flight, tripID: tripID) }
+                    }
+                    .ignoresSafeArea(.container, edges: .top)
+                    .transition(ChapterMotion.sheet(of: tripID, flight: flight))
+                    .zIndex(1)
+                }
             }
-            .ignoresSafeArea(.container, edges: .top)
+            .environment(flight)
         }
     }
 
-    /// The first and last row, in points, where the cover is drawn at `x`.
-    private func coverRows(_ image: CGImage, x: CGFloat) throws -> (top: CGFloat, bottom: CGFloat) {
-        let rep = NSBitmapImageRep(cgImage: image)
-        let column: Int = Int(x)
-        var rows: [Int] = []
-        for row in 0..<rep.pixelsHigh {
-            guard let color: NSColor = rep.colorAt(x: column, y: row)?.usingColorSpace(.sRGB) else { continue }
-            let isRed: Bool = color.redComponent > 0.7 && color.blueComponent < 0.3 && color.greenComponent < 0.4
-            if isRed { rows.append(row) }
+    /// Lets the window run until `done`, and collects how far the cover and
+    /// the photo are apart on the screen, by how large the page is drawn.
+    private func watch(_ flight: ChapterFlight, seconds: Double, until done: () -> Bool) -> [CGFloat] {
+        var gaps: [CGFloat] = []
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end, !done() {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.008))
+            if let gap: CGFloat = flight.shownGap(tripID), let scale: CGFloat = flight.shownPageScale(tripID), scale < 0.98 {
+                gaps.append(gap)
+            }
         }
-        let first: Int = try XCTUnwrap(rows.first, "The cover is not drawn at x \(x)")
-        let last: Int = try XCTUnwrap(rows.last)
-        return (CGFloat(first), CGFloat(last + 1))
+        return gaps
     }
 
+    /// In a real window with a title bar, measured from Core Animation's
+    /// presentation layers: opening, closing, and turning back halfway.
     func testThePagesCoverLiesOnThePhotoAllTheWay() throws {
-        let flight = try makeFlight()
-        XCTAssertTrue(flight.beginClose(tripID, reduceMotion: false))
-        let path: ChapterSheetPath = try XCTUnwrap(flight.path(of: tripID))
-        // The page is fully in from 0.35 on, so its colours can be read.
-        for progress: Double in [0.4, 0.6, 0.8, 0.95, 1] {
-            let page = Page(coverHeight: flight.coverHeight)
-                .modifier(ChapterSheetReveal(flight: flight, tripID: tripID, progress: progress))
-                .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: titleBar) }
-                .frame(width: pageSize.width, height: pageSize.height)
-                .background(Color.white)
-            let renderer = ImageRenderer(content: page)
-            renderer.scale = 1
-            let image: CGImage = try XCTUnwrap(renderer.cgImage)
-            let photo: CGRect = path.photo(at: progress)
-            let rows = try coverRows(image, x: photo.midX)
-            XCTAssertEqual(rows.top, photo.maxY - photo.width / path.cover.width * path.cover.height, accuracy: 1.5, "Top of the cover at \(progress)")
-            XCTAssertEqual(rows.bottom, photo.maxY, accuracy: 1.5, "Bottom of the cover at \(progress)")
+        let flight = ChapterFlight()
+        let shelf = Shelf()
+        let item = MediaItem(id: "cover-together", kind: .photo, width: 1200, height: 900)
+        let host = NSHostingView(rootView: Stage(flight: flight, shelf: shelf, tripID: tripID, item: item))
+        let window = NSWindow(
+            contentRect: NSRect(x: -5000, y: -5000, width: pageSize.width, height: pageSize.height),
+            styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false
+        )
+        window.alphaValue = 0
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFrontRegardless()
+        defer { window.close() }
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertGreaterThan(flight.titleBarHeight, 10, "The window has no title bar over the page")
+        flight.record(prints: CGRect(x: 44, y: 270, width: 210, height: 149), of: tripID, covers: [item], lifted: false, scale: 0.8)
+        flight.record(card: CGRect(x: 24, y: 254, width: 880, height: 181), of: tripID)
+
+        func open() {
+            flight.open(tripID, reduceMotion: false, animation: nil) { shelf.openTripID = self.tripID }
         }
+        func close() {
+            flight.close(tripID, reduceMotion: false, animation: nil) { shelf.openTripID = nil }
+        }
+        func check(_ gaps: [CGFloat], _ when: String) {
+            XCTAssertGreaterThanOrEqual(gaps.count, 5, "Too few moments seen \(when)")
+            XCTAssertLessThanOrEqual(gaps.max() ?? 0, 1.5, "The cover and the photo came apart \(when)")
+        }
+
+        open()
+        check(watch(flight, seconds: 1.4, until: { flight.shot == nil }), "opening")
+        XCTAssertNil(flight.shot, "The page did not land")
+        XCTAssertNil(flight.shownPageScale(tripID), "The page is still animated at rest")
+
+        close()
+        check(watch(flight, seconds: 1.4, until: { flight.shot == nil }), "closing")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+
+        open()
+        _ = watch(flight, seconds: 1.4, until: { (flight.shownPageScale(self.tripID) ?? 1) > 0.5 && (flight.shownPageScale(self.tripID) ?? 1) < 0.98 })
+        let before: CGFloat = try XCTUnwrap(flight.shownPageScale(tripID), "The page was not on its way")
+        close()
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.012))
+        let after: CGFloat = try XCTUnwrap(flight.shownPageScale(tripID), "The page vanished on turning back")
+        XCTAssertEqual(after, before, accuracy: 0.25, "The page jumped on turning back")
+        check(watch(flight, seconds: 1.4, until: { flight.shot == nil }), "turning back")
+        XCTAssertNil(flight.shot, "The page did not go back into its card")
     }
 
     func testThePhotoStaysUntilThePageLeaves() throws {

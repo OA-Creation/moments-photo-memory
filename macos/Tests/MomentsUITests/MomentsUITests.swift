@@ -489,6 +489,48 @@ final class MomentsUITests: XCTestCase {
         capture(app, named: "chapter-back-02-midway-evidence")
     }
 
+    /// Trial of the page moved by Core Animation: open, close and turn back
+    /// halfway five times each, in Chinese and with scroll bars always shown,
+    /// where an earlier version crashed on the first open.
+    func testChapterOpensClosesAndTurnsBackFiveTimes() throws {
+        let app = launch(language: "zh-Hans", extraArguments: [
+            "-MomentsUITestForceMotion", "-MomentsUITestSharedChapter", "journeyA", "-AppleShowScrollBars", "Always",
+        ])
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "No chapter card")
+        let trace = element(in: app, identifier: "debug.chapterFlight")
+        XCTAssertTrue(trace.waitForExistence(timeout: launchTimeout), "The chapter flight trace is missing")
+        Thread.sleep(forTimeInterval: 1.0)
+        let cover = element(in: app, identifier: "trips.chapterCover")
+        func assertShelf(_ when: String) {
+            expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: cover)
+            waitForExpectations(timeout: launchTimeout)
+            Thread.sleep(forTimeInterval: 0.8)
+            XCTAssertTrue(card.isHittable, "The card cannot be clicked \(when)")
+        }
+        for round in 1...5 {
+            card.click()
+            XCTAssertTrue(cover.waitForExistence(timeout: launchTimeout), "Round \(round) did not open")
+            Thread.sleep(forTimeInterval: 1.2)
+            app.typeKey("[", modifierFlags: .command)
+            assertShelf("after closing, round \(round)")
+            card.click()
+            app.typeKey("[", modifierFlags: .command)
+            assertShelf("after turning back, round \(round)")
+        }
+        let label: String = trace.label
+        print("CHAPTER-TRACE \(label)")
+        XCTAssertFalse(label.contains("page:lost"), "AppKit took the animation away: \(label)")
+        XCTAssertFalse(label.contains("page:no"), "The page was not found or not in the window: \(label)")
+        XCTAssertFalse(label.contains("expired"), "A flight did not land: \(label)")
+        let gaps: [Double] = label.components(separatedBy: ";").compactMap { (part: String) -> Double? in
+            part.contains(":gap ") ? Double(part.components(separatedBy: " ").last ?? "") : nil
+        }
+        XCTAssertGreaterThanOrEqual(gaps.count, 10, "Too few flights: \(label)")
+        XCTAssertLessThanOrEqual(gaps.max() ?? 99, 1.5, "The cover and the photo came apart: \(label)")
+    }
+
     /// Read down a chapter, More › Change Cover… opens the picker in place
     /// under More: the page does not scroll back to the cover first
     /// (maple 2026-12-12, item 128).
