@@ -19,6 +19,20 @@ final class DrawnFilmWorkshopTests: XCTestCase {
         return (container, photo)
     }
 
+    func testAKeptKeyIsNotUsedWhileAIIsOffOrStaysOnTheDevice() {
+        var settings = AISettings()
+        settings.engine = .cloud
+        settings.provider = .claude
+        settings.model = "claude-opus-5-5"
+        let key: (CloudProvider) -> String? = { _ in "kept-key" }
+        XCTAssertNotNil(DrawnFilmWorkshop.connectedAI(settings: settings, apiKey: key))
+        settings.enabled = false
+        XCTAssertNil(DrawnFilmWorkshop.connectedAI(settings: settings, apiKey: key), "AI is off")
+        settings.enabled = true
+        settings.engine = .onDevice
+        XCTAssertNil(DrawnFilmWorkshop.connectedAI(settings: settings, apiKey: key), "the model on the device is chosen")
+    }
+
     func testTheOthersPhotosGoOnlyWhileTheChapterIsSharedForSure() {
         func isShared(_ phase: SharingController.Phase, chosen: Set<String> = [], received: Set<String> = []) -> Bool {
             DrawnFilmWorkshop.isCertainlyShared("a", phase: phase, chosen: chosen, received: received)
