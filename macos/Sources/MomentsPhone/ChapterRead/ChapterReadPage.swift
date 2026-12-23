@@ -163,6 +163,7 @@ struct ChapterReadPage: View {
         dayJump?.cancel()
         dayJump = Task { @MainActor in
             var isLaidOut: Bool = scrollTracker.dayPositions[dayID] != nil
+            var hasMoved: Bool = false
             for _ in 0..<3 {
                 let wentToDay: Bool = !isLaidOut
                 if wentToDay {
@@ -180,7 +181,12 @@ struct ChapterReadPage: View {
                 // Nothing moved: the position is from an earlier visit, even
                 // if it is the right one, and the day has been put away since.
                 if let after, wentToDay || after != before, abs(after - target) < 24 { return }
-                isLaidOut = after != before
+                if after != before { hasMoved = true }
+                // At rest on the page after moving, it is as near as it gets,
+                // with large text or the keyboard up: going to the day again
+                // would only throw the page up and back.
+                let isOnPage: Bool = after.map { (minY: Double) -> Bool in minY >= 0 && minY <= containerHeight } ?? false
+                isLaidOut = after != before || (hasMoved && isOnPage)
             }
         }
     }
@@ -531,6 +537,7 @@ struct ChapterReadPage: View {
             .onScrollPhaseChange { (_: ScrollPhase, phase: ScrollPhase) in
                 if phase == .tracking || phase == .interacting { dayJump?.cancel() }
             }
+            .onDisappear { dayJump?.cancel() }
             .ignoresSafeArea(.container, edges: .top)
             .safeAreaInset(edge: .bottom) {
                 ChapterReadScrollAwareWriteDayBar(
