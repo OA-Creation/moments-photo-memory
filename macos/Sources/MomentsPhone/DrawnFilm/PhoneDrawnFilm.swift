@@ -17,7 +17,7 @@ struct PhoneDrawnFilmButton: View {
                 .fullScreenCover(isPresented: $isOpen, onDismiss: {
                     settingsHandoff.consumeOnDismiss { onOpenAISettings?() }
                 }) {
-                    PhoneDrawnFilmPage(page: page, title: title, quotes: DrawnFilmWords.quotes(from: chapter)) {
+                    PhoneDrawnFilmPage(page: page, title: title, quotes: DrawnFilmWords.quotes(from: chapter, isShared: DrawnFilmWorkshop.isCertainlyShared(chapter.id, sharing: SharingController.current))) {
                         settingsHandoff.requestOpen { isOpen = false }
                     }
                 }

@@ -18,7 +18,7 @@ struct MacDrawnFilmButton: View {
         .accessibilityIdentifier("drawnFilm.button")
         .sheet(isPresented: $isOpen) {
             if let page = DrawnFilmDesk.shared.page(for: trip.id) {
-                MacDrawnFilmSheet(page: page, title: title, quotes: DrawnFilmWords.quotes(from: trip))
+                MacDrawnFilmSheet(page: page, title: title, quotes: DrawnFilmWords.quotes(from: trip, isShared: DrawnFilmWorkshop.isCertainlyShared(trip.id, sharing: SharingController.current)))
             }
         }
     }

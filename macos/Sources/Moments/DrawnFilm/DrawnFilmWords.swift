@@ -117,11 +117,15 @@ enum DrawnFilmWords {
     }
 
     /// Up to four things the two people wrote in the chapter, shown while the
-    /// AI reads them. A memory still sealed for the reader is never among them.
-    static func quotes(from chapter: TimelineTrip) -> [String] {
+    /// AI reads them, so only what may be sent (`DrawnFilmPacket`): nothing
+    /// still sealed from either side, and the partner's words only while the
+    /// chapter is certainly shared.
+    static func quotes(from chapter: TimelineTrip, isShared: Bool) -> [String] {
         var quotes: [String] = []
         for photo in chapter.orderedItems where quotes.count < 4 {
-            for memory in photo.unmaskedMemories() where quotes.count < 4 {
+            let isSealed: Bool = photo.memories.contains(where: \.isSealedUntilBothWritten) && Set(photo.memories.map(\.isOwn)).count < 2
+            if isSealed { continue }
+            for memory in photo.unmaskedMemories() where quotes.count < 4 && (isShared || memory.isOwn) {
                 let words: String = memory.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !words.isEmpty { quotes.append(words) }
             }
