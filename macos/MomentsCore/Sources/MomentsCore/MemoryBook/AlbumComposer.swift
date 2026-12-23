@@ -311,8 +311,12 @@ struct AlbumComposer {
         var places: [String] = []
         for place in section.photos.compactMap(\.placeName) where !place.isBlank && !places.contains(place) { places.append(place) }
         let head = layout.heading(input.strings.heading(for: section), subtitle: subtitles[section.id], places: places)
-        guard section.id == input.document.days.first(where: isPrinted)?.id, let preface = preface() else { return head }
+        guard let preface = preface(above: section) else { return head }
         return layout.under(preface, [head])
+    }
+
+    private func preface(above section: MemoryBookDay) -> Block? {
+        section.id == input.document.days.first(where: isPrinted)?.id ? preface() : nil
     }
 
     // MARK: A day's own words
@@ -331,8 +335,9 @@ struct AlbumComposer {
     private func opening(_ section: MemoryBookDay) -> Block? {
         let head = heading(section), notes = noteBlocks(section)
         guard !notes.isEmpty else { return head }
-        let all = layout.under(head, notes)
-        return all.height <= m.contentHeight * 0.35 ? all : nil
+        // The chapter's words above it do not count against the day's own.
+        let all = layout.under(head, notes), above = preface(above: section).map { $0.height + 22 * layout.unit } ?? 0
+        return all.height - above <= m.contentHeight * 0.35 ? all : nil
     }
 
     /// A page of the day's own words.
