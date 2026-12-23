@@ -17,6 +17,9 @@ final class OwnZonePlaceEngineTests: XCTestCase {
     private var folder: URL!
     private var container: ModelContainer!
     private var memory: Memory!
+    /// What was saved since the last pass. The app tells the engine; without
+    /// it the engine goes by the library it read before.
+    private var saved = SyncLocalChanges()
 
     override func setUp() async throws {
         folder = FileManager.default.temporaryDirectory
@@ -62,7 +65,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
 
     private func pass(_ engine: CloudSyncEngine) async {
         clock.withLock { $0 = $0.addingTimeInterval(20) }
-        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+        await reconcile(engine)
         _ = await engine.syncNow()
     }
 
@@ -70,6 +73,12 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         memory.text = text
         memory.updatedAt = t0.addingTimeInterval(seconds)
         try container.mainContext.save()
+        saved.saved.insert(memory.persistentModelID)
+    }
+
+    private func reconcile(_ engine: CloudSyncEngine) async {
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-shared"]), localChanges: saved)
+        saved = SyncLocalChanges()
     }
 
     private func sharedWords(_ fake: FakeCloudSyncBackend) -> [String] {
@@ -120,7 +129,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         let engine = try await settledEngine(fake)
         _ = await engine.syncNow(readZone: true)
         try write("later", at: 60)
-        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+        await reconcile(engine)
         _ = await engine.syncNow()
         XCTAssertEqual(sharedWords(fake), ["first"], "read less than fifteen seconds ago")
         let waiting = await engine.awaitsOwnZoneRead
@@ -167,7 +176,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
         let engine = try await settledEngine(fake)
         try write("between", at: 60)
-        _ = await engine.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+        await reconcile(engine)
         await engine.testMarkZoneComplete(for: .own)
         let batch = await engine.testBuildOutgoingRecords(for: .shared)
         XCTAssertFalse(batch.saves.contains { $0.recordType == "Memory" })
@@ -181,7 +190,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
         let first = try await settledEngine(fake)
         try write("before quitting", at: 60)
-        _ = await first.reconcile(sharingScope: .selectedTrips(["t-shared"]))
+        await reconcile(first)
         await first.stop()
 
         let second = try await makeEngine(fake)

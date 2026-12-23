@@ -44,6 +44,15 @@ extension CloudSyncEngine {
         return shared.ownZoneUnreadInPass?() == true
     }
 
+    /// CloudKit's engine asks for a batch only when it was told of a change,
+    /// and it is not told of one that waits. The own zone has been read by now,
+    /// so what waited for it is told before the pass sends.
+    func registerWhatTheReadLetGo() {
+        guard let sharedSlot, sharedSlot.coordinator.ownZone != nil,
+              !sharedSlot.coordinator.pending.isEmpty, !awaitsOwnZoneRead else { return }
+        mirrorPendingIntoEngine(for: sharedSlot)
+    }
+
     func beginOwnZonePass() {
         ownZoneRead.readsAtPassStart = slots.first { $0.kind == .own }?.coordinator.completedReads
     }
