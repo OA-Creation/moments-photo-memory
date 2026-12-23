@@ -1993,6 +1993,28 @@
         }
       }
     },
+    "Earlier Way to Make Films…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Früherer Weg zum Film …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Earlier Way to Make Films…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旧的做法…"
+          }
+        }
+      }
+    },
     "End Slideshow" : {
       "localizations" : {
         "de" : {

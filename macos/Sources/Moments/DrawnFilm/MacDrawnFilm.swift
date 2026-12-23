@@ -1,0 +1,204 @@
+import AppKit
+import MomentsCore
+import SwiftUI
+
+/// The chapter page's "Film" button and the sheet behind it.
+struct MacDrawnFilmButton: View {
+    let trip: TimelineTrip
+    let title: String
+    @State private var isOpen = false
+
+    var body: some View {
+        Button {
+            isOpen = true
+        } label: {
+            Label(String(localized: "Film"), systemImage: "play.rectangle")
+        }
+        .help(String(localized: "Make this chapter into a short animated film"))
+        .accessibilityIdentifier("drawnFilm.button")
+        .sheet(isPresented: $isOpen) {
+            if let page = DrawnFilmDesk.shared.page(for: trip.id) {
+                MacDrawnFilmSheet(page: page, title: title, quotes: DrawnFilmWords.quotes(from: trip))
+            }
+        }
+    }
+
+    /// The way over the relay, from the "More" menu: its next panel, or its
+    /// Settings section while this Mac is not linked to a relay.
+    static func openRelayFilm(for chapterID: String, panel: Binding<FilmPanel?>, openSettings: () -> Void) {
+        let director = FilmDirector.shared
+        if director.studio.link != nil {
+            panel.wrappedValue = FilmToolbarButton.nextPanel(stage: director.stage(for: chapterID), director: director)
+        } else {
+            SettingsJump.request(SettingsJump.film)
+            openSettings()
+        }
+    }
+}
+
+/// One tap to start, watch while it is drawn, say a sentence to change it,
+/// pick a look, save the video (the approved prototype, Mac side).
+struct MacDrawnFilmSheet: View {
+    let page: DrawnFilmPage
+    let title: String
+    let quotes: [String]
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var size = CGSize(width: 860, height: 540)
+    @State private var saveAnchor = MacDrawnFilmAnchor.Box()
+
+    var body: some View {
+        Group {
+            if page.screen != nil { film } else { ask }
+        }
+        .onAppear { page.appear(reduceMotion: reduceMotion) }
+        .onDisappear { page.leave() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in page.comeBack() }
+        .onChange(of: page.status) { (old: DrawnFilmStatus, new: DrawnFilmStatus) in
+            page.follow(from: old, to: new, reduceMotion: reduceMotion)
+        }
+    }
+
+    // MARK: Before the first film
+
+    private var ask: some View {
+        let obstacle: (title: String, text: String)? = page.offer.flatMap { DrawnFilmWords.obstacle($0.readiness) }
+        return PaperSheet(obstacle?.title ?? DrawnFilmWords.askTitle(title)) {
+            if let obstacle {
+                Text(verbatim: obstacle.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("drawnFilm.obstacle")
+            } else if let offer = page.offer {
+                VStack(alignment: .leading, spacing: 12) {
+                    if page.justConnected {
+                        PaperStatus(.done, String(localized: "Connected. You won't need to do this again.", table: "Review"))
+                    }
+                    DrawnFilmAskRows(offer: offer)
+                }
+            } else {
+                WaitingIndicator().frame(maxWidth: .infinity)
+            }
+        } footer: {
+            Button(String(localized: "Cancel")) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("drawnFilm.close")
+            if let offer = page.offer {
+                if offer.readiness == .ready {
+                    Button(String(localized: "Start Drawing", table: "Review")) { page.start() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .accessibilityIdentifier("drawnFilm.start")
+                } else if offer.readiness != .nothingToDraw {
+                    Button(String(localized: "Open Settings…")) { openAISettings() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .accessibilityIdentifier("drawnFilm.settings")
+                }
+            }
+        }
+        .frame(width: 560)
+        .fixedSize(horizontal: false, vertical: true)
+        .task { await page.ask() }
+        // Back from the Settings window, with an AI connected or not.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            Task { await page.ask() }
+        }
+    }
+
+    // MARK: The film
+
+    private var film: some View {
+        PaperSheet(title) {
+            HStack(alignment: .top, spacing: 20) {
+                VStack(spacing: 8) {
+                    DrawnFilmStage(page: page, quotes: quotes, corner: PaperRadius.group)
+                    DrawnFilmControls(page: page)
+                    DrawnFilmStrip(page: page)
+                }
+                .layoutPriority(1)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        DrawnFilmWish(page: page)
+                        Text("Look", tableName: "Review")
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        DrawnFilmStyles(page: page)
+                    }
+                }
+                .frame(width: 300)
+            }
+        } footer: {
+            if let screen = page.screen {
+                DrawnFilmLine(page: page)
+                Spacer(minLength: 12)
+                if screen.canStop {
+                    Button(String(localized: "Stop")) { page.stop() }
+                        .accessibilityIdentifier("drawnFilm.stop")
+                }
+                if screen.offersSettings {
+                    Button(String(localized: "Open Settings…")) { openAISettings() }
+                        .accessibilityIdentifier("drawnFilm.settings")
+                }
+                if screen.canResume {
+                    Button(String(localized: "Go On Drawing", table: "Review")) { page.resume() }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("drawnFilm.resume")
+                }
+                if screen.canSave {
+                    Button(DrawnFilmWords.save(page.saving)) { save() }
+                        .disabled(page.isSaving)
+                        .background { MacDrawnFilmAnchor(box: saveAnchor) }
+                        .accessibilityIdentifier("drawnFilm.save")
+                }
+            }
+            Button(String(localized: "Close")) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("drawnFilm.close")
+        }
+        .frame(width: size.width, height: size.height)
+        .onAppear { size = Self.roomInWindow() }
+    }
+
+    /// As large as the prototype where the window has the room, and never
+    /// larger than a 900 × 600 window can hold.
+    private static func roomInWindow() -> CGSize {
+        let window: CGSize = NSApp.mainWindow?.contentLayoutRect.size ?? CGSize(width: 900, height: 600)
+        return CGSize(width: min(max(window.width - 40, 860), 1060), height: min(max(window.height - 40, 520), 660))
+    }
+
+    private func openAISettings() {
+        SettingsJump.request(SettingsJump.ai)
+        openSettings()
+    }
+
+    /// The system's share menu: a folder, AirDrop, Messages…
+    private func save() {
+        Task {
+            await page.save { (file: URL) in
+                guard page.isShowing else { return nil }
+                FilmVideoSaver.share(file, title: title, from: saveAnchor.view)
+                return nil
+            }
+        }
+    }
+}
+
+/// Where the share menu opens from.
+private struct MacDrawnFilmAnchor: NSViewRepresentable {
+    @MainActor
+    final class Box {
+        weak var view: NSView?
+    }
+
+    let box: Box
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        box.view = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) { box.view = view }
+}
