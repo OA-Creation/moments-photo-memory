@@ -2994,6 +2994,16 @@ public final class SyncCoordinator {
         savesInFlight.removeValue(forKey: change.key)
         discardPending(change.key)
         state.removeBase(change.key)
+        if space != .own, otherZonesHold?(change.key) == true, local.record(for: change.key) != nil {
+            // As when a fetch says so (``fetchedDeletion(type:recordName:)``):
+            // taken out of this zone, it is not deleted from the library.
+            // Gone from the own zone, it was: that zone holds the library.
+            sharedKeys?.remove(change.key)
+            droppedDuringFetch.insert(change.key)
+            if heldBackKeys.insert(change.key).inserted { heldBackDirty = true }
+            onDropped?(change.key)
+            return
+        }
         let left = local.applyDeletion(change.key)
         noteTakenOutByTheZone(left)
         if left.contains(change.key) || local.record(for: change.key) == nil {
@@ -3113,6 +3123,8 @@ public final class SyncCoordinator {
         removalWriter?.recordServerLearned(server)
         if isIgnored(key) { return nil }
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }
+        // In the zone again: a late save's drop no longer holds.
+        droppedDuringFetch.remove(key)
         let removingFromShare = ownerShare && exitedSaves[key] == nil && pending.pending(key)?.operation == .delete
             && sharedKeys?.contains(key) == false
         if settleExit(server) || removingFromShare {

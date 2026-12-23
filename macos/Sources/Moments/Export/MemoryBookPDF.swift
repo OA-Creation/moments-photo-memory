@@ -147,6 +147,67 @@ enum MemoryBookPDF {
         case couldNotCreate
     }
 
+    /// Takes a PDF's bytes to the disk and remembers the first error. Core
+    /// Graphics writing to a URL itself says nothing when the disk is full,
+    /// and half a file would then replace the person's older one.
+    final class PDFFile {
+        /// Tests fail a write after this many bytes, as a full disk does.
+        @TaskLocal static var byteLimit: Int?
+
+        private(set) var failure: POSIXError?
+        private var stream: UnsafeMutablePointer<FILE>?
+        private var room: Int
+
+        init(_ url: URL) throws {
+            room = Self.byteLimit ?? .max
+            stream = fopen(url.path(percentEncoded: false), "wb")
+            if stream == nil { throw Self.lastError() }
+        }
+
+        deinit {
+            if let stream { fclose(stream) }
+        }
+
+        func consumer() -> CGDataConsumer? {
+            var callbacks = CGDataConsumerCallbacks(
+                putBytes: { info, bytes, count in
+                    guard let info else { return 0 }
+                    Unmanaged<PDFFile>.fromOpaque(info).takeUnretainedValue().put(bytes, count)
+                    return count
+                },
+                releaseConsumer: { info in
+                    if let info { Unmanaged<PDFFile>.fromOpaque(info).release() }
+                }
+            )
+            let info = Unmanaged.passRetained(self)
+            guard let consumer = CGDataConsumer(info: info.toOpaque(), cbks: &callbacks) else {
+                info.release()
+                return nil
+            }
+            return consumer
+        }
+
+        private func put(_ bytes: UnsafeRawPointer, _ count: Int) {
+            guard failure == nil, let stream else { return }
+            guard count <= room else { return failure = POSIXError(.ENOSPC) }
+            room -= count
+            if fwrite(bytes, 1, count, stream) < count { failure = Self.lastError() }
+        }
+
+        /// Everything is on the disk, or this throws.
+        func finish() throws {
+            guard let stream else { return }
+            if failure == nil, fflush(stream) != 0 { failure = Self.lastError() }
+            // Some volumes have no fsync; that is not a failed write.
+            if failure == nil, fsync(fileno(stream)) != 0, ![EINVAL, ENOTSUP, EOPNOTSUPP].contains(errno) { failure = Self.lastError() }
+            self.stream = nil
+            if fclose(stream) != 0, failure == nil { failure = Self.lastError() }
+            if let failure { throw failure }
+        }
+
+        private static func lastError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
     /// Writes the pages to `url`, one page at a time so a big chapter never
     /// holds all its photos at once. `image` gives the prepared photo for
     /// a photo piece (see `MemoryBookImages.forPDF`), keyed by its place on the page; `page` is called after each
@@ -154,6 +215,7 @@ enum MemoryBookPDF {
     /// each cropped photo after it is anchored on its faces, or by
     /// `insideFocus` when a test gives one (a nil answer means the middle).
     /// Only the crop uses these: they are not written anywhere.
+    /// Throws when any byte did not reach the disk.
     static func write(
         _ pages: [MemoryBookPage],
         title: String,
@@ -166,7 +228,8 @@ enum MemoryBookPDF {
         page: (Int) async throws -> Void
     ) async throws {
         var mediaBox = CGRect(x: 0, y: 0, width: metrics.pageWidth, height: metrics.pageHeight)
-        guard let context = CGContext(url as CFURL, mediaBox: &mediaBox, [
+        let file = try PDFFile(url)
+        guard let consumer = file.consumer(), let context = CGContext(consumer: consumer, mediaBox: &mediaBox, [
             kCGPDFContextCreator: "Moments",
             kCGPDFContextTitle: title,
         ] as CFDictionary) else { throw Failure.couldNotCreate }
@@ -204,10 +267,12 @@ enum MemoryBookPDF {
                 context.restoreGState()
                 context.endPDFPage()
             }
+            if let failure = file.failure { throw failure }
             try await page(index)
         }
         context.closePDF()
         closed = true
+        try file.finish()
     }
 
     /// One page into a context whose origin is the page's top left.
