@@ -1,3 +1,4 @@
+// not-high-risk: what the pages ask of the maker; keeps nothing
 import Foundation
 #if canImport(CoreGraphics)
 import CoreGraphics

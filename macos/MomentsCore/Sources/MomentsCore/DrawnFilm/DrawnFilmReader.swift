@@ -1,3 +1,4 @@
+// not-high-risk: takes an answer apart; keeps nothing
 import Foundation
 
 /// Takes an AI's answer apart while it is still arriving. The answer is one

@@ -1,3 +1,4 @@
+// high-risk: stored data: the list a saved film is read back from
 import Foundation
 
 /// A chapter film the device draws itself: an AI writes how to draw each

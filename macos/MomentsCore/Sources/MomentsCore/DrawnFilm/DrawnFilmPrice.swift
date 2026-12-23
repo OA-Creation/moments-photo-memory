@@ -1,3 +1,4 @@
+// not-high-risk: a guess at the cost; keeps nothing
 import Foundation
 
 /// What a film is likely to cost at the person's AI. Only Anthropic's own
