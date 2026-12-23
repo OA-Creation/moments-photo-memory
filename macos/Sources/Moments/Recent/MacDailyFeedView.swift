@@ -45,7 +45,7 @@ struct MacDailyFeedView: View {
                         MacDailyMomentCard(
                             item: card, photoSize: MacDailyPhotoLayout.size(isNarrow: isNarrow), glossary: glossary, locale: locale,
                             onToggleLike: { _ = MacDailyFeedActions.toggleLike(momentID: card.id, in: modelContext) },
-                            onSubmitReply: { _ = MacDailyFeedActions.addReply(momentID: card.id, text: $0, myName: myName, in: modelContext) },
+                            onSubmitReply: { MacDailyFeedActions.addReply(momentID: card.id, text: $0, myName: myName, in: modelContext) != nil },
                             onPromote: { promotingCard = card },
                             onOpenChapter: onOpenChapter
                         )
@@ -135,7 +135,7 @@ private struct MacDailyMomentCard: View {
     let glossary: TranslationGlossary
     let locale: Locale
     let onToggleLike: () -> Void
-    let onSubmitReply: (String) -> Void
+    let onSubmitReply: (String) -> Bool
     let onPromote: () -> Void
     let onOpenChapter: (String) -> Void
 
@@ -269,11 +269,12 @@ private struct MacDailyMomentCard: View {
 /// The reply line of a card. Words that are not sent yet are kept.
 private struct MacDailyReplyField: View {
     let momentID: String
-    let onSubmit: (String) -> Void
+    /// False when it could not be sent: the words stay in the field.
+    let onSubmit: (String) -> Bool
     @State private var draft: String
     @State private var keeper: DailyReplyDraftKeeper
 
-    init(momentID: String, store: any DecisionStore = LibraryDecisions.shared, onSubmit: @escaping (String) -> Void) {
+    init(momentID: String, store: any DecisionStore = LibraryDecisions.shared, onSubmit: @escaping (String) -> Bool) {
         self.momentID = momentID
         self.onSubmit = onSubmit
         _draft = State(initialValue: DailyReplyDraftKeeper.words(for: momentID, in: store))
@@ -297,8 +298,7 @@ private struct MacDailyReplyField: View {
 
     private func submit() {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        onSubmit(trimmed)
+        guard !trimmed.isEmpty, onSubmit(trimmed) else { return }
         keeper.finish(sent: draft)
         draft = ""
     }

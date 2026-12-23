@@ -57,7 +57,8 @@ final class PhoneDailyStoreFeedTests: XCTestCase {
         sending.keep("Synthetic reply")
         XCTAssertNil(store.object(forKey: DailyReplyDraftKeeper.key(momentID: first)))
         // The next reply in the same field is kept again, even the same words.
-        sending.keep("")
+        sending.changed(to: "")
+        sending.changed(to: "Synthetic reply")
         sending.keep("Synthetic reply")
         XCTAssertEqual(DailyReplyDraftKeeper.words(for: first, in: store), "Synthetic reply")
         sending.keep(" ")
@@ -67,7 +68,8 @@ final class PhoneDailyStoreFeedTests: XCTestCase {
         let untouched = DailyReplyDraftKeeper(store: store, momentID: second)
         DailyReplyDraftKeeper(store: store, momentID: second).keep("Synthetic words")
         untouched.keep("")
-        XCTAssertEqual(DailyReplyDraftKeeper.words(for: second, in: store), "Synthetic words")
+        untouched.finish(sent: "Synthetic short reply")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: second, in: store), "Synthetic words", "Sending in one window keeps the other's words")
     }
 
     /// "Only you can see this" is said only when every own post, also a

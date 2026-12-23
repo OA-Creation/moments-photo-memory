@@ -234,7 +234,13 @@ enum MacDailyFeedActions {
             text: trimmed, createdAt: now, updatedAt: now
         )
         context.insert(reply)
-        return context.saveOrReport() ? reply : nil
+        guard context.saveOrReport() else {
+            // The words stay in the field to send again; left here, a later
+            // save would send them a second time.
+            context.delete(reply)
+            return nil
+        }
+        return reply
     }
 
     @discardableResult

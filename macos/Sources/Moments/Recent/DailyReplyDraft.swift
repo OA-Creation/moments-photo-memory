@@ -28,6 +28,11 @@ final class DailyReplyDraftKeeper {
         store.string(forKey: key(momentID: momentID)) ?? ""
     }
 
+    /// Any change after sending starts a new reply, even with the same words.
+    func changed(to words: String) {
+        if words != sent { sent = nil }
+    }
+
     func keep(_ words: String) {
         guard words != sent else { return }
         sent = nil
@@ -37,7 +42,9 @@ final class DailyReplyDraftKeeper {
 
     func finish(sent words: String) {
         sent = words
-        write("")
+        // Another window may have kept words of its own for this moment.
+        if (store.string(forKey: key) ?? "") == last { write("") }
+        last = ""
     }
 
     /// An empty reply leaves nothing behind.
@@ -59,6 +66,7 @@ extension View {
             guard !Task.isCancelled else { return }
             keeper.keep(words)
         }
+        .onChange(of: words) { _, words in keeper.changed(to: words) }
         .onDisappear { keeper.keep(words) }
     }
 }

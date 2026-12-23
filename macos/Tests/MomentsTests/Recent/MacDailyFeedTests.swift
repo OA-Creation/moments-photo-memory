@@ -26,7 +26,8 @@ final class MacDailyFeedTests: XCTestCase {
         sending.keep("Synthetic reply")
         XCTAssertNil(store.object(forKey: DailyReplyDraftKeeper.key(momentID: first)))
         // The next reply in the same field is kept again, even the same words.
-        sending.keep("")
+        sending.changed(to: "")
+        sending.changed(to: "Synthetic reply")
         sending.keep("Synthetic reply")
         XCTAssertEqual(DailyReplyDraftKeeper.words(for: first, in: store), "Synthetic reply")
         sending.keep(" ")
@@ -36,7 +37,25 @@ final class MacDailyFeedTests: XCTestCase {
         let untouched = DailyReplyDraftKeeper(store: store, momentID: second)
         DailyReplyDraftKeeper(store: store, momentID: second).keep("Synthetic words")
         untouched.keep("")
-        XCTAssertEqual(DailyReplyDraftKeeper.words(for: second, in: store), "Synthetic words")
+        untouched.finish(sent: "Synthetic short reply")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: second, in: store), "Synthetic words", "Sending in one window keeps the other's words")
+    }
+
+    /// A reply that could not be saved is not sent later by itself: its words
+    /// stay in the field, and sending again sends them once.
+    func testAReplyThatCannotBeSavedIsSentOnlyOnceWhenTriedAgain() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        context.insert(DailyMoment(id: "synthetic-moment", circleID: SyncModelCoding.coupleCircleID, authorAccountID: MomentsAccount.localID, authorDisplayName: "Synthetic"))
+        try context.save()
+        SaveProblems.guard.injectFailure = { _ in CocoaError(.fileWriteUnknown) }
+        defer { SaveProblems.guard.injectFailure = nil }
+        XCTAssertNil(MacDailyFeedActions.addReply(momentID: "synthetic-moment", text: "Synthetic reply", myName: "", in: context, dailyCirclesEnabled: true))
+        SaveProblems.guard.injectFailure = nil
+        XCTAssertTrue(context.saveOrReport())
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DailyReply>()), 0)
+        XCTAssertNotNil(MacDailyFeedActions.addReply(momentID: "synthetic-moment", text: "Synthetic reply", myName: "", in: context, dailyCirclesEnabled: true))
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DailyReply>()), 1)
     }
 
     func testDailyFeedPolicyRespectsFlagAndSinglePersonRules() {
