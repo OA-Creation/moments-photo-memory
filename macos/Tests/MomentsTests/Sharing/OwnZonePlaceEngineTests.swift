@@ -168,4 +168,74 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         XCTAssertEqual(left, 0)
         await second.stop()
     }
+
+    /// On the invited person's devices each zone has an engine of its own.
+    /// The own zone's engine reads because the shared zone waits, and only
+    /// then do the words go; when it cannot be read, a next pass is asked for.
+    func testTheInvitedPersonsTwoEnginesWaitForEachOther() async throws {
+        let host = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_synthetic-owner")
+        var trip = SyncRecord(type: .trip, id: "t-shared")
+        trip["name"] = .string("Shared")
+        trip["updatedAt"] = .date(t0)
+        trip[SyncSchema.idField] = .string("t-shared")
+        trip[SyncSchema.formatField] = .int(1)
+        let tripRecord = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: trip, space: .shared, recordName: SyncRecordName.make(type: .trip, id: "t-shared"),
+            zoneID: host, systemFields: nil, assetFile: { _ in nil }))
+        let sharedFake = FakeCloudSyncBackend(initialZones: [host], initialRecords: [tripRecord])
+        let ownFake = FakeCloudSyncBackend(initialZones: [ownZone])
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-partner", partnerAccountID: "_synthetic-owner")
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "previews"))
+        let shared = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: host, stateFolder: folder.appending(path: "p-shared"), isPartner: true)],
+            accounts: accounts, previews: previews)
+        let own = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [.init(space: .own, zoneID: ownZone, stateFolder: folder.appending(path: "p-own"), isPartner: true,
+                          recordNameKey: Data(repeating: 0x44, count: 32))],
+            accounts: accounts, previews: previews)
+        let board = PlaceBoard()
+        let clock = self.clock
+        for (engine, fake) in [(shared, sharedFake), (own, ownFake)] {
+            await engine.setPlaceBoard(board)
+            await engine.testAttachFakeSyncBackend(fake)
+            await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+            await engine.start()
+        }
+        await shared.testApplyFetched(modifications: [tripRecord])
+
+        func pass() async {
+            clock.withLock { $0 = $0.addingTimeInterval(20) }
+            _ = await shared.reconcile(sharingScope: nil)
+            _ = await own.reconcile(sharingScope: nil, isPartner: true, partnerOthersTrips: ["t-shared"], sharedZoneReady: true)
+            board.beginPass()
+            _ = await own.syncNow()
+            _ = await shared.syncNow()
+            board.endPass()
+            await shared.scheduleOwnZoneRead()
+        }
+        func words() -> [String] {
+            sharedFake.records(in: host).filter { $0.recordType == "Memory" }.compactMap { $0["text"] as? String }
+        }
+        for _ in 0..<6 { await pass() }
+        XCTAssertEqual(words(), ["first"])
+
+        await own.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: { _, _ in CKError(.networkUnavailable) })
+        try write("offline", at: 60)
+        for _ in 0..<2 { await pass() }
+        XCTAssertEqual(words(), ["first"])
+        XCTAssertTrue(board.shareAwaitsRead)
+        let timed = await shared.testOwnZoneReadIsScheduled()
+        let ownTimed = await own.testOwnZoneReadIsScheduled()
+        XCTAssertTrue(timed)
+        XCTAssertFalse(ownTimed, "only one of the two asks for the next pass")
+
+        await own.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+        clock.withLock { $0 = $0.addingTimeInterval(900) }
+        for _ in 0..<3 { await pass() }
+        XCTAssertEqual(words(), ["offline"])
+        await shared.stop()
+        await own.stop()
+    }
 }

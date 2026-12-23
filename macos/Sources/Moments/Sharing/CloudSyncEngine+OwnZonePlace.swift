@@ -9,12 +9,16 @@ final class OwnZoneReadState {
     var readsAtPassStart: Int?
     var task: Task<Void, Never>?
     var tries = 0
+    /// On the invited person's devices, where each zone has its own engine:
+    /// what the two tell each other. The pass over both is then kept there.
+    var board: PlaceBoard?
 }
 
 extension CloudSyncEngine {
     /// Where this person's photo is, their own zone says: the shared zone's
-    /// changes to it wait for that answer. Only where one engine runs both
-    /// zones; on the invited person's devices each has an engine of its own.
+    /// changes to it wait for that answer. Where one engine runs both
+    /// zones they ask each other; on the invited person's devices each has an
+    /// engine of its own, and they ask through ``setPlaceBoard(_:)``.
     ///
     /// An engine without a database (`live` false) runs only in tests. Most of
     /// those look at one zone's queue by itself, so there the zones are joined
@@ -40,8 +44,22 @@ extension CloudSyncEngine {
     /// CloudKit's engine asks the server nothing without a push, so a pass with
     /// something to share reads the zones itself (``readZoneDirectly()``).
     var awaitsOwnZoneRead: Bool {
+        // The own zone's engine reads for the shared zone in the other one.
+        if let board = ownZoneRead.board, sharedSlot == nil { return board.shareAwaitsRead }
         guard let shared = sharedSlot?.coordinator, !shared.pending.isEmpty else { return false }
         return shared.ownZoneUnreadInPass?() == true
+    }
+
+    /// Joins this engine's zone to the one in the invited person's other engine.
+    func setPlaceBoard(_ board: PlaceBoard) {
+        ownZoneRead.board = board
+        attachToPlaceBoard()
+    }
+
+    func attachToPlaceBoard() {
+        guard let board = ownZoneRead.board else { return }
+        for slot in slots { board.attach(slot.coordinator) }
+        if let shared = sharedSlot?.coordinator { board.noteShare(waits: !shared.pending.isEmpty) }
     }
 
     func beginOwnZonePass() {
@@ -58,13 +76,16 @@ extension CloudSyncEngine {
     /// pass follows: soon at first, at most every fifteen minutes later. Until
     /// then the changes stay queued here and count as not sent yet.
     func scheduleOwnZoneRead() {
-        guard awaitsOwnZoneRead, !forgotten, let own = slots.first(where: { $0.kind == .own }) else {
+        if let shared = sharedSlot?.coordinator { ownZoneRead.board?.noteShare(waits: !shared.pending.isEmpty) }
+        // Of two engines, the one with the shared zone asks for the next pass.
+        guard awaitsOwnZoneRead, !forgotten, ownZoneRead.board == nil || sharedSlot != nil else {
             cancelOwnZoneRead()
             return
         }
         guard ownZoneRead.task == nil else { return }
         let now = directReadNow()
-        let gate = max(own.directReadGate.notBefore, directReadSharedGate.notBefore).timeIntervalSince(now)
+        let own = slots.first { $0.kind == .own }?.directReadGate.notBefore ?? .distantPast
+        let gate = max(own, directReadSharedGate.notBefore).timeIntervalSince(now)
         let delay = max(min(900, 5 * pow(3, Double(min(ownZoneRead.tries, 6)))), min(900, gate) + 0.5)
         ownZoneRead.task = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))

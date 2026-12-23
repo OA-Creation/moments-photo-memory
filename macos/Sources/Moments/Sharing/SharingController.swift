@@ -356,6 +356,9 @@ final class SharingController {
     /// partner engines (`sharedCloudDatabase` + `privateCloudDatabase`) still
     /// honor cross-zone holds.
     @ObservationIgnored private let zoneMembership = OSAllocatedUnfairLock<[SyncSpace: Set<SyncRecordKey>]>(initialState: [:])
+    /// Joins the invited person's two engines: their own zone says where their
+    /// photos are. Made anew with the engines; nil when one engine has both zones.
+    @ObservationIgnored private var placeBoard: PlaceBoard?
     /// What the own zone dropped, for the shared zone's engine to tell a real
     /// deletion from this Mac's own.
     @ObservationIgnored private let ownZoneDrops = OSAllocatedUnfairLock<Set<SyncRecordKey>>(initialState: [])
@@ -3552,6 +3555,8 @@ final class SharingController {
 
         self.privateEngine = newPrivate
         self.sharedEngine = newShared
+        let runsBothZones = isPartnerRole && ownZoneKey != nil && newPrivate != nil && newShared != nil
+        placeBoard = runsBothZones && OwnZonePlaceFlag.isEnabled() ? PlaceBoard() : nil
         invalidateInboxVerification()
         requestInboxVerification()
         self.engineContextIDs = Set([newPrivate?.contextID, newShared?.contextID].compactMap { $0 })
@@ -3591,6 +3596,7 @@ final class SharingController {
                 }
             }
             await eng.setOwnZoneDrops(ownZoneDrops)
+            if let placeBoard { await eng.setPlaceBoard(placeBoard) }
             await eng.setZoneMembershipHandler { space, keys in membership.withLock { $0[space] = keys } }
         }
     }
@@ -4074,16 +4080,25 @@ final class SharingController {
             self.readZoneOnNextPass = false
             let previous = runningSync
             syncPassesStarted += 1
+            let board = self.placeBoard
             let pass = Task {
                 await previous?.value
                 var ranAny = false
-                if let shared = capturedShared {
+                // With a board, the own zone is read before the shared zone sends.
+                board?.beginPass()
+                if board == nil, let shared = capturedShared {
                     if await shared.syncNow(readZone: readZone) { ranAny = true }
                 }
                 let privateFetchedBefore = await capturedPrivate?.fetchedBatchCount ?? 0
                 let ownDeletionsBefore = await capturedPrivate?.ownZoneDeletionCount ?? 0
                 if let priv = capturedPrivate {
                     if await priv.syncNow(readZone: readZone) { ranAny = true }
+                }
+                if let board {
+                    if let shared = capturedShared, await shared.syncNow(readZone: readZone) { ranAny = true }
+                    board.endPass()
+                    // What could not go asks for another pass.
+                    await capturedShared?.scheduleOwnZoneRead()
                 }
                 let privateFetchedAfter = await capturedPrivate?.fetchedBatchCount ?? 0
                 let ownDeletionsAfter = await capturedPrivate?.ownZoneDeletionCount ?? 0

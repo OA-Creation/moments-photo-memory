@@ -2,11 +2,12 @@
 import Foundation
 
 /// What the two zones of the invited person tell each other about where their
-/// photos are (``SyncCoordinator/join(shared:own:enabled:)``). Each zone runs
+/// photos are (``SyncCoordinator/ownZone``). Each zone runs
 /// in an engine of its own there, so neither may look into the other's state:
 /// both write here, and any thread may read.
 ///
-/// Memory only. Attaching a zone fills in its part.
+/// Memory only: attaching a zone fills in its part, and new engines get a new
+/// board, so that nothing an old one still writes counts.
 public final class PlaceBoard: @unchecked Sendable {
     private let lock = NSLock()
     private var versions: [SyncSpace: [SyncRecordKey: SyncRecord]] = [:]
@@ -17,18 +18,10 @@ public final class PlaceBoard: @unchecked Sendable {
 
     public init() {}
 
-    /// Joins one zone to the other one through this board, or parts them.
-    public func attach(_ coordinator: SyncCoordinator, enabled: Bool) {
+    /// Joins one zone to the other one through this board.
+    public func attach(_ coordinator: SyncCoordinator) {
         let space = coordinator.space
-        guard space == .shared || space == .own, coordinator.placeBoard !== self || !enabled else { return }
-        guard enabled else {
-            coordinator.placeBoard = nil
-            coordinator.state.onBaseChanged = nil
-            coordinator.ownZone = nil
-            coordinator.ownZoneUnreadInPass = nil
-            coordinator.sharedZoneVersion = nil
-            return
-        }
+        guard space == .shared || space == .own, coordinator.placeBoard !== self else { return }
         coordinator.placeBoard = self
         coordinator.state.onBaseChanged = { [weak self] key, record in self?.note(record, for: key, in: space) }
         var known: [SyncRecordKey: SyncRecord] = [:]
@@ -44,17 +37,6 @@ public final class PlaceBoard: @unchecked Sendable {
                 knowsOnlyPart: { [weak self] in self?.lock.withLock { self?.knowsOnlyPart } ?? false }
             )
             coordinator.ownZoneUnreadInPass = { [weak self] in self?.isUnreadInPass ?? true }
-        }
-    }
-
-    /// The engines were replaced: what they wrote counts no more.
-    public func clear() {
-        lock.withLock {
-            versions = [:]
-            reads = 0
-            knowsOnlyPart = false
-            readsAtPassStart = nil
-            shareWaits = false
         }
     }
 

@@ -815,6 +815,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             ownZoneDrops: ownZoneDrops
         )
         Self.joinOwnPlaces(slots, pass: ownZoneRead, live: database != nil)
+        attachToPlaceBoard()
     }
 
     /// Convenience single-zone initializer preserved for tests and callers
