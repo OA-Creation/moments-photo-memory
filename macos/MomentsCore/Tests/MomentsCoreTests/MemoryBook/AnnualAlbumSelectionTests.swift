@@ -145,6 +145,8 @@ final class AnnualAlbumSelectionTests: XCTestCase {
     func testOneDayGivesTwoPhotosBeforeOtherDaysAreAsked() {
         let result = june([14, 14, 14, 14, 15, 21, 28])
         XCTAssertEqual(numbers(result.picks(month: 6)), [0, 1, 4, 5, 6])
+        XCTAssertEqual(result.ranks["p0"], 0)
+        XCTAssertEqual(result.ranks["p6"], 6)
         // Printed in the order of the days, whatever their rank.
         XCTAssertEqual(june([28, 14, 21]).picks(month: 6), ["p1", "p2", "p0"])
     }
