@@ -60,6 +60,8 @@ DrawnFilm/DrawnFilmPage.swift
 DrawnFilm/DrawnFilmParts.swift
 DrawnFilm/DrawnFilmStandInPlayer.swift
 DrawnFilm/DrawnFilmWords.swift
+# DrawnFilm
+DrawnFilm/DrawnFilmGathering.swift
 
 # Export
 Export/MemoryBookCollector.swift
