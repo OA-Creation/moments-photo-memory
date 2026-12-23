@@ -13,8 +13,6 @@ final class OwnZoneReadState {
     /// On the invited person's devices, where each zone has its own engine:
     /// what the two tell each other. The pass over both is then kept there.
     var board: PlaceBoard?
-    /// `sentBatches` when `tries` last started from zero.
-    var sentBatches = 0
 }
 
 extension CloudSyncEngine {
@@ -114,7 +112,8 @@ extension CloudSyncEngine {
     ///
     /// A read alone does not start the waits over: what is still queued after
     /// it waits for something else, a full iCloud say, and asking every few
-    /// seconds would not end. Only an empty queue or a batch that went does.
+    /// seconds would not end. Only an empty queue does, or a send of which
+    /// iCloud took something: one it refused whole, being busy say, does not.
     func scheduleOwnZoneRead() {
         if let shared = sharedSlot?.coordinator { ownZoneRead.board?.noteShare(waits: !shared.pending.isEmpty) }
         // Of two engines, the one with the shared zone asks for the next pass.
@@ -122,10 +121,6 @@ extension CloudSyncEngine {
             let nothingLeft = sharedSlot?.coordinator.pending.isEmpty != false
             cancelOwnZoneRead(startingOver: nothingLeft || forgotten)
             return
-        }
-        if ownZoneRead.sentBatches != sentBatches {
-            ownZoneRead.sentBatches = sentBatches
-            ownZoneRead.tries = 0
         }
         guard ownZoneRead.task == nil else { return }
         let now = directReadNow()

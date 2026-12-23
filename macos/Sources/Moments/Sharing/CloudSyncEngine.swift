@@ -3069,6 +3069,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         for zoneID in answeredZones {
             slotsByZoneID[zoneID]?.troubles.iCloudAnswered(.send)
         }
+        if !answeredZones.isEmpty { ownZoneRead.tries = 0 }
         if !savedRecords.isEmpty, !failedRecordSaves.contains(where: { $0.error.code == .quotaExceeded }) {
             clearStorageHold()
         }
