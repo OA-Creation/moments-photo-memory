@@ -200,6 +200,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             didSet { if fetchBroughtShare { inboxGate?.invalidate() } }
         }
         var fetchedSinceStart = false
+        /// See ``noteReadSinceStart()``.
+        var wasReadSinceStart = false
         // A successful engine read supersedes a direct probe of this zone
         // even when it was empty and no record batch counter changed.
         var successfulReads: UInt64 = 0
@@ -3000,6 +3002,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // fetch never tricks a fresh Mac into pruning own previews.
             let zoneFetched = !slot.zoneFetchFailed && (slot.engineReadTheZone || slot.fetchedSinceStart)
             slot.coordinator.zoneIsComplete = zoneFetched
+            _ = slot.noteReadSinceStart()
             if zoneFetched {
                 // Only a zone the engine read in this fetch is known to exist.
                 // `fetchedSinceStart` alone says nothing about now: the zone
@@ -4361,11 +4364,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func finishIncrementalRead(for slot: ZoneSlot, applied: Bool, pages: Int) {
         slot.coordinator.zoneIsComplete = true
         zoneReadToTheEnd(for: slot, fromStart: false)
+        let isFirstRead: Bool = slot.noteReadSinceStart()
         slot.troubles.ended(.fetch)
         if applied || slot.coordinator.waitedForWholeZone {
             if applied { MomentsLog.notice(.sharing, "direct-read-applied", count: pages) }
             fetchFinished(for: slot)
             slot.status.lastSync = .now
+            publish(slot: slot)
+        } else if isFirstRead {
             publish(slot: slot)
         }
         publishIfTroubleChanged()
@@ -4636,8 +4642,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let formatsComplete = drainedAllPages && missing == 0
         let zoneListingComplete = formatsComplete && libraryMissing == 0 && !libraryOwesASave && slot.formats?.needsUpdate != true
         var clearedInitialFetch = false
+        var isFirstRead = false
         if zoneListingComplete {
             slot.coordinator.zoneIsComplete = true
+            isFirstRead = slot.noteReadSinceStart()
             if slot.status.isInitialFetch {
                 finishInitialFetchIfNeeded(for: slot)
                 clearedInitialFetch = true
@@ -4660,7 +4668,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if libraryMissing > 0 {
             MomentsLog.notice(.sharing, "direct-read-library-records-missing", count: libraryMissing)
         }
-        if clearedInitialFetch {
+        if clearedInitialFetch || isFirstRead {
             publish(slot: slot)
         }
         if slot.formats?.needsUpdate != true {
@@ -5345,6 +5353,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func testFinishEmptyIncrementalRead() {
         if let sharedSlot { finishIncrementalRead(for: sharedSlot, applied: false, pages: 0) }
+    }
+    func testFinishEmptyIncrementalRead(forZoneID id: CKRecordZone.ID) {
+        if let slot = slotsByZoneID[id] { finishIncrementalRead(for: slot, applied: false, pages: 0) }
     }
 
     func testAcknowledgePhoneSaves(_ records: [CKRecord]) async {
@@ -6065,6 +6076,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.announcesArrivals = canAnnounceSlot(slot) && slotHadState && !slot.status.catchingUp
             slot.coordinator.zoneIsComplete = false
             slot.fetchedSinceStart = false
+            slot.wasReadSinceStart = false
             slot.zoneSavedByEngine = false
             slot.ownZoneMissingRemotely = false
             slot.didEndShare = false
