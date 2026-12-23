@@ -61,9 +61,10 @@ public enum DrawnFilmBrief {
         return text + changeRules + (faults.isEmpty ? "\n如果都没问题，只回答两个字：可以。" : "")
     }
 
-    static func change(_ saying: String, done: [String], in film: DrawnFilm) -> String {
+    static func change(_ saying: String, done: [String], in film: DrawnFilm, trouble: String? = nil) -> String {
         let already: String = done.isEmpty ? "" : "这几段已经按这句话改好，不要再写：" + done.map { name($0, in: film) }.joined(separator: "、") + "。\n"
-        return "看了动画的人说：「\(saying)」\n请照这句话改。只改和这句话有关的段。\n" + already + changeRules
+        let why: String = trouble.map { "上一次改的不能用：\($0)\n" } ?? ""
+        return "看了动画的人说：「\(saying)」\n请照这句话改。只改和这句话有关的段。\n" + why + already + changeRules
     }
 
     private static let changeRules = """
@@ -161,7 +162,7 @@ public enum DrawnFilmBrief {
     //# shot {...}
     ```
 
-    - cast 里写共用的常量和函数。每段是一个函数体，参数是 t（全片时间，秒）和 u（这一段的进度 0 到 1），每次调用都要画完整的一帧。
+    - cast 里写共用的常量和函数。人物、东西和景都用 `function 名字(…) {…}` 写，不要写成 const 名字 = …，这样以后能单独改。每段是一个函数体，参数是 t（全片时间，秒）和 u（这一段的进度 0 到 1），每次调用都要画完整的一帧。
     - 第一段从 0 开始，每段的 start 等于上一段的 end。
     - 画面只由 t 决定：可以跳到任何一刻。不存状态，不用 Math.random、Date、document、window、fetch、定时器、import、eval。
     - 从上到下，后画的在上面。字和照片总是在最上层，所以别指望用图形盖住它们。

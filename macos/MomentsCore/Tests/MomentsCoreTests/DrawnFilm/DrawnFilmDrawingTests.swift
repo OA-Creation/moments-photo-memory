@@ -67,7 +67,7 @@ final class DrawnFilmDrawingTests: XCTestCase {
         XCTAssertNil(end)
         XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
         XCTAssertTrue(service.requests[1].model.contains("draw0();"))
-        XCTAssertTrue(service.requests[1].person.contains("请从 3 秒接着写"))
+        XCTAssertTrue(service.requests[1].person.contains("请从下一行接着写"))
     }
 
     /// At its longest answer the film goes on by itself.
@@ -194,6 +194,29 @@ final class DrawnFilmDrawingTests: XCTestCase {
         XCTAssertEqual(shelf.shown(for: "synthetic-trip")?.filmID, old.filmID, "taken back without asking the AI")
     }
 
+    /// What is added to the cast can break every shot: then none of it stays.
+    func testACastThatBreaksTheOtherShotsIsTakenBack() async throws {
+        let service = FakeAI([.text(Self.film), .text("//# cast\nbreakall();\n" + Self.shot(0, "other();"))])
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertNil(stop)
+        XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+
+        service.answers = [.text("//# cast\nconst RED = 2;\n" + Self.shot(0, "never();")), .text(Self.shot(0, "red0();"))]
+        let change = try shelf.copy(try XCTUnwrap(shelf.shown(for: "synthetic-trip")), saying: "红一点", now: Date(timeIntervalSince1970: 2_000))
+        let end = try await drawing.run(change)
+        XCTAssertNil(end)
+        XCTAssertTrue(service.requests[3].person.contains("RED has already been declared"))
+        XCTAssertEqual(try code(change)[0], "red0();\n")
+    }
+
+    func testOnlyAFunctionMayBeWrittenAgain() {
+        let old = "const A = {};\nfunction person(x) {\n  const B = 1;\n}\n"
+        XCTAssertNil(DrawnFilmTaker.declaredTwice(old, "function person(y) {}\nconst B = 2;\nObject.assign(A, {});"))
+        XCTAssertEqual(DrawnFilmTaker.declaredTwice(old, "const A = 1;"), "A")
+        XCTAssertEqual(DrawnFilmTaker.declaredTwice(old, "const person = 1;"), "person")
+    }
+
     // MARK: Stopping
 
     func testABusyServiceIsAskedAgainOnlyBeforeItAnswers() async throws {
@@ -249,7 +272,7 @@ final class DrawnFilmDrawingTests: XCTestCase {
 }
 
 /// An AI that answers what the test wrote, and a chapter read afresh for each request.
-private final class FakeAI: @unchecked Sendable {
+final class FakeAI: @unchecked Sendable {
     enum Answer {
         case text(String), long(String), lost(String, AIFailure = AIFailure(.offline)), fails(AIFailure), stopped(String)
     }
@@ -319,8 +342,9 @@ private final class FakeAI: @unchecked Sendable {
     }
 
     @Sendable private func look(_ ids: [String], _ film: DrawnFilm, _ folder: DrawnFilmFolder) async throws -> (faults: [DrawnFilmFault], pictures: [DrawnFilmPicture]) {
+        let isBroken = try folder.castCode(of: film).contains("breakall")
         let faults = try film.segments.filter { ids.contains($0.id) }.compactMap { segment in
-            try folder.code(of: segment).contains("broken") ? DrawnFilmFault(.badCode, segment: segment.id, detail: "broken is not defined") : nil
+            try isBroken || folder.code(of: segment).contains("broken") ? DrawnFilmFault(.badCode, segment: segment.id, detail: "broken is not defined") : nil
         }
         return (faults, [Self.picture(9)])
     }

@@ -42,6 +42,8 @@ public struct DrawnFilmShelf: Sendable {
         public var changed: [String]?
         /// Which of `DrawnFilmBrief.photoWays` brings the photos in.
         public var photoWay: Int?
+        /// Why it stopped (`DrawnFilmStop`); nil when the app was closed.
+        public var stopped: String?
         /// Every text sent for this film, to tell later what may no longer go.
         public var told: [String]?
 

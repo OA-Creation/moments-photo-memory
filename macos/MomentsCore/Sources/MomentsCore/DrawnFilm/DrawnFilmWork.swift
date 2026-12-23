@@ -24,6 +24,18 @@ final class DrawnFilmWork: @unchecked Sendable {
 
     func open() throws -> DrawnFilm { try folder.open().film }
 
+    /// Held while a list is read, changed and written: the person can choose
+    /// another style while a shot arrives.
+    static let list = NSLock()
+
+    static func restyle(_ folder: DrawnFilmFolder, to style: String) throws {
+        try list.withLock {
+            var film = try folder.open().film
+            film.style.base = style
+            try folder.save(film)
+        }
+    }
+
     func note(_ change: (inout DrawnFilmShelf.Making) -> Void) throws {
         try lock.withLock {
             var new = kept
@@ -58,9 +70,11 @@ final class DrawnFilmWork: @unchecked Sendable {
     }
 
     func finish(_ now: Date) throws {
-        var film = try open()
-        film.state = .done
-        try folder.save(film)
+        try Self.list.withLock {
+            var film = try open()
+            film.state = .done
+            try folder.save(film)
+        }
         keep(unfinished: nil)
         try note { $0.finishedAt = $0.finishedAt ?? now }
         shelf.tidy(making.chapterID)
@@ -160,9 +174,11 @@ final class DrawnFilmTaker: @unchecked Sendable {
     }
 
     private func put(_ part: DrawnFilmReader.Part) throws {
-        switch job {
-        case .drawing(let style): try draw(part, style: style)
-        case .changing: try change(part)
+        try DrawnFilmWork.list.withLock {
+            switch job {
+            case .drawing(let style): try draw(part, style: style)
+            case .changing: try change(part)
+            }
         }
     }
 
@@ -194,6 +210,18 @@ final class DrawnFilmTaker: @unchecked Sendable {
         changed(film, [])
     }
 
+    /// A name the new code declares that the old one has as a constant, or
+    /// the other way round.
+    static func declaredTwice(_ old: String, _ new: String) -> String? {
+        func names(_ code: String, _ kinds: String) -> Set<String> {
+            guard let pattern = try? NSRegularExpression(pattern: "^(?:\(kinds))\\s+([A-Za-z_$][\\w$]*)", options: .anchorsMatchLines) else { return [] }
+            return Set(pattern.matches(in: code, range: NSRange(code.startIndex..., in: code)).compactMap { Range($0.range(at: 1), in: code).map { String(code[$0]) } })
+        }
+        let fixed = "const|let|class"
+        let clash = names(old, fixed).intersection(names(new, fixed + "|var|function")).union(names(new, fixed).intersection(names(old, "var|function")))
+        return clash.min()
+    }
+
     private func change(_ part: DrawnFilmReader.Part) throws {
         var film = try work.open()
         switch part {
@@ -201,6 +229,10 @@ final class DrawnFilmTaker: @unchecked Sendable {
             return
         case .cast(let code):
             let old = try work.folder.castCode(of: film)
+            // Declared twice, the whole cast is broken and every shot with it.
+            if let name = Self.declaredTwice(old, code) {
+                throw DrawnFilmFault(.badCode, detail: "\(name) has already been declared in the cast; only a function may be written again")
+            }
             film = try work.folder.putCast(old.isEmpty ? code : old + "\n" + code, in: film)
             work.castChanged = true
         case .shot(_, let start, let end, let code):

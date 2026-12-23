@@ -157,7 +157,7 @@ public struct DrawnFilmDrawing: Sendable {
             do {
                 let good = Set(film.segments.filter { segment in segment.state == .ready && !faults.contains { $0.segment == segment.id } }.map(\.id))
                 let old = film
-                let answer = try await send(work, .changing, pictures: report.pictures) { _ in
+                let answer = try await amend(work, faults, pictures: report.pictures) { _ in
                     (old, DrawnFilmBrief.look(at: old, faults: faults, hasPictures: !report.pictures.isEmpty))
                 }
                 if answer.end == .finished { try work.note { $0.stage = .looked } }
@@ -191,7 +191,7 @@ public struct DrawnFilmDrawing: Sendable {
         for _ in 0..<Self.mends where !faults.isEmpty {
             let film = try work.open()
             let asked = faults
-            _ = try await send(work, .changing) { _ in (film, DrawnFilmBrief.look(at: film, faults: asked, hasPictures: false)) }
+            _ = try await amend(work, asked) { _ in (film, DrawnFilmBrief.look(at: film, faults: asked, hasPictures: false)) }
             let new = try work.open()
             let ids: [String] = asked.compactMap(\.segment)
             let revs = Dictionary(uniqueKeysWithValues: film.segments.map { ($0.id, $0.rev) })
@@ -211,19 +211,50 @@ public struct DrawnFilmDrawing: Sendable {
     // MARK: A change
 
     private func change(_ work: DrawnFilmWork) async throws {
-        if work.making.stage == nil {
+        var trouble: String?
+        for _ in 0..<Self.mends where work.making.stage == nil {
             let film = try work.open()
             let done: [String] = work.making.changed ?? []
             let saying: String = work.making.saying ?? ""
-            let answer = try await send(work, .changing, sendsPhotos: true) { _ in (film, DrawnFilmBrief.change(saying, done: done, in: film)) }
+            let why = trouble
+            let answer = try await amend(work, [], sendsPhotos: true) { _ in (film, DrawnFilmBrief.change(saying, done: done, in: film, trouble: why)) }
+            trouble = answer.fault?.detail
+            if trouble != nil { continue }
             guard answer.end == .finished else { throw DrawnFilmHalt(answer.end == .cut ? .offline : .badDrawing) }
             guard work.making.changed?.isEmpty == false || work.castChanged else { throw DrawnFilmHalt(.badDrawing) }
             try work.note { $0.stage = .looked }
         }
+        guard work.making.stage != nil else { throw DrawnFilmHalt(.badDrawing) }
         let film = try work.open()
         let faults = try await tools.look(film.segments.filter { $0.state == .ready }.map(\.id), film, work.folder).faults
         // The film before stays on show, so a change is taken whole or not at all.
         guard try await mend(work, faults) else { throw DrawnFilmHalt(.badDrawing) }
+    }
+
+    /// Has shots changed. The cast belongs to every shot: when what was added
+    /// to it breaks one that ran before and was not touched, the whole answer
+    /// is taken back.
+    private func amend(
+        _ work: DrawnFilmWork, _ faults: [DrawnFilmFault], sendsPhotos: Bool = false, pictures: [DrawnFilmPicture] = [],
+        _ talk: (DrawnFilmPacket) throws -> (film: DrawnFilm?, words: String)
+    ) async throws -> Answer {
+        let old = try work.open()
+        let cast = try work.folder.castCode(of: old)
+        let changed = work.making.changed
+        work.castChanged = false
+        var answer = try await send(work, .changing, sendsPhotos: sendsPhotos, pictures: pictures, talk)
+        guard work.castChanged else { return answer }
+        let new = try work.open()
+        let untouched = old.segments.filter { segment in
+            segment.state == .ready && new.segments.contains(segment) && !faults.contains { $0.segment == segment.id }
+        }
+        guard let broken = try await tools.look(untouched.map(\.id), new, work.folder).faults.first(where: \.code.isMendedByRedrawing) else { return answer }
+        let back = try work.folder.putCast(cast, in: old)
+        try work.note { $0.changed = changed }
+        work.castChanged = false
+        tools.changed(back, changed ?? [])
+        answer.fault = broken
+        return answer
     }
 
     // MARK: One request
