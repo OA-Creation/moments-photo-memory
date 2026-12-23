@@ -1,4 +1,4 @@
-import CoreGraphics
+import AppKit
 @testable import MomentsCore
 import XCTest
 @testable import Moments
@@ -87,5 +87,17 @@ final class AlbumPagePainterTests: XCTestCase {
         }
         let stopped = await task.value
         XCTAssertTrue(stopped)
+    }
+
+    @MainActor
+    func testArrowKeysTurnPagesUnlessSomethingElseUsesThem() {
+        // An arrow key carries these two flags itself.
+        let own: NSEvent.ModifierFlags = [.numericPad, .function]
+        XCTAssertEqual(PageTurnKeys.step(keyCode: 123, modifiers: own, responder: nil), -1)
+        XCTAssertEqual(PageTurnKeys.step(keyCode: 124, modifiers: own, responder: NSButton()), 1)
+        XCTAssertNil(PageTurnKeys.step(keyCode: 125, modifiers: own, responder: nil))
+        XCTAssertNil(PageTurnKeys.step(keyCode: 124, modifiers: own.union(.command), responder: nil))
+        XCTAssertNil(PageTurnKeys.step(keyCode: 124, modifiers: own, responder: NSTextView()))
+        XCTAssertNil(PageTurnKeys.step(keyCode: 124, modifiers: own, responder: NSSegmentedControl()))
     }
 }
