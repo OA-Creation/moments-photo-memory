@@ -242,14 +242,14 @@ final class AlbumComposerTests: XCTestCase {
                 }
             }
             let metrics = [AlbumPageLayoutTests.a5, .a4, AlbumPageLayoutTests.letter][round % 3]
-            let pages = book(months, map: round % 2 == 0, metrics: metrics, notes: notes), note = "round \(round) \(months.map(\.count)) \(notes)"
+            let pages = book(months, map: round % 2 == 0, summary: round % 4 < 2 ? "一句话" : "", metrics: metrics, notes: notes), note = "round \(round) \(months.map(\.count)) \(notes)"
             check(pages, months, metrics: metrics, note)
             XCTAssertEqual(pages.map(\.text).joined().filter { $0 == "丙" }.count, notes.values.reduce(0, +), note)
             let starts = openings(pages, 4)
             XCTAssertEqual(starts.count, 4, note)
             // Only the second of two small days starts on the right.
             for (month, start) in starts.enumerated() where start.isMultiple(of: 2) {
-                XCTAssertTrue(months[month].count <= 2 && month > 0 && months[month - 1].count <= 2, note)
+                XCTAssertTrue(months[month].count <= 2 && (month == 0 ? start == 2 : months[month - 1].count <= 2), note)
             }
         }
     }
@@ -267,6 +267,26 @@ final class AlbumComposerTests: XCTestCase {
                 if let words, let picture, count != 8, count != 150 { XCTAssertLessThan(words, picture) }
                 XCTAssertNotNil(words)
             }
+        }
+    }
+
+    func testAMapWithoutWordsLeavesEveryDayOnTheLeft() throws {
+        func map(_ pages: [MemoryBookPage]) -> Int? { pages.firstIndex { $0.pieces.contains { $0.content == .routeMap } } }
+        let big = [Shot(own: 20, theirs: 20), Shot(), Shot(), Shot(), Shot()]
+        // A large first day: the map closes the book.
+        for (days, notes) in [([big, big], [:]), ([big, []], [1: 40]), ([[], big], [0: 900]), ([[Shot(both: true)]], [0: 4000])] as [([[Shot]], [Int: Int])] {
+            let pages = book(days, summary: "", notes: notes), starts = openings(pages, days.count)
+            check(pages, days)
+            XCTAssertEqual(starts.count, days.count)
+            for start in starts { XCTAssertFalse(start.isMultiple(of: 2), "\(starts)") }
+            XCTAssertEqual(map(pages), pages.count - 1)
+        }
+        // A small one faces it, and the days after it open on the left.
+        for (days, notes) in [([[Shot()], big, big], [:]), ([[], [Shot()], big], [0: 40]), ([[Shot()], [Shot()], [Shot()]], [:])] as [([[Shot]], [Int: Int])] {
+            let pages = book(days, summary: "", notes: notes), starts = openings(pages, days.count)
+            check(pages, days)
+            XCTAssertEqual(map(pages), 1)
+            XCTAssertEqual(Array(starts.prefix(2)), [2, 3])
         }
     }
 

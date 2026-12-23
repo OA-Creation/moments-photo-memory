@@ -147,28 +147,34 @@ struct AlbumComposer {
     }
 
     func pages() -> [MemoryBookPage] {
-        var book = [layout.cover()] + footprints()
+        var front = footprints(), back: [Draft] = []
         let sections = input.document.days.filter { !$0.photos.isEmpty || !noteBlocks($0).isEmpty }
         // Alternates the side of the main photo from spread to spread.
         var heroWasLeft = false
         var i = 0
+        if front.count == 1 {
+            // A map without words beside it: a small first day faces it, else
+            // it closes the book, so that every day still opens on the left.
+            if let first = sections.first, let page = light(first) {
+                front += chosen([page], in: first)
+                i = 1
+            } else {
+                back = front
+                front = []
+            }
+        }
+        var book = [layout.cover()] + front
         while i < sections.count {
-            let page = light(sections[i])
-            if let page, i + 1 < sections.count, let next = light(sections[i + 1]) {
+            if let page = light(sections[i]), i + 1 < sections.count, let next = light(sections[i + 1]) {
                 book += chosen([page], in: sections[i]) + chosen([next], in: sections[i + 1])
                 heroWasLeft = false
                 i += 2
                 continue
             }
-            // Only a book without a summary beside its map gets here off
-            // its left page; a small month puts it back.
-            if let page, book.count.isMultiple(of: 2) {
-                book += chosen([page], in: sections[i])
-            } else {
-                book += chosen(spreads(sections[i], heroWasLeft: &heroWasLeft), in: sections[i])
-            }
+            book += chosen(spreads(sections[i], heroWasLeft: &heroWasLeft), in: sections[i])
             i += 1
         }
+        book += back
         return book.enumerated().map { index, draft in page(draft, at: index) }
     }
 
@@ -264,6 +270,7 @@ struct AlbumComposer {
     private func footprints() -> [Draft] {
         let document = input.document
         var front = input.includesRouteMap ? [layout.map()] : []
+        // Only a map: see `pages()` for where it goes.
         guard !document.chapterMemories.isEmpty else { return front }
         var blocks = [layout.block(MemoryBookText([.plain(input.strings.beforeWeBegin)], style: .sectionLabel))]
         for note in document.chapterMemories {
