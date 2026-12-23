@@ -1421,7 +1421,7 @@ struct LibraryView: View {
         cachedUnfoldedSectionItems = result.unfoldedSectionItems
         cachedVisibleCount = result.visibleCount
         cachedHasScope = selection.libraryScope != nil
-        state.setGridSections(result.gridSections, orderedItemIDs: result.orderedItemIDs, viewerItemIDs: result.viewerItemIDs)
+        state.setGridSections(result.gridSections, orderedItemIDs: result.orderedItemIDs, viewerItemIDs: result.viewerItemIDs, scope: selection.libraryScope?.title)
         hasGrouped = true
         Self.gridGeneration &+= 1
         // The stack model is shared with the other pages, so it is handed
@@ -1961,7 +1961,7 @@ struct LibraryView: View {
         let gridSections: [[String]] = cachedSections.map(\.itemIDs)
         let orderedItemIDs: [String] = gridSections.flatMap { $0 }
         let viewerItemIDs: [String] = unfolded.flatMap(\.itemIDs)
-        state.setGridSections(gridSections, orderedItemIDs: orderedItemIDs, viewerItemIDs: viewerItemIDs)
+        state.setGridSections(gridSections, orderedItemIDs: orderedItemIDs, viewerItemIDs: viewerItemIDs, scope: selection.libraryScope?.title)
         preseededIdentity = nil
         hasGrouped = true
         Self.gridGeneration &+= 1
@@ -2966,6 +2966,7 @@ private struct LibrarySectionView: View {
         .id(LibraryScrollTarget.section(section.id))
 
         LibrarySectionGrid(
+            sectionID: section.id,
             itemIDs: section.itemIDs,
             itemByID: itemByID,
             state: state,
@@ -3058,6 +3059,7 @@ private struct LibrarySectionGrid: View {
     @Environment(\.undoManager) private var undoManager
     @Environment(\.photoDeletionScope) private var deletionScope
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let sectionID: String
     let itemIDs: [String]
     let itemByID: [String: MediaItem]
     let state: LibraryViewState
@@ -3096,6 +3098,10 @@ private struct LibrarySectionGrid: View {
             probeToken: pageProbePhaseToken
         )
         LazyVGrid(columns: gridColumns, alignment: .leading, spacing: size.rowSpacing) {
+            // The places a pinch left empty, so its photo keeps its column.
+            ForEach(0..<(state.gridLead?.blanks(in: sectionID, columns: columnCount) ?? 0), id: \.self) { _ in
+                Color.clear.frame(height: 0).accessibilityHidden(true)
+            }
             // Iterate plain `String` IDs instead of `@Model MediaItem` so
             // SwiftUI's `ForEach` never fires SwiftData's `@Model` keypath
             // getter across hundreds of items on every grid update.

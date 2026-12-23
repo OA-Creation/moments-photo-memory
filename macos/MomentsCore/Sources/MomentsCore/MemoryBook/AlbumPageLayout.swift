@@ -67,7 +67,7 @@ struct AlbumPageLayout {
     private final class Measured { var blocks: [String: (photo: MemoryBookPhoto, block: Block)] = [:] }
     private let measured = Measured()
 
-    private func stack(_ blocks: [Block], gap: Double) -> Block {
+    func stack(_ blocks: [Block], gap: Double) -> Block {
         var result = Block(height: 0, pieces: [])
         for block in blocks where !block.pieces.isEmpty {
             if !result.pieces.isEmpty { result.height += gap }
@@ -104,6 +104,12 @@ struct AlbumPageLayout {
             lines.append(block(fitted(MemoryBookText([.plain(places.prefix(5).joined(separator: " · "))], style: .coverDetail), limit: height / 10)))
         }
         return stack(lines, gap: 3)
+    }
+
+    /// A heading with words under it, as one block.
+    func under(_ heading: Block, _ blocks: [Block]) -> Block {
+        let words = stack(blocks, gap: m.blockSpacing), top = heading.height + 22 * unit
+        return Block(height: top + words.height, pieces: heading.pieces + moved(words.pieces, y: top))
     }
 
     /// Text over as many pages as it needs. A block taller than what is left

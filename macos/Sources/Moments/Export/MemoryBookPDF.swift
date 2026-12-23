@@ -941,33 +941,16 @@ extension MemoryBookPDF {
             }
         }
 
-        // Single-page edits come last: they never change which photos the
-        // sections pick. A photo stands in only for one of its own section.
-        var choices = AlbumPageChoices(layouts: edits.layouts)
         let picked = Set(days.flatMap { $0.photos.map(\.id) })
-        var standIns: [String: String] = [:], pools: [String: Set<String>] = [:]
-        for day in days.indices {
-            let section = days[day]
-            let pool = section.id.hasPrefix("collection-")
+        var pools: [String: Set<String>] = [:]
+        for section in days {
+            pools[section.id] = section.id.hasPrefix("collection-")
                 ? Set(data.collections.first { section.id == "collection-\($0.kind.rawValue)" }?.photoIDs ?? [])
                 : Set((byMonth[section.date.map { gregorian.component(.month, from: $0) } ?? 0] ?? []).map(\.id))
-            pools[section.id] = pool
-            for index in section.photos.indices {
-                let original = section.photos[index]
-                var photo = original
-                if let id = edits.swaps[original.id], pool.contains(id), !picked.contains(id),
-                   standIns[id] == nil, let standIn = printed(id) {
-                    standIns[id] = original.id
-                    photo = standIn
-                    choices.originals[id] = original
-                }
-                if edits.wordless.contains(photo.id), photo.hasMemory {
-                    choices.originals[photo.id] = original
-                    photo.memories = []
-                }
-                days[day].photos[index] = photo
-            }
         }
+        let edited = edits.applied(to: days, pools: pools, printed: printed)
+        let choices = edited.choices, standIns = edited.standIns
+        days = edited.sections
 
         let summary: YearRecapSummary
         if options.includesPartnerWriting {
@@ -981,8 +964,7 @@ extension MemoryBookPDF {
             }
             summary = YearRecapBuilder.build(year: year, from: ownMoments, couple: RecapCouplePeople(), calendar: gregorian)?.summary ?? data.recap.summary
         }
-        var metrics = options.pageSize.metrics
-        if options.pageSize == .a5 { metrics.horizontalMargin = 36 }
+        let metrics = options.pageSize.albumMetrics
         var chapterMemories: [MemoryBookNote] = []
         if options.includesFootprintsSummary {
             var sentence = yearRecapSummarySentence(summary, locale: locale)
@@ -1060,12 +1042,7 @@ extension MemoryBookPDF {
                 weight.ownFavorite = moment.isOwnFavorite
                 weight.partnerFavorite = moment.isPartnerFavorite
             }
-            if let faces = data.faces[id], let ratio = aspectRatios[id] {
-                weight.keepsWhole = CoverCrop.cutsFace(
-                    faces, imageSize: CoverCrop.Size(width: ratio, height: 1),
-                    boxSize: CoverCrop.Size(width: metrics.pageWidth, height: metrics.pageHeight)
-                )
-            }
+            weight.keepsWhole = metrics.cutsFace(data.faces[id], aspectRatio: aspectRatios[id])
             weights[id] = weight
         }
         let pages = MemoryBookLayout.albumPages(

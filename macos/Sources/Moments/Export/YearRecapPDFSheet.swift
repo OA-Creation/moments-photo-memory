@@ -267,6 +267,7 @@ struct YearRecapPDFSheet: View {
         return AlbumBook(
             pages: plan.pages, metrics: plan.metrics, routeStops: plan.routeStops, sources: data.sources,
             headings: Dictionary(plan.document.days.map { ($0.id, plan.strings.heading(for: $0)) }, uniquingKeysWith: { first, _ in first }),
+            frontTitle: MemoryBookPDF.localizedReview("Year Footprints", locale: locale),
             caption: { [locale] id in
                 guard let photo = data.photosByID[id] else { return "" }
                 let zone = data.photoTimeZoneOffsets[id].flatMap { TimeZone(secondsFromGMT: $0 * 60) } ?? .current
@@ -291,12 +292,6 @@ struct YearRecapPDFSheet: View {
             }),
             close: { self.selectedPage = nil }
         )
-    }
-
-    /// As large as the window allows, never smaller than the picker.
-    private static func bookSize(in window: CGSize?) -> CGSize {
-        guard let window else { return CGSize(width: 870, height: 520) }
-        return CGSize(width: min(1_040, max(870, window.width - 60)), height: min(690, max(520, window.height - 80)))
     }
 
     private var sheetSubtitle: String? {
@@ -381,7 +376,7 @@ struct YearRecapPDFSheet: View {
     private var settingsColumn: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(spacing: 0) {
-                settingRow(String(localized: "Year", table: "Review")) {
+                AlbumSettingRow(label: String(localized: "Year", table: "Review")) {
                     Picker(String(localized: "Year", table: "Review"), selection: $selectedYear) {
                         ForEach(availableYears, id: \.self) { y in
                             Text(String(format: MemoryBookPDF.localizedReview("%lld", locale: locale), Int64(y))).tag(y)
@@ -389,19 +384,19 @@ struct YearRecapPDFSheet: View {
                     }.pickerStyle(.menu).labelsHidden().accessibilityIdentifier("recapPDF.year")
                 }
                 rowDivider
-                settingRow(String(localized: "Include partner’s memories & replies", table: "Review")) {
+                AlbumSettingRow(label: String(localized: "Include partner’s memories & replies", table: "Review")) {
                     Toggle("", isOn: $options.includesPartnerWriting).labelsHidden().toggleStyle(.switch)
                         .accessibilityLabel(String(localized: "Include partner’s memories & replies", table: "Review"))
                         .accessibilityIdentifier("recapPDF.partnerToggle")
                 }
                 rowDivider
-                settingRow(String(localized: "Include year footprints summary", table: "Review")) {
+                AlbumSettingRow(label: String(localized: "Include year footprints summary", table: "Review")) {
                     Toggle("", isOn: $options.includesFootprintsSummary).labelsHidden().toggleStyle(.switch)
                         .accessibilityLabel(String(localized: "Include year footprints summary", table: "Review"))
                         .accessibilityIdentifier("recapPDF.footprintsToggle")
                 }
                 rowDivider
-                settingRow(String(localized: "Page size", table: "Review")) {
+                AlbumSettingRow(label: String(localized: "Page size", table: "Review")) {
                     Picker(String(localized: "Page size", table: "Review"), selection: $options.pageSize) {
                         ForEach(MemoryBookPageSize.allCases) { sz in Text(L10nTable.review.localized(sz.labelKey)).tag(sz) }
                     }.pickerStyle(.menu).labelsHidden().accessibilityIdentifier("recapPDF.pageSize")
@@ -415,14 +410,6 @@ struct YearRecapPDFSheet: View {
                 .accessibilityIdentifier("recapPDF.privacyNote")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func settingRow<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
-        HStack(spacing: 10) {
-            Text(label).font(.callout).foregroundStyle(Paper.ink).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            control()
-        }.padding(.horizontal, 14).padding(.vertical, 10)
     }
 
     private var rowDivider: some View { Paper.line.frame(height: 0.5).padding(.horizontal, 14) }
@@ -450,7 +437,7 @@ struct YearRecapPDFSheet: View {
         Button(String(localized: "Cancel", table: "Review")) { dismiss() }
             .keyboardShortcut(.cancelAction).accessibilityIdentifier("recapPDF.cancel")
         Button(String(localized: "Next: Preview Layout", table: "Review")) {
-            bookSize = Self.bookSize(in: NSApp.windows.first { $0.attachedSheet != nil }?.frame.size)
+            bookSize = AlbumBookView.sheetSize(in: NSApp.windows.first { $0.attachedSheet != nil }?.frame.size)
             picking = false
         }
             .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)

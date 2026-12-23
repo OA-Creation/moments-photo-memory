@@ -28,13 +28,15 @@ struct PhoneSlideshowSettingsHandoff {
 /// Top-right cover glass button that launches the instant local chapter slideshow.
 struct PhoneChapterSlideshowButton: View {
     let isCollapsed: Bool
+    /// Drops the word where the bar has no room for it.
+    var iconOnly: Bool = false
     let action: () -> Void
     var body: some View {
         PhoneGlassButton(
             String(localized: "Slideshow", table: "Review"),
             symbol: "play.fill",
             glass: isCollapsed ? .regular : .prominent,
-            iconOnly: isCollapsed,
+            iconOnly: isCollapsed || iconOnly,
             action: action
         )
         .accessibilityIdentifier("chapter.slideshow")

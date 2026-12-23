@@ -21,6 +21,7 @@ targets:
       - path: Sources/Moments/Corrections/FaceCorrections.swift
       - path: Sources/Moments/Corrections/PlaceCorrections.swift
       - path: Sources/Moments/Decisions/LibraryDecisions.swift
+      - path: Sources/Moments/Design/CalendarZoomStack.swift
       - path: Sources/Moments/Design/DateOrder.swift
       - path: Sources/Moments/Design/L10nTable.swift
       - path: Sources/Moments/Design/Paper.swift
@@ -40,6 +41,7 @@ targets:
       - path: Sources/Moments/DrawnFilm/DrawnFilmVideo.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmWords.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmWorkshop.swift
+      - path: Sources/Moments/Export/ChapterBookPlan.swift
       - path: Sources/Moments/Export/MemoryBookCollector.swift
       - path: Sources/Moments/Export/MemoryBookExporter.swift
       - path: Sources/Moments/Export/MemoryBookImageSource.swift
@@ -117,6 +119,7 @@ targets:
       - path: Sources/Moments/Postcards/StoryCardRenderer.swift
       - path: Sources/Moments/Sharing/CircleSharingManager.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+Lab.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnerExitRetry.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+RemovalWait.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+Rules.swift
@@ -130,6 +133,7 @@ targets:
       - path: Sources/Moments/Sharing/OnDemandCloudMediaStore.swift
       - path: Sources/Moments/Sharing/OwnPreviewTransport.swift
       - path: Sources/Moments/Sharing/OwnZoneKeychain.swift
+      - path: Sources/Moments/Sharing/PhotoAudienceCopy.swift
       - path: Sources/Moments/Sharing/PartnerNotifier.swift
       - path: Sources/Moments/Sharing/PartnerPhotosAutoSaver.swift
       - path: Sources/Moments/Sharing/SharedPreview.swift

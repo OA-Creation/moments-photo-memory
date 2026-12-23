@@ -105,6 +105,10 @@ enum MemoryBookExporter {
         coverFocus: CoverFocus? = nil,
         photoTimeZoneOffsets: [String: Int] = [:],
         routeStops: [TripRouteStop] = [],
+        facts: ChapterBookFacts = ChapterBookFacts(),
+        pageSize: MemoryBookPageSize = .a4,
+        edits: AnnualAlbumEdits = AnnualAlbumEdits(),
+        everything: MemoryBookDocument? = nil,
         imageLoader: MemoryBookPDFImageLoader? = nil,
         progress: @escaping @Sendable (MemoryBookProgress) -> Void
     ) async throws -> Result {
@@ -115,7 +119,7 @@ enum MemoryBookExporter {
         defer { try? fileManager.removeItem(at: workFolder) }
 
         let work = workFolder.appending(path: destination.lastPathComponent)
-        let dayOfPhoto = dayLabels(book, strings: strings)
+        var dayOfPhoto = dayLabels(book, strings: strings)
         let total = book.photos.count
         var done = 0
         var thumbnails = 0
@@ -139,30 +143,14 @@ enum MemoryBookExporter {
                 }
                 return book.photos.first?.id
             }()
-            var ratios: [String: Double] = [:]
-            for (id, source) in sources { if let ratio = source.aspectRatio { ratios[id] = ratio } }
-            let captionInZone: (@Sendable (Date?, Int?, String?) -> String)?
-            if photoTimeZoneOffsets.isEmpty {
-                captionInZone = nil
-            } else {
-                captionInZone = { (date: Date?, offsetMinutes: Int?, place: String?) -> String in
-                    let zone = offsetMinutes.flatMap { TimeZone(secondsFromGMT: $0 * 60) } ?? .autoupdatingCurrent
-                    return Self.formattedPhotoCaption(date: date, timeZone: zone, placeName: place)
-                }
-            }
             let includesRouteMap = MemoryBookCollector.hasDistinctRoute(routeStops)
-            let input = MemoryBookLayout.Input(
-                document: book,
-                strings: strings,
-                aspectRatios: ratios,
-                coverPhotoID: coverID,
-                coverFooterRight: Date.now.formatted(.dateTime.year().month(.wide)),
-                madeWith: String(localized: "Made with Moments"),
-                photoTimeZoneOffsets: photoTimeZoneOffsets,
-                photoCaptionInZone: captionInZone,
-                includesRouteMap: includesRouteMap
+            let plan = ChapterBookPlan(
+                book, sources: sources, facts: facts, strings: strings, coverPhotoID: coverID,
+                photoTimeZoneOffsets: photoTimeZoneOffsets, includesRouteMap: includesRouteMap, pageSize: pageSize,
+                edits: edits, everything: everything
             )
-            let pages = MemoryBookLayout.pages(input, metrics: MemoryBookPDF.metrics, measure: MemoryBookPDF.measure)
+            // A swapped photo is reported under its own day.
+            dayOfPhoto.merge(dayLabels(plan.document, strings: strings)) { first, _ in first }
             var resolvedCoverFocus = coverFocus
             if resolvedCoverFocus == nil, let coverID {
                 let loaded = await loadImage(coverID)
@@ -172,9 +160,10 @@ enum MemoryBookExporter {
             }
             var counted: Set<String> = []
             try await MemoryBookPDF.write(
-                pages,
+                plan.pages,
                 title: book.title,
                 to: work,
+                metrics: plan.metrics,
                 coverFocus: resolvedCoverFocus,
                 routeStops: includesRouteMap ? routeStops : [],
                 image: { id, frame, fills in

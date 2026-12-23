@@ -58,7 +58,8 @@ final class PhoneExportService {
     func loadChapterBook(chapter: TimelineTrip, visits: [ChapterDays] = []) async -> (book: MemoryBookCollector.Book?, photoTimeZoneOffsets: [String: Int]) {
         let container = self.container, itemIDs = chapter.orderedItems.map(\.id), stackAnalysis = PhotoStackAnalysisStore.shared.entries
         return await Task.detached(priority: .userInitiated) {
-            let collected = try? MemoryBookCollector.book(chapter, title: chapter.name, startDate: chapter.startDate, endDate: chapter.endDate, visits: visits, container: container, collapseBursts: true, stackAnalysis: stackAnalysis)
+            var collected = try? MemoryBookCollector.book(chapter, title: chapter.name, startDate: chapter.startDate, endDate: chapter.endDate, visits: visits, container: container, collapseBursts: true, stackAnalysis: stackAnalysis)
+            if let sources = collected?.sources { collected?.facts = MemoryBookCollector.facts(on: sources, container: container) }
             let context = ModelContext(container); var offsets: [String: Int] = [:]
             for start in stride(from: 0, to: itemIDs.count, by: 400) {
                 let chunk = Array(itemIDs[start..<min(itemIDs.count, start + 400)])

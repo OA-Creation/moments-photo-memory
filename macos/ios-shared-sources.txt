@@ -39,6 +39,7 @@ Corrections/PlaceCorrections.swift
 Decisions/LibraryDecisions.swift
 
 # Design
+Design/CalendarZoomStack.swift
 Design/DateOrder.swift
 Design/L10nTable.swift
 Design/Paper.swift
@@ -64,6 +65,7 @@ DrawnFilm/DrawnFilmWords.swift
 DrawnFilm/DrawnFilmWorkshop.swift
 
 # Export
+Export/ChapterBookPlan.swift
 Export/MemoryBookCollector.swift
 Export/MemoryBookExporter.swift
 Export/MemoryBookImageSource.swift
@@ -161,6 +163,7 @@ Postcards/StoryCardRenderer.swift
 # Sharing
 Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift
+Sharing/CloudSyncEngine+Lab.swift
 Sharing/CloudSyncEngine+OwnerExitRetry.swift
 Sharing/CloudSyncEngine+RemovalWait.swift
 Sharing/CloudSyncEngine+Rules.swift
@@ -174,6 +177,7 @@ Sharing/DailySentPhotos.swift
 Sharing/OnDemandCloudMediaStore.swift
 Sharing/OwnPreviewTransport.swift
 Sharing/OwnZoneKeychain.swift
+Sharing/PhotoAudienceCopy.swift
 Sharing/PartnerNotifier.swift
 Sharing/PartnerPhotosAutoSaver.swift
 Sharing/SharedPreview.swift
