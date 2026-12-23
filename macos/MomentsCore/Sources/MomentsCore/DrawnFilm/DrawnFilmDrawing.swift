@@ -128,7 +128,8 @@ public struct DrawnFilmDrawing: Sendable {
         var round = 0
         while work.making.stage == nil {
             round += 1
-            let film = try? work.open()
+            // Before anything is sent: an answer could not be kept there.
+            let film = try work.openIfBegun()
             let rest: String? = work.unfinished
             let before: Int = Self.written(film)
             guard round <= Self.rounds else { throw DrawnFilmHalt(.badDrawing) }
