@@ -1,3 +1,4 @@
+// not-high-risk: a stand-in for tests; its video is an empty temporary file
 #if DEBUG
 import MomentsCore
 import Observation

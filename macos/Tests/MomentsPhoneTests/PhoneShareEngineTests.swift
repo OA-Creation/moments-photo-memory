@@ -352,6 +352,113 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertEqual(second.deletes.map(\.recordName), [SyncRecordName.make(type: .trip, id: "B")])
     }
 
+    /// The shared zone delivers a chapter before the inviter's phone hears it
+    /// was chosen: words on it may go out, so it must not count as private.
+    func testAChapterTheZoneHoldsIsKnownBeforeTheListOfChosenChapters() throws {
+        let folder = tempDir("zone-first")
+        let settings = SyncStateStore.Settings(scope: .selectedTrips(["A"]), partnerAccountID: partnerAccount,
+            role: .owner, zoneOwnerName: ownerAccount, sharingSince: t0)
+        let controller = SharingController(phonePushOnly: true)
+        controller.testConfigureLifecycleState(
+            container: try makeInMemoryContainer(), settingsStore: try SyncStateStore(folder: folder),
+            settings: settings, phase: .shared(isOwner: true)
+        )
+        controller.testSetSyncedSharedTripIDs(["A", "B"])
+        let status = PhoneStatus(sharing: controller, network: NetworkWatch())
+        XCTAssertFalse(status.sharedTripIDs.contains("B"))
+        XCTAssertTrue(status.zoneTripIDs.contains("B"))
+    }
+
+    /// "Only you can see this" needs the shared zone to be known not to hold
+    /// the photo, not just an empty answer.
+    func testWhatTheSharedZoneHoldsIsUnknownUntilTheZonesAreRead() {
+        let controller = SharingController(phonePushOnly: true)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["a"]))
+        controller.testSetSharedZone(photoIDs: ["a"], hasRead: false)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["b"]))
+        controller.testSetSharedZone(photoIDs: ["a"], hasRead: true, catchingUp: true)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["b"]))
+        controller.testSetSharedZone(photoIDs: nil, hasRead: true)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["b"]))
+
+        controller.testSetSharedZone(photoIDs: ["a"], hasRead: true)
+        XCTAssertEqual(controller.sharedZoneHolds(photoIDs: ["a"]), true)
+        XCTAssertEqual(controller.sharedZoneHolds(photoIDs: ["b"]), false)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["a", "b"]))
+
+        let shared = CKRecordZone.ID(zoneName: "moments-shared"), circle = CKRecordZone.ID(zoneName: "moments-circle-a")
+        XCTAssertTrue(SharedZoneReads().isDone, "an engine without such zones has nothing to wait for")
+        XCTAssertFalse(SharedZoneReads(wanted: [shared, circle], read: [shared]).isDone, "a circle not read yet can hold a copy")
+        XCTAssertTrue(SharedZoneReads(wanted: [shared], read: [shared, circle]).isDone, "a circle that was left")
+    }
+
+    /// Sharing started on the Mac while the phone stayed open: the phone
+    /// still says "not shared", but the own zone brought the chosen chapters.
+    func testChaptersChosenOnTheMacLeaveNotSharedUnsettled() throws {
+        let container = try makeInMemoryContainer()
+        let controller = SharingController(phonePushOnly: true)
+        controller.testConfigureLifecycleState(
+            container: container, settingsStore: try SyncStateStore(folder: tempDir("chosen-elsewhere")),
+            settings: SyncStateStore.Settings(), phase: .notShared
+        )
+        let status = PhoneStatus(sharing: controller, network: NetworkWatch())
+        status.connection = .connected
+        XCTAssertTrue(status.isShareStateSettled)
+        XCTAssertFalse(controller.hasSharingChosenElsewhere)
+
+        let context = ModelContext(container)
+        var ledger = OwnerSharingScopeLedger(shareEpoch: 1)
+        ledger.record(tripIDs: ["A"], shared: true, at: t0)
+        XCTAssertTrue(try CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: context))
+        try context.save()
+        XCTAssertTrue(controller.hasSharingChosenElsewhere)
+        XCTAssertFalse(status.isShareStateSettled)
+
+        XCTAssertTrue(try CrossDeviceSyncKeys.clearOwnerSharingScope(in: context))
+        try context.save()
+        XCTAssertFalse(controller.hasSharingChosenElsewhere)
+        XCTAssertTrue(status.isShareStateSettled)
+    }
+
+    /// The usual launch: nothing is new in any zone, so CKSyncEngine reads none
+    /// of them and only the direct read proves they are all here.
+    func testAQuietLaunchStillCountsEveryZoneAsRead() async throws {
+        let circleID = UUID().uuidString.lowercased()
+        let circleZoneID = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: circleID), ownerName: CKCurrentUserDefaultName)
+        let sharedFolder = tempDir("quiet-shared"), circleFolder = tempDir("quiet-circle")
+        for folder in [sharedFolder, circleFolder] {
+            try SyncStateStore(folder: folder).saveEngineState(Data("synthetic-token".utf8), for: .privateDatabase)
+        }
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: try makeInMemoryContainer(), scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZoneID, stateFolder: sharedFolder, phonePushOnly: true, isOwner: true),
+                .init(space: .circle, zoneID: circleZoneID, stateFolder: circleFolder, phonePushOnly: true)
+            ],
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            previews: SharedPreviewFiles(folder: tempDir("quiet-previews")),
+            dailyCirclesEnabled: { true }
+        )
+        await engine.testInitializeSlotsForStart()
+        await engine.testSimulateEngineFetchReadingNoZone()
+        var reads = await engine.sharedZoneReads
+        XCTAssertEqual(reads, SharedZoneReads(wanted: [sharedZoneID, circleZoneID], read: []))
+
+        await engine.testFinishEmptyIncrementalRead(forZoneID: sharedZoneID)
+        await engine.testSimulateEngineFetchReadingNoZone()
+        reads = await engine.sharedZoneReads
+        XCTAssertFalse(reads.isDone, "the circle was not read")
+
+        await engine.testFinishEmptyIncrementalRead(forZoneID: circleZoneID)
+        await engine.testSimulateEngineFetchReadingNoZone()
+        reads = await engine.sharedZoneReads
+        XCTAssertTrue(reads.isDone, "a fetch that finds nothing new does not take back what was read")
+
+        await engine.testInitializeSlotsForStart()
+        reads = await engine.sharedZoneReads
+        XCTAssertFalse(reads.isDone, "a new launch reads again")
+    }
+
     func testLedgerSaveFailureAllowsImmediateUnshareRetry() throws {
         let folder = tempDir("retry")
         precondition(folder.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL)

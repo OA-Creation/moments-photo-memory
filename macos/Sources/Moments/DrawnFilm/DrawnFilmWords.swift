@@ -1,3 +1,4 @@
+// not-high-risk: the words the film pages show; keeps and sends nothing
 import Foundation
 import MomentsCore
 
