@@ -86,13 +86,25 @@ enum TitleBarDoubleClick {
             // The page title is a label (a text field that can't be edited
             // or selected); a double click there belongs to the window.
             let isLabel = (current as? NSTextField).map { !$0.isEditable && !$0.isSelectable } ?? false
-            if (current is NSControl && !isLabel) || current is NSText || name.contains("ItemViewer") { isControl = true }
+            if (current is NSControl && !isLabel) || current is NSText || (name.contains("ItemViewer") && !isSpace(current)) { isControl = true }
             view = current.superview
         }
         #if DEBUG
         TitleBarProbe.record(handled: !isControl, chain: chain)
         #endif
         return !isControl
+    }
+
+    /// Whether a toolbar item's view is a flexible or fixed space. A space is
+    /// empty bar to the eye, and on a page without a title (Recent) it is the
+    /// whole bar. Every other item holds a control or a hosted SwiftUI view.
+    static func isSpace(_ itemViewer: NSView) -> Bool {
+        var queue: [NSView] = itemViewer.subviews
+        while let view = queue.popLast() {
+            if view is NSControl || String(describing: type(of: view)).contains("Host") { return false }
+            queue += view.subviews
+        }
+        return true
     }
 }
 
