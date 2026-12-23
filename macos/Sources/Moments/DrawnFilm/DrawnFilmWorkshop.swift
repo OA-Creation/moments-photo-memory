@@ -23,7 +23,7 @@ enum DrawnFilmWorkshop {
             },
             tools: { (chapterID: String, endpoint: AIEndpoint) -> DrawnFilmDrawing.Tools in
                 // Without a named model, the next one when the key cannot use this one.
-                let all: [AIEndpoint] = connectedAIs()
+                let all: [AIEndpoint] = connectedAIs(startingAt: usable)
                 let endpoints: [AIEndpoint] = all.first == endpoint ? all : [endpoint]
                 return DrawnFilmDrawing.Tools(
                     gather: { known in try await material(chapterID, keeping: known, container: container) },
@@ -50,14 +50,14 @@ enum DrawnFilmWorkshop {
     /// chosen: a key kept from before is not a yes. The same rule as for
     /// covers, chapters and translations.
     static func connectedAI(settings: AISettings = .load(), apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)) -> AIEndpoint? {
-        connectedAIs(settings: settings, apiKey: apiKey).first
+        connectedAIs(settings: settings, apiKey: apiKey, startingAt: usable).first
     }
 
     /// The same AI, and while no model is named for Claude the models to try
     /// in turn (`DrawnFilmRequest.claudeModels`), from the one the key could
     /// use last.
     static func connectedAIs(
-        settings: AISettings = .load(), apiKey: (CloudProvider) -> String? = AIKeychain.key(for:), startingAt usable: AIEndpoint? = DrawnFilmWorkshop.usable
+        settings: AISettings = .load(), apiKey: (CloudProvider) -> String? = AIKeychain.key(for:), startingAt usable: AIEndpoint?
     ) -> [AIEndpoint] {
         guard settings.enabled, settings.engine == .cloud else { return [] }
         let isNamed: Bool = !settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
