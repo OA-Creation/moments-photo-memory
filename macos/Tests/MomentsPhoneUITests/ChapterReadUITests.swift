@@ -573,7 +573,13 @@ final class ChapterReadUITests: PhoneUITestCase {
         stop2.tap()
         settle(2)
 
-        expect("chapter.bar.title", "The jump should collapse the top bar")
+        // With the filter's text this large the bar has no room left for the
+        // title, so only the plain bar shows it.
+        if !filtering { expect("chapter.bar.title", "The jump should collapse the top bar") }
+        let screen = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screen.name = filtering ? "route-jump-largest-text-filter" : "route-jump-largest-text"
+        screen.lifetime = .keepAlways
+        add(screen)
         let heading: XCUIElement = app.descendants(matching: .any)
             .matching(identifier: "chapter.day")
             .staticTexts
