@@ -19,13 +19,22 @@ extension CloudSyncEngine {
         var stopRetrying = false
         let startEngine = engine
         let generation = engineGeneration
-        for start in stride(from: 0, to: reads.count, by: 100) {
-            let batch = reads[start...].prefix(100)
+        let leaving: Set<SyncRecordKey> = Set(slot.coordinator.pending.keys(for: .delete))
+        let groups: [(reads: [SyncCoordinator.ExitRead], keys: [String]?)] = [
+            (reads.filter { !leaving.contains($0.key) }, nil),
+            (reads.filter { leaving.contains($0.key) }, Self.removalReadKeys)
+        ]
+        let passes: [(batch: [SyncCoordinator.ExitRead], keys: [String]?)] = groups.flatMap { group in
+            stride(from: 0, to: group.reads.count, by: 100).map { start in
+                (Array(group.reads[start...].prefix(100)), group.keys)
+            }
+        }
+        for (batch, keys) in passes {
             let ids = batch.map { CKRecord.ID(recordName: $0.recordName, zoneID: slot.zoneID) }
             let batches = (fetchedBatches, sentBatches)
             let results: [CKRecord.ID: Result<CKRecord, Error>]
             do {
-                results = try await readRecords(ids)
+                results = try await readExits(ids, keys: keys)
             } catch {
                 guard engineGeneration == generation, slotsByZoneID[slot.zoneID] === slot else { return }
                 stopRetrying = shouldStopOwnerExitRetry(after: error, slot: slot)
@@ -86,10 +95,23 @@ extension CloudSyncEngine {
         scheduleOwnerExitRetry(for: slot)
     }
 
+    /// Every field but the files. Previews are 300 to 600 KB each, and a
+    /// whole trip is read before it leaves: downloading them would hold it in
+    /// the share for minutes, or for good on a slow connection.
+    private static let removalReadKeys: [String] = Array(Set(SyncRecordType.allCases.flatMap { (type: SyncRecordType) -> [String] in
+        type.spec.fields.filter { $0.kind != .asset }.map(\.name)
+    } + [SyncSchema.idField, SyncSchema.formatField]))
+
+    private func readExits(_ ids: [CKRecord.ID], keys: [String]?) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
+        guard let keys, let database else { return try await readRecords(ids) }
+        return try await database.records(for: ids, desiredKeys: keys)
+    }
+
     /// Offline, busy or signed out, a removal could not go out either: it
     /// waits. Any other answer counts towards sending it unread.
     private func noteRefusedExitRead(_ read: SyncCoordinator.ExitRead, error: Error, slot: ZoneSlot) {
-        guard let trouble = SyncTrouble.of(error), !trouble.clearsItself, trouble != .signedOut else { return }
+        if error is CancellationError || (error as? CKError)?.code == .operationCancelled { return }
+        if let trouble = SyncTrouble.of(error), trouble.clearsItself || trouble == .signedOut { return }
         slot.coordinator.exitReadRefused(read)
     }
 
