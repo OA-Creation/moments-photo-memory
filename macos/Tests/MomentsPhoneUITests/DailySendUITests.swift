@@ -88,7 +88,8 @@ final class DailySendUITests: PhoneUITestCase {
         XCTAssertNil(find("writing.audience", timeout: 2), "A post that cannot be traced may be this photo")
 
         launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerPartialSharing", "-MomentsDailyCircles", "NO"])
-        XCTAssertEqual(expect("writing.audience", "No line on a private photo").label, "Only you can see this")
+        _ = expect("writing.back", "The photo did not open")
+        XCTAssertNil(find("writing.audience", timeout: 2), "The page must not promise that only you can see a photo")
 
         launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerMixedChapters"])
         _ = expect("writing.back", "The photo did not open")
