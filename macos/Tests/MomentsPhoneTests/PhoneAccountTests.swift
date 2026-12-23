@@ -151,8 +151,10 @@ final class PhoneAccountTests: XCTestCase {
         let syncFolder: URL = library.syncStateURL.appending(path: "account-a", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: syncFolder, withIntermediateDirectories: true)
         try Data("{}".utf8).write(to: syncFolder.appending(path: "settings.json"))
+        try drawFilm(in: library)
 
         let container: ModelContainer = try library.open(notices: defaults)
+        XCTAssertNotNil(DrawnFilmShelf(library: library.folder).shown(for: "synthetic-trip"), "iCloud does not have the films: they stay")
         XCTAssertEqual(try container.mainContext.fetchCount(FetchDescriptor<Trip>()), 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: library.syncStateURL.path), "the new store fetches everything again")
         let backups: [URL] = try FileManager.default.contentsOfDirectory(at: library.folder.appending(path: "Backups", directoryHint: .isDirectory), includingPropertiesForKeys: nil)
@@ -161,7 +163,22 @@ final class PhoneAccountTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: backups[0].appending(path: "Sync/account-a/settings.json").path))
     }
 
+    /// The films hold the words of the person before: they go aside with the library.
+    func testAnotherAccountDoesNotFindTheFilmsOfTheOneBefore() throws {
+        let library: PhoneLibrary = try libraryWithATrip(owner: "account-a")
+        try drawFilm(in: library)
+        let backup: URL = try XCTUnwrap(library.apply(.moveAside(newOwner: "account-b")))
+        XCTAssertNil(DrawnFilmShelf(library: library.folder).shown(for: "synthetic-trip"))
+        XCTAssertNotNil(DrawnFilmShelf(library: backup).shown(for: "synthetic-trip"), "moved, not deleted")
+    }
+
     // MARK: Helpers
+
+    private func drawFilm(in library: PhoneLibrary) throws {
+        try DrawnFilmShelf(library: library.folder).save(DrawnFilmShelf.Making(
+            chapterID: "synthetic-trip", filmID: UUID(), startedAt: Date(timeIntervalSince1970: 1), photoIDs: ["p1": "synthetic-photo"], model: "test-film-model"
+        ))
+    }
 
     /// iCloud's answers in turn, then no answer.
     @MainActor

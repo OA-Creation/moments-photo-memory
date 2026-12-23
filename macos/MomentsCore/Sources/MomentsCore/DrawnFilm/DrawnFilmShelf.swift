@@ -1,0 +1,190 @@
+// high-risk: the drawn films the person had their AI make, kept beside the library
+import Foundation
+
+/// Where drawn films are kept: in a folder beside the store, one folder for
+/// each film, so there is no table to migrate and a film travels as files.
+///
+///     Drawn Films/<chapter>/<film>/film.json, cast-r1.js, seg-s01-r1.js, …
+///     Drawn Films/<chapter>/<film>/making.json
+///
+/// `film.json` is what is played (`DrawnFilm`). `making.json` is what only
+/// this device knows of it: which photo each code stands for, and what the AI
+/// counted. A file from a newer app, or one that cannot be read, is left
+/// where it is and not shown.
+public struct DrawnFilmShelf: Sendable {
+    public static let folderName = "Drawn Films"
+    /// Finished films kept of a chapter: the one on show and the one before.
+    public static let keptFilms = 2
+
+    /// `making.json`. A field added later is optional, so older files open.
+    public struct Making: Codable, Equatable, Sendable {
+        public static let format = 1
+
+        public var format: Int
+        public var chapterID: String
+        public var filmID: UUID
+        public var startedAt: Date
+        /// Nil until the whole film was drawn once.
+        public var finishedAt: Date?
+        /// Which photo of the library each code stands for.
+        public var photoIDs: [String: String]
+        /// The model that drew it, by the name the person set up.
+        public var model: String
+        /// Everything the film used so far, tries and changes included.
+        public var usage: AIUsage
+
+        public init(chapterID: String, filmID: UUID, startedAt: Date, finishedAt: Date? = nil, photoIDs: [String: String], model: String, usage: AIUsage = AIUsage()) {
+            format = Self.format
+            self.chapterID = chapterID
+            self.filmID = filmID
+            self.startedAt = startedAt
+            self.finishedAt = finishedAt
+            self.photoIDs = photoIDs
+            self.model = model
+            self.usage = usage
+        }
+    }
+
+    public let root: URL
+
+    /// - Parameter library: the folder the store is in.
+    public init(library: URL) {
+        root = library.appendingPathComponent(Self.folderName, isDirectory: true)
+        TestDataIsolationGuard.assertSafeFileURL(root, purpose: "DrawnFilmShelf")
+    }
+
+    public func folder(chapterID: String, filmID: UUID) -> URL {
+        chapterFolder(chapterID).appendingPathComponent(filmID.uuidString, isDirectory: true)
+    }
+
+    /// The chapter's films that can be read, the newest first.
+    public func films(of chapterID: String) -> [Making] {
+        let folder = chapterFolder(chapterID)
+        return names(in: folder).compactMap { name -> Making? in
+            guard let making = making(in: folder.appendingPathComponent(name)), making.filmID.uuidString == name,
+                  making.chapterID == chapterID else { return nil }
+            return making
+        }.sorted { ($0.startedAt, $0.filmID.uuidString) > ($1.startedAt, $1.filmID.uuidString) }
+    }
+
+    /// The film to show: the newest finished one, or the one being drawn when
+    /// none is. A new film takes the old one's place only once it is whole.
+    public func shown(for chapterID: String) -> Making? {
+        let films = films(of: chapterID)
+        return films.first { $0.finishedAt != nil } ?? films.first
+    }
+
+    /// The film still being drawn, if there is one newer than any finished.
+    public func unfinished(for chapterID: String) -> Making? {
+        films(of: chapterID).first.flatMap { $0.finishedAt == nil ? $0 : nil }
+    }
+
+    public func save(_ making: Making) throws {
+        let folder = folder(chapterID: making.chapterID, filmID: making.filmID)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(making).write(to: folder.appendingPathComponent("making.json"), options: .atomic)
+    }
+
+    /// Lets go of what a finished film replaces: finished ones past
+    /// `keptFilms`, and older ones that never got finished.
+    public func tidy(_ chapterID: String) {
+        let films = films(of: chapterID)
+        guard let newest = films.first(where: { $0.finishedAt != nil }) else { return }
+        let finished = films.filter { $0.finishedAt != nil }.dropFirst(Self.keptFilms)
+        let abandoned = films.filter { $0.finishedAt == nil && $0.startedAt < newest.startedAt }
+        for making in finished + abandoned { remove(making) }
+    }
+
+    /// The person deleted the chapter for good: its films hold its words. A
+    /// chapter that is only missing (a phone that fetches again) keeps them.
+    /// Deleting a photo for good leaves the film, with an empty print where
+    /// the photo was; a film's code never holds the picture itself.
+    public func removeAll(of chapterID: String) {
+        for making in films(of: chapterID) { remove(making) }
+    }
+
+    /// Removes one film: one stopped before it had a single segment.
+    public func remove(_ making: Making) {
+        try? FileManager.default.removeItem(at: folder(chapterID: making.chapterID, filmID: making.filmID))
+    }
+
+    // MARK: Backup
+
+    /// Copies every film into `destination` that is not there yet, each one
+    /// whole: a film already there, perhaps changed since, is left alone.
+    /// The list goes first, so what it names is still there to be copied;
+    /// anything but a film's own files stays behind.
+    public static func copyFilms(from source: URL, to destination: URL) throws {
+        let manager = FileManager.default
+        for film in filmFolders(in: source) {
+            let target = destination.appendingPathComponent(film.path, isDirectory: true)
+            guard !manager.fileExists(atPath: target.path) else { continue }
+            let staging = target.deletingLastPathComponent().appendingPathComponent(".incoming-\(UUID().uuidString)", isDirectory: true)
+            try manager.createDirectory(at: staging, withIntermediateDirectories: true)
+            do {
+                for file in files(in: film.url) {
+                    do {
+                        try manager.copyItem(at: film.url.appendingPathComponent(file), to: staging.appendingPathComponent(file))
+                    } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                        // An older version let go of meanwhile; the list no longer names it.
+                    }
+                }
+                try manager.moveItem(at: staging, to: target)
+            } catch {
+                try? manager.removeItem(at: staging)
+                throw error
+            }
+        }
+    }
+
+    /// The bytes `copyFilms` takes.
+    public static func size(of source: URL) -> Int64 {
+        filmFolders(in: source).reduce(0) { total, film in
+            total + files(in: film.url).reduce(0) { sum, file in
+                let attributes = try? FileManager.default.attributesOfItem(atPath: film.url.appendingPathComponent(file).path)
+                return sum + ((attributes?[.size] as? NSNumber)?.int64Value ?? 0)
+            }
+        }
+    }
+
+    private static func filmFolders(in root: URL) -> [(path: String, url: URL)] {
+        names(in: root).flatMap { chapter in
+            names(in: root.appendingPathComponent(chapter)).filter { UUID(uuidString: $0) != nil }.map { film in
+                (chapter + "/" + film, root.appendingPathComponent(chapter).appendingPathComponent(film, isDirectory: true))
+            }
+        }
+    }
+
+    private static func files(in film: URL) -> [String] {
+        let own = names(in: film).filter { name in
+            guard name == "film.json" || name == "making.json" || name.hasSuffix(".js") else { return false }
+            let type = (try? FileManager.default.attributesOfItem(atPath: film.appendingPathComponent(name).path))?[.type]
+            return type as? FileAttributeType == .typeRegular
+        }
+        return own.filter { $0 == "film.json" } + own.filter { $0 != "film.json" }
+    }
+
+    // MARK: Files
+
+    private func chapterFolder(_ chapterID: String) -> URL {
+        root.appendingPathComponent(FilmFolder.safeName(chapterID), isDirectory: true)
+    }
+
+    private func making(in folder: URL) -> Making? {
+        struct Head: Decodable { var format: Int }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .millisecondsSince1970
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("making.json")),
+              let head = try? decoder.decode(Head.self, from: data), head.format <= Making.format else { return nil }
+        return try? decoder.decode(Making.self, from: data)
+    }
+
+    private func names(in folder: URL) -> [String] { Self.names(in: folder) }
+
+    private static func names(in folder: URL) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+    }
+}
