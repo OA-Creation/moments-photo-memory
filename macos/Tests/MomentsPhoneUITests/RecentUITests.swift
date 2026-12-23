@@ -861,6 +861,23 @@ final class RecentUITests: PhoneUITestCase {
         )
     }
 
+    /// Words typed in Daily but not sent are back after leaving the page.
+    func testAnUnsentDailyReplyIsStillThereAfterLeavingThePage() {
+        launch(more: ["-MomentsDailyCircles", "YES", "-MomentsDailyFeedDemo", "YES"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        expect("recent.daily.all", "All button missing on Recent daily preview card").tap()
+        expect("daily.card.replyButton.demo-daily-partner-1", "reply button missing").tap()
+        let field: XCUIElement = expect("daily.reply.field.demo-daily-partner-1", "inline reply field did not appear")
+        field.tap()
+        field.typeText("Synthetic half a rep")
+
+        app.navigationBars.buttons.firstMatch.tap()
+        expect("recent.daily.all", "Back did not return to Recent").tap()
+        expect("daily.card.replyButton.demo-daily-partner-1", "reply button missing after coming back").tap()
+        let again: XCUIElement = expect("daily.reply.field.demo-daily-partner-1", "inline reply field did not appear again")
+        XCTAssertEqual(again.value as? String, "Synthetic half a rep", "the unsent reply was lost on leaving the page")
+    }
+
     /// Verifies S4-2b / S5b one-tap "+ Keep in Chapter" on an own daily moment:
     /// opens `DailyPromoteSheet` with date-suggested chapter, submits, transitions
     /// the card pill to sage-green "Kept in …", and jumps to the chapter on tap.
