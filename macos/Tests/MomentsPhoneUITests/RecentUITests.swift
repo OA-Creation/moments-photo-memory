@@ -1076,6 +1076,42 @@ final class RecentUITests: PhoneUITestCase {
         _ = expect("recent.capsule.read.seed-due", "list row missing after closing the letter")
     }
 
+    /// "About a chapter": none at first, chosen with one tap, kept when the
+    /// letter is retracted, taken back; an opened letter leads to its chapter.
+    func testALetterCanBeAboutAChapterAndOpensItWhenRead() {
+        launch(scenario: "threeChapters", language: "zh-Hans", more: ["-MomentsCoupleRituals", "YES", "-MomentsUITestCoupleRitualsSeed"])
+        _ = expectRootTitle(for: "tab.recent", "the Recent heading did not appear")
+        openTimeCapsuleList()
+        let retract = "recent.capsule.retract.seed-sealed"
+        scrollToElement(retract)
+        expect(retract, "retract button missing").tap()
+        let row = expect("capsule.seal.chapter", "the chapter row is missing on the writing page")
+        XCTAssertTrue(row.label.contains("关于哪个篇章") && row.label.contains("不选"), "no chapter may be chosen at first: \(row.label)")
+
+        row.tap()
+        let option = expect("capsule.chapter.option.journeyB", "the shared chapter is not listed")
+        XCTAssertTrue(expect("capsule.chapter.none", "the choice for no chapter is missing").isSelected)
+        XCTAssertTrue(app.staticTexts["这里只列结伴的篇章，对方拆开时也能翻到。"].exists)
+        option.tap()
+        let chosen = expect("capsule.seal.chapter", "choosing a chapter must return to the letter")
+        XCTAssertFalse(chosen.label.contains("不选"), "the chosen chapter is not shown: \(chosen.label)")
+        expect("capsule.seal.confirm", "Seal Again button missing").tap()
+
+        _ = expect("capsules.list.sheet", "sealing must return to the list")
+        scrollToElement(retract)
+        expect(retract, "retract button missing after sealing again").tap()
+        let kept = expect("capsule.seal.chapter", "the chapter row is missing when retracting")
+        XCTAssertFalse(kept.label.contains("不选"), "retracting lost the chapter: \(kept.label)")
+        kept.tap()
+        expect("capsule.chapter.none", "the choice for no chapter is missing").tap()
+        XCTAssertTrue(expect("capsule.seal.chapter", "the chapter row is missing").label.contains("不选"), "the chapter was not taken back")
+        expect("capsule.seal.close", "close button missing").tap()
+
+        expect("recent.capsule.open.seed-due", "the due letter is missing in the list").tap()
+        expect("capsule.read.openChapter", "the opened letter does not show its chapter").tap()
+        _ = expect("chapter.cover.title", "the letter did not open its chapter")
+    }
+
     private func openTimeCapsuleList() {
         expect("recent.more", "⋯ menu missing on Recent").tap()
         expect("recent.more.capsules", "Time Capsules menu item missing").tap()

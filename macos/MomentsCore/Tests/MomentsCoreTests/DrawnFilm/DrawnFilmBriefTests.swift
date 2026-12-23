@@ -34,14 +34,30 @@ final class DrawnFilmBriefTests: XCTestCase {
         XCTAssertEqual(DrawnFilmBrief.blot(code, told: quoted, now: []), "say('…'); say('…'); say('…'); say('…'); noise(); // 画一座山")
     }
 
+    /// The page puts on outline, paper and the slight shake; a film moves and rests.
+    func testTheRulesLeaveOutlineAndPaperToThePage() {
+        let rules = DrawnFilmBrief.rules(photoWay: 0)
+        XCTAssertTrue(rules.contains("有动有停") && rules.contains("都由播放的程序加在每个形状上"))
+        XCTAssertFalse(rules.contains("不要让人站着不动") || rules.contains("镜头也在动"))
+        XCTAssertFalse(rules.contains("{照片办法}"))
+    }
+
+    /// The look the owner chose: people keep their shape and stop where they arrive.
+    func testTheRulesAskForPeopleWhoMoveLikePeople() {
+        let rules = DrawnFilmBrief.rules(photoWay: 0)
+        XCTAssertTrue(rules.contains("不冲过头，不弹回来") && rules.contains("约占身高 36%"))
+        XCTAssertTrue(rules.contains("function person(x, y, s, w, p) {"), "the figure goes with them")
+        XCTAssertFalse(rules.contains("pop(") || rules.contains("落地再压扁"))
+    }
+
     func testTheWayPhotosComeInChangesFromFilmToFilm() {
         var films: [DrawnFilmShelf.Making] = []
-        for index in DrawnFilmBrief.photoWays.indices {
+        for index in DrawnFilmLook.photoWays.indices {
             var film = DrawnFilmShelf.Making(chapterID: "trip-\(index)", filmID: UUID(), startedAt: Date(timeIntervalSince1970: Double(index)), photoIDs: [:], model: "m")
             film.photoWay = DrawnFilmBrief.photoWay(after: films)
             films.append(film)
         }
-        XCTAssertEqual(Set(films.compactMap(\.photoWay)).count, DrawnFilmBrief.photoWays.count)
+        XCTAssertEqual(Set(films.compactMap(\.photoWay)).count, DrawnFilmLook.photoWays.count)
         XCTAssertEqual(DrawnFilmBrief.photoWay(after: films), films[0].photoWay, "then from the first again")
         XCTAssertFalse(DrawnFilmBrief.rules(photoWay: 0).contains("{照片办法}"))
     }

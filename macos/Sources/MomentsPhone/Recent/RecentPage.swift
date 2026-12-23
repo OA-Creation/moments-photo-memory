@@ -918,6 +918,10 @@ private struct RecentPageContent: View {
     }
 
     private func buildInputs() -> RecentInputsSnapshot {
+        #if DEBUG
+        let probeStarted: CFTimeInterval = CACurrentMediaTime()
+        defer { RecentInputsProbe.note(milliseconds: (CACurrentMediaTime() - probeStarted) * 1_000) }
+        #endif
         var activities: [RecentActivityInput] = []
         var chapters: [RecentChapterInput] = []
         var onThisDayCandidates: [OnThisDayPicker.Candidate] = []
@@ -1039,6 +1043,17 @@ private struct RecentPageContent: View {
 private struct RecentTodaySlot {
     let selection: OnThisDayPicker.Selection; let now: Date; let myName: String; let partnerName: String
 }
+
+#if DEBUG
+/// How often Recent went over the whole library, and how long each pass held
+/// the main thread, for `PhonePerfI123Tests`.
+@MainActor
+enum RecentInputsProbe {
+    private(set) static var milliseconds: [Double] = []
+    static func note(milliseconds value: Double) { milliseconds.append(value) }
+    static func reset() { milliseconds = [] }
+}
+#endif
 
 /// Cached output of `RecentPage.buildInputs()` held in `RecentPageDerivedCache`.
 private struct RecentInputsSnapshot {
