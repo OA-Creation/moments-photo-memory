@@ -112,11 +112,17 @@ public protocol DrawnFilmPlaying: AnyObject {
     var isPlaying: Bool { get }
     /// Playback reached a part that is not drawn yet.
     var isWaiting: Bool { get }
+    /// The picture could not be opened; playing again tries again.
+    var cannotShow: Bool { get }
     func play()
     func pause()
     func seek(to time: Double)
     func picture(part id: String, style: String, width: Int) async -> CGImage?
     /// A temporary video file; the page puts it where the person wants it.
     func saveVideo(progress: @escaping @MainActor (Double) -> Void) async throws -> URL
+}
+
+extension DrawnFilmPlaying {
+    public var cannotShow: Bool { false }
 }
 #endif

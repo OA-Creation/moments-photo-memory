@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The picture, 16 to 9. Until the first part is drawn it shows what the two
 /// people wrote, which is what the AI is reading.
-struct DrawnFilmStage: View {
+struct DrawnFilmWindow: View {
     let page: DrawnFilmPage
     let quotes: [String]
     let corner: CGFloat
@@ -17,6 +17,14 @@ struct DrawnFilmStage: View {
                     .accessibilityLabel(String(localized: "Film"))
                     .accessibilityIdentifier("drawnFilm.picture")
                 if page.isWaiting { WaitingIndicator() }
+                if page.cannotShow {
+                    Text("The film could not be loaded.")
+                        .font(PaperType.memory)
+                        .foregroundStyle(Paper.ink)
+                        .multilineTextAlignment(.center)
+                        .padding(16)
+                        .accessibilityIdentifier("drawnFilm.cannotShow")
+                }
             } else {
                 DrawnFilmQuotes(quotes: quotes)
             }

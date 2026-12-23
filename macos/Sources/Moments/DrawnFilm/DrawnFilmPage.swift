@@ -110,6 +110,7 @@ final class DrawnFilmPage {
     var time: Double { player.time }
     var isPlaying: Bool { player.isPlaying }
     var isWaiting: Bool { player.isWaiting }
+    var cannotShow: Bool { player.cannotShow }
     var canPlay: Bool { (screen?.readyCount ?? 0) > 0 }
 
     // MARK: Drawing
