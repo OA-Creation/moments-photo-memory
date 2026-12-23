@@ -266,6 +266,7 @@ struct ChapterReadPage: View {
         let resolvedCoverFocus: CoverFocus? = resolvedCoverID.flatMap { shelf.coverFocus(for: chapter.id, photoID: $0) }
         let hasManualCover: Bool = shelf.hasManualCover(for: chapter.id)
         let hasFilm: Bool = shelf.availableFilm(forChapter: chapter.id) != nil
+        let drawsFilms: Bool = DrawnFilmDesk.shared.isOpen && !chapter.isUnsorted
         let photoInputs: [ChapterReadPhotoInput] = makePhotoInputs(for: chapter)
         let matchingIDs: Set<String>? = filter.isEmpty ? nil : filter.matchingIDs(in: photoInputs)
         let visibleDays: [TimelineDay] = filteredDays(of: chapter, matchingIDs: matchingIDs)
@@ -338,7 +339,8 @@ struct ChapterReadPage: View {
                 hasManualCover: menuPolicy.showsCoverControls && hasManualCover,
                 onUseAutomaticCover: menuPolicy.showsCoverControls ? { shelf.setChapterCover(nil, forChapter: chapter.id) } : nil,
                 onMakeStoryCard: { isShowingStoryCard = true },
-                onMakeMemoryBook: { isShowingMemoryBook = true }
+                onMakeMemoryBook: { isShowingMemoryBook = true },
+                onWatchEarlierFilm: drawsFilms && hasFilm ? { startFilmPlayback(for: chapter.id) } : nil
             )
         }
 
@@ -385,6 +387,7 @@ struct ChapterReadPage: View {
                         hasFilm: hasFilm,
                         isLoadingFilm: isLoadingFilm,
                         onWatchFilm: hasFilm ? { startFilmPlayback(for: chapter.id) } : nil,
+                        drawnFilm: drawsFilms ? PhoneDrawnFilmButton(chapter: chapter, title: placeFallbackName, onOpenAISettings: openAISettings) : nil,
                         height: coverHeight,
                         topClearance: CGFloat(safeTop) + PhoneMetrics.control + 20,
                         scrollSpaceName: scrollSpaceName
@@ -882,6 +885,7 @@ private struct ChapterReadScrollAwareTopBar: View {
     var onUseAutomaticCover: (() -> Void)? = nil
     var onMakeStoryCard: (() -> Void)? = nil
     var onMakeMemoryBook: (() -> Void)? = nil
+    var onWatchEarlierFilm: (() -> Void)? = nil
 
     var body: some View {
         ChapterReadTopBar(
@@ -900,7 +904,8 @@ private struct ChapterReadScrollAwareTopBar: View {
             hasManualCover: hasManualCover,
             onUseAutomaticCover: onUseAutomaticCover,
             onMakeStoryCard: onMakeStoryCard,
-            onMakeMemoryBook: onMakeMemoryBook
+            onMakeMemoryBook: onMakeMemoryBook,
+            onWatchEarlierFilm: onWatchEarlierFilm
         )
     }
 }

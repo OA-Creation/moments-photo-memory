@@ -279,6 +279,9 @@ struct ChapterReadCover: View {
     var hasFilm: Bool = false
     var isLoadingFilm: Bool = false
     var onWatchFilm: (() -> Void)? = nil
+    /// The way into films drawn with the person's own AI; it takes the old
+    /// film button's place, which moves into the ••• menu.
+    var drawnFilm: PhoneDrawnFilmButton? = nil
     let height: CGFloat
     var topClearance: CGFloat = 0
     let scrollSpaceName: String
@@ -295,8 +298,9 @@ struct ChapterReadCover: View {
 
     var body: some View {
         let space: String = scrollSpaceName
-        let showBadges: Bool = isShared || (hasFilm && onWatchFilm != nil)
-        let stackVertically: Bool = showBadges && (dynamicTypeSize.isAccessibilitySize || subtitle.count > 16 || (hasFilm && onWatchFilm != nil))
+        let showsFilm: Bool = drawnFilm != nil || (hasFilm && onWatchFilm != nil)
+        let showBadges: Bool = isShared || showsFilm
+        let stackVertically: Bool = showBadges && (dynamicTypeSize.isAccessibilitySize || subtitle.count > 16 || showsFilm)
         let headerLayout: AnyLayout = stackVertically
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
             : AnyLayout(HStackLayout(alignment: .bottom, spacing: 12))
@@ -440,7 +444,9 @@ struct ChapterReadCover: View {
     @ViewBuilder
     private var trailingBadges: some View {
         HStack(spacing: 8) {
-            if hasFilm, let onWatchFilm {
+            if let drawnFilm {
+                drawnFilm
+            } else if hasFilm, let onWatchFilm {
                 if isLoadingFilm {
                     Button(action: onWatchFilm) {
                         HStack(spacing: 6) {
@@ -571,6 +577,7 @@ struct ChapterReadTopBar: View {
     var onUseAutomaticCover: (() -> Void)? = nil
     var onMakeStoryCard: (() -> Void)? = nil
     var onMakeMemoryBook: (() -> Void)? = nil
+    var onWatchEarlierFilm: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var barWidth: CGFloat = 0
@@ -578,7 +585,7 @@ struct ChapterReadTopBar: View {
     @State private var trailingWidth: CGFloat = PhoneMetrics.control
 
     var body: some View {
-        let hasMoreMenu: Bool = onRename != nil || onRenameForMe != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil) || onMakeStoryCard != nil || onMakeMemoryBook != nil
+        let hasMoreMenu: Bool = onRename != nil || onRenameForMe != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil) || onMakeStoryCard != nil || onMakeMemoryBook != nil || onWatchEarlierFilm != nil
         let titlePlacement: ChapterReadTopBarLayout.TitlePlacement = ChapterReadTopBarLayout.collapsedTitlePlacement(
             containerWidth: barWidth,
             leadingWidth: leadingWidth,
@@ -762,6 +769,12 @@ struct ChapterReadTopBar: View {
                 } label: {
                     Label("Use automatic cover", systemImage: "sparkles")
                 }
+            }
+            if let onWatchEarlierFilm {
+                Button(action: onWatchEarlierFilm) {
+                    Label { Text("Earlier Film", tableName: "Review") } icon: { Image(systemName: "play.rectangle") }
+                }
+                .accessibilityIdentifier("chapter.more.earlierFilm")
             }
             if onMakeStoryCard != nil || onMakeMemoryBook != nil {
                 Divider()
