@@ -64,6 +64,8 @@ public enum MemoryBookRun: Equatable, Sendable {
 public struct MemoryBookText: Equatable, Sendable {
     public var runs: [MemoryBookRun]
     public var style: MemoryBookTextStyle
+    /// Lines end at the right edge, beside a photo on the right.
+    public var isTrailing = false
 
     public init(_ runs: [MemoryBookRun], style: MemoryBookTextStyle) {
         self.runs = runs

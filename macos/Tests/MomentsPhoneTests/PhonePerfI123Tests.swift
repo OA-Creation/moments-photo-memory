@@ -1,6 +1,7 @@
 import Foundation
 import MomentsCore
 import SwiftData
+import SwiftUI
 import UIKit
 import XCTest
 @testable import MomentsPhone
@@ -284,6 +285,98 @@ final class PhonePerfI123Tests: XCTestCase {
     }
 
     // MARK: - I3: Bounded Concurrent Prefetch, Offscreen Cancellation & 9-Col Fast Scroll
+
+    // MARK: - Recent stays put when a photo is only marked as a favorite
+
+    /// The page itself on a synthetic library of 20,000 photos: a favorite
+    /// must show, and must not send Recent over the whole library again. The
+    /// printed times are the main-thread cost of each pass.
+    func testFavoriteDoesNotSendRecentOverTheWholeLibraryAgain() async throws {
+        // Off in the unit-test host; without it the shelf has no chapters.
+        let wasReplicaEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+        defer { PhotoReplica.isEnabled = wasReplicaEnabled }
+
+        let session = try PhoneSession.openInMemory(scenario: nil, startsStore: true)
+        let context = session.container.mainContext
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let photoCount = 20_000
+        let chapterCount = 40
+        let trips: [Trip] = (0..<chapterCount).map { (index: Int) -> Trip in
+            Trip(id: "chapter-\(index)", name: "Synthetic \(index)")
+        }
+        for trip in trips { context.insert(trip) }
+        for index in 0..<photoCount {
+            let chapter: Int = index * chapterCount / photoCount
+            let item = MediaItem(
+                id: "recent-\(index)",
+                captureDate: base.addingTimeInterval(Double(chapter) * 864_000 + Double(index % 500) * 60),
+                source: .photos,
+                trip: trips[chapter]
+            )
+            item.photosLocalIdentifier = "recent-local-\(index)"
+            context.insert(item)
+            if index % 10 == 0 {
+                context.insert(Memory(id: "recent-memory-\(index)", text: "Synthetic", mediaItem: item))
+            }
+        }
+        try context.save()
+        session.store.refreshNow()
+        let deadline = Date().addingTimeInterval(60)
+        // True once built from the library as it is now, so no build of the
+        // set-up is still to come while the favorites are counted.
+        var isCurrent = await session.shelf.refresh()
+        while !(isCurrent && session.shelf.cards.count == chapterCount) && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+            isCurrent = await session.shelf.refresh()
+        }
+        XCTAssertTrue(isCurrent, "the shelf never caught up with the synthetic library")
+        XCTAssertEqual(session.shelf.cards.count, chapterCount)
+
+        let page = NavigationStack { RecentPage(ritualsEnabled: false) }
+            .environment(PhoneRouter())
+            .environment(session.shelf)
+            .environment(session.status)
+            .environment(session.thumbnails)
+            .environment(session.actions)
+            .environment(session.people)
+            .environment(session.daily)
+            .environment(session.exportService)
+            .environment(session.shareInbox)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        window.rootViewController = UIHostingController(rootView: page)
+        RecentInputsProbe.reset()
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        try await Task.sleep(for: .seconds(2))
+        let opening: [Double] = RecentInputsProbe.milliseconds
+        XCTAssertFalse(opening.isEmpty, "Recent never built its lists")
+
+        RecentInputsProbe.reset()
+        for index in 0..<5 {
+            XCTAssertEqual(session.actions.toggleFavorite(for: "recent-\(index)"), true)
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(300))
+            // As the app's root view does after a save.
+            _ = await session.shelf.refresh()
+            window.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let afterFavorites: [Double] = RecentInputsProbe.milliseconds
+        print("MEASURED_RECENT_FAVORITE: photos=\(photoCount) opening_ms=\(opening) after_5_favorites_ms=\(afterFavorites)")
+        XCTAssertEqual(session.actions.favoritePhotoIDs(), Set((0..<5).map { "recent-\($0)" }))
+        XCTAssertEqual(afterFavorites.count, 0, "a favorite sent Recent over the whole library again")
+
+        // What Recent does list still arrives.
+        RecentInputsProbe.reset()
+        XCTAssertNotNil(session.actions.addComment("Synthetic reply", to: "recent-memory-0"))
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertGreaterThan(RecentInputsProbe.milliseconds.count, 0, "a new comment did not reach Recent")
+    }
 
     func testPrefetchUsesBoundedConcurrencyAndCancelsOffscreenWorkPromptly() async throws {
         let previewDir = makeTempDir("i3-concurrency-previews")

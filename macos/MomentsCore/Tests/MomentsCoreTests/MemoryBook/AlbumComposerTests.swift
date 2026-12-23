@@ -1,0 +1,155 @@
+import Foundation
+import XCTest
+@testable import MomentsCore
+
+final class AlbumComposerTests: XCTestCase {
+    struct Shot {
+        var ratio = 1.5, own = 0, theirs = 0, place: String? = "青湾", both = false, mine = false
+    }
+
+    private func book(_ months: [[Shot]], collections: [[Shot]] = [], map: Bool = true, summary: String = "一句话\n\n国家：1\n\n城市：青湾",
+                      whole: Bool = false, metrics: MemoryBookLayoutMetrics = AlbumPageLayoutTests.a5) -> [MemoryBookPage] {
+        var ratios: [String: Double] = [:], weights: [String: AlbumWeight] = [:]
+        func day(_ id: String, _ number: Int, _ shots: [Shot]) -> MemoryBookDay {
+            MemoryBookDay(id: id, number: number, photos: shots.enumerated().map { i, shot in
+                let photo = "\(id)/\(i)"
+                ratios[photo] = shot.ratio
+                weights[photo] = AlbumWeight(ownFavorite: shot.both || shot.mine, partnerFavorite: shot.both, keepsWhole: whole)
+                var memories: [MemoryBookMemory] = []
+                if shot.own > 0 { memories.append(.init(text: String(repeating: "甲", count: shot.own), isOwn: true)) }
+                if shot.theirs > 0 { memories.append(.init(text: String(repeating: "乙", count: shot.theirs), isOwn: false)) }
+                return MemoryBookPhoto(id: photo, placeName: shot.place, memories: memories)
+            })
+        }
+        let days = months.enumerated().map { day("month-\($0.offset)", $0.offset, $0.element) }
+            + collections.enumerated().map { day("collection-\($0.offset)", 100 + $0.offset, $0.element) }
+        var strings = MemoryBookTests.strings
+        strings.photoCaption = { _, place in place ?? "" }
+        let document = MemoryBookDocument(title: "我们的 2026", placeNames: ["青湾"], chapterMemories: summary.isEmpty ? [] : [.init(text: summary, isOwn: true, showsAuthor: false)], days: days)
+        let input = MemoryBookLayout.Input(document: document, strings: strings, aspectRatios: ratios, coverPhotoID: "cover", madeWith: "", includesRouteMap: map)
+        return MemoryBookLayout.albumPages(input, weights: weights, metrics: metrics, measure: AlbumPageLayoutTests.measure)
+    }
+
+    /// Nothing lost, twice, outside the paper, overlapping or on a blank
+    /// page; nothing cropped but a photo that fills its page.
+    private func check(_ pages: [MemoryBookPage], _ sections: [[Shot]], metrics m: MemoryBookLayoutMetrics = AlbumPageLayoutTests.a5, _ note: String = "", line: UInt = #line) {
+        let shots = sections.flatMap { $0 }
+        XCTAssertEqual(Set(pages.dropFirst().flatMap(\.photoIDs)).count, shots.count, note, line: line)
+        XCTAssertEqual(pages.dropFirst().flatMap(\.photoIDs).count, shots.count, note, line: line)
+        let text = pages.map(\.text).joined()
+        XCTAssertEqual(text.filter { $0 == "甲" }.count, shots.reduce(0) { $0 + $1.own }, note, line: line)
+        XCTAssertEqual(text.filter { $0 == "乙" }.count, shots.reduce(0) { $0 + $1.theirs }, note, line: line)
+        for (number, page) in pages.enumerated() {
+            XCTAssertFalse(page.pieces.isEmpty, "\(note) blank page \(number)", line: line)
+            let paper = MemoryBookRect(x: 0, y: 0, width: m.pageWidth, height: m.pageHeight)
+            for (i, piece) in page.pieces.enumerated() {
+                XCTAssertTrue(piece.frame.width > 0 && piece.frame.height > 0 && paper.contains(piece.frame), "\(note) \(number) \(piece)", line: line)
+                if piece.frame != paper { XCTAssertLessThanOrEqual(piece.frame.maxY, m.margin + m.contentHeight + 0.01, "\(note) footer \(number)", line: line) }
+                XCTAssertFalse(page.pieces.dropFirst(i + 1).contains { $0.frame.intersects(piece.frame) }, "\(note) overlap \(number)", line: line)
+                switch piece.content {
+                case let .photo(_, fills): if number > 0 { XCTAssertEqual(fills, piece.frame == paper, line: line) }
+                default: XCTAssertTrue(piece.frame.x >= page.contentX - 0.01 && piece.frame.maxX <= page.contentX + page.contentWidth + 0.01, line: line)
+                }
+            }
+        }
+    }
+
+    private func openings(_ pages: [MemoryBookPage], _ count: Int) -> [Int] {
+        (0..<count).compactMap { month in pages.firstIndex { $0.text.contains("Day \(month)\n") || $0.text.hasSuffix("Day \(month)") } }
+    }
+
+    func testAnyMixOfPhotosAndWordsKeepsEverythingOnEveryPaperSize() {
+        var random = SplitMix(seed: 7)
+        let ratios = [0.2, 0.5, 0.56, 0.67, 0.75, 0.95, 1, 1.33, 1.5, 1.78, 5]
+        let lengths = [0, 0, 0, 0, 0, 0, 0, 12, 40, 90, 200, 420, 1300]
+        for round in 0..<240 {
+            let sections = (0..<Int.random(in: 1...4, using: &random)).map { _ in
+                (0..<Int.random(in: 1...12, using: &random)).map { _ in
+                    Shot(ratio: ratios.randomElement(using: &random)!, own: lengths.randomElement(using: &random)!, theirs: lengths.randomElement(using: &random)!,
+                         place: ["青湾", "雾山", nil].randomElement(using: &random)!, both: Int.random(in: 0..<6, using: &random) == 0)
+                }
+            }
+            let metrics = [AlbumPageLayoutTests.a5, .a4, AlbumPageLayoutTests.letter][round % 3]
+            let pages = book(sections, map: round % 2 == 0, summary: round % 5 == 0 ? "" : "一句话\n\n国家：1", whole: round % 4 == 0, metrics: metrics)
+            check(pages, sections, metrics: metrics, "round \(round)")
+        }
+    }
+
+    func testEveryMonthOpensOnTheLeftWithAndWithoutFootprints() {
+        let months: [[Shot]] = [[Shot(own: 9)], [Shot(), Shot(), Shot(), Shot(), Shot(), Shot()], [Shot(ratio: 0.7, own: 20, theirs: 20), Shot()],
+                                [Shot(own: 900), Shot()], [Shot(own: 2600), Shot(), Shot()], [Shot(), Shot(own: 1500), Shot(ratio: 0.6)], [Shot(both: true)]]
+        for (map, summary) in [(true, "一\n\n二"), (false, "一\n\n二"), (false, "一"), (false, "")] {
+            let pages = book(months, map: map, summary: summary)
+            let starts = openings(pages, months.count)
+            XCTAssertEqual(starts.count, months.count)
+            for start in starts { XCTAssertFalse(start.isMultiple(of: 2), "\(map) \(summary) \(starts)") }
+            check(pages, months)
+        }
+    }
+
+    func testTheMeaningfulPhotoIsTheLargest() throws {
+        for ratio in [0.6, 0.75, 1, 1.33, 1.6] {
+            for others in 1...6 {
+                var month = (0..<others).map { Shot(ratio: $0.isMultiple(of: 2) ? 1.5 : 0.7) }
+                month.insert(Shot(ratio: ratio, own: 10, theirs: 10), at: others / 2)
+                for whole in [true, false] {
+                    let frames = book([month], whole: whole).dropFirst().flatMap(\.pieces).compactMap { piece -> (String, Double)? in
+                        if case let .photo(id, _) = piece.content { return (id, piece.frame.width * piece.frame.height) }
+                        return nil
+                    }
+                    XCTAssertEqual(frames.max { $0.1 < $1.1 }?.0, "month-0/\(others / 2)", "\(ratio) \(others) \(whole)")
+                }
+            }
+        }
+    }
+
+    func testSixKindsOfMonth() throws {
+        let paper = MemoryBookRect(x: 0, y: 0, width: AlbumPageLayoutTests.a5.pageWidth, height: AlbumPageLayoutTests.a5.pageHeight)
+        func month(_ shots: [Shot], whole: Bool = false) -> [MemoryBookPage] { Array(book([shots], whole: whole).dropFirst(3)) }
+        // Both wrote, upright: the whole right page, unless a face would be cut.
+        let upright = [Shot(ratio: 0.67, own: 20, theirs: 20), Shot(), Shot()]
+        XCTAssertEqual(month(upright).map(\.photoIDs), [["month-0/1", "month-0/2"], ["month-0/0"]])
+        XCTAssertEqual(month(upright)[1].pieces[0].frame, paper)
+        XCTAssertEqual(month(upright)[1].footer.left, "")
+        XCTAssertNotEqual(month(upright, whole: true)[1].pieces[0].frame, paper)
+        // Both wrote, sideways: across the page, the others opposite.
+        let across = month([Shot(own: 20, theirs: 20), Shot(), Shot(), Shot(), Shot()])
+        XCTAssertEqual(across.map(\.photoIDs.count), [1, 4])
+        XCTAssertEqual(across[0].pieces[0].frame, MemoryBookRect(x: 0, y: 0, width: paper.width, height: paper.width / 1.5))
+        // Long words face their photo; the other photos share the next spread.
+        let long = month([Shot(), Shot(own: 700), Shot(), Shot(), Shot()])
+        XCTAssertEqual(long.map(\.photoIDs), [[], ["month-0/1"], ["month-0/0", "month-0/2"], ["month-0/3", "month-0/4"]])
+        // One photo: words left, photo right.
+        XCTAssertEqual(month([Shot(own: 20)]).map(\.photoIDs), [[], ["month-0/0"]])
+        // Two quiet months share a spread; a collection never does.
+        let quiet: [[Shot]] = [[Shot(), Shot()], [Shot(ratio: 0.7, theirs: 12)]]
+        XCTAssertEqual(openings(book(quiet), 2), [3, 4])
+        XCTAssertEqual(book([quiet[0]], collections: [quiet[1]]).count, 7)
+    }
+
+    func testSameDayAndPlaceIsWrittenOnceAndEmptyCaptionsLeaveNothing() {
+        let month = [Shot(own: 5), Shot(ratio: 0.7), Shot(ratio: 0.7)]
+        XCTAssertEqual(book([month]).last?.text.components(separatedBy: "青湾").count, 2)
+        let blank = book([[Shot(place: nil), Shot(place: nil), Shot(place: nil)]]).last?.pieces ?? []
+        XCTAssertFalse(blank.contains { if case .text = $0.content { return true }; return false })
+    }
+
+    func testAThousandPhotosWithWords() {
+        let month = (0..<84).map { Shot(ratio: $0 % 3 == 0 ? 0.7 : 1.5, own: $0 % 7 * 30, theirs: $0 % 11) }
+        let start = ContinuousClock.now
+        let pages = book(Array(repeating: month, count: 12))
+        print("1,008 photos on \(pages.count) pages: \(start.duration(to: .now))")
+        check(pages, Array(repeating: month, count: 12))
+    }
+}
+
+private struct SplitMix: RandomNumberGenerator {
+    var seed: UInt64
+    mutating func next() -> UInt64 {
+        seed &+= 0x9E37_79B9_7F4A_7C15
+        var z = seed
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
