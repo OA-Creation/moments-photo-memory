@@ -76,6 +76,11 @@ struct PhoneLibrary {
         ]
     }
 
+    /// The films this account's person had drawn. They go aside with the
+    /// library when another account signs in, and stay when only the store
+    /// was damaged: iCloud does not have them.
+    var drawnFilmsURL: URL { DrawnFilmShelf(library: folder).root }
+
     /// Carries out the decision before the store opens. Moving aside puts
     /// the store set and its companions in `Backups/<time>/` beside them,
     /// so the new library fetches everything afresh; returns that folder,
@@ -91,7 +96,7 @@ struct PhoneLibrary {
         case .moveAside(let account):
             let fileManager = FileManager.default
             let previousOwner: String? = owner
-            let present: [URL] = ([storeURL, ownerURL] + companionURLs).filter { (url: URL) -> Bool in fileManager.fileExists(atPath: url.path) }
+            let present: [URL] = ([storeURL, ownerURL, drawnFilmsURL] + companionURLs).filter { (url: URL) -> Bool in fileManager.fileExists(atPath: url.path) }
             var moved: URL?
             if !present.isEmpty {
                 // Takes the store, its -wal/-shm, its external storage and
@@ -100,6 +105,9 @@ struct PhoneLibrary {
                 let backup: URL = try MomentsPersistence.backUpStoreSet(at: storeURL, now: now)
                 do {
                     try moveCompanions(into: backup)
+                    if fileManager.fileExists(atPath: drawnFilmsURL.path) {
+                        try fileManager.moveItem(at: drawnFilmsURL, to: backup.appending(path: drawnFilmsURL.lastPathComponent))
+                    }
                 } catch {
                     // The old owner's mark goes back beside what is left, so
                     // the next launch moves that aside too instead of a new
