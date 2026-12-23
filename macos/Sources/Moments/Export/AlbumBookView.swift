@@ -104,6 +104,61 @@ struct AlbumPageView: View {
     }
 }
 
+/// The left and right arrow keys, wherever the keyboard focus is in the
+/// window: after a click on an arrow, in the strip or on a setting. As
+/// shortcuts of the arrow buttons they did nothing after such a click.
+struct PageTurnKeys: NSViewRepresentable {
+    /// Turns by one spread back (-1) or on (1); false at the book's ends.
+    let turn: (Int) -> Bool
+
+    /// Nil leaves the key alone: another key, one pressed with a modifier,
+    /// or a text field or segmented control that uses the arrows itself.
+    static func step(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, responder: NSResponder?) -> Int? {
+        guard modifiers.intersection([.command, .option, .control, .shift]).isEmpty,
+              !(responder is NSText), !(responder is NSSegmentedControl) else { return nil }
+        switch keyCode {
+        case 123: return -1
+        case 124: return 1
+        default: return nil
+        }
+    }
+
+    func makeNSView(context: Context) -> KeyView { KeyView() }
+
+    func updateNSView(_ view: KeyView, context: Context) {
+        view.turn = context.environment.isEnabled ? turn : nil
+    }
+
+    static func dismantleNSView(_ view: KeyView, coordinator: ()) { view.stop() }
+
+    final class KeyView: NSView {
+        var turn: ((Int) -> Bool)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                let isHandled = MainActor.assumeIsolated { self?.handles(event) ?? false }
+                return isHandled ? nil : event
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        private func handles(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window, window.attachedSheet == nil, let turn,
+                  let step = PageTurnKeys.step(keyCode: event.keyCode, modifiers: event.modifierFlags, responder: window.firstResponder)
+            else { return false }
+            return turn(step)
+        }
+    }
+}
+
 /// The whole book to look through: one spread large, all of them in a strip.
 struct AlbumBookView: View {
     /// Nil until the first layout is there.
@@ -131,6 +186,13 @@ struct AlbumBookView: View {
                 let spreads = AlbumSpread.all(pageCount: book.pages.count)
                 let current = min(max(0, spread), spreads.count - 1)
                 stage(book, spreads[current], current: current, count: spreads.count)
+                    .background {
+                        PageTurnKeys { step in
+                            guard spreads.indices.contains(current + step) else { return false }
+                            turn(to: current + step)
+                            return true
+                        }
+                    }
                 Text(verbatim: name(of: spreads[current], in: book) + " · " + numbers(of: spreads[current]))
                     .font(.callout).foregroundStyle(Paper.muted).lineLimit(1)
                     .accessibilityIdentifier("recapPDF.spreadName")
@@ -157,13 +219,13 @@ struct AlbumBookView: View {
             let ratio = CGFloat(book.metrics.pageWidth / book.metrics.pageHeight)
             let width = max(1, min(geometry.size.height * ratio, (geometry.size.width - arrows) / 2))
             HStack(spacing: 12) {
-                arrow("chevron.left", String(localized: "Previous Page", table: "Review"), id: "recapPDF.previousPage", key: .leftArrow, enabled: current > 0) {
+                arrow("chevron.left", String(localized: "Previous Page", table: "Review"), id: "recapPDF.previousPage", enabled: current > 0) {
                     turn(to: current - 1)
                 }
                 pages(book, shown, width: width, canSelect: true)
                     .shadow(color: Paper.shadow.opacity(0.12), radius: 8, y: 3)
                     .frame(width: width * 2)
-                arrow("chevron.right", String(localized: "Next Page", table: "Review"), id: "recapPDF.nextPage", key: .rightArrow, enabled: current < count - 1) {
+                arrow("chevron.right", String(localized: "Next Page", table: "Review"), id: "recapPDF.nextPage", enabled: current < count - 1) {
                     turn(to: current + 1)
                 }
             }
@@ -171,12 +233,11 @@ struct AlbumBookView: View {
         }
     }
 
-    private func arrow(_ symbol: String, _ label: String, id: String, key: KeyEquivalent, enabled: Bool, action: @escaping () -> Void) -> some View {
+    private func arrow(_ symbol: String, _ label: String, id: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.body.weight(.semibold)).frame(width: 28, height: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain).foregroundStyle(enabled ? Paper.ink : Paper.muted.opacity(0.4)).disabled(!enabled)
-        .keyboardShortcut(key, modifiers: [])
         .help(label).accessibilityLabel(label).accessibilityIdentifier(id)
     }
 

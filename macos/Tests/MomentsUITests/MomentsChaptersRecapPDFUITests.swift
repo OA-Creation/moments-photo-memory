@@ -58,8 +58,11 @@ final class MomentsChaptersRecapPDFUITests: XCTestCase {
         capture(app, small ? "album-book-cover-small-zh" : "album-book-cover-zh")
         element(app, "recapPDF.nextPage").click()
         XCTAssertTrue(text(name).hasSuffix("第 2–3 页"), text(name))
+        XCTAssertTrue(element(app, "recapPDF.nextPage").isEnabled)
         app.typeKey(.rightArrow, modifierFlags: [])
-        XCTAssertFalse(text(name).hasSuffix("第 2–3 页"), text(name))
+        // The key may be handled a moment after `typeKey` returns.
+        let turned = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in !text(name).hasSuffix("第 2–3 页") }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [turned], timeout: 5), .completed, text(name))
         Thread.sleep(forTimeInterval: 0.8)
         capture(app, small ? "album-book-month-small-zh" : "album-book-month-zh")
         // Select a page, change it, and put it back.
