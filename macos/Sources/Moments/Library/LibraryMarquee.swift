@@ -103,6 +103,8 @@ final class LibraryMarquee {
 
     /// A rubber band is being dragged (not just pressed).
     var isDragging: Bool { press?.isDragging == true }
+    /// A press is on, or its last rows are still being counted.
+    var isPressed: Bool { press != nil }
 
     // MARK: Photo frames
 

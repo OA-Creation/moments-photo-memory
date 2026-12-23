@@ -39,6 +39,8 @@ final class DrawnFilmStage: NSObject {
         var worstMilliseconds = 0.0
         /// Frames that came more than two sixtieths of a second after the one before.
         var late = 0
+        /// What the page left out to keep up: nothing, the shake (1), the paper too (2).
+        var less = 0
     }
 
     private struct Answer: Decodable {
@@ -46,6 +48,7 @@ final class DrawnFilmStage: NSObject {
         var time: Double?
         var frames: Int?
         var late: Int?
+        var less: Int?
         var fault: Fault?
         var image: String?
         var median: Double?
@@ -91,7 +94,7 @@ final class DrawnFilmStage: NSObject {
         let list: [[String: Any]] = spans.map { ["id": $0.segment.id, "start": $0.start, "end": $0.end, "from": $0.segment.start] }
         // No time limit of its own: `now()` finds out when the page hangs.
         let answer: Answer = try await ask(web, "roll", ["spans": list, "time": time, "style": style, "plays": plays, "calm": calm], about: nil, within: nil)
-        return Run(time: answer.time ?? time, frames: answer.frames ?? 0, medianMilliseconds: answer.median ?? 0, worstMilliseconds: answer.worst ?? 0, late: answer.late ?? 0)
+        return Run(time: answer.time ?? time, frames: answer.frames ?? 0, medianMilliseconds: answer.median ?? 0, worstMilliseconds: answer.worst ?? 0, late: answer.late ?? 0, less: answer.less ?? 0)
     }
 
     /// Where it stands while it plays; nil without a page.
@@ -107,9 +110,11 @@ final class DrawnFilmStage: NSObject {
     }
 
     /// One moment of the film as a JPEG, whatever is playing.
-    /// - Parameter blanks: empty prints instead of the photos.
-    func still(shot id: String, at time: Double, width: Int, style: String, blanks: Bool = false) async throws -> Data {
-        let asked: [String: Any] = ["id": id, "t": time, "width": width, "style": style, "blanks": blanks]
+    /// - Parameters:
+    ///   - blanks: empty prints instead of the photos.
+    ///   - passing: a frame of a video, drawn faster; the same moment may differ by a trace nobody sees.
+    func still(shot id: String, at time: Double, width: Int, style: String, blanks: Bool = false, passing: Bool = false) async throws -> Data {
+        let asked: [String: Any] = ["id": id, "t": time, "width": width, "style": style, "blanks": blanks, "passing": passing]
         let answer: Answer = try await ask("still", asked, about: id)
         guard let comma = answer.image?.firstIndex(of: ","), let text = answer.image?[comma...].dropFirst(), let data = Data(base64Encoded: String(text)) else {
             throw DrawnFilmFault(.engine, segment: id, detail: "no picture came back")

@@ -11,15 +11,36 @@ enum PhoneChapterRoutePolicy {
     static let singleStopWorldSpanDegrees = 3.0
     static let outlineMinimumSpanDegrees = 0.12
     static let compactPinMinSpacing: CGFloat = 52
-    /// Top clearance so a jumped day's header sits cleanly below the collapsed `ChapterReadTopBar`
-    /// (`safeTop + 6 top padding + 44 control + 10 bottom padding + 12 breathing room`).
-    static func dayJumpTopClearance(safeTop: Double) -> CGFloat { CGFloat(safeTop) + PhoneMetrics.control + 28 }
-    /// UnitPoint for scrolling a 1 pt top-edge day anchor so the day header lands
-    /// `dayJumpTopClearance(safeTop:)` points below the top edge of the `ScrollView`.
-    static func dayJumpAnchor(safeTop: Double, containerHeight: Double) -> UnitPoint {
-        let fraction = min(0.45, max(0.08, Double(dayJumpTopClearance(safeTop: safeTop)) / max(containerHeight, 1)))
+    /// Where a jumped day's heading goes: 12 pt below the top bar.
+    static func dayJumpTarget(topBarBottom: Double) -> Double { topBarBottom + 12 }
+
+    /// What the bar at the bottom usually takes from the page. It comes in only
+    /// during the jump and grows with the text, so this is a first guess, which
+    /// `visibleHeight(landedAt:fraction:containerHeight:)` corrects.
+    static let usualBottomInset: Double = 94
+
+    /// `scrollTo` counts an anchor in the part of the page the bar at the bottom
+    /// leaves free, not in the whole window.
+    static func dayJumpAnchor(topBarBottom: Double, visibleHeight: Double) -> UnitPoint {
+        let fraction = min(0.45, max(0.08, dayJumpTarget(topBarBottom: topBarBottom) / max(visibleHeight, 1)))
         return UnitPoint(x: 0.5, y: fraction)
     }
+
+    /// The heading is clear of the top bar and near where it should be.
+    /// `ChapterScrollTracker` leaves out moves under 1 pt, so the heading may
+    /// lie that much higher than it says.
+    static func isDayJumpDone(minY: Double, topBarBottom: Double) -> Bool {
+        minY >= topBarBottom + 1 && abs(minY - dayJumpTarget(topBarBottom: topBarBottom)) < 24
+    }
+
+    /// The free height a landing shows. Nil when the page stopped for another
+    /// reason, such as its end, or is not there yet.
+    static func visibleHeight(landedAt minY: Double, fraction: Double, containerHeight: Double) -> Double? {
+        guard fraction > 0 else { return nil }
+        let height = minY / fraction
+        return height >= containerHeight * 0.4 && height <= containerHeight ? height : nil
+    }
+
     static func dayAnchorID(_ dayID: String) -> String { "chapter.route.dayAnchor.\(dayID)" }
 }
 

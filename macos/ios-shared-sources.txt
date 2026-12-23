@@ -39,6 +39,7 @@ Corrections/PlaceCorrections.swift
 Decisions/LibraryDecisions.swift
 
 # Design
+Design/CalendarZoomStack.swift
 Design/DateOrder.swift
 Design/L10nTable.swift
 Design/Paper.swift
@@ -56,10 +57,12 @@ DrawnFilm/DrawnFilmGathering.swift
 DrawnFilm/DrawnFilmPage.swift
 DrawnFilm/DrawnFilmParts.swift
 DrawnFilm/DrawnFilmPlayer.swift
+DrawnFilm/DrawnFilmSheet.swift
 DrawnFilm/DrawnFilmStage.swift
 DrawnFilm/DrawnFilmStandInPlayer.swift
 DrawnFilm/DrawnFilmVideo.swift
 DrawnFilm/DrawnFilmWords.swift
+DrawnFilm/DrawnFilmWorkshop.swift
 
 # Export
 Export/ChapterBookPlan.swift
@@ -206,6 +209,7 @@ Timeline/PagePrebuildSliceRule.swift
 Timeline/PlacePhotoSource.swift
 Timeline/SharedTripJoining.swift
 Timeline/SlideshowAudioPlayer.swift
+Timeline/SlideshowPileView.swift
 Timeline/TimelineGrouping.swift
 Timeline/TimelineModels.swift
 Timeline/TripAssignmentLocks.swift

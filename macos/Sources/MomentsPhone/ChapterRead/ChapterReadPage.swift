@@ -138,6 +138,8 @@ struct ChapterReadPage: View {
     @State private var scrollTracker = ChapterScrollTracker()
     /// Going to a day picked on the route; a finger on the page ends it.
     @State private var dayJump: Task<Void, Never>?
+    /// Measured: with a filter on, the bar at the top grows with the text.
+    @State private var topBarHeight: Double = 60
     @State private var windowMetrics: ChapterReadWindowMetrics = ChapterReadWindowMetrics.current()
     @State private var expandedStackIDs: Set<String> = []
     @State private var editingCollectionMemory: ChapterCollectionMemoryTarget?
@@ -158,13 +160,13 @@ struct ChapterReadPage: View {
     /// stop short or go too far; what is off is then set right.
     private func jump(toDay dayID: String, with proxy: ScrollViewProxy, safeTop: Double, containerHeight: Double) {
         let anchorID: String = PhoneChapterRoutePolicy.dayAnchorID(dayID)
-        let anchor: UnitPoint = PhoneChapterRoutePolicy.dayJumpAnchor(safeTop: safeTop, containerHeight: containerHeight)
-        let target: Double = Double(anchor.y) * containerHeight
         dayJump?.cancel()
         dayJump = Task { @MainActor in
             var isLaidOut: Bool = scrollTracker.dayPositions[dayID] != nil
             var hasMoved: Bool = false
+            var visibleHeight: Double = containerHeight - PhoneChapterRoutePolicy.usualBottomInset
             for _ in 0..<3 {
+                let anchor: UnitPoint = PhoneChapterRoutePolicy.dayJumpAnchor(topBarBottom: safeTop + topBarHeight, visibleHeight: visibleHeight)
                 let wentToDay: Bool = !isLaidOut
                 if wentToDay {
                     // Only the day itself can be found before it is laid out;
@@ -176,18 +178,39 @@ struct ChapterReadPage: View {
                 let before: Double? = scrollTracker.dayPositions[dayID]
                 withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { proxy.scrollTo(anchorID, anchor: anchor) }
                 try? await Task.sleep(for: .milliseconds(400))
+                await waitUntilStill(dayID)
                 guard !Task.isCancelled else { return }
                 let after: Double? = scrollTracker.dayPositions[dayID]
                 // Nothing moved: the position is from an earlier visit, even
                 // if it is the right one, and the day has been put away since.
-                if let after, wentToDay || after != before, abs(after - target) < 24 { return }
+                if let after, wentToDay || after != before {
+                    if PhoneChapterRoutePolicy.isDayJumpDone(minY: after, topBarBottom: safeTop + topBarHeight) { return }
+                    visibleHeight = PhoneChapterRoutePolicy.visibleHeight(landedAt: after, fraction: Double(anchor.y), containerHeight: containerHeight) ?? visibleHeight
+                }
                 if after != before { hasMoved = true }
-                // At rest on the page after moving, it is as near as it gets,
-                // with large text or the keyboard up: going to the day again
-                // would only throw the page up and back.
+                // At rest on the page after moving, only the anchor is left to
+                // correct: going to the day again would throw the page up and
+                // back.
                 let isOnPage: Bool = after.map { (minY: Double) -> Bool in minY >= 0 && minY <= containerHeight } ?? false
                 isLaidOut = after != before || (hasMoved && isOnPage)
             }
+        }
+    }
+
+    /// Waits until the day's heading has not moved for 100 ms, at most half a
+    /// second. A heading still gliding passes the right place on its way to
+    /// one under the bar at the top.
+    @MainActor
+    private func waitUntilStill(_ dayID: String) async {
+        var last: Double? = scrollTracker.dayPositions[dayID]
+        var stillCount: Int = 0
+        for _ in 0..<10 {
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled else { return }
+            let now: Double? = scrollTracker.dayPositions[dayID]
+            stillCount = now == last ? stillCount + 1 : 0
+            if stillCount == 2 { return }
+            last = now
         }
     }
 
@@ -573,6 +596,11 @@ struct ChapterReadPage: View {
             }
 
             makeTopBar(false)
+                .onGeometryChange(for: Double.self) { (proxy: GeometryProxy) -> Double in
+                    Double(proxy.size.height)
+                } action: { (height: Double) in
+                    topBarHeight = height
+                }
             }
             }
         }

@@ -852,6 +852,7 @@ final class LibraryViewState {
         }
     }
     @ObservationIgnored private var suppressingGridSectionsDidSet = false
+    @ObservationIgnored private var gridListKey: [String] = []
     private(set) var orderedItemIDs: [String] = []
     /// Every photo the grid shows, each stack's shots in place of its cell,
     /// for the viewer, which folds them itself.
@@ -862,7 +863,15 @@ final class LibraryViewState {
 
     /// Sets `gridSections`, `orderedItemIDs` and `viewerItemIDs` together when
     /// the flattened order was already computed off the main thread.
-    func setGridSections(_ sections: [[String]], orderedItemIDs: [String], viewerItemIDs: [String]) {
+    /// `scope` names the narrowed list they are of, if any.
+    func setGridSections(_ sections: [[String]], orderedItemIDs: [String], viewerItemIDs: [String], scope: String? = nil) {
+        let listKey = filters.listKey(scope: scope)
+        if listKey != gridListKey {
+            // Another list (a filter, a search, a person) starts at the left;
+            // photos that only arrive or leave do not move the rest.
+            gridListKey = listKey
+            gridLead = nil
+        }
         suppressingGridSectionsDidSet = true
         gridSections = sections
         suppressingGridSectionsDidSet = false
@@ -887,7 +896,20 @@ final class LibraryViewState {
     /// column changes) never invalidate `LibraryView` or `LibraryFilterBar`.
     let filters: LibraryFilterState = .shared
     /// Columns in the Library grid: its rows and the up and down arrows.
-    var gridColumns = LibraryThumbnailSize.defaultColumns
+    var gridColumns = LibraryThumbnailSize.defaultColumns {
+        didSet {
+            if let gridLead, gridLead.columns != gridColumns { self.gridLead = nil }
+        }
+    }
+    /// What the last pinch left before a chapter's first photo, until that
+    /// chapter is scrolled away or the photos per row change.
+    var gridLead: GridLead?
+
+    /// Sets the photos per row a pinch settled on together with its lead.
+    func setGrid(columns: Int, lead: GridLead?) {
+        gridColumns = columns
+        gridLead = lead
+    }
     /// Authoritative chosen column count kept in lockstep with `UserDefaults`
     /// (`LibraryThumbnailSize.storageKey`) so pinch and toolbar zoom read the
     /// latest value synchronously.
@@ -1148,6 +1170,14 @@ final class LibraryFilterState {
         }
     }
 
+    /// Which list these show, within `scope`.
+    func listKey(scope: String?) -> [String] {
+        [
+            query, typeRaw, "\(fromDateInterval)", "\(toDateInterval)", placeFilterID, tripFilterKey,
+            memoryFilterRaw, personFilterID, dateModeRaw, scope ?? "",
+        ]
+    }
+
     /// Clears all chip filters (and optionally the search text).
     func clearFilters(includingSearch: Bool = false) {
         if includingSearch { query = "" }
@@ -1306,7 +1336,7 @@ final class LibraryLaunchDefaultsState {
 enum LibraryGridNavigation {
     enum Direction { case left, right, up, down }
 
-    static func move(from current: String?, _ direction: Direction, sections: [[String]], columns: Int) -> String? {
+    static func move(from current: String?, _ direction: Direction, sections: [[String]], columns: Int, lead: (firstID: String, blanks: Int)? = nil) -> String? {
         let sections = sections.filter { !$0.isEmpty }
         guard let first = sections.first?.first else { return nil }
         guard let current,
@@ -1314,6 +1344,9 @@ enum LibraryGridNavigation {
               let i = sections[s].firstIndex(of: current) else { return first }
         let columns = max(1, columns)
         let section = sections[s]
+        // Empty places before a section's first photo count as places.
+        func blanks(_ ids: [String]) -> Int { lead?.firstID == ids.first ? lead?.blanks ?? 0 : 0 }
+        let place = i + blanks(section)
         switch direction {
         case .left:
             if i > 0 { return section[i - 1] }
@@ -1324,16 +1357,17 @@ enum LibraryGridNavigation {
         case .down:
             if i + columns < section.count { return section[i + columns] }
             // A short last row: go to its last photo before leaving the section.
-            if i / columns < (section.count - 1) / columns { return section[section.count - 1] }
+            if place / columns < (section.count - 1 + blanks(section)) / columns { return section[section.count - 1] }
             guard s + 1 < sections.count else { return current }
             let next = sections[s + 1]
-            return next[min(i % columns, next.count - 1)]
+            return next[min(max(place % columns - blanks(next), 0), next.count - 1)]
         case .up:
             if i >= columns { return section[i - columns] }
+            if place >= columns { return section[0] }
             guard s > 0 else { return current }
             let previous = sections[s - 1]
-            let lastRowStart = (previous.count - 1) / columns * columns
-            return previous[min(lastRowStart + i % columns, previous.count - 1)]
+            let lastRowStart = (previous.count - 1 + blanks(previous)) / columns * columns
+            return previous[min(max(lastRowStart + place % columns - blanks(previous), 0), previous.count - 1)]
         }
     }
 }

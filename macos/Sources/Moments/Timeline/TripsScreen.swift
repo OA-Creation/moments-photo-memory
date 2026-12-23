@@ -4058,6 +4058,7 @@ private struct TripDetailView: View {
     @Environment(\.translationCoordinator) private var translationCoordinator
     @State private var exportingBook = false
     @State private var showingSlideshow = false
+    @Environment(\.openSettings) private var openSettings
     @State private var filmPanel: FilmPanel?
     @State private var filmSetupPopover = ClampedPopoverState()
     @State private var around: [TripNearbyDay] = []
@@ -4269,6 +4270,12 @@ private struct TripDetailView: View {
     /// relay is linked it opens a lightweight setup popover instead of hiding.
     private var canShowFilmButton: Bool {
         target != nil && !trip.isUnsorted
+    }
+
+    /// Films drawn with the person's own AI take the toolbar button; the way
+    /// over the relay moves into "More".
+    private var drawsFilms: Bool {
+        canShowFilmButton && DrawnFilmDesk.shared.isOpen
     }
 
     /// A chapter of one's own or a shared one can become a film once this
@@ -4691,7 +4698,11 @@ private struct TripDetailView: View {
                     ChapterSlideshowToolbarButton { showingSlideshow = true }
                 }
             }
-            if canShowFilmButton {
+            if drawsFilms {
+                ToolbarItem {
+                    MacDrawnFilmButton(trip: trip, title: realTitleForExternalSharing)
+                }
+            } else if canShowFilmButton {
                 ToolbarItem {
                     FilmToolbarButton(chapterID: trip.id, panel: $filmPanel, setupPopover: filmSetupPopover)
                 }
@@ -4763,6 +4774,15 @@ private struct TripDetailView: View {
                             }
                             if hasPhotosToPickCover || actions.hasManualCover(trip.id) {
                                 TrailingMenuItem.divider
+                            }
+                        }
+                        if drawsFilms {
+                            TrailingMenuItem.action(
+                                title: String(localized: "Earlier Way to Make Films…", table: "Review"),
+                                systemImage: "play.rectangle",
+                                identifier: "trips.more.relayFilm"
+                            ) {
+                                MacDrawnFilmButton.openRelayFilm(for: trip.id, panel: $filmPanel, openSettings: { openSettings() })
                             }
                         }
                         TrailingMenuItem.action(

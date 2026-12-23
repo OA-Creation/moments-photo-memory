@@ -110,7 +110,7 @@ struct DrawnFilmControls: View {
 /// one again.
 struct DrawnFilmStrip: View {
     let page: DrawnFilmPage
-    @ScaledMetric(relativeTo: .caption) private var width: CGFloat = 92
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let status: DrawnFilmStatus = page.status
@@ -139,7 +139,7 @@ struct DrawnFilmStrip: View {
                             }
                         }
                         .font(.caption)
-                        .frame(width: width)
+                        .drawnFilmStripWidth(large: dynamicTypeSize.isAccessibilitySize)
                         .drawnFilmChoice(part.id == playing)
                     }
                     .buttonStyle(.plain)
@@ -226,6 +226,21 @@ private struct DrawnFilmThumb: View {
 }
 
 private extension View {
+    /// The iPhone shows four parts across, two in the largest text sizes;
+    /// the Mac has room for more and keeps one size.
+    @ViewBuilder
+    func drawnFilmStripWidth(large: Bool) -> some View {
+        #if os(iOS)
+        // `drawnFilmChoice` adds 4 points on each side.
+        containerRelativeFrame(.horizontal) { (length: CGFloat, _: Axis) -> CGFloat in
+            let count: CGFloat = large ? 2 : 4
+            return max(0, (length - 8 * (count - 1)) / count - 8)
+        }
+        #else
+        frame(width: 92)
+        #endif
+    }
+
     /// The base of a small picture with a name, ringed when it is the one.
     func drawnFilmChoice(_ chosen: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
@@ -269,22 +284,36 @@ struct DrawnFilmAskRows: View {
 struct DrawnFilmWish: View {
     @Bindable var page: DrawnFilmPage
 
+    #if os(iOS)
+    /// As large as "Look" below it.
+    private static let heading = Font.subheadline.weight(.semibold)
+    private static let fieldHeight: CGFloat? = 44
+    #else
+    private static let heading = Font.headline
+    private static let fieldHeight: CGFloat? = nil
+    #endif
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Say what to change", tableName: "Review")
-                .font(.headline)
+                .font(Self.heading)
                 .accessibilityAddTraits(.isHeader)
             HStack(spacing: 8) {
                 TextField(String(localized: "For example: make the cat a bit rounder", table: "Review"), text: $page.wish)
-                    .textFieldStyle(.paper)
+                    .textFieldStyle(.paper(minHeight: Self.fieldHeight))
                     .submitLabel(.send)
                     .onSubmit { page.sendWish() }
                     .accessibilityIdentifier("drawnFilm.wish")
-                Button(String(localized: "Change", table: "Review")) { page.sendWish() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Paper.accent)
-                    .disabled(!page.canSendWish)
-                    .accessibilityIdentifier("drawnFilm.wish.send")
+                Button {
+                    page.sendWish()
+                } label: {
+                    // The button adds its own space above and below the words.
+                    Text("Change", tableName: "Review").frame(minHeight: Self.fieldHeight.map { $0 - 14 })
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Paper.accent)
+                .disabled(!page.canSendWish)
+                .accessibilityIdentifier("drawnFilm.wish.send")
             }
             if page.screen?.canUndo == true {
                 HStack(spacing: 8) {
