@@ -320,9 +320,9 @@ struct MomentsApp: App {
             }
             #endif
             #if DEBUG
-            if isUITesting {
+            if isUITesting || testStoreURL != nil {
                 DrawnFilmTrial.openDeskIfAsked(container: container)
-            } else if testStoreURL == nil {
+            } else {
                 DrawnFilmDesk.openOwn(container: container, folder: MomentsPersistence.defaultStoreFolder())
             }
             #else
