@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The picture, 16 to 9. Until the first part is drawn it shows what the two
 /// people wrote, which is what the AI is reading.
-struct DrawnFilmStage: View {
+struct DrawnFilmWindow: View {
     let page: DrawnFilmPage
     let quotes: [String]
     let corner: CGFloat

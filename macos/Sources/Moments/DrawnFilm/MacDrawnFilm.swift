@@ -116,7 +116,7 @@ struct MacDrawnFilmSheet: View {
         PaperSheet(title) {
             HStack(alignment: .top, spacing: 20) {
                 VStack(spacing: 8) {
-                    DrawnFilmStage(page: page, quotes: quotes, corner: PaperRadius.group)
+                    DrawnFilmWindow(page: page, quotes: quotes, corner: PaperRadius.group)
                     DrawnFilmControls(page: page)
                     DrawnFilmStrip(page: page)
                 }
