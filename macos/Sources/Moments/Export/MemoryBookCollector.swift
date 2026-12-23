@@ -19,6 +19,21 @@ enum MemoryBookCollector {
         /// Photos that currently carry a sealed partner blind-box memory excluded
         /// from export (used by `FilmPackager` to also withhold partner notes).
         var maskedPartnerPhotoIDs: Set<String> = []
+        /// Only filled for a book to be printed (see `facts(on:container:)`).
+        var facts = ChapterBookFacts()
+    }
+
+    /// Favourites and known faces, for the size of the photos in the PDF.
+    /// Kept out of `book(…)`, which other exports use too.
+    nonisolated static func facts(on sources: [String: MemoryBookImages.Source], container: ModelContainer) -> ChapterBookFacts {
+        let context = ModelContext(container)
+        var facts = ChapterBookFacts(faces: knownFaces(on: sources, context: context))
+        for item in ((try? mediaItems(Array(sources.keys), context: context)) ?? [:]).values {
+            for favorite in item.favorites where favorite.isFavorite {
+                if AuthorNames.isLocal(favorite.accountID) { facts.ownFavorites.insert(item.id) } else { facts.partnerFavorites.insert(item.id) }
+            }
+        }
+        return facts
     }
 
     /// True when `stops` contains at least two coordinates separated by more

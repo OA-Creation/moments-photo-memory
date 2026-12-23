@@ -7,6 +7,26 @@ final class AnnualAlbumEditsTests: XCTestCase {
         AlbumPageInfo(key: ids.joined(), sectionID: "month", photoIDs: ids, originals: originals, layouts: [], layout: layout)
     }
 
+    func testPageEditsAreAppliedInsideTheirOwnDay() {
+        func photo(_ id: String) -> MemoryBookPhoto { MemoryBookPhoto(id: id, memories: [.init(text: "about \(id)", isOwn: true)]) }
+        let days = [MemoryBookDay(id: "1", memories: [.init(text: "the day", isOwn: false)], photos: [photo("a"), photo("b")]), MemoryBookDay(id: "2", photos: [photo("c")])]
+        let pools: [String: Set<String>] = ["1": ["a", "b", "spare"], "2": ["c", "other"]]
+        var edits = AnnualAlbumEdits()
+        edits.swap("a", for: "spare", on: page(["a", "b"]))
+        edits.swap("b", for: "other", on: page(["a", "b"]))
+        edits.setWordless(true, on: page(["c"]))
+        let result = edits.applied(to: days, pools: pools) { photo($0) }
+        // Another day's photo never comes in, and the day keeps its words.
+        XCTAssertEqual(result.sections.map { $0.photos.map(\.id) }, [["spare", "b"], ["c"]])
+        XCTAssertEqual(result.sections[0].memories, days[0].memories)
+        XCTAssertEqual(result.sections[0].photos[0].memories.map(\.text), ["about spare"])
+        XCTAssertEqual(result.standIns, ["spare": "a"])
+        XCTAssertTrue(result.sections[1].photos[0].memories.isEmpty)
+        XCTAssertEqual(result.choices.originals["c"]?.memories.count, 1)
+        // A photo that is gone from the library is not printed.
+        XCTAssertEqual(edits.applied(to: days, pools: pools) { _ in nil }.sections[0].photos.map(\.id), ["a", "b"])
+    }
+
     private func decode(_ json: String) throws -> AnnualAlbumEdits {
         try JSONDecoder().decode(AnnualAlbumEdits.self, from: Data(json.utf8))
     }
