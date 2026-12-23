@@ -837,11 +837,11 @@ struct TripsScreen: View {
             judgeBook = ChapterJudgeStore.book()
             notice = nil
         }
+        .modifier(ChapterOpenedReport(openTripID: selection.openTripID, flight: flight))
         // However the chapter closed (the window's back button too), the
         // shelf comes back at its card. Heavy ordinary-day settling waits
         // until the close flight finishes so frame 0 stays free.
         .onChange(of: selection.openTripID) { (old: String?, new: String?) in
-            if let new { flight?.opened(new) }
             if new == nil, let old {
                 returnTripID = old
                 shelfHeld = false

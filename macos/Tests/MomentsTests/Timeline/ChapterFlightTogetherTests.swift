@@ -60,6 +60,7 @@ final class ChapterFlightTogetherTests: XCTestCase {
                 }
             }
             .environment(flight)
+            .modifier(ChapterOpenedReport(openTripID: shelf.openTripID, flight: flight))
         }
     }
 
@@ -180,13 +181,29 @@ final class ChapterFlightTogetherTests: XCTestCase {
 
         // Something else comes before the way back has started.
         shelf.openTripID = tripID
-        flight.opened(tripID)
+        pump(window, seconds: 0.1)
         XCTAssertTrue(flight.showsOwnPaper(tripID), "A page opened without its card has no paper")
         pump(window, seconds: 0.4)
         close()
         XCTAssertEqual(shelf.openTripID, tripID)
         flight.cancel()
         XCTAssertNil(shelf.openTripID, "The chapter asked to close stayed open")
+
+        // Closed into its card, then opened from another page of the app,
+        // where the shelf comes up with the chapter already open.
+        open()
+        pump(window, seconds: 1.4, until: { flight.shot == nil })
+        close()
+        pump(window, seconds: 1.4, until: { flight.shot == nil })
+        XCTAssertFalse(flight.showsOwnPaper(tripID))
+        window.contentView = NSView()
+        pump(window, seconds: 0.1)
+        shelf.openTripID = tripID
+        window.contentView = NSHostingView(rootView: Stage(flight: flight, shelf: shelf, item: item))
+        pump(window, seconds: 0.4)
+        XCTAssertTrue(flight.showsOwnPaper(tripID), "The chapter opened from another page has no paper")
+        XCTAssertFalse(flight.left.contains(tripID), "The chapter opened from another page takes no clicks")
+        try checkAtRest(tripID, "when opened from another page")
     }
 
     func testThePhotoStaysUntilThePageLeaves() throws {

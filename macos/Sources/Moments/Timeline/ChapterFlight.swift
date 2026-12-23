@@ -1750,6 +1750,20 @@ struct ChapterTogetherBadge: View {
     }
 }
 
+/// Tells the flight which chapter is open, however it was opened. Also when
+/// this page comes up with a chapter already open, as from Recent, the
+/// partner's activity or Back.
+struct ChapterOpenedReport: ViewModifier {
+    let openTripID: String?
+    let flight: ChapterFlight?
+
+    func body(content: Content) -> some View {
+        content.onChange(of: openTripID, initial: true) { (_: String?, open: String?) in
+            if let open { flight?.opened(open) }
+        }
+    }
+}
+
 /// Brings a chapter's page in and keeps it until it has left. With a card in
 /// sight Core Animation moves the page (`ChapterPageLayer`) and nothing is
 /// done here; without one the page fades.
