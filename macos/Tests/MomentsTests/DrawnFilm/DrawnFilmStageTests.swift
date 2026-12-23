@@ -213,7 +213,9 @@ final class DrawnFilmStageTests: XCTestCase {
         let plain = "paint(g => { g.arc(300, 270, 60, 0, 7); }, '#d13f34'); line(g => { g.moveTo(500, 200); g.lineTo(700, 200); }, '#335577', 12);"
         let bands = "for (let i = 0; i < 18; i++) rect(-960, i * 30 - 1, 2880, 32, i < 9 ? '#88bbee' : '#ffffff', { flat: 1 });"
         let stripes = "for (let i = 0; i < 6; i++) rect(0, i * 90, 960, 90, i % 2 ? '#ffffff' : '#d13f34', { flat: 1 });"
-        try await show([moved, plain, busy + moved, busy + plain, "G.globalAlpha = .5; " + bands, "G.globalAlpha = .5; " + bands.replacingOccurrences(of: "2880", with: "2881"), stripes])
+        let clipped = "clip(g => { g.translate(480, 270); g.rect(-100, -100, 200, 200); }, () => rect(-40, -40, 80, 80, '#d13f34', { flat: 1 }));"
+        let unclipped = "rect(440, 230, 80, 80, '#d13f34', { flat: 1 });"
+        try await show([moved, plain, busy + moved, busy + plain, "G.globalAlpha = .5; " + bands, "G.globalAlpha = .5; " + bands.replacingOccurrences(of: "2880", with: "2881"), stripes, clipped, unclipped])
         func picture(_ shot: Int, _ width: Int) async throws -> Data {
             try await stage.still(shot: "s0\(shot)", at: Double(shot) * 2 - 1, width: width, style: "flat")
         }
@@ -223,12 +225,21 @@ final class DrawnFilmStageTests: XCTestCase {
         XCTAssertEqual(crowded[0], crowded[1])
         let faint = try await [picture(5, 960), picture(6, 960)]
         XCTAssertEqual(faint[0], faint[1])
+        // What a clip's path moves stays moved for what is drawn within, in every style.
+        for style in ["pixel", "chalk", "paper"] {
+            let within = try await stage.still(shot: "s08", at: 15, width: 960, style: style)
+            let without = try await stage.still(shot: "s09", at: 15, width: 960, style: style)
+            XCTAssertEqual(within, without, style)
+        }
         // Just above and below the line between two stripes: still one colour and the other.
         let web = try XCTUnwrap(stage.webView)
         let script = """
         const c = document.createElement('canvas'); c.width = 960; c.height = 540; draw(c, await at('s07', 13), 13, 'flat', true, 2);
         const green = y => c.getContext('2d').getImageData(480, y, 1, 1).data[1];
-        return green(80) < 120 && green(100) > 230;
+        const stripes = green(80) < 120 && green(100) > 230;
+        const steps = await at('s08', 15); draw(c, steps, 15, 'flat', true, 2); const large = green(270) < 120;
+        c.width = 320; c.height = 180; draw(c, steps, 15, 'flat', true, 2);
+        return stripes && large && c.getContext('2d').getImageData(160, 90, 1, 1).data[1] < 120;
         """
         let clear = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
         XCTAssertEqual(clear as? Bool, true)

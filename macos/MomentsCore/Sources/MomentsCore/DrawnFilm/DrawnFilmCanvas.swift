@@ -166,7 +166,7 @@ function draw(canvas, { steps, words }, t, style, blanks, ease = 0) {
   const moves = hand && canvas.width >= 480 && (drift ||= drifts()), sizes = () => { const m = g.getTransform(); return [Math.hypot(m.a, m.b), Math.hypot(m.c, m.d)].map(v => Math.max(.02, v / rate)); }, zoom = () => { const [a, b] = sizes(); return Math.sqrt(a * b); };
   let spent = 0;
   const moving = ease ? STILL : Math.floor(t * HAND.beats + 1e-6) % PHASES;
-  // Moves inside a path shape only that path, whether it is drawn by hand or not.
+  // Moves inside a path shape only that path, whether it is drawn by hand or not; only those of a clip go on (`goOn`).
   const trace = phase => {
     if (!moves || spent > FRAME) { const m = g.getTransform(); path(g); g.setTransform(m); return null; }
     // Close enough sizes share one drawing.
@@ -175,6 +175,7 @@ function draw(canvas, { steps, words }, t, style, blanks, ease = 0) {
     const before = drawnBefore(key, steps, from); if (before && before.across === across && before.down === down && before.phase === phase) { i = from + before.steps.length; spent += before.points; return before.shape; }
     const shape = new Path2D(), by = new Hand(shape, moves[phase], [2 ** (across / 8), 2 ** (down / 8)], inTime); path(by); const cost = by.points + i - from + 20; spent += cost; keep(key, { shape, across, down, phase, steps: steps.slice(from, i), points: cost }); return shape;
   };
+  const goOn = from => { for (let j = from; j < i; j += (LONG[steps[j]] ?? 0) + 1) { if (steps[j] === 3) g.translate(steps[j + 1], steps[j + 2]); else if (steps[j] === 4) g.rotate(steps[j + 1]); else if (steps[j] === 5) g.scale(steps[j + 1], steps[j + 2]); } };
   // The outline of what was just filled, from the step `from` on.
   const edge = from => { i = from; g.beginPath(); return trace(moving); };
   const fill = shape => shape ? g.fill(shape) : g.fill(), stroke = shape => shape ? g.stroke(shape) : g.stroke();
@@ -190,7 +191,7 @@ function draw(canvas, { steps, words }, t, style, blanks, ease = 0) {
     case 2: if (!held.length) throw new Fault('badDrawing', 'restore without save'); g.restore(); cut = held.pop(); break;
     case 3: g.translate(n(), n()); break; case 4: g.rotate(n()); break; case 5: g.scale(n(), n()); break; case 6: g.globalAlpha = clamp(n()); break;
     case 7: { const d = []; for (let k = clamp(n(), 0, 8); k > 0; k--) d.push(n()); g.setLineDash(d); break; }
-    case 8: { const both = n() === 1; if (both) cut = { from: i, m: g.getTransform() }; g.beginPath(); const shape = trace(STILL); shape ? g.clip(shape) : g.clip(); break; }
+    case 8: { const both = n() === 1; if (both) cut = { from: i, m: g.getTransform() }; g.beginPath(); const from = i, shape = trace(STILL); shape ? g.clip(shape) : g.clip(); goOn(from); break; }
     case 9: {
       const raw = n(), col = hex(raw), flat = n() === 1; g.save(); g.beginPath(); g.translate(dx, dy); const from = i, shape = hand ? trace(flat ? FINE : STILL) : path(g);
       if (chalk) { const q = rgb(col), light = (q[0] * .5 + q[1] * .4 + q[2] * .1) / 255; g.fillStyle = css(mix(col, BOARD, flat ? .62 : light > .72 ? .28 : .56), raw); g.fill(); if (!flat) { g.strokeStyle = css(mix(col, '#ffffff', .45), raw); g.lineWidth = 2.6; g.stroke(); } }
