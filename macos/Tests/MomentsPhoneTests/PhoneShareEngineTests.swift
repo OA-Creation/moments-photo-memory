@@ -369,6 +369,29 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertTrue(status.zoneTripIDs.contains("B"))
     }
 
+    /// "Only you can see this" needs the shared zone to be known not to hold
+    /// the photo, not just an empty answer.
+    func testWhatTheSharedZoneHoldsIsUnknownUntilTheZonesAreRead() {
+        let controller = SharingController(phonePushOnly: true)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["a"]))
+        controller.testSetSharedZone(photoIDs: ["a"], hasRead: false)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["b"]))
+        controller.testSetSharedZone(photoIDs: ["a"], hasRead: true, catchingUp: true)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["b"]))
+        controller.testSetSharedZone(photoIDs: nil, hasRead: true)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["b"]))
+
+        controller.testSetSharedZone(photoIDs: ["a"], hasRead: true)
+        XCTAssertEqual(controller.sharedZoneHolds(photoIDs: ["a"]), true)
+        XCTAssertEqual(controller.sharedZoneHolds(photoIDs: ["b"]), false)
+        XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["a", "b"]))
+
+        let shared = CKRecordZone.ID(zoneName: "moments-shared"), circle = CKRecordZone.ID(zoneName: "moments-circle-a")
+        XCTAssertTrue(SharedZoneReads().isDone, "an engine without such zones has nothing to wait for")
+        XCTAssertFalse(SharedZoneReads(wanted: [shared, circle], read: [shared]).isDone, "a circle not read yet can hold a copy")
+        XCTAssertTrue(SharedZoneReads(wanted: [shared], read: [shared, circle]).isDone, "a circle that was left")
+    }
+
     /// Sharing started on the Mac while the phone stayed open: the phone
     /// still says "not shared", but the own zone brought the chosen chapters.
     func testChaptersChosenOnTheMacLeaveNotSharedUnsettled() throws {

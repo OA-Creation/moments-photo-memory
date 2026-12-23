@@ -145,6 +145,9 @@ private struct PhoneSessionView: View {
                     session.daily.refresh()
                     session.publishShareInboxContext()
                 }
+                .onChange(of: session.store.dailyMomentRevision) { (_: Int, _: Int) in
+                    session.daily.refresh()
+                }
                 .onChange(of: session.status.sharedTripIDs) { (_: Set<String>, _: Set<String>) in
                     session.syncSharedChapterIDs()
                 }

@@ -156,6 +156,11 @@ final class PhoneStatus {
     /// The chapters the shared zone holds, whether or not they are (still)
     /// chosen for sharing: words on their photos may go out.
     var zoneTripIDs: Set<String> { fixed != nil ? [] : (sharing?.effectiveSharedTripIDs ?? []) }
+    /// Whether the shared zone holds these photos; nil when this phone cannot
+    /// tell. A demo state has no zone: a shared chapter's photos are in it.
+    func sharedZoneHolds(photoIDs: Set<String>, isChapterShared: Bool) -> Bool? {
+        fixed != nil ? isChapterShared : sharing?.sharedZoneHolds(photoIDs: photoIDs)
+    }
     var isExiting: Bool { isRunningExitAction || (fixed != nil ? demoIsExiting : (sharing?.isExiting ?? false)) }
     var exitProblem: ShareExit.Reason? { fixed != nil ? demoExitProblem : sharing?.exitProblem }
     var lastSharingError: String? { fixed != nil ? demoLastSharingError : sharing?.lastError }
