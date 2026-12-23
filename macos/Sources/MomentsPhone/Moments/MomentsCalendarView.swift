@@ -300,7 +300,7 @@ struct MomentsCalendarView: View {
                 CalendarZoomStack(
                     showsYear: showingYearOverview && policy.showsYearOverview, monthID: monthSummary.id,
                     frames: zoomFrames, cardRadius: PhoneRadius.field, reduceMotion: effectiveReduceMotion,
-                    onReturn: scrollToTop,
+                    onReturn: scrollToTop, onTurn: { showingYearOverview = $0 },
                     month: { monthBrowseContent }, year: { yearOverviewContent }
                 )
             }
@@ -416,6 +416,7 @@ struct MomentsCalendarView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain).accessibilityIdentifier("moments.calendar.year.open")
+                .calendarZoomFrame(.toYear, in: zoomFrames)
             }
         }
         return ViewThatFits(in: .horizontal) {
@@ -558,6 +559,7 @@ struct MomentsCalendarView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(String(localized: "Back to \(fullBackLabel)", table: "MainWindow"))
                 .accessibilityIdentifier("moments.calendar.year.back")
+                .calendarZoomFrame(.toMonth, in: zoomFrames)
 
                 Spacer(minLength: 8)
 
