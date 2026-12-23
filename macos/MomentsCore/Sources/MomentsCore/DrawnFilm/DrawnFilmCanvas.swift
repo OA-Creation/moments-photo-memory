@@ -236,7 +236,7 @@ function grained() { const s = document.createElement('canvas'); s.width = s.hei
 // ---------- playing ----------
 // `spans` are the shots that can be played, end to end on the player's bar.
 // Ends with where it stands, the frames it showed and the gaps between them.
-const screen = document.body.appendChild(document.createElement('canvas')); let turn = 0, now = null;
+const screen = document.body.appendChild(document.createElement('canvas')); let turn = 0, now = null, rolled = null;
 Object.assign(document.documentElement.style, { height: '100%', background: '#fff' }); Object.assign(document.body.style, { margin: 0, height: '100%', overflow: 'hidden' }); Object.assign(screen.style, { width: '100%', height: '100%', display: 'block', objectFit: 'contain' });
 // A page nobody can see gets no animation frames; the clock goes on slowly.
 const tick = () => new Promise(done => { const late = setTimeout(done, 100); requestAnimationFrame(() => { clearTimeout(late); done(); }); });
@@ -246,6 +246,8 @@ const SLOW = { of: 45, over: 21, share: .25 }; let less = 0, recent = [], eased 
 const keepUp = gap => { if (less < 2 && recent.push(gap) >= SLOW.of) { if (recent.filter(g => g > SLOW.over).length > SLOW.of * SLOW.share) less++; recent = []; } };
 async function roll({ spans, time, style, plays, calm }) {
   const mine = ++turn, gaps = [], end = spans.length ? spans[spans.length - 1].end : 0; let last = null, warm = null, held = null;
+  // What the picture book keeps is of no use to another style: it goes before that one plays.
+  if (rolled !== style) { if (rolled === 'flat') { fresh = new Map(); stale = new Map(); points = 0; sheet = null; } rolled = style; }
   now = clamp(time, 0, end); recent = [];
   while (mine === turn && spans.length) {
     let i = spans.length - 1; while (i > 0 && spans[i].start > now) i--;
