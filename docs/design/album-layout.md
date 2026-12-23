@@ -12,7 +12,7 @@ Distances are for A5 and grow with the paper; type sizes do not.
 | middle | one of them did |
 | small | the rest |
 
-Each section (a month, or a collection) has one main photo: the largest size first, then the most words, then the automatic selection's order, then time.
+Each section (a month or a collection; in a chapter's book, a day) has one main photo: the largest size first, then the most words, then the automatic selection's order, then time.
 When the partner's words are left out of the book, they do not count here either.
 
 ## Which page
@@ -28,6 +28,10 @@ Every section then opens on a left page, and no page is blank.
 | main photo middle and sideways, at most 2 others, main photo on the left in the spread before | heading and the others | the main photo and its words |
 | otherwise | heading, main photo, words | up to 4 others; more continue on further spreads |
 | two months in a row with at most 2 photos each, none large | the first month | the second month |
+
+Words about a day or a place, not about one photo, come first: under the heading when heading and words stay within 35% of the page.
+Longer ones fill the left page and continue on the next left ones, the main photo and then the others facing them.
+A day with words and no photo is printed too: a short one shares a spread with another small day, a longer one has its heading on the left and its words on the right.
 
 Words longer than a page continue on the next left page, beside the other photos.
 A photo that is not the main one, but whose words need a page, gets a spread of its own at the end of its section.

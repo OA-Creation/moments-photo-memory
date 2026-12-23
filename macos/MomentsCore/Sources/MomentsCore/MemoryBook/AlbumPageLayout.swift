@@ -106,6 +106,12 @@ struct AlbumPageLayout {
         return stack(lines, gap: 3)
     }
 
+    /// A heading with words under it, as one block.
+    func under(_ heading: Block, _ blocks: [Block]) -> Block {
+        let words = stack(blocks, gap: m.blockSpacing), top = heading.height + 22 * unit
+        return Block(height: top + words.height, pieces: heading.pieces + moved(words.pieces, y: top))
+    }
+
     /// Text over as many pages as it needs. A block taller than what is left
     /// moves on; one taller than a page is cut, at a space when one is near,
     /// and keeps the writer's name on the side the name is on.
