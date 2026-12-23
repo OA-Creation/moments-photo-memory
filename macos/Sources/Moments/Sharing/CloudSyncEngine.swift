@@ -5256,6 +5256,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private var labBusy = false
+    var labLastFailure: String?
 
     func labPretendBusy(_ busy: Bool) {
         labBusy = busy
@@ -6365,6 +6366,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let targets = targetSlot.map { [$0] } ?? slots
         let pendingCount = targets.reduce(0) { $0 + $1.coordinator.pending.count }
         MomentsLog.error(.sharing, "sync-failed", error: error, count: pendingCount, file: file, line: line)
+        #if DEBUG
+        labNoteFailure(error)
+        #endif
         if let trouble = SyncTrouble.of(error) {
             let code = DiagnosticSanitizer.errorChain(of: error)
             let message = DiagnosticSanitizer.errorMessages(of: error)

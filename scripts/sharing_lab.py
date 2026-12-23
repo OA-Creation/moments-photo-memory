@@ -277,6 +277,13 @@ def trip_counts(trips: list[dict]) -> str:
     return ", ".join(f"{t.get('id')} {len(t.get('photos', []))}" for t in trips) or "none"
 
 
+def unsent_kinds(engines: list[dict]) -> str:
+    """What `unsent` says still waits, by zone and kind of record; empty when
+    nothing does."""
+    return ", ".join(f"{zone['zone']}: {count} {kind}" for engine in engines for zone in engine.get("zones", [])
+                     for kind, count in sorted(zone.get("kinds", {}).items()) if count)
+
+
 def storage_full(snapshot: dict) -> bool:
     """Whether the app shows iCloud as full (its Sharing page says the
     changes wait on this Mac)."""
@@ -430,6 +437,9 @@ class Scenario:
         # is over (`APP_RETRY_LONGEST_WAIT`): a step that waits for such a
         # try waits that much longer.
         self.app_retry_wait = app_retry_wait
+        # The Macs whose own zone was off before sharing ended: only there may
+        # no sync engine be left afterwards (`step_all_sent`).
+        self.without_own_zone: set[str] = set()
         # How long until a `sync` reads the zone again.
         self.direct_read_wait = direct_read_wait
         # A command CloudKit refused for a passing reason is sent again, as
@@ -562,6 +572,8 @@ class Scenario:
              self.step_offline_leave),
             ("leave", "Partner syncs first, then leaves; owner keeps her words / 对方先同步再退出，她写的话留在你这边", self.step_leave),
             ("stop", "Owner stops sharing: not while offline or refused, then for real / 停止共享：断网或被拒时停不了，之后停掉", self.step_stop),
+            ("all-sent", "After sharing ended, everything still waiting is sent / 停止共享后，两边排队的改动都发完",
+             self.step_all_sent),
         ]
         failed = False
         for name, title, action in steps:
@@ -1246,6 +1258,7 @@ class Scenario:
     def step_leave(self) -> str:
         """She writes once more and at once chooses "Sync first, then
         leave": the memory goes out before she leaves, and stays with him."""
+        self.note_own_zone(self.partner, self.partner.send("ping"))
         last = f"Lab memory from the partner just before leaving {self.run_id}"
         self.partner.send("writeMemory", photo="lab-trip-1-p1", text=last)
         result = self.partner.send("leave", sendFirst="true")
@@ -1268,7 +1281,9 @@ class Scenario:
         needs a connection. Refused by iCloud it changes nothing either, and
         his syncing goes on by itself: a memory he writes next is sent with
         nobody pressing Sync now. Then he stops sharing."""
-        before = self.owner.send("snapshot").get("phase")
+        snapshot = self.owner.send("snapshot")
+        self.note_own_zone(self.owner, snapshot)
+        before = snapshot.get("phase")
         self.pretend_offline(self.owner, True)
         try:
             offline = self.owner.send("stopSharing")
@@ -1300,6 +1315,41 @@ class Scenario:
             raise LabError(f"owner: phase {result.get('phase')} after stopping "
                            f"(exitProblem {result.get('exitProblem')}, error {result.get('lastError')})")
         return f"offline and refused: stayed {before}, then sent his next memory"
+
+    def note_own_zone(self, device: Device, status: dict) -> None:
+        if not own_zone_active(status):
+            self.without_own_zone.add(device.name)
+
+    def step_all_sent(self) -> str:
+        """Before the cleanup deletes the zones: each app's own passes (no
+        Sync now) send all that waits, in its own zone too, which leaving or
+        stopping can fill again. The wait covers the app's longest own retry."""
+        out = []
+        for device in (self.owner, self.partner):
+            start = self.clock()
+            deadline = start + max(self.wait_timeout, self.app_retry_wait)
+            first: str | None = None
+            while True:
+                device.send("pass")
+                answer = device.send("unsent")
+                engines = answer.get("engines") or []
+                waiting = unsent_kinds(engines)
+                # An empty queue proves nothing while no engine runs, or
+                # before a restored library has been compared with the zone.
+                if not engines and device.name not in self.without_own_zone:
+                    waiting = "no sync engine runs"
+                elif not waiting and (answer.get("ownSync") or {}).get("catchingUp"):
+                    waiting = "own: still catching up"
+                first = waiting if first is None else first
+                if not waiting:
+                    break
+                if self.clock() >= deadline:
+                    failures = ", ".join(e["lastFailure"] for e in engines if e.get("lastFailure")) or "none"
+                    raise LabError(f"{device.name}: still not sent {self.clock() - start:.0f} s after sharing ended: "
+                                   f"{waiting}; last sync error: {failures}")
+                self.sleep(self.poll)
+            out.append(f"{device.name} {'had ' + first + ', all sent' if first else 'had nothing waiting'}")
+        return "; ".join(out)
 
 
 OWN_ZONE_MAC_TRIPS = [

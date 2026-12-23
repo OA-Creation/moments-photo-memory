@@ -26,6 +26,12 @@ public struct GridLead: Equatable, Sendable {
         self.init(sectionID: sectionID, columns: count, blanks: ((Int(nearest) - item) % count + count) % count)
     }
 
+    /// The lead that keeps the photo at `old` in its column now that photos
+    /// arriving or leaving before it made it number `new`.
+    public func following(from old: Int, to new: Int) -> GridLead {
+        GridLead(sectionID: sectionID, columns: columns, keeping: new, atColumn: Double((old + blanks) % columns))
+    }
+
     /// Nil when it leaves nothing empty.
     public var ifAny: GridLead? { blanks > 0 ? self : nil }
 

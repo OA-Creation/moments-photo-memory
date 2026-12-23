@@ -368,6 +368,25 @@ final class SyncStateStoreTests: XCTestCase {
         XCTAssertTrue(SyncStateStore.sharingOnThisMac(root: root).ownerSharesEverything)
     }
 
+    func testSharesInAnotherAccountLooksPastTheOneSignedIn() throws {
+        let root: URL = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func shares(_ accountID: String) -> Bool { SyncStateStore.sharesInAnotherAccount(root: root, accountID: accountID) }
+        XCTAssertFalse(shares("new"), "nothing saved yet")
+        let old = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: "old"))
+        XCTAssertFalse(shares("new"), "the old account never shared")
+        for role in [SyncStateStore.Role.owner, .participant] {
+            try old.saveSettings(SyncStateStore.Settings(role: role))
+            XCTAssertTrue(shares("new"))
+            XCTAssertFalse(shares("old"), "one's own share is read from its zone")
+        }
+        try old.saveSettings(SyncStateStore.Settings())
+        XCTAssertFalse(shares("new"), "the old account stopped sharing")
+        let file: URL = SyncStateStore.accountFolder(root: root, accountID: "old").appendingPathComponent("settings.json")
+        try Data("?".utf8).write(to: file)
+        XCTAssertTrue(shares("new"), "unreadable settings prove nothing")
+    }
+
     func testAccountFolderDoesNotContainTheAccountID() {
         let root = URL(fileURLWithPath: "/tmp/root")
         let folder: URL = SyncStateStore.accountFolder(root: root, accountID: SyncFixtures.ownerAccount)
