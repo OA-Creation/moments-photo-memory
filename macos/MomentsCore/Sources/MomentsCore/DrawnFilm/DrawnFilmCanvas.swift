@@ -68,7 +68,9 @@ const FAULTS = new Set(['badCode', 'badDrawing', 'tooHeavy', 'hung', 'engine']);
 
 // ---------- drawing what the worker wrote down ----------
 let photos = [], grain;
-const low = document.createElement('canvas'); low.width = 192; low.height = 108;
+// Drawn without the graphics chip. On an iPhone the chip draws a shape's first picture a trace differently from the next ones.
+const PLAIN = { willReadFrequently: true };
+const low = document.createElement('canvas'); low.width = 192; low.height = 108; low.getContext('2d', PLAIN);
 const hex = c => '#' + (c >>> 8).toString(16).padStart(6, '0'), rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 const mix = (a, b, k) => { const p = rgb(a), q = rgb(b); return '#' + p.map((v, i) => Math.round(v + (q[i] - v) * k).toString(16).padStart(2, '0')).join(''); };
 const css = (h, c) => h + (c & 255).toString(16).padStart(2, '0');
@@ -288,8 +290,9 @@ const stage = {
     for (const [id, w] of open) if (ready || cast !== before.cast || film.shots.get(id)?.code !== before.shots.get(id)?.code) { w.close(); open.delete(id); }
     return {};
   })),
-  still: ({ id, t, width, style, blanks }) => answer(async () => {
-    const canvas = document.createElement('canvas'); canvas.width = clamp(Math.round(width), 16, 1920); canvas.height = Math.round(canvas.width * 9 / 16);
+  // One moment is always the same picture. A video's frames only pass by: they come from the chip, which is much faster.
+  still: ({ id, t, width, style, blanks, passing }) => answer(async () => {
+    const canvas = document.createElement('canvas'); if (!passing) canvas.getContext('2d', PLAIN); canvas.width = clamp(Math.round(width), 16, 1920); canvas.height = Math.round(canvas.width * 9 / 16);
     draw(canvas, await at(id, t), t, style, blanks); return { image: canvas.toDataURL('image/jpeg', .92) };
   }),
   // Goes through a shot from end to end, as playing it would, and times the code alone.

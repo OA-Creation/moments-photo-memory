@@ -110,9 +110,11 @@ final class DrawnFilmStage: NSObject {
     }
 
     /// One moment of the film as a JPEG, whatever is playing.
-    /// - Parameter blanks: empty prints instead of the photos.
-    func still(shot id: String, at time: Double, width: Int, style: String, blanks: Bool = false) async throws -> Data {
-        let asked: [String: Any] = ["id": id, "t": time, "width": width, "style": style, "blanks": blanks]
+    /// - Parameters:
+    ///   - blanks: empty prints instead of the photos.
+    ///   - passing: a frame of a video, drawn faster; the same moment may differ by a trace nobody sees.
+    func still(shot id: String, at time: Double, width: Int, style: String, blanks: Bool = false, passing: Bool = false) async throws -> Data {
+        let asked: [String: Any] = ["id": id, "t": time, "width": width, "style": style, "blanks": blanks, "passing": passing]
         let answer: Answer = try await ask("still", asked, about: id)
         guard let comma = answer.image?.firstIndex(of: ","), let text = answer.image?[comma...].dropFirst(), let data = Data(base64Encoded: String(text)) else {
             throw DrawnFilmFault(.engine, segment: id, detail: "no picture came back")
