@@ -134,6 +134,25 @@ final class DrawnFilmGatheringTests: XCTestCase {
         }
     }
 
+    /// An empty memory of the other's is no answer: the words stay sealed here as in the packet.
+    func testSealedWordsAreNotShownWhenTheOtherMemoryIsEmpty() throws {
+        for sealedIsOwn in [true, false] {
+            let (container, _) = try library { context, item in
+                item.tripID = self.tripID
+                let own = try XCTUnwrap(item.memories.first)
+                let theirs = Memory(text: "Theirs", authorAccountID: "partner", mediaItem: item)
+                context.insert(theirs)
+                (sealedIsOwn ? own : theirs).sealedUntilBothWritten = true
+                (sealedIsOwn ? theirs : own).text = " "
+            }
+            let item: MediaItem = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<MediaItem>()).first)
+            let trip: TimelineTrip = try XCTUnwrap(TimelineBuilder(calendar: .current).build(
+                items: [TimelineItemSnapshot(item: item)], trips: [TimelineSourceTrip(id: tripID, name: "Synthetic trip", itemIDs: [item.id])]
+            ).trips.first { $0.id == tripID })
+            XCTAssertEqual(DrawnFilmWords.quotes(from: trip, isShared: true), [])
+        }
+    }
+
     func testAPhotoDeletedAfterThePageWasBuiltStaysHome() throws {
         let deleted = try library { _, item in item.deletedAt = Date() }
         let text = try json(deleted)

@@ -101,6 +101,19 @@ final class DrawnFilmPlayerTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(500))
         let second: Double? = await player.stage.now()
         XCTAssertEqual(first, second)
+        player.showPicture()
+        try await until("the picture is there") { self.player.hasPicture }
+        XCTAssertFalse(player.isPlaying)
+        XCTAssertFalse(player.cannotShow)
+    }
+
+    func testPlayAfterAnotherWindowClosedItReadsTheFilmAgain() async throws {
+        draw(fine, fine)
+        reel.film.state = .done
+        await player.refresh()
+        player.close()
+        player.play()
+        try await until("it moves") { self.player.hasPicture && self.player.time > 0.2 }
     }
 
     /// The maker's status changes more often than the film does.

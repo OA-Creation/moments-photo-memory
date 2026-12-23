@@ -124,7 +124,9 @@ enum DrawnFilmWords {
     static func quotes(from chapter: TimelineTrip, isShared: Bool) -> [String] {
         var quotes: [String] = []
         for photo in chapter.orderedItems where quotes.count < 4 {
-            let isSealed: Bool = photo.memories.contains(where: \.isSealedUntilBothWritten) && Set(photo.memories.map(\.isOwn)).count < 2
+            // As the packet does it: an empty memory does not count as having written.
+            let written = photo.memories.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let isSealed: Bool = written.contains(where: \.isSealedUntilBothWritten) && Set(written.map(\.isOwn)).count < 2
             if isSealed { continue }
             for memory in photo.unmaskedMemories() where quotes.count < 4 && (isShared || memory.isOwn) {
                 let words: String = memory.text.trimmingCharacters(in: .whitespacesAndNewlines)

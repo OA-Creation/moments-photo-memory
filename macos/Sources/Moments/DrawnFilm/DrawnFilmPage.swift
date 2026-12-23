@@ -123,6 +123,8 @@ final class DrawnFilmPage {
     var isPlaying: Bool { player.isPlaying && player.hasPicture }
     /// Something can be played, but its picture is not there yet.
     var isOpening: Bool { canPlay && !player.hasPicture && !player.cannotShow }
+    /// Play was pressed and the picture is on its way. Paused before it came, the button starts it again.
+    var isStarting: Bool { isOpening && player.isPlaying }
     var isWaiting: Bool { player.isWaiting }
     var cannotShow: Bool { player.cannotShow }
     var canPlay: Bool { (screen?.readyCount ?? 0) > 0 }
@@ -218,7 +220,7 @@ final class DrawnFilmPage {
     }
 
     func togglePlaying() {
-        guard canPlay, !isOpening else { return }
+        guard canPlay, !isStarting else { return }
         if player.isPlaying { player.pause() } else { player.play() }
     }
 

@@ -67,7 +67,8 @@ final class DrawnFilmPlayer {
         guard !isPlaying else { return }
         if time >= timeline.seconds, !timeline.isGrowing { time = 0 }
         isPlaying = true
-        roll()
+        // Closed by another window that showed it: read anew, and then played.
+        if reel == nil { Task { await refresh() } } else { roll() }
     }
 
     func pause() {
@@ -80,6 +81,12 @@ final class DrawnFilmPlayer {
             guard let stopped = await stage.rest(), mine == turn else { return }
             time = stopped
         }
+    }
+
+    /// Paused before the first picture was there, such as by leaving the app:
+    /// the picture is drawn after all, and stands still.
+    func showPicture() {
+        if !hasPicture, !isPlaying, !cannotShow, reel != nil { roll() }
     }
 
     func seek(to time: Double) {
@@ -249,7 +256,10 @@ struct DrawnFilmProjection<Version: Equatable>: View {
             .accessibilityHidden(true)
             .task(id: version) { await player.refresh() }
             .onChange(of: reduceMotion, initial: true) { player.isCalm = reduceMotion }
-            .onChange(of: scenePhase) { if scenePhase == .background { player.pause() } }
+            .onChange(of: scenePhase) {
+                if scenePhase == .background { player.pause() }
+                if scenePhase == .active { player.showPicture() }
+            }
             .onDisappear { player.close() }
     }
 }

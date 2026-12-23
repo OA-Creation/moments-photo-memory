@@ -53,6 +53,9 @@ final class DrawnFilmPageTests: XCTestCase {
         XCTAssertFalse(page.isPlaying)
         page.togglePlaying()
         XCTAssertTrue(player.isPlaying, "the button does nothing yet")
+        player.pause()
+        page.togglePlaying()
+        XCTAssertTrue(player.isPlaying, "paused before the picture came, it can be started again")
         player.hasPicture = true
         XCTAssertFalse(page.isOpening)
         XCTAssertTrue(page.isPlaying)

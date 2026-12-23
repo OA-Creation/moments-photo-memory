@@ -106,7 +106,7 @@ struct DrawnFilmControls: View {
                 .fixedSize()
                 .accessibilityHidden(true)
         }
-        .disabled(!page.canPlay || page.isOpening)
+        .disabled(!page.canPlay || page.isStarting)
     }
 }
 
