@@ -157,6 +157,9 @@ public struct DrawnFilmDrawing: Sendable {
                 break
             }
             guard Self.written(drawn) > before || (work.unfinished?.count ?? 0) > (rest?.count ?? 0) else { throw DrawnFilmHalt(answer.fault == nil && answer.end == .cut ? .offline : .badDrawing) }
+            // Broken off, however politely: it is paid for so far, and going on
+            // costs again, so the person decides.
+            if answer.fault == nil, answer.end == .cut { throw DrawnFilmHalt(.offline) }
             trouble = answer.fault?.detail
         }
         try await check(work)

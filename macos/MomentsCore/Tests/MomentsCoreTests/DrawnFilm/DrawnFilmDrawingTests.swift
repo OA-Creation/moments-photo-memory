@@ -70,6 +70,18 @@ final class DrawnFilmDrawingTests: XCTestCase {
         XCTAssertTrue(service.requests[1].person.contains("请从下一行接着写"))
     }
 
+    /// Some services and proxies close a lost answer without an error.
+    func testAnAnswerThatJustEndsWaitsForThePersonToo() async throws {
+        let service = FakeAI([.ended(Self.head + Self.shot(0) + Self.shot(1)), .text(Self.shot(1) + Self.shot(2)), .text("可以。")])
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertEqual(stop, .offline)
+        XCTAssertEqual(service.requests.count, 1, "going on would be paid for without asking")
+        let end = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+        XCTAssertNil(end)
+        XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+    }
+
     /// At its longest answer the film goes on by itself.
     func testALongFilmGoesOnByItself() async throws {
         let service = FakeAI([.long(Self.head + Self.shot(0) + Self.shot(1)), .text(Self.shot(1) + Self.shot(2)), .text("可以。")])
@@ -427,7 +439,7 @@ final class DrawnFilmDrawingTests: XCTestCase {
 /// An AI that answers what the test wrote, and a chapter read afresh for each request.
 final class FakeAI: @unchecked Sendable {
     enum Answer {
-        case text(String), long(String), lost(String, AIFailure = AIFailure(.offline)), fails(AIFailure), stopped(String), thought(AIFailure)
+        case text(String), long(String), ended(String), lost(String, AIFailure = AIFailure(.offline)), fails(AIFailure), stopped(String), thought(AIFailure)
     }
     struct Request { var person: String; var model: String; var pictures: Int }
 
@@ -489,6 +501,7 @@ final class FakeAI: @unchecked Sendable {
         switch answer {
         case .text(let answer): try send(answer); return .finished
         case .long(let answer): try send(answer); return .length
+        case .ended(let answer): try send(answer); return .cut
         case .lost(let answer, let failure): try send(answer); throw failure
         case .fails(let failure): throw failure
         case .thought(let failure): used(AIUsage(input: 10, output: 900)); throw failure
