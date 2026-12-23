@@ -120,13 +120,26 @@ final class YearRecapPDFTests: XCTestCase {
         let shown = try XCTUnwrap(automatic.document.days.first?.photos.last?.id)
         let spare = try XCTUnwrap(moments.first { !inside(automatic).contains($0.id) }?.id)
 
-        options.edits.swap(shown, for: spare)
+        func page(_ id: String, _ plan: YearRecapPDFPlan) throws -> AlbumPageInfo {
+            try XCTUnwrap(plan.pages.compactMap(\.album).first { $0.photoIDs.contains(id) })
+        }
+        let shownPage = try page(shown, automatic)
+        options.edits.swap(shown, for: spare, on: shownPage)
         let swapped = plan()
         XCTAssertEqual(inside(swapped), inside(automatic).subtracting([shown]).union([spare]))
+        XCTAssertEqual(swapped.standIns, [spare: shown])
+        XCTAssertEqual(try page(spare, swapped).originals, [spare: shown])
         let text = swapped.pages.map(\.text).joined()
         XCTAssertTrue(text.contains("own-\(spare)") && text.contains("partner-\(spare)"))
         XCTAssertFalse(text.contains("own-\(shown)") || text.contains("partner-\(shown)"))
         XCTAssertEqual(swapped.pages.count, automatic.pages.count)
+        // The photo put in as the cover too: the one it replaced stays out.
+        var withCover = options.edits
+        withCover.chooseCover(spare, automatic: swapped.automaticIDs, standIns: swapped.standIns)
+        options.edits = withCover
+        let covered = plan()
+        XCTAssertEqual(covered.pages.first?.photoIDs, [spare])
+        XCTAssertEqual(inside(covered), inside(swapped))
         options.includesPartnerWriting = false
         XCTAssertFalse(plan().pages.map(\.text).joined().contains("partner-"))
         options.includesPartnerWriting = true
@@ -139,7 +152,7 @@ final class YearRecapPDFTests: XCTestCase {
         // A photo of another month, or one already in the book, never stands in.
         for other in ["april", try XCTUnwrap(automatic.document.days.first?.photos.first?.id)] {
             options.edits = AnnualAlbumEdits()
-            options.edits.swap(shown, for: other)
+            options.edits.swap(shown, for: other, on: shownPage)
             XCTAssertEqual(plan().pages.map(\.photoIDs), automatic.pages.map(\.photoIDs))
         }
     }
