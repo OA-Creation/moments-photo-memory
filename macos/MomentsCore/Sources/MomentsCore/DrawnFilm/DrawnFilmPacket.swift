@@ -72,7 +72,11 @@ public struct DrawnFilmSource: Sendable {
         }
     }
 
+    /// Only a name one of the two people typed. Empty for a name the app made:
+    /// those carry the names of spots and of the town around home.
     public var title: String
+    /// False when the partner typed it.
+    public var titleIsOwn: Bool
     /// Shared with the partner, for certain. When the app cannot tell, false:
     /// then nothing the partner wrote or took goes.
     public var isShared: Bool
@@ -84,9 +88,10 @@ public struct DrawnFilmSource: Sendable {
     /// Home, work and the other places the person marked as their own.
     public var ownPlaces: [GeoPoint]
 
-    public init(title: String, isShared: Bool, photos: [Photo], dayWords: [(day: String, words: Words)] = [], chapterWords: [Words] = [],
+    public init(title: String, titleIsOwn: Bool = true, isShared: Bool, photos: [Photo], dayWords: [(day: String, words: Words)] = [], chapterWords: [Words] = [],
                 ownPlaces: [GeoPoint] = []) {
         self.title = title
+        self.titleIsOwn = titleIsOwn
         self.isShared = isShared
         self.photos = photos
         self.dayWords = dayWords
@@ -199,7 +204,7 @@ public struct DrawnFilmPacket: Equatable, Sendable {
 
         return DrawnFilmPacket(
             facts: Facts(
-                title: trimmed(source.title) ?? "",
+                title: source.isShared || source.titleIsOwn ? trimmed(source.title).map(cut) ?? "" : "",
                 people: people,
                 days: days.sorted { $0.date < $1.date },
                 photos: chosen.map { photo in

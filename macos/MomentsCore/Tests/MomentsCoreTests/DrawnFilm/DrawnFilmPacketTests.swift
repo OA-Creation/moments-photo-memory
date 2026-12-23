@@ -109,6 +109,15 @@ final class DrawnFilmPacketTests: XCTestCase {
         XCTAssertFalse(again.photoIDs.values.contains(photos[25].id))
     }
 
+    func testANameThePartnerTypedStaysHomeWhenTheChapterIsNotShared() {
+        func title(isOwn: Bool, shared: Bool) -> String {
+            DrawnFilmPacket.make(Source(title: "Our days", titleIsOwn: isOwn, isShared: shared, photos: [])).facts.title
+        }
+        XCTAssertEqual(title(isOwn: false, shared: false), "")
+        XCTAssertEqual(title(isOwn: false, shared: true), "Our days")
+        XCTAssertEqual(title(isOwn: true, shared: false), "Our days")
+    }
+
     func testVeryMuchWritingIsCutToTheBudget() {
         let long = String(repeating: "a", count: 1_400)
         let photos = (0..<60).map { photo("\($0)", day: String(format: "2000-03-%02d", $0 / 2 + 1), words: [.init(isOwn: true, text: long + "\($0)")]) }
