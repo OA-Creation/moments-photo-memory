@@ -43,16 +43,34 @@ public enum DrawnFilmConnection {
         }
     }
 
-    /// The system calls it on one queue, one call after the other; only
-    /// `begin` comes from elsewhere, before the task runs.
+    /// The system calls it on one queue, one call after the other. Only
+    /// `begin` comes from elsewhere, and a task that was stopped before it
+    /// began may be reported as ended before, or while, `begin` runs.
     private final class Wire: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        /// Both only under the lock.
         private var opening: CheckedContinuation<AIStreamedReply, any Error>?
+        private var hasEnded = false
         private var lines: AsyncThrowingStream<String, any Error>.Continuation?
         private var rest = Data()
 
         func begin(_ task: URLSessionDataTask, _ continuation: CheckedContinuation<AIStreamedReply, any Error>) {
-            opening = continuation
+            let isLate: Bool = lock.withLock {
+                if !hasEnded { opening = continuation }
+                return hasEnded
+            }
+            // Nobody would answer any more: the person would wait for ever.
+            if isLate { return continuation.resume(throwing: URLError(.cancelled)) }
             task.resume()
+        }
+
+        /// Whoever takes it answers it, so it is answered once.
+        private func takeOpening(atEnd: Bool = false) -> CheckedContinuation<AIStreamedReply, any Error>? {
+            lock.withLock {
+                if atEnd { hasEnded = true }
+                defer { opening = nil }
+                return opening
+            }
         }
 
         func urlSession(
@@ -90,15 +108,13 @@ public enum DrawnFilmConnection {
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
             if !rest.isEmpty { hand(rest) }
             rest = Data()
-            opening?.resume(throwing: error ?? URLError(.badServerResponse))
-            opening = nil
+            takeOpening(atEnd: true)?.resume(throwing: error ?? URLError(.badServerResponse))
             lines?.finish(throwing: error)
             lines = nil
         }
 
         private func answer(_ response: HTTPURLResponse, of task: URLSessionTask) {
-            guard let opening else { return }
-            self.opening = nil
+            guard let opening = takeOpening() else { return }
             var headers: [String: String] = [:]
             for (name, value) in response.allHeaderFields { headers["\(name)"] = "\(value)" }
             let (stream, continuation) = AsyncThrowingStream<String, any Error>.makeStream()
