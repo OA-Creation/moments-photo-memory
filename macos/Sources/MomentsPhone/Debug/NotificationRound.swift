@@ -10,21 +10,25 @@ import UserNotifications
 /// library and has the system deliver two notifications about it a little
 /// later, by when the app is swiped away and the phone locked.
 ///
-/// `-MomentsPhoneNotificationRound <seconds>`, only in the test app: the
-/// real app's library and notifications are never touched.
+/// `-MomentsPhoneNotificationRound <seconds> -MomentsNotificationReply YES`,
+/// only in the test app without iCloud: the real app's library and
+/// notifications are never touched. The second argument is remembered, as
+/// the launch the system makes for the answer has none.
 enum NotificationRound {
     static let argument = "MomentsPhoneNotificationRound"
     static let texts = ["那天的海风还记得", "下次还想一起去"]
 
     static func memoryID(_ index: Int) -> String { "notification-round-memory-\(index)" }
 
-    /// Nil unless this is the test app, on its own library, and was asked.
+    /// Nil unless this is the test app, on its own library, without iCloud
+    /// (the synthetic chapter is in no share), and was asked.
     static func delay(
         bundleIdentifier: String? = Bundle.main.bundleIdentifier,
         defaults: UserDefaults = .standard,
-        launch: PhoneLaunch = .current
+        launch: PhoneLaunch = .current,
+        container: String? = SharingController.configuredContainerIdentifier
     ) -> TimeInterval? {
-        guard bundleIdentifier?.hasSuffix(".dev") == true, launch.library == .own else { return nil }
+        guard bundleIdentifier?.hasSuffix(".dev") == true, launch.library == .own, container == nil else { return nil }
         let seconds: Double = defaults.double(forKey: argument)
         return seconds >= 1 ? seconds : nil
     }
@@ -47,7 +51,7 @@ enum NotificationRound {
 
     /// The same notifications the partner's words bring, but later.
     @MainActor
-    static func requests(after delay: TimeInterval) -> [UNNotificationRequest] {
+    static func requests(after delay: TimeInterval, repliesEnabled: Bool = NotificationReplyFlag.isEnabled()) -> [UNNotificationRequest] {
         texts.enumerated().map { index, text in
             let arrival = SyncArrival(kind: .memory, recordID: memoryID(index), memoryID: memoryID(index), text: text)
             let notice: SyncArrivalNotices.Notice = .single(arrival)
@@ -56,8 +60,10 @@ enum NotificationRound {
             note.title = content.title
             note.body = content.body
             note.sound = .default
-            note.userInfo = PartnerNotifier.notificationPayload(for: content).userInfo
-            NotificationCategories.apply(to: note, for: notice)
+            let payload = PartnerNotifier.notificationPayload(for: content)
+            note.userInfo = payload.userInfo
+            note.threadIdentifier = payload.threadIdentifier
+            NotificationCategories.apply(to: note, for: notice, repliesEnabled: repliesEnabled)
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay + Double(index) * 3, repeats: false)
             return UNNotificationRequest(identifier: PartnerNotifier.requestIdentifier(for: notice), content: note, trigger: trigger)
         }
@@ -68,13 +74,17 @@ enum NotificationRound {
     /// Once per launch, when the pages are up.
     @MainActor
     static func startIfAsked(_ container: ModelContainer) {
-        guard let delay: TimeInterval = delay(), started.isFirst() else { return }
+        guard let seconds: TimeInterval = delay(), started.isFirst() else { return }
+        guard NotificationReplyFlag.isEnabled() else {
+            MomentsLog.notice(.sharing, "notification-round-needs-the-reply-button")
+            return
+        }
         Task { @MainActor in
             do {
                 try seed(container)
                 let center = UNUserNotificationCenter.current()
                 guard try await center.requestAuthorization(options: [.alert, .sound]) else { return }
-                for request in requests(after: delay) { try await center.add(request) }
+                for request in requests(after: seconds) { try await center.add(request) }
             } catch {
                 MomentsLog.error(.sharing, "notification-round", error: error)
             }
