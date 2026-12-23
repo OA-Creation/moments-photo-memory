@@ -129,6 +129,23 @@ final class DrawnFilmPlayerTests: XCTestCase {
         XCTAssertEqual(player.timeline.spans.count, 6)
     }
 
+    func testSmallPicturesAskedForAtOnceShareOneReading() async throws {
+        draw(fine, fine, fine)
+        var count = 0
+        let slow = DrawnFilmPlayer { [unowned self] in
+            count += 1
+            try? await Task.sleep(for: .milliseconds(100))
+            return self.reel
+        }
+        defer { slow.close() }
+        async let first = slow.picture(part: "s01", style: "flat", width: 160)
+        async let second = slow.picture(part: "s02", style: "flat", width: 160)
+        async let third = slow.picture(part: "s03", style: "flat", width: 160)
+        let widths: [Int?] = await [first?.width, second?.width, third?.width]
+        XCTAssertEqual(widths, [160, 160, 160])
+        XCTAssertEqual(count, 1)
+    }
+
     func testALostPageComesBackPlayingAndStandingStill() async throws {
         draw(fine, fine, fine, fine)
         reel.film.state = .done
