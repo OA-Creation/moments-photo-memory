@@ -55,11 +55,36 @@ struct RecipientSendTapGate: Equatable, Sendable {
     }
 }
 
+/// What saving without sending to Daily is called, which depends on who will
+/// read the words: "Only me" is said only when nobody else will.
+enum KeepWordsCopy {
+    static func pill(_ audience: WordsAudience) -> String {
+        audience == .onlyMe ? String(localized: "Only me", table: "Recent") : String(localized: "Just here", table: "Recent")
+    }
+
+    /// The picker's row and button, and the checkmark's VoiceOver label.
+    static func action(_ audience: WordsAudience) -> String {
+        audience == .onlyMe ? String(localized: "Save for Only Me", table: "Recent") : String(localized: "Keep with the photo", table: "Recent")
+    }
+
+    static func explanation(_ audience: WordsAudience) -> String {
+        switch audience {
+        case .onlyMe: String(localized: "Keep in your own memories without sending", table: "Recent")
+        case .bothOfUs: String(localized: "You can both see it. Not sent to Daily.", table: "Recent")
+        case .unsure: String(localized: "Not sent to Daily", table: "Recent")
+        }
+    }
+
+    static func symbol(_ audience: WordsAudience) -> String { audience == .onlyMe ? "lock" : "photo" }
+}
+
 /// Top-right iOS 26 Liquid Glass quick-send control on `WritingPage`:
-/// left recipient avatar pill (or up to 2 removable auto-preselect chips / `Only me`)
+/// left recipient avatar pill (or up to 2 removable auto-preselect chips / `Only me` or `Just here`)
 /// paired with a 44×44 pt `.prominent` terracotta circle (`paperplane.fill` → `checkmark`).
 struct RecipientSendControl: View {
     let mode: RecipientSendControlMode
+    /// Who will read the words saved on this photo.
+    let audience: WordsAudience
     var avatarsByRecipient: [DailyRecipient: [Image]] = [:]; var isSendEnabled: Bool = true
     let onOpenPicker: () -> Void; var onRemoveAutoChip: (DailyRecipient) -> Void = { _ in }; let onSend: () -> Void
     @State private var tapGate = RecipientSendTapGate()
@@ -83,11 +108,13 @@ struct RecipientSendControl: View {
         case .onlyMe:
             pillButton(accessibilityID: "writing.recipient.pill", action: onOpenPicker) {
                 HStack(spacing: 5) {
-                    Image(systemName: "lock.fill").font(.caption.weight(.semibold)).accessibilityHidden(true)
-                    Text("Only me", tableName: "Recent").lineLimit(1)
+                    if audience == .onlyMe {
+                        Image(systemName: "lock.fill").font(.caption.weight(.semibold)).accessibilityHidden(true)
+                    }
+                    Text(verbatim: KeepWordsCopy.pill(audience)).lineLimit(1)
                 }
             }
-            .accessibilityLabel(Text("Only me", tableName: "Recent"))
+            .accessibilityLabel(Text(verbatim: KeepWordsCopy.pill(audience)))
             .accessibilityHint(Text("Choose recipients", tableName: "Recent"))
 
         case .chooseRecipient:
@@ -196,7 +223,7 @@ struct RecipientSendControl: View {
                 onOpenPicker()
             }
         )
-        .accessibilityLabel(showsCheckmark ? Text("Save for only me", tableName: "Recent") : Text("Send daily photo", tableName: "Recent"))
+        .accessibilityLabel(showsCheckmark ? Text(verbatim: KeepWordsCopy.action(audience)) : Text("Send daily photo", tableName: "Recent"))
         .accessibilityIdentifier("writing.recipient.send")
     }
 

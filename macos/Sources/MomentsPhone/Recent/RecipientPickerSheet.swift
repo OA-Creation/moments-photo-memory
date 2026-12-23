@@ -3,9 +3,11 @@ import SwiftUI
 
 /// Bottom recipient multi-select sheet: horizontal 60 pt avatar strip (couple,
 /// circles, "+ New Circle"), quick rows (create circle, external share card,
-/// save for only me), and dynamic terracotta CTA.
+/// save without sending), and dynamic terracotta CTA.
 struct RecipientPickerSheet: View {
     @Binding var state: DailyQuickSendState
+    /// Who will read the words saved on this photo without sending them.
+    let audience: WordsAudience
     let avatarsByRecipient: [DailyRecipient: [Image]]
     let onCreateCircle: () -> Void; let onShareExternalCard: () -> Void
     let onConfirm: () -> Void; let onClose: () -> Void
@@ -104,24 +106,24 @@ struct RecipientPickerSheet: View {
 
     private var actionRows: some View {
         VStack(spacing: 0) {
-            actionRow(symbol: "person.badge.plus", title: "New Circle or Invite Friends…", subtitle: "Separate iCloud share; private chapters stay hidden", id: "recipient.picker.action.createCircle", action: onCreateCircle)
+            actionRow(symbol: "person.badge.plus", title: String(localized: "New Circle or Invite Friends…", table: "Recent"), subtitle: String(localized: "Separate iCloud share; private chapters stay hidden", table: "Recent"), id: "recipient.picker.action.createCircle", action: onCreateCircle)
             Divider().overlay(Paper.line).padding(.leading, 48)
-            actionRow(symbol: "square.and.arrow.up", title: "Share with Other Friends…", subtitle: "Send to WeChat, Messages, or friends without Moments", id: "recipient.picker.action.systemShare", action: onShareExternalCard)
+            actionRow(symbol: "square.and.arrow.up", title: String(localized: "Share with Other Friends…", table: "Recent"), subtitle: String(localized: "Send to WeChat, Messages, or friends without Moments", table: "Recent"), id: "recipient.picker.action.systemShare", action: onShareExternalCard)
             Divider().overlay(Paper.line).padding(.leading, 48)
-            actionRow(symbol: "lock", title: "Save for Only Me", subtitle: "Keep in your own memories without sending", trailingCheck: state.showsCheckmark, id: "recipient.picker.action.onlyMe") {
+            actionRow(symbol: KeepWordsCopy.symbol(audience), title: KeepWordsCopy.action(audience), subtitle: KeepWordsCopy.explanation(audience), trailingCheck: state.showsCheckmark, id: "recipient.picker.action.onlyMe") {
                 state.selectOnlyMe(); onConfirm()
             }
         }
         .phoneGroup()
     }
 
-    private func actionRow(symbol: String, title: LocalizedStringKey, subtitle: LocalizedStringKey, trailingCheck: Bool = false, id: String, action: @escaping () -> Void) -> some View {
+    private func actionRow(symbol: String, title: String, subtitle: String, trailingCheck: Bool = false, id: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: symbol).font(.subheadline.weight(.medium)).foregroundStyle(Paper.ink).frame(width: 24).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title, tableName: "Recent").font(.subheadline.weight(.medium)).foregroundStyle(Paper.ink)
-                    Text(subtitle, tableName: "Recent").font(.caption).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: title).font(.subheadline.weight(.medium)).foregroundStyle(Paper.ink)
+                    Text(verbatim: subtitle).font(.caption).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
                 Image(systemName: trailingCheck ? "checkmark" : "chevron.right").font(.footnote.weight(.semibold))
@@ -134,7 +136,7 @@ struct RecipientPickerSheet: View {
     }
 
     private var ctaLabel: String {
-        if state.showsCheckmark { return String(localized: "Save for Only Me", table: "Recent") }
+        if state.showsCheckmark { return KeepWordsCopy.action(audience) }
         let names = state.selectedSharedOptions.map { String(format: String(localized: "“%@”", table: "Recent"), $0.name) }
         guard !names.isEmpty else { return String(localized: "Send to", table: "Recent") }
         return String(format: String(localized: "Send to %@", table: "Recent"), ListFormatter.localizedString(byJoining: names))

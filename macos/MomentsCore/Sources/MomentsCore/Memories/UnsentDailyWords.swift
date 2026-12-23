@@ -25,9 +25,10 @@ public enum UnsentDailyWords {
     ) -> [DailyRecipient] {
         func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard let first = unsent.first?.recipients,
-              unsent.allSatisfy({ Set($0.recipients) == Set(first) }),
-              let box = draft(saved: saved, unsent: unsent.map(\.text)),
-              trimmed(saved).isEmpty || unsent.contains(where: { trimmed($0.text) == box }) else { return [] }
+              unsent.allSatisfy({ Set($0.recipients) == Set(first) }) else { return [] }
+        // The words can be in the box already, saved while they were typed.
+        let box: String = draft(saved: saved, unsent: unsent.map(\.text)) ?? trimmed(saved)
+        guard trimmed(saved).isEmpty || unsent.contains(where: { trimmed($0.text) == box }) else { return [] }
         return first
     }
 }
