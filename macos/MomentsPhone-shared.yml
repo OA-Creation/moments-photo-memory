@@ -38,7 +38,9 @@ targets:
       - path: Sources/Moments/DrawnFilm/DrawnFilmSheet.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmStage.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmStandInPlayer.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmTrial.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmVideo.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmWiring.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmWords.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmWorkshop.swift
       - path: Sources/Moments/Export/AlbumPage.swift

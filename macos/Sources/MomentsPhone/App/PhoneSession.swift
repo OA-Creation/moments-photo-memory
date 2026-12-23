@@ -413,6 +413,7 @@ final class PhoneSession {
         let notes = PhotoNoteService()
         notes.loadPlaceFixes(context: container.mainContext)
         notes.start(context: container.mainContext)
+        DrawnFilmDesk.openOwn(container: container, folder: library.folder)
         let store = LibraryStore()
         store.start(context: container.mainContext)
         let sharing = SharingController()
@@ -1174,6 +1175,7 @@ final class PhoneSession {
             initialSyncInProgress: initialSync
         )
         let cache = ThumbnailCache(directory: nil, photos: nil)
+        DrawnFilmTrial.openDeskIfAsked(container: container, thumbnails: cache)
         let translationSessionHost = TranslationSessionHostController()
         let translationCoordinator: TranslationCoordinator
         if arguments.contains("-MomentsPhoneUITestTranslation") {
