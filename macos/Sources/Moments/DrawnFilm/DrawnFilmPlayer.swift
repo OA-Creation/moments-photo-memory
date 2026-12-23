@@ -125,10 +125,10 @@ final class DrawnFilmPlayer {
     /// caller's to move or delete. Cancel the task to stop; no file is left then.
     func saveVideo(progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
         // Laid out from this very film: `timeline` lags behind while a change is read.
-        var film: Reel? = reel
-        if film == nil { film = await read() }
+        var latest: Reel? = reel
+        if latest == nil { latest = await read() }
         try Task.checkCancellation()
-        guard let film else { throw DrawnFilmFault(.missing) }
+        guard let film = latest else { throw DrawnFilmFault(.missing) }
         return try await DrawnFilmVideo.make(film, spans: laidOut(film).spans, progress: progress)
     }
 
