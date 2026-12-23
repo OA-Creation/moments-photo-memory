@@ -42,6 +42,73 @@ final class PhoneDailyStoreFeedTests: XCTestCase {
         return try XCTUnwrap(SharedPreview.render(image, maxPixelSize: 320, stripMetadata: true)).data
     }
 
+    /// "Only you can see this" is said only when every own post, also a
+    /// withdrawn one and one whose circle was left, is traced to its photo.
+    func testAPostThatCannotBeTracedLeavesTheSentPhotosUnknown() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let defaults = makeIsolatedDefaults()
+        func sent() -> Set<String>? { DailySentPhotos(defaults: defaults).photoIDs(in: ModelContext(container)) }
+        func post(_ id: String, from source: String?, own: Bool = true, deletedAt: Date? = nil) -> DailyMoment {
+            DailyMoment(
+                id: id, circleID: "circle-a", authorAccountID: own ? MomentsAccount.localID : "someone-else",
+                photosLocalIdentifier: source, deletedAt: deletedAt
+            )
+        }
+        context.insert(MediaItem(id: "library-photo"))
+        context.insert(MediaItem(id: "from-recent", photosLocalIdentifier: "asset-1"))
+        context.insert(MediaItem(id: "kept-copy", photosLocalIdentifier: "asset-2", dailySourceJSON: "{}"))
+        context.insert(post("theirs", from: nil, own: false))
+        try context.save()
+        XCTAssertEqual(sent(), [], "someone else's post says nothing about this person's photos")
+
+        context.insert(post("p1", from: "library-photo"))
+        let withdrawn = post("p2", from: "asset-1", deletedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        context.insert(withdrawn)
+        try context.save()
+        XCTAssertEqual(sent(), ["library-photo", "from-recent"])
+
+        context.delete(withdrawn)
+        try context.save()
+        XCTAssertEqual(sent(), ["library-photo", "from-recent"], "leaving a circle does not take the copy back")
+
+        let copyOnly = post("p3", from: "asset-2")
+        context.insert(copyOnly)
+        try context.save()
+        XCTAssertNil(sent(), "the copy made from a post does not say which photo was sent")
+        defaults.removeObject(forKey: DailySentPhotos.seenPostsKey)
+        context.delete(copyOnly)
+        try context.save()
+        XCTAssertEqual(sent(), ["library-photo"])
+
+        let elsewhere = post("p4", from: nil)
+        context.insert(elsewhere)
+        try context.save()
+        XCTAssertNil(sent(), "sent from another device")
+        context.delete(elsewhere)
+        try context.save()
+        XCTAssertNil(sent(), "still not known once its row is gone")
+    }
+
+    /// A post that a circle brings while the photo is open takes the earlier
+    /// answer back at once, before anything reads the posts again.
+    func testAPostThatArrivesMakesTheEarlierAnswerUnknown() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let library = LibraryStore()
+        library.start(context: container.mainContext)
+        let daily = PhoneDailyStore(container: container, shelf: ChapterShelf(store: library), defaults: makeIsolatedDefaults())
+        daily.dailyMomentRevision = { library.dailyMomentRevision }
+        daily.refresh()
+        XCTAssertEqual(daily.sentPhotoIDs, [])
+
+        let engineContext = ModelContext(container)
+        engineContext.insert(DailyMoment(id: "p1", circleID: "circle-a", authorAccountID: MomentsAccount.localID))
+        try engineContext.save()
+        XCTAssertNil(daily.sentPhotoIDs, "read before the post came")
+        daily.refresh()
+        XCTAssertNil(daily.sentPhotoIDs, "it cannot be traced")
+    }
+
     func testCirclesFilterChipsUnreadAndMarkRead() throws {
         let defaults = makeIsolatedDefaults()
         let session = try PhoneSession.openInMemory(
