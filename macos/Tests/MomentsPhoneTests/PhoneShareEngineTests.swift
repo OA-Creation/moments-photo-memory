@@ -397,6 +397,45 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertTrue(status.isShareStateSettled)
     }
 
+    /// The usual launch: nothing is new in any zone, so CKSyncEngine reads none
+    /// of them and only the direct read proves they are all here.
+    func testAQuietLaunchStillCountsEveryZoneAsRead() async throws {
+        let circleID = UUID().uuidString.lowercased()
+        let circleZoneID = CKRecordZone.ID(zoneName: SyncStateStore.circleZoneName(for: circleID), ownerName: CKCurrentUserDefaultName)
+        let sharedFolder = tempDir("quiet-shared"), circleFolder = tempDir("quiet-circle")
+        for folder in [sharedFolder, circleFolder] {
+            try SyncStateStore(folder: folder).saveEngineState(Data("synthetic-token".utf8), for: .privateDatabase)
+        }
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: try makeInMemoryContainer(), scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZoneID, stateFolder: sharedFolder, phonePushOnly: true, isOwner: true),
+                .init(space: .circle, zoneID: circleZoneID, stateFolder: circleFolder, phonePushOnly: true)
+            ],
+            accounts: SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount),
+            previews: SharedPreviewFiles(folder: tempDir("quiet-previews")),
+            dailyCirclesEnabled: { true }
+        )
+        await engine.testInitializeSlotsForStart()
+        await engine.testSimulateEngineFetchReadingNoZone()
+        var reads = await engine.sharedZoneReads
+        XCTAssertEqual(reads, SharedZoneReads(wanted: [sharedZoneID, circleZoneID], read: []))
+
+        await engine.testFinishEmptyIncrementalRead(forZoneID: sharedZoneID)
+        await engine.testSimulateEngineFetchReadingNoZone()
+        reads = await engine.sharedZoneReads
+        XCTAssertFalse(reads.isDone, "the circle was not read")
+
+        await engine.testFinishEmptyIncrementalRead(forZoneID: circleZoneID)
+        await engine.testSimulateEngineFetchReadingNoZone()
+        reads = await engine.sharedZoneReads
+        XCTAssertTrue(reads.isDone, "a fetch that finds nothing new does not take back what was read")
+
+        await engine.testInitializeSlotsForStart()
+        reads = await engine.sharedZoneReads
+        XCTAssertFalse(reads.isDone, "a new launch reads again")
+    }
+
     func testLedgerSaveFailureAllowsImmediateUnshareRetry() throws {
         let folder = tempDir("retry")
         precondition(folder.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL)

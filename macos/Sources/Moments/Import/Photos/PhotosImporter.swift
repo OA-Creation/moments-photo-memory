@@ -919,7 +919,6 @@ public struct PhotosImporter {
         var count = 0
         for item in items {
             item.photosAssetMissing = true
-            item.updatedAt = .now
             count += 1
         }
         if count > 0 { try context.save() }
