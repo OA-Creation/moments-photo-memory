@@ -711,7 +711,10 @@ public final class SyncCoordinator {
 
     private func noteUnsettledPlace(_ server: SyncRecord) {
         guard let ownZone, server.type == .mediaItem, let mine = local.record(for: server.key) else { return }
-        unsettledPlaces[server.key] = keepsPrivatePlace(mine, against: server) ? ownZone.completedReads() : nil
+        guard keepsPrivatePlace(mine, against: server) else { unsettledPlaces[server.key] = nil; return }
+        // Still where it was last seen: only this device moved it since.
+        if let base = state.base(for: server.key), ref(base, "tripID") == ref(server, "tripID") { return }
+        unsettledPlaces[server.key] = ownZone.completedReads()
     }
 
     /// In the own zone: which side's place a photo takes when they differ.
@@ -2633,10 +2636,12 @@ public final class SyncCoordinator {
         let waiting = awaitingOwnerScope
         // Scope checks below can hold a whole prefix. Count only eligible
         // owner operations against the limit so a delete behind it can run.
-        return pending.nextBatch(limit: ownerShare ? .max : limit, holding: {
-            deletesOnly || waitsForOwnZone($0, deleting: false) || (waiting && $0.type.spaces.contains(space) && !heldBackKeys.contains($0))
+        // What waits for the own zone is left out by the callers, one by one
+        // until their batch is full: telling reads the library.
+        return pending.nextBatch(limit: ownerShare || ownZone != nil ? .max : limit, holding: {
+            deletesOnly || (waiting && $0.type.spaces.contains(space) && !heldBackKeys.contains($0))
                 || waitsForCatchUp($0) || holdLocalSave?($0) == true || held?.contains($0) == true
-        }).filter { $0.operation == .save || !waitsForOwnZone($0.key, deleting: true) }
+        })
     }
 
     /// Selected owner saves require live ancestry even for registration.
@@ -2656,6 +2661,7 @@ public final class SyncCoordinator {
         result.reserveCapacity(min(queued.count, max(0, limit)))
         for change in queued {
             if result.count >= limit { break }
+            if waitsForOwnZone(change.key, deleting: change.operation == .delete) { continue }
             let valid = change.key.type.spaces.contains(space) && !isIgnored(change.key)
                 && (change.operation == .delete || !heldBackKeys.contains(change.key))
             guard valid else { discardPending(change.key); continue }
@@ -2715,6 +2721,7 @@ public final class SyncCoordinator {
         defer { phaseRows = nil }
         for change in queued {
             if batch.count >= limit { break }
+            if waitsForOwnZone(change.key, deleting: change.operation == .delete) { continue }
             switch change.operation {
             case .save:
                 guard change.key.type.spaces.contains(space), !heldBackKeys.contains(change.key), !isIgnored(change.key) else {
@@ -3404,7 +3411,7 @@ public final class SyncCoordinator {
         }
         // Or be from another edit of the same version, while the one made here
         // still waits for the own zone: both are kept.
-        if isPhoneMode, space == .shared, base == nil, !catchingUp, localEdit == nil, pending.pending(key) == nil,
+        if space == .shared, base == nil, !catchingUp, localEdit == nil, pending.pending(key) == nil,
            key.type.spec.fields.contains(where: \.isAuthoredText), let known = ownZone?.version(key),
            let mine = local.record(for: key), accounts.canEdit(mine), Self.comparable(mine).digest != Self.comparable(known).digest {
             if !Self.changedLater(known, than: server) { mergeBase = known }

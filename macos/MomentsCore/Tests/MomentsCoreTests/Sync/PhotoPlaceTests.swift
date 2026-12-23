@@ -107,17 +107,65 @@ final class PhotoPlaceTests: XCTestCase {
         for mac in [one, two] { XCTAssertTrue(mac.shared.pending.isEmpty && mac.own.pending.isEmpty) }
         XCTAssertEqual(one.local.record(for: photo) == nil, two.local.record(for: photo) == nil)
     }
+
+    /// Only this Mac touched the photo, so taking it out of the share does
+    /// not wait for the own zone, which may not be readable.
+    func testTakingAPhotoOutDoesNotWaitWhenOnlyThisMacMovedIt() throws {
+        let shared = InMemorySyncServer(), own = InMemorySyncServer()
+        let one = try PlainMac(start(in: "a"), shared, own)
+        for _ in 0..<4 { one.sync() }
+        one.move("a", at: 20)
+        one.pass(); one.sharedLink.send()
+        one.move("s", at: 30)
+        one.sharedLink.fetch() // brings its own save back
+        one.pass(); one.sharedLink.send()
+        XCTAssertTrue(shared.records(of: .mediaItem).isEmpty)
+        XCTAssertEqual(sharedWords(shared), [])
+    }
+
+    /// The other Mac puts a photo with its old words into the share again
+    /// while the words written here still wait to reach the own zone.
+    func testOldWordsInTheShareDoNotReplaceWordsNotSentYet() throws {
+        let shared = InMemorySyncServer(), own = InMemorySyncServer()
+        let one = try PlainMac(start(in: "a"), shared, own)
+        for _ in 0..<4 { one.sync() }
+        let two = try PlainMac(start(in: "a"), shared, own)
+        two.ownLink.fetch(); two.pass()
+        one.move("s", at: 20)
+        one.write("private", at: 21)
+        two.sharedLink.send()
+        one.sharedLink.fetch(); one.pass(); one.sharedLink.send()
+        for _ in 0..<5 { two.sync(); one.sync() }
+        for mac in [one, two] {
+            XCTAssertEqual(mac.local.record(for: photo)?.string("tripID"), "s")
+            XCTAssertEqual(mac.local.record(for: words)?.string("text"), "private")
+        }
+        XCTAssertEqual(sharedWords(shared), [])
+    }
+
+    /// Whether a save waits is asked for what a batch may take, not for the
+    /// whole queue each time: in the app every answer reads the library.
+    func testABatchDoesNotLookUpTheWholeQueue() throws {
+        let shared = InMemorySyncServer(), own = InMemorySyncServer()
+        let photos = (0..<1_000).map { F.media("p\($0)", trip: "a") }
+        let one = try PlainMac([F.trip("a")] + photos, shared, own)
+        one.sharedLink.fetch(); one.ownLink.fetch(); one.pass()
+        one.ownLink.send(); one.ownLink.fetch()
+        one.local.lookups = 0
+        XCTAssertEqual(one.shared.outgoingBatch(limit: 100).count, 100)
+        XCTAssertLessThan(one.local.lookups, 1_000)
+    }
 }
 
 /// A Mac whose library, like the app's, deletes what it is told to.
 private final class PlainMac {
     private typealias F = SyncFixtures
-    let local: InMemorySyncLocalStore
+    let local: CountingStore
     let shared: SyncCoordinator, own: SyncCoordinator
     let sharedLink: InMemorySyncDriver, ownLink: InMemorySyncDriver
 
     init(_ rows: [SyncRecord], _ sharedZone: InMemorySyncServer, _ ownZone: InMemorySyncServer) throws {
-        local = InMemorySyncLocalStore(rows)
+        local = CountingStore(rows)
         let root = F.temporaryFolder().appendingPathComponent("account-one", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try SyncStateStore(folder: root).saveSettings(.init(scope: .selectedTrips(["a"]), role: .owner))
@@ -155,4 +203,25 @@ private final class PlainMac {
         row["updatedAt"] = .date(F.at(seconds))
         local.write(row)
     }
+    func write(_ text: String, at seconds: Double) {
+        local.write(F.memory("m", media: "p", text: text, at: seconds))
+    }
+}
+
+/// The in-memory library, counting how often a record is looked up.
+private final class CountingStore: SyncLocalStore {
+    private let library: InMemorySyncLocalStore
+    var lookups = 0
+    var records: [SyncRecordKey: SyncRecord] { library.records }
+
+    init(_ rows: [SyncRecord]) { library = InMemorySyncLocalStore(rows) }
+
+    func record(for key: SyncRecordKey) -> SyncRecord? {
+        lookups += 1
+        return library.record(for: key)
+    }
+    func apply(_ record: SyncRecord) { library.apply(record) }
+    @discardableResult
+    func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey> { library.applyDeletion(key) }
+    func write(_ record: SyncRecord) { library.write(record) }
 }
