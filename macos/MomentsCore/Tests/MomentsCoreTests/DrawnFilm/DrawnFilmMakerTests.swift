@@ -154,6 +154,27 @@ final class DrawnFilmMakerTests: XCTestCase {
         XCTAssertEqual(try codes(maker), ["a();\n", "good();\n"])
     }
 
+    /// The page offers to go on, and nothing on disk says with what.
+    func testARedrawThatStoppedCanGoOn() async throws {
+        let service = FakeAI([
+            .text(Self.film.replacingOccurrences(of: "b();", with: "broken();")), .text("可以。"), .text("可以。"), .text("可以。"),
+            .fails(AIFailure(.offline)), .text(Self.shot(1, "good();")),
+        ])
+        let maker = maker(service)
+        maker.start(trip)
+        try await settle(maker)
+        maker.redraw(trip, part: "s02")
+        try await settle(maker)
+        XCTAssertEqual(DrawnFilmScreen(maker.status(for: trip))?.canResume, true)
+        maker.resume(trip)
+        XCTAssertEqual(maker.status(for: trip).phase, .revising(["s02"]))
+        try await settle(maker)
+        XCTAssertEqual(maker.status(for: trip).phase, .done)
+        XCTAssertEqual(try codes(maker), ["a();\n", "good();\n"])
+        maker.resume(trip)
+        XCTAssertEqual(service.requests.count, 6, "there is nothing left to go on with")
+    }
+
     func testAForgottenChapterLeavesNothing() async throws {
         let maker = maker(FakeAI([.text(Self.film), .text("可以。")]))
         maker.start(trip)
