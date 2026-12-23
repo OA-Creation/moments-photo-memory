@@ -2781,6 +2781,28 @@
         }
       }
     },
+    "iPhone PDFs include up to %lld photos (%lld more kept in your library). Export on Mac for the full book." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone-PDFs enthalten bis zu %1$lld Fotos (%2$lld weitere bleiben in deiner Mediathek). Exportiere das ganze Buch auf dem Mac."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone PDFs include up to %lld photos (%lld more kept in your library). Export on Mac for the full book."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone 版 PDF 最多收录 %1$lld 张照片（其余 %2$lld 张仍保留在资料库中），如需完整版可在 Mac 上导出。"
+          }
+        }
+      }
+    },
     "Laying out page %lld of %lld…" : {
       "localizations" : {
         "de" : {
@@ -3471,28 +3493,6 @@
         }
       }
     },
-    "No Thanks" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nein danke"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No Thanks"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "不用"
-          }
-        }
-      }
-    },
     "No internet connection. What is drawn is kept." : {
       "localizations" : {
         "de" : {
@@ -3533,6 +3533,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还没有能画的照片"
+          }
+        }
+      }
+    },
+    "No Thanks" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nein danke"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No Thanks"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不用"
           }
         }
       }
@@ -4337,94 +4359,6 @@
         }
       }
     },
-    "STAMP" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "MARKE"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "STAMP"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "邮票"
-          }
-        }
-      }
-    },
-    "Save PDF…" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Als PDF sichern …"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Save PDF…"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "存成 PDF…"
-          }
-        }
-      }
-    },
-    "Save Year as Memory Book PDF" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Jahr als Erinnerungsbuch sichern"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Save Year as Memory Book PDF"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "存成年度回忆册 PDF"
-          }
-        }
-      }
-    },
-    "Save Year as Memory Book PDF…" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Jahr als Erinnerungsbuch sichern …"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Save Year as Memory Book PDF…"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "存成年度回忆册 PDF…"
-          }
-        }
-      }
-    },
     "Save as Video" : {
       "localizations" : {
         "de" : {
@@ -4465,28 +4399,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "存好了"
-          }
-        }
-      }
-    },
-    "Saved to “%@”" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gesichert in „%@“"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Saved to “%@”"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已保存到「%@」"
           }
         }
       }
@@ -4601,6 +4513,160 @@
         }
       }
     },
+    "Show all %lld photos this month" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle %lld Fotos dieses Monats zeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show all %lld photos this month"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示这个月全部 %lld 张"
+          }
+        }
+      }
+    },
+    "Show controls" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Steuerung einblenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show controls"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示控制栏"
+          }
+        }
+      }
+    },
+    "STAMP" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "MARKE"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "STAMP"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "邮票"
+          }
+        }
+      }
+    },
+    "Save PDF…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Als PDF sichern …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save PDF…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存成 PDF…"
+          }
+        }
+      }
+    },
+    "Save Year as Memory Book PDF" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jahr als Erinnerungsbuch sichern"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save Year as Memory Book PDF"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存成年度回忆册 PDF"
+          }
+        }
+      }
+    },
+    "Save Year as Memory Book PDF…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jahr als Erinnerungsbuch sichern …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save Year as Memory Book PDF…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存成年度回忆册 PDF…"
+          }
+        }
+      }
+    },
+    "Saved to “%@”" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gesichert in „%@“"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved to “%@”"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已保存到「%@」"
+          }
+        }
+      }
+    },
     "Share Chapter" : {
       "localizations" : {
         "de" : {
@@ -4707,50 +4773,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "书架"
-          }
-        }
-      }
-    },
-    "Show all %lld photos this month" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Alle %lld Fotos dieses Monats zeigen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Show all %lld photos this month"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "显示这个月全部 %lld 张"
-          }
-        }
-      }
-    },
-    "Show controls" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Steuerung einblenden"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Show controls"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "显示控制栏"
           }
         }
       }
@@ -5129,28 +5151,6 @@
         }
       }
     },
-    "The Two of Us" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Wir zwei"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The Two of Us"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "我们俩同框"
-          }
-        }
-      }
-    },
     "The film is ready and stays here." : {
       "localizations" : {
         "de" : {
@@ -5169,6 +5169,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "画好了，能一直留着。"
+          }
+        }
+      }
+    },
+    "The Two of Us" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wir zwei"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The Two of Us"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我们俩同框"
           }
         }
       }
@@ -5617,28 +5639,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "「%@」里有你们俩，要一起共享吗？"
-          }
-        }
-      }
-    },
-    "iPhone PDFs include up to %lld photos (%lld more kept in your library). Export on Mac for the full book." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iPhone-PDFs enthalten bis zu %1$lld Fotos (%2$lld weitere bleiben in deiner Mediathek). Exportiere das ganze Buch auf dem Mac."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iPhone PDFs include up to %lld photos (%lld more kept in your library). Export on Mac for the full book."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "iPhone 版 PDF 最多收录 %1$lld 张照片（其余 %2$lld 张仍保留在资料库中），如需完整版可在 Mac 上导出。"
           }
         }
       }
