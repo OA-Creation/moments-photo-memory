@@ -299,7 +299,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             coordinator.formats = formats
             // ``verifyOwnerExits()`` reads what is about to leave the share.
-            coordinator.readsBeforeRemoving = scope == .privateDatabase && kind == .partnerShared && !registration.phonePushOnly
+            coordinator.readsBeforeRemoving = scope == .privateDatabase && kind == .partnerShared
 
             let partnerTripsBox = PartnerTripsBox()
             let sharedCatchUpGate = SharedCatchUpGate()
@@ -1844,6 +1844,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         sharedSlot.coordinator.zoneIsComplete = false
         writer.ownerRemovalScope = provider
         writer.refreshRemovals()
+        // The engine may fetch or read before the first catch-up.
+        if !sharedSlot.coordinator.authorizedZoneRemovals.isEmpty, let records = try? store.allRecordsWithoutPreviews() {
+            writer.noteWordsWrittenBefore(localRecords: records)
+        }
     }
 
     /// Owner-only iPhone explicit removal of chosen trips from `moments-shared` ONLY.
