@@ -17,6 +17,43 @@ final class ChaptersUITests: PhoneUITestCase {
         expect("chapter.photo", "tapping a chapter card did not open the chapter reading page")
     }
 
+    /// The whole card opens into the chapter and closes back into its place:
+    /// turned round at once, tapped twice or left from further down the page,
+    /// every card is back where it was and opens again.
+    func testChapterCardComesBackAfterQuickReturnDoubleTapAndScrolledClose() {
+        launch()
+        XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
+        let card: XCUIElement = expect("chapters.card", "Chapters did not show any chapter card")
+        let resting: CGRect = card.frame
+
+        func expectShelfAtRest(_ moment: String) {
+            _ = expectRootTitle(for: "tab.chapters", "\(moment): the chapter did not close")
+            settle(0.8)
+            XCTAssertTrue(card.isHittable, "\(moment): the card did not come back")
+            XCTAssertEqual(card.frame.minX, resting.minX, accuracy: 1, moment)
+            XCTAssertEqual(card.frame.minY, resting.minY, accuracy: 1, moment)
+            XCTAssertEqual(card.frame.width, resting.width, accuracy: 1, moment)
+            XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "chapters.card").count, 3, moment)
+        }
+
+        card.tap()
+        expect("chapter.back", "the chapter did not open").tap()
+        expectShelfAtRest("closed at once")
+
+        card.doubleTap()
+        expect("chapter.photo", "a double tap did not open the chapter")
+        settle(0.8)
+        expect("chapter.back", "the chapter has no back button").tap()
+        expectShelfAtRest("after a double tap")
+
+        card.tap()
+        expect("chapter.photo", "the chapter did not open again")
+        app.swipeUp()
+        settle(0.5)
+        expect("chapter.back", "scrolled down, the chapter has no back button").tap()
+        expectShelfAtRest("closed from further down")
+    }
+
     func testFilterSheetFiltersChaptersAndUpdatesBadge() {
         launch()
         XCTAssertTrue(openTab("tab.chapters"), "the tab bar has no Chapters tab")
