@@ -7,7 +7,7 @@ import WebKit
 ///
 /// 1. Each shot runs in a web worker: no page, no app, only numbers out
 ///    (`DrawnFilmKit`). One that hangs is ended after a few seconds.
-/// 2. The worker belongs to a page that may load nothing (`DrawnFilmPage.policy`),
+/// 2. The worker belongs to a page that may load nothing (`DrawnFilmCanvas.policy`),
 ///    in a web view that also blocks every address, keeps no data, opens
 ///    nothing and has no message handler.
 /// 3. WebKit runs all of it in a process of its own that the system keeps
@@ -175,7 +175,7 @@ final class DrawnFilmStage: NSObject {
             loaded = continuation
             // No base address: the page belongs to nobody, so there is
             // nothing stored that it could read.
-            web.loadHTMLString(DrawnFilmPage.html(), baseURL: nil)
+            web.loadHTMLString(DrawnFilmCanvas.html(), baseURL: nil)
             Task { [weak self, weak web] in
                 try? await Task.sleep(for: .seconds(20))
                 if let self, let web, self.webView === web, self.loaded != nil { self.drop() }
