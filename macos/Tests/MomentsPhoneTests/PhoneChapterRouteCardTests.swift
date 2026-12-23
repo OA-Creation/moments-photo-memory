@@ -230,13 +230,30 @@ final class PhoneChapterRouteCardTests: XCTestCase {
         XCTAssertNil(PhoneChapterRouteCache.layout(for: otherKey))
     }
 
-    func testDayJumpTopClearanceClearsCollapsedTopBar() {
-        let safeTop = 59.0, containerHeight = 874.0
-        let clearance = PhoneChapterRoutePolicy.dayJumpTopClearance(safeTop: safeTop)
-        let collapsedTopBarHeight = CGFloat(safeTop) + 6 + PhoneMetrics.control + 10
-        XCTAssertGreaterThan(clearance, collapsedTopBarHeight, "Day jump top clearance must leave breathing room below collapsed top bar")
-        let anchor = PhoneChapterRoutePolicy.dayJumpAnchor(safeTop: safeTop, containerHeight: containerHeight)
-        XCTAssertEqual(anchor.y * containerHeight, Double(clearance), accuracy: 0.5)
-        XCTAssertEqual(PhoneChapterRoutePolicy.dayAnchorID("day-3"), "chapter.route.dayAnchor.day-3")
+    /// The page as the iPhone 17 Pro shows it: the anchor counts in what the bar
+    /// at the bottom leaves free, 780 pt with normal text and 692 pt with the largest.
+    func testDayJumpLandsBelowTheTopBarWhateverTheBottomBarTakes() throws {
+        typealias Policy = PhoneChapterRoutePolicy
+        let topBarBottom = 122.0, containerHeight = 874.0
+        XCTAssertEqual(Policy.dayJumpTarget(topBarBottom: topBarBottom), 134)
+
+        let guess = Policy.dayJumpAnchor(topBarBottom: topBarBottom, visibleHeight: containerHeight - Policy.usualBottomInset)
+        XCTAssertTrue(Policy.isDayJumpDone(minY: guess.y * 780, topBarBottom: topBarBottom), "Normal text needs one try")
+        XCTAssertTrue(Policy.isDayJumpDone(minY: guess.y * 840, topBarBottom: topBarBottom), "So does a page whose bar has not come in yet")
+
+        XCTAssertFalse(Policy.isDayJumpDone(minY: 122.5, topBarBottom: topBarBottom), "The reported place can be 1 pt too low")
+        let largeText = guess.y * 692
+        XCTAssertFalse(Policy.isDayJumpDone(minY: largeText, topBarBottom: topBarBottom), "Under the bar is not there yet")
+        let learned = try XCTUnwrap(Policy.visibleHeight(landedAt: largeText, fraction: guess.y, containerHeight: containerHeight))
+        let second = Policy.dayJumpAnchor(topBarBottom: topBarBottom, visibleHeight: learned)
+        XCTAssertEqual(second.y * 692, 134, accuracy: 0.5)
+        XCTAssertFalse(Policy.isDayJumpDone(minY: 134, topBarBottom: 150), "A bar grown with the text needs more room")
+    }
+
+    func testDayJumpLearnsNothingFromAPageThatStoppedElsewhere() {
+        typealias Policy = PhoneChapterRoutePolicy
+        XCTAssertNil(Policy.visibleHeight(landedAt: 500, fraction: 0.17, containerHeight: 874))
+        XCTAssertNil(Policy.visibleHeight(landedAt: -40, fraction: 0.17, containerHeight: 874))
+        XCTAssertEqual(Policy.dayAnchorID("day-3"), "chapter.route.dayAnchor.day-3")
     }
 }

@@ -615,19 +615,14 @@ struct ChapterReadTopBar: View {
             Spacer(minLength: ChapterReadTopBarLayout.controlSpacing)
 
             GlassEffectContainer(spacing: ChapterReadTopBarLayout.controlSpacing) {
-                HStack(spacing: ChapterReadTopBarLayout.controlSpacing) {
-                    if let onSlideshow {
-                        PhoneChapterSlideshowButton(isCollapsed: isCollapsed, action: onSlideshow)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-
-                    filterButton
-                        .fixedSize(horizontal: true, vertical: false)
-
-                    if hasMoreMenu {
-                        moreMenuButton
-                            .fixedSize()
-                    }
+                // Large text would make the bar, and the page with it, wider
+                // than the screen: Slideshow gives up its word first, then
+                // Filter stops growing.
+                ViewThatFits(in: .horizontal) {
+                    trailingButtons(hasMoreMenu: hasMoreMenu)
+                    trailingButtons(hasMoreMenu: hasMoreMenu, slideshowIconOnly: true)
+                    trailingButtons(hasMoreMenu: hasMoreMenu, slideshowIconOnly: true)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
             }
             .layoutPriority(1)
@@ -712,6 +707,23 @@ struct ChapterReadTopBar: View {
             }
         }
         .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isCollapsed)
+    }
+
+    private func trailingButtons(hasMoreMenu: Bool, slideshowIconOnly: Bool = false) -> some View {
+        HStack(spacing: ChapterReadTopBarLayout.controlSpacing) {
+            if let onSlideshow {
+                PhoneChapterSlideshowButton(isCollapsed: isCollapsed, iconOnly: slideshowIconOnly, action: onSlideshow)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            filterButton
+                .fixedSize(horizontal: true, vertical: false)
+
+            if hasMoreMenu {
+                moreMenuButton
+                    .fixedSize()
+            }
+        }
     }
 
     @ViewBuilder

@@ -531,6 +531,29 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// The line under the chapter of a shared photo, and its explanation.
+    func test02bViewerAudience() {
+        begin("02b", "大图：谁看得到", arguments: ["-MomentsUITestPartnerSharedChapter", "journeyA", "-MomentsUITestPhotoAudience",
+                                               "-moments.people.partnerName", "Synthetic Kai"])
+        guard firstPhoto() != nil, let photo = find("library.photo.D0003", timeout: 25) else {
+            missing("01", "大图：谁看得到", "没有结伴篇章里的照片")
+            return finish()
+        }
+        photo.doubleClick()
+        if let line = find("viewer.audience") {
+            line.click()
+            if find("viewer.audience.openChapter") != nil {
+                settle(0.5)
+                shot("01", "大图：谁看得到")
+            } else {
+                missing("01", "大图：谁看得到", "点小字没有出说明")
+            }
+        } else {
+            missing("01", "大图：谁看得到", "篇章下面没有小字")
+        }
+        finish()
+    }
+
     /// A burst shown as one stack, in the grid and in the viewer.
     func test03Stack() {
         begin("03", "连拍", arguments: ["-MomentsUITestBurst"])
@@ -1115,6 +1138,33 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("01", "做动画：未绑定引导", "点未绑定的「动画」按钮没有弹出配置气泡")
         }
         escapeAll()
+        finish()
+    }
+
+    /// Films drawn with the person's own AI, on the stand-in: the page before
+    /// it starts, while it is drawn, done, and the states that need an answer.
+    func test09gDrawnFilm() {
+        let stops: [(id: String, title: String, scene: String, shows: String)] = [
+            ("01", "画动画：开始前说明", "fresh", "drawnFilm.start"),
+            ("02", "画动画：先连一次 AI", "first", "drawnFilm.settings"),
+            ("03", "画动画：边画边看", "drawing", "drawnFilm.stop"),
+            ("04", "画动画：画好了", "done", "drawnFilm.save"),
+            ("05", "画动画：没有网络", "stopped-offline", "drawnFilm.resume"),
+            ("06", "画动画：额度用完", "stopped-outOfCredit", "drawnFilm.settings"),
+            ("07", "画动画：有一段没画好", "broken", "drawnFilm.part.s04"),
+        ]
+        for stop in stops {
+            begin("09g", "画篇章动画", arguments: ["-MomentsDrawnFilm", "YES", "-MomentsDrawnFilmStandIn", stop.scene])
+            find("sidebar.trips")?.click()
+            find("trips.card.journeyA", timeout: 20)?.click()
+            find("drawnFilm.button", timeout: 10)?.click()
+            if find(stop.shows, timeout: 10) != nil {
+                settle(0.6)
+                shot(stop.id, stop.title)
+            } else {
+                missing(stop.id, stop.title, "这个状态没有出现（\(stop.scene)）")
+            }
+        }
         finish()
     }
 
