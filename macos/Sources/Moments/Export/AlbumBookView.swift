@@ -2,13 +2,23 @@ import AppKit
 import MomentsCore
 import SwiftUI
 
-/// Whether the second step of the memory book shows the whole book. Off
-/// until single pages can be changed there too; `-MomentsAlbumPreview YES`
-/// turns it on for one launch.
+/// Whether the memory book sheets show the whole book, where single pages can
+/// be changed. On unless switched off: `-MomentsAlbumPreview NO` brings the
+/// old sheets back for one launch.
 enum AlbumPreviewFlag {
     static let defaultsKey = "MomentsAlbumPreview"
 
-    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: defaultsKey) }
+    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: defaultsKey) == nil || defaults.bool(forKey: defaultsKey)
+    }
+}
+
+extension MemoryBookPageSize {
+    /// The paper's name without what it suits, which has no room in the
+    /// right column.
+    var shortLabel: String {
+        L10nTable.review.localized(labelKey).prefix { $0 != "(" && $0 != "（" }.trimmingCharacters(in: .whitespaces)
+    }
 }
 
 /// A laid-out book and what its pages are drawn from.
@@ -19,8 +29,12 @@ struct AlbumBook {
     let sources: [String: MemoryBookImages.Source]
     /// The headings of its sections, by `AlbumPageInfo.sectionID`.
     let headings: [String: String]
+    /// What the pages between the cover and the first section are called.
+    let frontTitle: String
     /// A photo's day and place, for VoiceOver.
     let caption: (String) -> String
+    /// The cover's crop when the person set one; nil finds it as the file does.
+    var coverFocus: CoverFocus?
 }
 
 /// Draws one page with the code that writes the PDF, from the thumbnails
@@ -38,7 +52,7 @@ enum AlbumPagePainter {
     /// Nil when cancelled.
     nonisolated static func paint(
         _ page: MemoryBookPage, isCover: Bool, metrics: MemoryBookLayoutMetrics, routeStops: [TripRouteStop],
-        sources: [String: MemoryBookImages.Source], pixelWidth: Int, loader: Loader = AlbumPagePainter.thumbnail
+        sources: [String: MemoryBookImages.Source], coverFocus: CoverFocus? = nil, pixelWidth: Int, loader: Loader = AlbumPagePainter.thumbnail
     ) async -> CGImage? {
         let scale = Double(pixelWidth) / metrics.pageWidth
         var images: [Int: CGImage] = [:], focuses: [Int: CoverFocus] = [:]
@@ -49,6 +63,10 @@ enum AlbumPagePainter {
             if Task.isCancelled { return nil }
             images[position] = image
             guard fills else { continue }
+            if isCover, let coverFocus {
+                focuses[position] = coverFocus
+                continue
+            }
             // The same crop as in the file.
             let box = CGSize(width: piece.frame.width, height: piece.frame.height)
             focuses[position] = await VisionLane.run { () -> CoverFocus? in
@@ -97,7 +115,7 @@ struct AlbumPageView: View {
         .task(id: request) {
             let painted = await AlbumPagePainter.paint(
                 request.page, isCover: isCover, metrics: request.metrics, routeStops: book.routeStops,
-                sources: book.sources, pixelWidth: request.pixelWidth
+                sources: book.sources, coverFocus: book.coverFocus, pixelWidth: request.pixelWidth
             )
             if let painted, !Task.isCancelled { image = painted }
         }
@@ -168,15 +186,17 @@ struct AlbumBookView: View {
     @Binding var spread: Int
     /// The page being changed.
     @Binding var selectedPage: AlbumPageInfo?
+    /// Off while names are typed beside the book: the keys move in the text.
+    let usesArrowKeys: Bool
 
-    @Environment(\.locale) private var locale
     @State private var stripPosition: Int?
 
-    init(book: AlbumBook?, isWaiting: Bool, spread: Binding<Int>, selectedPage: Binding<AlbumPageInfo?>) {
+    init(book: AlbumBook?, isWaiting: Bool, spread: Binding<Int>, selectedPage: Binding<AlbumPageInfo?>, usesArrowKeys: Bool = true) {
         self.book = book
         self.isWaiting = isWaiting
         _spread = spread
         _selectedPage = selectedPage
+        self.usesArrowKeys = usesArrowKeys
         _stripPosition = State(initialValue: spread.wrappedValue)
     }
 
@@ -188,7 +208,7 @@ struct AlbumBookView: View {
                 stage(book, spreads[current], current: current, count: spreads.count)
                     .background {
                         PageTurnKeys { step in
-                            guard spreads.indices.contains(current + step) else { return false }
+                            guard usesArrowKeys, spreads.indices.contains(current + step) else { return false }
                             turn(to: current + step)
                             return true
                         }
@@ -306,7 +326,7 @@ struct AlbumBookView: View {
         var names: [String] = []
         for index in spread.pages {
             let name = index == 0 ? String(localized: "Cover", table: "Review")
-                : book.pages[index].album.flatMap { book.headings[$0.sectionID] } ?? MemoryBookPDF.localizedReview("Year Footprints", locale: locale)
+                : book.pages[index].album.flatMap { book.headings[$0.sectionID] } ?? book.frontTitle
             if !names.contains(name) { names.append(name) }
         }
         return names.joined(separator: " · ")
@@ -317,6 +337,30 @@ struct AlbumBookView: View {
     private func numbers(of spread: AlbumSpread) -> String {
         guard let first = spread.pages.first, let last = spread.pages.last, first != last else { return pageName(spread.pages.first ?? 0) }
         return String(localized: "Pages \(first + 1)–\(last + 1)", table: "Review")
+    }
+}
+
+extension AlbumBookView {
+    /// The sheet around it: as large as the window allows, never smaller
+    /// than the year book's picker.
+    static func sheetSize(in window: CGSize?) -> CGSize {
+        guard let window else { return CGSize(width: 870, height: 520) }
+        return CGSize(width: min(1_040, max(870, window.width - 60)), height: min(690, max(520, window.height - 80)))
+    }
+}
+
+/// One setting beside the book: its name, then its control.
+struct AlbumSettingRow<Control: View>: View {
+    let label: String
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(label).font(.callout).foregroundStyle(Paper.ink).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            control
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
     }
 }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import XCTest
+import MomentsCore
 @testable import Moments
 
 @MainActor
@@ -91,6 +92,43 @@ final class LibraryGridInteractionTests: XCTestCase {
         // From the last row into the next section, same column where it exists.
         XCTAssertEqual(LibraryGridNavigation.move(from: "g", .down, sections: sections, columns: 3), "h")
         XCTAssertEqual(LibraryGridNavigation.move(from: "i", .down, sections: sections, columns: 3), "i")
+    }
+
+    /// Two empty places first (rows ··a / bcd / efg), as a pinch leaves them.
+    func testUpAndDownCountTheEmptyPlacesAPinchLeft() {
+        func move(_ id: String, _ direction: LibraryGridNavigation.Direction) -> String? {
+            LibraryGridNavigation.move(from: id, direction, sections: sections, columns: 3, lead: (firstID: "a", blanks: 2))
+        }
+        XCTAssertEqual(move("a", .down), "d")
+        XCTAssertEqual(move("d", .up), "a")
+        XCTAssertEqual(move("b", .up), "a", "above b is an empty place")
+        XCTAssertEqual(move("f", .down), "i")
+        XCTAssertEqual(move("i", .up), "f")
+        XCTAssertEqual(move("g", .down), "i")
+    }
+
+    @MainActor
+    func testALeadGoesWithAnotherListButNotWithNewPhotos() {
+        let state = LibraryViewState()
+        func show(_ ids: [String], scope: String? = nil) {
+            state.setGridSections([ids], orderedItemIDs: ids, viewerItemIDs: ids, scope: scope)
+        }
+        show(["a", "b"])
+        let lead = GridLead(sectionID: "s", columns: 6, blanks: 2)
+        state.setGrid(columns: 6, lead: lead)
+        show(["a", "b", "c"])
+        XCTAssertEqual(state.gridLead, lead)
+        show(["a"], scope: "Ana")
+        XCTAssertNil(state.gridLead)
+    }
+
+    func testALeadGoesWhenThePhotosPerRowChange() {
+        let state = LibraryViewState()
+        let lead = GridLead(sectionID: "a", columns: 6, blanks: 2)
+        state.setGrid(columns: 6, lead: lead)
+        XCTAssertEqual(state.gridLead, lead)
+        state.gridColumns = 5
+        XCTAssertNil(state.gridLead)
     }
 
     func testUpGoesToThePreviousSectionsLastRow() {

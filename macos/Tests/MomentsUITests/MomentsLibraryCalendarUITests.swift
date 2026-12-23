@@ -13,7 +13,7 @@ final class MomentsLibraryCalendarUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launchMoments(language: String = "en", smallWindow: Bool = false, windowWidth: Int? = nil) -> XCUIApplication {
+    private func launchMoments(language: String = "en", smallWindow: Bool = false, windowWidth: Int? = nil, extraArguments: [String] = []) -> XCUIApplication {
         let locale: String
         switch language {
         case "zh-Hans": locale = "zh_CN"
@@ -26,7 +26,7 @@ final class MomentsLibraryCalendarUITests: XCTestCase {
             "-MomentsUITestPeople",
             "-AppleLanguages", "(\(language))",
             "-AppleLocale", locale,
-        ]
+        ] + extraArguments
         if smallWindow { app.launchArguments += ["-MomentsUITestSmallWindow"] }
         if let windowWidth { app.launchArguments += ["-MomentsUITestWindowWidth", String(windowWidth)] }
         app.launch()
@@ -136,6 +136,60 @@ final class MomentsLibraryCalendarUITests: XCTestCase {
         // Switch back to Grid.
         switchBrowseMode(app, to: "Grid")
         XCTAssertTrue(grid.waitForNonExistence(timeout: timeout), "Switching back to Grid left calendar visible")
+    }
+
+    /// The month and the year zoom into each other, and only one of them is
+    /// left afterwards. December's card starts below a small window's edge.
+    func testMonthAndYearZoomLeavesOnePage() {
+        for motion in ["-MomentsUITestForceMotion", "-MomentsUITestReduceMotion"] {
+            let app = launchMoments(smallWindow: true, extraArguments: [motion])
+            defer { app.terminate() }
+            switchBrowseMode(app, to: "Calendar")
+            func element(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+            XCTAssertTrue(element("calendar.month.grid").waitForExistence(timeout: timeout))
+
+            for _ in 0..<3 {
+                element("calendar.year.open").click()
+                XCTAssertTrue(element("calendar.year.back").waitForExistence(timeout: timeout), "The year did not open")
+                element("calendar.year.back").click()
+                XCTAssertTrue(element("calendar.year.open").waitForExistence(timeout: timeout), "The month did not come back")
+            }
+            XCTAssertTrue(element("calendar.year").waitForNonExistence(timeout: timeout), "The year stayed behind the month")
+
+            // February back to December: a month without photos opens like any other.
+            element("calendar.month.prev").click()
+            element("calendar.month.prev").click()
+            // Where the button stands on August at rest: read just after the
+            // card is clicked, its frame is already old when the click comes. Not
+            // December's: that title is longer, and in a small window the
+            // buttons go to a line of their own.
+            for _ in 0..<4 { element("calendar.month.prev").click() }
+            XCTAssertTrue(element("calendar.day.1999-08-31").waitForExistence(timeout: timeout), "August did not open")
+            let open: CGRect = element("calendar.year.open").frame
+            let corner: CGPoint = app.windows.firstMatch.frame.origin
+            let openPlace: XCUICoordinate = app.windows.firstMatch.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: open.midX - corner.x, dy: open.midY - corner.y))
+            for _ in 0..<4 { element("calendar.month.next").click() }
+            XCTAssertTrue(element("calendar.day.1999-12-31").waitForExistence(timeout: timeout), "December did not come back")
+            element("calendar.year.open").click()
+            let december = element("calendar.year.month.12")
+            XCTAssertTrue(december.waitForExistence(timeout: timeout), "December's card is not in sight")
+            XCTAssertTrue(element("calendar.month").waitForNonExistence(timeout: timeout), "The month stayed over the year")
+            let window: CGRect = app.windows.firstMatch.frame
+            XCTAssertTrue(window.contains(december.frame), "December's card \(december.frame) is outside \(window)")
+            // A month above the lower edge, and straight back. The click comes about when August has
+            // landed, so this does not show a zoom turned around on its way, and the year opens anew.
+            let august = element("calendar.year.month.8")
+            let before: CGRect = august.frame
+            august.click()
+            openPlace.click()
+            XCTAssertTrue(element("calendar.year.back").waitForExistence(timeout: timeout), "The button did not take a click right after August opened")
+            XCTAssertTrue(element("calendar.month").waitForNonExistence(timeout: timeout), "The month stayed over the year")
+            if motion == "-MomentsUITestForceMotion" { print("CALENDAR-TURN august \(before) -> \(august.frame)") }
+            december.click()
+            XCTAssertTrue(element("calendar.month.grid").waitForExistence(timeout: timeout), "December did not open")
+            XCTAssertTrue(element("calendar.year").waitForNonExistence(timeout: timeout))
+        }
     }
 
     func testMomentsCalendarChineseScreenshots() {

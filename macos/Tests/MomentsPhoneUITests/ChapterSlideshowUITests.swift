@@ -90,6 +90,26 @@ final class ChapterSlideshowUITests: PhoneUITestCase {
         _ = expect("chapter.cover", "chapter cover did not return after closing slideshow")
     }
 
+    /// Prints are drawn off a pile: quick swipes both ways end on the right one.
+    func testQuickSwipesBothWaysEndOnTheRightPrint() {
+        for reduceMotion in [false, true] {
+            launch(open: "chapter/journeyB", more: reduceMotion ? ["-MomentsUITestReduceMotion"] : [])
+            expect("chapter.slideshow", "the Slideshow button did not appear").tap()
+            expect("slideshow.playPause", "play/pause button did not appear").tap()
+            let stage = expect("slideshow.stage", "the photo stage did not appear")
+            stage.swipeLeft(velocity: .fast)
+            stage.swipeLeft(velocity: .fast)
+            stage.swipeRight(velocity: .fast)
+            settle(1.2)
+            let counters = app.descendants(matching: .any).matching(identifier: "slideshow.counter")
+            XCTAssertEqual(counters.count, 1, "A print stayed behind")
+            let text = counters.firstMatch.label
+            XCTAssertTrue(text.hasPrefix("2 /"), "Wrong print: \(text)")
+            XCTAssertTrue(app.windows.firstMatch.frame.contains(counters.firstMatch.frame), "The print is off the stage")
+            app.terminate()
+        }
+    }
+
     private func saveShot(name: String, dir: String?) {
         let shot = XCUIScreen.main.screenshot()
         let attachment = XCTAttachment(screenshot: shot)

@@ -48,6 +48,29 @@ final class AlbumPagePainterTests: XCTestCase {
         XCTAssertTrue(paper.red > 240 && paper.green > 230, "\(paper)")
     }
 
+    func testTheCoverKeepsTheCropThePersonSet() async throws {
+        // Left half red, right half green, twice as wide as its place.
+        let context = try XCTUnwrap(CGContext(data: nil, width: 400, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 200, height: 100))
+        context.setFillColor(CGColor(red: 0, green: 1, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 200, y: 0, width: 200, height: 100))
+        let picture = try XCTUnwrap(context.makeImage())
+        let page = MemoryBookPage(pieces: [
+            MemoryBookPiece(content: .photo(id: "cover", fills: true), frame: MemoryBookRect(x: 40, y: 40, width: 200, height: 200)),
+        ], footer: (left: "", right: ""))
+        for (x, isRed) in [(0.0, true), (1.0, false)] {
+            let painted = await AlbumPagePainter.paint(
+                page, isCover: true, metrics: metrics, routeStops: [], sources: ["cover": source("cover")],
+                coverFocus: CoverFocus(x: x, y: 0.5), pixelWidth: 420, loader: { _, _ in picture }
+            )
+            let middle = try colour(try XCTUnwrap(painted), x: 140, y: 140)
+            XCTAssertEqual(middle.red > 200, isRed, "\(middle)")
+            XCTAssertEqual(middle.green > 200, !isRed, "\(middle)")
+        }
+    }
+
     func testAMissingPhotoLeavesAPlaceAndACancelledPageIsNotShown() async throws {
         let page = MemoryBookPage(pieces: [
             MemoryBookPiece(content: .photo(id: "gone", fills: true), frame: MemoryBookRect(x: 0, y: 0, width: 200, height: 200)),
@@ -76,5 +99,27 @@ final class AlbumPagePainterTests: XCTestCase {
         XCTAssertNil(PageTurnKeys.step(keyCode: 124, modifiers: own.union(.command), responder: nil))
         XCTAssertNil(PageTurnKeys.step(keyCode: 124, modifiers: own, responder: NSTextView()))
         XCTAssertNil(PageTurnKeys.step(keyCode: 124, modifiers: own, responder: NSSegmentedControl()))
+    }
+
+    func testThePaperIsNamedShortlyInTheRightColumn() {
+        for size in MemoryBookPageSize.allCases {
+            let name = size.shortLabel
+            XCTAssertFalse(name.isEmpty)
+            XCTAssertTrue(L10nTable.review.localized(size.labelKey).hasPrefix(name), name)
+            XCTAssertFalse(name.contains("(") || name.contains("（"), name)
+        }
+    }
+
+    /// The whole book is shown unless someone switches it off, also when the
+    /// switch comes as text from the command line.
+    func testTheWholeBookIsOnUnlessSwitchedOff() throws {
+        let suite = "AlbumPreviewFlag.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(AlbumPreviewFlag.isEnabled(in: defaults))
+        defaults.set("NO", forKey: AlbumPreviewFlag.defaultsKey)
+        XCTAssertFalse(AlbumPreviewFlag.isEnabled(in: defaults))
+        defaults.set("YES", forKey: AlbumPreviewFlag.defaultsKey)
+        XCTAssertTrue(AlbumPreviewFlag.isEnabled(in: defaults))
     }
 }

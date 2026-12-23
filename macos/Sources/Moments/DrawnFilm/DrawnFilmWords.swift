@@ -78,6 +78,19 @@ enum DrawnFilmWords {
         }
     }
 
+    /// The system notification when nobody is looking. The chapter is not
+    /// named: a locked screen shows it to everybody. Nil when there is nothing to tell.
+    static func notification(_ phase: DrawnFilmStatus.Phase) -> (title: String, body: String)? {
+        switch phase {
+        case .done:
+            (String(localized: "Your film is ready", table: "Review"), String(localized: "Open Moments to watch it.", table: "Review"))
+        case .stopped(.byPerson), .stopped(.interrupted), .none, .thinking, .drawing, .revising:
+            nil
+        case .stopped(let reason):
+            (String(localized: "Your film stopped halfway", table: "Review"), stopped(reason))
+        }
+    }
+
     private static func stopped(_ reason: DrawnFilmStop) -> String {
         switch reason {
         case .offline: String(localized: "No internet connection. What is drawn is kept.", table: "Review")

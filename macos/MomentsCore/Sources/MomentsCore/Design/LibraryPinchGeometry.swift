@@ -127,6 +127,7 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
         bottomPadding: Double = defaultVerticalPadding,
         topContentHeight: Double = 0,
         sectionSpacing: Double = defaultSectionSpacing,
+        lead: (section: Int, blanks: Int)? = nil,
         maxUpDistance: Double,
         maxDownDistance: Double,
         maxTiles: Int = 700,
@@ -174,11 +175,23 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
         let clampedItem = anchorSectionCount > 0 ? min(max(anchor.item, 0), anchorSectionCount - 1) : 0
         let resolvedAnchor = LibraryPinchAnchor(section: clampedSection, item: clampedItem, fraction: anchor.fraction)
 
+        // Empty places before a section's first photo (`GridLead`).
+        func blanks(_ sec: Int) -> Int {
+            guard let lead, lead.section == sec else { return 0 }
+            return min(max(lead.blanks, 0), cols - 1)
+        }
+
+        func rowCount(_ sec: Int) -> Int {
+            let count = sections[sec].photoCount
+            return count > 0 ? (count + blanks(sec) + cols - 1) / cols : 0
+        }
+
         func makeRow(section sec: Int, row: Int, at rowY: Double) -> (tiles: [LibraryPinchTilePlacement], height: Double) {
             let count = sections[sec].photoCount
-            let start = row * cols
+            let firstPlace = row * cols - blanks(sec)
+            let start = max(firstPlace, 0)
             guard start < count else { return ([], 0) }
-            let end = min(start + cols, count)
+            let end = min(firstPlace + cols, count)
             var footers: [Double] = []
             var maxRowHeight = thumbnailHeight
             if !isCompact {
@@ -194,7 +207,7 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
             rowTiles.reserveCapacity(end - start)
             for offset in 0..<(end - start) {
                 let itemIndex = start + offset
-                let x = safeInset + Double(offset) * (photoWidth + colSpacing)
+                let x = safeInset + Double(itemIndex - firstPlace) * (photoWidth + colSpacing)
                 let thumb = CGRect(x: x, y: rowY, width: photoWidth, height: thumbnailHeight)
                 let footer: CGRect
                 if !isCompact, footers[offset] > 0 {
@@ -213,8 +226,8 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
             return (rowTiles, maxRowHeight)
         }
 
-        let anchorRow = clampedItem / cols
-        let anchorCol = clampedItem % cols
+        let anchorRow = (clampedItem + blanks(clampedSection)) / cols
+        let anchorCol = (clampedItem + blanks(clampedSection)) % cols
         let anchorRowBuilt = makeRow(section: clampedSection, row: anchorRow, at: 0)
         let anchorX = safeInset + Double(anchorCol) * (photoWidth + colSpacing) + Double(resolvedAnchor.fraction.x) * photoWidth
         let anchorY = Double(resolvedAnchor.fraction.y) * thumbnailHeight
@@ -285,7 +298,7 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
                     let prevCount = sections[sec].photoCount
                     if prevCount > 0 {
                         guard upBudget > 0 else { break }
-                        let lastRow = (prevCount - 1) / cols
+                        let lastRow = rowCount(sec) - 1
                         let measured = makeRow(section: sec, row: lastRow, at: 0)
                         let rowTop = cursorY - measured.height
                         let shifted = measured.tiles.map { tile in
@@ -318,7 +331,7 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
         do {
             var cursorY: Double = anchorRowBuilt.height
             var sec = clampedSection
-            var secRows = anchorSectionCount > 0 ? (anchorSectionCount + cols - 1) / cols : 0
+            var secRows = rowCount(clampedSection)
             var row = anchorRow + 1
             while true {
                 if row < secRows {
@@ -345,8 +358,7 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
                         frame: CGRect(x: safeInset, y: cursorY, width: safeGridWidth, height: headerH)
                     ))
                     cursorY += headerH
-                    let nextCount = sections[sec].photoCount
-                    secRows = nextCount > 0 ? (nextCount + cols - 1) / cols : 0
+                    secRows = rowCount(sec)
                     if secRows > 0 {
                         guard downBudget > 0 else { break }
                         let built = makeRow(section: sec, row: 0, at: cursorY)
@@ -395,21 +407,47 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
         )
     }
 
-    /// Computes the content layer's top-left origin in viewport coordinates so
-    /// that `anchorPoint.y` sits under `pointer.y` and horizontal edges never
-    /// expose empty canvas whenever `scale >= 1.0`.
-    public func layerOrigin(scale: Double, pointer: CGPoint, viewportWidth: Double) -> CGPoint {
+    /// The content layer's top-left origin in viewport coordinates that puts
+    /// `anchorPoint` under `pointer`, sideways as well as up and down.
+    public func layerOrigin(scale: Double, pointer: CGPoint) -> CGPoint {
         let s = max(scale.isFinite ? scale : 1, 0.01)
-        let y = Double(pointer.y) - s * Double(anchorPoint.y)
-        let wantedX = Double(pointer.x) - s * Double(anchorPoint.x)
-        let x: Double
-        if s >= 1.0 {
-            let minX = viewportWidth * (1.0 - s)
-            x = min(0.0, max(minX, wantedX))
-        } else {
-            x = Double(pointer.x) * (1.0 - s)
+        return CGPoint(
+            x: Double(pointer.x) - s * Double(anchorPoint.x),
+            y: Double(pointer.y) - s * Double(anchorPoint.y)
+        )
+    }
+
+    /// The lead that keeps `anchor` under a pointer `x` points from the left
+    /// with `columns` photos per row, in the chapter `sectionID`.
+    public static func lead(
+        keeping anchor: LibraryPinchAnchor,
+        atX x: Double,
+        sectionID: String,
+        columns: Int,
+        gridWidth: Double,
+        horizontalInset: Double = defaultHorizontalInset
+    ) -> GridLead {
+        let photoWidth = LibraryPinchZoom.photoWidth(columns: columns, gridWidth: gridWidth)
+        let fromFirstColumn = x - horizontalInset - Double(anchor.fraction.x) * photoWidth
+        return GridLead(
+            sectionID: sectionID,
+            columns: columns,
+            keeping: anchor.item,
+            atColumn: fromFirstColumn / (photoWidth + (columns > 5 ? 6 : 24))
+        )
+    }
+
+    /// Where `other`, a photo in this window, is drawn in the viewport.
+    public func viewportPoint(of other: LibraryPinchAnchor, scale: Double, pointer: CGPoint) -> CGPoint? {
+        guard let frame = tiles.first(where: { $0.section == other.section && $0.item == other.item })?.thumbnailFrame else {
+            return nil
         }
-        return CGPoint(x: x, y: y)
+        let s = max(scale.isFinite ? scale : 1, 0.01)
+        let origin = layerOrigin(scale: s, pointer: pointer)
+        return CGPoint(
+            x: Double(origin.x) + s * Double(frame.minX + other.fraction.x * frame.width),
+            y: Double(origin.y) + s * Double(frame.minY + other.fraction.y * frame.height)
+        )
     }
 
     /// Clamps the resting vertical position of `anchorPoint` at `scale = 1.0`
@@ -445,12 +483,11 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
     public func visualAnchor(
         atViewportPoint viewportPoint: CGPoint,
         scale: Double,
-        pointer: CGPoint,
-        viewportWidth: Double
+        pointer: CGPoint
     ) -> LibraryPinchAnchor? {
         guard !tiles.isEmpty else { return nil }
         let s = max(scale.isFinite ? scale : 1, 0.01)
-        let origin = layerOrigin(scale: s, pointer: pointer, viewportWidth: viewportWidth)
+        let origin = layerOrigin(scale: s, pointer: pointer)
         let localX = (Double(viewportPoint.x) - Double(origin.x)) / s
         let localY = (Double(viewportPoint.y) - Double(origin.y)) / s
 
@@ -481,12 +518,11 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
     public func tile(
         atViewportPoint viewportPoint: CGPoint,
         scale: Double,
-        pointer: CGPoint,
-        viewportWidth: Double
+        pointer: CGPoint
     ) -> LibraryPinchTilePlacement? {
         guard !tiles.isEmpty else { return nil }
         let s = max(scale.isFinite ? scale : 1, 0.01)
-        let origin = layerOrigin(scale: s, pointer: pointer, viewportWidth: viewportWidth)
+        let origin = layerOrigin(scale: s, pointer: pointer)
         let localPoint = CGPoint(
             x: (Double(viewportPoint.x) - Double(origin.x)) / s,
             y: (Double(viewportPoint.y) - Double(origin.y)) / s
@@ -495,6 +531,24 @@ public struct LibraryPinchWindowLayout: Equatable, Sendable {
             return exact
         }
         return tiles.first { $0.thumbnailFrame.insetBy(dx: -3, dy: -3).contains(localPoint) }
+    }
+
+    /// The photo a click means while the grid glides to rest: the one drawn
+    /// there, or, on paper a pinch leaves at the side until the glide ends,
+    /// the one that comes to rest there, not one a gap away: the grid at rest
+    /// takes a click between photos as one on none.
+    public func tile(
+        clickedAt viewportPoint: CGPoint,
+        scale: Double,
+        pointer: CGPoint,
+        resting: LibraryPinchWindowLayout,
+        restingPointer: CGPoint
+    ) -> LibraryPinchTilePlacement? {
+        tile(atViewportPoint: viewportPoint, scale: scale, pointer: pointer)
+            ?? resting.tiles.first {
+                let origin = resting.layerOrigin(scale: 1, pointer: restingPointer)
+                return $0.thumbnailFrame.contains(CGPoint(x: viewportPoint.x - origin.x, y: viewportPoint.y - origin.y))
+            }
     }
 }
 

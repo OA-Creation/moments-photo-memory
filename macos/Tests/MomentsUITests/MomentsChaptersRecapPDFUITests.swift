@@ -28,7 +28,7 @@ final class MomentsChaptersRecapPDFUITests: XCTestCase {
     private func lookThroughBook(small: Bool) {
         let app = XCUIApplication()
         app.launchArguments = [
-            "-MomentsUITesting", "-MomentsAlbumPreview", "YES",
+            "-MomentsUITesting",
             "-AppleLanguages", "(zh-Hans)",
             "-AppleLocale", "zh_CN",
         ]
@@ -164,7 +164,7 @@ final class MomentsChaptersRecapPDFUITests: XCTestCase {
         XCTAssertTrue(next.waitForExistence(timeout: timeout))
         next.click()
         XCTAssertFalse(element(app, "recapPDF.scope").exists)
-        XCTAssertTrue(element(app, "recapPDF.preview").waitForExistence(timeout: timeout), "Missing live spread preview")
+        XCTAssertTrue(element(app, "recapPDF.nextPage").waitForExistence(timeout: timeout), "The whole book was not laid out")
         XCTAssertTrue(element(app, "recapPDF.year").waitForExistence(timeout: timeout), "Missing year picker")
         XCTAssertTrue(element(app, "recapPDF.partnerToggle").waitForExistence(timeout: timeout), "Missing partner toggle")
         XCTAssertTrue(element(app, "recapPDF.footprintsToggle").waitForExistence(timeout: timeout), "Missing footprints toggle")

@@ -34,6 +34,7 @@ The app's lab commands:
 - `leave`: `sendFirst` true is "Sync first, then leave"; without it, Leave as when nothing waits, or "Leave anyway".
 - `leavePrompt`: how many changes pressing Leave would ask about, those not sent yet (`unsent`).
   On the owner's Mac it is the same count.
+- `unsent`: what each running sync engine still has to send, own zone included and with or without a share: per zone how many of each kind of record, and the codes of that engine's last failed pass (never a record's name or content).
 - `pretendOffline`: `offline` true or false, as if that Mac had no connection, since both lab users share one network.
   While on, its sync stops with the queue kept, and each iCloud step of leaving or ending the share fails the way CloudKit fails offline.
   Starting the app again ends it, too.
@@ -114,6 +115,7 @@ The scenario:
 14. Offline, stopping sharing changes nothing and says he needs a connection.
     Refused by iCloud it changes nothing either, and his syncing goes on: the memory he writes next is sent with nobody pressing Sync now.
     Then he stops sharing.
+15. Before the cleanup deletes the zones, everything still waiting on either Mac is sent by the apps' own passes, own zones included; what stays unsent fails the run with its kinds of record and error codes.
 
 Most steps sync both sides while they wait and record how long the other side took.
 The full-iCloud and busy-iCloud steps, and the tries iCloud refuses in steps 12 and 14, never press Sync now on the Mac that wrote, so that nothing but the app's own passes sends the memory.

@@ -72,6 +72,9 @@ struct LibraryPinch: ViewModifier {
             }
             .onScrollPhaseChange { [geometry, driver] _, phase in
                 geometry.phase = phase
+                if phase == .idle {
+                    driver.dropLeadIfScrolledAway()
+                }
                 if phase == .interacting || phase == .decelerating {
                     driver.handleUserScrollDuringBackgroundHydration()
                 }
@@ -383,6 +386,10 @@ final class LibraryPinchDriver: ObservableObject {
         var displayedPointer: CGPoint
         var context: LibraryPinchCanvasContext
         var layoutsByKey: [LayoutCacheKey: LibraryPinchWindowLayout] = [:]
+        /// What each step is laid out with before the chapter's first photo,
+        /// worked out when it is first drawn; the step the pinch began on
+        /// keeps the one the grid has.
+        var leads: [Int: GridLead] = [:]
         var didPreparePreDehydration = false
     }
 
@@ -876,14 +883,19 @@ final class LibraryPinchDriver: ObservableObject {
         currentSession.context = currentSession.context.withGridWidth(newGridWidth, renderer: hostView.canvas.renderer)
         currentSession.layoutsByKey.removeAll(keepingCapacity: false)
         currentSession.pointer = CGPoint(
-            x: min(max(currentSession.pointer.x, 0), newSize.width),
+            x: currentSession.pointer.x,
             y: min(max(currentSession.pointer.y, 0), newSize.height)
         )
         let newStartStepWidth = LibraryPinchZoom.photoWidth(columns: currentSession.startColumns, gridWidth: newGridWidth)
         currentSession.startWidth = newStartStepWidth * startScaleRatio
         currentSession.fingerWidth = newStartStepWidth * fingerRatio
 
+        let oldAnchorX = hostView.canvas.activeLayout?.anchorPoint.x
         let rebuiltLayout = layout(for: activeColumns, session: &currentSession, in: hostView, environment: env, gridWidth: newGridWidth)
+        if let oldAnchorX {
+            // As far from the photo's place as before, so the page stays put sideways.
+            currentSession.pointer.x += rebuiltLayout.anchorPoint.x - oldAnchorX
+        }
         // When the library is scrolled to the top (or the live SwiftUI grid has
         // already re-laid out at the new width for the same tier), keep the top
         // of the canvas locked to `contentOrigin.y` so collapsing/opening the
@@ -1071,10 +1083,11 @@ final class LibraryPinchDriver: ObservableObject {
         }
 
         let realColumns = env.state.gridColumns
-        let needsRealCommit = resting != realColumns
+        let needsRealCommit = resting != realColumns || mutableSession.leads[resting]?.ifAny != env.state.gridLead
         let needsGateRestore = !needsRealCommit && env.state.hasDehydratedPinchGates
         let needsGlide = !env.reduceMotion && (
             abs(drawnWidth - restingWidth) >= 0.5
+            || abs(Double(mutableSession.pointer.x) - Double(toPointer.x)) >= 0.5
             || abs(Double(mutableSession.pointer.y) - Double(toPointer.y)) >= 0.5
             || pendingSparser
         )
@@ -1178,7 +1191,7 @@ final class LibraryPinchDriver: ObservableObject {
             insetTop: visibleTopInset,
             insetBottom: Double(env.geometry.insets.bottom)
         )
-        return CGPoint(x: wanted.x, y: CGFloat(clampedY))
+        return CGPoint(x: layout.anchorPoint.x, y: CGFloat(clampedY))
     }
 
     // MARK: Begin & layout building
@@ -1213,7 +1226,6 @@ final class LibraryPinchDriver: ObservableObject {
             settle = nil
             outgoingFade = nil
 
-            let viewportWidth = Self.contentViewportWidth(for: env.geometry, environment: env, hostView: hostView)
             let currentScale = env.reduceMotion ? 1.0 : (drawnWidth / max(laidOutWidth, 1e-6))
             let startColumns = activeColumns
             let preservedDrawn = env.reduceMotion
@@ -1223,9 +1235,11 @@ final class LibraryPinchDriver: ObservableObject {
             let visualAnchor = activeLayout.visualAnchor(
                 atViewportPoint: location,
                 scale: currentScale,
-                pointer: existing.displayedPointer,
-                viewportWidth: viewportWidth
+                pointer: existing.displayedPointer
             ) ?? existing.anchor
+            // Where that photo is now, so nothing jumps when the pointer is
+            // between photos.
+            let held = activeLayout.viewportPoint(of: visualAnchor, scale: currentScale, pointer: existing.displayedPointer) ?? location
             let photoID = Self.photoID(for: visualAnchor, in: snapshot) ?? existing.photoID
 
             let context = abs(existing.context.gridWidth - gridWidth) > 0.5
@@ -1238,15 +1252,16 @@ final class LibraryPinchDriver: ObservableObject {
                 fingerWidth: preservedDrawn,
                 anchor: visualAnchor,
                 photoID: photoID,
-                pointer: location,
-                displayedPointer: location,
+                pointer: held,
+                displayedPointer: held,
                 context: context,
+                leads: existing.leads.filter { $0.key == startColumns },
                 didPreparePreDehydration: existing.didPreparePreDehydration
             )
             let resumedLayout = layout(for: startColumns, session: &resumed, in: hostView, environment: env, gridWidth: gridWidth)
             let preservedScale = env.reduceMotion ? 1.0 : (preservedDrawn / max(resumedLayout.photoWidth, 1e-6))
             if env.reduceMotion {
-                resumed.displayedPointer = Self.clampedPointer(for: resumedLayout, wanted: location, in: hostView, environment: env)
+                resumed.displayedPointer = Self.clampedPointer(for: resumedLayout, wanted: held, in: hostView, environment: env)
             }
             session = resumed
             laidOutWidth = resumedLayout.photoWidth
@@ -1278,7 +1293,7 @@ final class LibraryPinchDriver: ObservableObject {
 
         let resolvedAnchor: LibraryPinchAnchor
         let anchorPhotoID: String
-        let calibratedPointer: CGPoint
+        var calibratedPointer: CGPoint
 
         if let photo = env.state.marquee.photo(near: contentPoint),
            let indices = env.state.pinchSectionLookup[photo.id] {
@@ -1354,7 +1369,13 @@ final class LibraryPinchDriver: ObservableObject {
             displayedPointer: calibratedPointer,
             context: context
         )
+        let startLead = env.state.gridLead.flatMap { $0.columns == startColumns ? $0 : nil }
+        newSession.leads[startColumns] = startLead ?? GridLead(sectionID: "", columns: startColumns, blanks: 0)
         let startLayout = layout(for: startColumns, session: &newSession, in: hostView, environment: env, gridWidth: gridWidth)
+        // The canvas takes over exactly where the grid is.
+        calibratedPointer.x = startLayout.anchorPoint.x
+        newSession.pointer = calibratedPointer
+        newSession.displayedPointer = calibratedPointer
 
         session = newSession
         activeColumns = startColumns
@@ -1373,7 +1394,7 @@ final class LibraryPinchDriver: ObservableObject {
             let clipW = clip?.bounds.width ?? -1
             let clipInsetL = clip?.contentInsets.left ?? -1
             let clipInsetR = clip?.contentInsets.right ?? -1
-            let originDbg = startLayout.layerOrigin(scale: 1.0, pointer: calibratedPointer, viewportWidth: startLayout.viewportWidth)
+            let originDbg = startLayout.layerOrigin(scale: 1.0, pointer: calibratedPointer)
             debug.geomLog = String(
                 format: "begin cols=%d gridW=%.1f vpW=%.1f marqW=%.1f hostW=%.1f clipW=%.1f(L=%.1f,R=%.1f) org=(%.1f,%.1f) loc=(%.1f,%.1f) ptr=(%.1f,%.1f) anc=(%d,%d) ancPt=(%.1f,%.1f) layerOrg=(%.1f,%.1f) topH=%.1f",
                 startColumns, gridWidth, startLayout.viewportWidth,
@@ -1439,6 +1460,20 @@ final class LibraryPinchDriver: ObservableObject {
         let context = session.context
         let renderer = hostView.canvas.renderer
         let tileWidth = LibraryPinchZoom.photoWidth(columns: columns, gridWidth: gridWidth)
+        let sections = context.snapshot.sections
+        if session.leads[columns] == nil, sections.indices.contains(session.anchor.section) {
+            session.leads[columns] = LibraryPinchWindowLayout.lead(
+                keeping: session.anchor,
+                atX: Double(session.pointer.x),
+                sectionID: sections[session.anchor.section].id,
+                columns: columns,
+                gridWidth: gridWidth,
+                horizontalInset: Double(PaperMetrics.screenInset)
+            )
+        }
+        let lead = session.leads[columns]?.ifAny.flatMap { lead in
+            sections.firstIndex { $0.id == lead.sectionID }.map { (section: $0, blanks: lead.blanks) }
+        }
         let built = LibraryPinchWindowLayout.build(
             sections: context.sectionSpecs,
             anchor: session.anchor,
@@ -1447,6 +1482,7 @@ final class LibraryPinchDriver: ObservableObject {
             horizontalInset: Double(PaperMetrics.screenInset),
             topContentHeight: context.topContentHeight,
             sectionSpacing: LibraryPinchWindowLayout.defaultSectionSpacing,
+            lead: lead,
             maxUpDistance: bufferDistance,
             maxDownDistance: bufferDistance,
             maxTiles: 520,
@@ -1460,6 +1496,38 @@ final class LibraryPinchDriver: ObservableObject {
         )
         session.layoutsByKey[key] = built
         return built
+    }
+
+    /// What the grid gets with `columns`: as drawn, for where the pinched
+    /// photo is now if photos came or went meanwhile.
+    private static func lead(for columns: Int, of session: Session, in state: LibraryViewState) -> GridLead? {
+        guard let drawn = session.leads[columns] else { return nil }
+        guard let now = state.pinchSectionLookup[session.photoID], now.section == session.anchor.section else { return drawn.ifAny }
+        return drawn.following(from: session.anchor.item, to: now.item).ifAny
+    }
+
+    /// Puts the chapter a pinch left a lead in back at the left once it is
+    /// out of sight and the grid is still. A chapter further up whose height
+    /// would change waits, or everything on screen would move: one that would
+    /// lose a row, and prints, whose rows are as tall as their longest words.
+    /// So does a drag that selects, which counts the photos it has passed.
+    func dropLeadIfScrolledAway() {
+        guard session == nil, settle == nil, let hostView, let env = environment, !env.state.marquee.isPressed, let lead = env.state.gridLead,
+              let section = env.state.pinchSnapshot?.sections.firstIndex(where: { $0.id == lead.sectionID }) else { return }
+        let originY = Self.contentOrigin(in: hostView, environment: env).y
+        let onScreen = env.state.marquee.liveItemIDs.compactMap { id -> Int? in
+            guard let frame = env.state.marquee.liveFrame(of: id),
+                  frame.maxY + originY > 0, frame.minY + originY < hostView.bounds.height else { return nil }
+            return env.state.pinchSectionLookup[id]?.section
+        }
+        guard let first = onScreen.min(), !onScreen.contains(section) else { return }
+        let last = (env.state.gridSections.indices.contains(section) ? env.state.gridSections[section].count : 0) - 1
+        let keepsItsHeight = lead.columns > 5 && (last + lead.blanks) / lead.columns == last / lead.columns
+        guard first < section || keepsItsHeight else { return }
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) { env.state.gridLead = nil }
+        env.state.marquee.layoutChanged()
     }
 
     private func crossfade(
@@ -1641,8 +1709,7 @@ final class LibraryPinchDriver: ObservableObject {
                     if let hitTile = activeLayout.tile(
                         atViewportPoint: localPoint,
                         scale: currentScale,
-                        pointer: activeSession.displayedPointer,
-                        viewportWidth: activeLayout.viewportWidth
+                        pointer: activeSession.displayedPointer
                     ) {
                         preResolvedHitPhotoID = Self.photoID(
                             for: LibraryPinchAnchor(section: hitTile.section, item: hitTile.item, fraction: .zero),
@@ -1676,10 +1743,11 @@ final class LibraryPinchDriver: ObservableObject {
                 let activeLayout = hostView.canvas.activeLayout ?? currentSettle.targetLayout
                 let currentScale = drawnWidth / max(laidOutWidth, 1e-6)
                 if let hitTile = activeLayout.tile(
-                    atViewportPoint: localPoint,
+                    clickedAt: localPoint,
                     scale: currentScale,
                     pointer: currentSession.displayedPointer,
-                    viewportWidth: activeLayout.viewportWidth
+                    resting: currentSettle.targetLayout,
+                    restingPointer: currentSettle.toPointer
                 ) {
                     hitPhotoID = Self.photoID(for: LibraryPinchAnchor(section: hitTile.section, item: hitTile.item, fraction: .zero), in: currentSession.context.snapshot)
                 }
@@ -1795,7 +1863,7 @@ final class LibraryPinchDriver: ObservableObject {
                 defaultHeight: currentSettle.targetDefaultPlaceholderHeight
             )
             withTransaction(instant) {
-                env.state.gridColumns = currentSettle.targetColumns
+                env.state.setGrid(columns: currentSettle.targetColumns, lead: Self.lead(for: currentSettle.targetColumns, of: currentSession, in: env.state))
                 commitChosen()
                 env.state.pinchPreviewColumns = nil
             }
@@ -1807,7 +1875,7 @@ final class LibraryPinchDriver: ObservableObject {
                 defaultHeight: currentSettle.targetDefaultPlaceholderHeight
             )
             withTransaction(instant) {
-                env.state.gridColumns = currentSettle.targetColumns
+                env.state.setGrid(columns: currentSettle.targetColumns, lead: Self.lead(for: currentSettle.targetColumns, of: currentSession, in: env.state))
                 commitChosen()
                 env.state.pinchPreviewColumns = nil
             }
@@ -1976,7 +2044,7 @@ final class LibraryPinchDriver: ObservableObject {
                 var instant = Transaction()
                 instant.disablesAnimations = true
                 withTransaction(instant) {
-                    env.state.gridColumns = currentSettle.targetColumns
+                    env.state.setGrid(columns: currentSettle.targetColumns, lead: Self.lead(for: currentSettle.targetColumns, of: currentSession, in: env.state))
                 }
                 env.state.marquee.layoutChanged()
                 currentSettle.commitPhase = .initialScroll

@@ -139,4 +139,27 @@ final class DrawnFilmShelfTests: XCTestCase {
         try DrawnFilmShelf.copyFilms(from: shelf.root, to: copy)
         XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
     }
+
+    func testACopyToChangeLeavesTheFilmAlone() throws {
+        var making = DrawnFilmShelf.Making(chapterID: "trip.a", filmID: UUID(), startedAt: Date(timeIntervalSince1970: 1), photoIDs: ["p1": "photo-1"], model: "m")
+        making.finishedAt = Date(timeIntervalSince1970: 2)
+        making.photoWay = 3
+        try shelf.save(making)
+        let folder = DrawnFilmFolder(url: shelf.folder(chapterID: "trip.a", filmID: making.filmID))
+        var film = DrawnFilm(id: making.filmID, title: "Snow")
+        try folder.save(film)
+        film = try folder.append("snow();", title: "One", start: 0, end: 3, to: film)
+
+        let copy = try shelf.copy(making, saying: "make the cat rounder", now: Date(timeIntervalSince1970: 9))
+        XCTAssertEqual([copy.revises, copy.finishedAt == nil ? making.filmID : nil], [making.filmID, making.filmID])
+        XCTAssertEqual([copy.saying, copy.photoWay.map(String.init)], ["make the cat rounder", "3"])
+        XCTAssertEqual(shelf.shown(for: "trip.a"), making)
+        XCTAssertEqual(Set(shelf.all().map(\.filmID)), [making.filmID, copy.filmID])
+        let new = DrawnFilmFolder(url: shelf.folder(chapterID: "trip.a", filmID: copy.filmID))
+        let opened = try new.open()
+        XCTAssertEqual(opened.film.id, copy.filmID)
+        XCTAssertEqual(opened.faults, [])
+        _ = try new.put("rain();", segment: opened.film.segments[0].id, in: opened.film)
+        XCTAssertEqual(try folder.code(of: folder.open().film.segments[0]), "snow();")
+    }
 }

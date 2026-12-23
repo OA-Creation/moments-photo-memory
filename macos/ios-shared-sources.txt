@@ -39,6 +39,7 @@ Corrections/PlaceCorrections.swift
 Decisions/LibraryDecisions.swift
 
 # Design
+Design/CalendarZoomStack.swift
 Design/DateOrder.swift
 Design/L10nTable.swift
 Design/Paper.swift
@@ -56,12 +57,15 @@ DrawnFilm/DrawnFilmGathering.swift
 DrawnFilm/DrawnFilmPage.swift
 DrawnFilm/DrawnFilmParts.swift
 DrawnFilm/DrawnFilmPlayer.swift
+DrawnFilm/DrawnFilmSheet.swift
 DrawnFilm/DrawnFilmStage.swift
 DrawnFilm/DrawnFilmStandInPlayer.swift
 DrawnFilm/DrawnFilmVideo.swift
 DrawnFilm/DrawnFilmWords.swift
+DrawnFilm/DrawnFilmWorkshop.swift
 
 # Export
+Export/ChapterBookPlan.swift
 Export/MemoryBookCollector.swift
 Export/MemoryBookExporter.swift
 Export/MemoryBookImageSource.swift
@@ -159,6 +163,7 @@ Postcards/StoryCardRenderer.swift
 # Sharing
 Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift
+Sharing/CloudSyncEngine+Lab.swift
 Sharing/CloudSyncEngine+OwnerExitRetry.swift
 Sharing/CloudSyncEngine+RemovalWait.swift
 Sharing/CloudSyncEngine+Rules.swift
@@ -172,6 +177,7 @@ Sharing/DailySentPhotos.swift
 Sharing/OnDemandCloudMediaStore.swift
 Sharing/OwnPreviewTransport.swift
 Sharing/OwnZoneKeychain.swift
+Sharing/PhotoAudienceCopy.swift
 Sharing/PartnerNotifier.swift
 Sharing/PartnerPhotosAutoSaver.swift
 Sharing/SharedPreview.swift
@@ -203,6 +209,7 @@ Timeline/PagePrebuildSliceRule.swift
 Timeline/PlacePhotoSource.swift
 Timeline/SharedTripJoining.swift
 Timeline/SlideshowAudioPlayer.swift
+Timeline/SlideshowPileView.swift
 Timeline/TimelineGrouping.swift
 Timeline/TimelineModels.swift
 Timeline/TripAssignmentLocks.swift

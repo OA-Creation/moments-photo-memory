@@ -58,6 +58,26 @@ public struct DrawnFilmReader {
         return parts.compactMap { $0 }
     }
 
+    /// The part still being written, up to its last whole line and with its
+    /// dividing line: an answer that broke off can go on from there. Nil
+    /// while there is no code in it.
+    public var unfinished: String? {
+        guard let head, body.contains(where: { !$0.allSatisfy(\.isWhitespace) }) else { return nil }
+        return "\(Self.mark)\(head.kind)\(head.facts)\n" + body.joined(separator: "\n") + "\n"
+    }
+
+    /// Whether an answer that should go on inside the unfinished part writes
+    /// that part, or one before it, again instead: `line` is its first.
+    func beginsAgain(with line: String) -> Bool {
+        guard let head, line.hasPrefix(Self.mark) else { return false }
+        let rest: Substring = line.dropFirst(Self.mark.count)
+        let kind = String(rest.prefix { $0.isLetter })
+        guard kind == "shot" else { return Self.kinds.contains(kind) }
+        func start(_ facts: String) -> Double? { (try? JSONDecoder().decode(Head.self, from: Data(facts.utf8)))?.start }
+        guard head.kind == "shot", let old = start(head.facts), let new = start(String(rest.dropFirst(kind.count))) else { return false }
+        return new < old + 0.05
+    }
+
     private mutating func read(_ text: String) -> Part? {
         // Some models think aloud first, and may draft dividing lines there.
         if head == nil, text.contains("<think>") { isThinking = true }

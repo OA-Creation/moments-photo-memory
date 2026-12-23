@@ -112,32 +112,118 @@ final class LibraryPinchGeometryTests: XCTestCase {
         XCTAssertEqual(layout.contentBottomY!, layout.thumbnailHeight + 34 + 24, accuracy: 1e-6)
     }
 
-    func testLayerOriginNeverExposesSideEmptyEdgesWhenScaledUp() {
-        let sections = [LibraryPinchSectionSpec(photoCount: 40, headerHeight: 38)]
-        let anchor = LibraryPinchAnchor(section: 0, item: 5, fraction: CGPoint(x: 0.5, y: 0.5))
-        // Item 5 is in column 0 at 5 columns, far to the left, while pointer is on the far right!
-        let layout = LibraryPinchWindowLayout.build(
-            sections: sections,
-            anchor: anchor,
-            columns: 5,
-            gridWidth: 1_000,
-            horizontalInset: 34,
-            maxUpDistance: 800,
-            maxDownDistance: 800
-        )
-        let viewportWidth = layout.viewportWidth
-        for scale in [1.0, 1.05, 1.18, 1.40] {
-            for pointerX in [40.0, 500.0, viewportWidth - 40.0] {
-                let origin = layout.layerOrigin(scale: scale, pointer: CGPoint(x: pointerX, y: 350), viewportWidth: viewportWidth)
-                XCTAssertLessThanOrEqual(Double(origin.x), 1e-6, "Exposed left empty edge at scale=\(scale), pointerX=\(pointerX)")
-                XCTAssertGreaterThanOrEqual(Double(origin.x) + scale * viewportWidth, viewportWidth - 1e-6, "Exposed right empty edge at scale=\(scale), pointerX=\(pointerX)")
-                // Anchor Y stays glued to pointer.y.
-                XCTAssertEqual(Double(origin.y) + scale * Double(layout.anchorPoint.y), 350, accuracy: 1e-6)
+    /// The photo under the pointer stays exactly under it on the way from any
+    /// step to any other, as `LibraryPinch` draws it: before `GridLead` this
+    /// one was up to 610 points off sideways (maple 2026-12-22).
+    func testThePinchedPhotoStaysUnderThePointerSidewaysAcrossSteps() {
+        let gridWidth = 892.0
+        let steps = [3, 4, 5, 6, 8, 10]
+        for (from, to, photos) in [(4, 8, 11), (8, 4, 11), (3, 10, 40), (10, 3, 40), (4, 6, 2)] {
+            for item in 0..<photos {
+                let start = LibraryPinchZoom.photoWidth(columns: from, gridWidth: gridWidth)
+                let end = LibraryPinchZoom.photoWidth(columns: to, gridWidth: gridWidth)
+                let anchor = LibraryPinchAnchor(section: 1, item: item, fraction: CGPoint(x: 0.3, y: 0.5))
+                func layout(_ columns: Int, _ blanks: Int) -> LibraryPinchWindowLayout {
+                    LibraryPinchWindowLayout.build(
+                        sections: [5, photos, 7].map { LibraryPinchSectionSpec(photoCount: $0, headerHeight: 38) },
+                        anchor: anchor, columns: columns, gridWidth: gridWidth,
+                        lead: (section: 1, blanks: blanks), maxUpDistance: 900, maxDownDistance: 900
+                    )
+                }
+                let pointer = CGPoint(x: Double(layout(from, 0).anchorPoint.x), y: 300)
+                var columns = from
+                for tick in 0...20 {
+                    let width = start * pow(end / start, Double(tick) / 20)
+                    columns = LibraryPinchZoom.layoutStep(forWidth: width, current: columns, steps: steps, gridWidth: gridWidth)
+                    let lead = LibraryPinchWindowLayout.lead(
+                        keeping: anchor, atX: Double(pointer.x), sectionID: "b", columns: columns, gridWidth: gridWidth
+                    )
+                    let shown = layout(columns, columns == from ? 0 : lead.blanks)
+                    let scale = width / shown.photoWidth
+                    let drawn = shown.viewportPoint(of: anchor, scale: scale, pointer: pointer)
+                    XCTAssertEqual(Double(drawn?.x ?? -1), Double(pointer.x), accuracy: 1e-6)
+                    // At rest the photo is in the column nearest the pointer.
+                    let pitch = shown.photoWidth + shown.colSpacing
+                    XCTAssertLessThanOrEqual(abs(Double(shown.anchorPoint.x - pointer.x)), pitch * 0.8, "\(from) to \(columns), photo \(item)")
+                }
             }
         }
-        // At scale 1.0, origin.x is exactly 0 (flush with real SwiftUI grid).
-        let atRest = layout.layerOrigin(scale: 1.0, pointer: CGPoint(x: 900, y: 350), viewportWidth: viewportWidth)
-        XCTAssertEqual(Double(atRest.x), 0, accuracy: 1e-9)
+    }
+
+    /// Fingers just lifted from 4 to 8 a row leave paper at the left until the
+    /// grid has glided to rest: a click there picks the photo that rests
+    /// there, one on a drawn photo picks that photo, and the margin none.
+    func testAClickOnThePaperOfAGlidePicksThePhotoThatRestsThere() throws {
+        let gridWidth = 892.0
+        var clicksOnPaper = 0
+        for item in 40..<48 {
+            let anchor = LibraryPinchAnchor(section: 0, item: item, fraction: CGPoint(x: 0.5, y: 0.5))
+            func layout(_ columns: Int, _ blanks: Int) -> LibraryPinchWindowLayout {
+                LibraryPinchWindowLayout.build(
+                    sections: [LibraryPinchSectionSpec(photoCount: 200, headerHeight: 38)],
+                    anchor: anchor, columns: columns, gridWidth: gridWidth,
+                    lead: (section: 0, blanks: blanks), maxUpDistance: 900, maxDownDistance: 900
+                )
+            }
+            let pointer = CGPoint(x: Double(layout(4, 0).anchorPoint.x), y: 300)
+            let lead = LibraryPinchWindowLayout.lead(
+                keeping: anchor, atX: Double(pointer.x), sectionID: "a", columns: 8, gridWidth: gridWidth
+            )
+            let resting = layout(8, lead.blanks)
+            let restingPointer = CGPoint(x: Double(resting.anchorPoint.x), y: 300)
+            let first = try XCTUnwrap(resting.tiles.first { ($0.item + lead.blanks) % 8 == 0 && $0.item > item - 8 && $0.item <= item })
+            let restingOrigin = resting.layerOrigin(scale: 1, pointer: restingPointer)
+            func click(_ x: Double, _ y: Double = 300) -> Int? {
+                resting.tile(
+                    clickedAt: CGPoint(x: x, y: y), scale: 1.02, pointer: pointer,
+                    resting: resting, restingPointer: restingPointer
+                )?.item
+            }
+            let x = Double(first.thumbnailFrame.minX) + 4
+            if resting.tile(atViewportPoint: CGPoint(x: x, y: 300), scale: 1.02, pointer: pointer) == nil {
+                clicksOnPaper += 1
+                XCTAssertEqual(click(x), first.item, "photo \(item)")
+                XCTAssertNil(click(Double(first.thumbnailFrame.minX) - 1), "the margin")
+                let gap = Double(restingOrigin.y) + Double(first.thumbnailFrame.maxY) + 3
+                XCTAssertNil(click(x, gap), "between two rows")
+            }
+            XCTAssertEqual(click(Double(pointer.x)), item)
+        }
+        XCTAssertGreaterThan(clicksOnPaper, 0)
+    }
+
+    /// Photos that arrive or leave during a pinch change the photo's number,
+    /// not its column.
+    func testALeadFollowsAPhotoWhoseNumberChanges() {
+        for blanks in 0..<6 {
+            let lead = GridLead(sectionID: "a", columns: 6, blanks: blanks)
+            for new in [0, 12, 13, 14, 19] {
+                XCTAssertEqual((new + lead.following(from: 13, to: new).blanks) % 6, (13 + blanks) % 6)
+            }
+            XCTAssertEqual(lead.following(from: 13, to: 13), lead)
+        }
+    }
+
+    /// Empty places only shift the one chapter: its photos stay in order, a
+    /// row holds no more than its columns, and the chapters round it start at
+    /// the left as before.
+    func testALeadShiftsOnlyItsOwnChapter() {
+        let layout = LibraryPinchWindowLayout.build(
+            sections: [7, 9, 4].map { LibraryPinchSectionSpec(photoCount: $0, headerHeight: 40) },
+            anchor: LibraryPinchAnchor(section: 1, item: 0, fraction: .zero),
+            columns: 6, gridWidth: 630, lead: (section: 1, blanks: 4), maxUpDistance: 2_000, maxDownDistance: 2_000
+        )
+        func columns(_ section: Int) -> [Int] {
+            layout.tiles.filter { $0.section == section }.sorted { $0.item < $1.item }.map {
+                Int(((Double($0.thumbnailFrame.minX) - 34) / (layout.photoWidth + 6)).rounded())
+            }
+        }
+        XCTAssertEqual(columns(0), [0, 1, 2, 3, 4, 5, 0])
+        XCTAssertEqual(columns(1), [4, 5, 0, 1, 2, 3, 4, 5, 0])
+        XCTAssertEqual(columns(2), [0, 1, 2, 3])
+        let rows = Set(layout.tiles.filter { $0.section == 1 }.map { $0.thumbnailFrame.minY })
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertTrue(layout.reachedTop && layout.reachedBottom)
     }
 
     func testRestingPointerYClampsAtTopAndBottomAndPinsShortLibraryToTop() {
@@ -182,13 +268,13 @@ final class LibraryPinchGeometryTests: XCTestCase {
         )
         let pointer = CGPoint(x: 500, y: 400)
         let scale = 1.12
-        let origin = layout.layerOrigin(scale: scale, pointer: pointer, viewportWidth: layout.viewportWidth)
+        let origin = layout.layerOrigin(scale: scale, pointer: pointer)
         let targetTile = layout.tiles.first { $0.item == 12 }!
         let vpPoint = CGPoint(
             x: Double(origin.x) + scale * (Double(targetTile.thumbnailFrame.minX) + 0.3 * Double(targetTile.thumbnailFrame.width)),
             y: Double(origin.y) + scale * (Double(targetTile.thumbnailFrame.minY) + 0.7 * Double(targetTile.thumbnailFrame.height))
         )
-        let picked = layout.visualAnchor(atViewportPoint: vpPoint, scale: scale, pointer: pointer, viewportWidth: layout.viewportWidth)
+        let picked = layout.visualAnchor(atViewportPoint: vpPoint, scale: scale, pointer: pointer)
         XCTAssertEqual(picked?.section, 0)
         XCTAssertEqual(picked?.item, 12)
         XCTAssertEqual(Double(picked?.fraction.x ?? -1), 0.3, accuracy: 1e-6)

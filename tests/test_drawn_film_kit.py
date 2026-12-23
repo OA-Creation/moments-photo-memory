@@ -67,6 +67,21 @@ class DrawnFilmKitTests(unittest.TestCase):
         for code, answers in zip(wrong, self.frames(*[['', code, 1] for code in wrong])):
             self.assertEqual([a.get('fault', {}).get('code') for a in answers], [wrong[code]] * 2, code)
 
+    def test_the_figure_the_ai_copies_runs(self):
+        """The code and the ways to use it that go with the rules (DrawnFilmLook.figure)."""
+        figure = (SOURCES / 'DrawnFilmLook.swift').read_text(encoding='utf-8').split('static let figure = ')[1]
+        cast = re.search(r'```\n(.*?)```', figure, re.DOTALL)[1]
+        given = 'const x = 300, y = 470, s = 1.2, f = .6, k = .5; '
+        backwards = re.search(r'往后坐倒，f 从 0 到 1：(person\(.*?\}\))；', figure)[1]
+        jump = re.search(r'跳：(const \[air.*?\}\))', figure)[1]
+        poses = ['person(x, y, s, A, {})', 'person(x, y, s, B, { run: t * 11, go: 1, d: -1 })', jump, backwards, 'person(x, y, s, B, { down: 1, mouth: 1, happy: true })',
+                 'person(x, y, s, A, { arms: [[-2.15, -BEND], [2.15, BEND]], aw: k, look: -1, up: 1, wind: 1 })']
+        for pose, (first, again) in zip(poses, self.frames(*[[cast, given + pose + ';', 1.3] for pose in poses])):
+            with self.subTest(pose=pose):
+                self.assertNotIn('fault', first)
+                self.assertGreater(len(first['steps']), 300)
+                self.assertEqual(first, again)
+
     def test_the_page_script_reads(self):
         done = subprocess.run(['node', '--check', '-'], input=script('DrawnFilmCanvas.swift'), capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)

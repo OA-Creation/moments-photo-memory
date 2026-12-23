@@ -2185,6 +2185,28 @@
         }
       }
     },
+    "Earlier Way to Make Films…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Früherer Weg zum Film …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Earlier Way to Make Films…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旧的做法…"
+          }
+        }
+      }
+    },
     "End Slideshow" : {
       "localizations" : {
         "de" : {
@@ -3945,6 +3967,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有一段没画好，别的都在。"
+          }
+        }
+      }
+    },
+    "Open Moments to watch it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne Moments, um ihn anzusehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Moments to watch it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 Moments 就能看。"
           }
         }
       }
@@ -5941,6 +5985,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "AI 账号的额度用完了，充值以后再接着画。"
+          }
+        }
+      }
+    },
+    "Your film is ready" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Film ist fertig"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your film is ready"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "动画画好了"
+          }
+        }
+      }
+    },
+    "Your film stopped halfway" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Film ist auf halbem Weg stehen geblieben"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your film stopped halfway"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "动画画到一半停住了"
           }
         }
       }
