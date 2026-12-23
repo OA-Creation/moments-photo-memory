@@ -292,6 +292,7 @@ struct MemoryBookSheet: View {
         .onChange(of: options) { replan() }
         .onChange(of: pageSize) { replan() }
         .onChange(of: edits) { replan() }
+        .onChange(of: format) { if showsWholeBook { model.reopen() } }
         .onChange(of: [myName, partnerName]) { if showsWholeBook { replan() } }
         .onChange(of: model.planCount) {
             // The page being changed stays in view when the pages move.
