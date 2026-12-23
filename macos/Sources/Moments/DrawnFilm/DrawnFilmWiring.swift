@@ -6,6 +6,15 @@ import SwiftUI
 extension DrawnFilmPlayer: DrawnFilmPlaying {}
 
 extension DrawnFilmDesk {
+    /// With the person's own AI and library, once either is open; `folder` is
+    /// where the library is kept. Tests open a desk of their own.
+    static func openOwn(container: ModelContainer, folder: URL) {
+        guard DrawnFilmFlag.isEnabled(), !TestDataIsolationGuard.isTestProcess else { return }
+        // Another library: what was being drawn for the one before stops.
+        (shared.maker as? DrawnFilmMaker)?.interrupt()
+        shared.open(maker: DrawnFilmWorkshop.maker(container: container, library: folder), shelf: DrawnFilmShelf(library: folder), container: container)
+    }
+
     /// Opens the way in: from now on the film pages draw with `maker` and play
     /// what it keeps on `shelf`. Each app calls this once its library is open.
     func open(maker: any DrawnFilmMaking, shelf: DrawnFilmShelf, container: ModelContainer, thumbnails: ThumbnailCache = .shared) {
@@ -15,6 +24,7 @@ extension DrawnFilmDesk {
             return Screening(player: player, picture: AnyView(Showing(player: player, maker: maker, chapterID: chapterID)))
         }
         self.maker = maker
+        forgetPages()
     }
 
     /// Reads the film again whenever the maker says that something changed.

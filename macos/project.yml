@@ -226,6 +226,7 @@ targets:
       - path: Tests/MomentsTests/DrawnFilm/DrawnFilmVideoTests.swift
       - path: Tests/MomentsTests/DrawnFilm/DrawnFilmWiringTests.swift
       - path: Tests/MomentsTests/DrawnFilm/DrawnFilmPlayerTests.swift
+      - path: Tests/MomentsTests/DrawnFilm/DrawnFilmWorkshopTests.swift
       - path: MomentsCore/Tests/MomentsCoreTests/TestDefaults.swift
       - path: Sources/MomentsShareExtension/ShareExtensionImageProcessor.swift
     dependencies:

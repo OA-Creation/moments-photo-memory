@@ -320,7 +320,13 @@ struct MomentsApp: App {
             }
             #endif
             #if DEBUG
-            if isUITesting { DrawnFilmTrial.openDeskIfAsked(container: container) }
+            if isUITesting {
+                DrawnFilmTrial.openDeskIfAsked(container: container)
+            } else if testStoreURL == nil {
+                DrawnFilmDesk.openOwn(container: container, folder: MomentsPersistence.defaultStoreFolder())
+            }
+            #else
+            DrawnFilmDesk.openOwn(container: container, folder: MomentsPersistence.defaultStoreFolder())
             #endif
             // Once: words saved before they became memories right away. Test
             // stores start empty, and must not mark the real Mac's flag.

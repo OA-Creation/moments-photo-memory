@@ -52,16 +52,19 @@ Diagnostics/MomentsLog.swift
 Diagnostics/SaveProblems.swift
 
 # Drawn films
+# DrawnFilm
 DrawnFilm/DrawnFilmGathering.swift
 DrawnFilm/DrawnFilmPage.swift
 DrawnFilm/DrawnFilmParts.swift
 DrawnFilm/DrawnFilmPlayer.swift
+DrawnFilm/DrawnFilmSheet.swift
 DrawnFilm/DrawnFilmStage.swift
 DrawnFilm/DrawnFilmStandInPlayer.swift
 DrawnFilm/DrawnFilmTrial.swift
 DrawnFilm/DrawnFilmVideo.swift
 DrawnFilm/DrawnFilmWiring.swift
 DrawnFilm/DrawnFilmWords.swift
+DrawnFilm/DrawnFilmWorkshop.swift
 
 # Export
 Export/MemoryBookCollector.swift

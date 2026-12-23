@@ -40,6 +40,9 @@ final class DrawnFilmDesk {
         pages[chapterID] = page
         return page
     }
+
+    /// The pages of a library that is no longer the open one.
+    func forgetPages() { pages = [:] }
 }
 
 /// What the Mac's and the iPhone's film page share: the state behind the

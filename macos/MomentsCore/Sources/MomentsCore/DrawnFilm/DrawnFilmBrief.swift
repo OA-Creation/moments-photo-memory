@@ -56,7 +56,7 @@ public enum DrawnFilmBrief {
             text += "这几段跑不起来，必须重写：\n" + faults.map { "- \(name($0.segment, in: film))：\($0.code.rawValue) \($0.detail)" }.joined(separator: "\n") + "\n"
         }
         if hasPictures {
-            text += "后面是画出来的样子，按时间排，照片的位置用白纸代替。看有没有：人物画坏或前后不像、字挡脸或看不清、画面大片空白、接缝跳、看不懂的变形。只改真的有问题的段。\n"
+            text += "后面是画出来的样子，照片的位置用白纸代替。每张图里两列小画面，从左到右、从上到下按时间排，每段两格。看有没有：人物画坏或前后不像、字挡脸或看不清、画面大片空白、接缝跳、看不懂的变形。只改真的有问题的段。\n"
         }
         return text + changeRules + (faults.isEmpty ? "\n如果都没问题，只回答两个字：可以。" : "")
     }
