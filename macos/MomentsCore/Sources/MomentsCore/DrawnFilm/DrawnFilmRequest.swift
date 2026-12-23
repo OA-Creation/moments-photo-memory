@@ -1,3 +1,4 @@
+// high-risk: privacy: writes a chapter's words and small pictures into the request to the person's AI
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -11,8 +12,8 @@ import FoundationNetworking
 public struct DrawnFilmRequest: Equatable, Sendable {
     public enum Part: Equatable, Sendable {
         case text(String)
-        /// A small JPEG, already cleaned of everything but its picture.
-        case picture(Data)
+        /// Only a picture `DrawnFilmPicture` cleaned: no other image fits here.
+        case picture(DrawnFilmPicture)
     }
 
     public struct Turn: Equatable, Sendable {
@@ -41,6 +42,9 @@ public struct DrawnFilmRequest: Equatable, Sendable {
     /// The request, answered as a stream. `countsUsage` is false for a
     /// service that turned down being asked for its count.
     public func request(for endpoint: AIEndpoint, countsUsage: Bool = true) throws -> URLRequest {
+        // The owner's limit holds for the whole talk, and a picture shown again is the same one.
+        let pictures = Set(turns.flatMap(\.parts).compactMap { part -> Data? in if case .picture(let picture) = part { picture.jpeg } else { nil } })
+        guard pictures.count <= DrawnFilmPacket.photoLimit else { throw AIFailure(.badRequest, detail: "too many pictures") }
         var endpoint = endpoint
         // The models the app knows are asked to organize with little thought;
         // a film needs some. A model typed by hand keeps its own way.
@@ -72,7 +76,7 @@ public struct DrawnFilmRequest: Equatable, Sendable {
         let content = turn.parts.map { part -> [String: Any] in
             switch part {
             case .text(let text): ["type": "text", "text": text]
-            case .picture(let jpeg): picture(jpeg.base64EncodedString())
+            case .picture(let cleaned): picture(cleaned.jpeg.base64EncodedString())
             }
         }
         return ["role": "user", "content": content]
@@ -94,15 +98,24 @@ public struct DrawnFilmRequest: Equatable, Sendable {
             var countsUsage = true
             var tries = 0
             while true {
+                // Stopped after a refusal: nothing more is sent.
+                try Task.checkCancellation()
+                var isAnswered = false
                 do {
                     let request = try request(for: endpoint, countsUsage: countsUsage)
-                    await ended.set(try await AIService.stream(request, of: endpoint, open: open, used: used, text: text))
+                    let end = try await AIService.stream(request, of: endpoint, open: { request in
+                        let reply = try await open(request)
+                        isAnswered = (200..<300).contains(reply.status)
+                        return reply
+                    }, used: used, text: text)
+                    await ended.set(end)
                     return ""
-                } catch let failure as AIFailure where failure.kind == .badRequest && tries < 2 {
+                } catch let failure as AIFailure where failure.kind == .badRequest && tries < 2 && !isAnswered && !Self.isBlind(failure) {
                     tries += 1
                     if countsUsage, endpoint.style == .openAICompatible, failure.detail.lowercased().contains("stream_options") {
                         countsUsage = false
-                    } else if AIReasoning.looksLikeReasoningRejection(failure.detail),
+                    } else if endpoint.reasoningEffort != nil || (endpoint.style == .anthropic && ClaudeModel(rawValue: endpoint.model) != nil),
+                              AIReasoning.looksLikeReasoningRejection(failure.detail),
                               !AIReasoning.isReasoningRejected(url: endpoint.url, model: endpoint.model) {
                         AIReasoning.markReasoningRejected(url: endpoint.url, model: endpoint.model)
                     } else {
