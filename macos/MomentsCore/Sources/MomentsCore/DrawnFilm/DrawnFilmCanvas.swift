@@ -116,6 +116,38 @@ function draw(canvas, { steps, words }, t, style, blanks) {
 }
 function grained() { const s = document.createElement('canvas'); s.width = s.height = 220; const g = s.getContext('2d'); for (let i = 0; i < 5200; i++) { g.fillStyle = rand(i) > .5 ? 'rgba(255,255,255,.16)' : 'rgba(70,45,25,.13)'; g.fillRect(rand(i * 3) * 220, rand(i * 7 + 1) * 220, 1 + rand(i * 5) * 6, 1); } return s; }
 
+// ---------- playing ----------
+// `spans` are the shots that can be played, end to end on the player's bar.
+// Ends with where it stands, the frames it showed and the gaps between them.
+const screen = document.body.appendChild(document.createElement('canvas')); let turn = 0, now = null;
+Object.assign(document.documentElement.style, { height: '100%', background: '#fff' }); Object.assign(document.body.style, { margin: 0, height: '100%', overflow: 'hidden' }); Object.assign(screen.style, { width: '100%', height: '100%', display: 'block', objectFit: 'contain' });
+// A page nobody can see gets no animation frames; the clock goes on slowly.
+const tick = () => new Promise(done => { const late = setTimeout(done, 100); requestAnimationFrame(() => { clearTimeout(late); done(); }); });
+async function roll({ spans, time, style, plays, calm }) {
+  const mine = ++turn, gaps = [], end = spans.length ? spans[spans.length - 1].end : 0; let last = null, warm = null, held = null;
+  now = clamp(time, 0, end);
+  while (mine === turn && spans.length) {
+    let i = spans.length - 1; while (i > 0 && spans[i].start > now) i--;
+    const s = spans[i], next = spans[i + 1];
+    // Calm: one picture for each shot instead of movement.
+    const t = s.from + (calm ? (s.end - s.start) * .6 : clamp(now - s.start, 0, s.end - s.start));
+    if (!calm || held !== s.id) {
+      let made; try { made = await at(s.id, t); } catch (e) { if (mine !== turn) break; e.shot = s.id; throw e; }
+      if (mine !== turn) break;
+      const wide = clamp(Math.round((screen.clientWidth || W) * devicePixelRatio), 320, 1920); if (screen.width !== wide) { screen.width = wide; screen.height = Math.round(wide * 9 / 16); }
+      try { draw(screen, made, t, style, false); } catch (e) { e.shot = s.id; throw e; } held = s.id;
+    }
+    if (!plays || now >= end) break;
+    // The next shot reads its code and draws once before its turn; what is wrong with it shows then.
+    if (next && warm !== next.id && s.end - now < 3) { warm = next.id; at(next.id, next.from).catch(() => { }); }
+    await tick(); const stamp = performance.now(); if (last !== null) gaps.push(stamp - last);
+    // After a stop of any kind the film goes on where it was; it does not jump.
+    if (mine === turn) now = Math.min(end, now + Math.min(100, last === null ? 16 : stamp - last) / 1000); last = stamp;
+  }
+  gaps.sort((a, b) => a - b);
+  return { time: now, frames: gaps.length, median: gaps[gaps.length >> 1] || 0, worst: gaps[gaps.length - 1] || 0, late: gaps.filter(g => g > 34).length };
+}
+
 // ---------- what the app asks for ----------
 let film = { cast: '', shots: new Map() }; const open = new Map();
 function shot(id) {
@@ -127,12 +159,14 @@ function shot(id) {
   return made;
 }
 const at = (id, t) => { const { start, end } = film.shots.get(id) || { start: 0, end: 1 }; t = clamp(t, start, end - .001); return shot(id).frame(t, clamp((t - start) / (end - start))); };
-const answer = async work => { try { return JSON.stringify(await work()); } catch (e) { return JSON.stringify({ fault: { code: e instanceof Fault ? e.code : 'engine', detail: String(e.message).slice(0, 300) } }); } };
+const answer = async work => { try { return JSON.stringify(await work()); } catch (e) { return JSON.stringify({ fault: { code: e instanceof Fault ? e.code : 'engine', detail: String(e.message).slice(0, 300), shot: e.shot } }); } };
 const stage = {
+  // A film grows while it plays: shots that stay the same stay open. No pictures: the same as before.
   load: ({ cast, shots, pictures }) => answer(async () => {
-    for (const w of open.values()) w.close(); open.clear();
-    photos = await Promise.all(pictures.map(async ({ id, data }) => { const image = new Image(); image.src = data; try { await image.decode(); return { id, image }; } catch { return { id, image: null }; } }));
-    film = { cast, shots: new Map(shots.map(s => [s.id, s])) }; return {};
+    const before = film; film = { cast, shots: new Map(shots.map(s => [s.id, s])) };
+    for (const [id, w] of open) if (pictures || cast !== before.cast || film.shots.get(id)?.code !== before.shots.get(id)?.code) { w.close(); open.delete(id); }
+    if (pictures) photos = await Promise.all(pictures.map(async ({ id, data }) => { const image = new Image(); image.src = data; try { await image.decode(); return { id, image }; } catch { return { id, image: null }; } }));
+    return {};
   }),
   still: ({ id, t, width, style, blanks }) => answer(async () => {
     const canvas = document.createElement('canvas'); canvas.width = clamp(Math.round(width), 16, 1920); canvas.height = Math.round(canvas.width * 9 / 16);
@@ -145,7 +179,8 @@ const stage = {
     if (!seen) throw new Fault('blank', 'the shot draws nothing');
     times.sort((a, b) => a - b); return { median: times[times.length >> 1], worst: times[times.length - 1] };
   }),
-  close: () => answer(async () => { for (const w of open.values()) w.close(); open.clear(); return {}; })
+  roll: a => answer(() => roll(a)), rest: () => answer(async () => { turn++; return { time: now }; }), now: () => answer(async () => ({ time: now })),
+  close: () => answer(async () => { turn++; for (const w of open.values()) w.close(); open.clear(); return {}; })
 };
 """#
 }
