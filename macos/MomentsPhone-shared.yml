@@ -31,6 +31,8 @@ targets:
       - path: Sources/Moments/Diagnostics/MomentsLog.swift
       - path: Sources/Moments/Diagnostics/SaveProblems.swift
       - path: Sources/Moments/DrawnFilm/DrawnFilmGathering.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmPlayer.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmStage.swift
       - path: Sources/Moments/Export/MemoryBookCollector.swift
       - path: Sources/Moments/Export/MemoryBookExporter.swift
       - path: Sources/Moments/Export/MemoryBookImageSource.swift
