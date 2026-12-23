@@ -17,6 +17,14 @@ struct DrawnFilmWindow: View {
                     .accessibilityLabel(String(localized: "Film"))
                     .accessibilityIdentifier("drawnFilm.picture")
                 if page.isWaiting { WaitingIndicator() }
+                if page.cannotShow {
+                    Text("The film could not be loaded.")
+                        .font(PaperType.memory)
+                        .foregroundStyle(Paper.ink)
+                        .multilineTextAlignment(.center)
+                        .padding(16)
+                        .accessibilityIdentifier("drawnFilm.cannotShow")
+                }
             } else {
                 DrawnFilmQuotes(quotes: quotes)
             }
