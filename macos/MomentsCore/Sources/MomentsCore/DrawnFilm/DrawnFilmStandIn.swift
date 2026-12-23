@@ -108,11 +108,15 @@ public final class DrawnFilmStandIn: DrawnFilmMaking {
     }
 
     public func undoRevision(_ chapterID: String) {
-        films[chapterID, default: status(for: chapterID)].canUndo = false
+        var film = status(for: chapterID)
+        film.canUndo = false
+        films[chapterID] = film
     }
 
     public func setStyle(_ chapterID: String, to style: String) {
-        films[chapterID, default: status(for: chapterID)].style = style
+        var film = status(for: chapterID)
+        film.style = style
+        films[chapterID] = film
     }
 
     /// The next thing that would happen; false when nothing is going on.
