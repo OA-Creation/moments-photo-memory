@@ -108,6 +108,24 @@ final class DrawnFilmMakerTests: XCTestCase {
         XCTAssertEqual(shelf.films(of: trip), [])
     }
 
+    /// Such as after going back to an older app: its list says nothing of what is drawn.
+    func testAnUnfinishedFilmFromANewerAppIsKeptAndNothingIsSent() async throws {
+        let service = FakeAI([.lost(Self.film + Self.shot(2, "c();")), .stopped("")])
+        let maker = maker(service)
+        maker.start(trip)
+        try await settle(maker)
+        let making = try XCTUnwrap(shelf.unfinished(for: trip))
+        let list = shelf.folder(chapterID: trip, filmID: making.filmID).appendingPathComponent("film.json")
+        let text = try String(contentsOf: list, encoding: .utf8)
+        XCTAssertTrue(text.contains("\"kit\" : 1"))
+        try text.replacingOccurrences(of: "\"kit\" : 1", with: "\"kit\" : 2").write(to: list, atomically: true, encoding: .utf8)
+        maker.resume(trip)
+        try await settle(maker)
+        maker.stop(trip)
+        XCTAssertEqual(service.requests.count, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: list.path))
+    }
+
     func testAChangeThatStoppedKeepsTheFilmAndCanGoOn() async throws {
         let service = FakeAI([.text(Self.film), .text("可以。"), .fails(AIFailure(.noBalance)), .text(Self.shot(0, "red();"))])
         let maker = maker(service)

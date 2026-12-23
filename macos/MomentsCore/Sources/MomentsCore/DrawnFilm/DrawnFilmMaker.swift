@@ -234,7 +234,9 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
     private func stopped(_ making: DrawnFilmShelf.Making, _ reason: DrawnFilmStop) {
         let chapterID: String = making.chapterID
         if var kept = shelf.films(of: chapterID).first(where: { $0.filmID == making.filmID }) {
-            let isEmpty: Bool = (try? folder(kept).open().film.segments.isEmpty) ?? true
+            // One that cannot be read is not empty, and is kept.
+            var isEmpty = false
+            do { isEmpty = try DrawnFilmWork.openIfBegun(folder(kept))?.segments.isEmpty ?? true } catch {}
             if reason == .byPerson, isEmpty {
                 // Stopped before there was anything to see.
                 shelf.remove(kept)

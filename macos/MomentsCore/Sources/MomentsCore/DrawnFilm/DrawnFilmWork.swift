@@ -24,6 +24,14 @@ final class DrawnFilmWork: @unchecked Sendable {
 
     func open() throws -> DrawnFilm { try folder.open().film }
 
+    /// Nil when nothing is drawn yet. A list that is there and cannot be read,
+    /// such as a newer app's, throws: it is not an empty film.
+    func openIfBegun() throws -> DrawnFilm? { try Self.openIfBegun(folder) }
+
+    static func openIfBegun(_ folder: DrawnFilmFolder) throws -> DrawnFilm? {
+        do { return try folder.open().film } catch let fault as DrawnFilmFault where fault.code == .missing { return nil }
+    }
+
     /// Held while a list is read, changed and written: the person can choose
     /// another style while a shot arrives.
     static let list = NSLock()
