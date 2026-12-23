@@ -1,3 +1,4 @@
+// not-high-risk: what a page shows; keeps nothing
 import Foundation
 
 /// What the film page shows and allows for a status: the same on the Mac and
