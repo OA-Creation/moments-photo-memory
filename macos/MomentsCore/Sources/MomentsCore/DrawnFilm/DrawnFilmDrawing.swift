@@ -66,12 +66,30 @@ public struct DrawnFilmDrawing: Sendable {
         return making
     }
 
-    /// Draws what is still missing of a film, from wherever it stopped. Nil when it is whole; cancelling throws.
+    /// Draws what is still missing of a film or of a change, from wherever it
+    /// stopped. Nil when it is whole; cancelling throws.
     public func run(_ making: DrawnFilmShelf.Making, style: String = "flat") async throws -> DrawnFilmStop? {
         let work = DrawnFilmWork(making: making, folder: folder(making), shelf: shelf)
         return try await stopping {
-            try await draw(work, style: style)
+            if making.revises == nil {
+                try await draw(work, style: style)
+            } else {
+                try await change(work)
+            }
             try work.finish(now())
+        }
+    }
+
+    /// Draws one broken shot of a whole film again.
+    public func redraw(_ id: String, of making: DrawnFilmShelf.Making) async throws -> DrawnFilmStop? {
+        let work = DrawnFilmWork(making: making, folder: folder(making), shelf: shelf)
+        return try await stopping {
+            let film = try work.open()
+            guard film.segments.contains(where: { $0.id == id }) else { return }
+            var faults: [DrawnFilmFault] = []
+            if film.segments.contains(where: { $0.id == id && $0.state == .ready }) { faults = try await look([id], film, work).faults }
+            if faults.isEmpty { faults = [DrawnFilmFault(.badDrawing, segment: id, detail: "the person says this shot came out wrong")] }
+            guard try await mend(work, faults) else { throw DrawnFilmHalt(.badDrawing) }
         }
     }
 
@@ -198,6 +216,29 @@ public struct DrawnFilmDrawing: Sendable {
         try work.folder.save(film)
         tools.changed(film, work.making.changed ?? [])
         return false
+    }
+
+    // MARK: A change
+
+    private func change(_ work: DrawnFilmWork) async throws {
+        var trouble: String?
+        for _ in 0..<Self.mends where work.making.stage == nil {
+            let film = try work.open()
+            let done: [String] = work.making.changed ?? []
+            let saying: String = work.making.saying ?? ""
+            let why = trouble
+            let answer = try await amend(work, [], sendsPhotos: true) { _ in (film, DrawnFilmBrief.change(saying, done: done, in: film, trouble: why)) }
+            trouble = answer.fault?.detail
+            if trouble != nil { continue }
+            guard answer.end == .finished else { throw DrawnFilmHalt(answer.end == .cut ? .offline : .badDrawing) }
+            guard work.making.changed?.isEmpty == false || work.castChanged else { throw DrawnFilmHalt(.badDrawing) }
+            try work.note { $0.stage = .looked }
+        }
+        guard work.making.stage != nil else { throw DrawnFilmHalt(.badDrawing) }
+        let film = try work.open()
+        let faults = try await look(film.segments.filter { $0.state == .ready }.map(\.id), film, work).faults
+        // The film before stays on show, so a change is taken whole or not at all.
+        guard try await mend(work, faults) else { throw DrawnFilmHalt(.badDrawing) }
     }
 
     /// Has shots changed. The cast belongs to every shot: when what was added

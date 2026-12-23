@@ -153,6 +153,11 @@ final class DrawnFilmDrawingTests: XCTestCase {
         XCTAssertNil(stop)
         XCTAssertEqual(try film(making).segments.map(\.state), [.ready, .failed])
         XCTAssertEqual(service.requests.count, 4, "the film, the look and two more tries")
+
+        service.answers = [.text(Self.shot(1, "good();"))]
+        let again = try await drawing.redraw("s02", of: try XCTUnwrap(shelf.shown(for: "synthetic-trip")))
+        XCTAssertNil(again)
+        XCTAssertEqual(try code(making), ["draw0();\n", "good();\n"])
     }
 
     /// This device's web page does not open: no shot is drawn again for that.
@@ -165,6 +170,56 @@ final class DrawnFilmDrawingTests: XCTestCase {
         XCTAssertEqual(service.requests.count, 1)
         XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
         XCTAssertEqual(try film(making).segments.map(\.state), [.ready, .ready, .ready])
+
+        // The person asks for it: that is another matter.
+        let again = try await drawing.redraw("s01", of: try XCTUnwrap(shelf.shown(for: "synthetic-trip")))
+        XCTAssertNil(again)
+        XCTAssertEqual(try code(making).first, "again();\n")
+        XCTAssertFalse(service.requests[1].person.contains("engine"))
+    }
+
+    // MARK: A change
+
+    func testAChangeKeepsTheOldFilmUntilItIsWhole() async throws {
+        let service = FakeAI([.text(Self.film), .text("可以。"), .lost(Self.shot(0, "red0();") + Self.shot(2, "red2();")), .text("//# cast\nconst BLUE = 1;\n" + Self.shot(2, "red2();"))])
+        let (drawing, old) = try begin(service)
+        _ = try await drawing.run(old)
+        let shown = try XCTUnwrap(shelf.shown(for: "synthetic-trip"))
+        let change = try shelf.copy(shown, saying: "围巾改成红色", now: Date(timeIntervalSince1970: 2_000))
+        let stop = try await drawing.run(change)
+        XCTAssertEqual(stop, .offline)
+        XCTAssertEqual(shelf.shown(for: "synthetic-trip")?.filmID, old.filmID)
+        XCTAssertTrue(service.requests[2].person.contains("围巾改成红色"))
+
+        let half = try XCTUnwrap(shelf.unfinished(for: "synthetic-trip"))
+        XCTAssertEqual(half.changed, ["s01"])
+        let end = try await drawing.run(half)
+        XCTAssertNil(end)
+        XCTAssertTrue(service.requests[3].person.contains("0 到 3 秒那段"), "what is changed already is not asked for again")
+        let new = try XCTUnwrap(shelf.shown(for: "synthetic-trip"))
+        XCTAssertEqual(new.filmID, change.filmID)
+        XCTAssertEqual(try code(new), ["red0();\n", "draw1();\n", "red2();\n"])
+        let folder = DrawnFilmFolder(url: shelf.folder(chapterID: new.chapterID, filmID: new.filmID))
+        XCTAssertEqual(try folder.castCode(of: folder.open().film), "const RED = '#d13f34';\n\nconst BLUE = 1;\n")
+        XCTAssertEqual(try code(old), ["draw0();\n", "draw1();\n", "draw2();\n"])
+        shelf.remove(new)
+        XCTAssertEqual(shelf.shown(for: "synthetic-trip")?.filmID, old.filmID, "taken back without asking the AI")
+    }
+
+    /// What is added to the cast can break every shot: then none of it stays.
+    func testACastThatBreaksTheOtherShotsIsTakenBack() async throws {
+        let service = FakeAI([.text(Self.film), .text("//# cast\nbreakall();\n" + Self.shot(0, "other();"))])
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertNil(stop)
+        XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+
+        service.answers = [.text("//# cast\nconst RED = 2;\n" + Self.shot(0, "never();")), .text(Self.shot(0, "red0();"))]
+        let change = try shelf.copy(try XCTUnwrap(shelf.shown(for: "synthetic-trip")), saying: "红一点", now: Date(timeIntervalSince1970: 2_000))
+        let end = try await drawing.run(change)
+        XCTAssertNil(end)
+        XCTAssertTrue(service.requests[3].person.contains("RED has already been declared"))
+        XCTAssertEqual(try code(change)[0], "red0();\n")
     }
 
     // MARK: Stopping
