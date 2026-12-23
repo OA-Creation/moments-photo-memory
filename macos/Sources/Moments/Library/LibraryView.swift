@@ -4504,7 +4504,7 @@ struct MemoryEditor: View {
                     finishEditing()
                 }
             }
-            .savesBeforeQuit(when: wasEdited) { saveBeforeQuit() }
+            .savesBeforeQuit(when: wasEdited || isFocused) { saveBeforeQuit() }
             .onDisappear {
                 finishEditing()
                 // The grid line goes away while its card is open only when

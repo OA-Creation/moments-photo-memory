@@ -56,8 +56,9 @@ final class MomentsQuitWhileTypingUITests: XCTestCase {
         let memory = first("library.memory.")
         XCTAssertTrue(memory.waitForExistence(timeout: timeout), "No memory line under a photo")
         let memoryID = memory.identifier
-        memory.click()
-        memory.typeText("Synthetic last words")
+        element(memoryID).click()
+        // The field opens over the grid, under the same identifier.
+        element(memoryID).typeText("Synthetic last words")
         quit()
 
         try launch()

@@ -83,7 +83,7 @@ struct TripMemoryLines: View {
             saveNew()
             saveEdit()
         }
-        .savesBeforeQuit(when: !draft.isEmpty || editingID != nil) {
+        .savesBeforeQuit(when: focus != nil || !draft.isEmpty || editingID != nil) {
             saveNew()
             saveEdit()
         }

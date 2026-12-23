@@ -635,8 +635,11 @@ struct PhotoInfoPanel: View {
 
     private func commitTripName() {
         if isCreatingTrip {
-            PhotoInfoEditing.moveToNewTrip(named: tripNameText, item: item, context: modelContext)
-            save()
+            // Quitting makes no chapter out of the suggested name alone.
+            if !(QuitSaves.shared.isQuitting && tripNameText == suggestedTripName) {
+                PhotoInfoEditing.moveToNewTrip(named: tripNameText, item: item, context: modelContext)
+                save()
+            }
         } else if isRenamingTrip, let trip = item.trip {
             if PhotoInfoEditing.renameTrip(trip, to: tripNameText, sharing: sharing) {
                 save()

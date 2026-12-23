@@ -16,6 +16,8 @@ final class QuitSaves {
     }
 
     private var entries: [Entry] = []
+    /// While `saveBeforeQuitting` runs.
+    private(set) var isQuitting = false
 
     func add(_ entry: Entry) {
         if !entries.contains(where: { $0 === entry }) { entries.append(entry) }
@@ -35,6 +37,8 @@ final class QuitSaves {
     /// not confirmed and a name typed in the title bar, then saves the fields
     /// and the decisions still waiting for their turn on the main thread.
     func saveBeforeQuitting() {
+        isQuitting = true
+        defer { isQuitting = false }
         for window in NSApp.windows { window.makeFirstResponder(nil) }
         saveAll()
         LibraryDecisions.shared.writeNow()
@@ -61,7 +65,9 @@ private struct SavesBeforeQuit: ViewModifier {
 }
 
 extension View {
-    /// Runs `save` when Moments quits while `hasWords`. It must do nothing
+    /// Runs `save` when Moments quits while `hasWords`. Say true from the
+    /// moment the field has the focus: words an input method has not confirmed
+    /// reach the field only while quitting. `save` must do nothing
     /// when there is nothing new, as it can run after the field saved itself.
     func savesBeforeQuit(when hasWords: Bool, _ save: @escaping () -> Void) -> some View {
         modifier(SavesBeforeQuit(hasWords: hasWords, save: save))
