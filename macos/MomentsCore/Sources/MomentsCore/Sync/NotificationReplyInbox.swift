@@ -90,12 +90,23 @@ public struct NotificationReplyInbox: Sendable {
         return (reply, true)
     }
 
+    /// Puts a reply that is not on disk there. True when a file has it; one
+    /// already there is further along and stays as it is.
+    public func restore(_ reply: NotificationReply) -> Bool {
+        if holds(id: reply.id) { return true }
+        do { try write(reply) } catch { return false }
+        return true
+    }
+
+    public func holds(id: String) -> Bool {
+        FileManager.default.fileExists(atPath: url(id).path)
+    }
+
     /// What this library's person wrote that will not be sent, oldest first.
     /// Another account's words are never among them.
     public func unsent(library: String?) -> [NotificationReply] {
         all().filter {
-            guard case .undeliverable = $0.state else { return false }
-            return $0.library == library
+            $0.isUndeliverable && $0.library == library
         }
     }
 
@@ -172,6 +183,31 @@ public struct NotificationReplyInbox: Sendable {
             }
         }
         return changed
+    }
+
+    /// The same for replies the disk refused. There is no file to wait in, so
+    /// one that does not go in now is given up. Returns this library's, as
+    /// they are now, also on disk if it has room again.
+    public func replay(
+        inHand: [NotificationReply],
+        library: String?,
+        now: Date = Date(),
+        file: (NotificationReply) -> Outcome
+    ) -> [NotificationReply] {
+        inHand.compactMap { reply in
+            guard reply.library == nil || reply.library == library else { return nil }
+            var reply = reply
+            reply.library = library
+            guard reply.state == .waiting else { return reply }
+            switch file(reply) {
+            case .filed:
+                reply.state = .filed(at: now)
+                reply.text = ""
+                return reply
+            case .targetGone: return giveUp(reply, .targetGone).reply
+            case .notSaved, .notYet: return giveUp(reply, .notSaved).reply
+            }
+        }
     }
 
     /// Removes one reply for good: the person let it go, or it is done with.

@@ -54,9 +54,16 @@ final class PhoneSession {
     /// Lines written on notifications, waiting for the library; nil for an
     /// in-memory library.
     var notificationReplies: NotificationReplyInbox?
-    let unsentReplies = PhoneUnsentReplies()
-    /// Posts the notice about words that were not sent; replaced in tests.
-    @ObservationIgnored var tellUnsent: @MainActor (NotificationReply?) -> Void = UnsentReplyNotice.post
+    /// Takes them there, and shows those that were not sent.
+    private(set) lazy var unsentReplies = UnsentReplies(
+        notices: UnsentReplyCenter(),
+        inbox: { [weak self] in self?.notificationReplies },
+        library: { [weak self] in self?.libraryOwner },
+        mayShow: { [weak self] in self?.allowsWidgetSnapshots == true }
+    )
+    #if DEBUG
+    var offeredDebugUnsentReply = false
+    #endif
     /// The account mark the open library carries, if any.
     var libraryOwner: String? { library?.owner }
     var isOffline: Bool { network?.isOnline == false }
@@ -1817,7 +1824,8 @@ final class PhoneApp {
     /// The library a line written on a notification is kept beside, before
     /// it opens; nil when this launch has only one in memory.
     @ObservationIgnored let replyLibrary: PhoneLibrary?
-    @ObservationIgnored var tellUnsent: @MainActor (NotificationReply?) -> Void = UnsentReplyNotice.post
+    /// The notices about words that were not sent; replaced in tests.
+    @ObservationIgnored var replyNotices: any UnsentReplyNotices = UnsentReplyCenter()
 
     init(
         launch: PhoneLaunch,
@@ -1851,6 +1859,7 @@ final class PhoneApp {
         let task: Task<Void, Never> = Task { @MainActor [weak self] in
             do {
                 let session: PhoneSession = try await opener(launch)
+                if let self { session.unsentReplies.notices = self.replyNotices }
                 self?.state = .open(session)
                 if !launch.isUnitTestHost {
                     session.configureWidgetSnapshots()

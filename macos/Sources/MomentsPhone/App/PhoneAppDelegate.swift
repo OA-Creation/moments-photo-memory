@@ -118,13 +118,13 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
             let delegate = PhoneNotificationDelegate(
                 open: { (link: PageLink) in app.open(link) },
                 answer: { (answer: PhoneNotificationDelegate.Answer) in await app.holdingOnToAnswer(answer) },
-                unsent: { (carried: NotificationReply?) in await app.openUnsentReply(carried: carried) }
+                unsent: { (carried: NotificationReply?, opens: Bool) in await app.unsentNotice(carried, opens: opens) }
             )
             UNUserNotificationCenter.current().delegate = delegate
             #if DEBUG
             NotificationReplyFlag.rememberLaunchArgument()
             #endif
-            NotificationCategories.add(NotificationReplyFlag.isEnabled() ? NotificationCategories.partnerCategories() : [])
+            NotificationCategories.add(NotificationReplyFlag.isEnabled() ? NotificationCategories.partnerCategories() + [UnsentReplyNotice.category] : [])
             notifications = delegate
         }
         super.init()

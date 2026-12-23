@@ -47,30 +47,33 @@ extension PhoneApp {
             inHand = NotificationReplyInbox.reply(
                 answer.text, for: answer.target, notification: answer.notification, library: replyLibrary.owner
             )
-            guard inHand != nil else { return }
+            guard let inHand else { return }
+            // Into a notice before anything can stop the app.
+            await UnsentReplies.putAway(inHand, in: inbox, notices: replyNotices)
         }
         await reopenIfFailed()
         await start()
+        if let inHand { session?.unsentReplies.hold(inHand) }
         await session?.fileNotificationReplies()
-        if let inHand, await session?.fileInHand(inHand) != true {
-            // The disk took neither: the words travel in the notice.
-            let given = inbox.giveUp(inHand, .notSaved)
-            tellUnsent(given.isOnDisk ? nil : given.reply)
-        }
         guard !Task.isCancelled else { return }
         await session?.syncOnce(within: Self.answerSyncBudget)
         // What the pass brought may be what an answer was waiting for.
         guard !Task.isCancelled else { return }
         await session?.fileNotificationReplies()
     }
-}
 
-extension PhoneApp {
-    /// The notice about words that were not sent was tapped.
-    func openUnsentReply(carried: NotificationReply?) async {
+    /// The notice about words that were not sent was tapped or cleared, and
+    /// is gone: what it carried is put away before the library opens.
+    func unsentNotice(_ carried: NotificationReply?, opens: Bool) async {
+        if let carried, let replyLibrary, session?.unsentReplies.isSettled(carried.id) != true {
+            await UnsentReplies.putAway(carried, in: NotificationReplyInbox(library: replyLibrary), notices: replyNotices)
+        }
+        guard opens else { return }
         await reopenIfFailed()
         await start()
-        session?.showUnsentReply(carried: carried)
+        if let carried { session?.unsentReplies.hold(carried) }
+        session?.unsentReplies.show(carried?.id)
+        await session?.fileNotificationReplies()
     }
 }
 
@@ -96,35 +99,10 @@ private final class BackgroundHold {
 }
 
 extension PhoneSession {
-    /// Writes every waiting line into the library.
+    /// Writes every waiting line into the library, and shows what will not
+    /// be sent.
     func fileNotificationReplies() async {
-        guard let inbox = notificationReplies else { return }
-        let kept: [NotificationReply] = inbox.all()
-        guard !kept.isEmpty else { return }
-        if kept.contains(where: { $0.state == .waiting }) { await waitForSharingAnswer(within: .seconds(5)) }
-        // Another account signed in: the words wait for their own library.
-        guard allowsWidgetSnapshots else { return }
-        let changed: [NotificationReply] = inbox.replay(library: libraryOwner) { file($0) }
-        var given: [NotificationReply] = []
-        for reply in changed {
-            guard case .undeliverable(let reason) = reply.state else { continue }
-            switch reason {
-            case .targetGone: MomentsLog.notice(.sharing, "notification-reply-target-gone")
-            case .notSaved: MomentsLog.notice(.sharing, "notification-reply-not-saved")
-            }
-            given.append(reply)
-        }
-        if !given.isEmpty { tellUnsent(nil) }
-        // `given` too: a full disk may not have taken the new state.
-        let unsent: [NotificationReply] = inbox.unsent(library: libraryOwner)
-        unsentReplies.offer(unsent + given.filter { reply in !unsent.contains { $0.id == reply.id } })
-    }
-
-    /// Words the disk would not keep, straight into the library.
-    func fileInHand(_ reply: NotificationReply) async -> Bool {
-        await waitForSharingAnswer(within: .seconds(5))
-        guard allowsWidgetSnapshots, reply.library == nil || reply.library == libraryOwner else { return false }
-        return file(reply) == .filed
+        await unsentReplies.pass(waitUntilReady: { await waitForSharingAnswer(within: .seconds(5)) }, file: { file($0) })
     }
 
     /// Whether something is still shared is known only once iCloud has
@@ -166,6 +144,16 @@ extension PhoneSession {
     }
 
     func file(_ reply: NotificationReply) -> NotificationReplyInbox.Outcome {
+        let outcome: NotificationReplyInbox.Outcome = tryFiling(reply)
+        switch outcome {
+        case .targetGone: MomentsLog.notice(.sharing, "notification-reply-target-gone")
+        case .notSaved: MomentsLog.notice(.sharing, "notification-reply-not-saved")
+        case .filed, .notYet: break
+        }
+        return outcome
+    }
+
+    private func tryFiling(_ reply: NotificationReply) -> NotificationReplyInbox.Outcome {
         do {
             switch reply.target {
             case .memory(let id): return try fileComment(reply, memoryID: id, parentID: nil)

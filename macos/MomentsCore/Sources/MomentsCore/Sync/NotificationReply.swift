@@ -132,4 +132,8 @@ public struct NotificationReply: Codable, Equatable, Identifiable, Sendable {
     var failedSaves: Int
     /// When the library last refused it.
     var refusedAt: Date?
+
+    public var isUndeliverable: Bool {
+        if case .undeliverable = state { true } else { false }
+    }
 }

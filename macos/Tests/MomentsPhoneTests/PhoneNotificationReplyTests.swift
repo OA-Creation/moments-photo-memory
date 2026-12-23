@@ -13,8 +13,22 @@ final class PhoneNotificationReplyTests: XCTestCase {
     private var folder = URL(fileURLWithPath: "/")
     private var defaults: UserDefaults = .standard
     /// Every notice that words were not sent, with those it carried.
-    private var told: [NotificationReply?] = []
+    private var told: [NotificationReply?] { center.posts }
+    private var center = Center()
     private let writtenAt = Date(timeIntervalSince1970: 1_790_000_000)
+
+    @MainActor
+    private final class Center: UnsentReplyNotices {
+        var posts: [NotificationReply?] = []
+        var shown: [String: NotificationReply] = [:]
+        func post(_ carrying: NotificationReply?) async {
+            posts.append(carrying)
+            if let carrying { shown[carrying.id] = carrying }
+        }
+        func withdraw(carrying id: String) { shown[id] = nil }
+        func withdrawPlain() {}
+        func carried() async -> [NotificationReply] { Array(shown.values) }
+    }
 
     override func setUp() async throws {
         let name = "PhoneNotificationReplyTests-\(UUID().uuidString)"
@@ -90,7 +104,7 @@ final class PhoneNotificationReplyTests: XCTestCase {
             dailyDefaults: defaults, dailyCirclesEnabled: { true }
         )
         session.notificationReplies = NotificationReplyInbox(folder: folder)
-        session.tellUnsent = { [weak self] in self?.told.append($0) }
+        session.unsentReplies.notices = center
         return session
     }
 
@@ -179,16 +193,16 @@ final class PhoneNotificationReplyTests: XCTestCase {
         XCTAssertEqual(session.unsentReplies.shown?.text, "One")
 
         // Only closed: not again on this visit, back on the next one.
-        session.closeUnsentReply()
-        session.offerNextUnsentReply()
+        session.unsentReplies.close()
+        session.unsentReplies.offer()
         XCTAssertNil(session.unsentReplies.shown)
         session.unsentReplies.cameBackLater()
         await session.fileNotificationReplies()
         XCTAssertEqual(told, [nil], "told once")
 
         let shown = try XCTUnwrap(session.unsentReplies.shown)
-        session.letGoOfUnsentReply(shown)
-        session.offerNextUnsentReply()
+        session.unsentReplies.letGo(shown)
+        session.unsentReplies.offer()
         XCTAssertNil(session.unsentReplies.shown)
         XCTAssertEqual(session.notificationReplies?.all(), [])
     }
@@ -211,21 +225,82 @@ final class PhoneNotificationReplyTests: XCTestCase {
         )
     }
 
-    func testWordsTheDiskRefusedGoStraightIntoTheLibraryOrIntoTheNotice() async throws {
+    func testANoticeWithWordsIsListedWhileTheAppIsOpenAndNotLostWhenCleared() throws {
+        let inHand = try XCTUnwrap(NotificationReplyInbox.reply("Lovely", for: .memory(id: "m"), notification: "n", library: nil))
+        let carrying: [AnyHashable: Any] = UnsentReplyNotice.request(carrying: inHand).content.userInfo
+        let plain: [AnyHashable: Any] = UnsentReplyNotice.request(carrying: nil).content.userInfo
+        XCTAssertEqual(PhoneNotificationDelegate.presentation(of: carrying), .list, "the system drops what is not presented")
+        XCTAssertEqual(PhoneNotificationDelegate.presentation(of: plain), [])
+        XCTAssertEqual(PhoneNotificationDelegate.presentation(of: [PageLink.notificationMemoryKey: "m"]), [], "as before")
+
+        func cleared(_ info: [AnyHashable: Any]) -> PhoneNotificationDelegate.Response? {
+            PhoneNotificationDelegate.reading(action: UNNotificationDismissActionIdentifier, text: nil, userInfo: info, notification: "n")
+        }
+        XCTAssertTrue(UnsentReplyNotice.category.options.contains(.customDismissAction))
+        XCTAssertEqual(UnsentReplyNotice.request(carrying: inHand).content.categoryIdentifier, UnsentReplyNotice.category.identifier)
+        XCTAssertEqual(cleared(carrying), .cleared(inHand))
+        XCTAssertNil(cleared(plain))
+        XCTAssertNil(cleared([PageLink.notificationMemoryKey: "m"]), "clearing a notification opens nothing")
+    }
+
+    func testWordsTheDiskRefusedGoStraightIntoTheLibraryAndTheirNoticeGoes() async throws {
         let session = try makeSession()
         // A file where the folder should be: nothing can be written there.
         try Data().write(to: folder)
         let reply = try XCTUnwrap(NotificationReplyInbox.reply("Lovely", for: .memory(id: memoryID), notification: "n", library: nil))
-        let filed = await session.fileInHand(reply)
-        XCTAssertTrue(filed)
+        await center.post(reply)
+        await session.fileNotificationReplies()
         XCTAssertTrue(session.actions.comments(for: memoryID).contains { $0.id == reply.id })
+        XCTAssertEqual(center.shown, [:])
+        XCTAssertNil(session.unsentReplies.shown)
+    }
 
-        // A tapped notice is gone, so closing the sheet puts the words back into one.
-        let lost = try XCTUnwrap(NotificationReplyInbox.reply("Bye", for: .memory(id: "gone"), notification: "n", library: nil))
-        session.showUnsentReply(carried: lost)
-        XCTAssertEqual(session.unsentReplies.shown?.text, "Bye")
-        session.closeUnsentReply()
-        XCTAssertEqual(told.map { $0?.text }, ["Bye"])
+    func testWordsStayWhenNeitherTheDiskNorTheLibraryTakesThem() async throws {
+        // A library that cannot open, on a disk where nothing can be written.
+        try Data().write(to: folder)
+        let app = PhoneApp(
+            launch: PhoneLaunch(library: .own, scenario: nil, link: nil, isUnitTestHost: true),
+            replyLibrary: PhoneLibrary(folder: folder), openSession: { _ in throw CocoaError(.fileWriteOutOfSpace) }
+        )
+        app.replyNotices = center
+        await app.answer(.init(text: "Yes", target: .memory(id: "mem"), notification: "n"))
+        let carried = try XCTUnwrap(center.shown.values.first)
+        XCTAssertEqual(carried.text, "Yes")
+        for opens in [true, false] {
+            // Tapped or cleared, the system takes the notice away.
+            center.shown = [:]
+            await app.unsentNotice(carried, opens: opens)
+            XCTAssertEqual(center.shown.values.map(\.text), ["Yes"])
+        }
+        // With room again the words are on disk before the library opens.
+        try FileManager.default.removeItem(at: folder)
+        await app.unsentNotice(carried, opens: true)
+        XCTAssertNil(app.session)
+        XCTAssertEqual(NotificationReplyInbox(library: PhoneLibrary(folder: folder)).all().map(\.text), ["Yes"])
+        XCTAssertEqual(center.shown, [:])
+    }
+
+    func testAnotherAccountSignedInHidesTheOpenSheet() async throws {
+        let library = PhoneLibrary(folder: folder)
+        try library.prepare()
+        try library.mark(owner: "a")
+        defaults.set("a", forKey: PhoneAccount.lastSeenKey)
+        let session = try await PhoneSession.openOwn(library: library, defaults: defaults, lookUp: { .unknown })
+        session.unsentReplies.notices = center
+        let inbox = NotificationReplyInbox(library: library)
+        for text in ["One", "Two"] {
+            let reply = try XCTUnwrap(inbox.keep(text, for: .memory(id: "gone"), notification: text, library: "a", now: writtenAt))
+            XCTAssertTrue(inbox.giveUp(reply, .targetGone).isOnDisk)
+        }
+        await session.fileNotificationReplies()
+        let shown = try XCTUnwrap(session.unsentReplies.shown)
+
+        session.handleForeignAccountDetected(mark: "b")
+        XCTAssertNil(session.unsentReplies.shown)
+        session.unsentReplies.letGo(shown)
+        session.unsentReplies.offer()
+        XCTAssertNil(session.unsentReplies.shown)
+        XCTAssertEqual(Set(inbox.all().map(\.text)), ["One", "Two"])
     }
 
     func testNothingIsWrittenUnderAMemoryWithoutItsPhoto() async throws {

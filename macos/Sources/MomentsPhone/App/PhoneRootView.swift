@@ -118,7 +118,7 @@ private struct PhoneSessionView: View {
                     router.retryPending(in: session.shelf, dailyCirclesEnabled: session.daily.isDailyCirclesEnabled)
                     checkForNewPartnerActivity()
                     #if DEBUG
-                    session.unsentReplies.offerDebugSample()
+                    session.offerDebugUnsentReply()
                     if !didOpenLaunchYearRecapPDF,
                        ProcessInfo.processInfo.arguments.contains("-MomentsPhoneYearRecapPDF"),
                        router.yearRecapPDFRequest == nil,
@@ -193,9 +193,7 @@ private struct PhoneSessionView: View {
             )
             .presentationDetents([.fraction(0.75), .large])
         }
-        .sheet(item: unsentReplyBinding, onDismiss: { session.offerNextUnsentReply() }) { (reply: NotificationReply) in
-            UnsentReplySheet(reply: reply) { session.letGoOfUnsentReply(reply) }
-        }
+        .unsentReplySheet(session) { momentsZoomPhotoRoute == nil }
         .onChange(of: storedPartnerName) { (_: String, _: String) in
             session.publishShareInboxContext()
         }
@@ -308,15 +306,6 @@ private struct PhoneSessionView: View {
         Binding(
             get: { router.isShowingSettings && momentsZoomPhotoRoute == nil },
             set: { router.isShowingSettings = $0 }
-        )
-    }
-
-    private var unsentReplyBinding: Binding<NotificationReply?> {
-        Binding(
-            get: { session.unsentReplies.shown },
-            set: { (shown: NotificationReply?) in
-                if shown == nil { session.closeUnsentReply() }
-            }
         )
     }
 
@@ -463,6 +452,8 @@ private struct PhoneSessionView: View {
                         .sheet(isPresented: $router.isShowingSettings) {
                             SettingsPage(partnerFace: session.people.partnerAvatarImage())
                         }
+                        // The photo covers the root view, which cannot present over it.
+                        .unsentReplySheet(session) { momentsZoomPhotoRoute != nil }
                         .environment(session.shelf)
                         .environment(session.status)
                         .environment(session.thumbnails)
