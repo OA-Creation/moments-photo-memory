@@ -170,7 +170,7 @@ final class DrawnFilmStageTests: XCTestCase {
         try await show(["circ(480, 270, 200, '#d13f34');"])
         let before: Data = try await stage.still(shot: "s01", at: 1, width: 320, style: "flat")
         let photo: Data = try await stage.still(shot: "s01", at: 1, width: 1920, style: "paper")
-        let pictures: [(id: String, jpeg: Data?)] = (1...12).map { (id: "p\($0)", jpeg: photo) }
+        let pictures: [DrawnFilmStage.Picture] = (1...12).map { DrawnFilmStage.Picture(id: "p\($0)", jpeg: photo) }
         let player: DrawnFilmStage = stage
         let playing = Task { for _ in 0..<40 { _ = try? await player.still(shot: "s01", at: 1, width: 320, style: "flat") } }
         try await stage.show(cast: "", shots: [DrawnFilmStage.Shot(id: "s01", start: 0, end: 2, code: fine)], pictures: pictures)
