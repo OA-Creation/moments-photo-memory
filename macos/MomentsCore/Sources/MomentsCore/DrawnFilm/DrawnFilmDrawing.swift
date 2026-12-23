@@ -366,7 +366,8 @@ public struct DrawnFilmDrawing: Sendable {
         case .offline, .cannotConnect, .timedOut: return .offline
         case .overloaded, .rateLimited, .serverError, .periodQuotaExhausted: return .busy
         case .noBalance, .quotaUsedUp: return .outOfCredit
-        case .badKey, .forbidden, .notSetUp: return .badKey
+        case .badKey, .forbidden: return .badKey
+        case .notSetUp: return .noAI
         case .refused: return .refused
         default: return .unknown
         }

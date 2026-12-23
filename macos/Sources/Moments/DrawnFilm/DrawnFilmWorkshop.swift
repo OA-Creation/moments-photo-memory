@@ -17,7 +17,7 @@ import UIKit
 enum DrawnFilmWorkshop {
     static func maker(container: ModelContainer, library: URL, defaults: UserDefaults = .standard) -> DrawnFilmMaker {
         let app = DrawnFilmMaker.App(
-            endpoint: { try? NoteOrganizerFactory.cloudEndpoint(settings: AISettings.load()).get() },
+            endpoint: { connectedAI() },
             packet: { (chapterID: String) async -> DrawnFilmPacket? in
                 try? await material(chapterID, keeping: nil, container: container).packet
             },
@@ -25,7 +25,9 @@ enum DrawnFilmWorkshop {
                 DrawnFilmDrawing.Tools(
                     gather: { known in try await material(chapterID, keeping: known, container: container) },
                     ask: { request, used, text in
-                        try await request.ask(endpoint, throttle: AIThrottle.shared, open: { try await DrawnFilmConnection.open($0) }, used: used, text: text)
+                        try await request.ask(endpoint, throttle: AIThrottle.shared, open: { (sent: URLRequest) async throws -> AIStreamedReply in
+                            try await send(sent, to: endpoint, connected: connectedAI(), open: { try await DrawnFilmConnection.open($0) })
+                        }, used: used, text: text)
                     },
                     look: { ids, film, folder in try await look(at: ids, of: film, in: folder) },
                     changed: { _, _ in }
@@ -41,6 +43,24 @@ enum DrawnFilmWorkshop {
         pauseInBackground(maker)
         #endif
         return maker
+    }
+
+    /// The AI of Settings › AI, only while AI is on and the custom model is
+    /// chosen: a key kept from before is not a yes. The same rule as for
+    /// covers, chapters and translations.
+    static func connectedAI(settings: AISettings = .load(), apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)) -> AIEndpoint? {
+        guard settings.enabled, settings.engine == .cloud else { return nil }
+        return try? NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: apiKey).get()
+    }
+
+    /// Everything a film sends passes here, a second try too. Once AI is
+    /// turned off, or another service is connected, nothing more goes out.
+    static func send(
+        _ request: URLRequest, to endpoint: AIEndpoint, connected: AIEndpoint?,
+        open: @Sendable (URLRequest) async throws -> AIStreamedReply
+    ) async throws -> AIStreamedReply {
+        guard connected?.url == endpoint.url else { throw AIFailure(.notSetUp) }
+        return try await open(request)
     }
 
     #if !os(macOS)

@@ -271,6 +271,30 @@ final class DrawnFilmMakerTests: XCTestCase {
         XCTAssertEqual(offer.readiness, .noAI)
     }
 
+    func testWithoutAnAIAFinishedFilmSaysSoAndStaysAsItIs() async throws {
+        let service = FakeAI([.text(Self.film), .text("可以。"), .text(Self.shot(1, "good();"))])
+        let maker = maker(service)
+        maker.start(trip)
+        try await settle(maker)
+        let before: DrawnFilmStatus = maker.status(for: trip)
+        XCTAssertEqual(before.phase, .done)
+        let asked: Int = service.requests.count
+        let part: String = try XCTUnwrap(before.parts.first).id
+        endpoint = nil
+        maker.revise(trip, saying: "红一点")
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.noAI))
+        maker.redraw(trip, part: part)
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.noAI))
+        XCTAssertEqual(maker.status(for: trip).parts, before.parts)
+        maker.resume(trip)
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.noAI))
+        XCTAssertEqual(service.requests.count, asked)
+        endpoint = .anthropic(apiKey: "test-key", model: "claude-opus-5-6")
+        maker.resume(trip)
+        XCTAssertEqual(maker.status(for: trip).phase, .revising([part]), "the redraw asked for before goes on")
+        try await settle(maker)
+    }
+
     func testThePriceFollowsWhatFilmsReallyUsed() throws {
         let endpoint = try XCTUnwrap(endpoint)
         var film = DrawnFilmShelf.Making(chapterID: trip, filmID: UUID(), startedAt: Date(timeIntervalSince1970: 1), photoIDs: [:], model: endpoint.model, usage: AIUsage(input: 250_000, output: 50_000))
