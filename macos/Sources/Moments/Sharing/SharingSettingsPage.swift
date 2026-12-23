@@ -1248,7 +1248,6 @@ enum SharingSyncStatusCombiner {
         merged.pendingCount = shared.pendingCount + own.pendingCount
         merged.removalsSince = shared.removalsSince
         merged.pendingMemoryIDs = shared.pendingMemoryIDs.union(own.pendingMemoryIDs)
-        merged.pendingCommentIDs = shared.pendingCommentIDs.union(own.pendingCommentIDs)
         merged.storageFull = shared.storageFull || own.storageFull
         merged.needsUpdate = shared.needsUpdate || own.needsUpdate
         merged.catchingUp = shared.catchingUp || own.catchingUp

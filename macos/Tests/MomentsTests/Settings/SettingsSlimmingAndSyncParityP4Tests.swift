@@ -102,14 +102,12 @@ final class SettingsSlimmingAndSyncParityP4Tests: XCTestCase {
         var shared = CloudSyncEngine.Status()
         shared.pendingCount = 2
         shared.pendingMemoryIDs = ["m1"]
-        shared.pendingCommentIDs = ["c1"]
         shared.lastSync = Date(timeIntervalSince1970: 1_000)
         shared.trouble = .offline
 
         var own = CloudSyncEngine.Status()
         own.pendingCount = 3
         own.pendingMemoryIDs = ["m2"]
-        own.pendingCommentIDs = ["c2"]
         own.lastSync = Date(timeIntervalSince1970: 2_000)
         own.trouble = .notSavedHere
         own.storageFull = true
@@ -118,7 +116,6 @@ final class SettingsSlimmingAndSyncParityP4Tests: XCTestCase {
         let merged = SharingSyncStatusCombiner.combined(shared: shared, own: own, includeShared: true)
         XCTAssertEqual(merged.pendingCount, 5)
         XCTAssertEqual(merged.pendingMemoryIDs, ["m1", "m2"])
-        XCTAssertEqual(merged.pendingCommentIDs, ["c1", "c2"])
         XCTAssertEqual(merged.lastSync, Date(timeIntervalSince1970: 2_000))
         XCTAssertEqual(merged.trouble, .notSavedHere)
         XCTAssertTrue(merged.storageFull)

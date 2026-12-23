@@ -118,7 +118,7 @@ extension PhoneSession {
         }
     }
 
-    private var replyShare: NotificationReplyReach.Share {
+    var replyShare: NotificationReplyReach.Share {
         guard let sharing, status.connection == .connected else { return .unknown }
         switch sharing.phase {
         case .unavailable, .checking, .signedOut: return .unknown

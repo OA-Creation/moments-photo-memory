@@ -1817,6 +1817,8 @@ final class PhoneApp {
     @ObservationIgnored let replyLibrary: PhoneLibrary?
     /// The quiet notices that words are saved; replaced in tests.
     @ObservationIgnored var savedReplyNotices: SavedReplyNotices = .system
+    @ObservationIgnored var repliesOnTheWay: RepliesOnTheWay = .shared
+    @ObservationIgnored var isFollowingReplies = false
 
     init(
         launch: PhoneLaunch,

@@ -12,13 +12,14 @@ final class PhoneSavedReplyTests: XCTestCase {
     private var folder = URL(fileURLWithPath: "/")
     private var defaults: UserDefaults = .standard
     private var posted: [SavedReplyNotice] = []
-    private var onShow: [SyncRecordKey] = []
+    private var onTheWay = RepliesOnTheWay()
     private var withdrawn: [SyncRecordKey] = []
 
     override func setUp() async throws {
         let name = "PhoneSavedReplyTests-\(UUID().uuidString)"
         folder = FileManager.default.temporaryDirectory.appending(path: name, directoryHint: .isDirectory)
         defaults = try XCTUnwrap(temporaryDefaults(name))
+        onTheWay = RepliesOnTheWay(defaults: defaults)
     }
 
     override func tearDown() async throws {
@@ -39,9 +40,9 @@ final class PhoneSavedReplyTests: XCTestCase {
         })
         app.savedReplyNotices = SavedReplyNotices(
             post: { [weak self] in self?.posted.append($0) },
-            shown: { [weak self] in self?.onShow ?? [] },
             withdraw: { [weak self] in self?.withdrawn += $0 }
         )
+        app.repliesOnTheWay = onTheWay
         await app.start()
         return app
     }
@@ -60,8 +61,6 @@ final class PhoneSavedReplyTests: XCTestCase {
         XCTAssertTrue(notice.content.body.contains("Lin"))
         XCTAssertNil(notice.content.sound)
         XCTAssertEqual(notice.content.interruptionLevel, .passive)
-        XCTAssertEqual(SavedReplyNotice.key(in: notice.content.userInfo), SyncRecordKey(.comment, "c"))
-        XCTAssertNil(PageLink(notification: notice.content.userInfo))
         XCTAssertEqual(SavedReplyNotice(key: SyncRecordKey(.dailyReply, "d"), recipient: nil).request.content.body, "")
     }
 
@@ -71,6 +70,19 @@ final class PhoneSavedReplyTests: XCTestCase {
         let reply = try kept()
         XCTAssertNotEqual(reply.state, .waiting, "it is in the library")
         XCTAssertEqual(posted, [SavedReplyNotice(key: SyncRecordKey(.comment, reply.id), recipient: AuthorNames.label(isOwn: false))])
+        XCTAssertEqual(RepliesOnTheWay(defaults: defaults).commentIDs, [reply.id], "the mark outlives this launch")
+    }
+
+    func testADailyAnswerNamesTheSmallGroup() async throws {
+        let app = try await makeApp()
+        let context = try XCTUnwrap(app.session).container.mainContext
+        let momentID = DemoSeeder.demoOwnDailyMomentID
+        let moment = try XCTUnwrap(SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: context))
+        context.insert(DailyCircle(id: "group", zoneName: "moments-circle-group", name: "Sunday Hikers"))
+        moment.circleID = "group"
+        try context.save()
+        XCTAssertEqual(app.session?.recipient(of: .dailyMoment(id: momentID)), "Sunday Hikers")
+        XCTAssertNil(app.session?.recipient(of: .dailyMoment(id: "unknown")))
     }
 
     func testWordsWaitingForALibraryThatCannotOpenAreAnnounced() async throws {
@@ -86,18 +98,25 @@ final class PhoneSavedReplyTests: XCTestCase {
         XCTAssertEqual(posted, [])
     }
 
-    func testANoticeGoesOnlyWhenItsWordsAreOutOrDeleted() async throws {
+    func testANoticeStaysUntilItsWordsAreOutOrDeleted() async throws {
         let app = try await makeApp()
         await app.holdingOnToAnswer(answer(.memory(id: "demo-memory-D0017-partner")))
-        let key = try kept().recordKey
-        onShow = [key]
+        let reply = try kept()
         await app.withdrawSentReplyNotices()
         XCTAssertEqual(withdrawn, [], "saved, not sent")
 
-        let deleted = SyncRecordKey(.comment, "deleted since")
-        onShow = [key, deleted]
+        let context = try XCTUnwrap(app.session).container.mainContext
+        let id = reply.id
+        context.delete(try XCTUnwrap(SyncModelCoding.find(Comment.self, #Predicate { $0.id == id }, in: context)))
+        try context.save()
         await app.withdrawSentReplyNotices()
-        XCTAssertEqual(withdrawn, [deleted])
+        XCTAssertEqual(withdrawn, [reply.recordKey])
+        XCTAssertEqual(onTheWay.keys, [])
+
+        // The system handing the same answer over again brings nothing back.
+        posted = []
+        await app.tellSaved(answer(.memory(id: "demo-memory-D0017-partner")))
+        XCTAssertEqual(posted, [])
     }
 
     func testOnlyUnsentCommentsAreMarked() {

@@ -69,12 +69,14 @@ final class PhoneStatus {
         return sharing.sync.pendingMemoryIDs.union(sharing.ownSync.pendingMemoryIDs)
     }
 
-    /// This person's comments not sent yet. Without a network also those no
-    /// sync pass has taken; with one they are on their way.
+    /// This person's comments not sent yet, those written on a notification
+    /// also after a restart. Without a network also those no sync pass has
+    /// taken; with one they are on their way.
     var unsentCommentIDs: Set<String> {
         if fixed != nil { return fixedUnsentCommentIDs }
         guard let sharing else { return [] }
-        let queued: Set<String> = sharing.sync.pendingCommentIDs.union(sharing.ownSync.pendingCommentIDs)
+        let queued: Set<String> = sharing.sync.pendingCommentIDs
+            .union(sharing.ownSync.pendingCommentIDs).union(RepliesOnTheWay.shared.commentIDs)
         return facts.isOnline ? queued : queued.union(sharing.savedCommentIDs)
     }
 

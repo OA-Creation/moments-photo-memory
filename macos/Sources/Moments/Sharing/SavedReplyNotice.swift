@@ -1,6 +1,7 @@
 // high-risk: sharing: the notice that a line written on a notification is safe and goes out later
 import Foundation
 import MomentsCore
+import Observation
 import UserNotifications
 
 /// The quiet notice for a line written on a notification that could not go
@@ -14,8 +15,6 @@ struct SavedReplyNotice: Equatable, Sendable {
     let recipient: String?
 
     private static let prefix = "moments.reply.saved."
-    private static let typeKey = "savedReplyType"
-    private static let idKey = "savedReplyID"
 
     static func identifier(for key: SyncRecordKey) -> String { prefix + key.id }
 
@@ -27,15 +26,7 @@ struct SavedReplyNotice: Equatable, Sendable {
         }
         note.interruptionLevel = .passive
         note.threadIdentifier = "moments.reply.saved"
-        note.userInfo = [Self.typeKey: key.type.rawValue, Self.idKey: key.id]
         return UNNotificationRequest(identifier: Self.identifier(for: key), content: note, trigger: nil)
-    }
-
-    /// The record a delivered notice is about; nil for every other notice.
-    static func key(in userInfo: [AnyHashable: Any]) -> SyncRecordKey? {
-        guard let type = (userInfo[typeKey] as? String).flatMap(SyncRecordType.init(rawValue:)),
-              let id = userInfo[idKey] as? String else { return nil }
-        return SyncRecordKey(type, id)
     }
 }
 
@@ -43,8 +34,6 @@ struct SavedReplyNotice: Equatable, Sendable {
 @MainActor
 struct SavedReplyNotices {
     var post: @MainActor (SavedReplyNotice) async -> Void
-    /// The records of the notices still on show.
-    var shown: @MainActor () async -> [SyncRecordKey]
     var withdraw: @MainActor ([SyncRecordKey]) -> Void
 
     static let system = SavedReplyNotices(
@@ -55,17 +44,40 @@ struct SavedReplyNotices {
                 MomentsLog.error(.sharing, "notification-reply-saved-notice", error: error)
             }
         },
-        shown: {
-            await withCheckedContinuation { (found: CheckedContinuation<[SyncRecordKey], Never>) in
-                // Read in place: a delivered notification cannot leave the callback.
-                UNUserNotificationCenter.current().getDeliveredNotifications { @Sendable (notifications: [UNNotification]) in
-                    found.resume(returning: notifications.compactMap { SavedReplyNotice.key(in: $0.request.content.userInfo) })
-                }
-            }
-        },
         withdraw: { (keys: [SyncRecordKey]) in
             guard !keys.isEmpty else { return }
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: keys.map(SavedReplyNotice.identifier))
         }
     )
+}
+
+/// Which lines written on a notification are not out yet, by id and never by
+/// their words. On disk, because the app is often stopped right after an
+/// answer, and without a network the next launch has no sync to ask.
+@MainActor
+@Observable
+final class RepliesOnTheWay {
+    static let shared = RepliesOnTheWay()
+    static let defaultsKey = "MomentsRepliesOnTheWay"
+
+    private(set) var keys: Set<SyncRecordKey>
+    @ObservationIgnored private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let kept: [String: String] = defaults.dictionary(forKey: Self.defaultsKey) as? [String: String] ?? [:]
+        keys = Set(kept.compactMap { id, type in SyncRecordType(rawValue: type).map { SyncRecordKey($0, id) } })
+    }
+
+    var commentIDs: Set<String> { Set(keys.filter { $0.type == .comment }.map(\.id)) }
+
+    func add(_ key: SyncRecordKey) { set(keys.union([key])) }
+
+    func remove(_ gone: [SyncRecordKey]) { set(keys.subtracting(gone)) }
+
+    private func set(_ updated: Set<SyncRecordKey>) {
+        guard updated != keys else { return }
+        keys = updated
+        defaults.set(Dictionary(uniqueKeysWithValues: updated.map { ($0.id, $0.type.rawValue) }), forKey: Self.defaultsKey)
+    }
 }
