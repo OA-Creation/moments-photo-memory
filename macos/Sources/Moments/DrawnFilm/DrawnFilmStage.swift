@@ -29,18 +29,40 @@ final class DrawnFilmStage: NSObject {
         var worstMilliseconds = 0.0
     }
 
+    /// How a stretch of playing went, once it stopped.
+    struct Run: Equatable, Sendable {
+        /// Where on the player's bar it stands now.
+        var time: Double
+        var frames = 0
+        /// Between two frames that were shown.
+        var medianMilliseconds = 0.0
+        var worstMilliseconds = 0.0
+        /// Frames that came more than two sixtieths of a second after the one before.
+        var late = 0
+    }
+
     private struct Answer: Decodable {
-        struct Fault: Decodable { var code: String; var detail: String }
+        struct Fault: Decodable { var code: String; var detail: String; var shot: String? }
+        var time: Double?
+        var frames: Int?
+        var late: Int?
         var fault: Fault?
         var image: String?
         var median: Double?
         var worst: Double?
     }
 
-    private struct Content { var cast: String; var shots: [Shot]; var pictures: [(id: String, jpeg: Data?)] }
+    /// No page could be opened, which is nothing a shot did.
+    struct NoPage: Error {}
+
+    struct Picture: Equatable, Sendable { var id: String; var jpeg: Data? }
+
+    private struct Content { var cast: String; var shots: [Shot]; var pictures: [Picture] }
 
     /// The page, once something was asked for; a new one after it was lost.
-    private(set) var webView: WKWebView?
+    private(set) var webView: WKWebView? { didSet { pageChanged?(webView) } }
+    /// Told of each new page, and with nil when one is gone.
+    var pageChanged: ((WKWebView?) -> Void)?
     private var opening: Task<WKWebView, any Error>?
     private var loaded: CheckedContinuation<Void, any Error>?
     private var mayNavigate = false
@@ -48,11 +70,40 @@ final class DrawnFilmStage: NSObject {
     private var content: Content?
     private var asked: [Waiting] = []
 
+    /// Also while it plays, when a film grew: what stays the same goes on.
     /// - Parameter pictures: in the film's order; nil draws an empty print.
-    func show(cast: String, shots: [Shot], pictures: [(id: String, jpeg: Data?)]) async throws {
+    func show(cast: String, shots: [Shot], pictures: [Picture]) async throws {
+        let isSamePictures: Bool = content?.pictures == pictures
         content = Content(cast: cast, shots: shots, pictures: pictures)
-        guard opening != nil else { return }
-        try await load(into: page())
+        guard let opening else { return }
+        try await load(into: try await opening.value, withPictures: !isSamePictures)
+    }
+
+    /// Draws the film as it stands at a moment and, if it plays, goes on until
+    /// it ends or anything else is asked for.
+    /// - Parameters:
+    ///   - calm: one picture for each shot instead of movement.
+    ///   - isWanted: asked once the page is there; opening it can take a second, and someone may have paused.
+    func roll(_ spans: [DrawnFilmTimeline.Span], from time: Double, style: String, plays: Bool, calm: Bool, isWanted: () -> Bool) async throws -> Run {
+        let web: WKWebView
+        do { web = try await page() } catch { throw NoPage() }
+        guard isWanted() else { throw CancellationError() }
+        let list: [[String: Any]] = spans.map { ["id": $0.segment.id, "start": $0.start, "end": $0.end, "from": $0.segment.start] }
+        // No time limit of its own: `now()` finds out when the page hangs.
+        let answer: Answer = try await ask(web, "roll", ["spans": list, "time": time, "style": style, "plays": plays, "calm": calm], about: nil, within: nil)
+        return Run(time: answer.time ?? time, frames: answer.frames ?? 0, medianMilliseconds: answer.median ?? 0, worstMilliseconds: answer.worst ?? 0, late: answer.late ?? 0)
+    }
+
+    /// Where it stands while it plays; nil without a page.
+    func now() async -> Double? { await time(asking: "now") }
+
+    /// Stops playing and says where.
+    func rest() async -> Double? { await time(asking: "rest") }
+
+    private func time(asking name: String) async -> Double? {
+        guard let webView, loaded == nil else { return nil }
+        let answer: Answer? = try? await ask(webView, name, [:], about: nil, within: 15)
+        return answer?.time
     }
 
     /// One moment of the film as a JPEG, whatever is playing.
@@ -75,6 +126,7 @@ final class DrawnFilmStage: NSObject {
             } catch {
                 let fault: DrawnFilmFault = (error as? DrawnFilmFault) ?? DrawnFilmFault(.engine, segment: id)
                 if fault.code != .engine || content == nil { return Check(fault: fault) }
+                if attempt == 2, error is NoPage { return Check(fault: fault) }
                 // Twice with a fresh process is no accident: it is the shot.
                 if attempt == 2 { return Check(fault: DrawnFilmFault(.tooHeavy, segment: id, detail: "the web process ended or stopped answering")) }
             }
@@ -107,12 +159,13 @@ final class DrawnFilmStage: NSObject {
 
     // MARK: - Asking the page
 
-    private func ask(_ name: String, _ argument: [String: Any], about segment: String?, within seconds: Double = 20) async throws -> Answer {
-        let web: WKWebView = try await page()
+    private func ask(_ name: String, _ argument: [String: Any], about segment: String?, within seconds: Double? = 20) async throws -> Answer {
+        let web: WKWebView
+        do { web = try await page() } catch { throw NoPage() }
         return try await ask(web, name, argument, about: segment, within: seconds)
     }
 
-    private func ask(_ web: WKWebView, _ name: String, _ argument: [String: Any], about segment: String?, within seconds: Double) async throws -> Answer {
+    private func ask(_ web: WKWebView, _ name: String, _ argument: [String: Any], about segment: String?, within seconds: Double?) async throws -> Answer {
         let waiting = Waiting()
         asked.append(waiting)
         let text: String? = await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
@@ -120,6 +173,7 @@ final class DrawnFilmStage: NSObject {
             web.callAsyncJavaScript("return await stage.\(name)(asked)", arguments: ["asked": argument], in: nil, in: .page) { result in
                 waiting.finish((try? result.get()) as? String)
             }
+            guard let seconds else { return }
             waiting.limit = Task {
                 try? await Task.sleep(for: .seconds(seconds))
                 if !Task.isCancelled { waiting.finish(nil) }
@@ -131,7 +185,7 @@ final class DrawnFilmStage: NSObject {
             throw DrawnFilmFault(.engine, segment: segment, detail: "the page stopped answering")
         }
         if let fault = answer.fault {
-            throw DrawnFilmFault(DrawnFilmFault.Code(rawValue: fault.code) ?? .engine, segment: segment, detail: fault.detail)
+            throw DrawnFilmFault(DrawnFilmFault.Code(rawValue: fault.code) ?? .engine, segment: segment ?? fault.shot, detail: fault.detail)
         }
         return answer
     }
@@ -181,17 +235,17 @@ final class DrawnFilmStage: NSObject {
                 if let self, let web, self.webView === web, self.loaded != nil { self.drop() }
             }
         }
-        try await load(into: web)
+        try await load(into: web, withPictures: true)
         return web
     }
 
-    private func load(into web: WKWebView) async throws {
+    private func load(into web: WKWebView, withPictures: Bool) async throws {
         guard let content else { return }
         let shots: [[String: Any]] = content.shots.map { ["id": $0.id, "start": $0.start, "end": $0.end, "code": $0.code] }
         let pictures: [[String: Any]] = content.pictures.map { picture in
             ["id": picture.id, "data": picture.jpeg.map { "data:image/jpeg;base64," + $0.base64EncodedString() } ?? ""]
         }
-        _ = try await ask(web, "load", ["cast": content.cast, "shots": shots, "pictures": pictures], about: nil, within: 20)
+        _ = try await ask(web, "load", ["cast": content.cast, "shots": shots, "pictures": withPictures ? pictures : NSNull()], about: nil, within: 20)
     }
 
     static func configuration() async throws -> WKWebViewConfiguration {
