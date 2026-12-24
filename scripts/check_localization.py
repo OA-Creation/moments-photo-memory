@@ -6,6 +6,14 @@ holds every string Xcode extracted from the Swift sources merged with the
 String Catalogs, so a string added in code but never translated shows up
 here even though it is missing from Localizable.xcstrings.
 
+Xcode 27.3 also exports some keys a second time with `%@` where the code
+passes a whole number and the app looks up `%lld`. The export can't tell that
+from a text passed there, which German and Chinese readers would see in
+English, so a `%@` key is never let through just because a `%lld` form exists.
+NUMBER_KEYS lists the keys read in the code, with every place that uses them.
+Such a key passes only while the same catalog has the `%lld` form translated
+and the code uses it in exactly those places.
+
 Also fails when a catalog lists a key twice.
 
 Usage: check_localization.py EXPORT_DIR
@@ -14,11 +22,150 @@ import json
 import re
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
 
 NS = {'x': 'urn:oasis:names:tc:xliff:document:1.2'}
 LANGUAGES = ('de', 'zh-Hans')
 DONE_STATES = {'translated', 'final', 'signed-off', 'needs-review-l10n'}
+
+CATALOGS = 'Sources/Moments/Resources/'
+# Key as exported: the catalogs it may come from, and every place that uses it
+# (file, what stands in the brackets) with exactly how often. A use too few
+# fails as well: its free slot would let an unread one in. Before changing the
+# list, read the place in the code: it must pass an Int there. Not noticed: a
+# type changed under the same name, and a key in a multi-line or raw string.
+NUMBER_KEYS = {
+    '%@ photos': (['Localizable'], {
+        ('Moments/Backup/BackupViews.swift', 'photos'): 1,
+        ('Moments/Library/CalendarBrowseModel.swift', 'cell.photoCount'): 1,
+        ('Moments/Library/CalendarBrowseView.swift', 'day.photoCount'): 1,
+        ('Moments/Library/CalendarBrowseView.swift', 'month.photoCount'): 1,
+        ('Moments/Library/CalendarBrowseView.swift', 'yearSummary.photoCount'): 1,
+        ('Moments/Library/LibraryClues.swift', 'photoCount'): 1,
+        ('Moments/Library/LibraryView.swift', 'cachedVisibleCount'): 1,
+        ('Moments/Map/MapScreen.swift', 'photoCount'): 3,
+        ('Moments/Places/KnownPlacesViews.swift', 'city.photos'): 1,
+        ('Moments/Timeline/TripsScreen.swift', 'count'): 1,
+        ('MomentsPhone/Chapters/ChapterCardContextPreview.swift', 'card.photoCount'): 1,
+        ('MomentsPhone/Chapters/ChapterCardRow.swift', 'card.photoCount'): 1,
+        ('MomentsPhone/Chapters/ChapterCardRow.swift', 'displayedPhotoCount'): 1,
+        ('MomentsPhone/Chapters/PhoneFootprintsMapView.swift', 'chapter.photoCount'): 1,
+        ('MomentsPhone/Chapters/PhoneFootprintsMapView.swift', 'country.photoCount'): 1,
+        ('MomentsPhone/Chapters/PhoneFootprintsMapView.swift', 'pin.photoCount'): 1,
+        ('MomentsPhone/Moments/MomentsCalendarView.swift', 'cell.photoCount'): 1,
+        ('MomentsPhone/Moments/MomentsCalendarView.swift', 'day.photoCount'): 1,
+        ('MomentsPhone/Moments/MomentsCalendarView.swift', 'month.photoCount'): 1,
+        ('MomentsPhone/Moments/MomentsCalendarView.swift', 'yearSummary.photoCount'): 1,
+        ('MomentsPhone/Settings/PhoneShareChaptersPickerView.swift', 'card.photoCount'): 1,
+        ('MomentsPhone/Settings/PhoneSharingManageView.swift', 'card.photoCount'): 1,
+        ('MomentsShareExtension/ShareExtensionView.swift', 'shownCount'): 1,
+    }),
+    'All photos (%@)': (['Localizable'], {
+        ('Moments/Export/MemoryBookSheet.swift', 'counts.all'): 1,
+        ('MomentsPhone/Export/PhoneChapterBookSheet.swift', 'allCount'): 2,
+        ('MomentsPhone/Recent/RecentComponents.swift', 'group.totalCount'): 1,
+    }),
+    'Only photos with memories (%@)': (['Localizable'], {
+        ('Moments/Export/MemoryBookSheet.swift', 'counts.withMemories'): 1,
+        ('MomentsPhone/Export/PhoneChapterBookSheet.swift', 'withMemories'): 2,
+    }),
+    '%@ photos landed here — add it to your footprints?': (['MainWindow', 'Recent'], {
+        ('Moments/Map/MacWishlistPanel.swift', 'prompt.photoCount'): 1,
+        ('MomentsPhone/Chapters/PhoneWishlistSheet.swift', 'prompt.photoCount'): 1,
+    }),
+    '%@ circles': (['Recent'], {
+        ('MomentsPhone/Design/RecipientSendControl.swift', 'options.count'): 2,
+    }),
+    '%@ members': (['Recent'], {
+        ('MomentsPhone/Recent/CircleManageSheet.swift', 'circle.memberCount'): 1,
+    }),
+    '%@ places to visit': (['Recent'], {
+        ('MomentsPhone/Chapters/PhoneFootprintsMapView.swift', 'count'): 1,
+    }),
+    '%@ selected': (['Recent'], {
+        ('MomentsPhone/Recent/RecipientPickerSheet.swift', 'state.selectedSharedOptions.count'): 1,
+    }),
+    'Keep only the %@ loaded photos': (['Recent'], {
+        ('MomentsShareExtension/ShareExtensionView.swift', 'count'): 1,
+    }),
+    'Send only the %@ loaded photos': (['Recent'], {
+        ('MomentsShareExtension/ShareExtensionView.swift', 'count'): 1,
+    }),
+    'Undo within %@ s to stop notifications': (['Recent'], {
+        ('MomentsPhone/Design/UndoSendBanner.swift', 'seconds'): 1,
+    }),
+}
+# Names of the widget and share extension bundles. They are the app's own
+# names, the same in every language; any other value fails.
+BUNDLE_NAMES = {
+    ('Config/en.lproj/MomentsMacWidgets-InfoPlist.strings', 'CFBundleName'): {'MomentsMacWidgets'},
+    ('Config/en.lproj/MomentsPhoneWidgets-InfoPlist.strings', 'CFBundleDisplayName'): {'Moments', 'Moments 测试'},
+    ('Config/en.lproj/MomentsPhoneWidgets-InfoPlist.strings', 'CFBundleName'): {'MomentsPhoneWidgets'},
+    # Shown in the share sheet: "Moments" in a release, "Moments 测试" in a test build.
+    ('Config/en.lproj/MomentsShareExtension-InfoPlist.strings', 'CFBundleDisplayName'): {'Moments', 'Moments 测试'},
+    ('Config/en.lproj/MomentsShareExtension-InfoPlist.strings', 'CFBundleName'): {'MomentsShareExtension'},
+}
+
+
+def places_using(key, sources):
+    """Where, and how often, the code writes `key` with a value for its `%@`."""
+    before, after = key.split('%@')
+    start = f'"{before}\\('
+    found = Counter()
+    for path in sorted(sources.rglob('*.swift')):
+        text = path.read_text(encoding='utf-8')
+        if f'"{key}"' in text:
+            found[path.relative_to(sources).as_posix(), '%@'] += 1
+        at = text.find(start)
+        while at >= 0:
+            end, depth = at + len(start), 1
+            while end < len(text) and text[end] != '\n' and depth:
+                depth += {'(': 1, ')': -1}.get(text[end], 0)
+                end += 1
+            # `defaultValue:` belongs to a key of its own.
+            if not depth and text.startswith(f'{after}"', end) and not text[:at].rstrip().endswith('defaultValue:'):
+                found[path.relative_to(sources).as_posix(), text[at + len(start):end - 1]] += 1
+            at = text.find(start, at + 1)
+    return found
+
+
+def used_only_where_read(key, sources):
+    """Whether the uses of `key` are exactly the listed ones."""
+    return places_using(key, sources) == NUMBER_KEYS[key][1]
+
+
+def string_units(node):
+    """Every text of one language of a catalog entry, plural forms included."""
+    if 'stringUnit' in node:
+        yield node['stringUnit']
+    for forms in node.get('variations', {}).values():
+        for form in forms.values():
+            yield from string_units(form)
+
+
+def number_form_translated(catalog, key, language):
+    """Whether `catalog` has the `%lld` form of `key` in `language`."""
+    if not catalog.is_file():
+        return False
+    entry = json.loads(catalog.read_text(encoding='utf-8'))['strings'].get(key.replace('%@', '%lld'), {})
+    units = list(string_units(entry.get('localizations', {}).get(language, {})))
+    return bool(units) and all(u.get('state') == 'translated' and u.get('value', '').strip() for u in units)
+
+
+def is_export_fault(unit, language, macos):
+    """Whether Xcode reports a gap that no reader meets."""
+    file, key = unit['file'], unit['id']
+    if unit['source'] in BUNDLE_NAMES.get((file, key), ()):
+        return True
+    if key not in NUMBER_KEYS or unit['source'] != key:
+        return False
+    catalogs, _ = NUMBER_KEYS[key]
+    return (
+        file in {f'{CATALOGS}{name}.xcstrings' for name in catalogs}
+        and number_form_translated(macos / file, key, language)
+        and used_only_where_read(key, macos / 'Sources')
+    )
 
 
 def missing_units(xliff):
@@ -80,7 +227,10 @@ def main():
             print(f'::error::no {language} export in {export}')
             return 1
         for unit in missing_units(xliffs[0]):
-            entry = problems.setdefault(unit['id'], {**unit, 'languages': []})
+            if is_export_fault(unit, language, root / 'macos'):
+                continue
+            # By file too: the same key can be missing in several of them.
+            entry = problems.setdefault((unit['file'], unit['id']), {**unit, 'languages': []})
             entry['languages'].append(language)
     if not problems:
         print('Every string has de and zh-Hans translations.')
