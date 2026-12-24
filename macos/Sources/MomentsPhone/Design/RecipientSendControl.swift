@@ -61,7 +61,7 @@ struct RecipientSendTapGate: Equatable, Sendable {
 /// moment ago, and the words saved here then reach the other person.
 enum KeepWordsCopy {
     static func pill(_ audience: WordsAudience, saysOnlyMe: Bool = PhotoAudience.saysOnlyMe) -> String {
-        promisesPrivacy(audience, saysOnlyMe) ? String(localized: "Only me", table: "Recent") : String(localized: "Just here", table: "Recent")
+        promisesPrivacy(audience, saysOnlyMe) ? String(localized: "Only me", table: "Recent") : String(localized: "Not in Daily", table: "Recent")
     }
 
     /// The picker's row and button, and the checkmark's VoiceOver label.
@@ -89,7 +89,7 @@ enum KeepWordsCopy {
 }
 
 /// Top-right iOS 26 Liquid Glass quick-send control on `WritingPage`:
-/// left recipient avatar pill (or up to 2 removable auto-preselect chips / `Only me` or `Just here`)
+/// left recipient avatar pill (or up to 2 removable auto-preselect chips / `Only me` or `Not in Daily`)
 /// paired with a 44×44 pt `.prominent` terracotta circle (`paperplane.fill` → `checkmark`).
 struct RecipientSendControl: View {
     let mode: RecipientSendControlMode
@@ -121,8 +121,10 @@ struct RecipientSendControl: View {
                     if KeepWordsCopy.promisesPrivacy(audience) {
                         Image(systemName: "lock.fill").font(.caption.weight(.semibold)).accessibilityHidden(true)
                     }
-                    Text(verbatim: KeepWordsCopy.pill(audience)).lineLimit(1)
+                    // Cut off, "Not in …" would say something else: the words shrink a little instead.
+                    Text(verbatim: KeepWordsCopy.pill(audience)).lineLimit(1).minimumScaleFactor(0.6)
                 }
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
             .accessibilityLabel(Text(verbatim: KeepWordsCopy.pill(audience)))
             .accessibilityHint(Text("Choose recipients", tableName: "Recent"))
