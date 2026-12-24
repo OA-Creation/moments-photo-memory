@@ -39,6 +39,11 @@ public struct StoredVerdict: Codable, Equatable, Sendable {
     /// The model was asked and gave no answer: this is the rules' verdict,
     /// and the chapter is asked again (12-05 review, item 7).
     public var modelMiss: ModelMiss?
+    /// A digest of the words that went along (``ChapterWords``); nil when
+    /// none did, or before words went along at all.
+    public var wordsKey: String?
+    /// When it was last asked again only because its words had changed.
+    public var wordsAskedAt: Date?
 
     public init(verdict: ChapterVerdict, signature: String, judgedAt: Date) {
         self.verdict = verdict
@@ -46,7 +51,7 @@ public struct StoredVerdict: Codable, Equatable, Sendable {
         self.judgedAt = judgedAt
     }
 
-    private enum CodingKeys: String, CodingKey { case verdict, signature, judgedAt, checkClosedAt, deferredAt, asksFirst, modelMiss }
+    private enum CodingKeys: String, CodingKey { case verdict, signature, judgedAt, checkClosedAt, deferredAt, asksFirst, modelMiss, wordsKey, wordsAskedAt }
 
     /// An entry written before a field existed reads with that field unset.
     public init(from decoder: Decoder) throws {
@@ -60,6 +65,8 @@ public struct StoredVerdict: Codable, Equatable, Sendable {
         // A miss this version can't read (a newer kind of failure) leaves
         // the verdict as it is: it is asked again when its photos change.
         modelMiss = try? container.decodeIfPresent(ModelMiss.self, forKey: .modelMiss)
+        wordsKey = try? container.decodeIfPresent(String.self, forKey: .wordsKey)
+        wordsAskedAt = try? container.decodeIfPresent(Date.self, forKey: .wordsAskedAt)
     }
 }
 
@@ -189,6 +196,11 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
     public static let checkLifetime: TimeInterval = 5 * 24 * 60 * 60
     /// A question put off with "Later" comes back after this long.
     public static let deferLifetime: TimeInterval = 7 * 24 * 60 * 60
+    /// Chapters asked again only because their words changed: this many in a
+    /// day, and one chapter at most once in it. The first time words go
+    /// along, a whole library would otherwise be asked at once.
+    public static let wordsPerDay = 10
+    public static let wordsPause: TimeInterval = 24 * 60 * 60
 
     public var enabled: Bool = true
     public var askLevel: AskLevel = .balanced
@@ -241,6 +253,22 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
         guard let stored = verdicts[id] else { return true }
         if stored.verdict.source == .person { return false }
         return stored.signature != signature
+    }
+
+    /// Which of `chapters`, wanted most first, are asked again now because the
+    /// words that would go along (`key`, empty without any) changed since the
+    /// model judged them. Never one the person decided; one the model missed
+    /// is asked again for that anyway.
+    public func askedForWords(_ chapters: [(id: String, key: String)], now: Date) -> [String] {
+        func isRecent(_ stored: StoredVerdict) -> Bool {
+            guard let asked = stored.wordsAskedAt else { return false }
+            return abs(now.timeIntervalSince(asked)) < Self.wordsPause
+        }
+        let room = max(0, Self.wordsPerDay - verdicts.values.filter(isRecent).count)
+        return Array(chapters.filter { id, key in
+            guard let stored = verdicts[id], stored.verdict.source != .person, stored.modelMiss == nil else { return false }
+            return (stored.wordsKey ?? "") != key && !isRecent(stored)
+        }.map(\.id).prefix(room))
     }
 
     public func action(for id: String) -> JudgeAction? {
@@ -330,7 +358,10 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
     /// Keeps the judge's verdict for a chapter. `missed`: the model gave no
     /// answer, so this is the rules' verdict alone; `missedAt` when (a time
     /// a pass's misses share, so they are asked again together; `now`
-    /// otherwise); `heldUp` when the chapter wasn't asked itself.
+    /// otherwise); `heldUp` when the chapter wasn't asked itself. `wordsKey`:
+    /// the digest of the words the model read, empty without any; nil when it
+    /// gave no answer or none was asked. `forWords`: asked again only because
+    /// they changed, so a chapter already there never leaves without a question.
     public mutating func record(
         _ verdict: ChapterVerdict,
         for id: String,
@@ -338,17 +369,21 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
         now: Date,
         missed: AIFailure? = nil,
         missedAt: Date? = nil,
-        heldUp: Bool = false
+        heldUp: Bool = false,
+        wordsKey: String? = nil,
+        forWords: Bool = false
     ) {
         guard let kind = verdict.kind.normalized else { return }
         var verdict = verdict
         verdict.kind = kind
         verdict.alternatives = verdict.alternatives.compactMap(\.normalized).filter { $0 != kind }
         let earlier = verdicts[id]
-        let asksFirst = earlier?.asksFirst ?? false
+        let asksFirst = (earlier?.asksFirst ?? false) || (forWords && kind == .daily && earlier?.verdict.kind != .daily)
         if asksFirst, kind == .daily { verdict.confidence = min(verdict.confidence, .low) }
         var stored = StoredVerdict(verdict: verdict, signature: signature, judgedAt: now)
         stored.asksFirst = asksFirst
+        stored.wordsKey = wordsKey ?? earlier?.wordsKey
+        stored.wordsAskedAt = earlier?.wordsAskedAt
         // The same answer again: "Later" and the closed check still hold,
         // and the check keeps its age while it is the same check.
         if let earlier, earlier.verdict.source != .person, earlier.verdict.kind == kind {
@@ -362,6 +397,12 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
             stored.modelMiss = ModelMiss(missed, at: missedAt ?? now, count: before + 1, heldUp: heldUp)
         }
         verdicts[id] = stored
+    }
+
+    /// The model is asked about these chapters again because of their words,
+    /// whether or not it answers: a failure keeps the verdict there is.
+    public mutating func noteAskedForWords(_ ids: [String], now: Date) {
+        for id in ids { verdicts[id]?.wordsAskedAt = now }
     }
 
     /// The person decided the chapter: the kind is theirs from now on, and
