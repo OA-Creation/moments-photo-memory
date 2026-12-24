@@ -47,7 +47,7 @@ enum CloudSyncEngineError: Error, Equatable, Sendable {
     case invalidCircleZoneName(String)
 }
 
-private struct DirectReadApplyRetry: Error {}
+struct DirectReadApplyRetry: Error {}
 
 #if DEBUG
 /// Headless fake `CKSyncEngine` + `CKDatabase` boundary for end-to-end
@@ -226,8 +226,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         /// so repeated zone-gone errors never emit duplicate `onShareEnded` callbacks.
         var didEndShare = false
         let directReadToken: ZoneChangeTokenFile
-        /// See ``CloudSyncEngine/forgetTokenAfterAMiss(_:)``.
-        var readMissedARecord = false
         var directReadGate = ZoneDirectReadGate()
         var troubles = SyncTroubleState()
         var status = Status()
@@ -543,7 +541,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var onDemandOwnZoneCreatedInPass = false
     private var inSyncNowPass = false
     private var startedFromSavedState = false
-    private var engineFetching = false
+    private(set) var engineFetching = false
     private(set) var sentBatches = 0
     /// The engine's own context, so the app can tell its saves (fetched
     /// changes) from the person's edits.
@@ -888,7 +886,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         zoneIDByKind[kind].flatMap { slotsByZoneID[$0] }
     }
 
-    private func slot(space: SyncSpace) -> ZoneSlot? {
+    func slot(space: SyncSpace) -> ZoneSlot? {
         switch space {
         case .shared:
             return slot(kind: .partnerShared)
@@ -3631,7 +3629,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Every fetched change goes through here, whether the engine fetched
     /// it or ``readZoneDirectly()`` read it.
     @discardableResult
-    private func applyFetched(
+    func applyFetched(
         modifications: [CKRecord],
         deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)],
         explicitDeletions: Bool = true
@@ -4071,7 +4069,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return engine != nil
     }
 
-    private var hasActiveEngineForLiveDirectRead: Bool {
+    var hasActiveEngineForLiveDirectRead: Bool {
         #if DEBUG
         if testFakeEngineActive, testFakeSyncBackend != nil { return !forgotten }
         #endif
@@ -4082,7 +4080,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         hasActiveEngineForDirectRead && !engineFetching
     }
 
-    private func isSameDirectReadEngine(
+    func isSameDirectReadEngine(
         engineAtStart: CKSyncEngine?,
         generationAtStart: UInt64
     ) -> Bool {
@@ -4390,9 +4388,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    private func finishIncrementalRead(for slot: ZoneSlot, applied: Bool, pages: Int) {
+    func finishIncrementalRead(for slot: ZoneSlot, applied: Bool, pages: Int) {
         slot.coordinator.zoneIsComplete = true
-        if !slot.readMissedARecord { noteZoneRead(slot, unread: slot.coordinator.unreadPhotos) }
+        noteZoneRead(slot, missed: missedRecords(of: slot))
         zoneReadToTheEnd(for: slot, fromStart: false)
         let isFirstRead: Bool = slot.noteReadSinceStart()
         slot.troubles.ended(.fetch)
@@ -4428,7 +4426,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var applied = false
         var pages = 0
         let wasComplete = slot.coordinator.zoneIsComplete
-        slot.readMissedARecord = false
         do {
             while true {
                 let batches = (fetchedBatches, sentBatches)
@@ -4450,7 +4447,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 let durableApply = try applyDirectReadPage(
                     in: slot,
-                    missedARecord: page.missedARecord,
+                    missed: page.missed,
                     modifications: page.modifications,
                     deletions: deletions,
                     saveToken: { try slot.directReadToken.save(page.token) }
@@ -4463,7 +4460,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 token = page.token
                 if !page.moreComing {
-                    finishIncrementalRead(for: slot, applied: applied, pages: pages)
+                    guard let found = try await readMissedRecords(of: slot) else { break }
+                    finishIncrementalRead(for: slot, applied: applied || found, pages: pages)
                     fetchEnded = true
                     return nil
                 }
@@ -4485,7 +4483,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// exercise this production unit without a live CKDatabase.
     private func applyDirectReadPage(
         in slot: ZoneSlot,
-        missedARecord: Bool,
+        missed: Set<String>,
         modifications: [CKRecord],
         deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)],
         saveToken: () throws -> Void
@@ -4493,8 +4491,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if !modifications.isEmpty || !deletions.isEmpty {
             guard applyFetched(modifications: modifications, deletions: deletions) else { return false }
         }
-        if missedARecord { forgetTokenAfterAMiss(slot) }
-        if !slot.readMissedARecord { try saveToken() }
+        // Before the token moves past them.
+        let brought = Set(modifications.map(\.recordID.recordName) + deletions.map(\.id.recordName))
+        try setMissedRecords(missedRecords(of: slot)?.subtracting(brought).union(missed), of: slot)
+        try saveToken()
         return true
     }
 
@@ -4676,8 +4676,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         didApplyChanges: Bool = false
     ) -> Bool {
         let formatsComplete = drainedAllPages && missing == 0
-        // A record that could not be read may be a move made elsewhere.
-        if libraryMissing > 0 { forgetTokenAfterAMiss(slot) }
         if drainedAllPages, !libraryOwesASave { noteZoneRead(slot, unread: libraryMissing == 0 ? [] : unreadPhotos) }
         let zoneListingComplete = formatsComplete && libraryMissing == 0 && !libraryOwesASave && slot.formats?.needsUpdate != true
         var clearedInitialFetch = false
@@ -4838,11 +4836,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 guard isSameDirectReadEngine(engineAtStart: engineAtStart, generationAtStart: generationAtStart),
                       hasActiveEngineForLiveDirectRead, slotsByZoneID[slot.zoneID] === slot else { return nil }
             }
+            let missedNames = present.subtracting(listedNames).union(failedNames)
+            if !libraryOwesASave { try setMissedRecords(missedNames, of: slot) }
             zoneListingComplete = completeDirectReadTokenListing(
                 for: slot,
                 missing: missing,
                 libraryMissing: libraryMissing,
-                unreadPhotos: Self.unreadPhotos(behind: present.subtracting(listedNames).union(failedNames), in: slot),
+                unreadPhotos: Self.unreadPhotos(behind: missedNames, in: slot),
                 drainedAllPages: token != nil || drainedFakePages,
                 didApplyChanges: didApplyChanges
             )
@@ -4930,8 +4930,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     // MARK: Sync format and device list
 
     private func engineFetchedTheZone(for slot: ZoneSlot) {
-        // Not a completed read of the own zone: the engine does not tell of a
-        // record it could not fetch. The app's own read does.
+        // Not a completed read: the engine does not tell what it missed.
         guard slot.engineReadTheZone else { return }
         zoneReadToTheEnd(for: slot, fromStart: !startedFromSavedState && !slot.fetchedSinceStart)
     }
@@ -5464,16 +5463,15 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func testApplyDirectReadPage(
         zoneID: CKRecordZone.ID,
         modifications: [CKRecord],
-        missedARecord: Bool = false,
+        missed: Set<String> = [],
         tokenData: Data
     ) -> Bool {
         guard let slot = slotsByZoneID[zoneID] else { return false }
-        slot.readMissedARecord = false
         let tokenFile = slot.directReadToken.url
         do {
             return try applyDirectReadPage(
                 in: slot,
-                missedARecord: missedARecord,
+                missed: missed,
                 modifications: modifications,
                 deletions: [],
                 saveToken: {

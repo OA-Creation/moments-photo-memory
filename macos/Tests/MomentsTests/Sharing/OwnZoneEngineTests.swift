@@ -3967,12 +3967,15 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
 
     func fetchRecords(ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
         try await pointReadHook.withLock { $0 }?()
+        let hidden = unreadable.withLock { $0 }
         return state.withLock { s in
             s.recordLookups += ids.count
             if s.omitPointReads { return [:] }
             var results: [CKRecord.ID: Result<CKRecord, Error>] = [:]
             for id in ids {
-                if let error = nextRecordError.withLock({ value in defer { value = nil }; return value }) {
+                if hidden.contains(id) {
+                    results[id] = .failure(CKError(.serviceUnavailable))
+                } else if let error = nextRecordError.withLock({ value in defer { value = nil }; return value }) {
                     results[id] = .failure(error)
                 } else if let record = s.recordsByID[id] {
                     results[id] = .success(record)

@@ -224,9 +224,8 @@ final class OwnZonePlaceEngineTests: XCTestCase {
     }
 
     /// Another device made the photo private, and this one is told of the
-    /// change but cannot read it. Nothing counts as read then, also not what
-    /// CloudKit's engine fetches; from the next listing on only that photo
-    /// waits, until its record is read.
+    /// change but cannot read it. That photo waits until its record is read,
+    /// also over a restart, and nothing else does.
     func testAMoveThatAReadMissedHoldsThePhotoUntilItIsRead() async throws {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
         let engine = try await settledEngine(fake)
@@ -250,35 +249,41 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         }
         fake.unreadable.withLock { $0 = [old.recordID] }
 
+        // The app's own order without a push: a page, then what was missed.
+        func read(_ page: UInt8, missed: Set<String> = []) async throws {
+            let applied = await engine.testApplyDirectReadPage(zoneID: ownZone, modifications: [], missed: missed, tokenData: Data([page]))
+            XCTAssertTrue(applied)
+            try await engine.testEndIncrementalRead(for: .own)
+        }
         let before = own.completedReads
-        let first = await engine.testApplyDirectReadPage(zoneID: ownZone, modifications: [], tokenData: Data([1]))
-        XCTAssertTrue(first)
-        let missed = await engine.testApplyDirectReadPage(zoneID: ownZone, modifications: [], missedARecord: true, tokenData: Data([2]))
-        XCTAssertTrue(missed)
-        let token = await engine.testDirectReadTokenData(forZoneID: ownZone)
-        XCTAssertNil(token, "the next read, also after a restart, lists the whole zone")
-        await engine.testFinishEmptyIncrementalRead(forZoneID: ownZone)
+        try await read(1, missed: [name])
+        XCTAssertEqual(own.completedReads, before + 1, "one broken record does not stop the rest")
+        XCTAssertEqual(own.unreadPhotos, [photo])
+        try await read(2)
+        XCTAssertEqual(own.unreadPhotos, [photo], "a read that brought nothing new lets nothing go")
         await engine.testSimulateEngineFetchedZone(forZoneID: ownZone)
-        XCTAssertEqual(own.completedReads, before)
+        XCTAssertEqual(own.completedReads, before + 2, "CloudKit's engine does not tell what it missed")
 
         try write("private words", at: 60)
         for _ in 0..<3 { await pass(engine) }
-        XCTAssertGreaterThan(own.completedReads, before, "one broken record does not stop the rest")
-        XCTAssertEqual(own.unreadPhotos, [photo])
-        await engine.testSimulateEngineFetchedZone(forZoneID: ownZone)
-        await engine.testFinishEmptyIncrementalRead(forZoneID: ownZone)
-        XCTAssertEqual(own.unreadPhotos, [photo], "a read that brought nothing new lets nothing go")
-        await pass(engine)
         XCTAssertEqual(sharedWords(fake), ["first"])
+        await engine.stop()
+
+        // The token is past the record; what was missed is still known.
+        let again = try await makeEngine(fake)
+        let foundAgain = await again.testCoordinator(for: .own)
+        let ownAgain = try XCTUnwrap(foundAgain)
+        try await again.testEndIncrementalRead(for: .own)
+        XCTAssertEqual(ownAgain.unreadPhotos, [photo])
 
         fake.unreadable.withLock { $0 = [] }
-        for _ in 0..<4 { await pass(engine) }
-        XCTAssertTrue(own.unreadPhotos.isEmpty)
+        try await again.testEndIncrementalRead(for: .own)
+        XCTAssertTrue(ownAgain.unreadPhotos.isEmpty)
+        let trips = try ModelContext(container).fetch(FetchDescriptor<MediaItem>()).map(\.tripID)
+        XCTAssertEqual(trips, ["t-private"], "read by name")
+        for _ in 0..<4 { await pass(again) }
         XCTAssertFalse(sharedWords(fake).contains("private words"))
-        let context = ModelContext(container)
-        let trips = try context.fetch(FetchDescriptor<MediaItem>()).map(\.tripID)
-        XCTAssertEqual(trips, ["t-private"])
-        await engine.stop()
+        await again.stop()
     }
 
     /// Words that can never be read stop nothing. The choice of what is
