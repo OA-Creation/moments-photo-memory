@@ -61,6 +61,30 @@ final class ExportUITests: PhoneUITestCase {
         expect("phone.chapterBook.close", "Chapter book close button should exist").tap()
     }
 
+    /// 3 January of this chapter has a second photo that is not in the book.
+    func testSwappingAPhotoChangesTheOpenPage() {
+        launch(open: "chapter/journeyA")
+        expect("chapter.more", "Chapter read top bar should show More menu").tap()
+        expect("chapter.more.memoryBook", "Chapter More menu should include Make Memory Book PDF").tap()
+        expect("phone.album.spread.2", "The strip should show 3 January").tap()
+        let pages = app.buttons.matching(identifier: "phone.album.page")
+        waitUntil("The book should turn to 3 January") { pages.allElementsBoundByIndex.contains { $0.isHittable } }
+        pages.allElementsBoundByIndex.last { $0.isHittable }?.tap()
+        _ = expect("phone.album.editedPage", "Tapping a page should open it")
+
+        let photo = app.buttons.matching(identifier: "phone.album.swap").firstMatch
+        for _ in 0..<4 where !(photo.exists && photo.isHittable) { app.swipeUp() }
+        XCTAssertTrue(photo.exists, "The page should offer its photo for swapping")
+        let before = photo.label
+        photo.tap()
+        expect("phone.album.candidate", "The day's other photo should be offered").tap()
+        waitUntil("The open page should show the other photo") { photo.exists && photo.label != before }
+        let restore = reach("phone.album.restore")
+        waitUntil("A changed page can be put back") { restore.isEnabled }
+        restore.tap()
+        waitUntil("The page should have its own photo again") { photo.exists && photo.label == before }
+    }
+
     /// Turns the pages, opens one, changes it and puts it back.
     private func lookThroughBook() {
         let name = expect("phone.album.spreadName", "The book should name the pages in view")
@@ -83,7 +107,12 @@ final class ExportUITests: PhoneUITestCase {
         _ = expect("phone.album.editedPage", "Tapping a page should open it")
         XCTAssertFalse(expect("phone.album.restore", "The page should offer its automatic layout").isEnabled)
         let layout = app.buttons["phone.album.layout.1"]
-        if layout.exists { layout.tap() } else { reach("phone.album.wordless").tap() }
+        if layout.exists {
+            layout.tap()
+            waitUntil("The open page should be drawn in the layout picked") { layout.isSelected }
+        } else {
+            reach("phone.album.wordless").tap()
+        }
         let restore = reach("phone.album.restore")
         waitUntil("A changed page can be put back") { restore.isEnabled }
         restore.tap()
