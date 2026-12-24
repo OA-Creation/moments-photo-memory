@@ -152,6 +152,43 @@ final class MacNotificationReplyTests: XCTestCase {
         XCTAssertFalse(sharing.knowsSharedChapters)
     }
 
+    /// The pass that would bring the memory fails: that does not make it gone.
+    func testAnAnswerWaitsForItsMemoryWhenThePassFails() async throws {
+        let container = try XCTUnwrap(container)
+        let sharing = SharingController()
+        sharing.configureForPrivateChapterNameTests(container: container, isOwner: false, syncedSharedTripIDs: ["trip"])
+        let replies = try makeReplies()
+        replies.sharing = { sharing }
+        replies.share = { MacNotificationReplies.readShare(sharing) }
+        sharing.testSetSharedZone(photoIDs: [], hasRead: false)
+        sharing.testEndPass()
+        await replies.answer("Lovely", to: .memory(id: "later"), notification: "n")?.value
+        XCTAssertEqual(replies.inbox?.all().map(\.state), [.waiting])
+
+        // Read earlier in this launch; the pass that brought the notification
+        // broke off, in this zone or in a circle.
+        sharing.testSetSharedZone(photoIDs: [], hasRead: true, readAt: Date().addingTimeInterval(-60))
+        await replies.lookAgain()
+        XCTAssertEqual(replies.inbox?.all().map(\.state), [.waiting])
+        XCTAssertNil(replies.unsent.shown)
+
+        let photo = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<MediaItem>()).first)
+        photo.ownerAccountID = "partner"
+        container.mainContext.insert(Memory(id: "later", text: "Hi", author: .partner, authorAccountID: "partner", mediaItem: photo))
+        try container.mainContext.save()
+        await replies.lookAgain()
+        await replies.lookAgain()
+        XCTAssertEqual(try comments().map(\.text), ["Lovely"])
+
+        await replies.answer("Too late", to: .memory(id: "gone"), notification: "m")?.value
+        XCTAssertEqual(replies.inbox?.all().last?.state, .waiting)
+        // The next launch reads everything.
+        sharing.testSetSharedZone(photoIDs: [], hasRead: true)
+        await replies.lookAgain()
+        XCTAssertEqual(replies.inbox?.all().last?.state, .undeliverable(.targetGone))
+        XCTAssertEqual(replies.unsent.shown?.text, "Too late")
+    }
+
     /// An answer that launches the app: whether the photo is still shared is
     /// known only a moment later.
     func testAnAnswerWaitsToHearThatSharingEndedAndKeepsItsWords() async throws {
