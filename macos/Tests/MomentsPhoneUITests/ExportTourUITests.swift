@@ -33,7 +33,6 @@ final class ExportTourUITests: PhoneTourCase {
             if let book = find("chapter.more.memoryBook", timeout: 5) {
                 book.tap()
                 shot("03", "做成回忆册 PDF", when: "phone.chapterBook.preview", else: "打开篇章回忆册弹窗后没有预览")
-                shotAlbumPage()
                 find("phone.chapterBook.close", timeout: 3)?.tap()
             } else {
                 missing("03", "做成回忆册 PDF", "篇章更多菜单里没有做成回忆册 PDF")
@@ -43,6 +42,8 @@ final class ExportTourUITests: PhoneTourCase {
             missing("03", "做成回忆册 PDF", "篇章顶栏没有更多按钮")
         }
 
+        shotAlbumPage()
+
         if app.state != .notRunning { app.terminate() }
         launch(language: language, more: ["-MomentsPhoneYearRecapPDF"])
         shot("04", "存成年度回忆册 PDF", when: "phone.yearPDF.preview", else: "打开年度回忆册弹窗后没有预览")
@@ -50,11 +51,15 @@ final class ExportTourUITests: PhoneTourCase {
     }
 
     /// One page of the book being changed, and the photos it can be given.
+    /// In this chapter the first spread is a day with a second photo that is
+    /// not in the book, so there is one to swap in.
     private func shotAlbumPage() {
-        find("phone.album.spread.2", timeout: 5)?.tap()
-        let page = app.buttons.matching(identifier: "phone.album.page").allElementsBoundByIndex.first { $0.isHittable }
-        guard let page else {
-            missing("05", "回忆册改一页", "翻到第 3 个跨页，没有能点的页")
+        relaunch(open: "chapter/journeyA")
+        find("chapter.more", timeout: 5)?.tap()
+        find("chapter.more.memoryBook", timeout: 5)?.tap()
+        find("phone.album.spread.1")?.tap()
+        guard let page = pageInView() else {
+            missing("05", "回忆册改一页", "翻到第 2 个跨页，没有能点的页")
             missing("06", "回忆册换照片", "没有打开能改的页")
             return
         }
@@ -63,11 +68,20 @@ final class ExportTourUITests: PhoneTourCase {
         if let photo = find("phone.album.swap", timeout: 5) {
             photo.tap()
             shot("06", "回忆册换照片", when: "phone.album.candidate", else: "点照片后没有可换的照片")
-            app.navigationBars.buttons.firstMatch.tap()
         } else {
             missing("06", "回忆册换照片", "这一页没有可换的照片")
         }
-        _ = find("phone.album.editedPage", timeout: 3)
-        app.navigationBars.buttons.firstMatch.tap()
+    }
+
+    /// The right page of the spread in view, once the book has turned to it.
+    /// The cover and the map are no buttons.
+    private func pageInView() -> XCUIElement? {
+        let pages = app.buttons.matching(identifier: "phone.album.page")
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let page = pages.allElementsBoundByIndex.last(where: { $0.isHittable }) { return page }
+            settle(0.3)
+        } while Date() < deadline
+        return nil
     }
 }
