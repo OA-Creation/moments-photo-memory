@@ -125,8 +125,12 @@ final class SharingController {
     private(set) var ownSync = CloudSyncEngine.Status()
     /// Per engine, which shared zones it has read since launch.
     private var zoneReads: [ObjectIdentifier: SharedZoneReads] = [:]
+    private var wholeReadDates = WholeReadDates<ObjectIdentifier, CKRecordZone.ID>()
+    /// When it turned out that there is no zone to start an engine for.
+    private var nothingToSyncSince: Date?
     #if DEBUG
     private var testHasReadSharedZones: Bool?
+    private var testSharedZonesReadAt: Date?
     #endif
     private(set) var ownPreviewTransport: OwnPreviewTransport?
     /// True when this account is signed in and own-zone sync is active (even
@@ -263,6 +267,7 @@ final class SharingController {
         didSet {
             // A new engine can get the address of one that is gone.
             zoneReads = zoneReads.filter { engineContextIDs.contains($0.key) }
+            wholeReadDates.keep(engineContextIDs)
             let ids = engineContextIDs
             ownerScopeClock.withLock { $0.engineContexts = ids }
         }
@@ -1824,6 +1829,27 @@ final class SharingController {
     /// See ``SyncStateStore/sharesInAnotherAccount(root:accountID:fileManager:)``.
     private var sharesInAnotherAccount = false
 
+    /// Whether what this library lacks was in no shared zone after `date`:
+    /// the shared zone and every circle were read to the end since then. Only
+    /// the first whole read of a launch counts. A later one can break off half
+    /// way, and `sync.lastSync` is set by a failed fetch and by a send too, so
+    /// an app that was already running says no until its next launch.
+    func hasReadSharedZones(since date: Date) -> Bool {
+        guard !sync.isInitialFetch, !sync.catchingUp, !sync.needsUpdate, sync.trouble == nil,
+              let read = sharedZonesReadAt else { return false }
+        return read > date
+    }
+
+    /// When all of it was here; nil while something was not read yet. With
+    /// nothing shared at all there is nothing to read.
+    private var sharedZonesReadAt: Date? {
+        #if DEBUG
+        if let testSharedZonesReadAt { return testSharedZonesReadAt }
+        #endif
+        let running: [CloudSyncEngine] = [privateEngine, sharedEngine].compactMap { $0 }
+        return running.isEmpty ? nothingToSyncSince : wholeReadDates.readAt(running: running.map(\.contextID))
+    }
+
     /// The shared zone and the circles of each running engine have each been
     /// read to the end once since launch; a send alone does not count.
     private var hasReadSharedZones: Bool {
@@ -1837,7 +1863,9 @@ final class SharingController {
     private func noteZoneReads(of engine: CloudSyncEngine) async {
         let reads: SharedZoneReads = await engine.sharedZoneReads
         guard privateEngine === engine || sharedEngine === engine else { return }
-        if zoneReads[engine.contextID] != reads { zoneReads[engine.contextID] = reads }
+        guard zoneReads[engine.contextID] != reads else { return }
+        wholeReadDates.note(engine.contextID, wanted: reads.wanted, read: reads.read)
+        zoneReads[engine.contextID] = reads
     }
 
     func isShared(tripID: String) -> Bool {
@@ -3646,6 +3674,7 @@ final class SharingController {
         await syncOnDemandMediaStoreConfiguration(cloud: cloud)
 
         let enginesToStart = [newShared, newPrivate].compactMap { $0 }
+        nothingToSyncSince = enginesToStart.isEmpty ? Date() : nil
         guard !enginesToStart.isEmpty else { return }
 
         // Chain the first scheduled pass behind `start()` on every engine so
@@ -4726,11 +4755,15 @@ extension SharingController {
         syncedSharedTripIDs = ids
     }
     func testSetSharesInAnotherAccount(_ shares: Bool) { sharesInAnotherAccount = shares }
-    func testSetSharedZone(photoIDs: Set<String>?, hasRead: Bool, catchingUp: Bool = false) {
+    func testSetSharedZone(photoIDs: Set<String>?, hasRead: Bool, catchingUp: Bool = false, readAt: Date = .distantFuture, trouble: SyncTrouble? = nil) {
         zoneMembership.withLock { $0[.shared] = photoIDs.map { Set($0.map { SyncRecordKey(.mediaItem, $0) }) } }
         testHasReadSharedZones = hasRead
+        testSharedZonesReadAt = hasRead ? readAt : .distantPast
         sync.catchingUp = catchingUp
+        sync.trouble = trouble
     }
+    /// What a pass leaves behind, also one that failed.
+    func testEndPass() { sync.lastSync = Date() }
     func testWirePartnerSharedHandlers() async {
         guard let shared = sharedEngine else { return }
         await shared.setZoneMembershipHandler { [weak self] space, keys in

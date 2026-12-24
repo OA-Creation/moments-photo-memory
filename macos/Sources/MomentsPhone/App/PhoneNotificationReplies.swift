@@ -138,16 +138,12 @@ extension PhoneSession {
         }
     }
 
-    /// The shared zone was read to its end since this launch.
-    private var hasReadZone: Bool {
-        guard let sync = sharing?.sync else { return false }
-        return sync.lastSync != nil && !sync.isInitialFetch && !sync.catchingUp
-    }
-
     /// What is missing may still be on its way into a library that fills.
-    private var missing: NotificationReplyInbox.Outcome {
-        guard sharing != nil else { return .targetGone }
-        return NotificationReplyReach.missingIsGone(share: replyShare, hasReadZone: hasReadZone) ? .targetGone : .notYet
+    private func missing(for reply: NotificationReply) -> NotificationReplyInbox.Outcome {
+        guard let sharing else { return .targetGone }
+        return NotificationReplyReach.missingIsGone(
+            share: replyShare, target: reply.target, hasReadZone: sharing.hasReadSharedZones(since: reply.writtenAt)
+        ) ? .targetGone : .notYet
     }
 
     func file(_ reply: NotificationReply) -> NotificationReplyInbox.Outcome {
@@ -184,10 +180,10 @@ extension PhoneSession {
             sharing?.notePhoneSave(saved: [SyncRecordKey(.comment, id)], deleted: [])
             return .filed
         }
-        guard let memory = try SyncModelCoding.find(Memory.self, #Predicate { $0.id == memoryID }, in: context) else { return missing }
-        if let parentID, try SyncModelCoding.find(Comment.self, #Predicate { $0.id == parentID }, in: context) == nil { return missing }
+        guard let memory = try SyncModelCoding.find(Memory.self, #Predicate { $0.id == memoryID }, in: context) else { return missing(for: reply) }
+        if let parentID, try SyncModelCoding.find(Comment.self, #Predicate { $0.id == parentID }, in: context) == nil { return missing(for: reply) }
         // The photo says whether the memory is still shared, and may come later.
-        guard let photo = memory.mediaItem else { return missing }
+        guard let photo = memory.mediaItem else { return missing(for: reply) }
         guard photo.deletedAt == nil, NotificationReplyReach.reaches(
             share: replyShare, isOwnPhoto: AuthorNames.isLocal(photo.ownerAccountID), chapterID: photo.trip?.id ?? photo.tripID
         ) else { return .targetGone }
@@ -211,7 +207,7 @@ extension PhoneSession {
             sharing?.notePhoneSave(saved: [SyncRecordKey(.dailyReply, id)], deleted: [])
             return .filed
         }
-        guard let moment = try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: context) else { return missing }
+        guard let moment = try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: context) else { return missing(for: reply) }
         let circleID: String = moment.circleID
         let isCouple: Bool = circleID.isEmpty || circleID == SyncModelCoding.coupleCircleID
         let circle: DailyCircle? = isCouple ? nil : try SyncModelCoding.find(DailyCircle.self, #Predicate { $0.id == circleID }, in: context)

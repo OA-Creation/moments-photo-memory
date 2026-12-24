@@ -181,6 +181,7 @@ final class MacNotificationReplies {
             _ = sharing.ownSync
             _ = sharing.phase
             _ = sharing.knowsSharedChapters
+            _ = sharing.hasReadSharedZones(since: .distantPast)
         } onChange: { [weak self] in
             Task { @MainActor in
                 // The step is still being written down when this is called.
@@ -221,11 +222,12 @@ final class MacNotificationReplies {
         }
     }
 
-    /// What is missing may still be on its way into this library.
-    private var missing: NotificationReplyInbox.Outcome {
-        let sync: CloudSyncEngine.Status? = sharing()?.sync
-        let hasReadZone: Bool = sync.map { $0.lastSync != nil && !$0.isInitialFetch && !$0.catchingUp } ?? false
-        return NotificationReplyReach.missingIsGone(share: share() ?? .unknown, hasReadZone: hasReadZone) ? .targetGone : .notYet
+    /// What is missing may still be on its way here; then the words wait.
+    private func missing(for reply: NotificationReply) -> NotificationReplyInbox.Outcome {
+        let hasReadZone: Bool = sharing()?.hasReadSharedZones(since: reply.writtenAt) ?? false
+        return NotificationReplyReach.missingIsGone(
+            share: share() ?? .unknown, target: reply.target, hasReadZone: hasReadZone
+        ) ? .targetGone : .notYet
     }
 
     /// Each try has a context of its own, so a save that fails leaves
@@ -251,9 +253,9 @@ final class MacNotificationReplies {
     ) throws -> NotificationReplyInbox.Outcome {
         let id: String = reply.id
         if try SyncModelCoding.find(Comment.self, #Predicate { $0.id == id }, in: context) != nil { return .filed }
-        guard let memory = try SyncModelCoding.find(Memory.self, #Predicate { $0.id == memoryID }, in: context) else { return missing }
-        if let parentID, try SyncModelCoding.find(Comment.self, #Predicate { $0.id == parentID }, in: context) == nil { return missing }
-        guard let photo = memory.mediaItem else { return missing }
+        guard let memory = try SyncModelCoding.find(Memory.self, #Predicate { $0.id == memoryID }, in: context) else { return missing(for: reply) }
+        if let parentID, try SyncModelCoding.find(Comment.self, #Predicate { $0.id == parentID }, in: context) == nil { return missing(for: reply) }
+        guard let photo = memory.mediaItem else { return missing(for: reply) }
         guard isReached(photo) else { return .targetGone }
         // Sealed since the notification came: it goes in once both have written.
         guard !BlindBoxVisibility.shouldMask(memory, among: photo.writtenMemories, surface: .detail) else { return .notYet }
@@ -276,7 +278,7 @@ final class MacNotificationReplies {
         guard DailyCirclesFlag.isEnabled else { return .notYet }
         let id: String = reply.id
         if try SyncModelCoding.find(DailyReply.self, #Predicate { $0.id == id }, in: context) != nil { return .filed }
-        guard let moment = try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: context) else { return missing }
+        guard let moment = try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: context) else { return missing(for: reply) }
         guard try isReached(moment, in: context) else { return .targetGone }
         context.insert(DailyReply(
             id: id, dailyMomentID: momentID, authorAccountID: MomentsAccount.localID,

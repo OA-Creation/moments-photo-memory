@@ -31,12 +31,14 @@ public enum NotificationReplyReach {
     }
 
     /// Whether something missing here is really gone. A new library is empty
-    /// before its first read, so only a zone read to its end since the
-    /// launch can say so; until then the words wait.
-    public static func missingIsGone(share: Share, hasReadZone: Bool) -> Bool {
+    /// before its first read, so only a zone read to its end since the words
+    /// were written can say so; until then they wait. A daily photo may be a
+    /// friend circle's, which goes on when the two people's share ends.
+    public static func missingIsGone(share: Share, target: NotificationReplyTarget, hasReadZone: Bool) -> Bool {
         switch share {
         case .unknown: false
-        case .ended: true
+        case .ended:
+            if case .dailyMoment = target { hasReadZone } else { true }
         case .chapters: hasReadZone
         }
     }
