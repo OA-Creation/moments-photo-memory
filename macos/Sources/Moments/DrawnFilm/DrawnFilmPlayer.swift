@@ -127,6 +127,16 @@ final class DrawnFilmPlayer {
         let before: Task<CGImage?, Never>? = lastPicture
         let task = Task { () -> CGImage? in
             _ = await before?.value
+            // A new shot is asked for as soon as it is known, which is before its code is read.
+            var isReadAgain = false
+            while reel != nil, !Task.isCancelled {
+                if readsUnderWay > 0 {
+                    try? await Task.sleep(for: .milliseconds(20))
+                } else if reel?.codes[id] == nil, !isReadAgain {
+                    isReadAgain = true
+                    await refresh()
+                } else { break }
+            }
             guard !Task.isCancelled, let segment = reel?.film.segments.first(where: { $0.id == id }), reel?.codes[id] != nil,
                   let jpeg = try? await stage.still(shot: id, at: segment.start + segment.seconds * 0.6, width: width, style: style) else { return nil }
             return await Task.detached { ImageDecoding.image(from: jpeg) }.value
