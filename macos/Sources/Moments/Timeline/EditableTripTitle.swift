@@ -107,6 +107,7 @@ enum TripRenaming {
         let before = [log.trip(trip)]
         trip.overrideName = value.isEmpty || value == trip.name ? nil : value
         trip.updatedAt = .now
+        if trip.overrideName != nil { trip.updatedBy = MomentsAccount.localID }
         context.saveOrReport()
         TripCorrectionRecorder.record(.rename, before: before, after: [log.trip(trip)])
         return true

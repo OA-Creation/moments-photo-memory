@@ -9818,6 +9818,28 @@
         }
       }
     },
+    "Drawing a chapter's film also sends scaled-down photos, the words you both wrote and who is in the photos; the page says so before “Start Drawing”." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn ein Kapitel als Film gezeichnet wird, werden auch verkleinerte Fotos, was ihr geschrieben habt und wer auf den Fotos ist gesendet; das steht dort, bevor du „Zeichnen starten“ wählst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drawing a chapter's film also sends scaled-down photos, the words you both wrote and who is in the photos; the page says so before “Start Drawing”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画篇章动画时，还会发缩小的照片、你们写的话和照片里是谁，点「开始画」以前会写清楚。"
+          }
+        }
+      }
+    },
     "Drawing a sample for “%@”" : {
       "localizations" : {
         "de" : {
@@ -17771,28 +17793,6 @@
         }
       }
     },
-    "Only the words you write, dates and place names are sent, never photos. Your words are never changed." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gesendet werden nur deine Worte, Daten und Ortsnamen, nie Fotos. Deine Worte werden nie verändert."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Only the words you write, dates and place names are sent, never photos. Your words are never changed."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "只发你写的字、日期和地名，不发照片。你写的字不会被改动。"
-          }
-        }
-      }
-    },
     "Only workdays" : {
       "localizations" : {
         "de" : {
@@ -18383,6 +18383,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已整理"
+          }
+        }
+      }
+    },
+    "Organizing a memory sends only the words you write, dates and place names, never photos. Drawing a chapter's film also sends scaled-down photos, the words you both wrote and who is in the photos; the page says so before “Start Drawing”. Your words are never changed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Ordnen einer Erinnerung werden nur deine Worte, Daten und Ortsnamen gesendet, nie Fotos. Wenn ein Kapitel als Film gezeichnet wird, werden auch verkleinerte Fotos, was ihr geschrieben habt und wer auf den Fotos ist gesendet; das steht dort, bevor du „Zeichnen starten“ wählst. Deine Worte werden nie verändert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Organizing a memory sends only the words you write, dates and place names, never photos. Drawing a chapter's film also sends scaled-down photos, the words you both wrote and who is in the photos; the page says so before “Start Drawing”. Your words are never changed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "整理回忆时，只发你写的字、日期和地名，不发照片。画篇章动画时，还会发缩小的照片、你们写的话和照片里是谁，点「开始画」以前会写清楚。你写的字不会被改动。"
           }
         }
       }

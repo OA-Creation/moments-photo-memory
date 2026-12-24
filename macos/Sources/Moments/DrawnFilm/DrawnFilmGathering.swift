@@ -157,7 +157,9 @@ enum DrawnFilmGathering {
     private static func typedTitle(of id: String, context: ModelContext) throws -> DrawnFilmSource.Words? {
         guard let trip = try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id })).first,
               let typed = trip.overrideName?.trimmingCharacters(in: .whitespacesAndNewlines), !typed.isEmpty else { return nil }
-        return DrawnFilmSource.Words(isOwn: AuthorNames.isLocal(trip.updatedBy), text: typed)
+        // One nobody signed may be the partner's, also long after sharing ended.
+        let isOwn: Bool = trip.updatedBy != nil && AuthorNames.isLocal(trip.updatedBy)
+        return DrawnFilmSource.Words(isOwn: isOwn, text: typed)
     }
 
     /// The town a place is in, by the name the import looked up: not the

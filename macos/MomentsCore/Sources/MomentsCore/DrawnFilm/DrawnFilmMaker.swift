@@ -42,6 +42,7 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
         var redrawing: String?
         /// Why it is being cancelled.
         var reason = DrawnFilmStop.byPerson
+        var allowance: DrawnFilmAllowance
     }
 
     /// The trial films took 357 to 397 seconds, before their second look.
@@ -55,8 +56,13 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
     @ObservationIgnored private var runs: [String: Run] = [:]
     /// The part whose redraw stopped, by chapter: nothing on disk is unfinished then.
     @ObservationIgnored private var redraws: [String: String] = [:]
-    /// The chapters whose drawing `interrupt` stopped, which go on by themselves.
-    @ObservationIgnored private var away: Set<String> = []
+    /// The chapters whose drawing `interrupt` stopped, which go on by
+    /// themselves, each with the AI that drew it, the only one to get more,
+    /// and with what is left of that press.
+    @ObservationIgnored private var away: [String: (endpoint: AIEndpoint, allowance: DrawnFilmAllowance)] = [:]
+
+    /// The upper number each chapter's page shows, which its next start keeps to.
+    @ObservationIgnored private var said: [String: Double] = [:]
 
     public init(shelf: DrawnFilmShelf, app: App, now: @escaping @Sendable () -> Date = { Date() }) {
         self.shelf = shelf
@@ -77,9 +83,11 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
         } else {
             readiness = .noAI
         }
+        let dollars: ClosedRange<Double>? = endpoint.flatMap { DrawnFilmPrice.range(endpoint: $0, films: shelf.all()) }
+        said[chapterID] = dollars?.upperBound
         return DrawnFilmOffer(
             readiness: readiness, photos: packet?.facts.photos.count ?? 0, memories: packet?.facts.words.count ?? 0,
-            minutes: Self.minutes, dollars: endpoint.flatMap { DrawnFilmPrice.range(endpoint: $0, films: shelf.all()) }
+            minutes: Self.minutes, dollars: dollars
         )
     }
 
@@ -120,16 +128,19 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
         let style: String = status(for: chapterID).style
         do {
             let making = try DrawnFilmDrawing(shelf: shelf, tools: app.tools(chapterID, endpoint), now: now).begin(chapterID, model: endpoint.model)
-            run(making, .run, endpoint, style: style)
+            run(making, .run, endpoint, style: style, with: DrawnFilmAllowance(endpoint: endpoint, films: shelf.all(), said: said[chapterID]))
         } catch {
             known[chapterID] = failed(chapterID)
         }
     }
 
-    public func resume(_ chapterID: String) {
+    public func resume(_ chapterID: String) { resume(chapterID, with: nil) }
+
+    /// `allowance`: what is left of the press before; nil for a new press.
+    private func resume(_ chapterID: String, with allowance: DrawnFilmAllowance?) {
         guard runs[chapterID] == nil else { return }
         if let id = redraws[chapterID] {
-            redraw(chapterID, part: id)
+            redraw(chapterID, part: id, with: allowance)
             return
         }
         guard let making = shelf.unfinished(for: chapterID) else {
@@ -141,13 +152,13 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
             stopped(making, .noAI)
             return
         }
-        run(making, .run, endpoint, style: status(for: chapterID).style)
+        run(making, .run, endpoint, style: status(for: chapterID).style, with: allowance)
     }
 
     @discardableResult
     public func comeBack(_ chapterID: String) -> Bool {
-        guard away.remove(chapterID) != nil, runs[chapterID] == nil else { return false }
-        resume(chapterID)
+        guard let left = away.removeValue(forKey: chapterID), runs[chapterID] == nil, app.endpoint() == left.endpoint else { return false }
+        resume(chapterID, with: left.allowance)
         return true
     }
 
@@ -183,14 +194,16 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
         }
     }
 
-    public func redraw(_ chapterID: String, part id: String) {
+    public func redraw(_ chapterID: String, part id: String) { redraw(chapterID, part: id, with: nil) }
+
+    private func redraw(_ chapterID: String, part id: String, with allowance: DrawnFilmAllowance?) {
         guard runs[chapterID] == nil, let shown = shelf.shown(for: chapterID), shown.finishedAt != nil else { return }
         guard let endpoint = app.endpoint() else {
             known[chapterID] = failed(chapterID, .noAI)
             redraws[chapterID] = id
             return
         }
-        run(shown, .redraw(id), endpoint)
+        run(shown, .redraw(id), endpoint, with: allowance)
     }
 
     public func undoRevision(_ chapterID: String) {
@@ -198,7 +211,7 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
         if let half = shelf.unfinished(for: chapterID) { shelf.remove(half) }
         shelf.remove(shown)
         redraws[chapterID] = nil
-        away.remove(chapterID)
+        away[chapterID] = nil
         known[chapterID] = read(chapterID)
     }
 
@@ -213,25 +226,28 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
         runs[chapterID]?.task?.cancel()
         runs[chapterID] = nil
         redraws[chapterID] = nil
-        away.remove(chapterID)
+        away[chapterID] = nil
         shelf.removeAll(of: chapterID)
         known[chapterID] = nil
     }
 
     // MARK: Running
 
-    private func run(_ making: DrawnFilmShelf.Making, _ job: Job, _ endpoint: AIEndpoint, style: String = "flat") {
+    private func run(
+        _ making: DrawnFilmShelf.Making, _ job: Job, _ endpoint: AIEndpoint, style: String = "flat", with left: DrawnFilmAllowance? = nil
+    ) {
         let chapterID: String = making.chapterID
         redraws[chapterID] = nil
-        away.remove(chapterID)
+        away[chapterID] = nil
         var tools = app.tools(chapterID, endpoint)
-        var run = Run(film: making.filmID)
+        let allowance: DrawnFilmAllowance = left ?? DrawnFilmAllowance(endpoint: endpoint, films: shelf.all())
+        var run = Run(film: making.filmID, allowance: allowance)
         if case .redraw(let id) = job { run.redrawing = id }
         let runID: UUID = run.id
         tools.changed = { [weak self] _, _ in
             Task { @MainActor in self?.refresh(chapterID, runID) }
         }
-        let drawing = DrawnFilmDrawing(shelf: shelf, tools: tools, now: now)
+        let drawing = DrawnFilmDrawing(shelf: shelf, tools: tools, allowance: allowance, now: now)
         run.task = Task { [weak self] in
             var stop: DrawnFilmStop?
             var isCancelled = false
@@ -272,7 +288,7 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
                 redraws[chapterID] = run.redrawing
             }
         }
-        if isCancelled, reason == .interrupted { away.insert(chapterID) }
+        if isCancelled, reason == .interrupted { away[chapterID] = (endpoint, run.allowance) }
         if reason != .byPerson { app.ended(chapterID, status(for: chapterID)) }
     }
 

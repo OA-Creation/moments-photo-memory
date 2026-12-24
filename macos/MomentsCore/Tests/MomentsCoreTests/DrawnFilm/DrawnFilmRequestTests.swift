@@ -27,11 +27,34 @@ final class DrawnFilmRequestTests: XCTestCase {
         let request = try talk.request(for: claude)
         XCTAssertEqual(request.value(forHTTPHeaderField: "x-api-key"), "test-key")
         XCTAssertEqual(String(decoding: request.httpBody ?? Data(), as: UTF8.self), """
-        {"fallbacks":"default","max_tokens":64000,"messages":[\
+        {"max_tokens":64000,"messages":[\
         {"content":[{"text":"p1","type":"text"},{"source":{"data":"/9j/wAAICAABAAEA/9oAAgH/2Q==","media_type":"image/jpeg","type":"base64"},"type":"image"}],"role":"user"},\
         {"content":"first half","role":"assistant"},{"content":[{"text":"go on","type":"text"}],"role":"user"}],\
         "model":"claude-opus-5-5","output_config":{"effort":"medium"},"stream":true,"system":"Rules"}
         """)
+    }
+
+    /// What the allowance reckoned with is what the service is told, however
+    /// much thinking is asked for, and no second model answers on top.
+    func testTheLongestAnswerIsWrittenAsReckoned() throws {
+        for model in ["claude-haiku-4-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6"] {
+            for effort in [nil, AIReasoningEffort.none, .low, .medium, .high, .enabled] {
+                for longest in [6_000, 64_000] {
+                    var endpoint = AIEndpoint.anthropic(apiKey: "test-key", model: model)
+                    endpoint.reasoningEffort = effort
+                    var talk = talk
+                    talk.longest = longest
+                    let request = try talk.request(for: endpoint)
+                    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+                    XCTAssertEqual(body["max_tokens"] as? Int, longest, model)
+                    XCTAssertNil(body["fallbacks"])
+                    XCTAssertNil(request.value(forHTTPHeaderField: "anthropic-beta"))
+                    if let budget = (body["thinking"] as? [String: Any])?["budget_tokens"] as? Int {
+                        XCTAssertLessThan(budget, longest)
+                    }
+                }
+            }
+        }
     }
 
     func testOpenAIRequestHoldsTheTalkAndNothingElse() throws {
