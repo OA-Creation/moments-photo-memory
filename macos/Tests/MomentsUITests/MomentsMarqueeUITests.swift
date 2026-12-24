@@ -28,8 +28,7 @@ final class MomentsMarqueeUITests: XCTestCase {
     /// rectangle keeps selecting, on 2,000 photos. The app records every
     /// frame of the drag (-MomentsUITestMarqueeProbe); CI prints the report.
     func testHoldingAtTheBottomEdgeKeepsScrollingAndSelecting() {
-        let folder = ProcessInfo.processInfo.environment["MOMENTS_MARQUEE_DIR"].flatMap { $0.hasPrefix("/") ? $0 : nil }
-        if let folder { try? FileManager.default.removeItem(atPath: folder) }
+        let folder: String? = marqueeFolder()
         var arguments = ["-MomentsUITestStressCount", "2000"]
         if let folder { arguments += ["-MomentsUITestMarqueeProbe", folder] }
         let app = launch(extraArguments: arguments)
@@ -71,8 +70,7 @@ final class MomentsMarqueeUITests: XCTestCase {
     /// back, about ten times a second, and never got further. The app
     /// reports each time something else moved the grid back.
     func testHoldingAtTheBottomEdgeScrollsPastSectionHeadings() {
-        let folder = ProcessInfo.processInfo.environment["MOMENTS_MARQUEE_DIR"].flatMap { $0.hasPrefix("/") ? $0 : nil }
-        if let folder { try? FileManager.default.removeItem(atPath: folder) }
+        let folder: String? = marqueeFolder()
         var arguments = [
             "-MomentsUITestStressCount", "26", "-MomentsUITestStressSpacing", "200000",
             "-MomentsUITestStressNoTrip",
@@ -108,8 +106,7 @@ final class MomentsMarqueeUITests: XCTestCase {
     /// when they end.
     func testEveryPhotoScrolledIntoTheRectangleIsSelected() {
         // CI prints the app's report of each drag (-MomentsUITestMarqueeProbe).
-        let folder = ProcessInfo.processInfo.environment["MOMENTS_MARQUEE_DIR"].flatMap { $0.hasPrefix("/") ? $0 : nil }
-        if let folder { try? FileManager.default.removeItem(atPath: folder) }
+        let folder: String? = marqueeFolder()
         // About 13 photos a month, grouped by month, as in the recording.
         var arguments = [
             "-MomentsUITestStressCount", "600", "-MomentsUITestStressSpacing", "200000",
@@ -276,14 +273,10 @@ final class MomentsMarqueeUITests: XCTestCase {
         return frame.minX <= rect.maxX && frame.maxX >= rect.minX && frame.minY <= rect.maxY && frame.maxY >= rect.minY
     }
 
-    /// The folder CI gives the app's marquee probe (`MOMENTS_MARQUEE_DIR`),
-    /// emptied first so a report from an earlier test cannot be read as this
-    /// one's; nil when the test runs without it.
+    /// A new folder for the app's marquee probe, inside `MOMENTS_MARQUEE_DIR`;
+    /// nil when the test runs without it.
     private func marqueeFolder() -> String? {
-        let folder: String? = ProcessInfo.processInfo.environment["MOMENTS_MARQUEE_DIR"]
-            .flatMap { (value: String) -> String? in value.hasPrefix("/") ? value : nil }
-        if let folder { try? FileManager.default.removeItem(atPath: folder) }
-        return folder
+        newReportFolderIfAsked(in: "MOMENTS_MARQUEE_DIR")?.path
     }
 
     /// How many lines `marquee-presses.txt` holds now. Read right before a

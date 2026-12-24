@@ -74,6 +74,17 @@ final class AnnualAlbumEditsTests: XCTestCase {
         XCTAssertEqual(edits, AnnualAlbumEdits())
     }
 
+    func testOnlyASwapThatTakesWordsOutSaysSo() {
+        var edits = AnnualAlbumEdits()
+        XCTAssertTrue(edits.swapTakesWords(of: "a", written: ["a"]))
+        XCTAssertFalse(edits.swapTakesWords(of: "b", written: ["a"]))
+        // The words were already left out of the page.
+        edits.setWordless(true, on: page(["a", "b"]))
+        XCTAssertFalse(edits.swapTakesWords(of: "a", written: ["a"]))
+        edits.setWordless(false, on: page(["a", "b"]))
+        XCTAssertTrue(edits.swapTakesWords(of: "a", written: ["a"]))
+    }
+
     func testPickingPhotosAfterASwapLosesNoneChosenByHand() {
         let automatic: Set<String> = ["a", "b"]
         var swapped = AnnualAlbumEdits()

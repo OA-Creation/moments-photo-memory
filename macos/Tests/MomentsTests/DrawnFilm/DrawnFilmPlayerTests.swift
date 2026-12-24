@@ -159,6 +159,32 @@ final class DrawnFilmPlayerTests: XCTestCase {
         XCTAssertEqual(count, 1)
     }
 
+    /// The strip asks for a new shot's picture at the moment the player starts
+    /// to read the film again, or even before.
+    func testASmallPictureWaitsForAShotThatIsNotReadYet() async throws {
+        draw(fine)
+        let slow = DrawnFilmPlayer { [unowned self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            return self.reel
+        }
+        defer { slow.close() }
+        await slow.refresh()
+
+        draw(fine)
+        let reading = Task { await slow.refresh() }
+        let during: CGImage? = await slow.picture(part: "s02", style: "flat", width: 160)
+        await reading.value
+        XCTAssertEqual(during?.width, 160)
+
+        draw(fine)
+        async let before = slow.picture(part: "s03", style: "flat", width: 160)
+        try await Task.sleep(for: .milliseconds(20))
+        await slow.refresh()
+        let width: Int? = await before?.width
+        XCTAssertEqual(width, 160)
+        XCTAssertEqual(slow.timeline.spans.count, 3)
+    }
+
     func testALostPageComesBackPlayingAndStandingStill() async throws {
         draw(fine, fine, fine, fine)
         reel.film.state = .done

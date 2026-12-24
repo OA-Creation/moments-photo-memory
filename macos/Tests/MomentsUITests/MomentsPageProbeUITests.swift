@@ -35,6 +35,9 @@ final class MomentsPageProbeUITests: XCTestCase {
         let leftOut: Set<String> = skipped.contains("Library again") ? skipped.union(libraryOnScreen) : skipped
         let folderURL = URL(fileURLWithPath: folder)
         try? FileManager.default.removeItem(at: folderURL)
+        // The folder's name is fixed by whoever started the run. What an
+        // older run left there, its report or its store, would count as this one's.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folderURL.path), "MOMENTS_PAGE_DIR still holds an older run; use a new folder")
         let storeDirectory: String = folderURL.appending(path: "store").path
         let app = XCUIApplication()
         app.launchArguments = [

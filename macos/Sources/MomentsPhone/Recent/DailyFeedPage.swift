@@ -77,6 +77,23 @@ enum DailyFeedStateRules {
     }
 }
 
+/// The preview in exactly the space it is given. The photo lies in an overlay,
+/// because a filling photo in a stack makes the stack as wide as itself.
+struct DailyMomentPreviewSlot: View {
+    let image: UIImage?
+
+    var body: some View {
+        Paper.well.overlay {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill().allowsHitTesting(false)
+            } else {
+                Image(systemName: "photo").font(.callout).foregroundStyle(Paper.muted.opacity(0.6))
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}
+
 /// Loads one daily moment's shared preview image off-main via `PhoneDailyStore`,
 /// serving cached thumbnails synchronously on frame 0 and skipping re-decodes
 /// across unrelated `daily.revision` bumps.
@@ -98,31 +115,22 @@ struct DailyMomentPreviewImage: View {
             momentID: momentID, maxPixelSize: maxPixelSize,
             hasCachedImage: exact != nil, revision: daily.revision
         )
-        ZStack {
-            Paper.well
-            if let displayed {
-                Image(uiImage: displayed).resizable().scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-            } else {
-                Image(systemName: "photo").font(.callout).foregroundStyle(Paper.muted.opacity(0.6))
-                    .accessibilityHidden(true)
+        DailyMomentPreviewSlot(image: displayed)
+            .clipShape(shape)
+            .accessibilityHidden(true)
+            .task(id: taskKey) {
+                let id = momentID
+                if let exact {
+                    slot.finish(id, loaded: exact)
+                    return
+                }
+                slot.begin(id)
+                guard let fetched = await daily.loadPreviewImage(for: id, maxPixelSize: maxPixelSize),
+                      !Task.isCancelled else { return }
+                withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
+                    slot.finish(id, loaded: fetched)
+                }
             }
-        }
-        .clipShape(shape)
-        .accessibilityHidden(true)
-        .task(id: taskKey) {
-            let id = momentID
-            if let exact {
-                slot.finish(id, loaded: exact)
-                return
-            }
-            slot.begin(id)
-            guard let fetched = await daily.loadPreviewImage(for: id, maxPixelSize: maxPixelSize),
-                  !Task.isCancelled else { return }
-            withAnimation(Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)) {
-                slot.finish(id, loaded: fetched)
-            }
-        }
     }
 }
 
