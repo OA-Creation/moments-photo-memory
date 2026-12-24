@@ -32,6 +32,26 @@ enum TripAssignmentLocks {
     }
 }
 
+/// The chapter names the person typed on this device (`TypedChapterNames`): what
+/// tells their own name from the partner's before one goes to an AI. A library
+/// decision, like the locks above: it travels with backups and never syncs.
+enum TypedChapterNameStore {
+    static let defaultsKey = "moments.trip.typedNames"
+
+    static func names(defaults: any DecisionStore = TripAssignmentLocks.store) -> TypedChapterNames {
+        TypedChapterNames(stored: defaults.string(forKey: defaultsKey))
+    }
+
+    /// Every place where the person names a chapter calls this; nil when
+    /// they took the name away.
+    static func note(_ name: String?, for chapterID: String, defaults: any DecisionStore = TripAssignmentLocks.store) {
+        var known: TypedChapterNames = names(defaults: defaults)
+        known.note(name, for: chapterID)
+        // Not written, the older names stay; an older name is not the new one.
+        if let encoded = known.encoded() { defaults.set(encoded, forKey: defaultsKey) }
+    }
+}
+
 /// The photo chosen as a trip's cover, by trip id, as JSON. A library
 /// decision, like the locks above.
 enum TripCoverChoice {

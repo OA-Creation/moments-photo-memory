@@ -952,6 +952,7 @@ final class ChapterShelf {
             return true
         }
         trip.overrideName = nextOverride
+        TypedChapterNameStore.note(nextOverride, for: trip.id, defaults: decisions)
         trip.updatedAt = now
         trip.updatedBy = MomentsAccount.localID
         guard context.saveOrReport() else { return false }

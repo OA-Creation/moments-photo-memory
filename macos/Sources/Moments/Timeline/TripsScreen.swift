@@ -2238,11 +2238,11 @@ struct TripsScreen: View {
         createTrip(named: name, start: start, end: end)
     }
 
-    private func createTrip(named name: String, start: Date, end: Date) {
+    private func createTrip(named name: String, isTyped: Bool = true, start: Date, end: Date) {
         // Waits for edits still running on the edit worker.
-        guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { createTrip(named: name, start: start, end: end) } }
+        guard BackgroundTripEdits.isIdle else { return BackgroundTripEdits.whenIdle { createTrip(named: name, isTyped: isTyped, start: start, end: end) } }
         let session = TripEdits.Session(context: modelContext)
-        let created = TripEdits.create(named: name, start: start, end: end, session: session)
+        let created = TripEdits.create(named: name, isTyped: isTyped, start: start, end: end, session: session)
         var notice = TripNotice(
             message: String(localized: "New chapter · \(created.outcome.joined) photos added"),
             undo: created.outcome.undo
@@ -2770,7 +2770,7 @@ struct TripsScreen: View {
         }
         showRegrouping(since: previous)
         placeBook = KnownPlaceStore.book()
-        createTrip(named: place.name, start: place.candidate.firstDate, end: place.candidate.lastDate)
+        createTrip(named: place.name, isTyped: false, start: place.candidate.firstDate, end: place.candidate.lastDate)
     }
 
     /// "October 10 – 12, 2026 · 86 photos", written as the chapter's card

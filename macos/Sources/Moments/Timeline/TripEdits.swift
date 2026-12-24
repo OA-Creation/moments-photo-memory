@@ -614,8 +614,9 @@ enum TripEdits {
 
     /// A new trip over these dates. Photos in them that belong to no trip
     /// join, as when a trip's dates change. A typed name is kept as the
-    /// trip's own; without one the trip is named after its places.
-    static func create(named name: String, start: Date, end: Date, session: Session, locked: Set<String> = TripAssignmentLocks.lockedIDs()) -> (trip: Trip, outcome: DatesOutcome) {
+    /// trip's own; without one the trip is named after its places. `isTyped`:
+    /// false when the app chose the name, which then never counts as typed.
+    static func create(named name: String, isTyped: Bool = true, start: Date, end: Date, session: Session, locked: Set<String> = TripAssignmentLocks.lockedIDs()) -> (trip: Trip, outcome: DatesOutcome) {
         let range = Self.range(start: start, end: end, calendar: session.calendar)
         let trip = Trip(
             name: TripNaming.name(cities: [], countries: [], start: range.lowerBound, index: 1, calendar: session.calendar),
@@ -625,7 +626,12 @@ enum TripEdits {
             updatedBy: MomentsAccount.localID
         )
         let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !typed.isEmpty { trip.overrideName = typed }
+        if !typed.isEmpty {
+            trip.overrideName = typed
+            if isTyped {
+                TypedChapterNameStore.note(typed, for: trip.id, defaults: session.defaults)
+            }
+        }
         session.context.insert(trip)
         session.created(trip)
         // The dates this trip takes are part of `create`, not a second entry.

@@ -33,7 +33,8 @@ enum DrawnFilmGathering {
         isShared: Bool,
         container: ModelContainer,
         relations: PersonRelations = PeopleRelationStore.relations(),
-        knownPlaces: KnownPlaceBook? = ownPlaces()
+        knownPlaces: KnownPlaceBook? = ownPlaces(),
+        typedNames: TypedChapterNames = TypedChapterNameStore.names()
     ) throws -> Chapter {
         let context = ModelContext(container)
         let ids: [String] = trip.orderedItems.map(\.id)
@@ -98,7 +99,7 @@ enum DrawnFilmGathering {
                 dayWords.append((memory.scopeKey, words))
             }
         }
-        let title: DrawnFilmSource.Words? = try typedTitle(of: trip.id, context: context)
+        let title: DrawnFilmSource.Words? = try typedTitle(of: trip.id, typedNames: typedNames, context: context)
         let source = DrawnFilmSource(
             title: title?.text ?? "", titleIsOwn: title?.isOwn ?? true, isShared: isShared, photos: photos,
             dayWords: dayWords, chapterWords: chapterWords, ownPlaces: knownPlaces?.coordinates ?? []
@@ -154,12 +155,13 @@ enum DrawnFilmGathering {
     /// sent: it holds the town or even the spot (`TripNaming`,
     /// `EventSuggestions.name`), also around home. A chapter the app made from
     /// an event does not record whether its name was typed, so it has none here.
-    private static func typedTitle(of id: String, context: ModelContext) throws -> DrawnFilmSource.Words? {
+    private static func typedTitle(of id: String, typedNames: TypedChapterNames, context: ModelContext) throws -> DrawnFilmSource.Words? {
         guard let trip = try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id })).first,
               let typed = trip.overrideName?.trimmingCharacters(in: .whitespacesAndNewlines), !typed.isEmpty else { return nil }
-        // One nobody signed may be the partner's, also long after sharing ended.
-        let isOwn: Bool = trip.updatedBy != nil && AuthorNames.isLocal(trip.updatedBy)
-        return DrawnFilmSource.Words(isOwn: isOwn, text: typed)
+        // Not `updatedBy`: that is who changed anything on the trip last. A name
+        // not known to be typed here may be the partner's, also long after
+        // sharing ended.
+        return DrawnFilmSource.Words(isOwn: typedNames.own(typed, for: id) != nil, text: typed)
     }
 
     /// The town a place is in, by the name the import looked up: not the

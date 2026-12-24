@@ -684,6 +684,8 @@ private final class ChapterJudgePass {
         // so a judge that is cancelled stops asking Vision.
         let scenes: [[String]] = await ChapterEvidenceBuilder.scenes(photos)
         guard !Task.isCancelled else { return nil }
+        // Only a name the person typed goes to the model, never the partner's.
+        let typed: TypedChapterNames = TypedChapterNameStore.names(defaults: decisions)
         // The trip may have gone while its photos were looked at.
         guard stands(entry.trip),
               let evidence = SegmentEvidence.make(
@@ -692,11 +694,11 @@ private final class ChapterJudgePass {
                   scenes: scenes,
                   calendar: entry.calendar,
                   placeName: placeName,
-                  title: entry.trip.overrideName
+                  title: typed.own(entry.trip.overrideName, for: entry.trip.id)
               ) else { return nil }
         let book = ChapterJudgeStore.book(defaults: decisions)
         let prompt: JudgePrompt? = asking
-            ? JudgePrompt.make(evidence: evidence, book: book, language: ChapterJudgeModel.language, calendar: entry.calendar, privateNames: names)
+            ? JudgePrompt.make(evidence: evidence, book: book.naming(only: typed), language: ChapterJudgeModel.language, calendar: entry.calendar, privateNames: names)
             : nil
         return Question(evidence: evidence, rules: RuleJudge.judge(evidence, book: book), prompt: prompt)
     }

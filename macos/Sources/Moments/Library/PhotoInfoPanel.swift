@@ -598,7 +598,8 @@ struct PhotoInfoPanel: View {
                         .accessibilityIdentifier("viewer.trip.renameForMe")
                     } else if !TripRegrouping.isPartnerReceivedChapter(trip, sharing: sharing, context: modelContext) {
                         Button(String(localized: "Rename “\(tripDisplayTitle(trip))”…")) {
-                            tripNameText = tripDisplayTitle(trip)
+                            filledTripName = tripDisplayTitle(trip)
+                            tripNameText = filledTripName
                             isRenamingTrip = true
                         }
                     }
@@ -635,7 +636,7 @@ struct PhotoInfoPanel: View {
                 save()
             }
         } else if isRenamingTrip, let trip = item.trip {
-            if PhotoInfoEditing.renameTrip(trip, to: tripNameText, sharing: sharing) {
+            if TripRenaming.isTyped(tripNameText, filled: filledTripName), PhotoInfoEditing.renameTrip(trip, to: tripNameText, sharing: sharing) {
                 save()
             }
         }
