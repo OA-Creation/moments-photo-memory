@@ -136,6 +136,7 @@ struct DrawnFilmStrip: View {
                                 Text("Not drawn well. Redraw", tableName: "Review")
                                     .foregroundStyle(Paper.accent)
                                     .multilineTextAlignment(.center)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .font(.caption)
