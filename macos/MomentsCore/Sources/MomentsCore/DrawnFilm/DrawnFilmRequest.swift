@@ -33,6 +33,8 @@ public struct DrawnFilmRequest: Equatable, Sendable {
 
     public var system: String
     public var turns: [Turn]
+    /// The longest answer that may be written to this one.
+    public var longest = DrawnFilmRequest.longestAnswer
 
     public init(system: String, turns: [Turn]) {
         self.system = system
@@ -51,7 +53,7 @@ public struct DrawnFilmRequest: Equatable, Sendable {
         if endpoint.style == .anthropic, endpoint.reasoningEffort == nil, ClaudeModel(rawValue: endpoint.model) != nil {
             endpoint.reasoningEffort = .medium
         }
-        let question = AIQuestion(system: system, user: "", maxTokens: Self.longestAnswer, timeout: Self.longestSilence)
+        let question = AIQuestion(system: system, user: "", maxTokens: longest, timeout: Self.longestSilence)
         var request = AIService.request(question, for: endpoint)
         var body = AIService.body(question, for: endpoint)
         body["stream"] = true

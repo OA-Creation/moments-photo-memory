@@ -50,6 +50,8 @@ public enum DrawnFilmStop: String, CaseIterable, Equatable, Sendable {
     case blindModel
     /// The AI service is overloaded or asks to slow down.
     case busy
+    /// Going on could cost more than the page said.
+    case allowance
     /// A part came out broken more than once.
     case badDrawing
     case unknown

@@ -88,12 +88,13 @@ enum DrawnFilmWorkshop {
     private static func remember(_ endpoint: AIEndpoint) { usable = endpoint }
 
     /// Everything a film sends passes here, a second try too. Once AI is
-    /// turned off, or another service is connected, nothing more goes out.
+    /// turned off, or another service or key is connected, nothing more goes
+    /// out. Another model at the same service is for the next press.
     static func send(
         _ request: URLRequest, to endpoint: AIEndpoint, connected: AIEndpoint?,
         open: @Sendable (URLRequest) async throws -> AIStreamedReply
     ) async throws -> AIStreamedReply {
-        guard connected?.url == endpoint.url else { throw AIFailure(.notSetUp) }
+        guard connected?.url == endpoint.url, connected?.apiKey == endpoint.apiKey else { throw AIFailure(.notSetUp) }
         return try await open(request)
     }
 
@@ -122,9 +123,10 @@ enum DrawnFilmWorkshop {
     /// deleted, moved out of the chapter or no longer shared is not sent again.
     private static func material(_ chapterID: String, keeping known: [String: String]?, container: ModelContainer) async throws -> DrawnFilmDrawing.Material {
         let isShared: Bool = isCertainlyShared(chapterID, sharing: SharingController.current)
+        let receivesShares: Bool = SharingController.sharingOnThisMac(context: container.mainContext).receivesShares
         let reading = Task.detached(priority: .userInitiated) { () throws -> DrawnFilmGathering.Chapter in
             guard let trip = try trip(chapterID, container: container) else { throw CocoaError(.fileNoSuchFile) }
-            return try DrawnFilmGathering.chapter(trip, isShared: isShared, container: container)
+            return try DrawnFilmGathering.chapter(trip, isShared: isShared, receivesShares: receivesShares, container: container)
         }
         let chapter: DrawnFilmGathering.Chapter = try await reading.value
         let packed: DrawnFilmGathering.Packed = try await DrawnFilmGathering.pack(chapter, keeping: known)
@@ -180,7 +182,8 @@ enum DrawnFilmWorkshop {
 
     /// Runs these shots and takes two stills of each, with blank prints where
     /// the photos go: the AI looks at its drawing, not at the photos again.
-    private static func look(at ids: [String], of film: DrawnFilm, in folder: DrawnFilmFolder) async throws -> (faults: [DrawnFilmFault], pictures: [DrawnFilmPicture]) {
+    /// No photo is handed to the page, so none can be in a still.
+    static func look(at ids: [String], of film: DrawnFilm, in folder: DrawnFilmFolder) async throws -> (faults: [DrawnFilmFault], pictures: [DrawnFilmPicture]) {
         let reading = Task.detached { () throws -> (cast: String, codes: [String: String]) in
             var codes: [String: String] = [:]
             for segment in film.segments where segment.state == .ready { codes[segment.id] = try? folder.code(of: segment) }

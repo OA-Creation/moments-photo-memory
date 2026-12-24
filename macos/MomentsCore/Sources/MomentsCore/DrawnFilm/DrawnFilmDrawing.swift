@@ -47,14 +47,25 @@ public struct DrawnFilmDrawing: Sendable {
     /// Requests for one film before giving up on an AI that never finishes it.
     static let rounds = 5
     static let mends = 2
+    /// Whether the AI sees stills of the finished film once, to put right what
+    /// looks wrong. False sends none, and the page no longer says so.
+    public static let showsStills = true
 
     let shelf: DrawnFilmShelf
     let tools: Tools
     let now: @Sendable () -> Date
+    /// What the person's press may cost; nil for no limit.
+    let allowance: DrawnFilmAllowance?
+    let showsStills: Bool
 
-    public init(shelf: DrawnFilmShelf, tools: Tools, now: @escaping @Sendable () -> Date = { Date() }) {
+    public init(
+        shelf: DrawnFilmShelf, tools: Tools, allowance: DrawnFilmAllowance? = nil, showsStills: Bool = DrawnFilmDrawing.showsStills,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.shelf = shelf
         self.tools = tools
+        self.allowance = allowance
+        self.showsStills = showsStills
         self.now = now
     }
 
@@ -108,7 +119,7 @@ public struct DrawnFilmDrawing: Sendable {
     /// having it redrawn would cost money for nothing.
     private func look(_ ids: [String], _ film: DrawnFilm, _ work: DrawnFilmWork) async throws -> (faults: [DrawnFilmFault], pictures: [DrawnFilmPicture]) {
         let report = try await tools.look(ids, film, work.folder)
-        return (report.faults.filter(\.code.isMendedByRedrawing), report.pictures)
+        return (report.faults.filter(\.code.isMendedByRedrawing), showsStills ? report.pictures : [])
     }
 
     private func folder(_ making: DrawnFilmShelf.Making) -> DrawnFilmFolder {
@@ -198,6 +209,9 @@ public struct DrawnFilmDrawing: Sendable {
                 tools.changed(film, work.making.changed ?? [])
             } catch is NothingToShow {
                 // Not asked: the film stays as it is.
+            } catch let halt as DrawnFilmHalt where halt.stop == .allowance && faults.isEmpty {
+                // Not asked either: the film is whole and runs, and a second
+                // look is not worth stopping it.
             } catch let failure as AIFailure where faults.isEmpty && !Task.isCancelled {
                 // The film is whole and runs; a second look was only a bonus.
                 // What it had changed by then was never tried out.
@@ -341,6 +355,13 @@ public struct DrawnFilmDrawing: Sendable {
                 if clean == written { second += pictures.map { .picture($0) } }
                 turns = [.person(first), .model(clean), .person(second)]
             }
+            var request = DrawnFilmRequest(system: DrawnFilmBrief.rules(photoWay: work.making.photoWay ?? 0), turns: turns)
+            if let allowance {
+                var least = DrawnFilmAllowance.leastChanging
+                if case .drawing = job { least = DrawnFilmAllowance.leastDrawing }
+                guard let longest = allowance.longestAnswer(to: request, atLeast: least) else { throw DrawnFilmHalt(.allowance) }
+                request.longest = longest
+            }
             // On disk before it is sent: whatever happens, it is known what went.
             try work.note { making in
                 if known.isEmpty { making.photoIDs = packet.photoIDs }
@@ -348,9 +369,16 @@ public struct DrawnFilmDrawing: Sendable {
             }
             let taker = DrawnFilmTaker(job: job, work: work, changed: tools.changed)
             do {
-                let request = DrawnFilmRequest(system: DrawnFilmBrief.rules(photoWay: work.making.photoWay ?? 0), turns: turns)
-                defer { work.count(taker.usage) }
+                var isCounted = false
+                defer {
+                    work.count(taker.usage)
+                    // Turned down before any answer: nothing was paid for.
+                    if taker.hasText || taker.usage != AIUsage() || isCounted || Task.isCancelled {
+                        allowance?.spend(request, used: taker.usage, isCounted: isCounted)
+                    }
+                }
                 let end = try await tools.ask(request, { taker.count($0) }, { try taker.take($0) })
+                isCounted = end != .cut
                 try taker.finish(isWhole: end == .finished)
                 // Broken off, however politely, is a lost connection: it is paid
                 // for so far, and going on costs again, so the person decides.

@@ -40,6 +40,28 @@ final class DrawnFilmStageTests: XCTestCase {
         XCTAssertNil(checked.fault)
     }
 
+    /// The stills the AI looks at: an empty print where a photo belongs, also
+    /// when the page does hold the photo.
+    func testTheStillsForTheAIHoldNoPhoto() async throws {
+        let space: CGColorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context: CGContext = try XCTUnwrap(CGContext(
+            data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+        let red: Data = try XCTUnwrap(ChapterCoverLooks.jpeg(try XCTUnwrap(context.makeImage()), maximumPixels: 400))
+        let shot = DrawnFilmStage.Shot(id: "s01", start: 0, end: 2, code: fine + "photo('p1', 480, 270, 500);")
+        func still(_ jpeg: Data?, blanks: Bool) async throws -> Data {
+            try await stage.show(cast: "", shots: [shot], pictures: [DrawnFilmStage.Picture(id: "p1", jpeg: jpeg)])
+            return try await stage.still(shot: "s01", at: 1, width: 640, style: "flat", blanks: blanks)
+        }
+        let empty: Data = try await still(nil, blanks: true)
+        let blanked: Data = try await still(red, blanks: true)
+        let shown: Data = try await still(red, blanks: false)
+        XCTAssertEqual(blanked, empty)
+        XCTAssertNotEqual(shown, empty, "the photo is there otherwise")
+    }
+
     // MARK: - Network
 
     /// Ways out, each knocking on a port of its own. https, because the

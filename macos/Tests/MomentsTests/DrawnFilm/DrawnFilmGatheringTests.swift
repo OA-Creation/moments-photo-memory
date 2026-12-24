@@ -54,6 +54,28 @@ final class DrawnFilmGatheringTests: XCTestCase {
         for word in ["SECRET", "PRIVATE-NAME", "0.41", "12:00"] { XCTAssertFalse(text.contains(word), word) }
     }
 
+    /// Renaming a chapter does not write down who did it, so in a library that
+    /// receives chapters the name may be the partner's.
+    func testANameNobodySignedStaysHomeWhileSharingIsNotKnown() throws {
+        let library = try library()
+        func sends(isShared: Bool, receivesShares: Bool) throws -> Bool {
+            let chapter = try DrawnFilmGathering.chapter(
+                library.trip, isShared: isShared, receivesShares: receivesShares, container: library.container,
+                relations: PersonRelations(), knownPlaces: KnownPlaceBook()
+            )
+            return try DrawnFilmPacket.make(chapter.source).json().contains("Synthetic trip")
+        }
+        XCTAssertFalse(try sends(isShared: false, receivesShares: true))
+        XCTAssertTrue(try sends(isShared: true, receivesShares: true))
+        XCTAssertTrue(try sends(isShared: false, receivesShares: false))
+        for trip in try library.container.mainContext.fetch(FetchDescriptor<Trip>()) { trip.updatedBy = MomentsAccount.localID }
+        try library.container.mainContext.save()
+        XCTAssertTrue(try sends(isShared: false, receivesShares: true), "one's own")
+        for trip in try library.container.mainContext.fetch(FetchDescriptor<Trip>()) { trip.updatedBy = "partner" }
+        try library.container.mainContext.save()
+        XCTAssertFalse(try sends(isShared: false, receivesShares: false), "the partner's")
+    }
+
     func testANameTheAppMadeStaysHome() throws {
         // The spot the person named, with its day, as `EventSuggestions` names an event.
         let library = try library { context, _ in

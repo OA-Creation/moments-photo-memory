@@ -265,6 +265,28 @@ final class DrawnFilmMakerTests: XCTestCase {
         }
     }
 
+    /// Leaving and coming back is no press: again and again would cost more than was said.
+    func testComingBackGivesNoNewAllowance() async throws {
+        let isHeld = Flag()
+        isHeld.set(true)
+        let service = FakeAI([.text(Self.film), .text("可以。")])
+        let maker = maker(service) { isHeld.isSet }
+        maker.start(trip)
+        try await Task.sleep(for: .milliseconds(50))
+        maker.interrupt()
+        try await settle(maker)
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.interrupted))
+        isHeld.set(false)
+        // The answer that was on its way may have cost all of it.
+        XCTAssertTrue(maker.comeBack(trip))
+        try await settle(maker)
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.allowance))
+        XCTAssertEqual(service.requests.count, 0)
+        maker.resume(trip)
+        try await settle(maker)
+        XCTAssertEqual(maker.status(for: trip).phase, .done)
+    }
+
     func testWhatThePersonStoppedStaysStoppedWhenTheAppLeavesAtOnce() async throws {
         let isHeld = Flag()
         let service = FakeAI([.text(Self.film), .text("可以。")])
