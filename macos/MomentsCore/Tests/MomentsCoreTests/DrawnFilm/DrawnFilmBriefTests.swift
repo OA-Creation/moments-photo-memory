@@ -42,6 +42,16 @@ final class DrawnFilmBriefTests: XCTestCase {
         XCTAssertFalse(rules.contains("{照片办法}"))
     }
 
+    /// What real AIs got wrong when they were asked for whole films: a transparency
+    /// called like a function, sentences pushed off the left side, a scarf nobody wore.
+    func testTheRulesSayWhatTheTrialFilmsGotWrong() {
+        let rules = DrawnFilmBrief.rules(photoWay: 0)
+        XCTAssertTrue(rules.contains("globalAlpha 是一个数，不是函数"))
+        XCTAssertTrue(rules.contains("x 是一行字的正中间，不是左边"))
+        XCTAssertTrue(rules.contains("照片里没有的，把从「可去掉」到「去到这里」的那几行删掉"))
+        XCTAssertTrue(rules.contains("不要让两个人从头到尾站在同一个位置"))
+    }
+
     /// The look the owner chose: people keep their shape and stop where they arrive.
     func testTheRulesAskForPeopleWhoMoveLikePeople() {
         let rules = DrawnFilmBrief.rules(photoWay: 0)
