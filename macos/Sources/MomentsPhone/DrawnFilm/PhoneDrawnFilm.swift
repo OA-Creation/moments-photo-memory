@@ -17,7 +17,7 @@ struct PhoneDrawnFilmButton: View {
                 .fullScreenCover(isPresented: $isOpen, onDismiss: {
                     settingsHandoff.consumeOnDismiss { onOpenAISettings?() }
                 }) {
-                    PhoneDrawnFilmPage(page: page, title: title, quotes: DrawnFilmWords.quotes(from: chapter)) {
+                    PhoneDrawnFilmPage(page: page, title: title, quotes: DrawnFilmWords.quotes(from: chapter, isShared: DrawnFilmWorkshop.isCertainlyShared(chapter.id, sharing: SharingController.current))) {
                         settingsHandoff.requestOpen { isOpen = false }
                     }
                 }
@@ -141,6 +141,10 @@ struct PhoneDrawnFilmPage: View {
                     if screen.canResume {
                         PhoneActionButton(String(localized: "Go On Drawing", table: "Review"), size: .small) { page.resume() }
                             .accessibilityIdentifier("drawnFilm.resume")
+                    }
+                    DrawnFilmSaving(page: page) {
+                        PhoneActionButton("Stop", kind: .plain, size: .small) { page.stopSaving() }
+                            .accessibilityIdentifier("drawnFilm.stopSaving")
                     }
                     if screen.canSave {
                         PhoneActionButton(DrawnFilmWords.save(page.saving), kind: screen.canResume ? .plain : .prominent, size: .small) { page.save(title: title) }
