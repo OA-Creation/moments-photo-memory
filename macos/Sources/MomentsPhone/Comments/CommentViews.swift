@@ -285,7 +285,12 @@ struct CommentComposerBar: View {
     var onCancel: (() -> Void)? = nil
     let onSent: () -> Void
 
+    /// One tap on Send may arrive twice, from the button and from the tap
+    /// beside it; the second within this time is the same one.
+    private static let sameTap: Duration = .milliseconds(500)
+
     @Environment(PhoneActions.self) private var actions
+    @State private var lastSend: ContinuousClock.Instant?
 
     private var draftBinding: Binding<String> {
         Binding(
@@ -338,6 +343,9 @@ struct CommentComposerBar: View {
                 isInteractiveGlass: canSend,
                 action: send
             )
+            // On an iPhone with a third-party keyboard, the button dropped most
+            // taps within half a second after typing. This one arrived each time.
+            .simultaneousGesture(TapGesture().onEnded { send() })
             .disabled(!canSend)
             .opacity(canSend ? 1 : 0.45)
             .accessibilityIdentifier("comments.composer.send")
@@ -349,6 +357,9 @@ struct CommentComposerBar: View {
     private func send() {
         let current: String = actions.commentDraft(for: target.memoryID, parentCommentID: target.parentCommentID)
         guard let text: String = CommentsRule.normalizedText(current) else { return }
+        // Also when the keyboard has put the words back into the draft since.
+        if let lastSend, lastSend.duration(to: .now) < Self.sameTap { return }
+        lastSend = .now
         if actions.addComment(text, to: target.memoryID, replyingTo: target.parentCommentID) != nil {
             onSent()
         }

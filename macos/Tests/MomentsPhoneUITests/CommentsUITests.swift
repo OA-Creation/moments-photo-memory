@@ -24,12 +24,15 @@ final class CommentsUITests: PhoneUITestCase {
         XCTAssertFalse(send.isEnabled, "send button should stay disabled while the field is empty")
 
         field.tap()
+        XCTAssertTrue(waitUntilStill(send), "the reply bar never came to rest above the keyboard")
         field.typeText("Synthetic inline reply.")
         XCTAssertTrue(waitForEnabled(send), "send button should enable once text is entered")
         send.tap()
 
         let posted: XCUIElement = app.staticTexts["Synthetic inline reply."].firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout: timeout), "the sent inline reply did not appear under the memory")
+        settle(1)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Synthetic inline reply.").count, 1, "one tap must send one comment")
     }
 
     func testUnsentWordsAreShownWithTheReasonAndLetGo() {
@@ -83,12 +86,15 @@ final class CommentsUITests: PhoneUITestCase {
         XCTAssertFalse(send.isEnabled, "send button should stay disabled before typing")
 
         field.tap()
+        XCTAssertTrue(waitUntilStill(send), "the reply bar never came to rest above the keyboard")
         field.typeText("Synthetic notification reply.")
         XCTAssertTrue(waitForEnabled(send), "send button should enable once text is typed")
         send.tap()
 
         let posted: XCUIElement = app.staticTexts["Synthetic notification reply."].firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout: timeout), "the reply sent from the notification card did not appear under the memory")
+        settle(1)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Synthetic notification reply.").count, 1, "one tap must send one comment")
     }
 
     func testCommentActionButtonsMeetMinimumTouchTargetAndInlineComposerCanBeCancelled() {
@@ -144,6 +150,26 @@ final class CommentsUITests: PhoneUITestCase {
             settle(0.1)
         }
         return element.isEnabled
+    }
+
+    /// The reply bar rises with the keyboard, and a person starts typing once
+    /// the keyboard is there. A test would type before that. The reported
+    /// frame may be ahead of what is on screen, hence a whole second.
+    private func waitUntilStill(_ element: XCUIElement, timeout wait: TimeInterval = 8) -> Bool {
+        let deadline: Date = Date().addingTimeInterval(wait)
+        var last: CGRect = element.frame
+        var stillSince: Date = Date()
+        while Date() < deadline {
+            settle(0.1)
+            let now: CGRect = element.frame
+            if now != last {
+                last = now
+                stillSince = Date()
+            } else if Date().timeIntervalSince(stillSince) >= 1 {
+                return true
+            }
+        }
+        return false
     }
 
     @discardableResult
