@@ -63,15 +63,16 @@ final class ChapterJudgeWordsTests: XCTestCase {
         XCTAssertEqual(ChapterJudgeWords.key(ChapterWords()), "")
     }
 
-    func testSharingIsUnknownOnlyWhileTheSavedSettingsSayItMayBe() {
-        func state(_ phase: SharingController.Phase, chosen: Set<String> = [], received: Set<String> = [], saved: Set<String> = [], receives: Bool = false) -> Bool? {
-            ChapterJudgeWords.state("a", phase: phase, chosen: chosen, received: received, savedIDs: saved, receivesShares: receives)
+    func testSharingIsUnknownOnlyUntilICloudHasSaidEverything() {
+        func state(_ phase: SharingController.Phase, chosen: Set<String> = [], received: Set<String> = [], known: Bool = false, saved: Set<String> = [], receives: Bool = false) -> Bool? {
+            ChapterJudgeWords.state("a", phase: phase, chosen: chosen, received: received, knowsReceived: known, savedIDs: saved, receivesShares: receives)
         }
         XCTAssertEqual(state(.shared(isOwner: true), chosen: ["a"]), true)
         XCTAssertEqual(state(.shared(isOwner: true), chosen: ["b"]), false)
         XCTAssertEqual(state(.shared(isOwner: false), received: ["a"]), true)
-        XCTAssertEqual(state(.shared(isOwner: false), received: ["b"]), false)
-        XCTAssertNil(state(.shared(isOwner: false)), "nothing read of the share yet")
+        XCTAssertEqual(state(.shared(isOwner: false), received: ["b"], known: true), false)
+        XCTAssertNil(state(.shared(isOwner: false), received: ["b"]), "the share is read only partly")
+        XCTAssertEqual(state(.shared(isOwner: false), known: true), false, "read to its end, and nothing is shared")
         for phase in [.checking, .signedOut, .unavailable] as [SharingController.Phase] {
             XCTAssertEqual(state(phase), false)
             XCTAssertNil(state(phase, saved: ["a"]))

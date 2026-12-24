@@ -761,6 +761,26 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         XCTAssertEqual(calls, 2, "no longer shared: judged without the partner's words")
     }
 
+    /// The second chapter is ready while the first is still being asked;
+    /// sharing ends before its turn.
+    func testAChapterNoLongerSharedWhileItWaitsIsNotSent() async throws {
+        isShared = true
+        let trips = try chapters()
+        try write("Synthetic partner line", on: trips[0], partner: true)
+        let answer: String = self.answer
+        var sheets: [String] = []
+        reply = { [unowned self] (prompt: JudgePrompt) throws -> String in
+            sheets.append(prompt.user)
+            self.isShared = false
+            return answer
+        }
+        await pass(runner(asksAgain: true), trips)
+        XCTAssertFalse(sheets.contains { (sheet: String) -> Bool in sheet.contains("Synthetic partner line") })
+        await pass(runner(asksAgain: true), trips)
+        XCTAssertEqual(book.verdict(for: trips[0].id)?.source, .model)
+        XCTAssertFalse(sheets.contains { (sheet: String) -> Bool in sheet.contains("Synthetic partner line") })
+    }
+
     func testWordsNeverTakeAChapterAwayOrOverruleThePerson() async throws {
         let trips = try chapters(1)
         let id: String = trips[0].id

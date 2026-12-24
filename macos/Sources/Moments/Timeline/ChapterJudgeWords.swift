@@ -97,25 +97,27 @@ enum ChapterJudgeWords {
         let phase: SharingController.Phase = controller.phase
         let chosen: Set<String> = controller.sharedTripIDs
         let received: Set<String> = controller.effectiveSharedTripIDs
+        let knowsReceived: Bool = controller.knowsSharedChapters
         // Read from disk only when it is needed.
         let saved: TripRegrouping.Sharing? = switch phase {
         case .checking, .signedOut, .unavailable: SharingController.sharingOnThisMac(context: context)
         case .invited, .notShared, .shared: nil
         }
         return { (id: String) -> Bool? in
-            state(id, phase: phase, chosen: chosen, received: received, savedIDs: saved?.tripIDs ?? [], receivesShares: saved?.receivesShares ?? false)
+            state(id, phase: phase, chosen: chosen, received: received, knowsReceived: knowsReceived, savedIDs: saved?.tripIDs ?? [], receivesShares: saved?.receivesShares ?? false)
         }
     }
 
     @MainActor
     static func state(
-        _ id: String, phase: SharingController.Phase, chosen: Set<String>, received: Set<String>, savedIDs: Set<String>, receivesShares: Bool
+        _ id: String, phase: SharingController.Phase, chosen: Set<String>, received: Set<String>, knowsReceived: Bool,
+        savedIDs: Set<String>, receivesShares: Bool
     ) -> Bool? {
         if DrawnFilmWorkshop.isCertainlyShared(id, phase: phase, chosen: chosen, received: received) { return true }
         switch phase {
         case .invited, .notShared, .shared(isOwner: true): return false
-        // Before the first read of the share nothing is listed yet.
-        case .shared(isOwner: false): return received.isEmpty ? nil : false
+        // Until the share was read to its end, a chapter may be missing.
+        case .shared(isOwner: false): return knowsReceived ? false : nil
         case .checking, .signedOut, .unavailable: return savedIDs.contains(id) || receivesShares ? nil : false
         }
     }

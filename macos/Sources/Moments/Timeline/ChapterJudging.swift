@@ -614,6 +614,10 @@ private final class ChapterJudgePass {
         let prompt: JudgePrompt?
         /// Of the words in the prompt; nil when they could not be read.
         let wordsKey: String?
+        /// Whether the trip was shared when its words were read.
+        let wasShared: Bool?
+        /// Its place in the pass's work.
+        var index = 0
     }
 
     let asksAgain: Bool
@@ -693,10 +697,9 @@ private final class ChapterJudgePass {
 
     /// A trip's words as they are now; nil when they could not be read, or
     /// sharing stopped or started meanwhile.
-    private func words(of entry: Entry) async -> ChapterWords? {
+    private func words(of entry: Entry, isShared: Bool?) async -> ChapterWords? {
         guard let context = entry.trip.modelContext else { return nil }
         let id: String = entry.trip.id
-        let isShared: Bool? = tools.sharing(context)(id)
         // Asked only for the words: not with half of them.
         if entry.forWords, isShared == nil { return nil }
         let chapter = ChapterJudgeWords.Chapter(id: id, isShared: isShared ?? false, dayKeys: entry.dayKeys)
@@ -734,7 +737,8 @@ private final class ChapterJudgePass {
     /// Makes trip `index` ready to ask. Nil when it went meanwhile, or its
     /// photos say nothing: it is done with.
     private func prepare(_ index: Int) async -> Question? {
-        let question = await question(for: work[index], asking: engine != .rules)
+        var question = await question(for: work[index], asking: engine != .rules)
+        question?.index = index
         if question == nil { step() }
         return question
     }
@@ -752,8 +756,9 @@ private final class ChapterJudgePass {
         // so a judge that is cancelled stops asking Vision.
         let scenes: [[String]] = await ChapterEvidenceBuilder.scenes(photos)
         guard !Task.isCancelled, stands(entry.trip) else { return nil }
-        // Read last, so that nothing deleted or no longer shared goes.
-        let words: ChapterWords? = asking ? await self.words(of: entry) : nil
+        // Read last, so that what was deleted meanwhile stays here.
+        let wasShared: Bool? = entry.trip.modelContext.flatMap { tools.sharing($0)(entry.trip.id) }
+        let words: ChapterWords? = asking ? await self.words(of: entry, isShared: wasShared) : nil
         guard !Task.isCancelled, words != nil || !entry.forWords else { return nil }
         // The trip may have gone while its photos were looked at.
         guard stands(entry.trip),
@@ -769,11 +774,7 @@ private final class ChapterJudgePass {
         let prompt: JudgePrompt? = asking
             ? JudgePrompt.make(evidence: evidence, book: book, language: ChapterJudgeModel.language, calendar: entry.calendar, privateNames: names, words: words ?? ChapterWords())
             : nil
-        if entry.forWords {
-            let id: String = entry.trip.id
-            ChapterJudgeStore.change(defaults: decisions) { $0.noteAskedForWords([id], now: tools.now()) }
-        }
-        return Question(evidence: evidence, rules: RuleJudge.judge(evidence, book: book), prompt: prompt, wordsKey: words.map { ChapterJudgeWords.key($0) })
+        return Question(evidence: evidence, rules: RuleJudge.judge(evidence, book: book), prompt: prompt, wordsKey: words.map { ChapterJudgeWords.key($0) }, wasShared: wasShared)
     }
 
     /// The model's verdict; nil with nothing to ask (the rules alone). An
@@ -782,6 +783,15 @@ private final class ChapterJudgePass {
     /// two in a row cost two requests, as one at a time.
     private func ask(_ question: Question) async throws -> ChapterVerdict? {
         guard let prompt = question.prompt else { return nil }
+        let entry = work[question.index]
+        // Made ready a while ago: a trip that went or is no longer shared
+        // meanwhile is not asked now, and stays as it was.
+        guard stands(entry.trip), let context = entry.trip.modelContext else { throw CancellationError() }
+        let id: String = entry.trip.id
+        if question.wasShared == true, tools.sharing(context)(id) != true { throw CancellationError() }
+        if entry.forWords {
+            ChapterJudgeStore.change(defaults: decisions) { $0.noteAskedForWords([id], now: tools.now()) }
+        }
         let text = try await tools.answer(prompt, engine)
         guard let model = prompt.parse(text) else { throw AIFailure(.badAnswer) }
         return model
