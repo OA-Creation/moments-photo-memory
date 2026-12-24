@@ -770,7 +770,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             externalSpaceHolds: externalOtherZoneHolds,
             ownZoneDrops: ownZoneDrops
         )
-        Self.joinOwnPlaces(builtSlots, pass: ownZoneRead, live: database != nil)
+        Self.joinOwnPlaces(builtSlots, pass: ownZoneRead)
     }
 
     private final class WeakCoordinator {
@@ -816,7 +816,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             externalSpaceHolds: externalOtherZoneHolds,
             ownZoneDrops: ownZoneDrops
         )
-        Self.joinOwnPlaces(slots, pass: ownZoneRead, live: database != nil)
+        Self.joinOwnPlaces(slots, pass: ownZoneRead)
         attachToPlaceBoard()
     }
 

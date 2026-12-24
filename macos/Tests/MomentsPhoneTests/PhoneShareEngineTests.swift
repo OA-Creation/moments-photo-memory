@@ -221,6 +221,7 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertTrue(queued.contains(SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: "m1"))))
         XCTAssertTrue(queued.contains(SyncRecordKey(.memory, "mem1")))
 
+        await phoneEngine.testPassOverOwnZone(now: t0)
         let sharedOut = await phoneEngine.testBuildOutgoingRecords(for: .shared, now: t0)
         // Confirm into owner's base (as server ack does) and deliver to Partner (in partner's shared zoneID).
         await phoneEngine.testApplyFetched(modifications: sharedOut.saves)
@@ -665,6 +666,7 @@ final class PhoneShareEngineTests: XCTestCase {
 
         // Seed Mac's initial shared zone with t1 already synced.
         await macEngine.reconcile(sharingScope: .selectedTrips(["t1"]))
+        await macEngine.testPassOverOwnZone(now: t0)
         _ = await macEngine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0)
 
         // (A) iPhone shares t2 -> writes ownerSharingScope -> pushes via .own -> Mac adopts & keeps t2.
@@ -804,6 +806,7 @@ final class PhoneShareEngineTests: XCTestCase {
         await controller.testWaitForPendingSync()
 
         let ownOut = await engine.testBuildOutgoingRecords(for: .own, now: t0.addingTimeInterval(30))
+        await engine.testPassOverOwnZone(now: t0.addingTimeInterval(30))
         let sharedOut = await engine.testBuildOutgoingRecords(for: .shared, now: t0.addingTimeInterval(30))
 
         // Private promoted chapter & media go to .own, NEVER to .shared.
@@ -1254,6 +1257,7 @@ final class PhoneShareEngineTests: XCTestCase {
 
         // Seed t1 into Mac's shared base.
         await macEngine.reconcile(sharingScope: .selectedTrips(["t1"]))
+        await macEngine.testPassOverOwnZone(now: t0)
         _ = await macEngine.testSendAndConfirmNextBatch(forZoneID: sharedZoneID, now: t0)
 
         // (Probe 4B) Ordinary rename of already-shared Trip/t1 must write ZERO ownerSharingScope rows.
@@ -1336,6 +1340,7 @@ final class PhoneShareEngineTests: XCTestCase {
         let ownSeed = await engine.testBuildOutgoingRecords(for: .own, now: t0)
         await engine.testApplyFetched(modifications: ownSeed.saves)
         _ = await engine.phoneShareTrips(["t1", "t2"])
+        await engine.testPassOverOwnZone(now: t0)
         let sharedSeed = await engine.testBuildOutgoingRecords(for: .shared, now: t0)
         await engine.testApplyFetched(modifications: sharedSeed.saves)
         await engine.testCompleteFetchPass(forZoneID: sharedZoneID)
@@ -1354,6 +1359,7 @@ final class PhoneShareEngineTests: XCTestCase {
         // Other held-back trip t2 must remain blocked from phoneCatchUp even if scopeBox included it.
         scopeBox.withLock { $0 = ["t1", "t2"] }
         await engine.testPhoneCatchUp(for: .shared)
+        await engine.testPassOverOwnZone(now: t0.addingTimeInterval(30))
         let out = await engine.testBuildOutgoingRecords(for: .shared, now: t0.addingTimeInterval(30))
         let savedIDs = Set(out.saves.compactMap { $0[SyncSchema.idField] as? String })
         XCTAssertTrue(savedIDs.contains("t1"))
@@ -1534,6 +1540,8 @@ final class PhoneShareEngineTests: XCTestCase {
         await engine.phoneSyncPrepare(saved: [], deleted: [])
         await engine.testPhoneCatchUp(for: .shared)
         let duringInitialFetch = await engine.testBuildOutgoingRecords(for: .shared, now: t0)
+        let queuedDuringInitialFetch = await engine.testPendingKeys(for: sharedZoneID)
+        XCTAssertTrue(queuedDuringInitialFetch.saves.isEmpty, "not even queued: a photo would only wait for the own zone")
         XCTAssertTrue(duringInitialFetch.saves.isEmpty, "Fresh-launch sharedSlot catchUp must NOT enqueue already-shared Trip/MediaItem during isInitialFetch")
 
         // Simulate moments-shared fetching its bases (t1, m1) and completing initial fetch.
@@ -1553,9 +1561,11 @@ final class PhoneShareEngineTests: XCTestCase {
         ))
         await engine.testApplyFetched(modifications: [t1CK, m1CK], finishFetch: false)
         await engine.testCompleteFetchPass(forZoneID: sharedZoneID)
+        await engine.testCompleteFetchPass(forZoneID: ownZoneID)
 
         // Post-initial-fetch launch catchUp pushes ONLY genuinely new m2 and emits ZERO spurious saves for t1/m1.
         await engine.phoneSyncPrepare(saved: [], deleted: [])
+        await engine.testPassOverOwnZone(now: t0.addingTimeInterval(25))
         let newPhotoOut = await engine.testBuildOutgoingRecords(for: .shared, now: t0.addingTimeInterval(25))
         let savedIDs = Set(newPhotoOut.saves.compactMap { $0[SyncSchema.idField] as? String })
         XCTAssertEqual(savedIDs, ["m2"], "Post-initial-fetch catchUp must push only genuinely new own photo m2 and zero already-shared bases")

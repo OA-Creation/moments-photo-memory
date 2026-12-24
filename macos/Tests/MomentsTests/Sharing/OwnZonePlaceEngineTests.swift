@@ -45,7 +45,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
     }
 
     /// With a device list, as the app always has one.
-    private func makeEngine(_ fake: FakeCloudSyncBackend, deviceID: String? = "dev-own-place", sharing: Bool = true) async throws -> CloudSyncEngine {
+    private func makeEngine(_ fake: FakeCloudSyncBackend, deviceID: String? = "dev-own-place", sharing: Bool = true, voices: URL? = nil) async throws -> CloudSyncEngine {
         var zones: [CloudSyncEngine.ZoneRegistration] = [
             .init(space: .own, zoneID: ownZone, stateFolder: folder.appending(path: "own"), recordNameKey: ownKey)
         ]
@@ -55,7 +55,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
             zones: zones,
             accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
             previews: SharedPreviewFiles(folder: folder.appending(path: "previews")),
-            deviceID: deviceID)
+            voiceAudioRoot: voices, deviceID: deviceID, voiceMemoriesEnabled: { voices != nil })
         await engine.testJoinOwnPlaces()
         await engine.testAttachFakeSyncBackend(fake)
         let clock = self.clock
@@ -337,6 +337,98 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         for _ in 0..<3 { await pass(engine) }
         XCTAssertEqual(own.completedReads, before)
         XCTAssertEqual(sharedWords(fake), ["later"])
+        await engine.stop()
+    }
+
+    /// A voice waits like words do and goes out whole with its sound. What it
+    /// says can be changed later without the sound here, and it can be deleted.
+    func testAVoiceGoesOutAfterTheReadWithItsSound() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let voices = VoiceAudioStore.rootFolder(in: folder.appending(path: "voices", directoryHint: .isDirectory))
+        let engine = try await makeEngine(fake, voices: voices)
+        for _ in 0..<6 { await pass(engine) }
+        XCTAssertEqual(sharedWords(fake), ["first"])
+
+        let sound = folder.appending(path: "voice.m4a")
+        _ = try SyntheticAudioFixture.writeM4A(to: sound)
+        let stored = try VoiceAudioStore.storeSyncedAudio(from: sound, voiceID: "voice", bucket: .own, in: voices)
+        let voice = VoiceMemory(
+            id: "voice", mediaID: "photo", authorAccountID: MomentsAccount.localID, durationSeconds: 0.6,
+            byteCount: stored.byteCount, audioSHA256: stored.sha256, transcript: "spoken", createdAt: t0, updatedAt: t0)
+        container.mainContext.insert(voice)
+        try container.mainContext.save()
+        saved.saved.insert(voice.persistentModelID)
+        func shared() -> [CKRecord] { fake.records(in: sharedZone).filter { $0.recordType == "VoiceMemory" } }
+        await reconcile(engine)
+        let early = await engine.testBuildOutgoingRecords(for: .shared)
+        XCTAssertFalse(early.saves.contains { $0.recordType == "VoiceMemory" }, "not before the read")
+        for _ in 0..<3 { await pass(engine) }
+        XCTAssertEqual(shared().map { $0["transcript"] as? String }, ["spoken"])
+        XCTAssertNotNil(shared().first?["audio"] as? CKAsset)
+
+        VoiceAudioStore.removeAudioFiles(voiceIDs: ["voice"], bucket: nil, in: voices)
+        voice.transcript = "changed"
+        voice.updatedAt = t0.addingTimeInterval(60)
+        try container.mainContext.save()
+        saved.saved.insert(voice.persistentModelID)
+        for _ in 0..<3 { await pass(engine) }
+        XCTAssertEqual(shared().map { $0["transcript"] as? String }, ["changed"])
+        let left = await pendingShared(engine)
+        XCTAssertEqual(left, 0)
+
+        saved.deleted.insert(voice.persistentModelID)
+        container.mainContext.delete(voice)
+        try container.mainContext.save()
+        for _ in 0..<3 { await pass(engine) }
+        XCTAssertTrue(shared().isEmpty)
+        await engine.stop()
+    }
+
+    /// This person's iPhone shares a trip and takes it back: photo and words
+    /// arrive after the read, all of it leaves again, and the own zone keeps it.
+    func testAnIPhoneSharesATripAndTakesItBack() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let trips = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [
+                .init(space: .shared, zoneID: sharedZone, stateFolder: folder.appending(path: "phone-shared"), phonePushOnly: true,
+                      isOwner: true, ownerSharedTripIDsProvider: { trips.withLock { $0 } }),
+                .init(space: .own, zoneID: ownZone, stateFolder: folder.appending(path: "phone-own"), phonePushOnly: true,
+                      isOwner: true, ownerSharedTripIDsProvider: { trips.withLock { $0 } }, recordNameKey: ownKey)
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")), deviceID: "dev-own-phone")
+        await engine.testAttachFakeSyncBackend(fake)
+        let clock = self.clock
+        await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+        await engine.start()
+        func phonePass() async {
+            clock.withLock { $0 = $0.addingTimeInterval(20) }
+            await engine.phoneSyncPrepare(saved: [], deleted: [])
+            _ = await engine.syncNow()
+        }
+        func ids(_ zone: CKRecordZone.ID, _ type: String) -> Int { fake.records(in: zone).filter { $0.recordType == type }.count }
+        await engine.phoneSyncPrepare(
+            saved: [SyncRecordKey(.trip, "t-shared"), SyncRecordKey(.mediaItem, "photo"), SyncRecordKey(.memory, "words")], deleted: [])
+        for _ in 0..<4 { await phonePass() }
+        XCTAssertEqual(ids(ownZone, "OwnMediaItem"), 1)
+        XCTAssertEqual(ids(sharedZone, "MediaItem"), 0)
+
+        trips.withLock { $0 = ["t-shared"] }
+        _ = await engine.phoneShareTrips(["t-shared"])
+        for _ in 0..<4 { await phonePass() }
+        let trace = await engine.testOwnPlaceTrace()
+        XCTAssertEqual(ids(sharedZone, "MediaItem"), 1, trace)
+        XCTAssertEqual(sharedWords(fake), ["first"], trace)
+
+        trips.withLock { $0 = [] }
+        _ = await engine.phoneUnshareTrips(["t-shared"], remainingSharedTripIDs: [])
+        for _ in 0..<4 { await phonePass() }
+        for type in ["Trip", "MediaItem", "Memory"] {
+            XCTAssertEqual(ids(sharedZone, type), 0, type)
+            XCTAssertEqual(ids(ownZone, "Own" + type), 1, type)
+        }
         await engine.stop()
     }
 

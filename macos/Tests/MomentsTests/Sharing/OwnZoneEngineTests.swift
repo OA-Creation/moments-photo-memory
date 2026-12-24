@@ -347,8 +347,9 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertTrue(output.didReconcileOwn)
         XCTAssertEqual(output.desiredOwnMediaIDs, ["m-own-shared", "m-own-private"], "partner's photo must never enter own previews")
 
-        let sharedBatch = await engine.testBuildOutgoingRecords(for: .shared)
         let ownBatch = await engine.testBuildOutgoingRecords(for: .own)
+        await engine.testPassOverOwnZone()
+        let sharedBatch = await engine.testBuildOutgoingRecords(for: .shared)
 
         // Shared batch contains plain Trip (t-shared) + ownSharedPhoto; never t-private.
         let sharedTypes = Set(sharedBatch.saves.map(\.recordType))
@@ -379,6 +380,11 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertFalse(ownMIDs.contains("m-partner"), "partner's photo must never enter own zone")
 
         // Forgetting `.shared` leaves `.own`'s pending/state folder intact.
+        let laterTrip = Trip(id: "t-later", name: "Later Trip", updatedAt: t0)
+        ctx.insert(laterTrip)
+        try ctx.save()
+        await engine.reconcile(sharingScope: .selectedTrips(["t-shared"]),
+                               localChanges: SyncLocalChanges(saved: [laterTrip.persistentModelID]))
         try await engine.forget(space: .shared)
         let sharedStatusAfterForget = await engine.status(for: .shared)
         let ownStatusAfterForget = await engine.status(for: .own)
@@ -503,11 +509,13 @@ final class OwnZoneEngineTests: XCTestCase {
         )
 
         await macEngine.reconcile(sharingScope: .wholeLibrary)
-        let sharedBatch = await macEngine.testBuildOutgoingRecords(for: .shared, now: t0)
         let ownBatch = await macEngine.testBuildOutgoingRecords(for: .own, now: t0)
+        await macEngine.testPassOverOwnZone(now: t0)
+        let sharedBatch = await macEngine.testBuildOutgoingRecords(for: .shared, now: t0)
 
         // Shared zone must NEVER contain Person or FaceObservation.
         let sharedTypes = Set(sharedBatch.saves.map(\.recordType))
+        XCTAssertTrue(sharedTypes.contains("MediaItem"), "photos no longer wait, so a face would show")
         XCTAssertFalse(sharedTypes.contains("Person"))
         XCTAssertFalse(sharedTypes.contains("OwnPerson"))
         XCTAssertFalse(sharedTypes.contains("FaceObservation"))

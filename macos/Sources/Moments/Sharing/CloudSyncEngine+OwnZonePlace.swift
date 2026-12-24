@@ -20,12 +20,7 @@ extension CloudSyncEngine {
     /// changes to it wait for that answer. Where one engine runs both
     /// zones they ask each other; on the invited person's devices each has an
     /// engine of its own, and they ask through ``setPlaceBoard(_:)``.
-    ///
-    /// An engine without a database (`live` false) runs only in tests. Most of
-    /// those look at one zone's queue by itself, so there the zones are joined
-    /// by ``testJoinOwnPlaces()`` or the launch argument, not by default.
-    static func joinOwnPlaces(_ slots: [ZoneSlot], pass: OwnZoneReadState, live: Bool) {
-        guard live || UserDefaults.standard.object(forKey: OwnZonePlaceFlag.defaultsKey) != nil else { return }
+    static func joinOwnPlaces(_ slots: [ZoneSlot], pass: OwnZoneReadState) {
         joinOwnPlaces(slots, pass: pass, enabled: OwnZonePlaceFlag.isEnabled())
     }
 
@@ -243,6 +238,18 @@ extension CloudSyncEngine {
 
     #if DEBUG
     func testJoinOwnPlaces() { Self.joinOwnPlaces(slots, pass: ownZoneRead, enabled: true) }
+    /// What a pass has behind it when it sends the shared zone: the own zone
+    /// took what waited for it, and was read to its end since. The pass stays
+    /// open, so the next batch built is that pass's.
+    @discardableResult
+    func testPassOverOwnZone(now: Date = .now) -> [String] {
+        guard let slot = slots.first(where: { $0.kind == .own }) else { return [] }
+        beginOwnZonePass()
+        let sent = testSendAndConfirmNextBatch(for: .own, now: now)
+        noteZoneRead(slot, unread: [])
+        return sent
+    }
+
     /// The end of `readSlotPagesCore`, after its last page.
     func testEndIncrementalRead(for space: SyncSpace) async throws {
         guard let slot = slot(space: space), let found = try await readMissedRecords(of: slot) else { return }
