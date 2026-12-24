@@ -42,6 +42,8 @@ struct MomentsGridView: UIViewControllerRepresentable {
     let sections: [MomentsGridSection]
     /// Changes whenever `sections` do, so comparing them is cheap.
     let sectionsVersion: Int
+    /// Changes when the filter or search does, not when photos arrive.
+    var listKey: Int = 0
     let tier: MomentsGridZoomTier
     /// The page's title and anything shown above the photos, scrolled with them.
     let header: AnyView
@@ -73,6 +75,7 @@ struct MomentsGridView: UIViewControllerRepresentable {
         controller.update(MomentsGridController.Inputs(
             sections: sections,
             sectionsVersion: sectionsVersion,
+            listKey: listKey,
             tier: tier,
             header: header,
             headerKey: headerKey,
@@ -145,6 +148,7 @@ final class MomentsGridController: UIViewController,
     struct Inputs {
         var sections: [MomentsGridSection]
         var sectionsVersion: Int
+        var listKey: Int = 0
         var tier: MomentsGridZoomTier
         var header: AnyView
         var headerKey: Int
@@ -178,7 +182,11 @@ final class MomentsGridController: UIViewController,
     private(set) var orderedPhotoIDs: [String] = []
     private var indexPathByPhotoID: [String: IndexPath] = [:]
     private var sectionsVersion: Int = .min
+    private var listKey: Int = 0
     private(set) var tier: MomentsGridZoomTier = .defaultTier
+    /// What the last pinch left before a chapter's first photo, until that
+    /// chapter is scrolled away or the tier changes.
+    private(set) var lead: GridLead?
     private(set) var isSelecting = false
     private(set) var selectedPhotoIDs: Set<String> = []
     let layout = MomentsGridLayout()
@@ -366,6 +374,11 @@ final class MomentsGridController: UIViewController,
                 selectionDriver.rebaseActiveSession(orderedIDs: orderedPhotoIDs)
             }
             sectionsVersion = next.sectionsVersion
+            if listKey != next.listKey {
+                // Another list (a filter, a search) starts at the left.
+                listKey = next.listKey
+                lead = nil
+            }
             sectionHeaderHeights = []
             layout.rebuild()
             if sameShape {
@@ -468,11 +481,15 @@ final class MomentsGridController: UIViewController,
         return heights
     }
 
-    /// The grid laid out in `tier` at `width`.
-    func makeGeometry(tier: MomentsGridZoomTier, width: CGFloat) -> MomentsGridGeometry {
+    /// The grid laid out in `tier` at `width`, with `lead` where it holds.
+    func makeGeometry(tier: MomentsGridZoomTier, width: CGFloat, lead: GridLead?) -> MomentsGridGeometry {
         let heights: [Double] = sectionHeights(width: width)
         let inputs: [MomentsGridGeometry.Section] = zip(sections, heights).map { (section: MomentsGridSection, height: Double) in
-            MomentsGridGeometry.Section(photoCount: section.photos.count, headerHeight: height)
+            MomentsGridGeometry.Section(
+                photoCount: section.photos.count,
+                headerHeight: height,
+                blanks: lead?.blanks(in: section.id, columns: tier.columnCount) ?? 0
+            )
         }
         return MomentsGridGeometry(
             tier: tier,
@@ -532,12 +549,26 @@ final class MomentsGridController: UIViewController,
         inputs?.onTierChange(next, start)
     }
 
+    /// Puts the chapter a pinch left a lead in back at the left once it is
+    /// out of sight and the grid is still; nothing on screen moves. Not with
+    /// a finger down: where it landed was noted in the content, which moves.
+    func dropLeadIfScrolledAway() {
+        guard let lead, !pinch.isActive, pinch.recognizer?.isTouched != true,
+              let section = sections.firstIndex(where: { $0.id == lead.sectionID }) else { return }
+        let geometry: MomentsGridGeometry = layout.geometry
+        let bounds: CGRect = collectionView.bounds
+        guard !geometry.sections(meeting: Double(bounds.minY), Double(bounds.maxY)).contains(section),
+              let anchor = anchorAtViewportMiddle(), anchor.section != section else { return }
+        adoptTier(tier, keeping: anchor, atViewportY: geometry.point(of: anchor).y - bounds.minY)
+    }
+
     /// Switches the grid to `next` in one layout pass, placing `anchor` at
     /// `viewportY` via `MomentsGridLayout.targetContentOffset` so the
     /// collection view never lays out at the previous tier's scroll offset.
     @discardableResult
     func adoptTier(
         _ next: MomentsGridZoomTier,
+        lead nextLead: GridLead? = nil,
         keeping anchor: MomentsGridAnchor? = nil,
         atViewportY viewportY: CGFloat? = nil
     ) -> CGFloat? {
@@ -547,6 +578,7 @@ final class MomentsGridController: UIViewController,
             isAdoptingTier = false
         }
         tier = next
+        lead = nextLead?.ifAny
         layout.tier = next
         layout.rebuild(keeping: anchor, atViewportY: viewportY)
         guard let anchor, let viewportY else { return nil }
@@ -863,6 +895,7 @@ final class MomentsGridController: UIViewController,
             return
         }
         collectionView.deselectItem(at: indexPath, animated: false)
+        guard pinch.recognizer?.isTapFromTwoTouches != true else { return }
         switch tier.tapAction(for: photo.id) {
         case .stepDownToFiveColumns:
             pinch.step(to: .fiveColumns, around: indexPath)
@@ -1132,7 +1165,7 @@ final class MomentsGridController: UIViewController,
         guard tier != .nineColumns, let thumbnails = inputs?.thumbnails else { return }
         let width: CGFloat = collectionView.bounds.width
         guard width > 0 else { return }
-        let dense: MomentsGridGeometry = makeGeometry(tier: .nineColumns, width: width)
+        let dense: MomentsGridGeometry = makeGeometry(tier: .nineColumns, width: width, lead: nil)
         let center: CGPoint = dense.point(of: anchor)
         let minY = Double(center.y - fingersY)
         let maxY: Double = minY + Double(collectionView.bounds.height)
@@ -1202,21 +1235,28 @@ final class MomentsGridController: UIViewController,
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate {
+            // Once the lifting finger is gone.
+            DispatchQueue.main.async { [weak self] in self?.dropLeadIfScrolledAway() }
+        }
         guard !isSelecting else { return }
         inputs?.tabBar?.updatePhase(decelerate ? .decelerating : .idle, for: .moments)
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        dropLeadIfScrolledAway()
         guard !isSelecting else { return }
         inputs?.tabBar?.updatePhase(.idle, for: .moments)
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        dropLeadIfScrolledAway()
         guard !isSelecting else { return }
         inputs?.tabBar?.updatePhase(.idle, for: .moments)
     }
 
     func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
+        dropLeadIfScrolledAway()
         guard !isSelecting else { return }
         inputs?.tabBar?.updatePhase(.idle, for: .moments)
     }
@@ -1285,7 +1325,7 @@ final class MomentsGridLayout: UICollectionViewLayout {
     func prepareGeometryIfNeeded(width: CGFloat) {
         guard width > 0, let source else { return }
         if needsGeometry || geometry.width != Double(width) || geometry.tier != tier {
-            geometry = source.makeGeometry(tier: tier, width: width)
+            geometry = source.makeGeometry(tier: tier, width: width, lead: source.lead)
             needsGeometry = false
         }
     }

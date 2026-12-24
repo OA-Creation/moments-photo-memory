@@ -127,6 +127,66 @@ final class AnnualAlbumSelectionTests: XCTestCase {
         }
     }
 
+    /// `days`: one photo per entry, best first, all in June.
+    private func june(_ days: [Int], chapters: [String?] = []) -> AnnualAlbumSelection {
+        var photos: [RecapMomentInput] = [], looks: [String: CoverLook] = [:]
+        for (i, day) in days.enumerated() {
+            var photo = moment("p\(i)", i)
+            photo.localDayKey = String(format: "2026-06-%02d", day)
+            photo.chapterID = chapters.indices.contains(i) ? chapters[i] : nil
+            looks[photo.id] = CoverLook(aesthetics: 0.9 - Double(i) * 0.05)
+            photos.append(photo)
+        }
+        return AnnualAlbumSelection(photos.reversed(), looks: looks, calendar: calendar)
+    }
+
+    private func numbers(_ ids: [String]) -> [Int] { ids.compactMap { Int($0.dropFirst()) }.sorted() }
+
+    func testOneDayGivesTwoPhotosBeforeOtherDaysAreAsked() {
+        let result = june([14, 14, 14, 14, 15, 21, 28])
+        XCTAssertEqual(numbers(result.picks(month: 6)), [0, 1, 4, 5, 6])
+        XCTAssertEqual(result.ranks["p0"], 0)
+        XCTAssertEqual(result.ranks["p6"], 6)
+        // Printed in the order of the days, whatever their rank.
+        XCTAssertEqual(june([28, 14, 21]).picks(month: 6), ["p1", "p2", "p0"])
+    }
+
+    func testOneChapterGivesThreePhotosBeforeTheRestOfTheMonth() {
+        let trip: [String?] = ["trip", "trip", "trip", "trip", "trip"]
+        XCTAssertEqual(numbers(june([1, 2, 3, 4, 5, 20, 25], chapters: trip).picks(month: 6)), [0, 1, 2, 5, 6])
+        // Photos outside any chapter are not one chapter together.
+        for none in [nil, "", " "] as [String?] {
+            let loose = june([1, 2, 3, 4, 5, 20], chapters: Array(repeating: none, count: 6))
+            XCTAssertEqual(numbers(loose.picks(month: 6)), [0, 1, 2, 3, 4])
+        }
+    }
+
+    func testPhotosSetAsideFillTheMonthBestFirst() {
+        // Day 14 and the trip both run over: 2 and 3 wait for the day, 5 for the trip.
+        let days = [14, 14, 14, 14, 15, 16, 28]
+        let trip: [String?] = ["trip", "trip", "trip", nil, "trip", "trip", nil]
+        let result = june(days, chapters: trip)
+        XCTAssertEqual(numbers(result.picks(month: 6, limit: 4)), [0, 1, 4, 6])
+        XCTAssertEqual(numbers(result.picks(month: 6, limit: 5)), [0, 1, 2, 4, 6])
+        XCTAssertEqual(numbers(result.picks(month: 6, limit: 6)), [0, 1, 2, 3, 4, 6])
+        XCTAssertEqual(numbers(result.picks(month: 6, limit: 99)), Array(0...6))
+        XCTAssertEqual(numbers(june([9, 9, 9, 9, 9, 9]).picks(month: 6)), [0, 1, 2, 3, 4])
+        // A higher limit only ever adds photos: the shortlist covers the picks.
+        for limit in 1...7 {
+            XCTAssertTrue(Set(result.picks(month: 6, limit: limit - 1)).isSubset(of: result.picks(month: 6, limit: limit)))
+        }
+    }
+
+    func testHandPickedPhotosStayWhenTheAutomaticOnesSpread() {
+        // Saved while 0...4 were automatic: 3 was taken out, 6 was added.
+        let old: Set<String> = ["p0", "p1", "p2", "p3", "p4"]
+        var edits = AnnualAlbumEdits()
+        edits.set("p3", selected: false, automatic: old)
+        edits.set("p6", selected: true, automatic: old)
+        let now = Set(june([14, 14, 14, 14, 15, 21, 28]).picks(month: 6))
+        XCTAssertEqual(numbers(Array(now.union(edits.added).subtracting(edits.removed))), [0, 1, 4, 5, 6])
+    }
+
     func testInspectsPromotedBurstReceiptAndCollectionAfterMonthlyPicks() async throws {
         var photos = (1...36).map { moment(String($0), $0) }
         // Six monthly picks across six months already occupy the collection head.

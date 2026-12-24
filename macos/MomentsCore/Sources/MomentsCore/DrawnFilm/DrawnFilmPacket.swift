@@ -167,8 +167,10 @@ public struct DrawnFilmPacket: Equatable, Sendable {
     }
 
     /// `unreadable`: photos whose small picture could not be made here; the
-    /// next best ones take their place.
-    public static func make(_ source: DrawnFilmSource, unreadable: Set<String> = []) -> DrawnFilmPacket {
+    /// next best ones take their place. `keeping`: the codes a film that is
+    /// already begun gave its photos. Those that may still go keep their code;
+    /// no other photo joins them.
+    public static func make(_ source: DrawnFilmSource, unreadable: Set<String> = [], keeping known: [String: String]? = nil) -> DrawnFilmPacket {
         let photos = source.photos.filter { !$0.isDeleted && (source.isShared || $0.isOwn) }
         // A town with one of the person's own places in or near it is not named.
         let hiddenTowns = Set(photos.compactMap { photo -> String? in
@@ -181,9 +183,16 @@ public struct DrawnFilmPacket: Equatable, Sendable {
             return town
         }
 
-        let chosen = choose(photos.filter { $0.isPicture && !unreadable.contains($0.id) })
+        var chosen = photos.filter { $0.isPicture && !unreadable.contains($0.id) }
         var codes: [String: String] = [:]
-        for photo in chosen { codes[photo.id] = "p\(codes.count + 1)" }
+        if let known {
+            for (code, id) in known { codes[id] = code }
+            chosen = Array(chosen.filter { codes[$0.id] != nil }.prefix(photoLimit))
+            codes = codes.filter { id, _ in chosen.contains { $0.id == id } }
+        } else {
+            chosen = choose(chosen)
+            for photo in chosen { codes[photo.id] = "p\(codes.count + 1)" }
+        }
 
         var personCodes: [DrawnFilmSource.Who: String] = [.me: "A", .partner: "B"]
         var people = [Person(code: "A", role: "me", name: nil), Person(code: "B", role: "partner", name: nil)]

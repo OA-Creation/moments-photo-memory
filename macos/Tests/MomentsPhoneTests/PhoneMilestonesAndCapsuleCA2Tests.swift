@@ -27,6 +27,41 @@ final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
         return defaults
     }
 
+    /// Closed before it was sealed, a letter is there again; sealed, it is not.
+    func testAnUnsealedLetterWaitsUntilItIsSealed() {
+        let store = makeSuite()
+        let words = TimeCapsuleDraft(title: "Synthetic title", text: "Synthetic letter", tripID: "synthetic-chapter")
+        TimeCapsuleDraftKeeper(store: store, isNew: true).keep(words)
+        XCTAssertEqual(TimeCapsuleDraft.load(from: store), words)
+
+        // Changing a sealed letter leaves the waiting one alone.
+        let changing = TimeCapsuleDraftKeeper(store: store, isNew: false)
+        changing.keep(TimeCapsuleDraft(title: "", text: "Synthetic sealed letter"))
+        changing.finish()
+        XCTAssertEqual(TimeCapsuleDraft.load(from: store), words)
+
+        let sealing = TimeCapsuleDraftKeeper(store: store, isNew: true)
+        sealing.finish()
+        // The sheet still reports its words while it closes.
+        sealing.keep(words)
+        XCTAssertNil(store.object(forKey: TimeCapsuleDraft.key))
+
+        TimeCapsuleDraftKeeper(store: store, isNew: true).keep(words)
+        TimeCapsuleDraftKeeper(store: store, isNew: true).keep(TimeCapsuleDraft(title: " ", text: "\n"))
+        XCTAssertNil(store.object(forKey: TimeCapsuleDraft.key), "A letter emptied by hand leaves nothing behind")
+
+        // Two windows: one that changed nothing neither clears the other's
+        // letter nor brings back one the other sealed.
+        let untouched = TimeCapsuleDraftKeeper(store: store, isNew: true)
+        TimeCapsuleDraftKeeper(store: store, isNew: true).keep(words)
+        untouched.keep(TimeCapsuleDraft())
+        XCTAssertEqual(TimeCapsuleDraft.load(from: store), words)
+        let sameLetter = TimeCapsuleDraftKeeper(store: store, isNew: true)
+        TimeCapsuleDraftKeeper(store: store, isNew: true).finish()
+        sameLetter.keep(words)
+        XCTAssertNil(store.object(forKey: TimeCapsuleDraft.key))
+    }
+
     private func isoDate(_ iso: String) throws -> Date {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
@@ -269,6 +304,21 @@ final class PhoneMilestonesAndCapsuleCA2Tests: XCTestCase {
         XCTAssertNotNil(backing.string(forKey: SyncMerger.capsuleOpenedIDsDecisionKey))
         XCTAssertTrue(PhoneCoupleRitualsStore.capsuleState(for: edited, openedIDs: opened, now: unlockNow, calendar: utcCalendar).isBodyVisible)
         XCTAssertTrue(PhoneCoupleRitualsStore.dueCapsules(in: [edited], openedIDs: opened, now: unlockNow, calendar: utcCalendar).isEmpty)
+    }
+
+    func testALettersChapterIsKeptChangedAndTakenBackWithin24Hours() throws {
+        let store = LocalDecisionCoupleRitualsStore(store: InMemoryDecisionStore(), capsules: try makeCapsules())
+        let now = try isoDate("2026-12-17T10:00:00Z")
+        let future = CalendarDay(year: 2027, month: 12, day: 17)
+        func seal(_ id: String?, about tripID: String?) throws -> PhoneTimeCapsuleItem {
+            try XCTUnwrap(store.sealCapsule(editingID: id, title: nil, text: "Letter", tripID: tripID, unlockDay: future, now: now, calendar: utcCalendar))
+        }
+
+        let letter = try seal(nil, about: "snow")
+        XCTAssertEqual(store.loadCapsules(now: now, calendar: utcCalendar).first?.tripID, "snow", "The author still sees the choice when retracting")
+        XCTAssertEqual(try seal(letter.id, about: "sea").tripID, "sea")
+        XCTAssertNil(try seal(letter.id, about: nil).tripID)
+        XCTAssertNil(try seal(nil, about: nil).tripID, "No chapter unless one is chosen")
     }
 
     func testUnlockedLettersExcludesSealedGroupSiblingsAndPartnerRetractRejected() throws {

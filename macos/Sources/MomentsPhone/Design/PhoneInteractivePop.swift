@@ -130,7 +130,7 @@ enum PhoneInteractivePopPolicy {
 
 extension EnvironmentValues {
     /// Namespace shared between `ChaptersPage` cards and `ChapterReadPage`
-    /// destinations for the cover-photo zoom transition.
+    /// destinations for the zoom transition.
     @Entry var chapterZoomNamespace: Namespace.ID? = nil
 }
 
@@ -142,13 +142,17 @@ extension View {
         background(PhoneInteractivePopBridge())
     }
 
-    /// Marks the chapter card's front cover photo as the zoom transition
-    /// source when presented inside a stack that supplies `chapterZoomNamespace`.
+    /// Marks a whole chapter card as the zoom transition's source when shown
+    /// inside a stack that supplies `chapterZoomNamespace`: the card itself
+    /// opens into the page and closes back into its place, with its own
+    /// paper and corners on the way.
     @ViewBuilder
-    func chapterZoomSource(id: String?, in namespace: Namespace.ID?) -> some View {
-        if let id, let namespace {
+    func chapterZoomSource(id: String, in namespace: Namespace.ID?) -> some View {
+        if let namespace {
             matchedTransitionSource(id: id, in: namespace) { source in
-                source.background(.clear)
+                source
+                    .background(Paper.raised)
+                    .clipShape(RoundedRectangle(cornerRadius: PhoneRadius.card, style: .continuous))
             }
         } else {
             self

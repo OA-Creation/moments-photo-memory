@@ -19,6 +19,21 @@ enum MemoryBookCollector {
         /// Photos that currently carry a sealed partner blind-box memory excluded
         /// from export (used by `FilmPackager` to also withhold partner notes).
         var maskedPartnerPhotoIDs: Set<String> = []
+        /// Only filled for a book to be printed (see `facts(on:container:)`).
+        var facts = ChapterBookFacts()
+    }
+
+    /// Favourites and known faces, for the size of the photos in the PDF.
+    /// Kept out of `book(…)`, which other exports use too.
+    nonisolated static func facts(on sources: [String: MemoryBookImages.Source], container: ModelContainer) -> ChapterBookFacts {
+        let context = ModelContext(container)
+        var facts = ChapterBookFacts(faces: knownFaces(on: sources, context: context))
+        for item in ((try? mediaItems(Array(sources.keys), context: context)) ?? [:]).values {
+            for favorite in item.favorites where favorite.isFavorite {
+                if AuthorNames.isLocal(favorite.accountID) { facts.ownFavorites.insert(item.id) } else { facts.partnerFavorites.insert(item.id) }
+            }
+        }
+        return facts
     }
 
     /// True when `stops` contains at least two coordinates separated by more
@@ -529,6 +544,23 @@ enum MemoryBookCollector {
         return Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2], hour: 12))
     }
 
+    /// The faces found earlier on photos that could fill a page.
+    private nonisolated static func knownFaces(on sources: [String: MemoryBookImages.Source], context: ModelContext) -> [String: [CoverCrop.Rect]] {
+        let ids = sources.values.filter { (0.55...0.90).contains($0.aspectRatio ?? 0) }.map(\.id).sorted()
+        var faces: [String: [CoverCrop.Rect]] = [:]
+        for start in stride(from: 0, to: ids.count, by: 400) {
+            let chunk = Array(ids[start..<min(ids.count, start + 400)])
+            var descriptor = FetchDescriptor<FaceObservation>(predicate: #Predicate { chunk.contains($0.mediaID) })
+            descriptor.propertiesToFetch = [\.mediaID, \.rectX, \.rectY, \.rectWidth, \.rectHeight]
+            for face in (try? context.fetch(descriptor)) ?? [] where face.rectWidth > 0 && face.rectHeight > 0 {
+                // Stored as Vision gives them, from the bottom left.
+                let box = CoverCrop.Rect(x: face.rectX, y: 1 - face.rectY - face.rectHeight, width: face.rectWidth, height: face.rectHeight)
+                faces[face.mediaID, default: []].append(box)
+            }
+        }
+        return faces
+    }
+
     /// Shared off-main year recap collector reusing `YearRecapLoader` (`personIDs`, `isPartnerFavorite`, `countryCache`).
     nonisolated static func collectYearRecapData(
         year: Int, container: ModelContainer, couple: RecapCouplePeople = RecapCouplePeople(),
@@ -609,7 +641,7 @@ enum MemoryBookCollector {
                     return await VisionLane.run { ChapterCoverLooks.look(at: image) }
                 }
             ) else { return nil }
-            return YearRecapPDFData(year: year, recap: recap, moments: yearMoments, collections: collections, photosByID: photosByID, sources: sources, photoTimeZoneOffsets: tzOffsets, routeStops: routeStops, myName: names.myName, partnerName: names.partnerName, selection: selection)
+            return YearRecapPDFData(year: year, recap: recap, moments: yearMoments, collections: collections, photosByID: photosByID, sources: sources, photoTimeZoneOffsets: tzOffsets, routeStops: routeStops, myName: names.myName, partnerName: names.partnerName, selection: selection, faces: knownFaces(on: sources, context: context))
         }
         return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
     }

@@ -108,7 +108,9 @@ final class TimeCapsuleStore {
                 if !AuthorNames.isLocal(item.authorAccountID) {
                     switch item.state(openedIDs: [], now: now, calendar: calendar, policy: .default) {
                     case .readyToOpen, .opened: break
-                    case .notSealed, .sealed: item.text = ""
+                    case .notSealed, .sealed:
+                        // The chapter may give the letter away just as its words do.
+                        item.text = ""; item.tripID = nil
                     }
                 }
                 return item
@@ -128,8 +130,9 @@ final class TimeCapsuleStore {
         return row
     }
 
+    /// `tripID` is the chapter the letter is about; nil takes an earlier choice back.
     func seal(
-        editingID: String?, title: String?, text: String, unlockDay: CalendarDay,
+        editingID: String?, title: String?, text: String, tripID: String?, unlockDay: CalendarDay,
         now: Date, calendar: Calendar, policy: CoupleRitualPolicy
     ) -> PhoneTimeCapsuleItem? {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -149,6 +152,7 @@ final class TimeCapsuleStore {
         }
         let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         row.title = trimmed?.isEmpty == false ? trimmed : nil
+        row.tripID = tripID
         guard context.saveOrReport() else { context.rollback(); return nil }
         onLocalSave([.init(.timeCapsule, row.id)], [])
         return row.item

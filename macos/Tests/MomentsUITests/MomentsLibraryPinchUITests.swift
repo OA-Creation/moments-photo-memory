@@ -42,6 +42,10 @@ final class MomentsLibraryPinchUITests: XCTestCase {
             afterSpread.frame.insetBy(dx: -8, dy: -8).minY <= finger.y && finger.y <= afterSpread.frame.insetBy(dx: -8, dy: -8).maxY,
             "The photo under the pointer moved off it vertically: pointer \(finger.y), photo \(afterSpread.frame)"
         )
+        XCTAssertTrue(
+            afterSpread.frame.insetBy(dx: -14, dy: 0).minX <= finger.x && finger.x <= afterSpread.frame.insetBy(dx: -14, dy: 0).maxX,
+            "The photo under the pointer moved off it sideways: pointer \(finger.x), photo \(afterSpread.frame)"
+        )
         XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001, "The grid did not settle back to a step after the fingers lifted")
         // As Photos: the step change cross-faded (PinchCrossfade), it did
         // not fall back to gliding.
@@ -56,6 +60,10 @@ final class MomentsLibraryPinchUITests: XCTestCase {
         XCTAssertTrue(
             afterPinch.frame.insetBy(dx: -8, dy: -8).minY <= finger.y && finger.y <= afterPinch.frame.insetBy(dx: -8, dy: -8).maxY,
             "The photo under the pointer moved off it vertically: pointer \(finger.y), photo \(afterPinch.frame)"
+        )
+        XCTAssertTrue(
+            afterPinch.frame.insetBy(dx: -14, dy: 0).minX <= finger.x && finger.x <= afterPinch.frame.insetBy(dx: -14, dy: 0).maxX,
+            "The photo under the pointer moved off it sideways: pointer \(finger.x), photo \(afterPinch.frame)"
         )
         XCTAssertEqual(pinchScale(app), 1, accuracy: 0.001)
 

@@ -84,6 +84,31 @@ final class MomentsChapterSlideshowUITests: XCTestCase {
         XCTAssertTrue(entryButton.waitForExistence(timeout: timeout), "Chapter view did not remain accessible after closing slideshow")
     }
 
+    /// Prints are drawn off a pile: quick taps both ways end on one print, the
+    /// right one, in the middle of the stage.
+    func testQuickTapsBothWaysEndOnTheRightPrint() {
+        for motion in ["-MomentsUITestForceMotion", "-MomentsUITestReduceMotion"] {
+            let app = launchChapter(language: "en", locale: "en_US", extraArguments: ["-MomentsUITestSharedChapter", "journeyA", motion])
+            defer { app.terminate() }
+            let entryButton = element(app, "trips.slideshow")
+            XCTAssertTrue(entryButton.waitForExistence(timeout: timeout), "Missing Play Slideshow button")
+            entryButton.click()
+            XCTAssertTrue(element(app, "slideshow.stage").waitForExistence(timeout: timeout), "Slideshow did not open")
+            let window = slideshowWindow(in: app)
+            element(window, "slideshow.playPause").click()
+            let counters = window.descendants(matching: .any).matching(identifier: "slideshow.counter")
+            for _ in 0..<5 where !shownText(counters.firstMatch).hasPrefix("1 /") { app.typeKey(.leftArrow, modifierFlags: []) }
+
+            app.typeKey(.rightArrow, modifierFlags: [])
+            app.typeKey(.rightArrow, modifierFlags: [])
+            app.typeKey(.leftArrow, modifierFlags: [])
+            Thread.sleep(forTimeInterval: 1.2)
+            XCTAssertEqual(counters.count, 1, "A print stayed behind")
+            XCTAssertTrue(shownText(counters.firstMatch).hasPrefix("2 /"), "Wrong print: \(shownText(counters.firstMatch))")
+            XCTAssertTrue(window.frame.contains(counters.firstMatch.frame), "The print is off the stage")
+        }
+    }
+
     func testChapterSlideshowFitsSmallWindowInEnglishAndGerman() {
         for (language, locale) in [("en", "en_US"), ("de", "de_DE")] {
             let app = launchChapter(

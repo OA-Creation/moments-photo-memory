@@ -39,6 +39,7 @@ Corrections/PlaceCorrections.swift
 Decisions/LibraryDecisions.swift
 
 # Design
+Design/CalendarZoomStack.swift
 Design/DateOrder.swift
 Design/L10nTable.swift
 Design/Paper.swift
@@ -51,7 +52,24 @@ Design/WaitingLine.swift
 Diagnostics/MomentsLog.swift
 Diagnostics/SaveProblems.swift
 
+# Drawn films
+DrawnFilm/DrawnFilmGathering.swift
+DrawnFilm/DrawnFilmPage.swift
+DrawnFilm/DrawnFilmParts.swift
+DrawnFilm/DrawnFilmPlayer.swift
+DrawnFilm/DrawnFilmSheet.swift
+DrawnFilm/DrawnFilmStage.swift
+DrawnFilm/DrawnFilmStandInPlayer.swift
+DrawnFilm/DrawnFilmTrial.swift
+DrawnFilm/DrawnFilmVideo.swift
+DrawnFilm/DrawnFilmWiring.swift
+DrawnFilm/DrawnFilmWords.swift
+DrawnFilm/DrawnFilmWorkshop.swift
+
 # Export
+Export/AlbumPage.swift
+Export/AnnualAlbumChoices.swift
+Export/ChapterBookPlan.swift
 Export/MemoryBookCollector.swift
 Export/MemoryBookExporter.swift
 Export/MemoryBookImageSource.swift
@@ -109,6 +127,7 @@ Map/MapPhotoFacts+Models.swift
 Map/MapPhotoSource.swift
 
 # Memories
+Memories/TimeCapsuleDraft.swift
 Memories/TimeCapsuleStore.swift
 
 # Notes
@@ -145,24 +164,33 @@ Postcards/DailyShareCardRenderer.swift
 Postcards/PostcardRenderer.swift
 Postcards/StoryCardRenderer.swift
 
+# Recent
+Recent/DailyReplyDraft.swift
+
 # Sharing
 Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift
+Sharing/CloudSyncEngine+Lab.swift
 Sharing/CloudSyncEngine+OwnZonePlace.swift
 Sharing/CloudSyncEngine+OwnerExitRetry.swift
 Sharing/CloudSyncEngine+RemovalWait.swift
 Sharing/CloudSyncEngine+Rules.swift
 Sharing/CloudSyncEngine+SendRecord.swift
+Sharing/CloudSyncEngine+Words.swift
 Sharing/CloudSyncEngine.swift
 Sharing/CloudSyncZoneRegistration.swift
 Sharing/DailyCirclesFlag.swift
 Sharing/DailyPromotionService.swift
 Sharing/DailySendQueue.swift
+Sharing/DailySentPhotos.swift
+Sharing/NotificationCategories.swift
 Sharing/OnDemandCloudMediaStore.swift
 Sharing/OwnPreviewTransport.swift
 Sharing/OwnZoneKeychain.swift
+Sharing/PhotoAudienceCopy.swift
 Sharing/PartnerNotifier.swift
 Sharing/PartnerPhotosAutoSaver.swift
+Sharing/SavedReplyNotice.swift
 Sharing/SharedPreview.swift
 Sharing/SharedPreviewProducer.swift
 Sharing/SharingController.swift
@@ -171,6 +199,7 @@ Sharing/SyncLibrarySnapshot.swift
 Sharing/SyncModelApplying.swift
 Sharing/SyncModelCoding.swift
 Sharing/SyncSaveFilter.swift
+Sharing/UnsentReplyNotice.swift
 Sharing/WidgetSnapshotCoordinator.swift
 Sharing/WidgetSnapshotWriter.swift
 Sharing/ZoneDirectRead.swift
@@ -192,6 +221,7 @@ Timeline/PagePrebuildSliceRule.swift
 Timeline/PlacePhotoSource.swift
 Timeline/SharedTripJoining.swift
 Timeline/SlideshowAudioPlayer.swift
+Timeline/SlideshowPileView.swift
 Timeline/TimelineGrouping.swift
 Timeline/TimelineModels.swift
 Timeline/TripAssignmentLocks.swift

@@ -115,7 +115,29 @@ final class MomentsPrivateChapterNameUITests: XCTestCase {
         app.typeKey(.escape, modifierFlags: [])
     }
 
-    private func launchChapters(language: String, locale: String, extraArguments: [String]) -> XCUIApplication {
+    /// The viewer says who can see a photo of a shared chapter, why, and
+    /// leads to that chapter; without sharing it says nothing.
+    func testViewerSaysWhoCanSeeASharedPhoto() {
+        let sharing = ["-MomentsUITestPartnerSharedChapter", "journeyA", "-MomentsUITestPhotoAudience"]
+        let app = launchChapters(language: "zh-Hans", locale: "zh_CN", extraArguments: sharing, opensChapters: false)
+        element(app, "library.photo.D0003").doubleClick()
+        let line = element(app, "viewer.audience")
+        XCTAssertTrue(line.waitForExistence(timeout: timeout), "No line under the chapter")
+        XCTAssertEqual(line.label, "你们俩都看得到")
+        line.click()
+        let open = element(app, "viewer.audience.openChapter")
+        XCTAssertTrue(open.waitForExistence(timeout: timeout), "The explanation did not open")
+        open.click()
+        XCTAssertTrue(element(app, "trips.more").waitForExistence(timeout: timeout), "The chapter did not open")
+
+        app.terminate()
+        let alone = launchChapters(language: "zh-Hans", locale: "zh_CN", extraArguments: [], opensChapters: false)
+        element(alone, "library.photo.D0003").doubleClick()
+        XCTAssertTrue(element(alone, "viewer.trip").waitForExistence(timeout: timeout), "The viewer did not open")
+        XCTAssertFalse(element(alone, "viewer.audience").waitForExistence(timeout: 2), "Nothing is shared")
+    }
+
+    private func launchChapters(language: String, locale: String, extraArguments: [String], opensChapters: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = [
             "-MomentsUITesting",
@@ -127,6 +149,11 @@ final class MomentsPrivateChapterNameUITests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: timeout))
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: timeout))
         app.assertForeground()
+        guard opensChapters else {
+            app.openMomentsLibrary(timeout: timeout)
+            XCTAssertTrue(element(app, "library.photo.D0003").waitForExistence(timeout: 25), "Missing a photo of journeyA")
+            return app
+        }
         let trips = element(app, "sidebar.trips")
         XCTAssertTrue(trips.waitForExistence(timeout: timeout), "Missing sidebar.trips")
         trips.click()

@@ -323,8 +323,7 @@ final class SettingsUITests: PhoneUITestCase {
             language: "zh-Hans",
             more: [
                 "-MomentsPhoneSharingDemo", "invitedWaiting",
-                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraLarge",
-            ]
+            ] + TextSize.accessibility3.arguments
         )
         expect("settings.open", "the settings button is missing").tap()
         _ = expect("settings", "settings did not open")
@@ -334,6 +333,7 @@ final class SettingsUITests: PhoneUITestCase {
 
         let waitingPill = expect("sharing.status-pill", "Waiting pill is missing")
         XCTAssertTrue(waitingPill.label.contains("等待接受"), "expected Waiting pill in zh-Hans, got: \(waitingPill.label)")
+        expectLargeText(waitingPill, tallerThan: 28)
         XCTAssertGreaterThan(waitingPill.frame.width, 20, "Waiting pill should not clip at AX text size")
 
         let withdrawButton = scrollToElement("sharing.withdraw", message: "Withdraw invitation button is missing", listIdentifier: "settings.sharing.page")
@@ -355,8 +355,7 @@ final class SettingsUITests: PhoneUITestCase {
             language: "zh-Hans",
             more: [
                 "-MomentsPhoneSharingDemo", "ownerSharing",
-                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraLarge",
-            ]
+            ] + TextSize.accessibility3.arguments
         )
         expect("settings.open", "the settings button is missing").tap()
         _ = expect("settings", "settings did not open")
@@ -364,6 +363,7 @@ final class SettingsUITests: PhoneUITestCase {
         _ = expect("settings.sharing.page", "Sharing management subpage did not push")
 
         let ownerPill = expect("sharing.status-pill", "Joined pill missing at AX text size")
+        expectLargeText(ownerPill, tallerThan: 28)
         XCTAssertGreaterThan(ownerPill.frame.width, 20, "Joined pill should not clip at AX text size")
         _ = expect("sharing.sync", "sync row missing in ownerSharing at AX text size")
         let ownerUnshare = scrollToElement("sharing.chapter.unshare.journeyC", message: "per-chapter unshare button missing at AX text size", listIdentifier: "settings.sharing.page")
@@ -376,8 +376,7 @@ final class SettingsUITests: PhoneUITestCase {
             language: "zh-Hans",
             more: [
                 "-MomentsPhoneSharingDemo", "partnerOfflineUnsent",
-                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraLarge",
-            ]
+            ] + TextSize.accessibility3.arguments
         )
         expect("settings.open", "the settings button is missing").tap()
         _ = expect("settings", "settings did not open")
@@ -385,6 +384,7 @@ final class SettingsUITests: PhoneUITestCase {
         _ = expect("settings.sharing.page", "Sharing management subpage did not push")
 
         let partnerPill = expect("sharing.status-pill", "Partner Joined pill missing at AX text size")
+        expectLargeText(partnerPill, tallerThan: 28)
         XCTAssertGreaterThan(partnerPill.frame.width, 20, "Partner Joined pill should not clip at AX text size")
         let permissions = expect("sharing.partner-permissions", "Partner permissions text missing at AX text size")
         XCTAssertGreaterThan(permissions.frame.height, 24, "Partner permissions text should not collapse at AX text size")
@@ -398,8 +398,7 @@ final class SettingsUITests: PhoneUITestCase {
             language: "zh-Hans",
             more: [
                 "-MomentsPhoneSharingDemo", "notSharedOwnChapters",
-                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityLarge",
-            ]
+            ] + TextSize.accessibility2.arguments
         )
         expect("settings.open", "the settings button is missing").tap()
         _ = expect("settings", "settings did not open")
@@ -408,7 +407,7 @@ final class SettingsUITests: PhoneUITestCase {
         XCTAssertTrue(partnerEntry.label.contains("和对方一起记录"), "not-shared settings row should invite starting sharing, got: \(partnerEntry.label)")
         partnerEntry.tap()
         _ = expect("settings.sharing.page", "Sharing management subpage did not push")
-        _ = expect("sharing.not-shared", "not-shared intro text is missing")
+        expectLargeText(expect("sharing.not-shared", "not-shared intro text is missing"), tallerThan: 120)
 
         let inviteBefore = scrollToElement("sharing.invite", message: "Invite button is missing", listIdentifier: "settings.sharing.page")
         XCTAssertFalse(inviteBefore.isEnabled, "Invite button must be disabled before selecting any chapter")
@@ -450,14 +449,14 @@ final class SettingsUITests: PhoneUITestCase {
             language: "zh-Hans",
             more: [
                 "-MomentsPhoneSharingDemo", "ownerPartialSharing",
-                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityLarge",
-            ]
+            ] + TextSize.accessibility2.arguments
         )
         expect("settings.open", "the settings button is missing").tap()
         _ = expect("settings", "settings did not open")
         expect("settings.partner", "the partner entry row is missing").tap()
         _ = expect("settings.sharing.page", "Sharing management subpage did not push")
 
+        expectLargeText(expect("sharing.status-pill", "Joined pill missing at AX text size"), tallerThan: 28)
         XCTAssertNil(find("sharing.chapter.journeyA", timeout: 0.5), "journeyA should start unshared in ownerPartialSharing")
         let addBtn = scrollToElement("sharing.chapters.add", message: "Add chapters button is missing", listIdentifier: "settings.sharing.page")
         XCTAssertGreaterThan(addBtn.frame.height, 16, "Add chapters button should remain readable at AX text size")
@@ -468,6 +467,8 @@ final class SettingsUITests: PhoneUITestCase {
         selectAll.tap()
         let pickerRowA = scrollToElement("sharing.picker.row.journeyA", message: "journeyA missing from chapter picker", listIdentifier: "sharing.picker.sheet")
         XCTAssertEqual(pickerRowA.value as? String, "selected", "Select All should select journeyA")
+        // Another device can have shared it a moment ago, so the row must not promise that only you see it.
+        XCTAssertFalse(pickerRowA.label.contains("仅自己"), pickerRowA.label)
         expect("sharing.picker.done", "Done button missing in picker").tap()
 
         XCTAssertTrue(picker.waitForNonExistence(timeout: timeout), "adding chapters should save immediately without confirmation dialog")
@@ -480,8 +481,11 @@ final class SettingsUITests: PhoneUITestCase {
         expect("sharing.picker.clear", "Clear button is missing").tap()
         _ = scrollToElement("sharing.picker.unshare-hint", message: "Unshare hint should appear when shared chapters are unchecked", listIdentifier: "sharing.picker.sheet")
 
-        scrollToTopAndExpect("sharing.picker.row.journeyC", listIdentifier: "sharing.picker.sheet").tap()
-        scrollToElement("sharing.picker.row.journeyB", message: "journeyB missing from picker", listIdentifier: "sharing.picker.sheet").tap()
+        // The Clear button is above the first row: with it back in view, the
+        // row is no longer half under the navigation bar.
+        _ = scrollToTopAndExpect("sharing.picker.clear", listIdentifier: "sharing.picker.sheet")
+        choose(expect("sharing.picker.row.journeyC", "journeyC missing from picker"))
+        choose(scrollToElement("sharing.picker.row.journeyB", message: "journeyB missing from picker", listIdentifier: "sharing.picker.sheet"))
         expect("sharing.picker.done", "Done button missing in picker").tap()
 
         let confirmUnshare = app.buttons["不再共享"].firstMatch
@@ -516,13 +520,29 @@ final class SettingsUITests: PhoneUITestCase {
         XCTAssertTrue(expect("sharing.chapter.journeyB", "journeyB disappeared after resend").exists)
     }
 
+    /// Taps a chapter in the picker once the list stands still, and checks
+    /// that this chapter is the one now chosen.
+    private func choose(_ row: XCUIElement) {
+        var last: CGRect = row.frame
+        for _ in 0..<10 {
+            Thread.sleep(forTimeInterval: 0.2)
+            let now: CGRect = row.frame
+            if now == last { break }
+            last = now
+        }
+        XCTAssertEqual(row.value as? String, "unselected", "\(row.identifier) was chosen before the tap")
+        row.tap()
+        let chosen = expectation(for: NSPredicate(format: "value == %@", "selected"), evaluatedWith: row)
+        XCTAssertEqual(XCTWaiter.wait(for: [chosen], timeout: timeout), .completed, "The tap did not choose \(row.identifier)")
+    }
+
     private func scrollToTopAndExpect(_ identifier: String, listIdentifier: String) -> XCUIElement {
         if let found = find(identifier, timeout: 1.5), found.isHittable { return found }
         let list: XCUIElement = app.collectionViews[listIdentifier].firstMatch
         let target: XCUIElement = list.exists ? list : app
         for _ in 0..<4 {
             target.swipeDown()
-            if let found = find(identifier, timeout: 1.0) { return found }
+            if let found = find(identifier, timeout: 1.0), found.isHittable { return found }
         }
         return expect(identifier, "expected \(identifier) near top of \(listIdentifier)")
     }

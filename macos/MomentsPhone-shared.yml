@@ -21,6 +21,7 @@ targets:
       - path: Sources/Moments/Corrections/FaceCorrections.swift
       - path: Sources/Moments/Corrections/PlaceCorrections.swift
       - path: Sources/Moments/Decisions/LibraryDecisions.swift
+      - path: Sources/Moments/Design/CalendarZoomStack.swift
       - path: Sources/Moments/Design/DateOrder.swift
       - path: Sources/Moments/Design/L10nTable.swift
       - path: Sources/Moments/Design/Paper.swift
@@ -30,6 +31,21 @@ targets:
       - path: Sources/Moments/Design/WaitingLine.swift
       - path: Sources/Moments/Diagnostics/MomentsLog.swift
       - path: Sources/Moments/Diagnostics/SaveProblems.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmGathering.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmPage.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmParts.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmPlayer.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmSheet.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmStage.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmStandInPlayer.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmTrial.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmVideo.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmWiring.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmWords.swift
+      - path: Sources/Moments/DrawnFilm/DrawnFilmWorkshop.swift
+      - path: Sources/Moments/Export/AlbumPage.swift
+      - path: Sources/Moments/Export/AnnualAlbumChoices.swift
+      - path: Sources/Moments/Export/ChapterBookPlan.swift
       - path: Sources/Moments/Export/MemoryBookCollector.swift
       - path: Sources/Moments/Export/MemoryBookExporter.swift
       - path: Sources/Moments/Export/MemoryBookImageSource.swift
@@ -77,6 +93,7 @@ targets:
       - path: Sources/Moments/Library/UserGroupRules.swift
       - path: Sources/Moments/Map/MapPhotoFacts+Models.swift
       - path: Sources/Moments/Map/MapPhotoSource.swift
+      - path: Sources/Moments/Memories/TimeCapsuleDraft.swift
       - path: Sources/Moments/Memories/TimeCapsuleStore.swift
       - path: Sources/Moments/Notes/AuthorNames.swift
       - path: Sources/Moments/Notes/NoteApplier.swift
@@ -104,23 +121,30 @@ targets:
       - path: Sources/Moments/Postcards/DailyShareCardRenderer.swift
       - path: Sources/Moments/Postcards/PostcardRenderer.swift
       - path: Sources/Moments/Postcards/StoryCardRenderer.swift
+      - path: Sources/Moments/Recent/DailyReplyDraft.swift
       - path: Sources/Moments/Sharing/CircleSharingManager.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+Lab.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnZonePlace.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnerExitRetry.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+RemovalWait.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+Rules.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+SendRecord.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+Words.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine.swift
       - path: Sources/Moments/Sharing/CloudSyncZoneRegistration.swift
       - path: Sources/Moments/Sharing/DailyCirclesFlag.swift
       - path: Sources/Moments/Sharing/DailyPromotionService.swift
       - path: Sources/Moments/Sharing/DailySendQueue.swift
+      - path: Sources/Moments/Sharing/DailySentPhotos.swift
+      - path: Sources/Moments/Sharing/NotificationCategories.swift
       - path: Sources/Moments/Sharing/OnDemandCloudMediaStore.swift
       - path: Sources/Moments/Sharing/OwnPreviewTransport.swift
       - path: Sources/Moments/Sharing/OwnZoneKeychain.swift
+      - path: Sources/Moments/Sharing/PhotoAudienceCopy.swift
       - path: Sources/Moments/Sharing/PartnerNotifier.swift
       - path: Sources/Moments/Sharing/PartnerPhotosAutoSaver.swift
+      - path: Sources/Moments/Sharing/SavedReplyNotice.swift
       - path: Sources/Moments/Sharing/SharedPreview.swift
       - path: Sources/Moments/Sharing/SharedPreviewProducer.swift
       - path: Sources/Moments/Sharing/SharingController.swift
@@ -129,6 +153,7 @@ targets:
       - path: Sources/Moments/Sharing/SyncModelApplying.swift
       - path: Sources/Moments/Sharing/SyncModelCoding.swift
       - path: Sources/Moments/Sharing/SyncSaveFilter.swift
+      - path: Sources/Moments/Sharing/UnsentReplyNotice.swift
       - path: Sources/Moments/Sharing/WidgetSnapshotCoordinator.swift
       - path: Sources/Moments/Sharing/WidgetSnapshotWriter.swift
       - path: Sources/Moments/Sharing/ZoneDirectRead.swift
@@ -146,6 +171,7 @@ targets:
       - path: Sources/Moments/Timeline/PlacePhotoSource.swift
       - path: Sources/Moments/Timeline/SharedTripJoining.swift
       - path: Sources/Moments/Timeline/SlideshowAudioPlayer.swift
+      - path: Sources/Moments/Timeline/SlideshowPileView.swift
       - path: Sources/Moments/Timeline/TimelineGrouping.swift
       - path: Sources/Moments/Timeline/TimelineModels.swift
       - path: Sources/Moments/Timeline/TripAssignmentLocks.swift

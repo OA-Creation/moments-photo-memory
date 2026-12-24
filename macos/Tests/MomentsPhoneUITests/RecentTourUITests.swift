@@ -150,6 +150,10 @@ final class RecentTourUITests: PhoneTourCase {
             }
             find("recent.capsule.retract.seed-sealed", timeout: 4)?.tap()
             shot("14", "最近（封进时光胶囊）", when: "capsule.seal.sheet", else: "点 24 小时撤回修改没打开时光胶囊封存面板")
+            find("capsule.seal.chapter", timeout: 3)?.tap()
+            shot("21", "最近（选关于哪个篇章）", when: "capsule.chapter.page", else: "点「关于哪个篇章」没打开选择页")
+            find("capsule.chapter.option.journeyB", timeout: 3)?.tap()
+            shot("22", "最近（写信时选了篇章）", when: "capsule.seal.chapter", else: "选完篇章没回到写信页")
             if let close = find("capsule.seal.close", timeout: 3) {
                 close.tap()
             }
@@ -161,6 +165,8 @@ final class RecentTourUITests: PhoneTourCase {
             missing("14", "最近（封进时光胶囊）", "底栏没有「最近」")
             missing("19", "最近（时光胶囊列表）", "底栏没有「最近」")
             missing("20", "最近（⋯ 菜单）", "底栏没有「最近」")
+            missing("21", "最近（选关于哪个篇章）", "底栏没有「最近」")
+            missing("22", "最近（写信时选了篇章）", "底栏没有「最近」")
         }
 
         // V14-7b: Recent partner voice memory row with waveform chip + duration + transcript preview.

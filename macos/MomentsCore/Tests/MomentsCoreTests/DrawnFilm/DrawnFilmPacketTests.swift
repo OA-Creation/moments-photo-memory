@@ -126,4 +126,12 @@ final class DrawnFilmPacketTests: XCTestCase {
         XCTAssertEqual(packet.facts.words.first?.text, "Whole")
         XCTAssertEqual(packet.facts.words.filter { $0.photo != nil }.count, 12, "the words of every picture sent")
     }
+
+    /// A film that goes on: its code names photos by these codes.
+    func testAFilmAlreadyBegunKeepsItsCodesAndTakesNoOtherPhoto() {
+        let photos = [photo("a"), photo("b") { $0.isDeleted = true }, photo("c"), photo("new")]
+        let packet = DrawnFilmPacket.make(Source(title: "", isShared: true, photos: photos), keeping: ["p1": "c", "p2": "b", "p3": "a"])
+        XCTAssertEqual(packet.photoIDs, ["p1": "c", "p3": "a"])
+        XCTAssertEqual(Set(packet.facts.photos.map(\.code)), ["p1", "p3"])
+    }
 }

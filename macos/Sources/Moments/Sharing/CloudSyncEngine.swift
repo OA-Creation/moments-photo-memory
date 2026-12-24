@@ -123,6 +123,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var needsUpdate = false
         /// This person's memories currently queued to upload, for unsent marks.
         var pendingMemoryIDs: Set<String> = []
+        var pendingCommentIDs: Set<String> = []
         /// True when this zone had no saved `CKSyncEngine` state on disk at start
         /// and has not completed its first fetch yet (read-only derived from
         /// `SyncStateStore.engineState(for:)`).
@@ -298,6 +299,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 SyncDeviceRegistry(file: state.deviceListFile, deviceID: id, appVersion: appVersion)
             }
             coordinator.formats = formats
+            coordinator.readsBeforeRemoving = CloudSyncEngine.readsRemovals(kind, scope, isPhone: registration.phonePushOnly)
 
             let partnerTripsBox = PartnerTripsBox()
             let sharedCatchUpGate = SharedCatchUpGate()
@@ -1846,6 +1848,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         sharedSlot.coordinator.zoneIsComplete = false
         writer.ownerRemovalScope = provider
         writer.refreshRemovals()
+        // The engine may fetch or read before the first catch-up.
+        if !sharedSlot.coordinator.authorizedZoneRemovals.isEmpty, let records = try? store.allRecordsWithoutPreviews() {
+            writer.noteWordsWrittenBefore(localRecords: records)
+        }
     }
 
     /// Owner-only iPhone explicit removal of chosen trips from `moments-shared` ONLY.
@@ -5277,6 +5283,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private var labBusy = false
+    var labLastFailure: String?
 
     func labPretendBusy(_ busy: Bool) {
         labBusy = busy
@@ -5670,6 +5677,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// `.zoneNotFound` or `.userDeletedZone` send failure for `zoneID`.
     func testSimulateZoneNotFound(_ code: CKError.Code, forZoneID zoneID: CKRecordZone.ID) async {
         guard let slot = slotsByZoneID[zoneID] else { return }
+        // As a real failed send does: a read already under way no longer counts.
+        sentBatches += 1
         var handledOwnZoneDeletion = false
         await handleZoneNotFound(
             in: slot,
@@ -6391,6 +6400,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let targets = targetSlot.map { [$0] } ?? slots
         let pendingCount = targets.reduce(0) { $0 + $1.coordinator.pending.count }
         MomentsLog.error(.sharing, "sync-failed", error: error, count: pendingCount, file: file, line: line)
+        #if DEBUG
+        labNoteFailure(error)
+        #endif
         if let trouble = SyncTrouble.of(error) {
             let code = DiagnosticSanitizer.errorChain(of: error)
             let message = DiagnosticSanitizer.errorMessages(of: error)
@@ -6493,6 +6505,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot.status.pendingMemoryIDs = Set(
             slot.coordinator.pending.keys(for: .save).filter { $0.type == .memory }.map(\.id)
         )
+        slot.status.pendingCommentIDs = pendingIDs(.comment, in: slot)
         slot.status.trouble = slot.troubles.shown
         slot.status.lastErrorCode = errorCodeShown(for: slot)
         slot.status.lastErrorMessage = errorMessageShown(for: slot)

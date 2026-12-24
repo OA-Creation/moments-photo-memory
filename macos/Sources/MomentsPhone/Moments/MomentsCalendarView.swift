@@ -268,6 +268,8 @@ struct MomentsCalendarView: View {
     @State private var shownMonth: CalendarYearMonth?
     @State private var selectedDayKey: CalendarDayKey?
     @State private var showingYearOverview = false
+    @State private var zoomFrames = CalendarZoomFrames()
+    @State private var scrollPosition = ScrollPosition(edge: .top)
 
     private var effectiveReduceMotion: Bool {
         #if DEBUG
@@ -294,12 +296,21 @@ struct MomentsCalendarView: View {
         ScrollView {
             if !hasBuilt {
                 WaitingIndicator().frame(maxWidth: .infinity, minHeight: 220).padding(.horizontal, PhoneMetrics.screenInset)
-            } else if showingYearOverview && policy.showsYearOverview {
-                yearOverviewContent
             } else {
-                monthBrowseContent
+                CalendarZoomStack(
+                    showsYear: showingYearOverview && policy.showsYearOverview, monthID: monthSummary.id,
+                    frames: zoomFrames, cardRadius: PhoneRadius.field, reduceMotion: effectiveReduceMotion,
+                    onReturn: scrollToTop,
+                    month: { monthBrowseContent }, year: { yearOverviewContent }
+                )
             }
         }
+        .onScrollGeometryChange(for: CGRect.self) { (geometry: ScrollGeometry) -> CGRect in
+            geometry.visibleRect
+        } action: { (_: CGRect, rect: CGRect) in
+            zoomFrames.visible = rect
+        }
+        .scrollPosition($scrollPosition)
         .scrollDismissesKeyboard(.interactively)
         .phoneTabBarScrollTracking(for: .moments)
         .background(Paper.canvas.ignoresSafeArea())
@@ -354,6 +365,7 @@ struct MomentsCalendarView: View {
                     }
                 }
             }
+            .calendarZoomFrame(.grid, in: zoomFrames)
             .accessibilityElement(children: .contain).accessibilityIdentifier("moments.calendar.month.grid")
 
             monthLegendRow
@@ -392,7 +404,7 @@ struct MomentsCalendarView: View {
         let yearButton = Group {
             if policy.showsYearOverview {
                 Button {
-                    withAnimation(Motion.animation(Motion.move, reduceMotion: effectiveReduceMotion)) { showingYearOverview = true }
+                    showingYearOverview = true
                 } label: {
                     HStack(spacing: 4) {
                         Text("Through the Year", tableName: "MainWindow").lineLimit(1).fixedSize(horizontal: true, vertical: false)
@@ -535,7 +547,7 @@ struct MomentsCalendarView: View {
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Button {
-                    withAnimation(Motion.animation(Motion.move, reduceMotion: effectiveReduceMotion)) { showingYearOverview = false }
+                    showingYearOverview = false
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left").font(.caption.weight(.semibold)).accessibilityHidden(true)
@@ -610,8 +622,9 @@ struct MomentsCalendarView: View {
         let countText = String(localized: "\(month.photoCount) photos")
 
         return Button {
+            guard !zoomFrames.isMoving else { return }
             jumpToMonth(month.yearMonth)
-            withAnimation(Motion.animation(Motion.move, reduceMotion: effectiveReduceMotion)) { showingYearOverview = false }
+            showingYearOverview = false
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -625,10 +638,12 @@ struct MomentsCalendarView: View {
                             .fill(PhoneCalendarBuilder.seasonToneColor(for: tone)).aspectRatio(1, contentMode: .fit)
                     }
                 }
+                .calendarZoomFrame(.tones(month.id), in: zoomFrames, active: isCurrent)
                 .accessibilityHidden(true)
             }
             .padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(Paper.raised, in: shape)
+            .calendarZoomFrame(.card(month.id), in: zoomFrames, active: isCurrent)
             .overlay(shape.strokeBorder(isCurrent ? Paper.accent : Paper.ink.opacity(night ? 0.05 : 0), lineWidth: isCurrent ? 1.5 : 0.5))
             .shadow(color: Paper.shadow.opacity(night ? 0.22 : 0.05), radius: night ? 6 : 4, y: night ? 4 : 2)
             .contentShape(shape)
@@ -659,6 +674,12 @@ struct MomentsCalendarView: View {
     private func jumpToMonth(_ target: CalendarYearMonth) {
         shownMonth = target
         selectedDayKey = index.monthSummary(for: target).defaultSelectedDayKey(today: CalendarDayKey(date: .now, calendar: calendar))
+    }
+
+    /// Both pages share one scroll view, so a month opened from further down
+    /// the year comes back up to its title while it grows.
+    private func scrollToTop() {
+        withAnimation(Motion.animation(Motion.move, reduceMotion: effectiveReduceMotion)) { scrollPosition.scrollTo(edge: .top) }
     }
 
     private func openDayPhoto(_ photoID: String, dayPhotoIDs: [String]) {

@@ -344,8 +344,8 @@ final class MomentsUITests: XCTestCase {
         waitForExpectations(timeout: launchTimeout)
     }
 
-    /// A chapter opens from its card: the print in front grows into the
-    /// cover at the top of the chapter's page (motion design 5.4), from the
+    /// A chapter opens from its card: the card opens into the page and its
+    /// front print grows into the cover (motion design 6.2), from the
     /// window's top edge with the title bar see-through over it, and with
     /// both people on it for a chapter recorded together. Scrolled down,
     /// the title bar is paper again; back at the top it is see-through. Back
@@ -378,6 +378,7 @@ final class MomentsUITests: XCTestCase {
         XCTAssertFalse(trace.label.contains("open:faded"), "The print faded instead of growing: \(trace.label)")
         let opened: [CGRect] = flightRects(trace.label, after: "open:flew ")
         XCTAssertEqual(opened.count, 2, "No flight path in \(trace.label)")
+        XCTAssertGreaterThanOrEqual(flightSteps(trace.label, of: "open"), 2, "The photo did not travel with the page: \(trace.label)")
         Thread.sleep(forTimeInterval: 1.6)
         // The cover as laid out ("cover:y,w,h", y from the window's top
         // edge); its accessibility frame takes in the whole
@@ -420,6 +421,7 @@ final class MomentsUITests: XCTestCase {
         waitForExpectations(timeout: launchTimeout)
         let closed: [CGRect] = flightRects(trace.label, after: "close:flew ")
         XCTAssertEqual(closed.count, 2, "The cover did not fly back: \(trace.label)")
+        XCTAssertGreaterThanOrEqual(flightSteps(trace.label, of: "close"), 2, "The photo did not travel with the page: \(trace.label)")
         if closed.count == 2 {
             XCTAssertLessThan(closed[1].width, closed[0].width / 1.5, "The cover did not shrink onto the card")
         }
@@ -441,6 +443,92 @@ final class MomentsUITests: XCTestCase {
                 add(attachment)
             }
         }
+    }
+
+    /// A double-click on a card opens its chapter once; Back pressed while the
+    /// page is still opening returns to a whole, clickable shelf; and Back from
+    /// far down the page, its cover out of sight, does too.
+    func testChapterTurnsBackMidwayAndFromFarDown() throws {
+        let app = launch(language: "en", extraArguments: ["-MomentsUITestForceMotion", "-MomentsUITestSharedChapter", "journeyA"])
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "No chapter card")
+        let trace = element(in: app, identifier: "debug.chapterFlight")
+        XCTAssertTrue(trace.waitForExistence(timeout: launchTimeout), "The chapter flight trace is missing")
+        Thread.sleep(forTimeInterval: 1.0)
+        let cardAtRest: CGRect = card.frame
+        let cover = element(in: app, identifier: "trips.chapterCover")
+
+        func assertBackOnTheShelf(_ when: String) {
+            expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: cover)
+            waitForExpectations(timeout: launchTimeout)
+            Thread.sleep(forTimeInterval: 1.0)
+            XCTAssertTrue(card.isHittable, "The card cannot be clicked \(when)")
+            XCTAssertEqual(card.frame.minY, cardAtRest.minY, accuracy: 1, "The shelf moved \(when)")
+            XCTAssertEqual(card.frame.width, cardAtRest.width, accuracy: 1, "The card changed size \(when)")
+        }
+
+        card.doubleClick()
+        XCTAssertTrue(cover.waitForExistence(timeout: launchTimeout), "The double-click did not open the chapter")
+        Thread.sleep(forTimeInterval: 1.2)
+        XCTAssertEqual(trace.label.components(separatedBy: "open:start").count - 1, 1, "Opened more than once: \(trace.label)")
+
+        let page: XCUIElement = app.scrollViews.containing(.any, identifier: "trips.chapterCover").firstMatch
+        for _ in 0..<6 where lastBarState(trace.label) != "bar:paper" {
+            page.scroll(byDeltaX: 0, deltaY: -400)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTAssertEqual(lastBarState(trace.label), "bar:paper", "The cover is still in sight: \(trace.label)")
+        app.typeKey("[", modifierFlags: .command)
+        assertBackOnTheShelf("after closing from far down")
+        capture(app, named: "chapter-back-01-from-far-down-evidence")
+
+        card.click()
+        app.typeKey("[", modifierFlags: .command)
+        assertBackOnTheShelf("after turning back midway")
+        capture(app, named: "chapter-back-02-midway-evidence")
+    }
+
+    /// Open, close and turn back halfway five times each, in Chinese and with
+    /// scroll bars always shown: an earlier way of moving the page crashed on
+    /// the first open there. The page and the photo stay together on screen.
+    func testChapterOpensClosesAndTurnsBackFiveTimes() throws {
+        let app = launch(language: "zh-Hans", extraArguments: [
+            "-MomentsUITestForceMotion", "-MomentsUITestSharedChapter", "journeyA", "-AppleShowScrollBars", "Always",
+        ])
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout), "No chapter card")
+        let trace = element(in: app, identifier: "debug.chapterFlight")
+        XCTAssertTrue(trace.waitForExistence(timeout: launchTimeout), "The chapter flight trace is missing")
+        Thread.sleep(forTimeInterval: 1.0)
+        let cover = element(in: app, identifier: "trips.chapterCover")
+        func assertShelf(_ when: String) {
+            expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: cover)
+            waitForExpectations(timeout: launchTimeout)
+            Thread.sleep(forTimeInterval: 0.8)
+            XCTAssertTrue(card.isHittable, "The card cannot be clicked \(when)")
+        }
+        for round in 1...5 {
+            card.click()
+            XCTAssertTrue(cover.waitForExistence(timeout: launchTimeout), "Round \(round) did not open")
+            Thread.sleep(forTimeInterval: 1.2)
+            app.typeKey("[", modifierFlags: .command)
+            assertShelf("after closing, round \(round)")
+            card.click()
+            app.typeKey("[", modifierFlags: .command)
+            assertShelf("after turning back, round \(round)")
+        }
+        let label: String = trace.label
+        print("CHAPTER-TRACE \(label)")
+        XCTAssertFalse(label.contains("page:lost"), "AppKit took the animation away: \(label)")
+        XCTAssertFalse(label.contains("page:no"), "The page was not found or not in the window: \(label)")
+        XCTAssertFalse(label.contains("expired"), "A flight did not land: \(label)")
+        let gaps: [Double] = label.components(separatedBy: ";").compactMap { (part: String) -> Double? in
+            part.contains(":gap ") ? Double(part.components(separatedBy: " ").last ?? "") : nil
+        }
+        XCTAssertGreaterThanOrEqual(gaps.count, 10, "Too few flights: \(label)")
+        XCTAssertLessThanOrEqual(gaps.max() ?? 99, 1.5, "The cover and the photo came apart: \(label)")
     }
 
     /// Read down a chapter, More › Change Cover… opens the picker in place
@@ -505,6 +593,12 @@ final class MomentsUITests: XCTestCase {
     /// The title bar's latest state in the chapter trace: "bar:cover" or "bar:paper".
     private func lastBarState(_ trace: String) -> String? {
         trace.split(separator: ";").last { $0.hasPrefix("bar:") }.map(String.init)
+    }
+
+    /// "close:steps 12" → how many steps on the way the latest flight was drawn at.
+    private func flightSteps(_ trace: String, of verb: String) -> Int {
+        guard let note = trace.split(separator: ";").last(where: { $0.hasPrefix("\(verb):steps ") }) else { return 0 }
+        return Int(note.dropFirst("\(verb):steps ".count)) ?? 0
     }
 
     /// "open:flew 1,2,3,4>5,6,7,8" → the two rectangles of the latest flight.
@@ -822,7 +916,10 @@ final class MomentsUITests: XCTestCase {
         XCTAssertTrue(app.windows.firstMatch.frame.contains(sheet.frame), "The memory book sheet spills outside the small window")
         capture(app, named: "memorybook-01-pdf-small-window-evidence")
 
-        element(in: app, identifier: "memoryBook.format.markdown").click()
+        element(in: app, identifier: "memoryBook.format").click()
+        let markdown = app.menuItems["Text and pictures"].firstMatch
+        XCTAssertTrue(markdown.waitForExistence(timeout: launchTimeout), "Format does not offer text and pictures")
+        markdown.click()
         let spec = element(in: app, identifier: "memoryBook.spec")
         XCTAssertTrue(spec.waitForExistence(timeout: launchTimeout))
         let markdownSpec = NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "A text file", "A text file")
@@ -835,6 +932,47 @@ final class MomentsUITests: XCTestCase {
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: sheet)
         waitForExpectations(timeout: launchTimeout)
         XCTAssertTrue(tripMemory.exists, "Closing the memory book sheet left the chapter")
+    }
+
+    /// The chapter's whole book beside its settings, in the small window.
+    func testChapterShowsItsWholeMemoryBook() {
+        let app = launch(language: "zh-Hans", smallWindow: true, extraArguments: [
+            "-moments.people.myName", "小禾",
+            "-moments.people.partnerName", "阿远",
+        ])
+        element(in: app, identifier: "sidebar.trips").click()
+        let card = element(in: app, identifier: "trips.card.journeyA")
+        XCTAssertTrue(card.waitForExistence(timeout: launchTimeout))
+        card.click()
+        let more = element(in: app, identifier: "trips.more")
+        XCTAssertTrue(more.waitForExistence(timeout: launchTimeout))
+        more.click()
+        let item = app.menuItems.matching(NSPredicate(format: "identifier == %@", "trips.exportBook")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: launchTimeout))
+        item.click()
+
+        let sheet = element(in: app, identifier: "memoryBook.sheet")
+        XCTAssertTrue(sheet.waitForExistence(timeout: launchTimeout))
+        let next = element(in: app, identifier: "recapPDF.nextPage")
+        XCTAssertTrue(next.waitForExistence(timeout: launchTimeout), "The book was not laid out")
+        XCTAssertTrue(app.windows.firstMatch.frame.contains(sheet.frame), "The sheet spills outside the small window")
+        XCTAssertTrue(element(in: app, identifier: "memoryBook.pageSize").exists)
+        XCTAssertTrue(element(in: app, identifier: "memoryBook.names").exists)
+        Thread.sleep(forTimeInterval: 0.8)
+        capture(app, named: "chapter-book-cover-zh")
+        // The pages after the cover, then the first one that can be changed.
+        let page = element(in: app, identifier: "recapPDF.page")
+        for _ in 0..<3 where !page.exists { next.click() }
+        XCTAssertTrue(page.waitForExistence(timeout: launchTimeout))
+        capture(app, named: "chapter-book-day-zh")
+        page.click()
+        XCTAssertTrue(element(in: app, identifier: "recapPDF.restorePage").waitForExistence(timeout: launchTimeout))
+        capture(app, named: "chapter-book-page-zh")
+        element(in: app, identifier: "recapPDF.pageDone").click()
+        XCTAssertTrue(element(in: app, identifier: "memoryBook.format").waitForExistence(timeout: launchTimeout))
+        element(in: app, identifier: "memoryBook.cancel").click()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: sheet)
+        waitForExpectations(timeout: launchTimeout)
     }
 
     /// Two clicks closer together than the double-click interval are a double click.
@@ -1326,6 +1464,9 @@ final class MomentsUITests: XCTestCase {
         let item = app.menuItems.matching(NSPredicate(format: "identifier == %@ OR title == %@", "trips.exportBook", "做成回忆册…")).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: launchTimeout), "More has no memory book")
         item.click()
+        let change = element(in: app, identifier: "memoryBook.changeNames")
+        XCTAssertTrue(change.waitForExistence(timeout: launchTimeout), "The memory book does not offer to change the names")
+        change.click()
         let note = element(in: app, identifier: "memoryBook.namesNote")
         let noted: Bool = note.waitForExistence(timeout: launchTimeout)
         capture(app, named: "text-fixes-03-book-names-evidence")

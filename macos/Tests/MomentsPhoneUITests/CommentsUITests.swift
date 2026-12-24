@@ -24,12 +24,54 @@ final class CommentsUITests: PhoneUITestCase {
         XCTAssertFalse(send.isEnabled, "send button should stay disabled while the field is empty")
 
         field.tap()
+        XCTAssertTrue(waitUntilStill(send), "the reply bar never came to rest above the keyboard")
         field.typeText("Synthetic inline reply.")
         XCTAssertTrue(waitForEnabled(send), "send button should enable once text is entered")
         send.tap()
 
         let posted: XCUIElement = app.staticTexts["Synthetic inline reply."].firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout: timeout), "the sent inline reply did not appear under the memory")
+        settle(1)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Synthetic inline reply.").count, 1, "one tap must send one comment")
+    }
+
+    func testUnsentWordsAreShownWithTheReasonAndLetGo() {
+        launch(language: "zh-Hans", more: ["-MomentsPhoneDebugUnsentReply", "targetGone"])
+        let words: XCUIElement = expect("unsentReply.words", "the words that were not sent are missing")
+        XCTAssertEqual(words.label, "下次一定带")
+        XCTAssertEqual(expect("unsentReply.reason", "the reason is missing").label, "原来那条已经不在了，所以这句没有发出去。")
+        XCTAssertEqual(expect("unsentReply.copy", "the copy button is missing").label, "拷贝这句话")
+        expect("unsentReply.discard", "the button that lets the words go is missing").tap()
+        XCTAssertTrue(words.waitForNonExistence(timeout: timeout), "the sheet stayed open")
+    }
+
+    /// A photo opened from the Moments grid covers the root view.
+    func testUnsentWordsComeBackOverAPhotoOpenedFromTheGrid() {
+        launch(more: ["-MomentsPhoneDebugUnsentReply", "targetGone"])
+        let words: XCUIElement = expect("unsentReply.words", "the words that were not sent are missing")
+        expect("unsentReply.close", "the close button is missing").tap()
+        XCTAssertTrue(words.waitForNonExistence(timeout: timeout), "the sheet stayed open")
+
+        XCTAssertTrue(openTab("tab.moments"), "Moments tab is missing")
+        expect("moments.photo", "Moments shows no photos").tap()
+        _ = expect("writing.back", "the photo did not open")
+        XCTAssertNil(find("unsentReply.words", timeout: 1), "closed, it waits for the next visit")
+
+        XCUIDevice.shared.press(.home)
+        settle(1.0)
+        app.activate()
+        expect("unsentReply.discard", "the words did not come back over the photo").tap()
+        XCTAssertTrue(words.waitForNonExistence(timeout: timeout), "the sheet stayed open")
+        _ = expect("writing.back", "the photo is gone")
+    }
+
+    func testACommentWrittenOfflineSaysItIsNotSynced() {
+        launch(scenario: "offline", open: "photo/D0017", language: "zh-Hans")
+        _ = expectScrolled("comments.row.demo-comment-2", "own reply in the thread is missing")
+        let marks: XCUIElementQuery = app.descendants(matching: .any).matching(identifier: "status.unsent")
+        XCTAssertTrue(marks.firstMatch.waitForExistence(timeout: timeout), "the unsent comment has no mark")
+        XCTAssertEqual(marks.firstMatch.label, "还没同步")
+        XCTAssertEqual(marks.count, 1, "only this person's unsent comment is marked")
     }
 
     func testNotificationOpensWithFocusedReplyComposerAndSends() {
@@ -44,12 +86,15 @@ final class CommentsUITests: PhoneUITestCase {
         XCTAssertFalse(send.isEnabled, "send button should stay disabled before typing")
 
         field.tap()
+        XCTAssertTrue(waitUntilStill(send), "the reply bar never came to rest above the keyboard")
         field.typeText("Synthetic notification reply.")
         XCTAssertTrue(waitForEnabled(send), "send button should enable once text is typed")
         send.tap()
 
         let posted: XCUIElement = app.staticTexts["Synthetic notification reply."].firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout: timeout), "the reply sent from the notification card did not appear under the memory")
+        settle(1)
+        XCTAssertEqual(app.staticTexts.matching(identifier: "Synthetic notification reply.").count, 1, "one tap must send one comment")
     }
 
     func testCommentActionButtonsMeetMinimumTouchTargetAndInlineComposerCanBeCancelled() {
@@ -105,6 +150,26 @@ final class CommentsUITests: PhoneUITestCase {
             settle(0.1)
         }
         return element.isEnabled
+    }
+
+    /// The reply bar rises with the keyboard, and a person starts typing once
+    /// the keyboard is there. A test would type before that. The reported
+    /// frame may be ahead of what is on screen, hence a whole second.
+    private func waitUntilStill(_ element: XCUIElement, timeout wait: TimeInterval = 8) -> Bool {
+        let deadline: Date = Date().addingTimeInterval(wait)
+        var last: CGRect = element.frame
+        var stillSince: Date = Date()
+        while Date() < deadline {
+            settle(0.1)
+            let now: CGRect = element.frame
+            if now != last {
+                last = now
+                stillSince = Date()
+            } else if Date().timeIntervalSince(stillSince) >= 1 {
+                return true
+            }
+        }
+        return false
     }
 
     @discardableResult

@@ -1082,7 +1082,7 @@ final class LibraryPinchPerfTests: XCTestCase {
         let ptr = CFDataGetBytePtr(data)!
         let bpr = img.bytesPerRow
 
-        let origin = layout4.layerOrigin(scale: 1.0, pointer: pointer, viewportWidth: 900)
+        let origin = layout4.layerOrigin(scale: 1.0, pointer: pointer)
         let tile = try XCTUnwrap(layout4.tiles.first)
         let matTopY = Int((origin.y + tile.thumbnailFrame.minY).rounded())
         let matBottomY = Int((origin.y + tile.thumbnailFrame.maxY).rounded())
@@ -1138,7 +1138,7 @@ final class LibraryPinchPerfTests: XCTestCase {
         )
         let compactPointer = CGPoint(x: 100, y: 120)
         canvas.begin(layout: layout6, scale: 1.0, pointer: compactPointer, context: ctx)
-        let compactOrigin = layout6.layerOrigin(scale: 1.0, pointer: compactPointer, viewportWidth: 900)
+        let compactOrigin = layout6.layerOrigin(scale: 1.0, pointer: compactPointer)
         let compactTile = try XCTUnwrap(layout6.tiles.first)
         let compactCenterY = Int((compactOrigin.y + compactTile.thumbnailFrame.midY).rounded())
         let compactCenterX = Int((compactOrigin.x + compactTile.thumbnailFrame.midX).rounded())

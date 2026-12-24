@@ -32,7 +32,9 @@ public struct AnnualAlbumSelection: Sendable {
             let priority = Priority(memories: moment.memoryCount, hearts: hearts, together: together,
                                     cover: moment.isChapterCover, inspected: looks[moment.id] != nil)
             let score = CoverRanking.score(photo: photo, look: look)
+            let chapter = moment.chapterID?.trimmingCharacters(in: .whitespacesAndNewlines)
             let candidate = Candidate(id: moment.id, month: date.month, day: date.day,
+                                      chapter: chapter?.isEmpty == false ? chapter : nil,
                                       time: moment.captureDate ?? .distantFuture, priority: priority,
                                       score: score.isFinite ? score : 0, sharpness: look.sharpness,
                                       portrait: look.faceCount > 0 && look.faceQuality >= 0.45)
@@ -84,6 +86,15 @@ public struct AnnualAlbumSelection: Sendable {
         months = Dictionary(grouping: winners, by: \.month)
     }
 
+    /// Each photo's place in its month's order, the best 0.
+    public var ranks: [String: Int] {
+        var result: [String: Int] = [:]
+        for month in months.values {
+            for (rank, candidate) in month.enumerated() { result[candidate.id] = rank }
+        }
+        return result
+    }
+
     /// A month can need a reserve even when the year has a better cover.
     public func automaticCover(recap: String?, selected: [String]) -> String? {
         let onlyReserves = reserveIDs.count == survivors.count
@@ -93,22 +104,56 @@ public struct AnnualAlbumSelection: Sendable {
         return selected.first { survivors.contains($0) && (onlyReserves || !reserveIDs.contains($0)) }
     }
 
+    /// Photos of one day, and of one chapter, that a month takes before it
+    /// looks at its other days and chapters.
+    static let photosPerDay = 2, photosPerChapter = 3
+
+    /// The best photos first, at most `photosPerDay` of a day and
+    /// `photosPerChapter` of a chapter. Only when the month has nothing else
+    /// do the photos set aside fill the places left, again the best first.
     /// Break equal ranks by maximizing distance to the nearest chosen day.
-    /// At most five scans for a default month, even for a single large tie.
+    /// A smaller limit always picks a part of what a larger one picks.
+    /// A few scans per pick, however many photos share a day or a rank.
     public func picks(month: Int, limit: Int = 5) -> [String] {
         guard limit > 0, var pool = months[month] else { return [] }
-        var chosen: [Candidate] = []
-        while let first = pool.first, chosen.count < limit {
-            var best = 0, distance = -1
-            if !chosen.isEmpty {
-                for i in pool.indices {
-                    let candidate = pool[i]
-                    guard candidate.priority == first.priority, candidate.score == first.score else { break }
-                    let gap = chosen.reduce(Int.max) { min($0, abs(candidate.day - $1.day)) }
-                    if gap > distance { best = i; distance = gap }
+        var chosen: [Candidate] = [], setAside: [Candidate] = []
+        var ofDay: [Int: Int] = [:], ofChapter: [String: Int] = [:]
+        func take(spreading: Bool) {
+            while let first = pool.first, chosen.count < limit {
+                var best = 0, distance = -1
+                if !chosen.isEmpty {
+                    for i in pool.indices {
+                        let candidate = pool[i]
+                        guard candidate.priority == first.priority, candidate.score == first.score else { break }
+                        let gap = chosen.reduce(Int.max) { min($0, abs(candidate.day - $1.day)) }
+                        if gap > distance { best = i; distance = gap }
+                    }
                 }
+                let pick = pool.remove(at: best)
+                chosen.append(pick)
+                guard spreading else { continue }
+                ofDay[pick.day, default: 0] += 1
+                let dayIsFull = ofDay[pick.day] == Self.photosPerDay
+                var fullChapter: String?
+                if let chapter = pick.chapter {
+                    ofChapter[chapter, default: 0] += 1
+                    if ofChapter[chapter] == Self.photosPerChapter { fullChapter = chapter }
+                }
+                guard dayIsFull || fullChapter != nil else { continue }
+                // One pass per full day or chapter; both lists keep their order.
+                var rest: [Candidate] = []
+                for candidate in pool {
+                    let full = dayIsFull && candidate.day == pick.day
+                        || fullChapter != nil && candidate.chapter == fullChapter
+                    if full { setAside.append(candidate) } else { rest.append(candidate) }
+                }
+                pool = rest
             }
-            chosen.append(pool.remove(at: best))
+        }
+        take(spreading: true)
+        if chosen.count < limit {
+            pool = setAside.sorted(by: Candidate.better)
+            take(spreading: false)
         }
         return chosen.sorted(by: Candidate.earlier).map(\.id)
     }
@@ -193,6 +238,7 @@ public struct AnnualAlbumSelection: Sendable {
     private struct Candidate: Sendable {
         let id: String
         let month, day: Int
+        let chapter: String?
         let time: Date
         let priority: Priority
         let score: Double

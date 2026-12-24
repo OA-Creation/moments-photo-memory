@@ -118,14 +118,14 @@ final class MemoryBookVoiceTranscriptTests: XCTestCase {
 
         let baselinePrepared = MemoryBookPlan.prepared(baselineBook.document, options: MemoryBookOptions(), calendar: utcCalendar)
         let flagOffPrepared = MemoryBookPlan.prepared(flagOffBook.document, options: MemoryBookOptions(), calendar: utcCalendar)
-        let baselinePages = MemoryBookLayout.pages(
-            MemoryBookLayout.Input(document: baselinePrepared, strings: strings, madeWith: "Made with Moments"),
-            metrics: MemoryBookPDF.metrics, measure: MemoryBookPDF.measure
-        )
-        let flagOffPages = MemoryBookLayout.pages(
-            MemoryBookLayout.Input(document: flagOffPrepared, strings: strings, madeWith: "Made with Moments"),
-            metrics: MemoryBookPDF.metrics, measure: MemoryBookPDF.measure
-        )
+        let baselinePages = ChapterBookPlan(
+            baselinePrepared, sources: [:], facts: ChapterBookFacts(), strings: strings, coverPhotoID: nil,
+            photoTimeZoneOffsets: [:], includesRouteMap: false, pageSize: .a4
+        ).pages
+        let flagOffPages = ChapterBookPlan(
+            flagOffPrepared, sources: [:], facts: ChapterBookFacts(), strings: strings, coverPhotoID: nil,
+            photoTimeZoneOffsets: [:], includesRouteMap: false, pageSize: .a4
+        ).pages
         XCTAssertEqual(flagOffPages, baselinePages, "Flag off must produce identical PDF layout pages")
         XCTAssertEqual(
             MemoryBookMarkdown.book(flagOffPrepared, strings: strings).text,

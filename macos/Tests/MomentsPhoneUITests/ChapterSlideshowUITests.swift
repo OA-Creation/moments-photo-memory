@@ -21,12 +21,13 @@ final class ChapterSlideshowUITests: PhoneUITestCase {
 
         entryButton.tap()
 
-        _ = expect("slideshow.root", "tapping Slideshow did not open the portrait slideshow")
+        // Pause before looking at anything else: the controls hide after 3 seconds
+        // without a touch, and each element looked up first takes about one of them.
         let playPause = expect("slideshow.playPause", "play/pause button did not appear")
-        // Pause right away so auto-advance and idle auto-hide cannot race with control checks.
         playPause.tap()
         settle(0.25)
 
+        _ = expect("slideshow.root", "tapping Slideshow did not open the portrait slideshow")
         _ = expect("slideshow.header", "slideshow top header did not appear")
         let stage = expect("slideshow.stage", "slideshow photo stage did not appear")
         _ = expect("slideshow.controls", "slideshow bottom glass controls did not appear")
@@ -62,8 +63,8 @@ final class ChapterSlideshowUITests: PhoneUITestCase {
 
         // Tap the accessible immersive hint button itself to restore controls, pause, then swipe left to end page.
         hint.tap()
-        _ = expect("slideshow.controls", "tapping immersive hint did not bring controls back")
         expect("slideshow.playPause", "play/pause missing after restoring controls").tap()
+        _ = expect("slideshow.controls", "tapping immersive hint did not bring controls back")
         settle(0.2)
 
         for _ in 0..<25 {
@@ -80,14 +81,34 @@ final class ChapterSlideshowUITests: PhoneUITestCase {
 
         // Replay returns to slide 1, then pause and close back to the chapter cover.
         replayButton.tap()
-        _ = expect("slideshow.stage", "tapping Play Again did not restart playback")
         expect("slideshow.playPause", "play/pause did not appear after replay").tap()
+        _ = expect("slideshow.stage", "tapping Play Again did not restart playback")
         expect("slideshow.close", "Close button did not appear").tap()
         XCTAssertTrue(
             app.descendants(matching: .any).matching(identifier: "slideshow.root").firstMatch.waitForNonExistence(timeout: timeout),
             "tapping Close did not dismiss the slideshow"
         )
         _ = expect("chapter.cover", "chapter cover did not return after closing slideshow")
+    }
+
+    /// Prints are drawn off a pile: quick swipes both ways end on the right one.
+    func testQuickSwipesBothWaysEndOnTheRightPrint() {
+        for reduceMotion in [false, true] {
+            launch(open: "chapter/journeyB", more: reduceMotion ? ["-MomentsUITestReduceMotion"] : [])
+            expect("chapter.slideshow", "the Slideshow button did not appear").tap()
+            expect("slideshow.playPause", "play/pause button did not appear").tap()
+            let stage = expect("slideshow.stage", "the photo stage did not appear")
+            stage.swipeLeft(velocity: .fast)
+            stage.swipeLeft(velocity: .fast)
+            stage.swipeRight(velocity: .fast)
+            settle(1.2)
+            let counters = app.descendants(matching: .any).matching(identifier: "slideshow.counter")
+            XCTAssertEqual(counters.count, 1, "A print stayed behind")
+            let text = counters.firstMatch.label
+            XCTAssertTrue(text.hasPrefix("2 /"), "Wrong print: \(text)")
+            XCTAssertTrue(app.windows.firstMatch.frame.contains(counters.firstMatch.frame), "The print is off the stage")
+            app.terminate()
+        }
     }
 
     private func saveShot(name: String, dir: String?) {
