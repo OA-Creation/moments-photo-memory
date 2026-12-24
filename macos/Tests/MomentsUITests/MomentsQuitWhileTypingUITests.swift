@@ -1,9 +1,10 @@
 import XCTest
 
 /// Command-Q while words are still in a field: they are there at the next
-/// launch. Three fields that save at different moments: a chapter's line and
-/// a chapter's name (on leaving the field) and a photo's memory (after a
-/// pause). A throwaway on-disk library with synthetic photos.
+/// launch. Fields that save at different moments: a chapter's line and a
+/// chapter's name (on leaving the field), a photo's memory, a reply in Daily
+/// and an unsealed letter (after a pause). A throwaway on-disk library with
+/// synthetic photos.
 final class MomentsQuitWhileTypingUITests: XCTestCase {
     private let timeout: TimeInterval = 20
     private var folder: URL?
@@ -66,6 +67,51 @@ final class MomentsQuitWhileTypingUITests: XCTestCase {
         let kept = element(memoryID)
         XCTAssertTrue(kept.waitForExistence(timeout: timeout))
         XCTAssertEqual(kept.value as? String, "Synthetic last words", "The memory's last words were lost on quitting")
+    }
+
+    func testQuittingKeepsAnUnsentDailyReply() throws {
+        let id = "recent.daily.replyField.demo-daily-partner-1"
+        try launch(["-MomentsUITestStressCount", "12", "-MomentsUITestMacDailyFeed"])
+        element("sidebar.recent").click()
+        let field = element(id)
+        XCTAssertTrue(field.exists, "The seeded daily moment has no reply field")
+        field.click()
+        field.typeText("Synthetic half a rep")
+        quit()
+
+        try launch()
+        element("sidebar.recent").click()
+        let kept = element(id)
+        XCTAssertTrue(kept.exists, "The daily moment is gone after the relaunch")
+        XCTAssertEqual(kept.value as? String, "Synthetic half a rep", "The reply's last words were lost on quitting")
+    }
+
+    func testQuittingKeepsAnUnsealedLetter() throws {
+        try launch(["-MomentsUITestStressCount", "12", "-MomentsCoupleRituals", "YES"])
+        openNewLetter()
+        let letter = element("capsule.seal.text")
+        letter.click()
+        letter.typeText("Synthetic unsealed words")
+        app.assertForeground()
+        app.typeKey("q", modifierFlags: .command)
+        // macOS may refuse to quit while a sheet is open. Then nothing is lost:
+        // the letter stays open, and by now the pause has kept it.
+        if !app.wait(for: .notRunning, timeout: 5) {
+            XCTAssertEqual(letter.value as? String, "Synthetic unsealed words", "Command-Q took the letter's words")
+            app.terminate()
+        }
+
+        try launch(["-MomentsCoupleRituals", "YES"])
+        openNewLetter()
+        XCTAssertEqual(element("capsule.seal.text").value as? String, "Synthetic unsealed words", "The letter's last words were lost on quitting")
+    }
+
+    private func openNewLetter() {
+        element("sidebar.recent").click()
+        element("recent.more").click()
+        element("recent.more.capsules").click()
+        element("recent.capsules.emptyCompose").click()
+        XCTAssertTrue(element("capsule.seal.text").exists, "No new letter opened")
     }
 
     private func launch(_ arguments: [String] = []) throws {
