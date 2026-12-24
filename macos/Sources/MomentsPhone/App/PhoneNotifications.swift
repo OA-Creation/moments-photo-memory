@@ -42,25 +42,37 @@ final class PhoneNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
     /// carries words still goes to the list: the system drops one that is
     /// neither shown nor listed, and the words with it.
     func userNotificationCenter(
-        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        Self.presentation(of: notification.request.content.userInfo)
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        let options: UNNotificationPresentationOptions = Self.presentation(of: notification.request.content.userInfo)
+        PhoneNotificationTurn.run({}, then: { completionHandler(options) })
     }
 
     static func presentation(of userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions {
         UnsentReplyNotice.carried(in: userInfo) == nil ? [] : .list
     }
 
-    /// The system may stop the app once this returns, so an answer is waited for.
-    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    /// The system may stop the app once the handler is called, so an answer
+    /// is waited for.
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
         let notification: UNNotification = response.notification
-        switch Self.reading(
+        let reading: Response? = Self.reading(
             action: response.actionIdentifier,
             text: (response as? UNTextInputNotificationResponse)?.userText,
             userInfo: notification.request.content.userInfo,
             notification: "\(notification.request.identifier)|\(notification.date.timeIntervalSince1970)"
-        ) {
-        case .open(let link): await open(link)
+        )
+        PhoneNotificationTurn.run({ await self.handle(reading) }, then: completionHandler)
+    }
+
+    @MainActor
+    private func handle(_ reading: Response?) async {
+        switch reading {
+        case .open(let link): open(link)
         case .answer(let words): await answer(words)
         case .unsent(let carried): await unsent(carried, true)
         case .cleared(let carried): await unsent(carried, false)
@@ -78,5 +90,23 @@ final class PhoneNotificationDelegate: NSObject, UNUserNotificationCenterDelegat
         }
         guard let text, let target = NotificationReplyTarget(notification: userInfo) else { return nil }
         return .answer(Answer(text: text, target: target, notification: notification))
+    }
+}
+
+/// One turn of answering the system about a notification.
+///
+/// The `async` form of the delegate methods calls the system's completion
+/// handler from a background thread. There iOS updates the app's snapshot,
+/// which it only allows on the main thread, and the app is stopped. So this
+/// app takes the handler itself (`tests/test_notification_delegates.py`).
+enum PhoneNotificationTurn {
+    /// Runs `work`, then calls `finish`, both on the main thread. Called on
+    /// the main thread, `work` starts before this returns.
+    static func run(_ work: @escaping @MainActor () async -> Void, then finish: @escaping () -> Void) {
+        nonisolated(unsafe) let finish = finish
+        Task.immediate { @MainActor in
+            await work()
+            finish()
+        }
     }
 }

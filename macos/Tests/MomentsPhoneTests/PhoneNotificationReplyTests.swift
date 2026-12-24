@@ -356,4 +356,91 @@ final class PhoneNotificationReplyTests: XCTestCase {
         let session = try XCTUnwrap(next.session)
         XCTAssertEqual(session.actions.comments(for: "mem").map(\.text), ["Yes"])
     }
+
+    // MARK: What the system calls
+
+    /// A response as the system hands it over. Its classes have no public
+    /// initializer, so their stored values are filled in by name.
+    private nonisolated static func response(action: String, text: String?, userInfo: [AnyHashable: Any]) throws -> UNNotificationResponse {
+        func empty<T: NSObject>(_ type: T.Type) throws -> T { try XCTUnwrap(class_createInstance(type, 0) as? T) }
+        let content = UNMutableNotificationContent()
+        content.userInfo = userInfo
+        let notification: UNNotification = try empty(UNNotification.self)
+        notification.setValue(UNNotificationRequest(identifier: "n", content: content, trigger: nil), forKey: "request")
+        notification.setValue(Date(timeIntervalSince1970: 1_790_000_000), forKey: "date")
+        let response: UNNotificationResponse
+        if text == nil {
+            response = try empty(UNNotificationResponse.self)
+        } else {
+            response = try empty(UNTextInputNotificationResponse.self)
+        }
+        response.setValue(notification, forKey: "notification")
+        response.setValue(action, forKey: "actionIdentifier")
+        if let text { response.setValue(text, forKey: "userText") }
+        return response
+    }
+
+    /// The system stops the app when its handler is called off the main thread.
+    func testTheSystemsHandlerIsCalledOnTheMainThreadWhereverItAskedFrom() async throws {
+        let target = NotificationReplyTarget.memory(id: "m")
+        var info: [AnyHashable: Any] = [PageLink.notificationMemoryKey: "m"]
+        for (key, value) in target.userInfo { info[key] = value }
+        var seen: [String] = []
+        let delegate = PhoneNotificationDelegate(
+            open: { _ in seen.append("open") },
+            answer: { answer in
+                // Work that goes on elsewhere in between, as a sync does.
+                await Task.detached { try? await Task.sleep(for: .milliseconds(20)) }.value
+                seen.append(answer.text)
+            },
+            unsent: { _, opens in seen.append(opens ? "unsent opened" : "unsent cleared") }
+        )
+        let center = UNUserNotificationCenter.current()
+        let answered = try Self.response(action: NotificationCategories.replyAction, text: "Yes", userInfo: info)
+        let tapped = try Self.response(action: UNNotificationDefaultActionIdentifier, text: nil, userInfo: info)
+        let words = try XCTUnwrap(NotificationReplyInbox.reply("Lovely", for: target, notification: "n", library: nil))
+        let unsent: [AnyHashable: Any] = UnsentReplyNotice.request(carrying: words).content.userInfo
+        let opened = try Self.response(action: UNNotificationDefaultActionIdentifier, text: nil, userInfo: unsent)
+        let cleared = try Self.response(action: UNNotificationDismissActionIdentifier, text: nil, userInfo: unsent)
+        for response in [answered, tapped, opened, cleared] {
+            for queue in [DispatchQueue.main, DispatchQueue.global()] {
+                let called = expectation(description: "handler")
+                queue.async {
+                    delegate.userNotificationCenter(center, didReceive: response) {
+                        XCTAssertTrue(Thread.isMainThread)
+                        called.fulfill()
+                    }
+                }
+                await fulfillment(of: [called], timeout: 10)
+            }
+        }
+        XCTAssertEqual(seen, ["Yes", "Yes", "open", "open", "unsent opened", "unsent opened", "unsent cleared", "unsent cleared"], "called once the work is done")
+        let shown = expectation(description: "presentation")
+        DispatchQueue.global().async {
+            delegate.userNotificationCenter(center, willPresent: tapped.notification) { options in
+                XCTAssertTrue(Thread.isMainThread)
+                XCTAssertEqual(options, [])
+                shown.fulfill()
+            }
+        }
+        await fulfillment(of: [shown], timeout: 10)
+    }
+
+    func testTheWordsAreOnDiskBeforeTheSystemGetsControlBack() async throws {
+        let library = PhoneLibrary(folder: folder)
+        let app = PhoneApp(
+            launch: PhoneLaunch(library: .own, scenario: nil, link: nil, isUnitTestHost: true),
+            replyLibrary: library, openSession: { _ in throw CocoaError(.fileReadNoPermission) }
+        )
+        app.savedReplies.notices = SavedReplyNotices(post: { _ in }, withdraw: { _ in })
+        app.savedReplies.onTheWay = RepliesOnTheWay(defaults: defaults)
+        let delegate = PhoneNotificationDelegate(open: { _ in }, answer: { await app.holdingOnToAnswer($0) }, unsent: { _, _ in })
+        let response = try Self.response(
+            action: NotificationCategories.replyAction, text: "Yes", userInfo: NotificationReplyTarget.memory(id: "m").userInfo
+        )
+        let called = expectation(description: "handler")
+        delegate.userNotificationCenter(.current(), didReceive: response) { called.fulfill() }
+        XCTAssertEqual(NotificationReplyInbox(library: library).all().map(\.text), ["Yes"])
+        await fulfillment(of: [called], timeout: 30)
+    }
 }
