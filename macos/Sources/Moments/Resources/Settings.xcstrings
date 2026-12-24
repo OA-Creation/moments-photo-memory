@@ -1131,24 +1131,24 @@
         }
       }
     },
-    "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its name, even if your partner chose it, its dates, how many photos, the city, how far from home, roughly what the photos show); choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words written on it, yours and your partner's. Never the originals or GPS coordinates." : {
+    "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its name, even if your partner chose it, its dates, how many photos, the city, how far from home, roughly what the photos show) and the memories and replies written on it, including the ones kept “Just here”, and your partner's too if the chapter is shared; choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words written on it, yours and your partner's. Never the originals or GPS coordinates." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Beim Ordnen einer Erinnerung werden nur dein Text, das Datum des Fotos und der Ortsname gesendet; um die Art eines Kapitels zu bestimmen, zusätzlich eine kurze Beschreibung (sein Name, auch wenn er von deinem Partner stammt, Daten, Anzahl der Fotos, Stadt, Entfernung von zu Hause, ungefähr was auf den Fotos ist); für das Titelbild eines Kapitels bis zu 12 seiner Fotos verkleinert (512 Pixel an der langen Seite) und die Texte dazu, deine und die deines Partners. Nie die Originale oder GPS-Koordinaten."
+            "value" : "Beim Ordnen einer Erinnerung werden nur dein Text, das Datum des Fotos und der Ortsname gesendet; um die Art eines Kapitels zu bestimmen, zusätzlich eine kurze Beschreibung (sein Name, auch wenn er von deinem Partner stammt, Daten, Anzahl der Fotos, Stadt, Entfernung von zu Hause, ungefähr was auf den Fotos ist) und die Erinnerungen und Antworten darin, auch solche mit „Nur hier“, bei geteilten Kapiteln auch die deines Partners; für das Titelbild eines Kapitels bis zu 12 seiner Fotos verkleinert (512 Pixel an der langen Seite) und die Texte dazu, deine und die deines Partners. Nie die Originale oder GPS-Koordinaten."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its name, even if your partner chose it, its dates, how many photos, the city, how far from home, roughly what the photos show); choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words written on it, yours and your partner's. Never the originals or GPS coordinates."
+            "value" : "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its name, even if your partner chose it, its dates, how many photos, the city, how far from home, roughly what the photos show) and the memories and replies written on it, including the ones kept “Just here”, and your partner's too if the chapter is shared; choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words written on it, yours and your partner's. Never the originals or GPS coordinates."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "整理回忆时只发你写的这段话、照片的日期和地点名；判断篇章类型时另发一段文字说明（篇章名、日期、张数、城市、离家多远、照片里大致有什么），篇章名是对方起的也会发；挑篇章封面时发这个篇章最多 12 张缩小的照片（最长边 512 像素）和写在上面的字，你写的、对方写的都会发。原图和 GPS 坐标都不发。"
+            "value" : "整理回忆时只发你写的这段话、照片的日期和地点名；判断篇章类型时另发一段文字说明（篇章名、日期、张数、城市、离家多远、照片里大致有什么）和写在篇章里的回忆、留言，「只留在这里」的也会发；篇章名是对方起的也会发，共享的篇章还会发对方写的字；挑篇章封面时发这个篇章最多 12 张缩小的照片（最长边 512 像素）和写在上面的字，你写的、对方写的都会发。原图和 GPS 坐标都不发。"
           }
         }
       }

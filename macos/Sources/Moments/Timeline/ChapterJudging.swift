@@ -207,7 +207,8 @@ enum ChapterEvidenceBuilder {
                 )
             }
             let offset: Int? = modeTimeZoneOffset(of: ordered.compactMap(\.localTimeZoneOffsetMinutes))
-            facts[trip] = TripPhotoFacts(stops: stops, timeZoneOffsetMinutes: offset)
+            let days: Set<String> = Set(ordered.compactMap { (record: PhotoRecord) -> String? in record.isDeleted ? nil : record.dayKey })
+            facts[trip] = TripPhotoFacts(stops: stops, timeZoneOffsetMinutes: offset, dayKeys: days)
         }
         return facts
     }
@@ -347,6 +348,8 @@ struct TripPhotoFacts: Sendable, Equatable {
     let stops: [PhotoStop]
     /// The first photo's time zone offset that has one, in photo order.
     let timeZoneOffsetMinutes: Int?
+    /// The days a day's memory is written under, of the photos not deleted.
+    let dayKeys: Set<String>
 }
 
 // MARK: - Running
@@ -400,6 +403,11 @@ final class ChapterJudgeRunner {
         /// When Settings › AI last found the setup working.
         var setupWorksAt: @MainActor () -> Date? = { AISettings.setupWorksAt }
         var now: @MainActor () -> Date = { Date.now }
+        /// Whether a chapter is shared, nil while that is not known: from a
+        /// chapter not shared for certain, only this person's words go.
+        var sharing: @MainActor (ModelContext) -> (String) -> Bool? = { (context: ModelContext) -> (String) -> Bool? in
+            ChapterJudgeWords.sharing(context: context)
+        }
         /// True when the active cloud plan requires manual user triggers for automatic AI calls.
         var requiresManualTrigger: @MainActor () -> Bool = { AISettings.load().requiresManualTriggerForAutomaticAI }
     }
@@ -463,6 +471,11 @@ final class ChapterJudgeRunner {
     /// the next answer fails the same way; a refusal never does. Asked
     /// again, trips held up go first. Off, or with the rules alone, a trip
     /// marked by an earlier run is judged again once, unmarked, as before.
+    ///
+    /// The words written on a chapter go along (`ChapterJudgeWords`). When
+    /// only they changed, the chapter is asked again after the others, a few
+    /// a day (`ChapterJudgeBook.askedForWords`), and keeps its verdict
+    /// until the model answers.
     func run(
         trips: [Trip],
         places: KnownPlaceBook,
@@ -478,6 +491,7 @@ final class ChapterJudgeRunner {
         guard book.enabled, !trips.isEmpty else { return }
         // Read before the wait below: a trip deleted meanwhile is not read again.
         let tripIDs: [String] = trips.map(\.id)
+        let modelContext: ModelContext? = trips.lazy.compactMap(\.modelContext).first
         var tripFacts: [String: TripPhotoFacts]?
         if let store {
             tripFacts = await PlacePhotoSource.withSnapshot(from: store) { (tables: ReplicaTables, _: [String]) -> [String: TripPhotoFacts]? in
@@ -502,36 +516,49 @@ final class ChapterJudgeRunner {
         )
 
         var work: [ChapterJudgePass.Entry] = []
+        var unchanged: [ChapterJudgePass.Entry] = []
         for trip in trips {
             // A trip may have gone while the photos were read.
             guard !trip.isDeleted, trip.modelContext != nil else { continue }
             let items: [MediaItem]?
             let stops: [PhotoStop]
             let calendar: Calendar
+            let dayKeys: Set<String>
             if let tripFacts {
                 guard let facts = tripFacts[trip.id] else { continue }
                 items = nil
                 stops = facts.stops
                 calendar = ChapterEvidenceBuilder.calendar(timeZoneOffsetMinutes: facts.timeZoneOffsetMinutes)
+                dayKeys = facts.dayKeys
             } else {
                 guard !trip.items.isEmpty else { continue }
                 let ordered: [MediaItem] = trip.orderedItems
                 items = ordered
                 stops = ChapterEvidenceBuilder.stops(of: ordered)
                 calendar = ChapterEvidenceBuilder.calendar(for: ordered)
+                dayKeys = Set(ordered.compactMap { (item: MediaItem) -> String? in item.deletedAt == nil ? PhotoNoteDay.key(for: item) : nil })
             }
             guard let quick = SegmentEvidence.make(photos: stops, bases: bases, calendar: calendar) else { continue }
             let signature = quick.signature + "|" + context
-            guard judging.wanted(book, trip.id, signature) else { continue }
-            var rank = 0
-            if judging.asksAgain, !book.needsJudging(trip.id, signature: signature), let miss = book.verdicts[trip.id]?.modelMiss {
-                rank = miss.heldUp ? 1 : 2
+            var entry = ChapterJudgePass.Entry(trip: trip, items: items, stops: stops, calendar: calendar, dayKeys: dayKeys, signature: signature)
+            guard judging.wanted(book, trip.id, signature) else {
+                unchanged.append(entry)
+                continue
             }
-            work.append(ChapterJudgePass.Entry(trip: trip, items: items, stops: stops, calendar: calendar, signature: signature, rank: rank))
+            if judging.asksAgain, !book.needsJudging(trip.id, signature: signature), let miss = book.verdicts[trip.id]?.modelMiss {
+                entry.rank = miss.heldUp ? 1 : 2
+            }
+            work.append(entry)
         }
         if pruneMissing {
             book.prune(keeping: Set(tripIDs))
             ChapterJudgeStore.save(book, defaults: decisions)
+        }
+        if engine != .rules, let modelContext {
+            work += await judging.changedWords(unchanged, context: modelContext)
+            guard !Task.isCancelled else { return }
+            // A trip may have gone while the words were read.
+            work.removeAll { (entry: ChapterJudgePass.Entry) -> Bool in entry.trip.isDeleted || entry.trip.modelContext == nil }
         }
         guard !work.isEmpty else { return }
         // Newest first: what was just imported is judged first. Asked again,
@@ -569,10 +596,14 @@ private final class ChapterJudgePass {
         let items: [MediaItem]?
         let stops: [PhotoStop]
         let calendar: Calendar
+        let dayKeys: Set<String>
         let signature: String
         /// Asking again, 1 for a trip another's failure held up, 2 for
-        /// one that was asked itself; 0 for every other.
-        let rank: Int
+        /// one that was asked itself, 3 for one whose words changed; 0 for
+        /// every other.
+        var rank = 0
+        /// Asked again only because the words written on it changed.
+        var forWords: Bool { rank == 3 }
     }
 
     /// A trip made ready to ask: what its photos show, the rules' verdict,
@@ -581,6 +612,8 @@ private final class ChapterJudgePass {
         let evidence: SegmentEvidence
         let rules: ChapterVerdict
         let prompt: JudgePrompt?
+        /// Of the words in the prompt; nil when they could not be read.
+        let wordsKey: String?
     }
 
     let asksAgain: Bool
@@ -637,6 +670,41 @@ private final class ChapterJudgePass {
         return book.asksAgain(id, now: tools.now(), setupWorksAt: setupWorksAt)
     }
 
+    /// The trips whose words changed since the model judged them, as many as
+    /// may be asked again today, newest first.
+    func changedWords(_ entries: [Entry], context: ModelContext) async -> [Entry] {
+        let shared: (String) -> Bool? = tools.sharing(context)
+        let newestFirst: [Entry] = entries.filter { stands($0.trip) }.sorted { (a: Entry, b: Entry) -> Bool in
+            (a.trip.startDate ?? .distantPast, a.trip.id) > (b.trip.startDate ?? .distantPast, b.trip.id)
+        }
+        let chapters: [ChapterJudgeWords.Chapter] = newestFirst.compactMap { (entry: Entry) -> ChapterJudgeWords.Chapter? in
+            guard let isShared = shared(entry.trip.id) else { return nil }
+            return ChapterJudgeWords.Chapter(id: entry.trip.id, isShared: isShared, dayKeys: entry.dayKeys)
+        }
+        guard !chapters.isEmpty, let words = await ChapterJudgeWords.readInBackground(chapters, container: context.container) else { return [] }
+        let keys: [(id: String, key: String)] = chapters.map { (id: $0.id, key: ChapterJudgeWords.key(words[$0.id])) }
+        let ids: Set<String> = Set(ChapterJudgeStore.book(defaults: decisions).askedForWords(keys, now: tools.now()))
+        return newestFirst.filter { stands($0.trip) && ids.contains($0.trip.id) }.map { (entry: Entry) -> Entry in
+            var again = entry
+            again.rank = 3
+            return again
+        }
+    }
+
+    /// A trip's words as they are now; nil when they could not be read, or
+    /// sharing stopped or started meanwhile.
+    private func words(of entry: Entry) async -> ChapterWords? {
+        guard let context = entry.trip.modelContext else { return nil }
+        let id: String = entry.trip.id
+        let isShared: Bool? = tools.sharing(context)(id)
+        // Asked only for the words: not with half of them.
+        if entry.forWords, isShared == nil { return nil }
+        let chapter = ChapterJudgeWords.Chapter(id: id, isShared: isShared ?? false, dayKeys: entry.dayKeys)
+        guard let found = await ChapterJudgeWords.readInBackground([chapter], container: context.container),
+              tools.sharing(context)(id) == isShared else { return nil }
+        return found[id] ?? ChapterWords()
+    }
+
     /// Judges `work` in its order, calling `step` once for each trip.
     func judge(_ work: [Entry], oneAtATime: Bool, step: @escaping @MainActor () -> Void) async {
         self.work = work
@@ -683,7 +751,10 @@ private final class ChapterJudgePass {
         // Off the main actor (`scenes` is nonisolated), and in this task,
         // so a judge that is cancelled stops asking Vision.
         let scenes: [[String]] = await ChapterEvidenceBuilder.scenes(photos)
-        guard !Task.isCancelled else { return nil }
+        guard !Task.isCancelled, stands(entry.trip) else { return nil }
+        // Read last, so that nothing deleted or no longer shared goes.
+        let words: ChapterWords? = asking ? await self.words(of: entry) : nil
+        guard !Task.isCancelled, words != nil || !entry.forWords else { return nil }
         // The trip may have gone while its photos were looked at.
         guard stands(entry.trip),
               let evidence = SegmentEvidence.make(
@@ -696,9 +767,13 @@ private final class ChapterJudgePass {
               ) else { return nil }
         let book = ChapterJudgeStore.book(defaults: decisions)
         let prompt: JudgePrompt? = asking
-            ? JudgePrompt.make(evidence: evidence, book: book, language: ChapterJudgeModel.language, calendar: entry.calendar, privateNames: names)
+            ? JudgePrompt.make(evidence: evidence, book: book, language: ChapterJudgeModel.language, calendar: entry.calendar, privateNames: names, words: words ?? ChapterWords())
             : nil
-        return Question(evidence: evidence, rules: RuleJudge.judge(evidence, book: book), prompt: prompt)
+        if entry.forWords {
+            let id: String = entry.trip.id
+            ChapterJudgeStore.change(defaults: decisions) { $0.noteAskedForWords([id], now: tools.now()) }
+        }
+        return Question(evidence: evidence, rules: RuleJudge.judge(evidence, book: book), prompt: prompt, wordsKey: words.map { ChapterJudgeWords.key($0) })
     }
 
     /// The model's verdict; nil with nothing to ask (the rules alone). An
@@ -751,7 +826,9 @@ private final class ChapterJudgePass {
         // Stopped while the pass goes on (its session went away): the
         // trip stays as it was, to be asked next time.
         if stopsOnHoldUp, stopped { return next }
-        record(verdict, for: entry, missed: missed, asked: asked)
+        // Asked only for its words and not answered: the verdict there is stays.
+        if entry.forWords, missed != nil || stopped { return next }
+        record(verdict, for: entry, missed: missed, asked: asked, wordsKey: question.wordsKey)
         return next
     }
 
@@ -784,10 +861,12 @@ private final class ChapterJudgePass {
     }
 
     /// Records a verdict, with the switch on and no answer, marked.
-    private func record(_ verdict: ChapterVerdict, for entry: Entry, missed: AIFailure?, asked: Bool) {
+    private func record(_ verdict: ChapterVerdict, for entry: Entry, missed: AIFailure?, asked: Bool, wordsKey: String? = nil) {
         // The person may have answered meanwhile; their answer stays.
         var book = ChapterJudgeStore.book(defaults: decisions)
-        guard book.enabled, wanted(book, entry.trip.id, entry.signature) else { return }
+        let id: String = entry.trip.id
+        let standsAsAsked: Bool = entry.forWords && book.verdicts[id].map { $0.verdict.source != .person && $0.signature == entry.signature } == true
+        guard book.enabled, standsAsAsked || wanted(book, id, entry.signature) else { return }
         // On a manual personal-plan pass without automatic retries, a failed
         // request must not downgrade an existing verdict (such as `.model`) to `.rules`.
         if manual, missed != nil, !asksAgain, book.verdicts[entry.trip.id] != nil {
@@ -797,7 +876,8 @@ private final class ChapterJudgePass {
             book.record(verdict, for: entry.trip.id, signature: entry.signature, now: tools.now(),
                         missed: missed, missedAt: missTime(), heldUp: !asked)
         } else {
-            book.record(verdict, for: entry.trip.id, signature: entry.signature, now: tools.now())
+            book.record(verdict, for: id, signature: entry.signature, now: tools.now(),
+                        wordsKey: missed == nil ? wordsKey : nil, forWords: entry.forWords)
         }
         ChapterJudgeStore.save(book, defaults: decisions)
     }
