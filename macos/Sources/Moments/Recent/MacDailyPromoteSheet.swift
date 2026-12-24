@@ -122,14 +122,16 @@ final class MacDailyPromoteViewModel {
         }
     }
 
-    func subtitle(for option: DailyPromotionChapterOption, locale: Locale, calendar: Calendar = .current) -> String {
-        let scope = option.isSharedWithPartner
-            ? String(localized: "Shared chapter", table: "Recent")
-            : String(localized: "Only you", table: "Recent")
-        if let days = ChapterDays(start: option.startDate, end: option.endDate, photoDays: [], calendar: calendar) {
-            return "\(ChapterDateRange.text(days, locale: locale)) · \(scope)"
-        }
-        return scope
+    /// The dates, and that the chapter is shared if this device knows it is.
+    /// A chapter not known to be shared gets no word about who sees it: another
+    /// device can have shared it a moment ago, and the photo then reaches the
+    /// other person.
+    func subtitle(for option: DailyPromotionChapterOption, locale: Locale, calendar: Calendar = .current) -> String? {
+        let dates = ChapterDays(start: option.startDate, end: option.endDate, photoDays: [], calendar: calendar)
+            .map { ChapterDateRange.text($0, locale: locale) }
+        guard option.isSharedWithPartner else { return dates }
+        let shared = String(localized: "Shared chapter", table: "Recent")
+        return dates.map { "\($0) · \(shared)" } ?? shared
     }
 
     @discardableResult
@@ -322,10 +324,12 @@ struct MacDailyPromoteSheet: View {
                         .font(.callout.weight(.medium))
                         .foregroundStyle(Paper.ink)
                         .lineLimit(1)
-                    Text(vm.subtitle(for: option, locale: locale))
-                        .font(.caption)
-                        .foregroundStyle(Paper.muted)
-                        .lineLimit(1)
+                    if let subtitle = vm.subtitle(for: option, locale: locale) {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(Paper.muted)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer(minLength: 8)
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")

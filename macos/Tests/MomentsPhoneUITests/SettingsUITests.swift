@@ -467,6 +467,8 @@ final class SettingsUITests: PhoneUITestCase {
         selectAll.tap()
         let pickerRowA = scrollToElement("sharing.picker.row.journeyA", message: "journeyA missing from chapter picker", listIdentifier: "sharing.picker.sheet")
         XCTAssertEqual(pickerRowA.value as? String, "selected", "Select All should select journeyA")
+        // Another device can have shared it a moment ago, so the row must not promise that only you see it.
+        XCTAssertFalse(pickerRowA.label.contains("仅自己"), pickerRowA.label)
         expect("sharing.picker.done", "Done button missing in picker").tap()
 
         XCTAssertTrue(picker.waitForNonExistence(timeout: timeout), "adding chapters should save immediately without confirmation dialog")
