@@ -67,6 +67,8 @@ DrawnFilm/DrawnFilmWords.swift
 DrawnFilm/DrawnFilmWorkshop.swift
 
 # Export
+Export/AlbumPage.swift
+Export/AnnualAlbumChoices.swift
 Export/ChapterBookPlan.swift
 Export/MemoryBookCollector.swift
 Export/MemoryBookExporter.swift

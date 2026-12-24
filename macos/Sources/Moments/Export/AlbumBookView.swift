@@ -13,115 +13,6 @@ enum AlbumPreviewFlag {
     }
 }
 
-extension MemoryBookPageSize {
-    /// The paper's name without what it suits, which has no room in the
-    /// right column.
-    var shortLabel: String {
-        L10nTable.review.localized(labelKey).prefix { $0 != "(" && $0 != "（" }.trimmingCharacters(in: .whitespaces)
-    }
-}
-
-/// A laid-out book and what its pages are drawn from.
-struct AlbumBook {
-    let pages: [MemoryBookPage]
-    let metrics: MemoryBookLayoutMetrics
-    let routeStops: [TripRouteStop]
-    let sources: [String: MemoryBookImages.Source]
-    /// The headings of its sections, by `AlbumPageInfo.sectionID`.
-    let headings: [String: String]
-    /// What the pages between the cover and the first section are called.
-    let frontTitle: String
-    /// A photo's day and place, for VoiceOver.
-    let caption: (String) -> String
-    /// The cover's crop when the person set one; nil finds it as the file does.
-    var coverFocus: CoverFocus?
-}
-
-/// Draws one page with the code that writes the PDF, from the thumbnails
-/// already on this Mac: nothing is downloaded to look through the book.
-enum AlbumPagePainter {
-    typealias Loader = @Sendable (_ source: MemoryBookImages.Source, _ pixels: Int) async -> CGImage?
-
-    static let thumbnail: Loader = { source, pixels in
-        // Two sizes only, so the thumbnail cache is not filled with others.
-        let edge = pixels > 320 ? 1_024 : 320
-        let image = await ThumbnailCache.shared.image(for: source.thumbnail, width: edge, height: edge)
-        return image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
-    }
-
-    /// Nil when cancelled.
-    nonisolated static func paint(
-        _ page: MemoryBookPage, isCover: Bool, metrics: MemoryBookLayoutMetrics, routeStops: [TripRouteStop],
-        sources: [String: MemoryBookImages.Source], coverFocus: CoverFocus? = nil, pixelWidth: Int, loader: Loader = AlbumPagePainter.thumbnail
-    ) async -> CGImage? {
-        let scale = Double(pixelWidth) / metrics.pageWidth
-        var images: [Int: CGImage] = [:], focuses: [Int: CoverFocus] = [:]
-        for (position, piece) in page.pieces.enumerated() {
-            guard case let .photo(id, fills) = piece.content, let source = sources[id] else { continue }
-            let pixels = Int((max(piece.frame.width, piece.frame.height) * scale).rounded(.up))
-            guard let image = await loader(source, pixels) else { continue }
-            if Task.isCancelled { return nil }
-            images[position] = image
-            guard fills else { continue }
-            if isCover, let coverFocus {
-                focuses[position] = coverFocus
-                continue
-            }
-            // The same crop as in the file.
-            let box = CGSize(width: piece.frame.width, height: piece.frame.height)
-            focuses[position] = await VisionLane.run { () -> CoverFocus? in
-                isCover ? ChapterCoverLooks.focus(of: image) : ChapterCoverLooks.focus(of: image, filling: box)
-            }
-        }
-        let pixelHeight = Int((metrics.pageHeight * scale).rounded())
-        guard !Task.isCancelled, pixelWidth > 0, pixelHeight > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(data: nil, width: pixelWidth, height: pixelHeight, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
-        context.setFillColor(Paper.cgColor(Paper.printPaper))
-        context.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
-        context.interpolationQuality = .high
-        // Top-left origin, as the layout measures.
-        context.translateBy(x: 0, y: CGFloat(pixelHeight))
-        context.scaleBy(x: scale, y: -scale)
-        MemoryBookPDF.draw(page, images: images, focuses: focuses, metrics: metrics, routeStops: routeStops, in: context)
-        return context.makeImage()
-    }
-}
-
-/// One page as it will be printed. The page before stays until the new one
-/// is drawn, so changing an option does not blink.
-struct AlbumPageView: View {
-    let book: AlbumBook
-    let page: MemoryBookPage
-    let isCover: Bool
-    let width: CGFloat
-
-    private struct Request: Equatable {
-        let page: MemoryBookPage
-        let metrics: MemoryBookLayoutMetrics
-        let pixelWidth: Int
-    }
-
-    @Environment(\.displayScale) private var displayScale
-    @State private var image: CGImage?
-
-    var body: some View {
-        let request = Request(page: page, metrics: book.metrics, pixelWidth: Int((width * displayScale).rounded()))
-        ZStack {
-            Paper.printPaper
-            if let image { Image(decorative: image, scale: displayScale).resizable() }
-        }
-        .frame(width: width, height: width * book.metrics.pageHeight / book.metrics.pageWidth)
-        .task(id: request) {
-            let painted = await AlbumPagePainter.paint(
-                request.page, isCover: isCover, metrics: request.metrics, routeStops: book.routeStops,
-                sources: book.sources, coverFocus: book.coverFocus, pixelWidth: request.pixelWidth
-            )
-            if let painted, !Task.isCancelled { image = painted }
-        }
-    }
-}
-
 /// The left and right arrow keys, wherever the keyboard focus is in the
 /// window: after a click on an arrow, in the strip or on a setting. As
 /// shortcuts of the arrow buttons they did nothing after such a click.
@@ -213,7 +104,7 @@ struct AlbumBookView: View {
                             return true
                         }
                     }
-                Text(verbatim: name(of: spreads[current], in: book) + " · " + numbers(of: spreads[current]))
+                Text(verbatim: book.name(of: spreads[current]) + " · " + AlbumBook.numbers(of: spreads[current]))
                     .font(.callout).foregroundStyle(Paper.muted).lineLimit(1)
                     .accessibilityIdentifier("recapPDF.spreadName")
                 strip(book, spreads, current: current)
@@ -272,20 +163,13 @@ struct AlbumBookView: View {
             ForEach(shown.pages, id: \.self) { index in
                 AlbumPageView(book: book, page: book.pages[index], isCover: index == 0, width: width)
                     .overlay(alignment: index.isMultiple(of: 2) ? .leading : .trailing) {
-                        if shown.pages.count == 2 { fold(towardsRight: !index.isMultiple(of: 2)).frame(width: width * 0.07) }
+                        if shown.pages.count == 2 { AlbumFold(towardsRight: !index.isMultiple(of: 2)).frame(width: width * 0.07) }
                     }
                     .accessibilityElement()
-                    .accessibilityLabel(book.pages[index].text.isEmpty ? pageName(index) : pageName(index) + "\n" + book.pages[index].text)
+                    .accessibilityLabel(book.spokenPage(index))
                     .modifier(PageSelection(page: canSelect ? book.pages[index].album : nil, isSelected: index == selected, selection: $selectedPage))
             }
         }
-    }
-
-    /// The shade where the two pages meet.
-    private func fold(towardsRight: Bool) -> some View {
-        LinearGradient(colors: [Paper.shadow.opacity(0.1), Paper.shadow.opacity(0)],
-                       startPoint: towardsRight ? .trailing : .leading, endPoint: towardsRight ? .leading : .trailing)
-            .allowsHitTesting(false)
     }
 
     private func strip(_ book: AlbumBook, _ spreads: [AlbumSpread], current: Int) -> some View {
@@ -300,14 +184,14 @@ struct AlbumBookView: View {
                                 .overlay {
                                     if isCurrent { RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous).strokeBorder(Paper.accent, lineWidth: 2) }
                                 }
-                            Text(name(of: item, in: book)).font(.caption).lineLimit(1)
+                            Text(book.name(of: item)).font(.caption).lineLimit(1)
                                 .foregroundStyle(isCurrent ? Paper.accent : Paper.muted)
                                 .frame(maxWidth: 92)
                         }
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(name(of: item, in: book) + " · " + numbers(of: item))
+                    .accessibilityLabel(book.name(of: item) + " · " + AlbumBook.numbers(of: item))
                     .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)
                     .accessibilityIdentifier("recapPDF.spread.\(item.id)")
                 }
@@ -318,25 +202,6 @@ struct AlbumBookView: View {
         .scrollPosition(id: $stripPosition, anchor: .center)
         .frame(height: 82)
         .onChange(of: current) { _, now in stripPosition = now }
-    }
-
-    // MARK: Names
-
-    private func name(of spread: AlbumSpread, in book: AlbumBook) -> String {
-        var names: [String] = []
-        for index in spread.pages {
-            let name = index == 0 ? String(localized: "Cover", table: "Review")
-                : book.pages[index].album.flatMap { book.headings[$0.sectionID] } ?? book.frontTitle
-            if !names.contains(name) { names.append(name) }
-        }
-        return names.joined(separator: " · ")
-    }
-
-    private func pageName(_ index: Int) -> String { String(localized: "Page \(index + 1)", table: "Review") }
-
-    private func numbers(of spread: AlbumSpread) -> String {
-        guard let first = spread.pages.first, let last = spread.pages.last, first != last else { return pageName(spread.pages.first ?? 0) }
-        return String(localized: "Pages \(first + 1)–\(last + 1)", table: "Review")
     }
 }
 

@@ -789,6 +789,58 @@
         }
       }
     },
+    "%lld pages. Tap a page to change it." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Seite. Tippe darauf, um sie zu ändern."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Seiten. Tippe auf eine Seite, um sie zu ändern."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld page. Tap it to change it."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pages. Tap a page to change it."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "一共 %lld 页，点一页可以改"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld photos chosen for memories, favorites, both of you and sharpness. Click to add or remove photos. You can reset anytime." : {
       "localizations" : {
         "de" : {
@@ -5515,6 +5567,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在暖纸浅色与关灯暗背景之间切换"
+          }
+        }
+      }
+    },
+    "Tap a photo to swap it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tippe auf ein Foto, um es zu tauschen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap a photo to swap it"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点一张来换"
           }
         }
       }
