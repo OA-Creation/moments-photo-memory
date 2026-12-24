@@ -46,12 +46,13 @@ final class OwnZonePlaceEngineTests: XCTestCase {
 
     /// With a device list, as the app always has one.
     private func makeEngine(_ fake: FakeCloudSyncBackend, deviceID: String? = "dev-own-place", sharing: Bool = true) async throws -> CloudSyncEngine {
+        var zones: [CloudSyncEngine.ZoneRegistration] = [
+            .init(space: .own, zoneID: ownZone, stateFolder: folder.appending(path: "own"), recordNameKey: ownKey)
+        ]
+        if sharing { zones.insert(.init(space: .shared, zoneID: sharedZone, stateFolder: folder.appending(path: "shared")), at: 0) }
         let engine = try CloudSyncEngine.makeForTesting(
             container: container, scope: .privateDatabase,
-            zones: (sharing ? [.init(space: .shared, zoneID: sharedZone, stateFolder: folder.appending(path: "shared"))] : []) + [
-                .init(space: .own, zoneID: ownZone, stateFolder: folder.appending(path: "own"),
-                      recordNameKey: ownKey)
-            ],
+            zones: zones,
             accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
             previews: SharedPreviewFiles(folder: folder.appending(path: "previews")),
             deviceID: deviceID)
@@ -289,7 +290,8 @@ final class OwnZonePlaceEngineTests: XCTestCase {
     /// once it is. One deleted meanwhile waits for the news of that.
     func testAMissBeforeSharingStartsStillHoldsThePhoto() async throws {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
-        await (try await settledEngine(fake)).stop()
+        let settled = try await settledEngine(fake)
+        await settled.stop()
         let record = CKRecord.ID(recordName: OwnZoneRecordName.make(type: .mediaItem, wireID: "photo", key: ownKey), zoneID: ownZone)
         fake.unreadable.withLock { $0 = [record] }
 
