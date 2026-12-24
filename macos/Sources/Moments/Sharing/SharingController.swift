@@ -125,8 +125,9 @@ final class SharingController {
     private(set) var ownSync = CloudSyncEngine.Status()
     /// Per engine, which shared zones it has read since launch.
     private var zoneReads: [ObjectIdentifier: SharedZoneReads] = [:]
-    /// When this launch first heard that each of those zones was read.
-    private var zoneReadDates: [ObjectIdentifier: [CKRecordZone.ID: Date]] = [:]
+    private var wholeReadDates = WholeReadDates<ObjectIdentifier, CKRecordZone.ID>()
+    /// When it turned out that there is no zone to start an engine for.
+    private var nothingToSyncSince: Date?
     #if DEBUG
     private var testHasReadSharedZones: Bool?
     private var testSharedZonesReadAt: Date?
@@ -266,7 +267,7 @@ final class SharingController {
         didSet {
             // A new engine can get the address of one that is gone.
             zoneReads = zoneReads.filter { engineContextIDs.contains($0.key) }
-            zoneReadDates = zoneReadDates.filter { engineContextIDs.contains($0.key) }
+            wholeReadDates.keep(engineContextIDs)
             let ids = engineContextIDs
             ownerScopeClock.withLock { $0.engineContexts = ids }
         }
@@ -1834,25 +1835,19 @@ final class SharingController {
     /// way, and `sync.lastSync` is set by a failed fetch and by a send too, so
     /// an app that was already running says no until its next launch.
     func hasReadSharedZones(since date: Date) -> Bool {
-        guard hasReadSharedZones, !sync.isInitialFetch, !sync.catchingUp, !sync.needsUpdate, sync.trouble == nil,
+        guard !sync.isInitialFetch, !sync.catchingUp, !sync.needsUpdate, sync.trouble == nil,
               let read = sharedZonesReadAt else { return false }
         return read > date
     }
 
-    /// When the first of them was read; nil while one is not, or with none.
+    /// When all of it was here; nil while something was not read yet. With
+    /// nothing shared at all there is nothing to read.
     private var sharedZonesReadAt: Date? {
         #if DEBUG
         if let testSharedZonesReadAt { return testSharedZonesReadAt }
         #endif
         let running: [CloudSyncEngine] = [privateEngine, sharedEngine].compactMap { $0 }
-        var first: Date?
-        for engine in running {
-            for zone in zoneReads[engine.contextID]?.wanted ?? [] {
-                guard let read = zoneReadDates[engine.contextID]?[zone] else { return nil }
-                first = min(first ?? read, read)
-            }
-        }
-        return first
+        return running.isEmpty ? nothingToSyncSince : wholeReadDates.readAt(running: running.map(\.contextID))
     }
 
     /// The shared zone and the circles of each running engine have each been
@@ -1869,9 +1864,7 @@ final class SharingController {
         let reads: SharedZoneReads = await engine.sharedZoneReads
         guard privateEngine === engine || sharedEngine === engine else { return }
         guard zoneReads[engine.contextID] != reads else { return }
-        let known: [CKRecordZone.ID: Date] = zoneReadDates[engine.contextID] ?? [:]
-        let now = Date()
-        zoneReadDates[engine.contextID] = Dictionary(uniqueKeysWithValues: reads.read.map { ($0, known[$0] ?? now) })
+        wholeReadDates.note(engine.contextID, wanted: reads.wanted, read: reads.read)
         zoneReads[engine.contextID] = reads
     }
 
@@ -3681,6 +3674,7 @@ final class SharingController {
         await syncOnDemandMediaStoreConfiguration(cloud: cloud)
 
         let enginesToStart = [newShared, newPrivate].compactMap { $0 }
+        nothingToSyncSince = enginesToStart.isEmpty ? Date() : nil
         guard !enginesToStart.isEmpty else { return }
 
         // Chain the first scheduled pass behind `start()` on every engine so
@@ -4764,7 +4758,7 @@ extension SharingController {
     func testSetSharedZone(photoIDs: Set<String>?, hasRead: Bool, catchingUp: Bool = false, readAt: Date = .distantFuture, trouble: SyncTrouble? = nil) {
         zoneMembership.withLock { $0[.shared] = photoIDs.map { Set($0.map { SyncRecordKey(.mediaItem, $0) }) } }
         testHasReadSharedZones = hasRead
-        testSharedZonesReadAt = readAt
+        testSharedZonesReadAt = hasRead ? readAt : .distantPast
         sync.catchingUp = catchingUp
         sync.trouble = trouble
     }
