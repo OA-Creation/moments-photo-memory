@@ -179,21 +179,7 @@ final class DrawnFilmPlayerTests: XCTestCase {
     /// simulator, a virtual machine) and only when asked, with a trial film
     /// that is not in the repository. Asserts nothing about speed; it reports.
     func testHowSmoothlyATrialFilmPlays() async throws {
-        guard let path = ProcessInfo.processInfo.environment["DRAWN_FILM_TRIAL"] else { throw XCTSkip("set DRAWN_FILM_TRIAL") }
-        struct Head: Decodable { var start: Double; var end: Double }
-        let pieces: [String] = try String(contentsOfFile: path, encoding: .utf8).components(separatedBy: "\n//# ")
-        reel.film.state = .done
-        for piece in pieces {
-            let lines = piece.split(separator: "\n", maxSplits: 1).map(String.init)
-            guard lines.count == 2 else { continue }
-            if lines[0].hasPrefix("cast") { reel.cast = lines[1] }
-            guard lines[0].hasPrefix("shot ") else { continue }
-            let head = try JSONDecoder().decode(Head.self, from: Data(lines[0].dropFirst(5).utf8))
-            draw(lines[1])
-            reel.film.segments[reel.film.segments.count - 1].start = head.start
-            reel.film.segments[reel.film.segments.count - 1].end = head.end
-        }
-        reel.pictures = (1...24).map { DrawnFilmStage.Picture(id: String(format: "p%02d", $0), jpeg: nil) }
+        try readTrial()
         await player.refresh()
         try await until("the page is there") { self.player.stage.webView != nil }
         let page = try XCTUnwrap(player.stage.webView)
@@ -222,6 +208,108 @@ final class DrawnFilmPlayerTests: XCTestCase {
         }
         print("DRAWN FILM\n" + report.joined(separator: "\n"))
         add(XCTAttachment(string: report.joined(separator: "\n")))
+    }
+
+    /// Measuring only, and only with `DRAWN_FILM_TRIAL`: takes the longest gaps between two frames
+    /// apart into drawing, the shot's code and waiting for the system, and plays `paper` with and
+    /// without `flat` before it.
+    func testWhereALateFrameComesFrom() async throws {
+        try readTrial()
+        let probe = #"""
+window.probe = { rows: [], shapes: 0 };
+const P = window.probe, wasDraw = draw, wasFrame = Shot.prototype.frame, wasPath = window.Path2D, wasRaf = window.requestAnimationFrame.bind(window);
+let code = 0, asked = 0, came = 0, stampOf = 0, flips = 0, old = stale;
+window.Path2D = class extends wasPath { constructor(...a) { super(...a); P.shapes++; } };
+window.requestAnimationFrame = f => { asked = performance.now(); return wasRaf(at => { came = performance.now(); stampOf = at; f(at); }); };
+Shot.prototype.frame = async function (...a) { const from = performance.now(); try { return await wasFrame.apply(this, a); } finally { code = performance.now() - from; } };
+draw = (canvas, made, t, style, ...rest) => {
+  const from = performance.now(), shapes = P.shapes, had = !!grain, paper = sheet;
+  wasDraw(canvas, made, t, style, ...rest); const to = performance.now();
+  if (canvas !== screen) return;
+  if (stale !== old) { old = stale; flips++; }
+  // One row a frame: film time, when drawing began and ended, the code's time, when the last animation frame was asked for and came, new shapes, what was made.
+  P.rows.push([t, from, to, code, asked, came, stampOf, P.shapes - shapes, (had || !grain ? '' : 'grain ') + (paper === sheet ? '' : 'sheet ') + (flips ? 'cacheTurned ' : '') + ([...open.values()].some(w => w.busy) ? 'nextShotWarming ' : ''), canvas.width]); flips = 0;
+};
+return typeof draw;
+"""#
+        let read = #"""
+const P = window.probe, r = P.rows, out = [], n = x => x.toFixed(1); P.rows = [];
+let points = 0, shapes = 0; for (const m of [fresh, stale]) for (const k of m.values()) { points += k.points; shapes++; }
+const gaps = r.slice(1).map((b, i) => [b[1] - r[i][1], r[i], b, i]).filter(g => g[1][0] <= g[2][0]);
+out.push(`GAPS ${label} frames=${r.length} width=${r.length && r[0][9]} over34=${gaps.filter(g => g[0] > 34).length} kept=${shapes} shapes ${points} numbers, first frame drawn in ${r.length ? n(r[0][2] - r[0][1]) : '-'} ms ${r.length ? r[0][8] : ''}`);
+// The longest five, so that a run without a late one can be compared too.
+for (const [gap, a, b, i] of gaps.sort((x, y) => y[0] - x[0]).slice(0, 5)) {
+  const askedFor = b[4], came = b[5], isFrame = came >= askedFor && came <= b[1];
+  out.push(`GAP ${label} #${i + 1} film=${a[0].toFixed(3)}s gap=${n(gap)} draw=${n(a[2] - a[1])} toAsk=${n(askedFor - a[2])} wait=${isFrame ? n(came - askedFor) : 'none within 100'} code=${n(b[3])} afterFrame=${isFrame ? n(b[1] - came) : '-'} behindScreen=${isFrame ? n(came - b[6]) : '-'} newShapes=${a[7]} made=${a[8] || '-'}`);
+}
+return out.join('\n');
+"""#
+        // Each line starts with a page of its own. "rest": 3 s pass; "clear": what flat kept is let go, then 3 s pass.
+        let plans: [[String]] = [["flat", "paper", "paper"], ["paper", "paper"], ["flat", "rest", "paper"], ["flat", "clear", "paper"], ["pixel", "paper"]]
+        for (number, plan) in plans.enumerated() {
+            player.close()
+            player = DrawnFilmPlayer { [unowned self] in self.reel }
+            reel.film.style.base = plan[0]
+            await player.refresh()
+            try await until("the page is there") { self.player.stage.webView != nil }
+            let page = try XCTUnwrap(player.stage.webView)
+        #if os(iOS)
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            let window = UIWindow(windowScene: scene)
+            window.isHidden = false
+            page.frame = CGRect(x: 0, y: 100, width: window.bounds.width, height: window.bounds.width * 9 / 16)
+            window.addSubview(page)
+        #else
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 540), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = page
+            window.orderFrontRegardless()
+            defer { window.close() }
+        #endif
+            // The web view is there before its page is: only a page that answers can be measured.
+            var isLoaded = false
+            for _ in 0..<200 where !isLoaded {
+                isLoaded = await player.stage.now() != nil
+                if !isLoaded { try await Task.sleep(for: .milliseconds(100)) }
+            }
+            XCTAssertTrue(isLoaded, "waited 20 s for the page")
+            _ = try await page.callAsyncJavaScript(probe, arguments: [:], in: nil, contentWorld: .page)
+            var before: [String] = []
+            for step in plan {
+                if step == "rest" || step == "clear" {
+                    if step == "clear" { _ = try await page.callAsyncJavaScript("fresh = new Map(); stale = new Map(); points = 0; return 1", arguments: [:], in: nil, contentWorld: .page) }
+                    try await Task.sleep(for: .seconds(3))
+                } else {
+                    reel.film.style.base = step
+                    await player.refresh()
+                    player.play()
+                    for _ in 0..<1200 where player.isPlaying { try await Task.sleep(for: .milliseconds(100)) }
+                    let label: String = "\(number + 1):" + (before + [step]).joined(separator: ">")
+                    let said = try await page.callAsyncJavaScript(read, arguments: ["label": label], in: nil, contentWorld: .page)
+                    print(said as? String ?? "GAPS \(label) nothing came back")
+                }
+                before.append(step)
+            }
+        }
+    }
+
+    /// The film that `DRAWN_FILM_TRIAL` names, ready to play.
+    private func readTrial() throws {
+        guard let path = ProcessInfo.processInfo.environment["DRAWN_FILM_TRIAL"] else { throw XCTSkip("set DRAWN_FILM_TRIAL") }
+        struct Head: Decodable { var start: Double; var end: Double }
+        let pieces: [String] = try String(contentsOfFile: path, encoding: .utf8).components(separatedBy: "\n//# ")
+        reel.film.state = .done
+        for piece in pieces {
+            let lines = piece.split(separator: "\n", maxSplits: 1).map(String.init)
+            guard lines.count == 2 else { continue }
+            if lines[0].hasPrefix("cast") { reel.cast = lines[1] }
+            guard lines[0].hasPrefix("shot ") else { continue }
+            let head = try JSONDecoder().decode(Head.self, from: Data(lines[0].dropFirst(5).utf8))
+            draw(lines[1])
+            reel.film.segments[reel.film.segments.count - 1].start = head.start
+            reel.film.segments[reel.film.segments.count - 1].end = head.end
+        }
+        reel.pictures = (1...24).map { DrawnFilmStage.Picture(id: String(format: "p%02d", $0), jpeg: nil) }
     }
 
     private func until(_ what: String, _ isTrue: () -> Bool) async throws {
