@@ -173,7 +173,7 @@ struct LanguageSettingsSection: View {
                         PaperStatus(
                             .done,
                             String(
-                                localized: "Uses your configured AI service automatically for partner memories and replies.",
+                                localized: "Uses your configured AI service automatically for your partner's memories, replies and chapter names.",
                                 table: "Translation"
                             )
                         )

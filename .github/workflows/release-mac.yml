@@ -717,6 +717,21 @@ jobs:
             echo "SIGNED_APS_ENV=$signed_aps_env"
           } >> "$GITHUB_ENV"
 
+      # Crash reports of this build can only be read with its own symbols.
+      - name: Check that the debug symbols are there
+        run: python3 scripts/release_symbols.py "$RELEASE_OUT/Moments.xcarchive" "$RELEASE_OUT/export/Moments.app"
+
+      # They show nothing that this public repository does not. GitHub deletes
+      # them with the other artifacts; .claude/rules/releases.md says who copies them.
+      # Each attempt has a name of its own: a later one builds anew, and must not
+      # replace the symbols of a build that is already out.
+      - name: Keep the debug symbols
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Moments-${{ needs.validate.outputs.version }}-${{ steps.meta.outputs.build }}-symbols-${{ github.run_attempt }}
+          path: ${{ env.RELEASE_OUT }}/Moments.xcarchive/dSYMs
+          if-no-files-found: error
+
       - name: Build and sign DMG
         shell: bash
         run: |

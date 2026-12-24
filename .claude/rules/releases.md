@@ -21,6 +21,8 @@ paths:
   Write for the app's two users in plain language, each item one or two sentences saying what it was like before and what it is like now.
   No implementation details; leave out problems introduced and fixed within the same cycle; merge pure UI polish into one line.
   State signing and notarization from the actual build, never copied from the previous release.
+- Each release keeps its debug symbols (dSYM) as the artifacts `Moments-<version>-<build>-symbols-<attempt>` and `MomentsPhone-<version>-<build>-symbols-<attempt>` of its two runs; without them its crash reports show addresses only.
+  GitHub deletes them after about 90 days, so whoever does the release copies both, from the attempt whose build was published, to a folder that lasts, outside the repository, right after it.
 - "How CI and releases work" in `docs/architecture.md` has the steps, the secrets and what preflight checks.
 
 ## The handover list
