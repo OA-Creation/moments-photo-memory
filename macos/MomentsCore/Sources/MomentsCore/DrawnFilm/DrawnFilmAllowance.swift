@@ -28,8 +28,9 @@ public final class DrawnFilmAllowance: @unchecked Sendable {
         left = (min(most, said ?? most) * 10).rounded(.down) / 10
     }
 
-    /// Only the number of requests holds here, so even one that was turned
-    /// down counts: nobody knows whether it cost something.
+    /// Only the number of requests holds here, so even one that failed
+    /// before its first word counts: it may have thought, and been paid, for
+    /// minutes. (A setting refused at once and left out is still one request.)
     var countsEveryRequest: Bool { price == nil }
 
     /// How long the answer to this request may get; nil when it may not be sent.
