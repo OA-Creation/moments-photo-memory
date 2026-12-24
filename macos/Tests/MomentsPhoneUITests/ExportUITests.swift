@@ -142,25 +142,27 @@ final class ExportUITests: PhoneUITestCase {
     /// press the bar's button.
     private func reach(_ identifier: String, aboveBar: Bool = false) -> XCUIElement {
         let element = expect(identifier, "\(identifier) should exist")
-        var last = CGRect.null
-        for _ in 0..<8 {
+        // Two drags in a row that move nothing mean the end of the page; one
+        // can be lost while the sheet grows.
+        var tops: [CGFloat] = []
+        for _ in 0..<12 {
             settle(0.4)
-            let now = element.frame
-            if now == last { break }
-            last = now
+            tops.append(element.frame.minY)
+            if tops.count > 2, Set(tops.suffix(3)).count == 1 { break }
             if aboveBar {
                 // Beside the choices, and not on the bar, which does not scroll;
-                // far enough up for the sheet to grow first.
+                // far enough up for the sheet to grow first. A sheet that does
+                // not fill the screen stands a few points in from its edge.
                 let screen = app.coordinate(withNormalizedOffset: .zero)
-                let from = screen.withOffset(CGVector(dx: 8, dy: barNote.frame.minY - 30))
-                from.press(forDuration: 0.05, thenDragTo: screen.withOffset(CGVector(dx: 8, dy: 60)))
+                let from = screen.withOffset(CGVector(dx: 12, dy: barNote.frame.minY - 30))
+                from.press(forDuration: 0.05, thenDragTo: screen.withOffset(CGVector(dx: 12, dy: 60)))
             } else {
                 app.swipeUp()
             }
         }
         XCTAssertTrue(element.isHittable, "\(identifier) should be in view")
         if aboveBar {
-            XCTAssertLessThanOrEqual(element.frame.maxY, barNote.frame.minY, "\(identifier) should scroll clear of the bar")
+            XCTAssertLessThanOrEqual(element.frame.maxY, barNote.frame.minY, "\(identifier) should scroll clear of the bar; its top after each drag: \(tops)")
         }
         return element
     }
