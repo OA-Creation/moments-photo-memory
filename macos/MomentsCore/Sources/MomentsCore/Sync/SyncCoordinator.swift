@@ -712,7 +712,13 @@ public final class SyncCoordinator {
     private func waitsForOwnZone(_ key: SyncRecordKey, deleting: Bool) -> Bool {
         guard let ownZone, space == .shared, !deleting || !unsettledPlaces.isEmpty, let photoKey = ownPhotoKey(of: key) else { return false }
         if let reads = unsettledPlaces[photoKey], ownZone.completedReads() <= reads { return true }
-        if deleting { return false }
+        if deleting {
+            // The own zone put it back where the shared zone has it: the next
+            // reconcile takes the removal back.
+            guard unsettledPlaces[photoKey] != nil, let photo = local.record(for: photoKey), local.record(for: key) != nil,
+                  let there = state.base(for: photoKey) else { return false }
+            return ref(there, "tripID") == ref(photo, "tripID") && isShared(tripID: ref(photo, "tripID"))
+        }
         if ownZoneUnreadInPass?() == true || ownZone.isUnread(photoKey) { return true }
         // Since a launch, a refused save may have shown only part of it.
         if ownZone.completedReads() == 0 { return true }
@@ -887,7 +893,12 @@ public final class SyncCoordinator {
         guard removalWriter != nil, server.type == .mediaItem, authorizedZoneRemovals.contains(server.key),
               let base = state.base(for: server.key), base.string("tripID") != server.string("tripID"),
               let trip = server.string("tripID"), let mine = local.record(for: server.key) else { return false }
-        return local.record(for: SyncRecordKey(.trip, trip)) != nil && mayBeShared(trip) && Self.comparable(mine) == Self.comparable(base)
+        // Into the share a move comes through the own zone.
+        if keepsPrivatePlace(mine, against: server) { return false }
+        // It may have come already, and be here as the shared zone has it.
+        let unchanged = Self.comparable(mine) == Self.comparable(base)
+            || (ownZone != nil && Self.comparable(mine) == Self.comparable(server))
+        return local.record(for: SyncRecordKey(.trip, trip)) != nil && mayBeShared(trip) && unchanged
             && !photosWithPrivateWords.contains(server.key) && !hasPrivateEdits(on: server.key)
     }
 
@@ -1012,6 +1023,8 @@ public final class SyncCoordinator {
         var at: Date?
         /// How often the zone answered the read with an error.
         var refusals = 0
+        /// The trip a read last found the photo in.
+        var foundIn: String?
     }
     private var removalReads: [SyncRecordKey: RemovalRead] = [:]
     /// Long enough to read a large trip before its removal is sent.
@@ -1077,6 +1090,12 @@ public final class SyncCoordinator {
         // A point read does not bring files.
         for field in key.type.spec.fields where field.kind == .asset { server.fields[field.name] = base.fields[field.name] }
         if exitVersion(server) != exitVersion(base) {
+            var isUnsettled = false
+            if ownZone != nil, key.type == .mediaItem, let found = ref(server, "tripID"), removalReads[key]?.foundIn != found {
+                removalReads[key]?.foundIn = found
+                noteUnsettledPlace(server)
+                isUnsettled = unsettledPlaces[key] != nil
+            }
             removalWriter?.recordServerLearned(server)
             if key.type == .place || key.type == .tag || key.type == .userGroup {
                 // Changed by someone else, it may not be this phone's to remove.
@@ -1094,6 +1113,9 @@ public final class SyncCoordinator {
                 server = leavingBase(server, readForRemoval: true)
             }
             state.setBase(server, recordName: read.recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
+            // Read again once the own zone has said where the photo is: it
+            // may stay in the share.
+            if isUnsettled { return }
         }
         noteRemovalRead(key)
     }
@@ -1878,6 +1900,8 @@ public final class SyncCoordinator {
     ) {
         guard !isPhoneMode else { return }
         ownPhotoKeys = [:]
+        // This pass sees where the own zone put them.
+        if let reads = ownZone?.completedReads() { unsettledPlaces = unsettledPlaces.filter { reads <= $0.value } }
         _ = discardIgnoredPending()
         let localRecords = localRecords.filter { $0.type.spaces.contains(space) && !isIgnored($0.key) }
         if state.isCatchingUpAfterRestore { noteRestoredLibrary(localRecords) }
