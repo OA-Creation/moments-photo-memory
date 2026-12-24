@@ -13,15 +13,11 @@ final class MomentsResizeUITests: XCTestCase {
     }
 
     func testSidebarChangesResizePhotosSmoothly() throws {
-        guard let folder = ProcessInfo.processInfo.environment["MOMENTS_RESIZE_DIR"], folder.hasPrefix("/") else {
-            throw XCTSkip("MOMENTS_RESIZE_DIR was not supplied")
-        }
-        let folderURL = URL(fileURLWithPath: folder)
-        try? FileManager.default.removeItem(at: folderURL)
+        let folderURL: URL = try newReportFolder(in: "MOMENTS_RESIZE_DIR")
         let app = XCUIApplication()
         // maple's window: English, 1111 pt wide.
         app.launchArguments = [
-            "-MomentsUITesting", "-MomentsUITestResizeProbe", folder, "-MomentsUITestStressCount", "600",
+            "-MomentsUITesting", "-MomentsUITestResizeProbe", folderURL.path, "-MomentsUITestStressCount", "600",
             "-MomentsUITestWindowWidth", "1111", "-AppleLanguages", "(en)", "-AppleLocale", "en"
         ]
         app.launch()

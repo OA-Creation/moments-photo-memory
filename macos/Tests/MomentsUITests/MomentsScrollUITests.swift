@@ -12,14 +12,10 @@ final class MomentsScrollUITests: XCTestCase {
     }
 
     func testLibraryScrollsWithoutLongStalls() throws {
-        guard let folder = ProcessInfo.processInfo.environment["MOMENTS_SCROLL_DIR"], folder.hasPrefix("/") else {
-            throw XCTSkip("MOMENTS_SCROLL_DIR was not supplied")
-        }
-        let folderURL = URL(fileURLWithPath: folder)
-        try? FileManager.default.removeItem(at: folderURL)
+        let folderURL: URL = try newReportFolder(in: "MOMENTS_SCROLL_DIR")
         let app = XCUIApplication()
         app.launchArguments = [
-            "-MomentsUITesting", "-MomentsUITestScrollProbe", folder, "-MomentsUITestStressCount", "2000",
+            "-MomentsUITesting", "-MomentsUITestScrollProbe", folderURL.path, "-MomentsUITestStressCount", "2000",
             "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh-Hans"
         ]
         app.launch()
@@ -57,14 +53,10 @@ final class MomentsScrollUITests: XCTestCase {
     /// A chapter of 600 photos over six days, about the size of a long
     /// trip, scrolled from its cover to its end and back.
     func testChapterScrollsWithoutLongStalls() throws {
-        guard let folder = ProcessInfo.processInfo.environment["MOMENTS_SCROLL_DIR"], folder.hasPrefix("/") else {
-            throw XCTSkip("MOMENTS_SCROLL_DIR was not supplied")
-        }
-        let folderURL = URL(fileURLWithPath: folder)
-        try? FileManager.default.removeItem(at: folderURL)
+        let folderURL: URL = try newReportFolder(in: "MOMENTS_SCROLL_DIR")
         let app = XCUIApplication()
         app.launchArguments = [
-            "-MomentsUITesting", "-MomentsUITestScrollProbe", folder,
+            "-MomentsUITesting", "-MomentsUITestScrollProbe", folderURL.path,
             "-MomentsUITestStressCount", "600", "-MomentsUITestStressSpacing", "900",
             // About as fast as a flick of the trackpad through a long chapter.
             "-MomentsUITestScrollSpeed", "60",
