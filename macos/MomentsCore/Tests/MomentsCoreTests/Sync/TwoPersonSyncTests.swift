@@ -690,7 +690,8 @@ final class TwoPersonSyncTests: XCTestCase {
             XCTAssertNil(sync.pending.pending(note.key))
         }
         owner.driver.send()
-        XCTAssertEqual(server.record(type: .mediaItem, recordName: name)?["tripID"], .reference("t2"))
+        // Private here, so it leaves the zone, whichever came first.
+        XCTAssertNil(server.record(type: .mediaItem, recordName: name))
         XCTAssertFalse(server.records(of: .memory).contains { $0.key == note.key })
     }
 

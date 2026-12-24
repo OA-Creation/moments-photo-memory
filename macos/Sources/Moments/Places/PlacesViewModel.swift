@@ -90,11 +90,13 @@ struct PlacesViewModel {
         // while a close view keeps every segment and the screen picks the
         // visible ones.
         let routes = MapRoutes(segments: routeSegments, limit: level == .city ? 400 : .max)
+        // Two photos can share an id; the first in list order wins.
         let coordinateByID: [String: GeoPoint] = Dictionary(
-            uniqueKeysWithValues: stops.compactMap { stop in
+            stops.compactMap { (stop: PhotoStop) -> (String, GeoPoint)? in
                 guard let coordinate = stop.coordinate else { return nil }
                 return (stop.id, coordinate)
-            }
+            },
+            uniquingKeysWith: { first, _ in first }
         )
         return Snapshot(
             level: level,

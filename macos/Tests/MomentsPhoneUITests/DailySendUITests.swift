@@ -31,21 +31,23 @@ final class DailySendUITests: PhoneUITestCase {
         _ = expect("recipient.picker.option.couple", "Default Us option missing in recipient picker")
         _ = expect("recipient.picker.action.systemShare", "External system share option missing")
         let onlyMe = expect("recipient.picker.action.onlyMe", "Save for Only Me option missing")
+        // This photo is in a shared chapter: its words reach the other person, so the page must not say "Only me".
+        XCTAssertTrue(onlyMe.label.contains("Keep with the photo"), "Picker row must not promise privacy; got: \(onlyMe.label)")
         onlyMe.tap()
 
-        // Only Me saves privately without showing the daily undo banner.
+        // Saving keeps the words with the photo without showing the daily undo banner.
         XCTAssertNil(find("daily.undo.banner", timeout: 1.5), "Only Me save must not trigger daily undo banner")
 
-        // Re-enter typing and observe the Only Me morph (pill -> "Only me", send circle -> checkmark "Save for only me").
+        // Re-enter typing and observe the morph (pill -> "Just here", send circle -> checkmark "Keep with the photo").
         if let editAgain = find("writing.memory.own", timeout: 5) {
             editAgain.tap()
         } else if let prompt = find("writing.prompt", timeout: 3) {
             prompt.tap()
         }
         let pillAgain = expect("writing.recipient.pill", "Recipient pill did not reappear when editing")
-        XCTAssertEqual(pillAgain.label, "Only me", "Recipient pill must reflect Only me selection")
+        XCTAssertEqual(pillAgain.label, "Just here", "Recipient pill must not promise privacy in a shared chapter")
         let sendCheckmark = expect("writing.recipient.send", "Save-for-only-me checkmark button did not appear")
-        XCTAssertEqual(sendCheckmark.label, "Save for only me", "Send button must morph to checkmark for Only me")
+        XCTAssertEqual(sendCheckmark.label, "Keep with the photo", "Send button must morph to checkmark when nothing is sent")
         pillAgain.tap()
         _ = expect("recipient.picker.sheet", "RecipientPickerSheet did not reopen")
         let coupleOption = expect("recipient.picker.option.couple", "Us option did not appear")
@@ -68,6 +70,100 @@ final class DailySendUITests: PhoneUITestCase {
             restoredText.contains("Fresh coffee downstairs"),
             "Undo Send must restore exact draft text into writing.editor; got: \(restoredText)"
         )
+    }
+
+    /// The line under an open photo says who can see it, a tap says why, and
+    /// the explanation leads to the chapter that decides it.
+    func testTheLineUnderAPhotoSaysWhoCanSeeItAndWhy() {
+        launch(open: "photo/D0029")
+        let line = expect("writing.audience", "No line about who can see a shared photo")
+        XCTAssertEqual(line.label, "You can both see this")
+        line.tap()
+        expect("writing.audience.openChapter", "The explanation did not open").tap()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 5), "The chapter did not open")
+
+        // The demo's own Daily posts do not say which photo they came from, so nothing is "only you".
+        launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerPartialSharing"])
+        _ = expect("writing.back", "The photo did not open")
+        XCTAssertNil(find("writing.audience", timeout: 2), "A post that cannot be traced may be this photo")
+
+        launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerPartialSharing", "-MomentsDailyCircles", "NO"])
+        _ = expect("writing.back", "The photo did not open")
+        XCTAssertNil(find("writing.audience", timeout: 2), "The page must not promise that only you can see a photo")
+
+        launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerMixedChapters"])
+        _ = expect("writing.back", "The photo did not open")
+        XCTAssertNil(find("writing.audience", timeout: 2), "Unsure who sees it, so the page must say nothing")
+
+        launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "notSharedOwnChapters"])
+        _ = expect("writing.back", "The photo did not open")
+        XCTAssertNil(find("writing.audience", timeout: 2), "Without sharing the page stays as it was")
+    }
+
+    /// At the largest text size the explanation is taller than the screen: it
+    /// stays inside it and scrolls down to its button.
+    func testTheExplanationScrollsWhenTheLargestTextDoesNotFit() {
+        let usual: CGFloat = openExplanation().height
+        // UIKit ignores a name it does not know, so check that the text really grew.
+        let largest: CGFloat = openExplanation(more: [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+        ]).height
+        XCTAssertGreaterThan(largest, usual * 1.8, "The app did not take the largest text size")
+
+        let open = expect("writing.audience.openChapter", "The explanation has no button")
+        let screen: CGRect = app.windows.firstMatch.frame
+        let popover: CGRect = app.popovers.firstMatch.frame
+        let scroll: XCUIElement = app.scrollViews.containing(.button, identifier: "writing.audience.openChapter").firstMatch
+        let sizes = "button \(open.frame), popover \(popover), screen \(screen)"
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5), "The explanation does not scroll: \(sizes)")
+        XCTAssertTrue(screen.contains(scroll.frame), "The explanation is cut off: \(scroll.frame), \(sizes)")
+        XCTAssertFalse(scroll.frame.contains(open.frame), "Everything fits, so this proves nothing: \(scroll.frame), \(sizes)")
+        // `swipeUp` finds no visible part of a scroll view in a popover, so drag by coordinates.
+        for _ in 0..<8 where !scroll.frame.contains(open.frame) {
+            let area: CGRect = scroll.frame
+            point(area.midX, area.minY + area.height * 0.8)
+                .press(forDuration: 0.05, thenDragTo: point(area.midX, area.minY + area.height * 0.2))
+        }
+        XCTAssertTrue(scroll.frame.contains(open.frame), "The button cannot be scrolled into view: \(scroll.frame), \(open.frame)")
+        point(open.frame.midX, open.frame.midY).tap()
+        XCTAssertTrue(app.popovers.firstMatch.waitForNonExistence(timeout: 5), "The explanation did not close")
+        XCTAssertTrue(app.descendants(matching: .any)["writing.audience"].waitForNonExistence(timeout: 5), "The chapter did not open")
+    }
+
+    private func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+    }
+
+    /// Opens the explanation of a shared photo; the frame of its first line.
+    private func openExplanation(more: [String] = []) -> CGRect {
+        launch(open: "photo/D0029", more: more)
+        expect("writing.audience", "No line about who can see a shared photo").tap()
+        let title: XCUIElement = app.popovers.staticTexts["You can both see this"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5), "The explanation did not open")
+        return title.frame
+    }
+
+    /// Even in a chapter that is not shared: another device can have shared
+    /// it a moment ago, so the page only says that nothing is sent to Daily.
+    func testSavingOnAPrivateChapterPhotoDoesNotPromisePrivacy() {
+        // D0001 comes with a memory of one's own, which leaves no prompt to tap.
+        launch(open: "photo/D0002", more: ["-MomentsPhoneSharingDemo", "ownerPartialSharing"])
+        expect("writing.prompt", "Photo without own words did not show its prompt").tap()
+        expect("writing.recipient.pill", "Recipient pill did not appear").tap()
+        let row = expect("recipient.picker.action.onlyMe", "Save row missing in the recipient picker")
+        XCTAssertTrue(row.label.contains("Keep with the photo"), "The row must not promise privacy; got: \(row.label)")
+        XCTAssertTrue(row.label.contains("Not sent to Daily"), "The row must say nothing is sent; got: \(row.label)")
+    }
+
+    /// The last chapter is not shared, but its photos are the other person's:
+    /// words on them can still reach that person.
+    func testSavingOnTheOtherPersonsPhotoNeverSaysOnlyMe() {
+        // D0001 comes with a memory of one's own, which leaves no prompt to tap.
+        launch(open: "photo/D0002", more: ["-MomentsPhoneSharingDemo", "ownerMixedChapters"])
+        expect("writing.prompt", "Photo without own words did not show its prompt").tap()
+        expect("writing.recipient.pill", "Recipient pill did not appear").tap()
+        let row = expect("recipient.picker.action.onlyMe", "Save row missing in the recipient picker")
+        XCTAssertTrue(row.label.contains("Keep with the photo"), "The other person's photo must not promise privacy; got: \(row.label)")
     }
 
     func testCreateNewCircleFromRecipientPickerAndMultiSelect() {

@@ -55,6 +55,9 @@ struct DailySendDraft: Equatable, Codable, Sendable, Identifiable {
     let mediaKindRaw: String
     let originalContentHash: String?
     let photosLocalIdentifier: String?
+    /// The same photo's IDs on other pages (library, iCloud), so words that
+    /// never went out are found from any of them. Never leaves the phone.
+    let otherPhotoIDs: [String]?
     let authorAccountID: String
     let authorDisplayName: String
     let queuedAt: Date
@@ -62,13 +65,13 @@ struct DailySendDraft: Equatable, Codable, Sendable, Identifiable {
     init(
         id: String = UUID().uuidString, recipients: [DailyRecipient], remarkText: String,
         placeName: String? = nil, captureDate: Date? = nil, mediaKind: MediaKind = .photo,
-        originalContentHash: String? = nil, photosLocalIdentifier: String? = nil,
+        originalContentHash: String? = nil, photosLocalIdentifier: String? = nil, otherPhotoIDs: [String]? = nil,
         authorAccountID: String = SyncAccountMap.localAlias, authorDisplayName: String = "", queuedAt: Date = .now
     ) {
         self.id = id; self.recipients = recipients; self.remarkText = remarkText; self.placeName = placeName
         self.captureDate = captureDate; self.mediaKindRaw = mediaKind.rawValue
         self.originalContentHash = originalContentHash; self.photosLocalIdentifier = photosLocalIdentifier
-        self.authorAccountID = authorAccountID; self.authorDisplayName = authorDisplayName; self.queuedAt = queuedAt
+        self.otherPhotoIDs = otherPhotoIDs; self.authorAccountID = authorAccountID; self.authorDisplayName = authorDisplayName; self.queuedAt = queuedAt
     }
 
     var mediaKind: MediaKind { MediaKind(rawValue: mediaKindRaw) ?? .photo }
@@ -319,6 +322,15 @@ final class DailySendQueue {
     private(set) var remainingUndoProgress: Double = 0
     private(set) var lastUndoRejectionDraftID: String?
     var unsentItems: [DailySendItem] { items.filter { $0.status == .unsent } }
+    /// Drafts that never went out, oldest first: interrupted ones and failed ones.
+    var undeliveredItems: [DailySendItem] {
+        items.filter { item in
+            switch item.status {
+            case .unsent, .failed: return true
+            case .queued, .sending, .sent, .cancelled: return false
+            }
+        }.sorted { $0.draft.queuedAt < $1.draft.queuedAt }
+    }
 
     @ObservationIgnored private var stateMachine: DailyUndoSendStateMachine
     @ObservationIgnored private let dispatcher: any DailySendDispatcher
@@ -392,8 +404,8 @@ final class DailySendQueue {
         let normalized = DailySendDraft(
             id: trimmedID, recipients: targets, remarkText: draft.remarkText, placeName: draft.placeName,
             captureDate: draft.captureDate, mediaKind: draft.mediaKind, originalContentHash: draft.originalContentHash,
-            photosLocalIdentifier: draft.photosLocalIdentifier, authorAccountID: draft.authorAccountID,
-            authorDisplayName: draft.authorDisplayName, queuedAt: clock.now()
+            photosLocalIdentifier: draft.photosLocalIdentifier, otherPhotoIDs: draft.otherPhotoIDs,
+            authorAccountID: draft.authorAccountID, authorDisplayName: draft.authorDisplayName, queuedAt: clock.now()
         )
         draftsByID[trimmedID] = normalized; imageSourcesByID[trimmedID] = imageSource; lastUndoRejectionDraftID = nil
         let monotonic = clock.monotonicNow()
@@ -455,6 +467,24 @@ final class DailySendQueue {
     func discardUnsent(draftID: String) {
         items.removeAll { $0.id == draftID && $0.status == .unsent }
         draftsByID.removeValue(forKey: draftID); imageSourcesByID.removeValue(forKey: draftID)
+        persistUnsentCountdownStore()
+    }
+
+    /// Keeps an undone draft like an interrupted one, so its words and
+    /// recipients come back to the writing box and survive quitting.
+    func keepUndone(_ draft: DailySendDraft) {
+        guard !draft.remarkText.isEmpty else { return }
+        draftsByID[draft.id] = draft
+        upsertItem(DailySendItem(draft: draft, status: .unsent))
+        persistUnsentCountdownStore()
+    }
+
+    /// Forgets drafts whose words the person sent again, kept or cleared.
+    func discardUndelivered(draftIDs: Set<String>) {
+        let gone = Set(undeliveredItems.map(\.id)).intersection(draftIDs)
+        guard !gone.isEmpty else { return }
+        items.removeAll { gone.contains($0.id) }
+        for id in gone { draftsByID.removeValue(forKey: id); imageSourcesByID.removeValue(forKey: id) }
         persistUnsentCountdownStore()
     }
 
@@ -609,7 +639,10 @@ final class DailySendQueue {
         var toKeep: [DailySendDraft] = items.compactMap { item in
             switch item.status {
             case .unsent, .sending: return item.draft
-            case .queued, .sent, .cancelled, .failed: return nil
+            // The writing page let go of the words when they were sent, so
+            // this is their only copy.
+            case .failed: return item.draft.remarkText.isEmpty ? nil : item.draft
+            case .queued, .sent, .cancelled: return nil
             }
         }
         if let active = stateMachine.activeCountdown, let draft = draftsByID[active.id],

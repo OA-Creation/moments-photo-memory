@@ -498,10 +498,9 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
     private func boundarySnappedPhotoID(atContentPoint point: CGPoint) -> String? {
         guard let controller, !controller.orderedPhotoIDs.isEmpty else { return nil }
         let geometry: MomentsGridGeometry = controller.layout.geometry
-        let columns: Int = geometry.tier.columnCount
         let spacing: Double = geometry.tier.gridSpacing
         let side: Double = geometry.tileSide
-        guard columns > 0, side > 0 else { return nil }
+        guard side > 0 else { return nil }
 
         let y = Double(point.y)
         var firstNonEmptySection: Int?
@@ -516,8 +515,7 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
             return controller.orderedPhotoIDs.first
         }
         if let last = lastNonEmptySection {
-            let count: Int = geometry.photoCount(inSection: last)
-            let rows: Int = (count + columns - 1) / columns
+            let rows: Int = geometry.rowCount(inSection: last)
             let lastBottom: Double = geometry.gridTop(section: last)
                 + Double(rows) * side
                 + Double(max(rows - 1, 0)) * spacing
@@ -539,23 +537,16 @@ final class MomentsGridSelectionDriver: NSObject, UIGestureRecognizerDelegate {
         }
         let geometry: MomentsGridGeometry = controller.layout.geometry
         let y = Double(point.y)
-        let x = Double(point.x)
         let spacing: Double = geometry.tier.gridSpacing
         let side: Double = geometry.tileSide
-        let pitch: Double = side + spacing
-        let columns: Int = geometry.tier.columnCount
-        guard columns > 0, pitch > 0 else { return nil }
 
         for section in geometry.sections(meeting: y - spacing, y + spacing) {
-            let count: Int = geometry.photoCount(inSection: section)
-            guard count > 0 else { continue }
+            let rows: Int = geometry.rowCount(inSection: section)
+            guard rows > 0 else { continue }
             let gridTop: Double = geometry.gridTop(section: section)
-            let rows: Int = (count + columns - 1) / columns
             let gridBottom: Double = gridTop + Double(rows) * side + Double(max(rows - 1, 0)) * spacing
             guard y >= gridTop - spacing, y <= gridBottom + spacing else { continue }
-            let row: Int = min(max(Int(((y - gridTop) / pitch).rounded(.down)), 0), rows - 1)
-            let column: Int = min(max(Int(((x - geometry.tier.horizontalInset) / pitch).rounded(.down)), 0), columns - 1)
-            let item: Int = min(row * columns + column, count - 1)
+            let item: Int = geometry.nearestItem(inSection: section, to: point)
             if let photo = controller.photo(at: IndexPath(item: item, section: section)) {
                 return photo.id
             }

@@ -370,6 +370,103 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertEqual(settledY, fingers.y, accuracy: 1, "the photo stays under the fingers")
     }
 
+    /// The pinched photo rests in the column under the fingers, wherever its
+    /// number would put it, back and forth too; once its chapter is scrolled
+    /// away that chapter starts at the left again and nothing on screen moves
+    /// (maple 2026-12-22, "it always goes to the left").
+    func testAPinchedPhotoKeepsItsColumnUntilItsChapterIsScrolledAway() throws {
+        let controller = try makeGrid(sectionSizes: [11, 12, 120, 120], tier: .threeColumns)
+        let collectionView: UICollectionView = controller.collectionView
+        let photo = MomentsGridAnchor(section: 1, item: 5, fraction: CGPoint(x: 0.5, y: 0.5))
+        func onScreen(_ anchor: MomentsGridAnchor) -> CGPoint {
+            let point: CGPoint = controller.layout.geometry.point(of: anchor)
+            return CGPoint(x: point.x, y: point.y - collectionView.contentOffset.y)
+        }
+        let before: MomentsGridGeometry = controller.layout.geometry
+        collectionView.setContentOffset(CGPoint(x: 0, y: before.point(of: photo).y - 400), animated: false)
+        for (scale, target) in [(0.62, MomentsGridZoomTier.fiveColumns), (0.54, .nineColumns), (1.85, .fiveColumns), (1.7, .threeColumns), (0.62, .fiveColumns)] {
+            let fingers: CGPoint = onScreen(photo)
+            controller.pinch.pinchBegan(at: controller.layout.geometry.point(of: photo), fingers: fingers)
+            controller.pinch.pinchChanged(scale: scale, fingers: fingers)
+            controller.pinch.pinchEnded(velocity: 0)
+            XCTAssertEqual(controller.tier, target)
+            let half: Double = (controller.layout.geometry.tileSide + target.gridSpacing) / 2
+            XCTAssertLessThanOrEqual(abs(Double(onScreen(photo).x - fingers.x)), half + 0.01, "to \(target)")
+        }
+        let blanks: Int = try XCTUnwrap(controller.lead).blanks
+        XCTAssertGreaterThan(blanks, 0)
+        XCTAssertEqual(
+            collectionView.layoutAttributesForItem(at: IndexPath(item: 0, section: 1))?.frame,
+            controller.layout.geometry.itemFrame(section: 1, item: 0)
+        )
+
+        // Still in sight: the empty places stay.
+        controller.scrollViewDidEndDecelerating(collectionView)
+        XCTAssertEqual(controller.lead?.blanks, blanks)
+
+        let below = MomentsGridAnchor(section: 2, item: 80, fraction: .zero)
+        collectionView.setContentOffset(CGPoint(x: 0, y: controller.layout.geometry.point(of: below).y - 300), animated: false)
+        collectionView.layoutIfNeeded()
+        let shown: CGPoint = onScreen(below)
+        controller.scrollViewDidEndDecelerating(collectionView)
+        XCTAssertNil(controller.lead)
+        XCTAssertEqual(onScreen(below).x, shown.x, accuracy: 0.01)
+        XCTAssertEqual(onScreen(below).y, shown.y, accuracy: 0.5, "nothing on screen moves")
+        XCTAssertEqual(Double(controller.layout.geometry.itemFrame(section: 1, item: 0).minX), 2, accuracy: 0.01)
+    }
+
+    /// The fingers wander sideways after the tier first showed: the photo
+    /// rests in the column under them where they lifted.
+    func testAPinchedPhotoRestsWhereTheFingersLift() throws {
+        let controller = try makeGrid(sectionSizes: [11, 12, 120], tier: .threeColumns, reduceMotion: false)
+        let photo = MomentsGridAnchor(section: 1, item: 3, fraction: CGPoint(x: 0.5, y: 0.5))
+        let content: CGPoint = controller.layout.geometry.point(of: photo)
+        let landed = CGPoint(x: content.x, y: content.y - controller.collectionView.contentOffset.y)
+        controller.pinch.pinchBegan(at: content, fingers: landed)
+        controller.pinch.pinchChanged(scale: 0.45, fingers: landed)
+        let lifted = CGPoint(x: landed.x + 200, y: landed.y)
+        controller.pinch.pinchChanged(scale: 0.34, fingers: lifted)
+        controller.pinch.pinchEnded(velocity: 0)
+        XCTAssertEqual(controller.tier, .nineColumns)
+        let geometry: MomentsGridGeometry = controller.layout.geometry
+        let half: Double = (geometry.tileSide + MomentsGridZoomTier.nineColumns.gridSpacing) / 2
+        XCTAssertLessThanOrEqual(abs(Double(geometry.point(of: photo).x - lifted.x)), half + 0.01)
+        controller.pinch.cancelIfActive()
+    }
+
+    /// A finger that is down noted where it landed in the content, so the
+    /// empty places wait for it to lift; a filter's list starts at the left.
+    func testALeadWaitsForTheFingerAndGoesWithAFilter() throws {
+        let controller = try makeGrid(sectionSizes: [11, 12, 120, 120], tier: .threeColumns)
+        func leave() {
+            controller.adoptTier(.fiveColumns, lead: GridLead(sectionID: "s1", columns: 5, blanks: 4))
+            controller.collectionView.layoutIfNeeded()
+        }
+        leave()
+        let recognizer = try XCTUnwrap(controller.pinch.recognizer)
+        let below = MomentsGridAnchor(section: 2, item: 80, fraction: .zero)
+        controller.collectionView.setContentOffset(CGPoint(x: 0, y: controller.layout.geometry.point(of: below).y), animated: false)
+        controller.collectionView.layoutIfNeeded()
+        let touch = UITouch()
+        recognizer.touchesBegan([touch], with: UIEvent())
+        controller.scrollViewDidEndDecelerating(controller.collectionView)
+        XCTAssertNotNil(controller.lead, "a finger is down")
+        recognizer.touchesEnded([touch], with: UIEvent())
+        controller.scrollViewDidEndDecelerating(controller.collectionView)
+        XCTAssertNil(controller.lead)
+
+        leave()
+        var next: MomentsGridController.Inputs = try XCTUnwrap(controller.inputs)
+        next.tier = .fiveColumns
+        next.sectionsVersion += 1
+        controller.update(next)
+        XCTAssertNotNil(controller.lead, "photos arriving change nothing")
+        next.sectionsVersion += 1
+        next.listKey = 1
+        controller.update(next)
+        XCTAssertNil(controller.lead)
+    }
+
     /// A cell the collection view made ahead of time, before the photos on
     /// screen were refreshed, shows the latest data when it comes on screen
     /// (review of #585).
@@ -384,6 +481,34 @@ final class MomentsGridViewTests: XCTestCase {
         controller.collectionView(collectionView, willDisplay: early, forItemAt: IndexPath(item: 39, section: 0))
         XCTAssertEqual(early.configuredVersion, 2)
         XCTAssertEqual(early.tile.photoID, "s0-39")
+    }
+
+    /// Two fingers on two photos, not (yet) seen as a pinch: whether the
+    /// second one's photo is picked while both are down or as they lift, it
+    /// does not open; the next tap does.
+    func testTheSecondOfTwoFingersLiftingIsNoTap() throws {
+        let router = PhoneRouter()
+        let controller = try makeGrid(sectionSizes: [12], tier: .threeColumns, router: router)
+        let recognizer = try XCTUnwrap(controller.pinch.recognizer)
+        let first = UITouch()
+        let second = UITouch()
+        recognizer.touchesBegan([first], with: UIEvent())
+        XCTAssertFalse(recognizer.isTapFromTwoTouches, "one finger is a tap")
+        recognizer.touchesBegan([second], with: UIEvent())
+        for _ in 0..<30 {
+            recognizer.touchesMoved([first, second], with: UIEvent())
+        }
+        XCTAssertFalse(controller.pinch.isActive, "not seen as a pinch")
+        controller.collectionView(controller.collectionView, didSelectItemAt: IndexPath(item: 4, section: 0))
+        XCTAssertTrue(router.momentsPath.isEmpty, "both fingers are down")
+        recognizer.touchesEnded([first], with: UIEvent())
+        recognizer.touchesEnded([second], with: UIEvent())
+        controller.collectionView(controller.collectionView, didSelectItemAt: IndexPath(item: 4, section: 0))
+        XCTAssertTrue(router.momentsPath.isEmpty)
+
+        RunLoop.main.run(until: Date().addingTimeInterval(MomentsGridPinchPolicy.postPinchTapSuppressionInterval + 0.05))
+        controller.collectionView(controller.collectionView, didSelectItemAt: IndexPath(item: 4, section: 0))
+        XCTAssertEqual(router.momentsPath, [.photo("s0-4", memoryID: nil)])
     }
 
     /// Deep inside a 4,080-photo library, pinching across every tier keeps the
@@ -2223,6 +2348,38 @@ final class MomentsGridViewTests: XCTestCase {
         XCTAssertTrue(tile.subviews[3] === media)
         XCTAssertTrue(tile.subviews.last === check)
         tile.cancelLoad()
+    }
+
+    /// A tile's first picture takes the grey's place at once: a screenful of
+    /// tiles each fading in on its own reads as flicker.
+    func testATilesFirstPictureIsThereAtOnce() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.rootViewController = UIViewController()
+        window.isHidden = false
+        windows.append(window)
+        let tile = MomentsPhotoTileView(frame: CGRect(x: 0, y: 0, width: 124, height: 124))
+        window.rootViewController?.view.addSubview(tile)
+        let thumbnails = try makeThumbnails()
+        let photo = makeSection(id: "first", count: 1).photos[0]
+        tile.configure(photo: photo, tier: .threeColumns, thumbnails: thumbnails, actions: nil,
+                       displayScale: 3, reduceMotion: false)
+        tile.cancelLoad()
+        XCTAssertNil(tile.shownImage)
+        XCTAssertNotNil(tile.window)
+
+        let size = CGSize(width: 8, height: 8)
+        let picture: UIImage = UIGraphicsImageRenderer(size: size).image { (context: UIGraphicsImageRendererContext) in
+            UIColor.orange.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        tile.show(picture, animated: true)
+
+        let imageView = try XCTUnwrap(tile.subviews.first?.subviews.first as? UIImageView)
+        XCTAssertTrue(tile.shownImage === picture)
+        XCTAssertEqual(imageView.alpha, 1)
+        XCTAssertNil(imageView.layer.animation(forKey: "opacity"), "the first picture must not fade in from the grey")
     }
 
     func testRepeatedTileLayoutKeepsBadgeGeometryUntilSizeOrTierChanges() throws {

@@ -1,0 +1,220 @@
+import Foundation
+import MomentsCore
+import SwiftData
+import UIKit
+
+/// Lines written on a notification: first into a small file, then into the
+/// library as an ordinary comment or daily reply, then out with the
+/// ordinary sync. Every launch and every coming to the front goes through
+/// what is still waiting.
+
+extension NotificationReplyInbox {
+    /// Beside the store. It does not move aside with it: each reply carries
+    /// whose library it was written for.
+    @MainActor
+    init(library: PhoneLibrary) {
+        self.init(folder: library.folder.appending(path: Self.folderName, directoryHint: .isDirectory))
+    }
+}
+
+extension PhoneApp {
+    /// How long one answer may wait for a sync pass before the system's
+    /// time runs out; what is not sent by then goes with the next pass.
+    static let answerSyncBudget: Duration = .seconds(15)
+
+    /// Answers with time asked of the system, as a launch for a push does.
+    func holdingOnToAnswer(_ answer: PhoneNotificationDelegate.Answer) async {
+        // Started here and now: the words are on disk before anything waits.
+        let work: Task<Void, Never> = Task.immediate { @MainActor in await self.answer(answer) }
+        let hold = BackgroundHold()
+        hold.begin(named: "Moments answering") { work.cancel() }
+        let late: Task<Void, Never> = Task { @MainActor in
+            do { try await Task.sleep(for: Self.savedNoticeDelay) } catch { return }
+            await self.tellSaved(answer)
+        }
+        await work.value
+        late.cancel()
+        await late.value
+        await tellSaved(answer)
+        hold.end()
+    }
+
+    /// Keeps the words before anything can wait or fail, then opens the
+    /// library (this launch may have been made for the answer alone).
+    func answer(_ answer: PhoneNotificationDelegate.Answer) async {
+        guard let replyLibrary else { return }
+        let inbox = NotificationReplyInbox(library: replyLibrary)
+        var inHand: NotificationReply?
+        do {
+            let kept: NotificationReply? = try inbox.keep(
+                answer.text, for: answer.target, notification: answer.notification, library: replyLibrary.owner
+            )
+            guard kept != nil else { return }
+        } catch {
+            MomentsLog.error(.sharing, "notification-reply-not-kept", error: error)
+            inHand = NotificationReplyInbox.reply(
+                answer.text, for: answer.target, notification: answer.notification, library: replyLibrary.owner
+            )
+            guard let inHand else { return }
+            // Into a notice before anything can stop the app.
+            await UnsentReplies.putAway(inHand, in: inbox, notices: replyNotices)
+        }
+        await reopenIfFailed()
+        await start()
+        if let inHand { session?.unsentReplies.hold(inHand) }
+        await session?.fileNotificationReplies()
+        guard !Task.isCancelled else { return }
+        await session?.syncOnce(within: Self.answerSyncBudget)
+        // What the pass brought may be what an answer was waiting for.
+        guard !Task.isCancelled else { return }
+        await session?.fileNotificationReplies()
+    }
+
+    /// The notice about words that were not sent was tapped or cleared, and
+    /// is gone: what it carried is put away before the library opens.
+    func unsentNotice(_ carried: NotificationReply?, opens: Bool) async {
+        if let carried, let replyLibrary, session?.unsentReplies.isSettled(carried.id) != true {
+            await UnsentReplies.putAway(carried, in: NotificationReplyInbox(library: replyLibrary), notices: replyNotices)
+        }
+        guard opens else { return }
+        await reopenIfFailed()
+        await start()
+        if let carried { session?.unsentReplies.hold(carried) }
+        session?.unsentReplies.show(carried?.id)
+        await session?.fileNotificationReplies()
+    }
+}
+
+/// Time asked of the system for one piece of work, given back once.
+@MainActor
+private final class BackgroundHold {
+    private var id: UIBackgroundTaskIdentifier = .invalid
+
+    func begin(named name: String, onExpire: @escaping @MainActor () -> Void) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) {
+            MainActor.assumeIsolated {
+                onExpire()
+                self.end()
+            }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
+extension PhoneSession {
+    /// Writes every waiting line into the library, and shows what will not
+    /// be sent.
+    func fileNotificationReplies() async {
+        await unsentReplies.pass(waitUntilReady: { await waitForSharingAnswer(within: .seconds(5)) }, file: { file($0) })
+    }
+
+    /// Whether something is still shared is known only once iCloud has
+    /// answered; offline there is nothing to wait for.
+    private func waitForSharingAnswer(within limit: Duration) async {
+        guard let sharing else { return }
+        let clock = ContinuousClock()
+        let deadline: ContinuousClock.Instant = clock.now + limit
+        while !isOffline, clock.now < deadline,
+              isAsking || (status.connection == .connected && sharing.phase == .checking && sharing.lastErrorCode == nil) {
+            do {
+                try await Task.sleep(for: .milliseconds(100))
+            } catch {
+                return
+            }
+        }
+    }
+
+    var replyShare: NotificationReplyReach.Share {
+        guard let sharing, status.connection == .connected else { return .unknown }
+        switch sharing.phase {
+        case .unavailable, .checking, .signedOut: return .unknown
+        case .notShared: return .ended
+        case .invited, .shared:
+            return .chapters(status.sharedTripIDs, isComplete: sharing.knowsSharedChapters)
+        }
+    }
+
+    /// What is missing may still be on its way into a library that fills.
+    private func missing(for reply: NotificationReply) -> NotificationReplyInbox.Outcome {
+        guard let sharing else { return .targetGone }
+        return NotificationReplyReach.missingIsGone(
+            share: replyShare, target: reply.target, hasReadZone: sharing.hasReadSharedZones(since: reply.writtenAt)
+        ) ? .targetGone : .notYet
+    }
+
+    func file(_ reply: NotificationReply) -> NotificationReplyInbox.Outcome {
+        let outcome: NotificationReplyInbox.Outcome = tryFiling(reply)
+        switch outcome {
+        case .targetGone: MomentsLog.notice(.sharing, "notification-reply-target-gone")
+        case .notSaved: MomentsLog.notice(.sharing, "notification-reply-not-saved")
+        case .filed, .notYet: break
+        }
+        return outcome
+    }
+
+    private func tryFiling(_ reply: NotificationReply) -> NotificationReplyInbox.Outcome {
+        do {
+            switch reply.target {
+            case .memory(let id): return try fileComment(reply, memoryID: id, parentID: nil)
+            case .comment(let id, let memoryID): return try fileComment(reply, memoryID: memoryID, parentID: id)
+            case .dailyMoment(let id): return try fileDailyReply(reply, momentID: id)
+            }
+        } catch {
+            // Not read is not the same as not there.
+            MomentsLog.error(.sharing, "notification-reply-not-read", error: error)
+            return .notYet
+        }
+    }
+
+    private func fileComment(
+        _ reply: NotificationReply, memoryID: String, parentID: String?
+    ) throws -> NotificationReplyInbox.Outcome {
+        let context: ModelContext = container.mainContext
+        let id: String = reply.id
+        if try SyncModelCoding.find(Comment.self, #Predicate { $0.id == id }, in: context) != nil {
+            // Written before the app was stopped, perhaps not yet handed to sync.
+            sharing?.notePhoneSave(saved: [SyncRecordKey(.comment, id)], deleted: [])
+            return .filed
+        }
+        guard let memory = try SyncModelCoding.find(Memory.self, #Predicate { $0.id == memoryID }, in: context) else { return missing(for: reply) }
+        if let parentID, try SyncModelCoding.find(Comment.self, #Predicate { $0.id == parentID }, in: context) == nil { return missing(for: reply) }
+        // The photo says whether the memory is still shared, and may come later.
+        guard let photo = memory.mediaItem else { return missing(for: reply) }
+        guard photo.deletedAt == nil, NotificationReplyReach.reaches(
+            share: replyShare, isOwnPhoto: AuthorNames.isLocal(photo.ownerAccountID), chapterID: photo.trip?.id ?? photo.tripID
+        ) else { return .targetGone }
+        // Sealed since the notification came: nothing is written under words
+        // this person cannot read yet. It goes in once both have written.
+        guard !BlindBoxVisibility.shouldMask(memory, among: photo.writtenMemories, surface: .detail) else {
+            return .notYet
+        }
+        let saved: PhoneComment? = actions.addComment(
+            reply.text, to: memoryID, replyingTo: parentID, id: id, clearsDraft: false, now: reply.writtenAt
+        )
+        return saved == nil ? .notSaved : .filed
+    }
+
+    private func fileDailyReply(_ reply: NotificationReply, momentID: String) throws -> NotificationReplyInbox.Outcome {
+        guard daily.isDailyCirclesEnabled else { return .notYet }
+        // The daily store writes in contexts of its own.
+        let context = ModelContext(container)
+        let id: String = reply.id
+        if try SyncModelCoding.find(DailyReply.self, #Predicate { $0.id == id }, in: context) != nil {
+            sharing?.notePhoneSave(saved: [SyncRecordKey(.dailyReply, id)], deleted: [])
+            return .filed
+        }
+        guard let moment = try SyncModelCoding.find(DailyMoment.self, #Predicate { $0.id == momentID }, in: context) else { return missing(for: reply) }
+        let circleID: String = moment.circleID
+        let isCouple: Bool = circleID.isEmpty || circleID == SyncModelCoding.coupleCircleID
+        let circle: DailyCircle? = isCouple ? nil : try SyncModelCoding.find(DailyCircle.self, #Predicate { $0.id == circleID }, in: context)
+        guard moment.deletedAt == nil, NotificationReplyReach.reaches(
+            share: replyShare, isCouple: isCouple, knowsCircle: circle != nil
+        ) else { return .targetGone }
+        return daily.addReply(momentID: momentID, text: reply.text, id: id, now: reply.writtenAt) == nil ? .notSaved : .filed
+    }
+}

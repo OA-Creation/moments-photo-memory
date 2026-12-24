@@ -11,6 +11,53 @@ final class MacDailyFeedTests: XCTestCase {
         return try ModelContainer(for: Schema(versionedSchema: SchemaV13.self), configurations: [config])
     }
 
+    /// A reply that was not sent waits for the next time; sent or emptied, it does not.
+    func testAnUnsentReplyWaitsUntilItIsSent() throws {
+        let store = try XCTUnwrap(temporaryDefaults("moments.test.replydraft.\(UUID().uuidString)"))
+        let first = "synthetic-moment-1"
+        let second = "synthetic-moment-2"
+        DailyReplyDraftKeeper(store: store, momentID: first).keep("Synthetic half a rep")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: first, in: store), "Synthetic half a rep")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: second, in: store), "", "Each moment keeps its own words")
+
+        // The field still reports the sent words while it closes.
+        let sending = DailyReplyDraftKeeper(store: store, momentID: first)
+        sending.finish(sent: "Synthetic reply")
+        sending.keep("Synthetic reply")
+        XCTAssertNil(store.object(forKey: DailyReplyDraftKeeper.key(momentID: first)))
+        // The next reply in the same field is kept again, even the same words.
+        sending.changed(to: "")
+        sending.changed(to: "Synthetic reply")
+        sending.keep("Synthetic reply")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: first, in: store), "Synthetic reply")
+        sending.keep(" ")
+        XCTAssertNil(store.object(forKey: DailyReplyDraftKeeper.key(momentID: first)), "A reply emptied by hand leaves nothing behind")
+
+        // Two windows: one that changed nothing leaves the other's words alone.
+        let untouched = DailyReplyDraftKeeper(store: store, momentID: second)
+        DailyReplyDraftKeeper(store: store, momentID: second).keep("Synthetic words")
+        untouched.keep("")
+        untouched.finish(sent: "Synthetic short reply")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: second, in: store), "Synthetic words", "Sending in one window keeps the other's words")
+    }
+
+    /// A reply that could not be saved is not sent later by itself: its words
+    /// stay in the field, and sending again sends them once.
+    func testAReplyThatCannotBeSavedIsSentOnlyOnceWhenTriedAgain() throws {
+        let container = try makeContainer()
+        let context = container.mainContext
+        context.insert(DailyMoment(id: "synthetic-moment", circleID: SyncModelCoding.coupleCircleID, authorAccountID: MomentsAccount.localID, authorDisplayName: "Synthetic"))
+        try context.save()
+        SaveProblems.guard.injectFailure = { _ in CocoaError(.fileWriteUnknown) }
+        defer { SaveProblems.guard.injectFailure = nil }
+        XCTAssertNil(MacDailyFeedActions.addReply(momentID: "synthetic-moment", text: "Synthetic reply", myName: "", in: context, dailyCirclesEnabled: true))
+        SaveProblems.guard.injectFailure = nil
+        XCTAssertTrue(context.saveOrReport())
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DailyReply>()), 0)
+        XCTAssertNotNil(MacDailyFeedActions.addReply(momentID: "synthetic-moment", text: "Synthetic reply", myName: "", in: context, dailyCirclesEnabled: true))
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DailyReply>()), 1)
+    }
+
     func testDailyFeedPolicyRespectsFlagAndSinglePersonRules() {
         XCTAssertFalse(
             MacDailyFeedPolicy.showsDailyFeedSection(
@@ -234,6 +281,15 @@ final class MacDailyFeedTests: XCTestCase {
         )
         XCTAssertEqual(fallbackReply.authorDisplayName, AuthorNames.label(isOwn: true, myName: "", partnerName: ""))
         XCTAssertFalse(fallbackReply.authorDisplayName.isEmpty)
+    }
+
+    func testPrintSizesFollowTheFeedWidth() {
+        // Full width of the page, and a 900-point window with the sidebar at its widest and usual width.
+        XCTAssertEqual(MacDailyPhotoLayout.size(isNarrow: MacDailyPhotoLayout.isNarrow(feedWidth: 880)), CGSize(width: 340, height: 255))
+        XCTAssertEqual(MacDailyPhotoLayout.size(isNarrow: MacDailyPhotoLayout.isNarrow(feedWidth: 592)), CGSize(width: 280, height: 210))
+        XCTAssertEqual(MacDailyPhotoLayout.size(isNarrow: MacDailyPhotoLayout.isNarrow(feedWidth: 642)), CGSize(width: 280, height: 210))
+        // A 3:4 portrait still fills the widest print at 2x.
+        XCTAssertGreaterThanOrEqual(CGFloat(MacDailyPhotoLayout.maxPixelSize) * 3 / 4, 340 * 2)
     }
 
     func testDailyPreviewLoaderValidatesAndDecodesOffMainThread() async throws {

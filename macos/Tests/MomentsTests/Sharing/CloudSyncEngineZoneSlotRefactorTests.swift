@@ -244,6 +244,8 @@ final class CloudSyncEngineZoneSlotRefactorTests: XCTestCase {
         await zoneEngine.testMarkZoneComplete(forZoneID: ownZoneID)
         _ = await legacyEngine.reconcile(sharingScope: .selectedTrips([]), localChanges: SyncLocalChanges(deleted: [legDeletedID]))
         _ = await zoneEngine.reconcile(sharingScope: .selectedTrips([]), localChanges: SyncLocalChanges(deleted: [zoneDeletedID]))
+        await legacyEngine.testConfirmRemovals()
+        await zoneEngine.testConfirmRemovals()
 
         let legShared2 = OutgoingSnapshot(batch: await legacyEngine.testBuildOutgoingRecords(for: .shared, now: t0))
         let zoneShared2 = OutgoingSnapshot(batch: await zoneEngine.testBuildOutgoingRecords(forZoneID: sharedZoneID, now: t0))
@@ -608,5 +610,34 @@ final class CloudSyncEngineZoneSlotRefactorTests: XCTestCase {
         let phoneSharedStatusAfterEnd = await phoneEngine.status(for: sharedZoneID)
         XCTAssertTrue(phoneSharedKeysAfterEnd.isEmpty)
         XCTAssertNil(phoneSharedStatusAfterEnd.trouble)
+    }
+
+    /// Words count as delivered once a zone the other person reads has them,
+    /// not when only this person's own zone does.
+    func testOnlyAZoneOthersReadDelivers() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container,
+            scope: .privateDatabase,
+            zones: [
+                .init(kind: .partnerShared, zoneID: sharedZoneID, stateFolder: dir("delivered-shared")),
+                .init(kind: .own, zoneID: ownZoneID, stateFolder: dir("delivered-own"), recordNameKey: ownKey)
+            ],
+            excludedZoneIDs: [ownPreviewsZoneID],
+            accounts: accounts,
+            previews: SharedPreviewFiles(folder: dir("delivered-previews"))
+        )
+        let key = SyncRecordKey(.comment, "c")
+        let record = SyncRecord(type: .comment, id: "c")
+        let name = SyncRecordName.make(type: .comment, id: "c")
+        let own = await engine.testStateStore(for: .own)
+        try XCTUnwrap(own).setBase(record, recordName: name, systemFields: nil)
+        let inOwnZone = await engine.hasDelivered(key)
+        XCTAssertFalse(inOwnZone)
+        let shared = await engine.testStateStore(for: .shared)
+        try XCTUnwrap(shared).setBase(record, recordName: name, systemFields: nil)
+        let inSharedZone = await engine.hasDelivered(key)
+        XCTAssertTrue(inSharedZone)
     }
 }

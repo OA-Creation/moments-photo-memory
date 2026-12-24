@@ -68,7 +68,9 @@ public enum WritingPageLayout {
     ///   reading mode so the referenced memory is shown immediately.
     /// - Returning to a photo with an in-progress draft resumes typing.
     /// - Opening from an explicit write entry point (`opensForWriting == true`,
-    ///   such as Recent's "Not written yet" strip) enters typing mode directly.
+    ///   such as Recent's "Not written yet" strip) enters typing mode directly,
+    ///   on a written photo only when words of a daily send wait to be given
+    ///   back (`hasUnsentWords`, such as after Undo Send).
     /// - Otherwise (browsing from Moments, Chapters, Recent day photos, or a
     ///   photo link) opens in clean reading mode with Favorite in the top bar
     ///   and the "Write a memory…" prompt at the bottom.
@@ -76,7 +78,8 @@ public enum WritingPageLayout {
         openedMemoryID: String?,
         hasActiveDraft: Bool,
         hasOwnMemory: Bool,
-        opensForWriting: Bool = false
+        opensForWriting: Bool = false,
+        hasUnsentWords: Bool = false
     ) -> WritingPageMode {
         if let openedMemoryID, !openedMemoryID.isEmpty {
             return .reading
@@ -84,7 +87,7 @@ public enum WritingPageLayout {
         if hasActiveDraft {
             return .typing
         }
-        if opensForWriting && !hasOwnMemory {
+        if opensForWriting && (!hasOwnMemory || hasUnsentWords) {
             return .typing
         }
         return .reading

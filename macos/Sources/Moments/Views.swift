@@ -184,6 +184,11 @@ struct ContentView: View {
                         }
                     }
                 }
+                // Recent's title bar shows no title, and it is the title that
+                // keeps the buttons at the right end.
+                if (selection ?? .recent) == .recent && shared.mapScope == nil {
+                    MissingTitleToolbarSpace()
+                }
                 if shared.mapScope == nil {
                     ToolbarItem(placement: .primaryAction) {
                         PartnerActivityToolbarButton(
@@ -354,16 +359,16 @@ struct ContentView: View {
             let motionReduced: Bool = reduceMotion && !ChapterFlight.forcesMotion
             let animation: Animation? = Motion.animation(Motion.close, reduceMotion: motionReduced)
             if let tripID = here.openTripID {
-                if chapterFlight.isClosing(tripID) { return }
-                if chapterFlight.beginClose(tripID, reduceMotion: motionReduced) {
-                    // The cover flies back onto its card: it is hidden in this
-                    // update and the page changes in the next.
-                    DispatchQueue.main.async { withAnimation(animation, apply) }
-                    return
+                let closePlainly: () -> Void = {
+                    if shared.openTripID == tripID { shared.openTripID = nil }
                 }
+                chapterFlight.close(tripID, reduceMotion: motionReduced, animation: animation, plainly: closePlainly) {
+                    // Gone elsewhere meanwhile: only the chapter closes.
+                    if shared.currentStop == here { apply() } else { closePlainly() }
+                }
+            } else {
+                withAnimation(animation, apply)
             }
-            chapterFlight.cancel()
-            withAnimation(animation, apply)
         } else {
             apply()
         }
@@ -434,6 +439,19 @@ private struct WindowBackToolbarContent: ToolbarContent {
                 .keyboardShortcut("[", modifiers: .command)
                 .accessibilityIdentifier("window.back")
             }
+        }
+    }
+}
+
+/// Fills the place of a removed title (`toolbar(removing: .title)`), so the
+/// buttons declared after it stay at the right end of the title bar.
+private struct MissingTitleToolbarSpace: ToolbarContent {
+    var body: some ToolbarContent {
+        if #available(macOS 26.0, *) {
+            ToolbarSpacer(.flexible, placement: .primaryAction)
+        } else {
+            // Before macOS 26 a lone Spacer becomes the toolbar's flexible space.
+            ToolbarItem(placement: .primaryAction) { Spacer() }
         }
     }
 }

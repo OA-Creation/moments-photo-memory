@@ -178,29 +178,42 @@ enum ChapterCoverLooks {
     /// to Vision's attention saliency when no faces are found.
     static func focus(of image: CGImage) -> CoverFocus? {
         guard image.width >= 8, image.height >= 8 else { return nil }
-        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        let largest = faces(in: image).prefix(3)
+        guard let first = largest.first else { return salientFocus(of: image) }
+        let union = largest.dropFirst().reduce(first) { $0.union($1) }
+        return CoverCrop.faceFocus(unionTopLeftBox: topLeftBox(union))
+    }
 
-        let faceRequest = VNDetectFaceRectanglesRequest()
-        if (try? handler.perform([faceRequest])) != nil {
-            let faces = (faceRequest.results ?? [])
-                .filter { $0.boundingBox.width >= 0.04 }
-                .sorted { ($0.boundingBox.width * $0.boundingBox.height) > ($1.boundingBox.width * $1.boundingBox.height) }
-                .prefix(3)
-            if let first = faces.first {
-                let union = faces.dropFirst().reduce(first.boundingBox) { $0.union($1.boundingBox) }
-                // Convert Vision bottom-left origin to top-left origin.
-                let topLeftBox = CoverCrop.Rect(
-                    x: Double(union.minX),
-                    y: max(0.0, 1.0 - Double(union.maxY)),
-                    width: Double(union.width),
-                    height: Double(union.height)
-                )
-                return CoverCrop.faceFocus(unionTopLeftBox: topLeftBox)
-            }
-        }
+    /// The focus for a photo that fills a frame of `boxSize`: as many whole
+    /// faces as fit, else what stands out, else nil for the middle. Looks at
+    /// the given pixels only and keeps nothing.
+    static func focus(of image: CGImage, filling boxSize: CGSize) -> CoverFocus? {
+        guard image.width >= 8, image.height >= 8 else { return nil }
+        let boxes = faces(in: image).map(topLeftBox)
+        return CoverCrop.focus(
+            keeping: boxes,
+            imageSize: CoverCrop.Size(width: Double(image.width), height: Double(image.height)),
+            boxSize: CoverCrop.Size(width: Double(boxSize.width), height: Double(boxSize.height))
+        ) ?? salientFocus(of: image)
+    }
 
+    /// Vision's face boxes (bottom-left origin), largest first.
+    private static func faces(in image: CGImage) -> [CGRect] {
+        let request = VNDetectFaceRectanglesRequest()
+        guard (try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])) != nil else { return [] }
+        return (request.results ?? []).map(\.boundingBox)
+            .filter { $0.width >= 0.04 }
+            .sorted { ($0.width * $0.height) > ($1.width * $1.height) }
+    }
+
+    /// Converts Vision's bottom-left origin to a top-left origin.
+    private static func topLeftBox(_ box: CGRect) -> CoverCrop.Rect {
+        CoverCrop.Rect(x: Double(box.minX), y: max(0.0, 1.0 - Double(box.maxY)), width: Double(box.width), height: Double(box.height))
+    }
+
+    private static func salientFocus(of image: CGImage) -> CoverFocus? {
         let request = VNGenerateAttentionBasedSaliencyImageRequest()
-        guard (try? handler.perform([request])) != nil,
+        guard (try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])) != nil,
               let objects = request.results?.first?.salientObjects, !objects.isEmpty else { return nil }
         let box: CGRect = objects.dropFirst().reduce(objects[0].boundingBox) { (union: CGRect, object: VNRectangleObservation) -> CGRect in
             union.union(object.boundingBox)

@@ -1972,7 +1972,7 @@ private final class LibraryPinchTierSheet {
         recycleAll()
         self.layout = layout
 
-        let origin = layout.layerOrigin(scale: scale, pointer: pointer, viewportWidth: layout.viewportWidth)
+        let origin = layout.layerOrigin(scale: scale, pointer: pointer)
         let safeScale = max(scale, 0.01)
         let visibleMinY = (0 - Double(origin.y)) / safeScale - 80
         let visibleMaxY = (Double(viewport.height) - Double(origin.y)) / safeScale + 80
@@ -2088,7 +2088,7 @@ private final class LibraryPinchTierSheet {
     ) -> Bool {
         guard let layout else { return false }
         let safeScale = max(scale, 0.01)
-        let origin = layout.layerOrigin(scale: safeScale, pointer: pointer, viewportWidth: layout.viewportWidth)
+        let origin = layout.layerOrigin(scale: safeScale, pointer: pointer)
         contentLayer.position = origin
         contentLayer.transform = CATransform3DMakeScale(safeScale, safeScale, 1)
         wrapperLayer.opacity = opacity

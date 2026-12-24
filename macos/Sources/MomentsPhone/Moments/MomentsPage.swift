@@ -501,6 +501,7 @@ struct MomentsPage: View {
                 MomentsGridView(
                 sections: sections,
                 sectionsVersion: sectionsVersion,
+                listKey: gridListKey,
                 tier: zoomTier,
                 header: AnyView(gridHeader(state: state)),
                 headerKey: gridHeaderKey(state: state),
@@ -908,6 +909,15 @@ struct MomentsPage: View {
                 photos: kept
             )
         }
+    }
+
+    /// Which list the grid shows: the filter, the search, "Show Selected".
+    private var gridListKey: Int {
+        var hasher = Hasher()
+        hasher.combine(filter)
+        hasher.combine(MomentsGridSearchQuery.normalized(from: projection.debouncedSearchText))
+        hasher.combine(isSelecting && showSelectedOnly)
+        return hasher.finalize()
     }
 
     private static func gridVersion(

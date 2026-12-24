@@ -204,6 +204,10 @@ struct YearRecapPDFSheet: View {
     @State private var selectedYear: Int
     @State private var options = YearRecapPDFOptions()
     @State private var model = YearRecapPDFModel()
+    @State private var spread = 0
+    @State private var selectedPage: AlbumPageInfo?
+    @State private var bookSize = CGSize(width: 870, height: 520)
+    private let showsWholeBook = AlbumPreviewFlag.isEnabled()
 
     init(initialYear: Int, availableYears: [Int], coverIDs: Set<String>, itemByID: [String: MediaItem]) {
         self.availableYears = availableYears.contains(initialYear) ? availableYears : [initialYear] + availableYears
@@ -220,15 +224,23 @@ struct YearRecapPDFSheet: View {
                 )).id(data.year)
             } else if picking && !isFailed {
                 WaitingIndicator().frame(maxWidth: .infinity, minHeight: 240)
+            } else if showsWholeBook {
+                HStack(alignment: .top, spacing: 20) {
+                    AlbumBookView(book: book, isWaiting: model.phase == .loading || model.isPlanning, spread: $spread, selectedPage: $selectedPage)
+                    Group { if let pageEditor { pageEditor } else { settingsColumn } }.frame(width: 238)
+                }.disabled(model.isExporting)
             } else {
                 HStack(alignment: .top, spacing: 20) { spreadPreview; settingsColumn }.disabled(model.isExporting)
             }
         } footer: { footer }
-        .frame(width: picking ? 870 : 720, height: picking ? 520 : nil)
+        .frame(width: picking ? 870 : showsWholeBook ? bookSize.width : 720,
+               height: picking ? 520 : showsWholeBook ? bookSize.height : nil)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("recapPDF.sheet")
         .task(id: selectedYear) {
             picking = true
+            spread = 0
+            selectedPage = nil
             options.edits = AnnualAlbumChoices.read(year: selectedYear)
             await model.load(year: selectedYear, options: options, store: store, container: modelContext.container,
                              coverIDs: coverIDs, myName: myName, partnerName: partnerName, locale: locale)
@@ -239,13 +251,59 @@ struct YearRecapPDFSheet: View {
             }
         }
         .onChange(of: options) { _, updated in model.updateOptions(updated, locale: locale) }
+        .onChange(of: model.plannedOptions) {
+            // The page being changed stays in view when the pages move.
+            guard let page = selectedPage, let pages = model.plan?.pages else { return }
+            guard let index = page.index(in: pages) else { return selectedPage = nil }
+            selectedPage = pages[index].album
+            spread = (index + 1) / 2
+        }
         .onDisappear { model.cancelAll() }
+    }
+
+    /// The whole book. The last layout stays while a new one is worked out.
+    private var book: AlbumBook? {
+        guard let plan = model.plan ?? model.pickerPlan, let data = model.data, data.year == selectedYear else { return nil }
+        return AlbumBook(
+            pages: plan.pages, metrics: plan.metrics, routeStops: plan.routeStops, sources: data.sources,
+            headings: Dictionary(plan.document.days.map { ($0.id, plan.strings.heading(for: $0)) }, uniquingKeysWith: { first, _ in first }),
+            frontTitle: String(localized: "Footprints", table: "MainWindow"),
+            caption: { [locale] id in
+                guard let photo = data.photosByID[id] else { return "" }
+                let zone = data.photoTimeZoneOffsets[id].flatMap { TimeZone(secondsFromGMT: $0 * 60) } ?? .current
+                return AnnualAlbum.caption(date: photo.date, timeZone: zone, placeName: photo.placeName, locale: locale)
+            }
+        )
+    }
+
+    /// The selected page in the right column; the settings when none is.
+    private var pageEditor: AlbumPageEditor? {
+        guard let selectedPage, let book, let data = model.data,
+              let index = selectedPage.index(in: book.pages), let page = book.pages[index].album else { return nil }
+        let includesPartner = options.includesPartnerWriting
+        return AlbumPageEditor(
+            book: book, index: index, page: page, spares: (model.plan ?? model.pickerPlan)?.spares[page.sectionID] ?? [],
+            hasWords: page.photoIDs.contains { id in
+                data.photosByID[id]?.memories.contains { includesPartner || $0.isOwn } ?? false
+            },
+            edits: Binding(get: { options.edits }, set: { edits in
+                options.edits = edits
+                AnnualAlbumChoices.save(edits, year: data.year)
+            }),
+            close: { self.selectedPage = nil }
+        )
     }
 
     private var sheetSubtitle: String? {
         if picking {
             guard let plan = model.pickerPlan else { return nil }
             return String(localized: "\(plan.automaticIDs.count) photos chosen for memories, favorites, both of you and sharpness. Click to add or remove photos. You can reset anytime.", table: "Review")
+        }
+        if showsWholeBook {
+            guard let book else { return nil }
+            let hint = String(localized: "\(book.pages.count) pages. Click a page to change it.", table: "Review")
+            let changed = book.pages.compactMap(\.album).filter { options.edits.changes($0) }.count
+            return changed == 0 ? hint : hint + " · " + String(localized: "\(changed) pages changed", table: "Review")
         }
         guard let pages = model.plan?.pageCount else { return nil }
         return String(localized: LocalizedStringResource("Live print spread preview (\(pages) pages · warm-paper print layout)", table: "Review", locale: locale))
@@ -318,7 +376,7 @@ struct YearRecapPDFSheet: View {
     private var settingsColumn: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(spacing: 0) {
-                settingRow(String(localized: "Year", table: "Review")) {
+                AlbumSettingRow(label: String(localized: "Year", table: "Review")) {
                     Picker(String(localized: "Year", table: "Review"), selection: $selectedYear) {
                         ForEach(availableYears, id: \.self) { y in
                             Text(String(format: MemoryBookPDF.localizedReview("%lld", locale: locale), Int64(y))).tag(y)
@@ -326,21 +384,21 @@ struct YearRecapPDFSheet: View {
                     }.pickerStyle(.menu).labelsHidden().accessibilityIdentifier("recapPDF.year")
                 }
                 rowDivider
-                settingRow(String(localized: "Include partner’s memories & replies", table: "Review")) {
+                AlbumSettingRow(label: String(localized: "Include partner’s memories & replies", table: "Review")) {
                     Toggle("", isOn: $options.includesPartnerWriting).labelsHidden().toggleStyle(.switch)
                         .accessibilityLabel(String(localized: "Include partner’s memories & replies", table: "Review"))
                         .accessibilityIdentifier("recapPDF.partnerToggle")
                 }
                 rowDivider
-                settingRow(String(localized: "Include year footprints summary", table: "Review")) {
+                AlbumSettingRow(label: String(localized: "Include year footprints summary", table: "Review")) {
                     Toggle("", isOn: $options.includesFootprintsSummary).labelsHidden().toggleStyle(.switch)
                         .accessibilityLabel(String(localized: "Include year footprints summary", table: "Review"))
                         .accessibilityIdentifier("recapPDF.footprintsToggle")
                 }
                 rowDivider
-                settingRow(String(localized: "Page size", table: "Review")) {
+                AlbumSettingRow(label: String(localized: "Page size", table: "Review")) {
                     Picker(String(localized: "Page size", table: "Review"), selection: $options.pageSize) {
-                        ForEach(MemoryBookPageSize.allCases) { sz in Text(L10nTable.review.localized(sz.labelKey)).tag(sz) }
+                        ForEach(MemoryBookPageSize.allCases) { sz in Text(sz.shortLabel).tag(sz) }
                     }.pickerStyle(.menu).labelsHidden().accessibilityIdentifier("recapPDF.pageSize")
                 }
             }
@@ -352,14 +410,6 @@ struct YearRecapPDFSheet: View {
                 .accessibilityIdentifier("recapPDF.privacyNote")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func settingRow<Control: View>(_ label: String, @ViewBuilder control: () -> Control) -> some View {
-        HStack(spacing: 10) {
-            Text(label).font(.callout).foregroundStyle(Paper.ink).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
-            control()
-        }.padding(.horizontal, 14).padding(.vertical, 10)
     }
 
     private var rowDivider: some View { Paper.line.frame(height: 0.5).padding(.horizontal, 14) }
@@ -386,7 +436,10 @@ struct YearRecapPDFSheet: View {
         Spacer(minLength: 0)
         Button(String(localized: "Cancel", table: "Review")) { dismiss() }
             .keyboardShortcut(.cancelAction).accessibilityIdentifier("recapPDF.cancel")
-        Button(String(localized: "Next: Preview Layout", table: "Review")) { picking = false }
+        Button(String(localized: "Next: Preview Layout", table: "Review")) {
+            bookSize = AlbumBookView.sheetSize(in: NSApp.windows.first { $0.attachedSheet != nil }?.frame.size)
+            picking = false
+        }
             .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             .disabled(!model.canExport || model.plan?.uniquePhotoCount == 0 || model.plannedOptions != options)
             .accessibilityIdentifier("recapPDF.next")
@@ -416,8 +469,11 @@ struct YearRecapPDFSheet: View {
             Button(String(localized: "Done", table: "Review")) { dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).accessibilityIdentifier("recapPDF.done")
         default:
             if model.data != nil {
-                Button(String(localized: "Choose Photos", table: "Review")) { picking = true }
-                    .accessibilityIdentifier("recapPDF.back")
+                Button(String(localized: "Choose Photos", table: "Review")) {
+                    picking = true
+                    selectedPage = nil
+                }
+                .accessibilityIdentifier("recapPDF.back")
             }
             footerLeftStatus
             Spacer(minLength: 0)

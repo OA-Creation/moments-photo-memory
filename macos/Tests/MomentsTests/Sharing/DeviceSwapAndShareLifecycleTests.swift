@@ -109,6 +109,7 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
         XCTAssertEqual(rebound.id, "own-synced-uuid-1", "existing UUID must be preserved")
         XCTAssertEqual(rebound.photosLocalIdentifier, "new-mac-local-id-1")
         XCTAssertEqual(rebound.photosCloudIdentifier, "cloud-id-kyoto-1")
+        XCTAssertGreaterThan(rebound.updatedAt, t0, "a new cloud identifier is synced, so it counts as a change")
         XCTAssertEqual(rebound.source, .photos)
         XCTAssertEqual(rebound.sourceRaw, MediaSource.photos.rawValue)
         XCTAssertEqual(rebound.photosAssetMissing, false)
@@ -222,8 +223,79 @@ final class DeviceSwapAndShareLifecycleTests: XCTestCase {
         XCTAssertEqual(allItems.count, 2)
         let rebound = try XCTUnwrap(allItems.first { $0.id == "own-synced-cloud-1" })
         XCTAssertEqual(rebound.photosLocalIdentifier, "new-mac-local-42")
+        XCTAssertEqual(rebound.updatedAt, t0, "claiming a photo changes nothing synced, so it is no later than an edit elsewhere")
         XCTAssertEqual(rebound.source, .photos)
         XCTAssertTrue(allItems.contains { $0.photosLocalIdentifier == "new-mac-brand-new" })
+    }
+
+    func testClaimingAPhotoFromRecentlyDeletedCountsAsAChange() async throws {
+        let claimed = try await claimSyncedPhoto(cloudID: "cloud-claim", assetCloudID: "cloud-claim", deletedAt: t0)
+        XCTAssertNil(claimed.deletedAt, "choosing it to import brings it back")
+        XCTAssertGreaterThan(claimed.updatedAt, t0, "or another device's deletion could win over the return")
+    }
+
+    func testClaimingAPhotoThatGetsItsFingerprintCountsAsAChange() async throws {
+        let thumbnail: CGImage = try XCTUnwrap(Self.makeSyntheticGradientImage(seed: 21))
+        let claimed = try await claimSyncedPhoto(cloudID: "cloud-claim", assetCloudID: "cloud-claim", thumbnail: thumbnail)
+        XCTAssertEqual(claimed.perceptualHash, try XCTUnwrap(PerceptualHash.dHash(thumbnail)))
+        XCTAssertGreaterThan(claimed.updatedAt, t0)
+    }
+
+    func testClaimingAPhotoWithoutACloudIdentifierFromPhotosKeepsTheSyncedOne() async throws {
+        let thumbnail: CGImage = try XCTUnwrap(Self.makeSyntheticGradientImage(seed: 22))
+        let hash: String = try XCTUnwrap(PerceptualHash.dHash(thumbnail))
+        let claimed = try await claimSyncedPhoto(cloudID: "cloud-claim", assetCloudID: nil, hash: hash, thumbnail: thumbnail)
+        XCTAssertEqual(claimed.photosCloudIdentifier, "cloud-claim")
+        XCTAssertEqual(claimed.updatedAt, t0, "nothing synced changed")
+    }
+
+    /// Imports one Photos asset that is the person's own synced photo, last
+    /// changed at `t0`, and returns the photo as it is saved afterwards.
+    private func claimSyncedPhoto(
+        cloudID: String, assetCloudID: String?, hash: String? = nil, deletedAt: Date? = nil, thumbnail: CGImage? = nil
+    ) async throws -> MediaItem {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let context = ModelContext(container)
+        let synced = MediaItem(
+            id: "own-synced-claim",
+            captureDate: t0,
+            kind: .photo,
+            width: 1000,
+            height: 750,
+            source: .file,
+            updatedAt: t0,
+            photosLocalIdentifier: nil,
+            photosCloudIdentifier: cloudID,
+            perceptualHash: hash
+        )
+        synced.sourceRaw = SyncModelCoding.sharedSourceRaw
+        synced.ownerAccountID = MomentsAccount.localID
+        synced.deletedAt = deletedAt
+        context.insert(synced)
+        try context.save()
+
+        let asset = PhotosAssetDescriptor(
+            localIdentifier: "new-mac-claim",
+            cloudIdentifier: assetCloudID,
+            creationDate: t0,
+            mediaType: .image,
+            pixelWidth: 1000,
+            pixelHeight: 750
+        )
+        var thumbnails: [String: CGImage] = [:]
+        if let thumbnail { thumbnails["new-mac-claim"] = thumbnail }
+        let source = DeviceSwapPhotosSource(assets: [asset], thumbnails: thumbnails)
+        let importer = PhotosImporter(source: source, geocoder: DeviceSwapGeocoder(), geocodeCache: ImportGeocodeCache())
+        _ = try await importer.importPhotos(selection: .all, container: container)
+
+        // The container's own context, which lives as long as the test does:
+        // the returned photo must not outlive its context.
+        let items: [MediaItem] = try container.mainContext.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(items.count, 1, "claimed, not imported twice")
+        let claimed: MediaItem = try XCTUnwrap(items.first)
+        XCTAssertEqual(claimed.photosLocalIdentifier, "new-mac-claim")
+        return claimed
     }
 
     // MARK: - X-12: Complete removeReceivedRecords(), forgetSyncing safety, and offline re-invite reset

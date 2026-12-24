@@ -23,6 +23,50 @@
         }
       }
     },
+    "%@ can see the photo and that you wrote something. The words open once %@ has written too." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ sieht das Foto und dass du etwas geschrieben hast. Dein Text öffnet sich, sobald %2$@ auch geschrieben hat."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ can see the photo and that you wrote something. The words open once %@ has written too."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@看得到照片，也知道你写了，但看不到内容。等%2$@也写了，就一起拆开。"
+          }
+        }
+      }
+    },
+    "%@ can see this after joining" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ sieht das nach dem Beitreten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ can see this after joining"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@加入后就看得到"
+          }
+        }
+      }
+    },
     "%@ has written this moment" : {
       "localizations" : {
         "de" : {
@@ -107,6 +151,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 是你常待的地方"
+          }
+        }
+      }
+    },
+    "%@ sees the photo, your words stay sealed" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ sieht das Foto, dein Text bleibt versiegelt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ sees the photo, your words stay sealed"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@看得到照片，字先封着"
           }
         }
       }
@@ -963,6 +1029,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "取消选择"
+          }
+        }
+      }
+    },
+    "Discard" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verwerfen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Discard"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不要了"
           }
         }
       }
@@ -1895,6 +1983,28 @@
         }
       }
     },
+    "Only you can see this" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das siehst nur du"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only you can see this"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只有你看得到"
+          }
+        }
+      }
+    },
     "Only you see this name. It syncs across your devices and is never shown to the owner." : {
       "localizations" : {
         "de" : {
@@ -1935,6 +2045,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只有你自己看得到这个名字。这个篇章原本叫「%@」。"
+          }
+        }
+      }
+    },
+    "Open chapter" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kapitel öffnen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open chapter"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开篇章"
           }
         }
       }
@@ -2645,6 +2777,28 @@
         }
       }
     },
+    "Shows why" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zeigt, warum"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shows why"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "说明为什么"
+          }
+        }
+      }
+    },
     "Sleet" : {
       "localizations" : {
         "de" : {
@@ -2840,6 +2994,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "轻点任意一天，翻看当天照片与回忆。"
+          }
+        }
+      }
+    },
+    "This is in your shared chapter “%@”. %@ can see the photo, your words (earlier versions too) and the replies." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Foto ist in eurem gemeinsamen Kapitel „%1$@“. %2$@ sieht das Foto, deinen Text (auch frühere Fassungen) und die Antworten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is in your shared chapter “%@”. %@ can see the photo, your words (earlier versions too) and the replies."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这张在结伴的篇章「%1$@」里。照片、你写的话（包括以前的版本）和留言，%2$@都看得到。"
+          }
+        }
+      }
+    },
+    "This is in your shared chapter “%@”. Once %@ accepts your invitation, they can see the photo and what you wrote." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Foto ist in eurem gemeinsamen Kapitel „%1$@“. Sobald %2$@ deine Einladung annimmt, sind das Foto und dein Text auch dort zu sehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This is in your shared chapter “%@”. Once %@ accepts your invitation, they can see the photo and what you wrote."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这张在结伴的篇章「%1$@」里。%2$@接受邀请后，就看得到照片和你写的话。"
+          }
+        }
+      }
+    },
+    "This isn’t in a shared chapter. It syncs only between your own devices. If you move it to one later, %@ can see the photo and what you wrote." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Foto ist in keinem gemeinsamen Kapitel und wird nur zwischen deinen Geräten synchronisiert. Wenn du es später in eines legst, sieht %@ das Foto und deinen Text."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This isn’t in a shared chapter. It syncs only between your own devices. If you move it to one later, %@ can see the photo and what you wrote."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这张不在结伴的篇章里，只在你自己的设备间同步。以后把它放进结伴的篇章，%@就看得到照片和你写过的话。"
           }
         }
       }
@@ -3333,6 +3553,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "对方写了回忆"
+          }
+        }
+      }
+    },
+    "Written here, only you can see it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Was du hier schreibst, siehst nur du"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Written here, only you can see it"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写在这里，只有你看得到"
+          }
+        }
+      }
+    },
+    "Written here, you can both see it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Was du hier schreibst, seht ihr beide"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Written here, you can both see it"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写在这里，你们俩都看得到"
+          }
+        }
+      }
+    },
+    "You can both see this" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das seht ihr beide"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You can both see this"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你们俩都看得到"
           }
         }
       }

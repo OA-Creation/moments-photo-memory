@@ -94,13 +94,58 @@ enum PhoneExportStatus {
 struct PhoneExportRow<Control: View>: View {
     let label: String
     @ViewBuilder let control: () -> Control
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        HStack(spacing: 8) {
-            Text(label).font(.body).foregroundStyle(Paper.ink).lineLimit(1).minimumScaleFactor(0.85)
-            Spacer(minLength: 4)
-            control().lineLimit(1)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                // No room side by side: the choice goes below its whole name.
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(label).font(.body).foregroundStyle(Paper.ink).minimumScaleFactor(0.85).fixedSize(horizontal: false, vertical: true)
+                    control()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 8) {
+                    Text(label).font(.body).foregroundStyle(Paper.ink).lineLimit(1).minimumScaleFactor(0.85)
+                    Spacer(minLength: 4)
+                    control().lineLimit(1)
+                }
+            }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
+    }
+}
+
+/// The menu of a `PhoneExportRow`. The system's menu button does not tell the
+/// row how tall it is once its words wrap, so with accessibility text sizes
+/// the words of the choice are laid out here.
+struct PhoneExportMenu<Value: Hashable, Options: View>: View {
+    let label: String
+    /// The words of the option chosen now.
+    let chosen: String
+    @Binding var selection: Value
+    let identifier: String
+    @ViewBuilder let options: () -> Options
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            Menu {
+                Picker(label, selection: $selection, content: options).pickerStyle(.inline).labelsHidden()
+            } label: {
+                HStack(spacing: 8) {
+                    Text(chosen).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+                }
+                .font(.body).foregroundStyle(Paper.accent).contentShape(Rectangle())
+            }
+            .accessibilityLabel(label).accessibilityValue(chosen).accessibilityIdentifier(identifier)
+        } else {
+            Picker(label, selection: $selection, content: options)
+                .pickerStyle(.menu).labelsHidden().accessibilityIdentifier(identifier)
+        }
     }
 }
 
@@ -143,60 +188,8 @@ struct PhoneExportFooter: View {
     }
 }
 
-/// Compact warm-paper 2-page print spread preview shared by Chapter PDF and Year Recap PDF sheets.
-struct PhoneSpreadPreview: View {
-    let kicker, coverTitle, coverMeta, sampleHeading, pageBadge, summaryLine: String
-    let coverPhotoID, sampleCaption, samplePhotoID: String?
-    let sampleLines: [YearRecapPDFPreviewLine]
-    let aspectRatio: CGFloat
-    @Environment(PhoneThumbnails.self) private var thumbnails
-
-    var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 10) {
-                miniPage {
-                    VStack(spacing: 4) {
-                        Text(verbatim: kicker).font(.caption2.monospacedDigit()).foregroundStyle(Paper.muted).lineLimit(1)
-                        thumb(id: coverPhotoID); Spacer(minLength: 2)
-                        Text(coverTitle).font(PaperType.heading).foregroundStyle(Paper.ink).lineLimit(1)
-                        if !coverMeta.isEmpty { Text(coverMeta).font(.caption2).foregroundStyle(Paper.muted).lineLimit(1) }
-                        Spacer(minLength: 0)
-                    }
-                }
-                miniPage {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(sampleHeading).font(.caption.weight(.semibold)).foregroundStyle(Paper.ink).lineLimit(1)
-                        if let sampleCaption, !sampleCaption.isEmpty { Text(sampleCaption).font(.caption2).foregroundStyle(Paper.muted).lineLimit(1) }
-                        thumb(id: samplePhotoID)
-                        ForEach(Array(sampleLines.prefix(2).enumerated()), id: \.offset) { _, line in
-                            let sep = line.author.unicodeScalars.contains { (0x3040...0x9FFF).contains($0.value) } ? "：" : ": "
-                            (Text(line.author + sep).foregroundStyle(line.isOwn ? Paper.accent : Paper.partner) + Text(line.text).foregroundStyle(Paper.ink)).font(.caption2).lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                        Text(verbatim: pageBadge).font(.caption2.monospacedDigit()).foregroundStyle(Paper.muted).frame(maxWidth: .infinity, alignment: .trailing)
-                    }
-                }
-            }
-            if !summaryLine.isEmpty { Text(summaryLine).font(.caption.monospacedDigit()).foregroundStyle(Paper.muted).lineLimit(1) }
-        }
-        .padding(10).frame(maxWidth: .infinity)
-        .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
-    }
-
-    private func miniPage<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content().padding(8).frame(maxWidth: .infinity).aspectRatio(aspectRatio, contentMode: .fit)
-            .background(Paper.printPaper, in: RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous))
-            .shadow(color: Paper.shadow.opacity(0.08), radius: 5, y: 2).environment(\.colorScheme, .light)
-    }
-
-    private func thumb(id: String?) -> some View {
-        Color.clear.aspectRatio(4 / 3, contentMode: .fit)
-            .overlay { if let id { PhoneSpreadThumb(photoID: id, thumbnails: thumbnails) } else { Rectangle().fill(Paper.well) } }
-            .clipped().clipShape(RoundedRectangle(cornerRadius: PaperRadius.mark, style: .continuous))
-    }
-}
-
-private struct PhoneSpreadThumb: View {
+/// One photo as a tile in a memory book's page editor.
+struct PhoneAlbumThumb: View {
     let photoID: String
     let thumbnails: PhoneThumbnails
     @State private var image: ThumbnailImage?

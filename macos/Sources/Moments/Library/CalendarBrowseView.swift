@@ -22,6 +22,17 @@ struct CalendarBrowseView: View {
     @State private var shownMonth: CalendarYearMonth?
     @State private var selectedDayKey: CalendarDayKey?
     @State private var showingYearOverview = false
+    @State private var zoomFrames = CalendarZoomFrames()
+    @State private var yearPosition = ScrollPosition(idType: CalendarMonthSummary.ID.self)
+
+    private var motionReduced: Bool {
+        #if DEBUG
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-MomentsUITestReduceMotion") { return true }
+        if arguments.contains("-MomentsUITestForceMotion") { return false }
+        #endif
+        return reduceMotion
+    }
 
     private var activeMonth: CalendarYearMonth { shownMonth ?? snapshot.index.initialMonth(today: .now, calendar: calendar) }
     private var monthSummary: CalendarMonthSummary { snapshot.index.monthSummary(for: activeMonth) }
@@ -36,10 +47,16 @@ struct CalendarBrowseView: View {
         Group {
             if !hasBuilt {
                 ZStack { Color.clear; WaitingIndicator() }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if showingYearOverview && policy.showsYearOverview {
-                yearOverviewContent
             } else {
-                monthBrowseContent
+                CalendarZoomStack(
+                    showsYear: showingYearOverview && policy.showsYearOverview, monthID: monthSummary.id,
+                    frames: zoomFrames, cardRadius: PaperRadius.card, reduceMotion: motionReduced,
+                    // The month's own card is in sight, so the month has a place to go.
+                    // In the middle: aimed at the lower edge, December ended up
+                    // 47 points below it. The first and last rows stop at the page's ends.
+                    onYear: { yearPosition = ScrollPosition(id: monthSummary.id, anchor: .center) },
+                    month: { monthBrowseContent }, year: { yearOverviewContent }
+                )
             }
         }
         .task(id: taskRebuildKey) {
@@ -96,6 +113,7 @@ struct CalendarBrowseView: View {
                             }
                         }
                     }
+                    .calendarZoomFrame(.grid, in: zoomFrames)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("calendar.month.grid")
 
@@ -143,7 +161,7 @@ struct CalendarBrowseView: View {
         }
         if policy.showsYearOverview {
             accentPill(String(localized: "Through the Year", table: "MainWindow"), trailingChevron: true, id: "calendar.year.open") {
-                withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { showingYearOverview = true }
+                showingYearOverview = true
             }
         }
     }
@@ -268,7 +286,7 @@ struct CalendarBrowseView: View {
                         String(localized: "Back to \(CalendarBrowseBuilder.shortMonthTitle(for: activeMonth, calendar: calendar))", table: "MainWindow"),
                         trailingChevron: false, id: "calendar.year.back"
                     ) {
-                        withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { showingYearOverview = false }
+                        showingYearOverview = false
                     }
                     navPill(String(activeMonth.year + 1), icon: "chevron.right", leading: false, id: "calendar.year.next") {
                         if let next = CalendarYearMonth(year: activeMonth.year + 1, month: activeMonth.month) { jumpToMonth(next) }
@@ -278,8 +296,9 @@ struct CalendarBrowseView: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 185, maximum: 260), spacing: 12)], spacing: 12) {
                     ForEach(yearSummary.months) { month in
                         Button {
+                            guard !zoomFrames.isMoving else { return }
                             jumpToMonth(month.yearMonth)
-                            withAnimation(Motion.animation(Motion.move, reduceMotion: reduceMotion)) { showingYearOverview = false }
+                            showingYearOverview = false
                         } label: {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(alignment: .firstTextBaseline) {
@@ -295,15 +314,18 @@ struct CalendarBrowseView: View {
                                             .aspectRatio(1, contentMode: .fit)
                                     }
                                 }
+                                .calendarZoomFrame(.tones(month.id), in: zoomFrames, active: month.yearMonth == activeMonth)
                                 .accessibilityHidden(true)
                             }
                             .paperCard(selected: month.yearMonth == activeMonth)
+                            .calendarZoomFrame(.card(month.id), in: zoomFrames, active: month.yearMonth == activeMonth)
                             .contentShape(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("calendar.year.month.\(month.yearMonth.month)")
                     }
                 }
+                .scrollTargetLayout()
 
                 HStack(spacing: 12) {
                     Text(String(localized: "Click any month to look back.", table: "MainWindow")).font(.caption).foregroundStyle(Paper.muted)
@@ -325,6 +347,7 @@ struct CalendarBrowseView: View {
             }
             .padding(.horizontal, 24).padding(.vertical, 16)
         }
+        .scrollPosition($yearPosition)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("calendar.year")
     }

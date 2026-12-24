@@ -20,8 +20,6 @@ struct PhotoInfoPanel: View {
     /// True while one of the column's own fields is being typed in, so the
     /// viewer leaves Esc and the arrow keys to that field.
     @Binding var isEditing: Bool
-    /// Just opened: the lines come in one after another under the photo.
-    let entrance: Bool
     /// While the viewer's GPU open flight is in the air, renders visually
     /// identical lightweight SwiftUI text/surfaces instead of mounting AppKit
     /// `NSTextField`, `NSTextView`, `Menu`, `Popover`, and `Canvas` subtrees
@@ -39,6 +37,8 @@ struct PhotoInfoPanel: View {
     /// SwiftData `@Query`s on Frame 0.
     @State private var trips: [Trip] = []
     @State private var people: [Person] = []
+    /// The photos with a copy in Daily, as of one state of the posts.
+    @State private var sentPhotos = DailySentPhotos.Answer()
     @State private var renameForMeRequest: PrivateChapterNamePolicy.SheetRequest?
 
     private var protectedPersonNames: [String] {
@@ -48,6 +48,8 @@ struct PhotoInfoPanel: View {
 
     @State private var placeText = ""
     @State private var tripNameText = ""
+    /// The name "New chapter…" filled in, to tell it from a typed one.
+    @State private var filledTripName = ""
     @State private var isRenamingTrip = false
     @State private var isCreatingTrip = false
     @State private var showingDatePicker = false
@@ -96,7 +98,6 @@ struct PhotoInfoPanel: View {
         counterpartItems: [MediaItem] = [],
         libraryState: LibraryViewState,
         isEditing: Binding<Bool>,
-        entrance: Bool = false,
         isInFlight: Bool = false,
         autoFocusReply: Bool = false,
         onConsumeAutoFocusReply: (() -> Void)? = nil,
@@ -106,7 +107,6 @@ struct PhotoInfoPanel: View {
         self.counterpartItems = counterpartItems
         self.libraryState = libraryState
         _isEditing = isEditing
-        self.entrance = entrance
         self.isInFlight = isInFlight
         self.autoFocusReply = autoFocusReply
         self.onConsumeAutoFocusReply = onConsumeAutoFocusReply
@@ -138,7 +138,6 @@ struct PhotoInfoPanel: View {
                         WeatherBadge(snapshot: dayWeather)
                     }
                 }
-                .entrance(0, active: entrance)
                 row(String(localized: "Place")) {
                     // The name is typed over in place. Under it, the small
                     // map opens the large one at this photo, and the link
@@ -157,9 +156,18 @@ struct PhotoInfoPanel: View {
                         }
                     }
                 }
-                .entrance(1, active: entrance)
-                row(String(localized: "Chapter")) { tripField }
-                    .entrance(2, active: entrance)
+                row(String(localized: "Chapter")) {
+                    tripField
+                    if let audience = MacPhotoAudience.resolve(
+                        photos: [item] + counterpartItems, sharing: sharing,
+                        sentPhotoIDs: sentPhotos.photoIDs(at: store.dailyMomentRevision)
+                    ) {
+                        PhotoAudienceRow(
+                            audience: audience, chapterName: item.trip.map(tripDisplayTitle),
+                            onOpenChapter: item.trip.map { trip in { selection.showTrip(trip.id) } }
+                        )
+                    }
+                }
                 if hasPeople {
                     row(String(localized: "People")) {
                         if isInFlight {
@@ -168,7 +176,6 @@ struct PhotoInfoPanel: View {
                             peopleList(visibleFaces: shownFaces.visible, ignoredFaces: shownFaces.ignored)
                         }
                     }
-                    .entrance(3, active: entrance)
                 }
                 row(String(localized: "Memory")) {
                     if isInFlight {
@@ -195,7 +202,6 @@ struct PhotoInfoPanel: View {
                         )
                     }
                 }
-                .entrance(hasPeople ? 4 : 3, active: entrance)
             }
             .padding(20)
         }
@@ -226,6 +232,8 @@ struct PhotoInfoPanel: View {
             }
             guard !Task.isCancelled else { return }
             trips = PhotoInfoPanelCache.loadTrips(in: modelContext, store: store)
+            let readAt: Int = store.dailyMomentRevision
+            sentPhotos = .init(ids: DailySentPhotos(defaults: .standard).photoIDs(in: ModelContext(modelContext.container)), revision: readAt)
             if !faces.isEmpty {
                 people = PhotoInfoPanelCache.loadPeople(in: modelContext, store: store)
             }
@@ -258,12 +266,17 @@ struct PhotoInfoPanel: View {
         .onChange(of: isVoiceInteractionActive) { _, value in isEditing = field != nil || value }
         // Paging away while typing: keep what was typed and give the keys back.
         .onDisappear {
-            commitPlace()
-            if isRenamingTrip || isCreatingTrip { commitTripName() }
-            if let id = namingFaceID, let face = faces.first(where: { $0.id == id }) { commitFaceName(face) }
+            commitTypedWords()
             isVoiceInteractionActive = false
             isEditing = false
         }
+        .savesBeforeQuit(when: field != nil) { commitTypedWords() }
+    }
+
+    private func commitTypedWords() {
+        commitPlace()
+        if isRenamingTrip || isCreatingTrip { commitTripName() }
+        if let id = namingFaceID, let face = faces.first(where: { $0.id == id }) { commitFaceName(face) }
     }
 
     private func row<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
@@ -571,7 +584,8 @@ struct PhotoInfoPanel: View {
                 .disabled(item.trip == nil)
                 Divider()
                 Button(String(localized: "New chapter…")) {
-                    tripNameText = suggestedTripName
+                    filledTripName = suggestedTripName
+                    tripNameText = filledTripName
                     isCreatingTrip = true
                 }
                 if let trip = item.trip {
@@ -615,8 +629,11 @@ struct PhotoInfoPanel: View {
 
     private func commitTripName() {
         if isCreatingTrip {
-            PhotoInfoEditing.moveToNewTrip(named: tripNameText, item: item, context: modelContext)
-            save()
+            // Quitting makes no chapter out of the suggested name alone.
+            if !(QuitSaves.shared.isQuitting && tripNameText == filledTripName) {
+                PhotoInfoEditing.moveToNewTrip(named: tripNameText, item: item, context: modelContext)
+                save()
+            }
         } else if isRenamingTrip, let trip = item.trip {
             if PhotoInfoEditing.renameTrip(trip, to: tripNameText, sharing: sharing) {
                 save()
@@ -777,6 +794,7 @@ struct PhotoInfoPanel: View {
         hasher.combine(store.writtenTextRevision)
         hasher.combine(store.photoFaceRevision)
         hasher.combine(listRefreshToken)
+        hasher.combine(store.dailyMomentRevision)
         return hasher.finalize()
     }
 

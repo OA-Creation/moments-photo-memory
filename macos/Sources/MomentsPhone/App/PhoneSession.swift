@@ -51,6 +51,22 @@ final class PhoneSession {
     private var library: PhoneLibrary?
     private var defaults: UserDefaults = .standard
     var shareInbox: ShareExtensionInbox?
+    /// Lines written on notifications, waiting for the library; nil for an
+    /// in-memory library.
+    var notificationReplies: NotificationReplyInbox?
+    /// Takes them there, and shows those that were not sent.
+    private(set) lazy var unsentReplies = UnsentReplies(
+        notices: UnsentReplyCenter(),
+        inbox: { [weak self] in self?.notificationReplies },
+        library: { [weak self] in self?.libraryOwner },
+        mayShow: { [weak self] in self?.allowsWidgetSnapshots == true }
+    )
+    #if DEBUG
+    var offeredDebugUnsentReply = false
+    #endif
+    /// The account mark the open library carries, if any.
+    var libraryOwner: String? { library?.owner }
+    var isOffline: Bool { network?.isOnline == false }
     private var inboxLibraryGeneration: String?
     private var inboxNeedsAccountConfirmation = false
     private var sharePreviews: SharedPreviewFiles?
@@ -147,7 +163,7 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
-            container: container, shelf: shelf, status: status, sharing: sharing,
+            library: store, container: container, shelf: shelf, actions: actions, status: status, sharing: sharing,
             previews: dailyPreviews, pendingStoreURL: dailySendPendingStoreURL,
             defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
@@ -215,7 +231,7 @@ final class PhoneSession {
             onLocalSave: reportSave
         )
         daily = Self.makeDailyStore(
-            container: container, shelf: shelf, status: status, sharing: sharing,
+            library: store, container: container, shelf: shelf, actions: actions, status: status, sharing: sharing,
             previews: dailyPreviews, pendingStoreURL: dailySendPendingStoreURL,
             defaults: dailyDefaults, dailyCirclesEnabled: dailyCirclesEnabled,
             onLocalSave: reportSave
@@ -267,7 +283,7 @@ final class PhoneSession {
     }
 
     private static func makeDailyStore(
-        container: ModelContainer, shelf: ChapterShelf, status: PhoneStatus, sharing: SharingController?,
+        library: LibraryStore, container: ModelContainer, shelf: ChapterShelf, actions: PhoneActions, status: PhoneStatus, sharing: SharingController?,
         previews: SharedPreviewFiles?, pendingStoreURL: URL? = nil, defaults: UserDefaults = .standard,
         dailyCirclesEnabled: @escaping @MainActor () -> Bool = { DailyCirclesFlag.isEnabled },
         onLocalSave: @escaping (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void = { _, _ in }
@@ -282,6 +298,7 @@ final class PhoneSession {
             isAccountLocked: { [weak status] in status?.connection == .otherAccount },
             onLocalSave: onLocalSave
         )
+        store.dailyMomentRevision = { [weak library] in library?.dailyMomentRevision ?? 0 }
         store.quickSend = PhoneDailyQuickSend(
             container: container, sharing: sharing, previews: previews,
             pendingStoreURL: pendingStoreURL,
@@ -289,6 +306,7 @@ final class PhoneSession {
             dailyCirclesEnabled: dailyCirclesEnabled,
             onMomentsChanged: { [weak store] in store?.refresh() }
         )
+        actions.onUnsentWordsSettled = { [weak store] in store?.quickSend?.discardUnsentWords(draftIDs: $0) }
         return store
     }
 
@@ -395,6 +413,7 @@ final class PhoneSession {
         let notes = PhotoNoteService()
         notes.loadPlaceFixes(context: container.mainContext)
         notes.start(context: container.mainContext)
+        DrawnFilmDesk.openOwn(container: container, folder: library.folder)
         let store = LibraryStore()
         store.start(context: container.mainContext)
         let sharing = SharingController()
@@ -451,6 +470,7 @@ final class PhoneSession {
         #endif
         session.library = library
         session.defaults = defaults
+        session.notificationReplies = NotificationReplyInbox(library: library)
         session.shareInbox = inbox
         if inbox != nil {
             sharing.onInboxVerification = { [weak session] token in
@@ -1146,6 +1166,7 @@ final class PhoneSession {
         let status = PhoneStatus(
             fixed: facts,
             unsentMemoryIDs: Set(demo?.unsentMemoryIDs ?? []),
+            unsentCommentIDs: demo?.unsentMemoryIDs.isEmpty == false ? ["demo-comment-2"] : [],
             ownZoneActive: sharingDemoMode == "ownerSharing"
                 || sharingDemoMode == "ownerPartialSharing"
                 || sharingDemoMode == "ownerMixedChapters"
@@ -1154,6 +1175,7 @@ final class PhoneSession {
             initialSyncInProgress: initialSync
         )
         let cache = ThumbnailCache(directory: nil, photos: nil)
+        DrawnFilmTrial.openDeskIfAsked(container: container, thumbnails: cache)
         let translationSessionHost = TranslationSessionHostController()
         let translationCoordinator: TranslationCoordinator
         if arguments.contains("-MomentsPhoneUITestTranslation") {
@@ -1802,15 +1824,33 @@ final class PhoneApp {
     @ObservationIgnored private let openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)?
     /// Optional widget snapshot refresh hook for tests; nil awaits `WidgetSnapshotCoordinator.shared.refreshNow()`.
     @ObservationIgnored private let refreshWidgetSnapshot: (@MainActor () async -> Bool)?
+    /// The library a line written on a notification is kept beside, before
+    /// it opens; nil when this launch has only one in memory.
+    @ObservationIgnored let replyLibrary: PhoneLibrary?
+    /// The notices about words that were not sent; replaced in tests.
+    @ObservationIgnored var replyNotices: any UnsentReplyNotices = UnsentReplyCenter()
+    /// Says that words are saved while they are not out.
+    @ObservationIgnored private(set) lazy var savedReplies = SavedReplies(
+        notices: .system,
+        onTheWay: .shared,
+        inbox: { [weak self] in self?.replyLibrary.map { NotificationReplyInbox(library: $0) } },
+        library: { [weak self] in self?.replyLibrary?.owner },
+        hasDelivered: { [weak self] in await self?.session?.hasDelivered($0) ?? false },
+        stillGoesOut: { [weak self] in self?.session?.stillGoesOut($0) ?? true },
+        recipient: { [weak self] in self?.session?.recipient(of: $0) }
+    )
+    @ObservationIgnored var isFollowingReplies = false
 
     init(
         launch: PhoneLaunch,
+        replyLibrary: PhoneLibrary? = nil,
         openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)? = nil,
         refreshWidgetSnapshot: (@MainActor () async -> Bool)? = nil
     ) {
         self.launch = launch
         self.openSession = openSession
         self.refreshWidgetSnapshot = refreshWidgetSnapshot
+        self.replyLibrary = replyLibrary ?? (launch.library == .own ? .live() : nil)
         if let link = launch.link { router.hold(link) }
     }
 
@@ -1833,6 +1873,7 @@ final class PhoneApp {
         let task: Task<Void, Never> = Task { @MainActor [weak self] in
             do {
                 let session: PhoneSession = try await opener(launch)
+                if let self { session.unsentReplies.notices = self.replyNotices }
                 self?.state = .open(session)
                 if !launch.isUnitTestHost {
                     session.configureWidgetSnapshots()
@@ -1841,6 +1882,8 @@ final class PhoneApp {
                     self?.pendingInvitation = nil
                     session.acceptInvitation(invitation)
                 }
+                // What an earlier launch was stopped over.
+                Task { await session.fileNotificationReplies() }
             } catch {
                 MomentsLog.error(.app, "phone-store-unavailable", error: error)
                 self?.lastOpenErrorCode = DiagnosticSanitizer.errorChain(of: error)
@@ -1887,10 +1930,12 @@ final class PhoneApp {
     func cameToFront() async {
         await reopenIfFailed()
         await session?.drainShareInbox()
+        await session?.fileNotificationReplies()
         await session?.sharing?.appBecameActive()
         if !launch.isUnitTestHost, let session {
             session.requestWidgetSnapshotRefresh()
         }
+        await followUpReplies(syncingFirst: true)
     }
 
     /// Awaits a direct widget snapshot refresh when the session is active,
@@ -1921,6 +1966,7 @@ final class PhoneApp {
         await start()
         guard !Task.isCancelled else { return }
         await session?.syncOnce(within: PhoneBackground.refreshBudget, readsZone: true)
+        await followUpReplies()
         await refreshWidgetSnapshotIfAllowed()
     }
 

@@ -205,14 +205,12 @@ public struct AISettings: Equatable, Sendable {
             break
         case .found(let key):
             let rawModel = defaults.string(forKey: modelKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let effectiveModel = rawModel.isEmpty ? CloudProvider.claude.defaultModel : rawModel
             if let store {
                 guard keepKey(key, forAddress: anthropicAddress, defaults: defaults, store: store) else { return }
             } else {
-                guard keepKey(key, forAddress: anthropicAddress, model: effectiveModel, defaults: defaults) else { return }
+                guard keepKey(key, forAddress: anthropicAddress, model: rawModel, defaults: defaults) else { return }
             }
             defaults.set(anthropicAddress, forKey: baseURLKey)
-            if rawModel.isEmpty { defaults.set(effectiveModel, forKey: modelKey) }
         }
         defaults.set(CloudProvider.openAICompatible.rawValue, forKey: providerKey)
     }
@@ -515,10 +513,32 @@ public struct AISettings: Equatable, Sendable {
         defaults.set(resolvedPreset?.id ?? synced.presetID ?? "", forKey: presetIDKey)
         defaults.set(synced.keyHost, forKey: keyHostKey)
         defaults.set(CloudProvider.openAICompatible.rawValue, forKey: providerKey)
-        if defaults.object(forKey: engineKey) == nil, synced.keyFitsAddress, !synced.model.isEmpty {
+        if defaults.object(forKey: engineKey) == nil, synced.keyFitsAddress, isFilledIn(address: synced.baseURL, model: synced.model, key: synced.apiKey) {
             defaults.set(AIEngine.cloud.rawValue, forKey: engineKey)
         }
         defaults.set(synced.revision, forKey: syncedRevisionKey)
+    }
+
+    /// The model Settings writes down by itself once a service listed its
+    /// models: the first one, while none is named. None for Anthropic, where
+    /// an unnamed model is Haiku for words: a name kept here would read as
+    /// the person's own choice.
+    public static func modelToFillIn(from models: [AIModelOption], model: String, address: String) -> String? {
+        guard model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !AIService.isAnthropic(address) else { return nil }
+        return models.first?.id
+    }
+
+    /// Whether the custom model can be asked: an address, a key and a model,
+    /// which only Anthropic's own address does without.
+    public static func isFilledIn(address: String, model: String, key: String) -> Bool {
+        let needed: [String] = AIService.isAnthropic(address) ? [address, key] : [address, model, key]
+        return needed.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// A new key leaves no model to choose: none is named, and none has to be.
+    /// A kept name does not count, or its next key could go out by itself.
+    public static func keySettlesModel(address: String, model: String, key: String) -> Bool {
+        model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && isFilledIn(address: address, model: model, key: key)
     }
 
     private static func restoreKeyHost(_ before: String?, in defaults: UserDefaults) {
@@ -1307,7 +1327,7 @@ extension AIThrottle {
 /// and chapter covers share `judging`. Each takes as many connections to a
 /// service at once as its throttle may send (`AIThrottle`): left at the
 /// system's few, a service on plain HTTP/1.1 would have the rest wait
-/// unseen in the session.
+/// unseen in the session. None follows a redirect (`DirectSession`).
 enum AIConnection {
     static let organizingWait: Double = 120
     static let judgingWait: Double = 60
@@ -1329,6 +1349,6 @@ enum AIConnection {
         configuration.timeoutIntervalForRequest = silence
         configuration.timeoutIntervalForResource = whole
         configuration.httpMaximumConnectionsPerHost = connectionsPerService
-        return URLSession(configuration: configuration)
+        return DirectSession.session(configuration: configuration)
     }
 }

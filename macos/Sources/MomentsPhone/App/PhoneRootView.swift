@@ -118,6 +118,8 @@ private struct PhoneSessionView: View {
                     router.retryPending(in: session.shelf, dailyCirclesEnabled: session.daily.isDailyCirclesEnabled)
                     checkForNewPartnerActivity()
                     #if DEBUG
+                    session.offerDebugUnsentReply()
+                    NotificationRound.startIfAsked(session.container)
                     if !didOpenLaunchYearRecapPDF,
                        ProcessInfo.processInfo.arguments.contains("-MomentsPhoneYearRecapPDF"),
                        router.yearRecapPDFRequest == nil,
@@ -144,6 +146,9 @@ private struct PhoneSessionView: View {
                     checkForNewPartnerActivity()
                     session.daily.refresh()
                     session.publishShareInboxContext()
+                }
+                .onChange(of: session.store.dailyMomentRevision) { (_: Int, _: Int) in
+                    session.daily.refresh()
                 }
                 .onChange(of: session.status.sharedTripIDs) { (_: Set<String>, _: Set<String>) in
                     session.syncSharedChapterIDs()
@@ -189,6 +194,7 @@ private struct PhoneSessionView: View {
             )
             .presentationDetents([.fraction(0.75), .large])
         }
+        .unsentReplySheet(session) { momentsZoomPhotoRoute == nil }
         .onChange(of: storedPartnerName) { (_: String, _: String) in
             session.publishShareInboxContext()
         }
@@ -447,6 +453,8 @@ private struct PhoneSessionView: View {
                         .sheet(isPresented: $router.isShowingSettings) {
                             SettingsPage(partnerFace: session.people.partnerAvatarImage())
                         }
+                        // The photo covers the root view, which cannot present over it.
+                        .unsentReplySheet(session) { momentsZoomPhotoRoute != nil }
                         .environment(session.shelf)
                         .environment(session.status)
                         .environment(session.thumbnails)
@@ -515,7 +523,6 @@ private struct PhoneSessionView: View {
         PhoneDailyUndoRestorer.restore(
             restored: restored,
             shelf: session.shelf,
-            actions: session.actions,
             router: router
         )
     }
@@ -599,21 +606,21 @@ enum PhoneDailyUndoBannerAvatars {
     }
 }
 
-/// Restores a daily-sent draft into `WritingPage` when the person taps "Undo Send"
-/// within the 5-second countdown window, including local-only Recent photos whose
-/// `recentLocalDeck` was released when `WritingPage` dismissed.
+/// Opens the photo of a daily send again when the person taps "Undo Send"
+/// within the 5-second countdown, including local-only Recent photos whose
+/// `recentLocalDeck` was released when `WritingPage` dismissed. `WritingPage`
+/// gives the words back itself, untouched and with their recipients: words
+/// for a friend circle must not slip into a chapter the partner reads.
 enum PhoneDailyUndoRestorer {
     @MainActor
     @discardableResult
     static func restore(
         restored: DailySendDraft,
         shelf: ChapterShelf,
-        actions: PhoneActions,
         router: PhoneRouter
     ) -> Bool {
         guard let photoID = restored.photosLocalIdentifier, !photoID.isEmpty else { return false }
         if shelf.photo(id: photoID) != nil {
-            actions.restoreDraftForDailyUndo(restored.remarkText, for: photoID)
             let route = PhoneRoute.photo(photoID, memoryID: nil, opensForWriting: true)
             if router.rootPath.last != route {
                 router.rootPath.append(route)
@@ -621,8 +628,7 @@ enum PhoneDailyUndoRestorer {
             return true
         }
         if let deck = router.consumeRecentLocalDeckForUndo(draftID: restored.id) ?? router.recentLocalDeck,
-           let deckPhoto = deck.photo(for: photoID) {
-            deck.saveDraft(restored.remarkText, for: deckPhoto, actions: actions)
+           deck.photo(for: photoID) != nil {
             router.openRecentLocalPhoto(photoID, deck: deck, opensForWriting: true)
             return true
         }

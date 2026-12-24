@@ -18,6 +18,7 @@ import SQLite3
 ///     VoiceMemories/Own/     own voice memory recordings (APFS-cloned; never Cache/)
 ///     trip-corrections.jsonl the hand-correction log, when there is one
 ///     Moments Films/         tiny film JSON scripts & records only (never *.mp4/*.mov)
+///     Drawn Films/           the films the person's AI drew, as code (`DrawnFilmShelf`)
 ///     decisions.plist        choices still kept in user defaults
 ///     backup.json            written last: what kind, when, which schema
 ///
@@ -46,6 +47,8 @@ struct LibraryLocation: Sendable {
     /// (`SyncStateStore`). Never backed up; a restore keeps the settings and
     /// this device's ID and forgets how far syncing had got.
     var syncStateFolder: URL { folder.appending(path: "Sync", directoryHint: .isDirectory) }
+    /// Films the person's AI drew, code only; they travel with every backup.
+    var drawnFilmsFolder: URL { DrawnFilmShelf(library: folder).root }
     /// Parent directory holding `Own/` and `Cache/` voice audio buckets.
     var voiceMemoriesFolder: URL {
         folder.appending(path: VoiceCachePolicy.rootFolderName, directoryHint: .isDirectory)
@@ -288,6 +291,12 @@ enum LibraryBackup {
                     to: incoming.appending(path: filmMetadataFolderName, directoryHint: .isDirectory)
                 )
             }
+            // A film that cannot be read must not cost the library its backup.
+            do {
+                try DrawnFilmShelf.copyFilms(from: location.drawnFilmsFolder, to: DrawnFilmShelf(library: incoming).root)
+            } catch let error where !isDiskFull(error) {
+                MomentsLog.error(.backup, "backup-drawn-films-failed", error: error)
+            }
             let decisions = try PropertyListSerialization.data(fromPropertyList: LibraryDecisionKeys.snapshot(defaults), format: .binary, options: 0)
             try decisions.write(to: incoming.appending(path: decisionsFileName), options: .atomic)
             let counts = countRows(in: copiedStore)
@@ -495,10 +504,16 @@ enum LibraryBackup {
                 previous = LibraryDecisionKeys.snapshot(defaults)
                 LibraryDecisionKeys.apply(values, to: defaults, keys: keys)
             }
+            // The photos in the backup's Recently Deleted get their 30 days
+            // from now. Noted before the swap too, so a crash in between
+            // never opens the restored library without it.
+            let restoredBefore: Date? = RecentlyDeleted.libraryRestoredAt(defaults)
+            defaults.set(now, forKey: RecentlyDeleted.libraryRestoredAtKey)
             do {
                 try swapIn(staging: staging, location: location)
             } catch {
                 if let previous { LibraryDecisionKeys.apply(previous, to: defaults, keys: keys) }
+                defaults.set(restoredBefore, forKey: RecentlyDeleted.libraryRestoredAtKey)
                 throw error
             }
             // A new Mac has no correction log yet; an existing one keeps its
@@ -514,6 +529,12 @@ enum LibraryBackup {
             if let filmsFolder = location.filmsFolderURL,
                fileManager.fileExists(atPath: backupFilms.path) {
                 try? restoreMissingLightweightFilmMetadata(from: backupFilms, to: filmsFolder)
+            }
+            // The same for drawn films, each one whole.
+            do {
+                try DrawnFilmShelf.copyFilms(from: DrawnFilmShelf(library: backupFolder).root, to: location.drawnFilmsFolder)
+            } catch {
+                MomentsLog.error(.backup, "restore-drawn-films-failed", error: error)
             }
             // The backup itself is the copy from before any migration, so the
             // restored store needs no extra "before update" backup.
@@ -924,6 +945,7 @@ enum LibraryBackup {
            fileManager.fileExists(atPath: filmsFolder.path) {
             total += lightweightFilmMetadataSize(in: filmsFolder)
         }
+        total += DrawnFilmShelf.size(of: location.drawnFilmsFolder)
         if VoiceCachePolicy.shouldIncludeInLibraryBackup(bucket: .own),
            (try? validateContainedPath(location.ownVoiceMemoriesFolder, within: location.folder)) != nil,
            isDirectoryNotSymlink(at: location.ownVoiceMemoriesFolder) {

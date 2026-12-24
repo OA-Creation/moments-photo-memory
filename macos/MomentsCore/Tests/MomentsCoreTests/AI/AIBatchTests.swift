@@ -188,9 +188,12 @@ final class AIBatchTests: XCTestCase {
         }
         // Once the first is answered, eighteen out, and made ready ahead no
         // further than a service's most lanes.
-        await eventually("eighteen out, sixty-four made ready past the first") {
+        // A question counts as prepared before it reaches the line, so the
+        // line is waited for too.
+        await eventually("eighteen out, sixty-four made ready past the first, the rest in line") {
             let prepared = await desk.prepared.count
-            return service.out == 18 && prepared == AIBatch.mostAhead + 1
+            let line = await throttle.lanes(of: endpoint)?.line.count
+            return service.out == 18 && prepared == AIBatch.mostAhead + 1 && line == AIBatch.mostAhead - 18
         }
         let line = await throttle.lanes(of: endpoint)?.line.count
         XCTAssertEqual(line, AIBatch.mostAhead - 18)

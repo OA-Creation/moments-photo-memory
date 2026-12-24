@@ -142,6 +142,9 @@ extension AIFailure {
     static func kind(status: Int, words: ServiceErrorWords) -> Kind {
         let said = words.signs
         switch status {
+        case 300..<400:
+            // Sent on to another address, which `DirectSession` never follows.
+            return .cannotConnect
         case 401:
             // A gateway's spent key ("该令牌额度已用尽") and OpenAI's key without
             // the scope ("insufficient permissions") come as 401 too.

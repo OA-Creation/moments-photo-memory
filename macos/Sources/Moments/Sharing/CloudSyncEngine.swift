@@ -94,6 +94,7 @@ protocol TestFakeCloudSyncBackend: AnyObject, Sendable {
 actor CloudSyncEngine: CKSyncEngineDelegate {
     struct Status: Equatable, Sendable {
         var pendingCount = 0
+        var removalsSince: Date?
         var lastSync: Date?
         /// What the Sharing page says went wrong, in the app's own words;
         /// nil while syncing works (``SyncTroubleState``).
@@ -122,6 +123,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var needsUpdate = false
         /// This person's memories currently queued to upload, for unsent marks.
         var pendingMemoryIDs: Set<String> = []
+        var pendingCommentIDs: Set<String> = []
         /// True when this zone had no saved `CKSyncEngine` state on disk at start
         /// and has not completed its first fetch yet (read-only derived from
         /// `SyncStateStore.engineState(for:)`).
@@ -200,6 +202,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             didSet { if fetchBroughtShare { inboxGate?.invalidate() } }
         }
         var fetchedSinceStart = false
+        /// See ``noteReadSinceStart()``.
+        var wasReadSinceStart = false
         // A successful engine read supersedes a direct probe of this zone
         // even when it was empty and no record batch counter changed.
         var successfulReads: UInt64 = 0
@@ -225,6 +229,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var directReadGate = ZoneDirectReadGate()
         var troubles = SyncTroubleState()
         var status = Status()
+        var removals: SyncRemovalWait
         /// Cached trip IDs holding partner photos for push-only partner `.own`
         /// slots when `SyncScaleFlag` is enabled.
         var cachedPartnerOthersTrips: Set<String>?
@@ -294,6 +299,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 SyncDeviceRegistry(file: state.deviceListFile, deviceID: id, appVersion: appVersion)
             }
             coordinator.formats = formats
+            coordinator.readsBeforeRemoving = CloudSyncEngine.readsRemovals(kind, scope, isPhone: registration.phonePushOnly)
 
             let partnerTripsBox = PartnerTripsBox()
             let sharedCatchUpGate = SharedCatchUpGate()
@@ -383,6 +389,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.capsuleOpenedIDsRecordName = capsuleOpenedIDsRecordName
             self.state = state
             self.coordinator = coordinator
+            self.removals = SyncRemovalWait(queuedBefore: coordinator.pending)
             self.phonePushOnly = registration.phonePushOnly
             self.isPartner = registration.isPartner
             self.othersTripsProvider = registration.othersTripsProvider
@@ -792,6 +799,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 return spaceChecker?(space, key) ?? false
             }
             guard space == .shared else { continue }
+            slot.coordinator.ownZoneVersion = { key in own?.value?.state.base(for: key) }
             slot.coordinator.ownZoneDropped = { key in
                 if let own { return own.value?.hasDropped(key) == true }
                 return ownZoneDrops?.withLock { $0.contains(key) } ?? false
@@ -1253,31 +1261,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     static let defaultSendBatchLimit = 300
     static let minSendBatchLimit = 1
 
-    enum SendFailureDisposition: Equatable, Sendable {
-        case retry
-        case halveBatchAndRetry
-        case quotaExceeded
-        case refuse
-    }
-
-    /// Classifies a `CKError.Code` from a record save/delete failure into
-    /// retryable vs permanent refusal so transient transport/batch errors never
-    /// silently drop local edits from `SyncPendingQueue`.
-    nonisolated static func sendFailureDisposition(for code: CKError.Code) -> SendFailureDisposition {
-        switch code {
-        case .networkFailure, .networkUnavailable, .serviceUnavailable, .requestRateLimited,
-             .zoneBusy, .notAuthenticated, .accountTemporarilyUnavailable, .operationCancelled,
-             .serverResponseLost, .batchRequestFailed, .assetFileModified:
-            return .retry
-        case .limitExceeded:
-            return .halveBatchAndRetry
-        case .quotaExceeded:
-            return .quotaExceeded
-        default:
-            return .refuse
-        }
-    }
-
     func setStorageRetryHandler(_ handler: @escaping @Sendable () -> Void) {
         onStorageRetry = handler
     }
@@ -1369,50 +1352,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    /// Whether a fetched change is this zone's share record. Its
-    /// participants change when the partner joins or leaves.
-    static func isShare(recordType: CKRecord.RecordType, zoneID: CKRecordZone.ID, of ours: CKRecordZone.ID) -> Bool {
-        recordType == CKRecord.SystemType.share && zoneID == ours
-    }
-
-    /// Computes the `CKSyncEngine.FetchChangesOptions.Scope` for a fetch pass,
-    /// always excluding `excludedZoneIDs` (such as `moments-own-previews`).
-    static func fetchChangesScope(
-        requested: CKSyncEngine.FetchChangesOptions.Scope,
-        excludedZoneIDs: Set<CKRecordZone.ID>
-    ) -> CKSyncEngine.FetchChangesOptions.Scope {
-        guard !excludedZoneIDs.isEmpty else { return requested }
-        switch requested {
-        case .all:
-            return .allExcluding(Array(excludedZoneIDs))
-        case .allExcluding(let existing):
-            return .allExcluding(Array(Set(existing).union(excludedZoneIDs)))
-        case .zoneIDs(let ids):
-            return .zoneIDs(ids.filter { !excludedZoneIDs.contains($0) })
-        @unknown default:
-            return .allExcluding(Array(excludedZoneIDs))
-        }
-    }
-
-    /// Mac's test for a record the shared zone dropped while the own zone
-    /// still holds it: a link on a photo (a tag on it, its row in a chapter)
-    /// whose photo (and chapter) the shared zone still holds was deleted by
-    /// someone; anything else may only have left the shared zone.
-    nonisolated static func linkWasDeleted(_ record: SyncRecord, zoneHolds: (SyncRecordKey) -> Bool) -> Bool {
-        func holds(_ type: SyncRecordType, _ field: String) -> Bool {
-            guard let id = record.fields[field]?.stringValue else { return false }
-            return zoneHolds(SyncRecordKey(type, id))
-        }
-        switch record.type {
-        case .mediaTag:
-            return holds(.mediaItem, "mediaID")
-        case .userGroupItem:
-            return holds(.mediaItem, "mediaID") && holds(.userGroup, "groupID")
-        default:
-            return false
-        }
-    }
-
     /// Records whether the owner asked iCloud to delete `zoneID`'s zone and is
     /// waiting for the answer, so a lost response never recreates it.
     func setZonePendingDeletion(_ pending: Bool, zoneID: CKRecordZone.ID) throws {
@@ -1426,34 +1365,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func setZonePendingDeletion(_ pending: Bool, space: SyncSpace = .shared) throws {
         guard let slot = slot(space: space) else { return }
         try slot.state.setZonePendingDeletion(pending)
-    }
-
-    /// Whether `start()` should queue a save of a zone. Only on the private
-    /// database, only when there is no saved engine state yet, never on a
-    /// push-only iPhone, and never while a deletion of the zone is pending.
-    static func shouldQueueZoneSave(
-        scope: SyncDatabaseScope,
-        hasSavedEngineState: Bool,
-        zonePendingDeletion: Bool,
-        phonePushOnly: Bool = false
-    ) -> Bool {
-        !phonePushOnly && scope == .privateDatabase && !hasSavedEngineState && !zonePendingDeletion
-    }
-
-    /// Q5 A: creates `moments-own` on `.zoneNotFound` for explicit non-partner
-    /// `phonePushOnly` `pendingSaves` only.
-    static func shouldCreateOwnZoneOnZoneNotFound(
-        scope: SyncDatabaseScope,
-        phonePushOnly: Bool,
-        hasSavedBases: Bool,
-        zonePendingDeletion: Bool,
-        hasPendingSaves: Bool,
-        isPartner: Bool = false
-    ) -> Bool {
-        scope == .privateDatabase
-            && !hasSavedBases
-            && !zonePendingDeletion
-            && (!phonePushOnly || (!isPartner && hasPendingSaves))
     }
 
     private func canCreatePhoneOwnZoneOnDemand(for slot: ZoneSlot) -> Bool {
@@ -1933,6 +1844,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         sharedSlot.coordinator.zoneIsComplete = false
         writer.ownerRemovalScope = provider
         writer.refreshRemovals()
+        // The engine may fetch or read before the first catch-up.
+        if !sharedSlot.coordinator.authorizedZoneRemovals.isEmpty, let records = try? store.allRecordsWithoutPreviews() {
+            writer.noteWordsWrittenBefore(localRecords: records)
+        }
     }
 
     /// Owner-only iPhone explicit removal of chosen trips from `moments-shared` ONLY.
@@ -3097,6 +3012,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // fetch never tricks a fresh Mac into pruning own previews.
             let zoneFetched = !slot.zoneFetchFailed && (slot.engineReadTheZone || slot.fetchedSinceStart)
             slot.coordinator.zoneIsComplete = zoneFetched
+            _ = slot.noteReadSinceStart()
             if zoneFetched {
                 // Only a zone the engine read in this fetch is known to exist.
                 // `fetchedSinceStart` alone says nothing about now: the zone
@@ -4458,11 +4374,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func finishIncrementalRead(for slot: ZoneSlot, applied: Bool, pages: Int) {
         slot.coordinator.zoneIsComplete = true
         zoneReadToTheEnd(for: slot, fromStart: false)
+        let isFirstRead: Bool = slot.noteReadSinceStart()
         slot.troubles.ended(.fetch)
         if applied || slot.coordinator.waitedForWholeZone {
             if applied { MomentsLog.notice(.sharing, "direct-read-applied", count: pages) }
             fetchFinished(for: slot)
             slot.status.lastSync = .now
+            publish(slot: slot)
+        } else if isFirstRead {
             publish(slot: slot)
         }
         publishIfTroubleChanged()
@@ -4733,8 +4652,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let formatsComplete = drainedAllPages && missing == 0
         let zoneListingComplete = formatsComplete && libraryMissing == 0 && !libraryOwesASave && slot.formats?.needsUpdate != true
         var clearedInitialFetch = false
+        var isFirstRead = false
         if zoneListingComplete {
             slot.coordinator.zoneIsComplete = true
+            isFirstRead = slot.noteReadSinceStart()
             if slot.status.isInitialFetch {
                 finishInitialFetchIfNeeded(for: slot)
                 clearedInitialFetch = true
@@ -4757,7 +4678,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if libraryMissing > 0 {
             MomentsLog.notice(.sharing, "direct-read-library-records-missing", count: libraryMissing)
         }
-        if clearedInitialFetch {
+        if clearedInitialFetch || isFirstRead {
             publish(slot: slot)
         }
         if slot.formats?.needsUpdate != true {
@@ -5336,6 +5257,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private var labBusy = false
+    var labLastFailure: String?
 
     func labPretendBusy(_ busy: Bool) {
         labBusy = busy
@@ -5442,6 +5364,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func testFinishEmptyIncrementalRead() {
         if let sharedSlot { finishIncrementalRead(for: sharedSlot, applied: false, pages: 0) }
+    }
+    func testFinishEmptyIncrementalRead(forZoneID id: CKRecordZone.ID) {
+        if let slot = slotsByZoneID[id] { finishIncrementalRead(for: slot, applied: false, pages: 0) }
     }
 
     func testAcknowledgePhoneSaves(_ records: [CKRecord]) async {
@@ -5724,6 +5649,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// `.zoneNotFound` or `.userDeletedZone` send failure for `zoneID`.
     func testSimulateZoneNotFound(_ code: CKError.Code, forZoneID zoneID: CKRecordZone.ID) async {
         guard let slot = slotsByZoneID[zoneID] else { return }
+        // As a real failed send does: a read already under way no longer counts.
+        sentBatches += 1
         var handledOwnZoneDeletion = false
         await handleZoneNotFound(
             in: slot,
@@ -6162,6 +6089,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.announcesArrivals = canAnnounceSlot(slot) && slotHadState && !slot.status.catchingUp
             slot.coordinator.zoneIsComplete = false
             slot.fetchedSinceStart = false
+            slot.wasReadSinceStart = false
             slot.zoneSavedByEngine = false
             slot.ownZoneMissingRemotely = false
             slot.didEndShare = false
@@ -6439,6 +6367,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let targets = targetSlot.map { [$0] } ?? slots
         let pendingCount = targets.reduce(0) { $0 + $1.coordinator.pending.count }
         MomentsLog.error(.sharing, "sync-failed", error: error, count: pendingCount, file: file, line: line)
+        #if DEBUG
+        labNoteFailure(error)
+        #endif
         if let trouble = SyncTrouble.of(error) {
             let code = DiagnosticSanitizer.errorChain(of: error)
             let message = DiagnosticSanitizer.errorMessages(of: error)
@@ -6537,9 +6468,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func publish(slot: ZoneSlot) {
         slot.status.pendingCount = slot.coordinator.pending.count
+        noteRemovals(slot)
         slot.status.pendingMemoryIDs = Set(
             slot.coordinator.pending.keys(for: .save).filter { $0.type == .memory }.map(\.id)
         )
+        slot.status.pendingCommentIDs = pendingIDs(.comment, in: slot)
         slot.status.trouble = slot.troubles.shown
         slot.status.lastErrorCode = errorCodeShown(for: slot)
         slot.status.lastErrorMessage = errorMessageShown(for: slot)

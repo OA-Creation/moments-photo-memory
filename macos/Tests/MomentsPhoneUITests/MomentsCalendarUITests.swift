@@ -47,6 +47,46 @@ final class MomentsCalendarUITests: PhoneUITestCase {
         _ = expect("moments.select.enter", "Select button did not return in Grid mode")
     }
 
+    /// The month and the year zoom into each other, and only one of them is
+    /// left afterwards, whichever way it went and however often it turned.
+    func testMonthAndYearZoomLeavesOnePage() {
+        for reduceMotion in [false, true] {
+            launch(more: reduceMotion ? ["-MomentsUITestReduceMotion"] : [])
+            XCTAssertTrue(openTab("tab.moments"), "Moments tab is missing")
+            expect("moments.browseMode", "Grid | Calendar switch is missing").buttons.element(boundBy: 1).tap()
+            // Where the title stands while nothing has scrolled. It is never
+            // hittable: the navigation bar's own frame reaches over it.
+            _ = expect("moments.calendar.month.grid", "The month is missing")
+            settle(0.8)
+            let titleTop: CGFloat = expect("moments.calendar.month.title", "Month title is missing").frame.minY
+
+            for _ in 0..<3 {
+                expect("moments.calendar.year.open", "Through the Year button is missing").tap()
+                expect("moments.calendar.year.back", "Back button is missing").tap()
+            }
+            _ = expect("moments.calendar.month.grid", "The month did not come back")
+            XCTAssertNil(find("moments.calendar.year.title", timeout: 1), "The year stayed behind the month")
+
+            // A month of the year without photos opens like any other.
+            expect("moments.calendar.year.open", "Through the Year button is missing").tap()
+            _ = expect("moments.calendar.year.title", "The year did not open")
+            settle(0.6)
+            XCTAssertNil(find("moments.calendar.month.title", timeout: 1), "The month stayed over the year")
+            app.swipeUp()
+            expect("moments.calendar.year.month.12", "December card missing").tap()
+            _ = expect("moments.calendar.month.grid", "December did not open")
+            settle(0.8)
+            let title: CGRect = expect("moments.calendar.month.title", "Month title is missing").frame
+            XCTAssertEqual(title.minY, titleTop, accuracy: 2, "The month opened scrolled past its title")
+            XCTAssertTrue(expect("moments.browseMode", "Grid | Calendar switch is missing").isHittable, "The switch beside the title is covered")
+            let yearOpen = expect("moments.calendar.year.open", "Through the Year button is missing")
+            XCTAssertTrue(yearOpen.isHittable, "The month that grew takes no tap")
+            yearOpen.tap()
+            _ = expect("moments.calendar.year.title", "A tap in the month that grew did nothing")
+            app.terminate()
+        }
+    }
+
     func testMomentsCalendarRespectsActiveFilter() {
         launch()
         XCTAssertTrue(openTab("tab.moments"), "Moments tab is missing")
