@@ -2926,14 +2926,8 @@ struct WritingPage: View {
     /// sideways drags to the pager and leading-edge swipes to back navigation.
     private func verticalDismissGesture(containerSize: CGSize) -> PhotoDismissPanGesture {
         PhotoDismissPanGesture(
-            canBegin: { (start: CGPoint, translation: CGSize, touchCount: Int, hasActiveTextInput: Bool) -> Bool in
-                #if DEBUG
-                PhotoPullLog.shared?.blocks(
-                    multiTouch: hasMultipleActiveTouches, zoomed: isPhotoCurrentlyZoomed,
-                    pinching: isPhotoCurrentlyPinching, sheet: hasPresentedModalSheet
-                )
-                #endif
-                return PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+            canBegin: { (start: CGPoint, translation: CGSize, velocity: CGSize, touchCount: Int, hasActiveTextInput: Bool) -> Bool in
+                PhotoZoomDismissPolicy.shouldBeginFallbackPan(
                     touchCount: touchCount,
                     hasMultipleTouches: hasMultipleActiveTouches,
                     isZoomed: isPhotoCurrentlyZoomed,
@@ -2945,6 +2939,8 @@ struct WritingPage: View {
                     viewportWidth: Double(containerSize.width),
                     translationX: Double(translation.width),
                     translationY: Double(translation.height),
+                    velocityX: Double(velocity.width),
+                    velocityY: Double(velocity.height),
                     isRightToLeft: layoutDirection == .rightToLeft,
                     leadingEdgeBand: Double(PhoneInteractivePopPolicy.leadingEdgeBand)
                 )
@@ -2968,9 +2964,6 @@ struct WritingPage: View {
                 isDraggingVertically = false
                 crossedCloseThreshold = false
                 guard !isFallbackDismissBlocked, wasDragging || dragTranslationY != 0 else {
-                    #if DEBUG
-                    PhotoPullLog.shared?.ended(closes: false, wasDragging: wasDragging, cancelled: cancelled)
-                    #endif
                     if dragTranslationY != 0 {
                         withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
                             dragTranslationY = 0
@@ -2980,12 +2973,8 @@ struct WritingPage: View {
                 }
 
                 let down = Double(PhotoDismissDrag.clampedTranslationY(Double(translation.height)))
-                let closes: Bool = !cancelled && wasDragging
-                    && PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: Double(velocity.height))
-                #if DEBUG
-                PhotoPullLog.shared?.ended(closes: closes, wasDragging: wasDragging, cancelled: cancelled)
-                #endif
-                if closes {
+                if !cancelled, wasDragging,
+                   PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: Double(velocity.height)) {
                     isDismissing = true
                     videoController.stop()
                     livePhotoLoader.stop()
