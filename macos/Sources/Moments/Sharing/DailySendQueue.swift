@@ -470,6 +470,15 @@ final class DailySendQueue {
         persistUnsentCountdownStore()
     }
 
+    /// Keeps an undone draft like an interrupted one, so its words and
+    /// recipients come back to the writing box and survive quitting.
+    func keepUndone(_ draft: DailySendDraft) {
+        guard !draft.remarkText.isEmpty else { return }
+        draftsByID[draft.id] = draft
+        upsertItem(DailySendItem(draft: draft, status: .unsent))
+        persistUnsentCountdownStore()
+    }
+
     /// Forgets drafts whose words the person sent again, kept or cleared.
     func discardUndelivered(draftIDs: Set<String>) {
         let gone = Set(undeliveredItems.map(\.id)).intersection(draftIDs)

@@ -627,7 +627,10 @@ private struct MacRecentContentView: View {
         }
         .scrollIndicators(.automatic)
         .background(Paper.canvas)
+        // The page has its own large title. The window keeps its name for the
+        // Window menu and VoiceOver; only the title bar stops repeating it.
         .navigationTitle(String(localized: "Recent"))
+        .toolbar(removing: .title)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("recent.page")
         #if DEBUG

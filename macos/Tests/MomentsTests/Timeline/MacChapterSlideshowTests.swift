@@ -96,6 +96,33 @@ final class MacChapterSlideshowTests: XCTestCase {
         XCTAssertFalse(model.lightsOut)
     }
 
+    func testATurnRemembersItsWayAndWhereTheSlowZoomStood() throws {
+        let (candidates, entries) = makeCandidates(count: 6)
+        let (player, _) = makeSilentPlayer()
+        let start = Date(timeIntervalSince1970: 1_000)
+        let model = MacChapterSlideshowModel(
+            chapterTitle: "Weekend", dateSpan: nil, dayCount: 2, isTogether: false, myName: "Me", partnerName: "Partner",
+            candidates: candidates, entriesByID: entries, memoryCount: 2, endQuote: nil, endPreviewIDs: ["photo-0"],
+            reduceMotion: false, audioPlayer: player, now: start
+        )
+        let dwell: TimeInterval = try XCTUnwrap(model.currentSlide).dwellDuration
+        model.togglePlayPause(now: start.addingTimeInterval(dwell / 2))
+        model.nextSlide(now: start.addingTimeInterval(dwell * 3))
+        XCTAssertFalse(model.turn.goesBack)
+        XCTAssertEqual(model.turn.leftAt, 0.5, accuracy: 0.001, "a paused photo stands still")
+        XCTAssertEqual(model.turn.leftNumber, 1)
+        XCTAssertEqual(model.turn.leftCount, model.slides.count)
+        model.previousSlide(now: start.addingTimeInterval(dwell * 4))
+        XCTAssertTrue(model.turn.goesBack)
+        XCTAssertEqual(model.turn.leftNumber, 2)
+
+        // Another selection: the one leaving keeps the number it had in the old one.
+        model.setScope(.all, now: start)
+        let count = model.slides.count
+        model.setScope(.highlights, now: start)
+        XCTAssertEqual(model.turn.leftCount, count)
+    }
+
     func testReduceMotionUsesCrossfadeOnlyTransitionStyle() {
         let (candidates, entries) = makeCandidates(count: 6)
         let (player, _) = makeSilentPlayer()

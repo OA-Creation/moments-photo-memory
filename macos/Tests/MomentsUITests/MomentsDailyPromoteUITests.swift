@@ -48,7 +48,7 @@ final class MomentsDailyPromoteUITests: XCTestCase {
         let app = launchApp()
 
         // 1. Click "+ Keep in Chapter" on own daily moment to open the warm-paper sheet.
-        let promoteButton = find(app, "recent.daily.promote.demo-daily-own-1")
+        let promoteButton = app.scrollRecent(to: "recent.daily.promote.demo-daily-own-1")
         XCTAssertTrue(promoteButton.exists, "Own daily moment should show + Keep in Chapter button")
         promoteButton.click()
 

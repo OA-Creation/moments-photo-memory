@@ -450,17 +450,25 @@ private struct DailyInlineReplyComposer: View {
     let momentID: String
     let onSend: (String) -> Bool
 
-    @State private var replyDraft = ""
+    @State private var replyDraft: String
+    @State private var keeper: DailyReplyDraftKeeper
+
+    init(momentID: String, store: any DecisionStore = LibraryDecisions.shared, onSend: @escaping (String) -> Bool) {
+        self.momentID = momentID
+        self.onSend = onSend
+        _replyDraft = State(initialValue: DailyReplyDraftKeeper.words(for: momentID, in: store))
+        _keeper = State(initialValue: DailyReplyDraftKeeper(store: store, momentID: momentID))
+    }
 
     var body: some View {
         let canSend = !replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         HStack(spacing: 8) {
             TextField(String(localized: "Write a reply…", table: "Recent"), text: $replyDraft, axis: .vertical)
                 .lineLimit(1...3).textFieldStyle(.paper).submitLabel(.send)
-                .onSubmit { if canSend, onSend(replyDraft) { replyDraft = "" } }
+                .onSubmit { if canSend { send() } }
                 .accessibilityIdentifier("daily.reply.field.\(momentID)")
             Button {
-                if canSend, onSend(replyDraft) { replyDraft = "" }
+                if canSend { send() }
             } label: {
                 Text("Send").font(.footnote.weight(.semibold)).foregroundStyle(.white)
                     .padding(.horizontal, 12).frame(minHeight: PhoneMetrics.chip)
@@ -468,6 +476,13 @@ private struct DailyInlineReplyComposer: View {
             }
             .buttonStyle(.plain).disabled(!canSend).accessibilityIdentifier("daily.reply.send.\(momentID)")
         }
+        .keepingDailyReply(replyDraft, with: keeper)
         .accessibilityElement(children: .contain).accessibilityIdentifier("daily.reply.composer.\(momentID)")
+    }
+
+    private func send() {
+        guard onSend(replyDraft) else { return }
+        keeper.finish(sent: replyDraft)
+        replyDraft = ""
     }
 }

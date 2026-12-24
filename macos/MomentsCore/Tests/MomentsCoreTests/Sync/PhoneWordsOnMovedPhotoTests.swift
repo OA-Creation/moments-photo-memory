@@ -118,6 +118,79 @@ final class PhoneWordsOnMovedPhotoTests: XCTestCase {
         }
     }
 
+    /// Saving on the iPhone without sending to Daily still syncs the words:
+    /// in a shared chapter the other person reads them, in a private one they
+    /// do not. What the page calls it (`WordsAudience`) must agree.
+    func testWordsSavedWithoutSendingReachTheOtherPersonOnlyInASharedChapter() throws {
+        for inviter in [true, false] {
+            for (chapter, reaches) in [("open", true), ("secret", false)] {
+                let couple = try Couple(inviter: inviter)
+                if chapter == "secret" { couple.movePhoto(to: chapter, at: 100) }
+                couple.settle()
+                couple.phone.phoneWrite(F.memory("saved-only", media: "photo", text: "saved, not sent", at: 110))
+                couple.settle()
+                for device in [couple.othersMac, couple.othersPhone] {
+                    XCTAssertEqual(device.text(of: "saved-only") != nil, reaches, "inviter \(inviter), \(chapter)")
+                }
+                let audience = WordsAudience.resolve(
+                    account: .signedIn, sharing: .joined, isShareStateSettled: true,
+                    sharedChapterIDs: ["open"], zoneChapterIDs: ["open"], chapterID: chapter
+                )
+                XCTAssertEqual(audience, reaches ? .bothOfUs : .onlyMe)
+            }
+        }
+    }
+
+    /// The inviter stops sharing a chapter that also holds the invited
+    /// person's photo. Until that person's Mac takes the photo out, words
+    /// written on it on the inviter's phone still reach them.
+    func testWordsOnTheOtherPersonsPhotoInAChapterNoLongerSharedAreNotPrivate() throws {
+        let zone = InMemorySyncServer(), mine = InMemorySyncServer(), others = InMemorySyncServer()
+        let mac = try ModelDevice(kind: .mac, isOwner: true, sharedZone: zone, ownZone: mine, records: [F.trip("open"), F.trip("other")])
+        let phone = try ModelDevice(kind: .phone, isOwner: true, sharedZone: zone, ownZone: mine)
+        let othersMac = try ModelDevice(kind: .mac, isOwner: false, sharedZone: zone, ownZone: others)
+        let othersPhone = try ModelDevice(kind: .phone, isOwner: false, sharedZone: zone, ownZone: others)
+        mac.sharedTrips = ["open", "other"]
+        mac.macSync()
+        othersMac.macSync()
+        othersMac.macEdit(F.media("theirs", trip: "open"))
+        othersMac.macSync()
+        mac.macSync()
+        mac.sharedTrips = ["other"]
+        mac.macSync()
+        phone.phoneSync()
+        XCTAssertFalse(phone.shared.coordinator.isInZone(SyncRecordKey(.trip, "open")))
+        XCTAssertTrue(phone.has(.mediaItem, "theirs"))
+
+        phone.phoneWrite(F.memory("words", media: "theirs", text: "saved, not sent", at: 300))
+        phone.phoneSync()
+        othersPhone.phoneSync()
+        XCTAssertEqual(othersPhone.text(of: "words"), "saved, not sent")
+        XCTAssertEqual(WordsAudience.resolve(
+            account: .signedIn, sharing: .joined, isShareStateSettled: true, sharedChapterIDs: ["other"],
+            zoneChapterIDs: ["other"], chapterID: "open", isOnOtherPersonsPhoto: true
+        ), .bothOfUs)
+    }
+
+    /// The invited person joined on their Mac; their phone has not read the
+    /// share. Their photo names a chapter the phone does not have, and words
+    /// written on it there reach the inviter through the own zone and the Mac.
+    func testWordsOnAPhotoInAChapterThePhoneDoesNotHaveReachTheInviter() throws {
+        let couple = try Couple(inviter: false)
+        let phone = try ModelDevice(kind: .phone, isOwner: false, sharedZone: InMemorySyncServer(), ownZone: couple.mac.own.driver.server)
+        phone.fetch(phone.own)
+        XCTAssertEqual(phone.local.record(for: SyncRecordKey(.mediaItem, "photo"))?.string("tripID"), "open")
+        XCTAssertFalse(phone.has(.trip, "open"))
+        phone.phoneWrite(F.memory("words", media: "photo", text: "saved, not sent", at: 400))
+        phone.own.driver.send()
+        couple.settle()
+        XCTAssertEqual(couple.othersPhone.text(of: "words"), "saved, not sent")
+        XCTAssertEqual(WordsAudience.resolve(
+            account: .signedIn, sharing: .none, isShareStateSettled: true, sharedChapterIDs: [],
+            zoneChapterIDs: [], chapterID: "open", isPhotoUnplaced: true, isChapterMissing: true
+        ), .unsure)
+    }
+
     func testTheInvitersPhoneKeepsWordsOnAPhotoTheirMacMadePrivate() throws {
         try checkWordsStayPrivateUntilThePhotoIsSharedAgain(inviter: true)
     }

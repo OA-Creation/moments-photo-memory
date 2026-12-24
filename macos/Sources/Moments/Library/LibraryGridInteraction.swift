@@ -285,7 +285,11 @@ private struct LibraryGridInteraction: ViewModifier {
             from: selection.focusedItemID,
             mapped,
             sections: state.gridSections,
-            columns: state.gridColumns
+            columns: state.gridColumns,
+            lead: state.gridLead.flatMap { lead in
+                let section = state.pinchSnapshot?.sections.first { $0.id == lead.sectionID }
+                return section?.itemIDs.first.map { (firstID: $0, blanks: lead.blanks) }
+            }
         ) else { return }
         selection.select(next)
         selection.anchorItemID = next

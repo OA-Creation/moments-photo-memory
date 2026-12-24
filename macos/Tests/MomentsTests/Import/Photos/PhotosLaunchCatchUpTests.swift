@@ -548,6 +548,141 @@ final class PhotosLaunchCatchUpTests: XCTestCase {
         XCTAssertEqual(items.first?.captureDate, date)
     }
 
+    // MARK: - A large part of the library gone at once
+
+    /// As when iCloud Photos is turned off and its photos leave the Mac:
+    /// marked, not sent to Recently Deleted, however Photos cuts it up, and
+    /// also when Moments starts again in between.
+    func testLosingALargePartOfTheLibraryOnlyMarksThePhotos() throws {
+        forgetUnusualLoss()
+        let container = try libraryOfPhotos(100)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        // The first steps look like tidying up.
+        XCTAssertEqual(try PhotosLibraryStore.followDeletions(localIdentifiers: photoIDs(0..<30), in: container, now: now).count, 30)
+        // Each call opens the store afresh, as after a restart.
+        XCTAssertEqual(try PhotosLibraryStore.followDeletions(localIdentifiers: photoIDs(30..<60), in: container, now: now.addingTimeInterval(3600)), [])
+        // And the small last step, after the limits were reached.
+        XCTAssertEqual(try PhotosLibraryStore.followDeletions(localIdentifiers: photoIDs(60..<62), in: container, now: now.addingTimeInterval(7200)), [])
+
+        let items = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(items.count, 100)
+        XCTAssertTrue(items.allSatisfy { (item: MediaItem) -> Bool in item.deletedAt == nil })
+        XCTAssertEqual(items.filter { (item: MediaItem) -> Bool in item.photosAssetMissing == true }.count, 62)
+        XCTAssertTrue(PhotosDeletedWithPhotos.identifiers().isDisjoint(with: photoIDs(0..<62)))
+    }
+
+    /// A photo deleted now and then after a loss does not keep Moments from
+    /// following deletions for good.
+    func testFollowingStartsAgainADayAfterTheLoss() throws {
+        forgetUnusualLoss()
+        let container = try libraryOfPhotos(100)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(try PhotosLibraryStore.followDeletions(localIdentifiers: photoIDs(0..<60), in: container, now: now), [])
+        XCTAssertEqual(try PhotosLibraryStore.followDeletions(localIdentifiers: photoIDs(60..<61), in: container, now: now.addingTimeInterval(20 * 3600)), [])
+        XCTAssertEqual(
+            try PhotosLibraryStore.followDeletions(localIdentifiers: photoIDs(61..<62), in: container, now: now.addingTimeInterval(25 * 3600)),
+            photoIDs(61..<62)
+        )
+    }
+
+    func testTidyingUpIsStillFollowed() throws {
+        forgetUnusualLoss()
+        let container = try libraryOfPhotos(100)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(try PhotosLibraryStore.followDeletions(localIdentifiers: photoIDs(0..<30), in: container, now: now).count, 30)
+        // Two days later: a new count.
+        XCTAssertEqual(try PhotosLibraryStore.followDeletions(localIdentifiers: photoIDs(30..<60), in: container, now: now.addingTimeInterval(48 * 3600)).count, 30)
+    }
+
+    /// Turned on again, iCloud Photos can bring the photos back under new
+    /// local identifiers: the photo already here takes the new one.
+    func testAPhotoThatReturnsUnderANewIdentifierIsTheOneAlreadyHere() async throws {
+        forgetUnusualLoss()
+        let defaults = try makeDefaults()
+        defaults.set(true, forKey: PhotosImportController.automaticDefaultsKey)
+        let source = LaunchPhotosSource(assets: [
+            asset("old-marked", album: nil, cloud: "cloud-marked"),
+            asset("old-followed", album: nil, offset: 60, cloud: "cloud-followed")
+        ])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+        let context = ModelContext(container)
+        let before = try context.fetch(FetchDescriptor<MediaItem>())
+        let marked = try XCTUnwrap(before.first { (item: MediaItem) -> Bool in item.photosLocalIdentifier == "old-marked" })
+        let markedID = marked.id
+        let tripID = marked.trip?.id
+        context.insert(Memory(text: "Synthetic words", authorAccountID: MomentsAccount.localID, mediaItem: marked))
+        try context.save()
+        _ = try PhotosLibraryStore.followDeletions(localIdentifiers: ["old-marked", "old-followed"], in: container)
+
+        source.assets = [
+            asset("new-marked", album: nil, cloud: "cloud-marked"),
+            asset("new-followed", album: nil, offset: 60, cloud: "cloud-followed")
+        ]
+        source.historyResult = PhotosHistory(batches: [PhotosChangeBatch(inserted: ["new-marked", "new-followed"])], token: token("t2"))
+        let relaunched = makeController(source, defaults: defaults, container: container, timing: .immediate)
+        await relaunched.catchUpAtLaunch()
+        try await wait(relaunched) { $0.isAutomaticImport && $0.state == .finished }
+
+        let after = try ModelContext(container).fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(after.count, 2, "No second copy of a photo that returned")
+        XCTAssertEqual(Set(after.compactMap(\.photosLocalIdentifier)), ["new-marked", "new-followed"])
+        XCTAssertTrue(after.allSatisfy { (item: MediaItem) -> Bool in item.deletedAt == nil && item.photosAssetMissing != true })
+        let returned = try XCTUnwrap(after.first { (item: MediaItem) -> Bool in item.id == markedID })
+        XCTAssertEqual(returned.photosLocalIdentifier, "new-marked")
+        XCTAssertEqual(returned.memories.map(\.text), ["Synthetic words"])
+        XCTAssertEqual(returned.trip?.id, tripID)
+    }
+
+    /// Without iCloud Photos an asset has no iCloud identifier to read:
+    /// following an edit then keeps the one already known.
+    func testFollowingAnEditKeepsTheKnownCloudIdentifier() async throws {
+        let defaults = try makeDefaults()
+        defaults.set(true, forKey: PhotosImportController.automaticDefaultsKey)
+        let source = LaunchPhotosSource(assets: [asset("synthetic-cloud-kept", album: nil, cloud: "cloud-kept")])
+        source.token = token("t1")
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let first = makeController(source, defaults: defaults, container: container, timing: .immediate)
+        first.start(selection: .all)
+        try await wait(first) { $0.state == .finished }
+
+        source.assets = [asset("synthetic-cloud-kept", album: nil, offset: 3 * 86_400)]
+        source.token = token("t2")
+        source.historyResult = PhotosHistory(batches: [PhotosChangeBatch(updated: ["synthetic-cloud-kept"])], token: token("t2"))
+        let relaunched = makeController(source, defaults: defaults, container: container, timing: .immediate)
+        await relaunched.catchUpAtLaunch()
+        try await wait(relaunched) { $0.editRounds == 1 }
+
+        let item = try XCTUnwrap(ModelContext(container).fetch(FetchDescriptor<MediaItem>()).first)
+        XCTAssertEqual(item.captureDate, date.addingTimeInterval(3 * 86_400))
+        XCTAssertEqual(item.photosCloudIdentifier, "cloud-kept")
+    }
+
+    private func photoIDs(_ range: Range<Int>) -> [String] { range.map { "synthetic-loss-\($0)" } }
+
+    private func libraryOfPhotos(_ count: Int) throws -> ModelContainer {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        for id in photoIDs(0..<count) {
+            context.insert(MediaItem(id: id, captureDate: date, kind: .photo, source: .photos, photosLocalIdentifier: id, photosAssetMissing: false))
+        }
+        try context.save()
+        return container
+    }
+
+    /// The decisions are shared by the test process.
+    private func forgetUnusualLoss() {
+        let forget: @Sendable () -> Void = {
+            LibraryDecisions.shared.removeObject(forKey: PhotosUnusualLoss.key)
+            LibraryDecisions.shared.removeObject(forKey: PhotosDeletedWithPhotos.key)
+        }
+        forget()
+        addTeardownBlock(forget)
+    }
+
     // MARK: - Helpers
 
     private static let tokenKey = "Moments.photosImport.changeToken"

@@ -28,13 +28,15 @@ struct PhoneSlideshowSettingsHandoff {
 /// Top-right cover glass button that launches the instant local chapter slideshow.
 struct PhoneChapterSlideshowButton: View {
     let isCollapsed: Bool
+    /// Drops the word where the bar has no room for it.
+    var iconOnly: Bool = false
     let action: () -> Void
     var body: some View {
         PhoneGlassButton(
             String(localized: "Slideshow", table: "Review"),
             symbol: "play.fill",
             glass: isCollapsed ? .regular : .prominent,
-            iconOnly: isCollapsed,
+            iconOnly: isCollapsed || iconOnly,
             action: action
         )
         .accessibilityIdentifier("chapter.slideshow")
@@ -51,6 +53,7 @@ struct PhoneSlideshowEntry: Identifiable, Equatable, Sendable {
     let partnerMemoryID: String?
     let focus: CoverFocus?
     var hasMaskedPartnerMemory: Bool = false
+    var hasWords: Bool { ownCaption != nil || partnerCaption != nil || hasMaskedPartnerMemory }
 }
 
 /// Testable playback state and audio controller for the iPhone portrait chapter slideshow.
@@ -78,6 +81,7 @@ final class PhoneChapterSlideshowModel: Identifiable {
     private let allPlan: ChapterSlideshowPlan
     private(set) var scope: SlideshowScope
     private(set) var currentIndex = 0
+    private(set) var turn = SlideshowTurn()
     private(set) var isPlaying = true
     private(set) var isAtEnd = false
     private(set) var controlsVisible = true
@@ -252,6 +256,7 @@ final class PhoneChapterSlideshowModel: Identifiable {
 
     func nextSlide(now: Date = .now, userInitiated: Bool = true) {
         guard !slides.isEmpty else { return }
+        turn = leaving(goesBack: false, at: now)
         pausedElapsed = 0; slideStartTime = now
         if currentIndex + 1 < slides.count {
             isAtEnd = false; currentIndex += 1
@@ -264,6 +269,7 @@ final class PhoneChapterSlideshowModel: Identifiable {
     func previousSlide(now: Date = .now) {
         guard !slides.isEmpty else { return }
         guard isAtEnd || currentIndex > 0 else { return }
+        turn = leaving(goesBack: true, at: now)
         pausedElapsed = 0; slideStartTime = now
         if isAtEnd {
             isAtEnd = false; currentIndex = max(0, slides.count - 1)
@@ -275,6 +281,7 @@ final class PhoneChapterSlideshowModel: Identifiable {
     func setScope(_ newScope: SlideshowScope, now: Date = .now) {
         guard scope != newScope else { return }
         let currentID = currentSlide?.id
+        turn = leaving(goesBack: false, at: now)
         scope = newScope; pausedElapsed = 0; slideStartTime = now; isAtEnd = false
         currentIndex = currentID.flatMap { id in slides.firstIndex { $0.id == id } } ?? 0
         noteActivity()
@@ -299,6 +306,11 @@ final class PhoneChapterSlideshowModel: Identifiable {
     func advanceIfElapsed(at now: Date) {
         guard isPlaying, !isAtEnd, let slide = currentSlide else { return }
         if elapsedOnCurrentSlide(at: now) + 0.001 > slide.dwellDuration { nextSlide(now: now, userInitiated: false) }
+    }
+
+    /// The turn away from the current photo, which keeps what it shows.
+    private func leaving(goesBack: Bool, at now: Date) -> SlideshowTurn {
+        SlideshowTurn(goesBack: goesBack, leftAt: currentSlideProgress(at: now), leftNumber: currentIndex + 1, leftCount: slides.count)
     }
 
     func formattedEndSummary(locale: Locale) -> String {
@@ -333,6 +345,12 @@ struct PhoneChapterSlideshowView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.translationCoordinator) private var translationCoordinator
 
+    private var motionReduced: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-MomentsUITestReduceMotion") { return true }
+        #endif
+        return reduceMotion
+    }
     private var isNight: Bool { colorScheme == .dark }
 
     var body: some View {
@@ -434,21 +452,30 @@ struct PhoneChapterSlideshowView: View {
     private var playbackStage: some View {
         GeometryReader { geo in
             let entry = model.currentEntry
-            let hasCaption = entry?.ownCaption != nil || entry?.partnerCaption != nil || entry?.hasMaskedPartnerMemory == true
+            let hasCaption = entry?.hasWords == true
             let topReserve: CGFloat = model.controlsVisible ? 68 : 12
             let bottomReserve: CGFloat = model.controlsVisible ? 76 : 44
             let availableH = max(240, geo.size.height - topReserve - bottomReserve)
             let innerPhotoW = max(200, geo.size.width - PhoneMetrics.screenInset * 2 - 24)
-            let maxPhotoH = max(160, availableH * (hasCaption ? 0.46 : 0.68))
-            let photoH = min(innerPhotoW * 3.0 / 4.0, maxPhotoH)
-            let photoW = min(innerPhotoW, photoH * 4.0 / 3.0)
+            let photoSize = { (shown: PhoneSlideshowEntry?) -> CGSize in
+                let maxPhotoH: CGFloat = max(160, availableH * (shown?.hasWords == true ? 0.46 : 0.68))
+                let photoH: CGFloat = min(innerPhotoW * 3.0 / 4.0, maxPhotoH)
+                return CGSize(width: min(innerPhotoW, photoH * 4.0 / 3.0), height: photoH)
+            }
             let slideAnimation = Motion.animation(Motion.fadeIn, reduceMotion: reduceMotion)
 
             VStack(spacing: 16) {
                 Color.clear.frame(height: topReserve)
                 if let entry {
-                    ZStack { printFrame(entry: entry, width: photoW, height: photoH).id(entry.id).transition(.opacity) }
-                        .animation(slideAnimation, value: entry.id)
+                    SlideshowPileView(
+                        shownID: entry.id, turn: model.turn, stageWidth: geo.size.width, reduceMotion: motionReduced,
+                        width: { photoSize(model.entriesByID[$0]).width + 24 }
+                    ) { id, held in
+                        if let printed = model.entriesByID[id] {
+                            let own = photoSize(printed)
+                            printFrame(entry: printed, width: own.width, height: own.height, held: held)
+                        }
+                    }
                     ZStack {
                         if hasCaption {
                             ScrollView(.vertical, showsIndicators: false) { captionSection(entry: entry) }
@@ -462,6 +489,7 @@ struct PhoneChapterSlideshowView: View {
             }
             .padding(.horizontal, PhoneMetrics.screenInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
+            .animation(Motion.animation(Motion.move, reduceMotion: motionReduced), value: entry?.id)
             .animation(Motion.animation(Motion.move, reduceMotion: reduceMotion), value: model.controlsVisible)
             .onTapGesture { model.toggleControls() }
             .gesture(DragGesture(minimumDistance: 24).onEnded { value in
@@ -477,12 +505,13 @@ struct PhoneChapterSlideshowView: View {
         }
     }
 
-    private func printFrame(entry: PhoneSlideshowEntry, width: CGFloat, height: CGFloat) -> some View {
-        let usesKenBurns = model.plan.transitionStyle == .kenBurnsCrossfade && !reduceMotion
+    private func printFrame(entry: PhoneSlideshowEntry, width: CGFloat, height: CGFloat, held: SlideshowTurn?) -> some View {
+        let usesKenBurns = model.plan.transitionStyle == .kenBurnsCrossfade && !motionReduced
         let cardShape = RoundedRectangle(cornerRadius: PhoneRadius.photo, style: .continuous)
         return VStack(spacing: 10) {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !model.isPlaying || !usesKenBurns)) { ctx in
-                let scale: CGFloat = usesKenBurns ? 1.0 + (PhoneChapterSlideshowPolicy.kenBurnsMaxScale - 1.0) * model.currentSlideProgress(at: ctx.date) : 1.0
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !model.isPlaying || !usesKenBurns || held != nil)) { ctx in
+                let zoomed: Double = held?.leftAt ?? model.currentSlideProgress(at: ctx.date)
+                let scale: CGFloat = usesKenBurns ? 1.0 + (PhoneChapterSlideshowPolicy.kenBurnsMaxScale - 1.0) * CGFloat(zoomed) : 1.0
                 PhoneSlideshowPhotoView(entry: entry, prefetchEntry: model.nextEntry).scaleEffect(scale)
             }
             .frame(width: width, height: height)
@@ -490,7 +519,7 @@ struct PhoneChapterSlideshowView: View {
             HStack(spacing: 12) {
                 Text(verbatim: slideFooterMeta(entry)).font(.footnote).foregroundStyle(Paper.muted).lineLimit(1)
                 Spacer(minLength: 8)
-                Text(verbatim: "\(model.currentIndex + 1) / \(model.slides.count)")
+                Text(verbatim: "\(held?.leftNumber ?? model.currentIndex + 1) / \(held?.leftCount ?? model.slides.count)")
                     .font(.footnote.monospacedDigit()).foregroundStyle(Paper.muted).accessibilityIdentifier("slideshow.counter")
             }
             .frame(width: width).padding(.bottom, 2)

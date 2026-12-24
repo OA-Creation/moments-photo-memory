@@ -191,6 +191,7 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
         let flight = ChapterFlight()
         flight.record(page: CGRect(x: 200, y: 0, width: 960, height: 800), titleBar: 52)
         flight.record(prints: CGRect(x: 244, y: 270, width: 209.6, height: 148.8), of: "trip-m1", covers: [item], lifted: false, scale: 0.8)
+        flight.record(card: CGRect(x: 224, y: 254, width: 880, height: 181), of: "trip-m1")
 
         XCTAssertTrue(flight.beginOpen("trip-m1", reduceMotion: false))
         let shot = try XCTUnwrap(flight.shot)
@@ -663,6 +664,7 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
             // 2. ChapterFlight OPEN: verify takeoff origin & landing rect via live NSView.convert(_:to: nil).
             let scale: CGFloat = 0.8
             chapterFlight.record(prints: probe.printsGlobalRect, of: "trip-m1b", covers: [item], lifted: false, scale: scale)
+            chapterFlight.record(card: probe.printsGlobalRect.insetBy(dx: -8, dy: -8), of: "trip-m1b")
             chapterFlight.record(cover: probe.coverGlobalRect, of: "trip-m1b", item: item)
 
             let frontPlacement = try XCTUnwrap(ChapterFlight.placements(count: 1, lifted: false, scale: scale).last)
@@ -682,11 +684,14 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
             XCTAssertEqual(chapterCompositors.count, 1, "\(modeLabel) ChapterFlight must mount 1 MacHeroCompositorView")
             let chapterComp = try XCTUnwrap(chapterCompositors.first)
 
-            // Verify SwiftUI-hosted ChapterFlightLayer ACTUALLY interpolates mid-flight!
-            let splitMidPres = chapterComp.currentHeroPresentationBoundingFrame
-            XCTAssertTrue(chapterComp.hasActiveHeroPresentationLayer, "\(modeLabel) SwiftUI-hosted compositor must have live presentation layer")
-            XCTAssertGreaterThan(splitMidPres.width, expectedPrintFrontRect.width + 20, "\(modeLabel) SwiftUI-hosted mid-flight width (\(splitMidPres.width)) must grow from takeoff (\(expectedPrintFrontRect.width))")
-            XCTAssertLessThan(splitMidPres.width, probe.coverGlobalRect.width - 40, "\(modeLabel) SwiftUI-hosted mid-flight width (\(splitMidPres.width)) must NOT snap to cover (\(probe.coverGlobalRect.width))")
+            // The photo waits on its card until the page moves, then goes with it.
+            let waiting = try XCTUnwrap(chapterComp.currentHeroWindowRectTopDown(usePresentation: false))
+            assertRectClose(waiting, expectedPrintFrontRect, "\(modeLabel) Chapter photo before the page moves")
+            chapterFlight.advance("trip-m1b", to: 0.5)
+            let halfway = try XCTUnwrap(chapterComp.currentHeroWindowRectTopDown(usePresentation: false))
+            let expectedHalfway = try XCTUnwrap(chapterFlight.path(of: "trip-m1b")).photo(at: 0.5)
+            assertRectClose(halfway, expectedHalfway, "\(modeLabel) Chapter photo with the page halfway")
+            chapterFlight.advance("trip-m1b", to: 1)
 
             // Verify MacHeroCompositorView's own AppKit window rect equals ChapterFlight.bounds (0 sidebar/titlebar shift).
             let compAppKitWin = chapterComp.convert(chapterComp.bounds, to: nil)
@@ -728,6 +733,7 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
             let closeComp = try XCTUnwrap(findCompositorViews(in: contentView).first)
             let closeShot = try XCTUnwrap(chapterFlight.shot)
             assertRectClose(closeShot.from, probe.coverGlobalRect, "\(modeLabel) Chapter close shot.from")
+            chapterFlight.advance("trip-m1b", to: 0)
             let closeLandedWin = try XCTUnwrap(closeComp.currentHeroWindowRectTopDown(usePresentation: false))
             assertRectClose(closeLandedWin, expectedPrintFrontRect, "\(modeLabel) Chapter close landing in window coords")
             _ = try captureBitmap(of: contentView)
@@ -1264,6 +1270,7 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
             lifted: false,
             scale: 1
         )
+        flight.record(card: CGRect(x: 220, y: 100, width: 640, height: 180), of: "trip-scroller")
         XCTAssertTrue(flight.beginOpen("trip-scroller", reduceMotion: false))
         let initialTarget = try XCTUnwrap(flight.shot?.to)
         let unscrolledReport = CGRect(
@@ -1318,6 +1325,7 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
             lifted: false,
             scale: 1
         )
+        shortFlight.record(card: CGRect(x: 220, y: 100, width: 640, height: 180), of: "short-trip")
         XCTAssertTrue(shortFlight.beginOpen("short-trip", reduceMotion: false))
         shortFlight.shot?.to = legacyTarget
 
@@ -1349,6 +1357,7 @@ final class MacUnifiedHeroCompositorM1Tests: XCTestCase {
             lifted: false,
             scale: 1
         )
+        tallFlight.record(card: CGRect(x: 220, y: 100, width: 640, height: 180), of: "tall-trip")
         XCTAssertTrue(tallFlight.beginOpen("tall-trip", reduceMotion: false))
         tallFlight.shot?.to = legacyTarget
 

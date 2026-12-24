@@ -115,8 +115,16 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
         if launch.isUnitTestHost {
             notifications = nil
         } else {
-            let delegate = PhoneNotificationDelegate { (link: PageLink) in app.open(link) }
+            let delegate = PhoneNotificationDelegate(
+                open: { (link: PageLink) in app.open(link) },
+                answer: { (answer: PhoneNotificationDelegate.Answer) in await app.holdingOnToAnswer(answer) },
+                unsent: { (carried: NotificationReply?, opens: Bool) in await app.unsentNotice(carried, opens: opens) }
+            )
             UNUserNotificationCenter.current().delegate = delegate
+            #if DEBUG
+            NotificationReplyFlag.rememberLaunchArgument()
+            #endif
+            NotificationCategories.add(NotificationReplyFlag.isEnabled() ? NotificationCategories.partnerCategories() + [UnsentReplyNotice.category] : [])
             notifications = delegate
         }
         super.init()
@@ -197,6 +205,7 @@ final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
             await app.start()
             if !Task.isCancelled {
                 await app.session?.syncOnce(within: PhoneBackground.refreshBudget)
+                await app.followUpReplies()
             }
             await app.refreshWidgetSnapshotIfAllowed()
             self.endLaunchHold(endBackgroundTask: endBackgroundTask, cancelling: false)

@@ -568,6 +568,28 @@ public struct PhotosImporter {
             }
         }
 
+        // Photos can bring a photo back under a new local identifier, for
+        // example when iCloud Photos is turned on again. Its iCloud
+        // identifier finds the photo already here, with its words, favorite
+        // and place in a chapter.
+        let returning = try lostPhotos(for: mapped, leavingOut: knownPhotos, context: context)
+        let followed = returning.isEmpty ? [] : PhotosDeletedWithPhotos.identifiers()
+        for entry in mapped {
+            guard let existingItem = returning[entry.asset.localIdentifier] else { continue }
+            let wasFollowed = existingItem.photosLocalIdentifier.map(followed.contains) ?? false
+            let before = batchRecoveredCount
+            rebindOwnSyncedItem(
+                existingItem,
+                to: entry,
+                recoverDeleted: wasFollowed || !isIncrementalRefresh,
+                recoveredCount: &batchRecoveredCount
+            )
+            if batchRecoveredCount > before { batchRecoveredIDs.append(existingItem.id) }
+            reboundByLocalID[entry.asset.localIdentifier] = existingItem
+            knownPhotos.insert(entry.asset.localIdentifier)
+            reboundCount += 1
+        }
+
         let fresh = reboundByLocalID.isEmpty
             ? mapped
             : mapped.filter { reboundByLocalID[$0.asset.localIdentifier] == nil }
@@ -820,6 +842,31 @@ public struct PhotosImporter {
         matchPass(against: orderedExisting.filter { $0.deletedAt == nil })
         matchPass(against: orderedExisting.filter { $0.deletedAt != nil })
         return matched
+    }
+
+    /// This person's photos no longer in Photos whose iCloud identifier one of
+    /// `mapped` has, by that asset's local identifier.
+    private func lostPhotos(
+        for mapped: [PhotosMappedAsset], leavingOut known: Set<String>, context: ModelContext
+    ) throws -> [String: MediaItem] {
+        var localIDByCloudID: [String: String] = [:]
+        for entry in mapped where !known.contains(entry.asset.localIdentifier) {
+            if let cloudID = entry.asset.cloudIdentifier, !cloudID.isEmpty { localIDByCloudID[cloudID] = entry.asset.localIdentifier }
+        }
+        guard !localIDByCloudID.isEmpty else { return [:] }
+        let photos = MediaSource.photos.rawValue
+        let missing: Bool? = true
+        let descriptor = FetchDescriptor<MediaItem>(
+            predicate: #Predicate { $0.sourceRaw == photos && $0.photosAssetMissing == missing && $0.photosCloudIdentifier != nil }
+        )
+        var found: [String: MediaItem] = [:]
+        for item in try context.fetch(descriptor) where RecentlyDeleted.canDelete(item) {
+            guard let cloudID = item.photosCloudIdentifier, let localID = localIDByCloudID[cloudID] else { continue }
+            // A photo still in the library goes before one in Recently Deleted.
+            if let other = found[localID], other.deletedAt == nil || item.deletedAt != nil { continue }
+            found[localID] = item
+        }
+        return found
     }
 
     private func rebindOwnSyncedItem(
@@ -1082,7 +1129,9 @@ public struct PhotosImporter {
                    let place = placeModels[placeID] {
                     existing.place = place
                 }
-                existing.photosCloudIdentifier = asset.cloudIdentifier
+                // Without iCloud Photos there is no answer; the known one
+                // still finds the photo again later or on another Mac.
+                existing.photosCloudIdentifier = asset.cloudIdentifier ?? existing.photosCloudIdentifier
                 existing.photosAlbumIdentifiersRaw = encodeAlbumIDs(asset.albumIdentifiers)
                 existing.photosMediaSubtypesRaw = asset.mediaSubtypes.rawValue
                 existing.photosAssetMissing = false

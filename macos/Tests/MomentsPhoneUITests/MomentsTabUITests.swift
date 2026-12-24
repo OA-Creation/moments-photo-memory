@@ -255,8 +255,8 @@ final class MomentsTabUITests: PhoneUITestCase {
 
     /// The photo under the fingers stays under them: after a pinch from
     /// three to five a row and back, it is still in the row under the
-    /// fingers (it moves only sideways, into its column in the new tier, as
-    /// in Photos; maple 2026-12-12).
+    /// fingers, and in the column nearest them (maple 2026-12-22; until then
+    /// it moved sideways into its column in the new tier).
     func testPinchKeepsThePhotoUnderTheFingers() {
         launch(more: ["-MomentsPhoneBulkPhotos", "600"])
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
@@ -271,12 +271,14 @@ final class MomentsTabUITests: PhoneUITestCase {
         var held: XCUIElement = centerPhoto()
         let label: String = held.label
         var fingersY: CGFloat = held.frame.midY
+        let fingersX: CGFloat = held.frame.midX
         held.pinch(withScale: 0.72, velocity: -0.4)
         XCTAssertTrue(waitForColumns(5, of: grid), "closing two fingers slowly did not settle on five a row")
         settle(0.6)
         held = photo(labelled: label)
         XCTAssertTrue(held.exists, "the photo under the fingers left the screen (3 to 5)")
         XCTAssertEqual(held.frame.midY, fingersY, accuracy: held.frame.height * 0.6, "the photo under the fingers moved away from them (3 to 5)")
+        XCTAssertEqual(held.frame.midX, fingersX, accuracy: held.frame.width * 0.6, "the photo under the fingers moved sideways (3 to 5)")
 
         fingersY = held.frame.midY
         held.pinch(withScale: 1.5, velocity: 0.4)
@@ -624,7 +626,7 @@ final class MomentsTabUITests: PhoneUITestCase {
         XCTAssertTrue(PhoneTouchSynth.isAvailable, "this Xcode's XCTest cannot play staggered fingers")
         launch(more: ["-MomentsPhoneBulkPhotos", "4000"])
         XCTAssertTrue(openTab("tab.moments"), "the tab bar has no Moments tab")
-        _ = expect("moments.grid", "the Moments grid is missing", timeout: 60)
+        let grid: XCUIElement = expect("moments.grid", "the Moments grid is missing", timeout: 60)
         expect("moments.photo", "Moments photo grid tile is missing")
         let windowEl: XCUIElement = app.windows.firstMatch
         let window: CGRect = windowEl.frame
@@ -715,6 +717,7 @@ final class MomentsTabUITests: PhoneUITestCase {
             )
             let startCenter = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY)
             let endCenter = CGPoint(x: anchor.frame.midX, y: anchor.frame.midY + entry.dyMove)
+            let columnsBefore: Int? = columns(of: grid)
             try playStaggeredPinch(
                 from: startCenter,
                 to: endCenter,
@@ -724,6 +727,8 @@ final class MomentsTabUITests: PhoneUITestCase {
                 firstLiftEarly: entry.earlyLift
             )
             settle(0.9)
+            XCTAssertNil(find("writing.back", timeout: 0.2), "\(entry.name): two fingers opened a photo")
+            XCTAssertNotEqual(columns(of: grid), columnsBefore, "\(entry.name): the pinch did not change the photos per row")
 
             let visible = snapshotPhotos()
             let found = try XCTUnwrap(

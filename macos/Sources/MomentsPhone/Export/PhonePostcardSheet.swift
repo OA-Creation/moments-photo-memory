@@ -76,13 +76,20 @@ struct PhonePostcardSheet: View {
         .background(Paper.well, in: RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous))
     }
 
+    private var chosenStyle: String {
+        switch content.template {
+        case .fullBleed: String(localized: "Full Bleed")
+        case .border: String(localized: "White Border")
+        case .note: String(localized: "Note Strip")
+        }
+    }
+
     private var optionsSection: some View {
         VStack(spacing: 0) {
             PhoneExportRow(label: String(localized: "Style")) {
-                Picker(String(localized: "Style"), selection: $content.template) {
+                PhoneExportMenu(label: String(localized: "Style"), chosen: chosenStyle, selection: $content.template, identifier: "phone.postcard.style") {
                     Text("Full Bleed").tag(PostcardTemplate.fullBleed); Text("White Border").tag(PostcardTemplate.border); Text("Note Strip").tag(PostcardTemplate.note)
                 }
-                .pickerStyle(.menu).labelsHidden().accessibilityIdentifier("phone.postcard.style")
             }
             PhoneExportRowDivider()
             PhoneExportRow(label: String(localized: "Date")) { Toggle("", isOn: $showDate).labelsHidden().disabled(date == nil).accessibilityLabel(Text("Date")).accessibilityIdentifier("phone.postcard.showDate") }

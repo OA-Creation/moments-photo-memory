@@ -112,6 +112,19 @@ struct PhoneAuthorInlineAvatar: View {
     }
 }
 
+/// "Not synced yet" under this person's comment until it is out (approved
+/// mock-up A6). A view of its own, so a sync step redraws only the mark.
+private struct UnsentCommentMark: View {
+    let commentID: String
+    @Environment(PhoneStatus.self) private var status: PhoneStatus?
+
+    var body: some View {
+        if status?.unsentCommentIDs.contains(commentID) == true {
+            UnsentMemoryMark()
+        }
+    }
+}
+
 /// One comment or reply indented under a memory (mock-up A4b): colored author
 /// name, date, serif body, and a "Reply" action (plus "Delete" with
 /// confirmation for this person's own comments). Styled like notes in a book,
@@ -162,6 +175,7 @@ struct CommentEntryRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityIdentifier("comments.row.\(comment.id)")
+                UnsentCommentMark(commentID: comment.id)
             } else {
                 TranslatedTextBlock(
                     itemID: comment.id,
@@ -271,7 +285,12 @@ struct CommentComposerBar: View {
     var onCancel: (() -> Void)? = nil
     let onSent: () -> Void
 
+    /// One tap on Send may arrive twice, from the button and from the tap
+    /// beside it; the second within this time is the same one.
+    private static let sameTap: Duration = .milliseconds(500)
+
     @Environment(PhoneActions.self) private var actions
+    @State private var lastSend: ContinuousClock.Instant?
 
     private var draftBinding: Binding<String> {
         Binding(
@@ -324,6 +343,9 @@ struct CommentComposerBar: View {
                 isInteractiveGlass: canSend,
                 action: send
             )
+            // On an iPhone with a third-party keyboard, the button dropped most
+            // taps within half a second after typing. This one arrived each time.
+            .simultaneousGesture(TapGesture().onEnded { send() })
             .disabled(!canSend)
             .opacity(canSend ? 1 : 0.45)
             .accessibilityIdentifier("comments.composer.send")
@@ -335,6 +357,9 @@ struct CommentComposerBar: View {
     private func send() {
         let current: String = actions.commentDraft(for: target.memoryID, parentCommentID: target.parentCommentID)
         guard let text: String = CommentsRule.normalizedText(current) else { return }
+        // Also when the keyboard has put the words back into the draft since.
+        if let lastSend, lastSend.duration(to: .now) < Self.sameTap { return }
+        lastSend = .now
         if actions.addComment(text, to: target.memoryID, replyingTo: target.parentCommentID) != nil {
             onSent()
         }

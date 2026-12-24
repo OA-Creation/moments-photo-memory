@@ -279,6 +279,9 @@ struct ChapterReadCover: View {
     var hasFilm: Bool = false
     var isLoadingFilm: Bool = false
     var onWatchFilm: (() -> Void)? = nil
+    /// The way into films drawn with the person's own AI; it takes the old
+    /// film button's place, which moves into the ••• menu.
+    var drawnFilm: PhoneDrawnFilmButton? = nil
     let height: CGFloat
     var topClearance: CGFloat = 0
     let scrollSpaceName: String
@@ -292,12 +295,12 @@ struct ChapterReadCover: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sharpImage: ThumbnailImage?
     @State private var fallbackFocus: CoverFocus?
-    @State private var titleShown = false
 
     var body: some View {
         let space: String = scrollSpaceName
-        let showBadges: Bool = isShared || (hasFilm && onWatchFilm != nil)
-        let stackVertically: Bool = showBadges && (dynamicTypeSize.isAccessibilitySize || subtitle.count > 16 || (hasFilm && onWatchFilm != nil))
+        let showsFilm: Bool = drawnFilm != nil || (hasFilm && onWatchFilm != nil)
+        let showBadges: Bool = isShared || showsFilm
+        let stackVertically: Bool = showBadges && (dynamicTypeSize.isAccessibilitySize || subtitle.count > 16 || showsFilm)
         let headerLayout: AnyLayout = stackVertically
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
             : AnyLayout(HStackLayout(alignment: .bottom, spacing: 12))
@@ -313,8 +316,6 @@ struct ChapterReadCover: View {
         .padding(.horizontal, PhoneMetrics.textInset)
         .padding(.top, topClearance)
         .padding(.bottom, 20)
-        .opacity(titleShown ? 1 : 0)
-        .offset(y: titleShown || reduceMotion ? 0 : CGFloat(MotionTiming.chapterTitleRise))
         .frame(maxWidth: .infinity, minHeight: height, alignment: .bottomLeading)
         .background {
             ZStack {
@@ -338,14 +339,6 @@ struct ChapterReadCover: View {
             Double(proxy.frame(in: .named(space)).maxY)
         } action: { (maxY: Double) in
             onBottomEdgeChange(maxY)
-        }
-        .onAppear {
-            guard !titleShown else { return }
-            if reduceMotion {
-                withAnimation(Motion.fadeIn) { titleShown = true }
-            } else {
-                withAnimation(Motion.move.delay(MotionTiming.chapterTitleDelay)) { titleShown = true }
-            }
         }
         .task(id: coverTaskID) {
             fallbackFocus = nil
@@ -451,7 +444,9 @@ struct ChapterReadCover: View {
     @ViewBuilder
     private var trailingBadges: some View {
         HStack(spacing: 8) {
-            if hasFilm, let onWatchFilm {
+            if let drawnFilm {
+                drawnFilm
+            } else if hasFilm, let onWatchFilm {
                 if isLoadingFilm {
                     Button(action: onWatchFilm) {
                         HStack(spacing: 6) {
@@ -582,6 +577,7 @@ struct ChapterReadTopBar: View {
     var onUseAutomaticCover: (() -> Void)? = nil
     var onMakeStoryCard: (() -> Void)? = nil
     var onMakeMemoryBook: (() -> Void)? = nil
+    var onWatchEarlierFilm: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var barWidth: CGFloat = 0
@@ -589,7 +585,7 @@ struct ChapterReadTopBar: View {
     @State private var trailingWidth: CGFloat = PhoneMetrics.control
 
     var body: some View {
-        let hasMoreMenu: Bool = onRename != nil || onRenameForMe != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil) || onMakeStoryCard != nil || onMakeMemoryBook != nil
+        let hasMoreMenu: Bool = onRename != nil || onRenameForMe != nil || onWriteTripMemory != nil || (hasManualCover && onUseAutomaticCover != nil) || onMakeStoryCard != nil || onMakeMemoryBook != nil || onWatchEarlierFilm != nil
         let titlePlacement: ChapterReadTopBarLayout.TitlePlacement = ChapterReadTopBarLayout.collapsedTitlePlacement(
             containerWidth: barWidth,
             leadingWidth: leadingWidth,
@@ -619,19 +615,14 @@ struct ChapterReadTopBar: View {
             Spacer(minLength: ChapterReadTopBarLayout.controlSpacing)
 
             GlassEffectContainer(spacing: ChapterReadTopBarLayout.controlSpacing) {
-                HStack(spacing: ChapterReadTopBarLayout.controlSpacing) {
-                    if let onSlideshow {
-                        PhoneChapterSlideshowButton(isCollapsed: isCollapsed, action: onSlideshow)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-
-                    filterButton
-                        .fixedSize(horizontal: true, vertical: false)
-
-                    if hasMoreMenu {
-                        moreMenuButton
-                            .fixedSize()
-                    }
+                // Large text would make the bar, and the page with it, wider
+                // than the screen: Slideshow gives up its word first, then
+                // Filter stops growing.
+                ViewThatFits(in: .horizontal) {
+                    trailingButtons(hasMoreMenu: hasMoreMenu)
+                    trailingButtons(hasMoreMenu: hasMoreMenu, slideshowIconOnly: true)
+                    trailingButtons(hasMoreMenu: hasMoreMenu, slideshowIconOnly: true)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 }
             }
             .layoutPriority(1)
@@ -718,6 +709,23 @@ struct ChapterReadTopBar: View {
         .animation(Motion.animation(Motion.quick, reduceMotion: reduceMotion), value: isCollapsed)
     }
 
+    private func trailingButtons(hasMoreMenu: Bool, slideshowIconOnly: Bool = false) -> some View {
+        HStack(spacing: ChapterReadTopBarLayout.controlSpacing) {
+            if let onSlideshow {
+                PhoneChapterSlideshowButton(isCollapsed: isCollapsed, iconOnly: slideshowIconOnly, action: onSlideshow)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+
+            filterButton
+                .fixedSize(horizontal: true, vertical: false)
+
+            if hasMoreMenu {
+                moreMenuButton
+                    .fixedSize()
+            }
+        }
+    }
+
     @ViewBuilder
     private var filterButton: some View {
         let glass: PhoneGlass = isCollapsed ? .regular : .onPhoto
@@ -773,6 +781,12 @@ struct ChapterReadTopBar: View {
                 } label: {
                     Label("Use automatic cover", systemImage: "sparkles")
                 }
+            }
+            if let onWatchEarlierFilm {
+                Button(action: onWatchEarlierFilm) {
+                    Label { Text("Earlier Film", tableName: "Review") } icon: { Image(systemName: "play.rectangle") }
+                }
+                .accessibilityIdentifier("chapter.more.earlierFilm")
             }
             if onMakeStoryCard != nil || onMakeMemoryBook != nil {
                 Divider()

@@ -125,6 +125,14 @@ final class WritingTourUITests: PhoneTourCase {
         } else {
             missing("16", "语音回忆免按录音条", "未写回忆浏览态没看到麦克风入口")
         }
+
+        relaunch(open: "photo/D0029")
+        if let audience = find("writing.audience") {
+            audience.tap()
+            shot("17", "谁看得到这张照片", when: "writing.audience.why", else: "点小字后没弹出说明")
+        } else {
+            missing("17", "谁看得到这张照片", "地点下面没看到谁看得到的小字")
+        }
         finish()
     }
 }

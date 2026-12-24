@@ -999,28 +999,6 @@
         }
       }
     },
-    "Only you" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nur für dich"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Only you"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅自己"
-          }
-        }
-      }
-    },
     "Only your own chapters are listed here." : {
       "localizations" : {
         "de" : {

@@ -208,6 +208,7 @@ final class PhoneDailyQuickSend {
                 lastSendMemory = snapshot.memory; isColdLaunchSession = snapshot.cold
             }
             sendKeysByDraftID.removeValue(forKey: draftID)
+            sendQueue.keepUndone(restored)
             lastRestoredDraft = restored; dismissUndoBanner(); return restored
         }
         if sendQueue.lastUndoRejectionDraftID == draftID, let meta = activeBannerMeta {

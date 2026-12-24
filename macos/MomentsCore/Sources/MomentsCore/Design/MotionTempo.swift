@@ -77,17 +77,6 @@ extension MotionStep {
 
 /// The fixed numbers that go with the tempos.
 public enum MotionTiming {
-    /// Delay between consecutive followers of a transition's lead.
-    public static let staggerStep: Double = 0.04
-    /// At most this many things are staggered; the rest arrive with the last.
-    public static let maxStaggered = 6
-
-    /// The extra delay of the follower at `index`, added to the base delay
-    /// at which the followers start (0 is the first follower).
-    public static func staggerDelay(_ index: Int) -> Double {
-        Double(min(max(index, 0), maxStaggered - 1)) * staggerStep
-    }
-
     /// Ease-out fades. Appearing is a little slower than disappearing.
     public static let fadeIn: Double = 0.18
     public static let fadeOut: Double = 0.12
@@ -97,8 +86,6 @@ public enum MotionTiming {
     /// decoupled from `MotionStep.open` so fast open transitions never speed up pulsing.
     public static let breath: Double = 0.9
 
-    /// How far something travels as it enters, in points.
-    public static let entryOffset: Double = 6
     /// Nothing enters smaller than this; only glass starts from below 1.
     public static let minimumEntryScale: Double = 0.9
 
@@ -110,22 +97,13 @@ public enum MotionTiming {
     /// ...and after this long the indicator grows a line saying what it waits for.
     public static let waitExplanationDelay: Double = 2.0
 
-    /// Opening a chapter from its card: the two prints under the front one
-    /// step aside this far, in points, and turn this many degrees more...
-    public static let chapterPrintsAside: Double = 20
-    public static let chapterPrintsTurn: Double = 7
-    /// ...and, closing, come back this much after the cover starts shrinking.
-    public static let chapterPrintsReturnDelay: Double = 0.08
-    /// The page under the cover rises this far, in points, starting this
-    /// much after the click.
-    public static let chapterBodyRise: Double = 36
-    public static let chapterBodyDelay: Double = 0.10
-    /// The chapter's name and dates on the cover rise this far, in points,
-    /// starting this much after the click.
-    public static let chapterTitleRise: Double = 10
-    public static let chapterTitleDelay: Double = 0.05
     /// The cover's sharp image fades in no earlier than this after the click.
     public static let chapterSharpNotBefore: Double = 0.18
+
+    /// The slideshow's next photo lies under the shown one at this size, and
+    /// a print drawn off the pile turns this many degrees on its way.
+    public static let slidePrintUnder: Double = 0.95
+    public static let slidePrintTurn: Double = 5
 
     /// How long AI-written text takes to resolve like ink on paper.
     public static func inkRevealDuration(characters: Int) -> Double {

@@ -91,6 +91,28 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(LibraryBackup.list(location: location).map(\.folderName), [backup.lastPathComponent])
     }
 
+    func testDrawnFilmsTravelWithABackupAndNewerOnesStay() throws {
+        try addItems(["synthetic-a"])
+        let shelf = DrawnFilmShelf(library: location.folder)
+        func draw(_ started: Double) throws -> DrawnFilmShelf.Making {
+            let making = DrawnFilmShelf.Making(chapterID: "synthetic-trip", filmID: UUID(), startedAt: Date(timeIntervalSince1970: started), photoIDs: ["p1": "synthetic-a"], model: "test-film-model")
+            try shelf.save(making)
+            try Data("{}".utf8).write(to: shelf.folder(chapterID: making.chapterID, filmID: making.filmID).appending(path: "film.json"))
+            return making
+        }
+        let old = try draw(1)
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: origin)
+        shelf.remove(old)
+        let new = try draw(2)
+
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults))
+        XCTAssertNil(notice.failure)
+        XCTAssertEqual(shelf.films(of: "synthetic-trip"), [new, old])
+        let list: URL = shelf.folder(chapterID: "synthetic-trip", filmID: old.filmID).appending(path: "film.json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: list.path))
+    }
+
     func testBackupWhileTheStoreIsOpenSeesSavedChanges() throws {
         let container: ModelContainer = try MomentsPersistence.makeContainer(url: location.storeURL)
         container.mainContext.insert(MediaItem(id: "synthetic-open"))
@@ -854,6 +876,54 @@ final class LibraryBackupTests: XCTestCase {
         XCTAssertEqual(try storedIDs(at: beforeStore), ["synthetic-a", "synthetic-b"], "the library from before the restore can be restored again")
         let leftovers: [String] = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasPrefix(".restore-") }
         XCTAssertEqual(leftovers, [])
+    }
+
+    /// A backup older than 30 days: its Recently Deleted photos are still
+    /// there when it opens, and get their 30 days from the restore.
+    func testRestoringAnOldBackupKeepsItsRecentlyDeletedPhotosFor30Days() throws {
+        let day: TimeInterval = 86_400
+        try addItems(["synthetic-kept", "synthetic-deleted"])
+        try withStore { context in
+            let deleted = try context.fetch(FetchDescriptor<MediaItem>()).filter { $0.id == "synthetic-deleted" }
+            XCTAssertEqual(RecentlyDeleted.moveToTrash(deleted, now: origin, context: context), ["synthetic-deleted"])
+        }
+        let backup = try LibraryBackup.makeBackup(.daily, location: location, defaults: defaults, now: origin)
+        let restoredAt = origin.addingTimeInterval(40 * day)
+        try LibraryBackup.scheduleRestore(from: backup, location: location)
+        let notice = try XCTUnwrap(LibraryBackup.performPendingRestore(location: location, defaults: defaults, now: restoredAt))
+        XCTAssertNil(notice.failure)
+
+        let noted = RecentlyDeleted.libraryRestoredAt(defaults)
+        XCTAssertEqual(noted, restoredAt)
+        try withStore { context in
+            let photo = try XCTUnwrap(RecentlyDeleted.trashedItems(context: context).first)
+            // What happened before: without the restore's date it is long expired.
+            XCTAssertTrue(RecentlyDeleted.isExpired(photo, now: restoredAt, restoredAt: nil))
+            XCTAssertEqual(RecentlyDeleted.daysLeft(photo, now: restoredAt, restoredAt: noted), 30)
+            XCTAssertEqual(RecentlyDeleted.purgeExpired(now: restoredAt, context: context, previewFiles: nil, restoredAt: noted), 0)
+            XCTAssertEqual(RecentlyDeleted.purgeExpired(now: restoredAt.addingTimeInterval(29 * day), context: context, previewFiles: nil, restoredAt: noted), 0)
+            XCTAssertEqual(photo.deletedAt, origin, "the date that syncs is not touched")
+            // A photo deleted after the restore counts from its own deletion.
+            let kept = try context.fetch(FetchDescriptor<MediaItem>()).filter { $0.id == "synthetic-kept" }
+            RecentlyDeleted.moveToTrash(kept, now: restoredAt.addingTimeInterval(10 * day), context: context)
+            XCTAssertEqual(RecentlyDeleted.purgeExpired(now: restoredAt.addingTimeInterval(30 * day), context: context, previewFiles: nil, restoredAt: noted), 1)
+            XCTAssertEqual(RecentlyDeleted.trashedItems(context: context).map(\.id), ["synthetic-kept"])
+        }
+    }
+
+    /// A restore that fails leaves the library in place, and its 30 days as they were.
+    func testAFailedRestoreDoesNotRestartTheRecentlyDeletedDays() throws {
+        try addItems(["synthetic-a"])
+        defaults.set(origin, forKey: RecentlyDeleted.libraryRestoredAtKey)
+        try Data("{\"backupPath\":\"\(folder.path)/missing\"}".utf8).write(to: location.pendingRestoreURL)
+        let notice = LibraryBackup.performPendingRestore(location: location, defaults: defaults, now: origin.addingTimeInterval(86_400))
+        XCTAssertNotNil(notice?.failure)
+        XCTAssertEqual(RecentlyDeleted.libraryRestoredAt(defaults), origin)
+    }
+
+    private func withStore(_ body: (ModelContext) throws -> Void) throws {
+        let container: ModelContainer = try MomentsPersistence.makeContainer(url: location.storeURL)
+        try withExtendedLifetime(container) { try body(container.mainContext) }
     }
 
     /// Sharing's sync state, laid out as `SharingController` keeps it: the

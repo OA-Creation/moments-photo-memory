@@ -37,7 +37,7 @@ struct MomentsApp: App {
     @State private var photosImportController = PhotosImportController(importer: PhotosImporter(source: PhotoKitAssetSource.shared))
     #endif
     @State private var showingPhotosImport = false
-    @State private var sharing = SharingController()
+    @State private var sharing: SharingController
     @State private var backups = BackupController()
     /// Built-in updates (Sparkle): Moments › Check for Updates… and the
     /// switch in Settings › About.
@@ -194,6 +194,9 @@ struct MomentsApp: App {
         #else
         MainThreadTurns.start()
         #endif
+        FilmNotifier.prepare()
+        let sharing = SharingController()
+        _sharing = State(initialValue: sharing)
         let backups = BackupController()
         _backups = State(initialValue: backups)
         #if DEBUG
@@ -313,11 +316,24 @@ struct MomentsApp: App {
                     try? DemoSeeder.addSyntheticChapters(count: count, context: container.mainContext)
                 }
             }
+            // With an on-disk store too, for what must survive a relaunch.
+            if Self.uiTestStoreDirectory != nil, ProcessInfo.processInfo.arguments.contains("-MomentsUITestMacDailyFeed") {
+                try? Self.seedMacDailyFeedSamples(context: container.mainContext)
+            }
             if isUITesting || testStoreURL != nil, let count = Self.uiTestStressCount {
                 // -MomentsUITestStressNoTrip: no chapter, so the Library lists them by month.
                 let inTrip: Bool = !ProcessInfo.processInfo.arguments.contains("-MomentsUITestStressNoTrip")
                 try? DemoSeeder.generateSyntheticLibrary(count: count, spacing: Self.uiTestStressSpacing, inTrip: inTrip, context: container.mainContext)
             }
+            #endif
+            #if DEBUG
+            if isUITesting || testStoreURL != nil {
+                DrawnFilmTrial.openDeskIfAsked(container: container)
+            } else {
+                DrawnFilmDesk.openOwn(container: container, folder: MomentsPersistence.defaultStoreFolder())
+            }
+            #else
+            DrawnFilmDesk.openOwn(container: container, folder: MomentsPersistence.defaultStoreFolder())
             #endif
             // Once: words saved before they became memories right away. Test
             // stores start empty, and must not mark the real Mac's flag.
@@ -366,6 +382,8 @@ struct MomentsApp: App {
                 isInitialLoadInProgress: store.isInitialLoadInProgress
             )
             _selection = State(initialValue: SelectionModel(initialPage: initialPage))
+            // An answer to a notification may launch the app without a window.
+            MacNotificationReplies.shared.open(container) { sharing.configure(container: container) }
             #if DEBUG
             // The sharing lab starts at launch, not when the window appears.
             // In a test user's background session macOS sometimes restores
@@ -374,8 +392,6 @@ struct MomentsApp: App {
             // an app that never opened its window. The window's own call
             // later finds both already done.
             if SharingLab.isEnabled {
-                let sharing = SharingController()
-                _sharing = State(initialValue: sharing)
                 Task { @MainActor in
                     sharing.configure(container: container)
                     SharingLabRemote.startIfRequested(sharing: sharing, container: container)
@@ -487,7 +503,6 @@ struct MomentsApp: App {
                         // Resume any in-progress film/character runs, clean stale
                         // temp files & orphaned film folders, and watch partner
                         // requests only when linked.
-                        FilmNotifier.prepare()
                         FilmDirector.shared.resumeAtLaunch(container: modelContainer)
                         if let pendingLink = MacNotificationRouter.shared.consumePendingLink() {
                             Self.openPageLink(pendingLink, selection: selection, container: modelContainer)
@@ -555,6 +570,7 @@ struct MomentsApp: App {
                     .sheet(isPresented: $showingPhotosImport) {
                         PhotosImportSheet(controller: photosImportController)
                     }
+                    .macUnsentReplySheet(MacNotificationReplies.shared.unsent)
                     .modifier(StoreRecoveryAlert(backups: backups))
                     // Last, so the views beside the content (the people
                     // driver in the background, the import sheet) read the
@@ -1453,9 +1469,42 @@ extension MomentsApp {
             ))
         }
 
+        // `-MomentsUITestMacDailyFeedShapes`: an own portrait photo without
+        // words, and a partner photo with more replies than a card shows.
+        let portraitID = "demo-daily-own-portrait", talkativeID = "demo-daily-partner-replies"
+        let seedsShapes = ProcessInfo.processInfo.arguments.contains("-MomentsUITestMacDailyFeedShapes")
+        if seedsShapes, !existingMoments.contains(portraitID) {
+            let posted = now.addingTimeInterval(-60)
+            context.insert(DailyMoment(
+                id: portraitID, circleID: SyncModelCoding.coupleCircleID, authorAccountID: MomentsAccount.localID,
+                captureDate: posted, createdAt: posted, updatedAt: posted, mediaKind: .photo, placeName: "Demo harbor", remarkText: ""
+            ))
+            context.insert(DailyMoment(
+                id: talkativeID, circleID: SyncModelCoding.coupleCircleID, authorAccountID: "partner-synthetic", authorDisplayName: "Lina",
+                captureDate: posted, createdAt: posted.addingTimeInterval(-60), updatedAt: posted, mediaKind: .photo,
+                placeName: "München", remarkText: "Demo walk along the river."
+            ))
+            for index in 1...8 {
+                let at = posted.addingTimeInterval(Double(index))
+                context.insert(DailyReply(
+                    id: "demo-daily-reply-many-\(index)", dailyMomentID: talkativeID, authorAccountID: "partner-synthetic", authorDisplayName: "Lina",
+                    text: "Demo reply \(index): a synthetic sentence long enough to wrap onto a second line beside the photo.", createdAt: at, updatedAt: at
+                ))
+            }
+        }
+
         try context.save()
 
         if let previews = SharedPreviewFiles.standard {
+            if seedsShapes {
+                for (momentID, width, height) in [(portraitID, 480, 640), (talkativeID, 640, 480)] {
+                    let key = SharedPreview.dailyMomentPreviewKey(momentID: momentID)
+                    if previews.data(mediaID: key) == nil,
+                       let data = Self.makeSyntheticDailyPreviewJPEG(r: 0.70, g: 0.76, b: 0.84, width: width, height: height) {
+                        _ = try? previews.write(data, mediaID: key)
+                    }
+                }
+            }
             let palette: [(String, (CGFloat, CGFloat, CGFloat))] = [
                 (partnerMomentID, (0.86, 0.72, 0.62)),
                 (DemoSeeder.demoOwnDailyMomentID, (0.72, 0.80, 0.76)),
@@ -1471,8 +1520,7 @@ extension MomentsApp {
         }
     }
 
-    private static func makeSyntheticDailyPreviewJPEG(r: CGFloat, g: CGFloat, b: CGFloat) -> Data? {
-        let width = 320, height = 240
+    private static func makeSyntheticDailyPreviewJPEG(r: CGFloat, g: CGFloat, b: CGFloat, width: Int = 320, height: Int = 240) -> Data? {
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(
                   data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -1483,9 +1531,9 @@ extension MomentsApp {
         ctx.setFillColor(red: r * 0.72, green: g * 0.72, blue: b * 0.72, alpha: 1)
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height / 3))
         ctx.setFillColor(red: 0.98, green: 0.95, blue: 0.90, alpha: 0.9)
-        ctx.fillEllipse(in: CGRect(x: 118, y: 92, width: 84, height: 84))
+        ctx.fillEllipse(in: CGRect(x: width / 2 - 42, y: height / 2 - 28, width: 84, height: 84))
         guard let cgImage = ctx.makeImage() else { return nil }
-        return SharedPreview.render(cgImage, maxPixelSize: 480, stripMetadata: true)?.data
+        return SharedPreview.render(cgImage, maxPixelSize: max(480, width, height), stripMetadata: true)?.data
     }
     #endif
 }

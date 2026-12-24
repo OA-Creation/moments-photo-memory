@@ -27,7 +27,7 @@ final class DailyQuickSendControlTests: XCTestCase {
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             for mode in modes {
                 let size = hostSize(
-                    of: RecipientSendControl(mode: mode, onOpenPicker: {}, onRemoveAutoChip: { _ in }, onSend: {}),
+                    of: RecipientSendControl(mode: mode, audience: .bothOfUs, onOpenPicker: {}, onRemoveAutoChip: { _ in }, onSend: {}),
                     colorScheme: scheme
                 )
                 XCTAssertGreaterThan(size.width, 44)
@@ -114,11 +114,52 @@ final class DailyQuickSendControlTests: XCTestCase {
         XCTAssertEqual(UndoSendBanner.subtitleKind(for: rejected), .rejected)
     }
 
+    /// The rule for "Only me", which is off for now (`PhotoAudience.saysOnlyMe`).
+    func testSavingWithoutSendingSaysOnlyMeOnlyWhenItIs() {
+        XCTAssertEqual(KeepWordsCopy.pill(.onlyMe, saysOnlyMe: true), "Only me")
+        XCTAssertEqual(KeepWordsCopy.action(.onlyMe, saysOnlyMe: true), "Save for Only Me")
+        XCTAssertEqual(KeepWordsCopy.explanation(.onlyMe, saysOnlyMe: true), "Keep in your own memories without sending")
+        XCTAssertEqual(KeepWordsCopy.symbol(.onlyMe, saysOnlyMe: true), "lock")
+        for audience in [WordsAudience.bothOfUs, .unsure] {
+            XCTAssertEqual(KeepWordsCopy.pill(audience, saysOnlyMe: true), "Just here")
+            XCTAssertEqual(KeepWordsCopy.action(audience, saysOnlyMe: true), "Keep with the photo")
+            XCTAssertEqual(KeepWordsCopy.symbol(audience, saysOnlyMe: true), "photo")
+        }
+        XCTAssertEqual(KeepWordsCopy.explanation(.bothOfUs, saysOnlyMe: true), "You can both see it. Not sent to Daily.")
+        XCTAssertEqual(KeepWordsCopy.explanation(.unsure, saysOnlyMe: true), "Not sent to Daily")
+    }
+
+    /// Another device can have shared the chapter a moment ago, so the app
+    /// promises nothing, not even where it knows of nobody else.
+    func testTheAppNeverPromisesThatSavedWordsArePrivate() {
+        for audience in [WordsAudience.onlyMe, .bothOfUs, .unsure] {
+            XCTAssertEqual(KeepWordsCopy.pill(audience), "Just here")
+            XCTAssertEqual(KeepWordsCopy.action(audience), "Keep with the photo")
+            XCTAssertEqual(KeepWordsCopy.symbol(audience), "photo")
+            XCTAssertFalse(KeepWordsCopy.promisesPrivacy(audience))
+        }
+        XCTAssertEqual(KeepWordsCopy.explanation(.onlyMe), "Not sent to Daily")
+        XCTAssertEqual(KeepWordsCopy.explanation(.bothOfUs), "You can both see it. Not sent to Daily.")
+        XCTAssertEqual(KeepWordsCopy.explanation(.unsure), "Not sent to Daily")
+    }
+
+    func testShareStateIsSettledOnlyAfterICloudAnswered() {
+        let settled: [SharingController.Phase] = [.notShared, .invited, .shared(isOwner: true), .shared(isOwner: false)]
+        for phase in settled {
+            XCTAssertTrue(PhoneStatus.isShareStateSettled(phase: phase, connection: .connected))
+            XCTAssertFalse(PhoneStatus.isShareStateSettled(phase: phase, connection: .unknown))
+        }
+        for phase in [SharingController.Phase.unavailable, .checking, .signedOut] {
+            XCTAssertFalse(PhoneStatus.isShareStateSettled(phase: phase, connection: .connected))
+        }
+    }
+
     func testQuickSendStringsResolveFromRecentCatalog() {
         let keys = [
             "Us", "Only me", "Choose…", "Send to", "Undo Send",
             "New Daily Circle", "Manage Circles", "Leave Circle", "Dissolve Circle",
-            "Save for Only Me", "Share with Other Friends…", "Includes others · Tap Send"
+            "Save for Only Me", "Share with Other Friends…", "Includes others · Tap Send",
+            "Just here", "Keep with the photo", "You can both see it. Not sent to Daily.", "Not sent to Daily"
         ]
         for key in keys {
             let value = L10nTable.recent.localized(key)

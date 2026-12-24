@@ -924,18 +924,7 @@ struct WritingPage: View {
             }
             syncZoomSessionState()
         }
-        .onChange(of: focusedCommentTarget) {
-            syncZoomSessionState()
-        }
-        .onChange(of: isPhotoZoomed) {
-            syncZoomSessionState()
-        }
-        .onChange(of: isChromeHidden) {
-            syncZoomSessionState()
-        }
-        .onChange(of: presentingVersions != nil) {
-            syncZoomSessionState()
-        }
+        .modifier(pageStateChanges)
         .onChange(of: isShowingExpandedEditor) { (wasShowing: Bool, isShowing: Bool) in
             if wasShowing && !isShowing {
                 commitWritingIfNeeded(settleToReading: true)
@@ -1016,6 +1005,7 @@ struct WritingPage: View {
         .sheet(isPresented: $isShowingRecipientPicker) {
             RecipientPickerSheet(
                 state: quickSendStateBinding,
+                audience: wordsAudience,
                 avatarsByRecipient: quickSendAvatars,
                 onCreateCircle: {
                     isShowingRecipientPicker = false
@@ -1434,6 +1424,7 @@ struct WritingPage: View {
             if hasPhoto, isDailyQuickSendActive && mode == .typing {
                 RecipientSendControl(
                     mode: resolvedQuickSendState.controlMode,
+                    audience: wordsAudience,
                     avatarsByRecipient: quickSendAvatars,
                     onOpenPicker: {
                         quickSendErrorMessage = nil
@@ -1655,7 +1646,8 @@ struct WritingPage: View {
                     aiStatusMark: aiStatusMark,
                     aiLastOrganizedAt: aiLastOrganizedAt,
                     availableOverlayHeight: availableOverlayHeight,
-                    ritual: ritual
+                    ritual: ritual,
+                    audienceLine: audienceLine(for: photo, isWaitingForPartner: ritual.isWaitingForPartner)
                 )
             case .reading:
                 floatingReadingCard(
@@ -1668,7 +1660,8 @@ struct WritingPage: View {
                     aiLastOrganizedAt: aiLastOrganizedAt,
                     versionsByMemoryID: supplementary.versionsByMemoryID,
                     screenHeight: screenHeight,
-                    ritual: ritual
+                    ritual: ritual,
+                    audienceLine: audienceLine(for: photo, isWaitingForPartner: ritual.isWaitingForPartner)
                 )
             }
         }
@@ -1814,7 +1807,8 @@ struct WritingPage: View {
         aiLastOrganizedAt: Date?,
         availableOverlayHeight: CGFloat,
         notImportedHint: String? = nil,
-        ritual: PhoneWritingRitualState = .disabled
+        ritual: PhoneWritingRitualState = .disabled,
+        audienceLine: PhotoAudienceLine? = nil
     ) -> some View {
         let capsuleShape = RoundedRectangle(cornerRadius: PhoneRadius.group, style: .continuous)
         let inputWellShape = RoundedRectangle(cornerRadius: PhoneRadius.field, style: .continuous)
@@ -1879,6 +1873,8 @@ struct WritingPage: View {
                     .accessibilityIdentifier("writing.composer.expand")
                 }
             }
+
+            if let audienceLine { audienceLine }
 
             let editorField = TextField(ritual.isAnsweringBlindBox ? PhoneCoupleRitualPolicy.answerBlindBoxPrompt : String(localized: "Write a memory…"), text: activeDraftBinding, axis: .vertical)
                 .textFieldStyle(.plain)
@@ -2020,7 +2016,8 @@ struct WritingPage: View {
         versionsByMemoryID: [String: WritingMemoryVersionHistory],
         screenHeight: CGFloat,
         notImportedHint: String? = nil,
-        ritual: PhoneWritingRitualState = .disabled
+        ritual: PhoneWritingRitualState = .disabled,
+        audienceLine: PhotoAudienceLine? = nil
     ) -> some View {
         let maxHeight: CGFloat = CGFloat(
             WritingComposerMetrics.readingOverlayMaxHeight(
@@ -2037,6 +2034,8 @@ struct WritingPage: View {
             if ritual.showsOpenedTogether {
                 HStack(alignment: .firstTextBaseline, spacing: 8) { metadataRow; Spacer(minLength: 4); PhoneOpenedTogetherBadge(itemID: activeLibraryPhotoID ?? activePhotoID) }
             } else { metadataRow }
+
+            if let audienceLine { audienceLine }
 
             if isShowingPlaceDescription, let description = placeState.description {
                 WritingPlaceDescriptionCard(
@@ -2517,7 +2516,8 @@ struct WritingPage: View {
                 openedMemoryID: activeMemoryID,
                 hasActiveDraft: hasActiveDraft,
                 hasOwnMemory: hasOwnMemory,
-                opensForWriting: explicitWriteEntry
+                opensForWriting: explicitWriteEntry,
+                hasUnsentWords: explicitWriteEntry && daily?.quickSend?.unsentWords(forPhotoIDs: samePhotoIDs).isEmpty == false
             )
             mode = initial
             if initial == .typing {
@@ -2692,6 +2692,7 @@ struct WritingPage: View {
         localDeck?.saveDraft(localDraftText, for: deckPhoto, actions: actions)
         if let localUnsentWords {
             daily?.quickSend?.discardUnsentWords(draftIDs: localUnsentWords.draftIDs)
+            localDraftBaseline = localUnsentWords.previous
             self.localUnsentWords = nil
         }
         if markSavedIndicator {
@@ -3075,6 +3076,70 @@ struct WritingPage: View {
     private var isShowingQuickSendModal: Bool { isShowingRecipientPicker || circleSheet != nil || externalShareItems != nil }
     private var hasPartnerShareForQuickSend: Bool { status.facts.sharing == .joined || status.facts.sharing == .invited }
 
+    /// Who will read the words saved on this photo without sending them.
+    private var wordsAudience: WordsAudience {
+        let targetID: String = ownWritingTargetID
+        // The shelf leaves out a photo whose chapter this phone does not have,
+        // so the chapter is then read from the photo itself.
+        let chapterID: String? = activeLibraryPhoto?.tripID ?? shelf.chapterID(containingPhoto: targetID)
+            ?? actions.storedChapterID(ofPhoto: localDeck?.storedLibraryPhotoID(for: activePhotoID) ?? targetID)
+        return WordsAudience.resolve(
+            account: status.facts.account,
+            sharing: status.facts.sharing,
+            isShareStateSettled: status.isShareStateSettled,
+            sharedChapterIDs: shelf.sharedChapterIDs,
+            zoneChapterIDs: status.zoneTripIDs,
+            chapterID: chapterID,
+            isOnOtherPersonsPhoto: targetID != shelf.primaryPhotoID(for: targetID)
+                || actions.mediaPlaybackInfo(for: targetID)?.isOwnPhoto == false,
+            isPhotoUnplaced: activeLibraryPhoto == nil,
+            isChapterMissing: chapterID.map { id in !shelf.cards.contains { $0.id == id } } ?? false
+        )
+    }
+
+    /// The line under the open photo's place, or nil when there is nothing
+    /// certain to say.
+    private func audienceLine(for photo: TimelineItemSnapshot, isWaitingForPartner: Bool) -> PhotoAudienceLine? {
+        let targetID: String = ownWritingTargetID
+        let isWriting: Bool = mode == .typing
+        let sharing: SyncStatusFacts.Sharing = status.facts.sharing
+        let words: WordsAudience = wordsAudience
+        let chapterID: String? = photo.tripID ?? shelf.chapterID(containingPhoto: photo.id)
+        let isChapterShared: Bool = status.isShareStateSettled
+            && chapterID.map { shelf.sharedChapterIDs?.contains($0) ?? true } == true
+        // With the partner's copy of the same photo, which is folded into it.
+        let copies = Set([photo.id, targetID] + shelf.foldedPhotoIDs(for: photo.id))
+        let inZone: Bool? = status.sharedZoneHolds(photoIDs: copies, isChapterShared: isChapterShared)
+        let audience: PhotoAudience?
+        if isWriting {
+            audience = PhotoAudience.whileWriting(
+                sharing: sharing, words: words, isPhotoInSharedZone: inZone,
+                sendingTo: isDailyQuickSendActive ? resolvedQuickSendState.selectedRecipients : [],
+                areOwnWordsSealed: actions.isOwnMemorySealed(for: targetID)
+            )
+        } else {
+            audience = PhotoAudience.resolve(
+                sharing: sharing, words: words, isPhotoInSharedZone: inZone,
+                isChapterShared: isChapterShared, areOwnWordsSealed: isWaitingForPartner,
+                mayBeInDaily: mayBeInDaily(photo.id, targetID)
+            )
+        }
+        guard let audience else { return nil }
+        return PhotoAudienceLine(
+            audience: audience, isWriting: isWriting, myName: myName, partnerName: partnerName,
+            chapterName: chapterID.flatMap { id in shelf.cards.first { $0.id == id }?.name },
+            onOpenChapter: chapterID.map { id in { router.showChapter(id) } }
+        )
+    }
+
+    /// Whether other people may have a copy of the photo in Daily; true also
+    /// when this phone cannot trace every post this person sent.
+    private func mayBeInDaily(_ photoIDs: String...) -> Bool {
+        guard let sent = daily?.sentPhotoIDs else { return true }
+        let shown = Set(photoIDs.map(shelf.primaryPhotoID(for:)))
+        return sent.contains { photoIDs.contains($0) || shown.contains(shelf.primaryPhotoID(for: $0)) }
+    }
+
     private var resolvedQuickSendState: DailyQuickSendState {
         if let quickSendState { return quickSendState }
         let myInit = myName.trimmingCharacters(in: .whitespacesAndNewlines).first.map(String.init) ?? "M"
@@ -3189,12 +3254,19 @@ struct WritingPage: View {
             quickSend.discardUnsentWords(
                 draftIDs: isLocalOnlyPhoto ? localUnsentWords?.draftIDs ?? [] : actions.unsentDraftIDs(for: ownWritingTargetID)
             )
+            let ownTextBefore: String = localUnsentWords?.previous ?? localDraftBaseline
             localUnsentWords = nil
             isDismissing = true
             isEditorFocused = false
             if isLocalOnlyPhoto {
                 localAutosaveTask?.cancel()
                 localAutosaveTask = nil
+                // A pause in typing already saved the words with the photo.
+                // Take them out again, as `discardWritingForDailyQuickSend`
+                // does: that draft becomes a memory once the photo is imported.
+                if hasSavedDraftInSitting, let deckPhoto = activeDeckPhoto {
+                    localDeck?.saveDraft(ownTextBefore, for: deckPhoto, actions: actions)
+                }
                 if let localDeck {
                     router.retainRecentLocalDeckForUndo(localDeck, draftID: item.id)
                 }
@@ -3217,9 +3289,9 @@ struct WritingPage: View {
         guard let unsent = daily?.quickSend?.unsentWords(forPhotoIDs: samePhotoIDs), !unsent.isEmpty else { return }
         let saved: String
         if isLocalOnlyPhoto {
-            guard localUnsentWords == nil, localDraftText == localDraftBaseline,
-                  let draft = UnsentDailyWords.draft(saved: localDraftText, unsent: unsent.map(\.text)) else { return }
+            guard localUnsentWords == nil, localDraftText == localDraftBaseline else { return }
             saved = localDraftText
+            let draft: String = UnsentDailyWords.draft(saved: saved, unsent: unsent.map(\.text)) ?? saved
             localUnsentWords = (draftIDs: Set(unsent.map(\.id)), given: draft, previous: saved)
             localDraftText = draft
             localDraftBaseline = draft
@@ -3238,6 +3310,28 @@ struct WritingPage: View {
         state.setManualRecipients(recipients)
         quickSendManualFlag.setManual(true)
         quickSendState = state
+    }
+
+    private var pageStateChanges: WritingPageStateChanges {
+        WritingPageStateChanges(
+            commentTarget: focusedCommentTarget,
+            undoneDraftID: daily?.quickSend?.lastRestoredDraft?.id,
+            isPhotoZoomed: isPhotoZoomed,
+            isChromeHidden: isChromeHidden,
+            showsVersions: presentingVersions != nil,
+            onZoomStateChange: { syncZoomSessionState() },
+            onUndoneDraft: { showUndoneWordsIfAlreadyOpen() }
+        )
+    }
+
+    /// Undo opens the photo of the send. When this page is that photo's and
+    /// already on top, nothing is opened and the words come back here.
+    private func showUndoneWordsIfAlreadyOpen() {
+        guard !isDismissing, let undoneID = daily?.quickSend?.lastRestoredDraft?.photosLocalIdentifier,
+              router.rootPath.last == PhoneRoute.photo(photoID, memoryID: memoryID, opensForWriting: opensForWriting),
+              undoneID == photoID || samePhotoIDs.contains(undoneID) else { return }
+        if !samePhotoIDs.contains(undoneID) { switchToPhoto(undoneID) }
+        if mode == .typing { giveBackUnsentWords() } else { startEditing() }
     }
 
     /// Every ID this photo goes by: on the Recent page it is the system
@@ -3298,6 +3392,27 @@ struct WritingPage: View {
 private struct DraftSavedToken: Equatable {
     let photoID: String
     let count: Int
+}
+
+/// Part of the page's `onChange` reactions, outside `WritingPage.body`: its
+/// chain of modifiers is as long as the compiler can check in time.
+private struct WritingPageStateChanges: ViewModifier {
+    let commentTarget: CommentsComposerTarget?
+    let undoneDraftID: String?
+    let isPhotoZoomed: Bool
+    let isChromeHidden: Bool
+    let showsVersions: Bool
+    let onZoomStateChange: () -> Void
+    let onUndoneDraft: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: commentTarget) { onZoomStateChange() }
+            .onChange(of: undoneDraftID) { onUndoneDraft() }
+            .onChange(of: isPhotoZoomed) { onZoomStateChange() }
+            .onChange(of: isChromeHidden) { onZoomStateChange() }
+            .onChange(of: showsVersions) { onZoomStateChange() }
+    }
 }
 
 /// Attaches the UIKit pull-down dismiss gesture ONLY on non-zoom

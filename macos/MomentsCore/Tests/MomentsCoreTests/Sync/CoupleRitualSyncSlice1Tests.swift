@@ -59,7 +59,7 @@ final class CoupleRitualSyncSlice1Tests: XCTestCase {
 
         let stampShared = memoryStamp(memoryID: "mem-shared")
         let stampPrivate = memoryStamp(memoryID: "mem-private")
-        let capsuleStandalone = timeCapsule(id: "cap-standalone", mediaID: nil)
+        let capsuleStandalone = timeCapsule(id: "cap-standalone", mediaID: nil, tripID: "t-private")
         let capsuleSharedPhoto = timeCapsule(id: "cap-shared-photo", mediaID: "m-shared")
         let capsulePrivatePhoto = timeCapsule(id: "cap-private-photo", mediaID: "m-private")
 
@@ -92,6 +92,8 @@ final class CoupleRitualSyncSlice1Tests: XCTestCase {
         XCTAssertTrue(sharedOn.contains(capsuleStandalone.key))
         XCTAssertTrue(sharedOn.contains(capsuleSharedPhoto.key))
         XCTAssertFalse(sharedOn.contains(capsulePrivatePhoto.key), "private-photo capsule must never leak into .shared")
+        XCTAssertFalse(sharedOn.contains(privateTrip.key), "a letter about a private chapter must not pull the chapter into .shared")
+        XCTAssertFalse(sharedOn.contains(privateMedia.key))
 
         // Even with zero shared trips, standalone couple capsule still enters `.shared`.
         let emptyTripsOn = SharingScopeResolver.includedKeys(scope: .selectedTrips([]), records: all, coupleRitualsEnabled: true)

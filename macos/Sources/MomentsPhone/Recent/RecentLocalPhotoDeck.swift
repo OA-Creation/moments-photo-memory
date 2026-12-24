@@ -85,8 +85,13 @@ final class PhoneRecentPhotoDeck {
         photosByID[id]
     }
 
+    /// The library photo behind `id`, whether or not a chapter here shows it.
+    func storedLibraryPhotoID(for id: String) -> String? {
+        attachedLibraryIDByPhotoID[id] ?? photosByID[id]?.libraryPhotoID
+    }
+
     func libraryPhotoID(for id: String, in shelf: ChapterShelf) -> String? {
-        guard let libID = attachedLibraryIDByPhotoID[id] ?? photosByID[id]?.libraryPhotoID else {
+        guard let libID = storedLibraryPhotoID(for: id) else {
             return nil
         }
         let canonical: String = shelf.primaryPhotoID(for: libID)

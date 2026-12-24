@@ -334,6 +334,7 @@ enum PartnerNotifier {
             let payload = notificationPayload(for: content)
             note.userInfo = payload.userInfo
             note.threadIdentifier = payload.threadIdentifier
+            NotificationCategories.apply(to: note, for: item.notice)
             try? await center.add(UNNotificationRequest(
                 identifier: requestIdentifier(for: item.notice), content: note, trigger: nil
             ))
