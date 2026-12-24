@@ -54,6 +54,16 @@ final class PhoneSession {
     /// Lines written on notifications, waiting for the library; nil for an
     /// in-memory library.
     var notificationReplies: NotificationReplyInbox?
+    /// Takes them there, and shows those that were not sent.
+    private(set) lazy var unsentReplies = UnsentReplies(
+        notices: UnsentReplyCenter(),
+        inbox: { [weak self] in self?.notificationReplies },
+        library: { [weak self] in self?.libraryOwner },
+        mayShow: { [weak self] in self?.allowsWidgetSnapshots == true }
+    )
+    #if DEBUG
+    var offeredDebugUnsentReply = false
+    #endif
     /// The account mark the open library carries, if any.
     var libraryOwner: String? { library?.owner }
     var isOffline: Bool { network?.isOnline == false }
@@ -1156,6 +1166,7 @@ final class PhoneSession {
         let status = PhoneStatus(
             fixed: facts,
             unsentMemoryIDs: Set(demo?.unsentMemoryIDs ?? []),
+            unsentCommentIDs: demo?.unsentMemoryIDs.isEmpty == false ? ["demo-comment-2"] : [],
             ownZoneActive: sharingDemoMode == "ownerSharing"
                 || sharingDemoMode == "ownerPartialSharing"
                 || sharingDemoMode == "ownerMixedChapters"
@@ -1813,15 +1824,33 @@ final class PhoneApp {
     @ObservationIgnored private let openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)?
     /// Optional widget snapshot refresh hook for tests; nil awaits `WidgetSnapshotCoordinator.shared.refreshNow()`.
     @ObservationIgnored private let refreshWidgetSnapshot: (@MainActor () async -> Bool)?
+    /// The library a line written on a notification is kept beside, before
+    /// it opens; nil when this launch has only one in memory.
+    @ObservationIgnored let replyLibrary: PhoneLibrary?
+    /// The notices about words that were not sent; replaced in tests.
+    @ObservationIgnored var replyNotices: any UnsentReplyNotices = UnsentReplyCenter()
+    /// Says that words are saved while they are not out.
+    @ObservationIgnored private(set) lazy var savedReplies = SavedReplies(
+        notices: .system,
+        onTheWay: .shared,
+        inbox: { [weak self] in self?.replyLibrary.map { NotificationReplyInbox(library: $0) } },
+        library: { [weak self] in self?.replyLibrary?.owner },
+        hasDelivered: { [weak self] in await self?.session?.hasDelivered($0) ?? false },
+        stillGoesOut: { [weak self] in self?.session?.stillGoesOut($0) ?? true },
+        recipient: { [weak self] in self?.session?.recipient(of: $0) }
+    )
+    @ObservationIgnored var isFollowingReplies = false
 
     init(
         launch: PhoneLaunch,
+        replyLibrary: PhoneLibrary? = nil,
         openSession: (@MainActor (PhoneLaunch) async throws -> PhoneSession)? = nil,
         refreshWidgetSnapshot: (@MainActor () async -> Bool)? = nil
     ) {
         self.launch = launch
         self.openSession = openSession
         self.refreshWidgetSnapshot = refreshWidgetSnapshot
+        self.replyLibrary = replyLibrary ?? (launch.library == .own ? .live() : nil)
         if let link = launch.link { router.hold(link) }
     }
 
@@ -1844,6 +1873,7 @@ final class PhoneApp {
         let task: Task<Void, Never> = Task { @MainActor [weak self] in
             do {
                 let session: PhoneSession = try await opener(launch)
+                if let self { session.unsentReplies.notices = self.replyNotices }
                 self?.state = .open(session)
                 if !launch.isUnitTestHost {
                     session.configureWidgetSnapshots()
@@ -1905,6 +1935,7 @@ final class PhoneApp {
         if !launch.isUnitTestHost, let session {
             session.requestWidgetSnapshotRefresh()
         }
+        await followUpReplies(syncingFirst: true)
     }
 
     /// Awaits a direct widget snapshot refresh when the session is active,
@@ -1935,6 +1966,7 @@ final class PhoneApp {
         await start()
         guard !Task.isCancelled else { return }
         await session?.syncOnce(within: PhoneBackground.refreshBudget, readsZone: true)
+        await followUpReplies()
         await refreshWidgetSnapshotIfAllowed()
     }
 

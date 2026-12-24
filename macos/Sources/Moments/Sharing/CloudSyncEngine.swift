@@ -123,6 +123,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var needsUpdate = false
         /// This person's memories currently queued to upload, for unsent marks.
         var pendingMemoryIDs: Set<String> = []
+        var pendingCommentIDs: Set<String> = []
         /// True when this zone had no saved `CKSyncEngine` state on disk at start
         /// and has not completed its first fetch yet (read-only derived from
         /// `SyncStateStore.engineState(for:)`).
@@ -6471,6 +6472,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot.status.pendingMemoryIDs = Set(
             slot.coordinator.pending.keys(for: .save).filter { $0.type == .memory }.map(\.id)
         )
+        slot.status.pendingCommentIDs = pendingIDs(.comment, in: slot)
         slot.status.trouble = slot.troubles.shown
         slot.status.lastErrorCode = errorCodeShown(for: slot)
         slot.status.lastErrorMessage = errorMessageShown(for: slot)

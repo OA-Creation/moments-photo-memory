@@ -13,8 +13,12 @@ public struct NotificationReplyInbox: Sendable {
     /// How long a filed reply is remembered, without its words, to catch the
     /// same answer handed over twice.
     static let rememberFiled: TimeInterval = 10 * 60
-    /// After this many refused saves the person is told.
-    static let saveAttempts = 3
+    /// After this many refused saves the person is told: once more after the
+    /// first, at a later launch or return.
+    static let saveAttempts = 2
+    /// Refusals closer together than this are one: opening the app goes
+    /// through the replies several times within seconds.
+    static let refusalSpacing: TimeInterval = 60
 
     /// What became of one reply handed to the library.
     public enum Outcome: Sendable {
@@ -48,21 +52,62 @@ public struct NotificationReplyInbox: Sendable {
         id: String = UUID().uuidString,
         now: Date = Date()
     ) throws -> NotificationReply? {
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !words.isEmpty else { return nil }
-        let digest = Self.digest(words)
+        guard let reply = Self.reply(text, for: target, notification: notification, library: library, id: id, now: now) else { return nil }
         if let same = all().first(where: {
-            $0.notification == notification && $0.digest == digest && $0.target == target
+            $0.notification == notification && $0.digest == reply.digest && $0.target == target
                 && ($0.library == library || $0.library == nil || library == nil)
         }) {
             return same
         }
-        let reply = NotificationReply(
-            id: id, target: target, text: words, writtenAt: now, library: library, state: .waiting,
-            notification: notification, digest: digest, failedSaves: 0
-        )
         try write(reply)
         return reply
+    }
+
+    /// The words as a reply that is not on disk, for a disk that refused
+    /// `keep`; nil for blank text.
+    public static func reply(
+        _ text: String,
+        for target: NotificationReplyTarget,
+        notification: String,
+        library: String?,
+        id: String = UUID().uuidString,
+        now: Date = Date()
+    ) -> NotificationReply? {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return nil }
+        return NotificationReply(
+            id: id, target: target, text: words, writtenAt: now, library: library, state: .waiting,
+            notification: notification, digest: digest(words), failedSaves: 0
+        )
+    }
+
+    /// Gives a reply up, and keeps its words until the person decides.
+    /// False when the disk refuses: only the returned reply has the words.
+    public func giveUp(_ reply: NotificationReply, _ reason: NotificationReply.Reason) -> (reply: NotificationReply, isOnDisk: Bool) {
+        var reply = reply
+        reply.state = .undeliverable(reason)
+        do { try write(reply) } catch { return (reply, false) }
+        return (reply, true)
+    }
+
+    /// Puts a reply that is not on disk there. True when a file has it; one
+    /// already there is further along and stays as it is.
+    public func restore(_ reply: NotificationReply) -> Bool {
+        if holds(id: reply.id) { return true }
+        do { try write(reply) } catch { return false }
+        return true
+    }
+
+    public func holds(id: String) -> Bool {
+        FileManager.default.fileExists(atPath: url(id).path)
+    }
+
+    /// What this library's person wrote that will not be sent, oldest first.
+    /// Another account's words are never among them.
+    public func unsent(library: String?) -> [NotificationReply] {
+        all().filter {
+            $0.isUndeliverable && $0.library == library
+        }
     }
 
     /// Every reply that can be read, in the order they were written.
@@ -94,9 +139,7 @@ public struct NotificationReplyInbox: Sendable {
             case .filed(let date):
                 if abs(now.timeIntervalSince(date)) > Self.rememberFiled { discard(id: reply.id) }
                 continue
-            case .undeliverable:
-                continue
-            case .waiting:
+            case .undeliverable, .waiting:
                 // A library without a mark yet becomes the signed-in
                 // person's, and so do the words written while it had none.
                 if let owner = reply.library, owner != library { continue }
@@ -107,6 +150,7 @@ public struct NotificationReplyInbox: Sendable {
                     do { try write(reply) } catch { continue }
                 }
             }
+            guard reply.state == .waiting else { continue }
             switch file(reply) {
             case .filed:
                 reply.state = .filed(at: now)
@@ -120,17 +164,50 @@ public struct NotificationReplyInbox: Sendable {
                 try? write(reply)
                 changed.append(reply)
             case .notSaved:
+                if let last = reply.refusedAt, abs(now.timeIntervalSince(last)) < Self.refusalSpacing { continue }
                 reply.failedSaves += 1
-                if reply.failedSaves >= Self.saveAttempts {
+                reply.refusedAt = now
+                let isLast = reply.failedSaves >= Self.saveAttempts
+                if isLast { reply.state = .undeliverable(.notSaved) }
+                do {
+                    try write(reply)
+                    if isLast { changed.append(reply) }
+                } catch {
+                    // A disk too full to count on: the person is told now,
+                    // and the file, still waiting, is tried again.
                     reply.state = .undeliverable(.notSaved)
                     changed.append(reply)
                 }
-                try? write(reply)
             case .notYet:
                 continue
             }
         }
         return changed
+    }
+
+    /// The same for replies the disk refused. There is no file to wait in, so
+    /// one that does not go in now is given up. Returns this library's, as
+    /// they are now, also on disk if it has room again.
+    public func replay(
+        inHand: [NotificationReply],
+        library: String?,
+        now: Date = Date(),
+        file: (NotificationReply) -> Outcome
+    ) -> [NotificationReply] {
+        inHand.compactMap { reply in
+            guard reply.library == nil || reply.library == library else { return nil }
+            var reply = reply
+            reply.library = library
+            guard reply.state == .waiting else { return reply }
+            switch file(reply) {
+            case .filed:
+                reply.state = .filed(at: now)
+                reply.text = ""
+                return reply
+            case .targetGone: return giveUp(reply, .targetGone).reply
+            case .notSaved, .notYet: return giveUp(reply, .notSaved).reply
+            }
+        }
     }
 
     /// Removes one reply for good: the person let it go, or it is done with.
