@@ -29,7 +29,7 @@ final class ChapterJudgeWordsTests: XCTestCase {
         context.insert(Comment(memoryID: mine.id, text: "Their reply", authorAccountID: "partner"))
         context.insert(Memory(text: "Theirs", author: .partner, authorAccountID: "partner", mediaItem: photo("p2", in: trip)))
         let sealed = Memory(text: "SEALED", author: .partner, authorAccountID: "partner", mediaItem: photo("p3", in: trip))
-        sealed.isSealedUntilBothWritten = true
+        sealed.sealedUntilBothWritten = true
         context.insert(sealed)
         context.insert(Memory(text: "DELETED", authorAccountID: MomentsAccount.localID, mediaItem: photo("p4", in: trip, deleted: true)))
         context.insert(Memory(text: "OTHER", authorAccountID: MomentsAccount.localID, mediaItem: photo("p5", in: other)))
