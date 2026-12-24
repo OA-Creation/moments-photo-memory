@@ -23,13 +23,13 @@ final class NotificationReplyTests: XCTestCase {
 
     // MARK: What can be answered
 
-    func testOffByDefault() throws {
+    func testOnByDefault() throws {
         let name = "NotificationReplyTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        XCTAssertFalse(NotificationReplyFlag.isEnabled(in: defaults))
-        defaults.set(true, forKey: NotificationReplyFlag.defaultsKey)
         XCTAssertTrue(NotificationReplyFlag.isEnabled(in: defaults))
+        defaults.set(false, forKey: NotificationReplyFlag.defaultsKey)
+        XCTAssertFalse(NotificationReplyFlag.isEnabled(in: defaults))
     }
 
     func testTheLaunchArgumentStaysForLaunchesWithoutOne() throws {

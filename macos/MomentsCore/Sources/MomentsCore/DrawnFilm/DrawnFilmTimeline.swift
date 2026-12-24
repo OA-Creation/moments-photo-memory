@@ -47,12 +47,13 @@ public struct DrawnFilmTimeline: Equatable, Sendable {
     }
 }
 
-/// Films drawn on the device, off until the owner has seen them.
+/// Films drawn on the device: on, unless a device turned them off.
 public enum DrawnFilmFlag {
     public static let defaultsKey = "MomentsDrawnFilm"
 
-    /// Also set by the launch argument `-MomentsDrawnFilm YES`.
+    /// `-MomentsDrawnFilm NO` as a launch argument, or
+    /// `defaults write <app> MomentsDrawnFilm -bool NO`, turns them off.
     public static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: defaultsKey)
+        defaults.object(forKey: defaultsKey) == nil || defaults.bool(forKey: defaultsKey)
     }
 }

@@ -1,12 +1,11 @@
 // high-risk: sharing: which notifications can be answered in place, and where the words go
 import Foundation
 
-/// Answering from the notification itself ("Write a Line"). Off until both
-/// the button and what happens without a network are in.
-/// `-MomentsNotificationReply YES` at launch turns it on.
+/// Answering from the notification itself ("Write a Line"). On by default;
+/// a debug build started with `-MomentsNotificationReply NO` turns it off.
 public enum NotificationReplyFlag {
     public static let defaultsKey = "MomentsNotificationReply"
-    public static let defaultEnabled = false
+    public static let defaultEnabled = true
 
     public static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
         guard defaults.object(forKey: defaultsKey) != nil else { return defaultEnabled }
