@@ -1308,6 +1308,8 @@ final class WritingUITests: PhoneUITestCase {
     /// Mean RGB luminance (0...255) sampled in the top-left corner band
     /// (clear of the Dynamic Island and photo content) to distinguish warm
     /// paper canvas from pure black immersive backdrop.
+    /// It samples from 2% to 3% of the screen's height: a square photo at 2x is
+    /// two screen widths tall and starts at 3.8% on a 390 × 844 screen.
     private func topMarginLuminance(of screenshot: XCUIScreenshot) -> Double {
         guard let cgImage = screenshot.image.cgImage else { return -1 }
         let width = cgImage.width
@@ -1316,7 +1318,7 @@ final class WritingUITests: PhoneUITestCase {
             x: Int(Double(width) * 0.03),
             y: Int(Double(height) * 0.02),
             width: max(8, Int(Double(width) * 0.10)),
-            height: max(8, Int(Double(height) * 0.02))
+            height: max(8, Int(Double(height) * 0.01))
         )
         guard let sub = cgImage.cropping(to: crop),
               let space = CGColorSpace(name: CGColorSpace.sRGB) else { return -1 }
