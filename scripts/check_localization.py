@@ -99,6 +99,7 @@ NUMBER_KEYS = {
 # Names of the widget and share extension bundles. They are the app's own
 # names, the same in every language; any other value fails.
 BUNDLE_NAMES = {
+    ('Config/en.lproj/MomentsMacWidgets-InfoPlist.strings', 'CFBundleDisplayName'): {'Moments'},
     ('Config/en.lproj/MomentsMacWidgets-InfoPlist.strings', 'CFBundleName'): {'MomentsMacWidgets'},
     ('Config/en.lproj/MomentsPhoneWidgets-InfoPlist.strings', 'CFBundleDisplayName'): {'Moments', 'Moments 测试'},
     ('Config/en.lproj/MomentsPhoneWidgets-InfoPlist.strings', 'CFBundleName'): {'MomentsPhoneWidgets'},
