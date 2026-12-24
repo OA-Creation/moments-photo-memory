@@ -148,8 +148,8 @@ struct PhoneAlbumPageContext {
     let page: AlbumPageInfo
     /// Photos of the page's section that are not in the book.
     let spares: [String]
-    /// Whether anything is written about the photos on it.
-    let hasWords: Bool
+    /// The photos on it with words the book may print.
+    let written: Set<String>
     let edits: Binding<AnnualAlbumEdits>
 }
 
@@ -215,7 +215,7 @@ struct PhoneAlbumPageEditor: View {
                 grid(photos, columns: 4, in: context.book, id: "phone.album.swap") { browsing.path.append(.swap(photoID: $0)) }
             }
         }
-        if context.hasWords {
+        if !context.written.isEmpty {
             PhoneExportRow(label: String(localized: "No words on this page", table: "Review")) {
                 Toggle("", isOn: Binding(
                     get: { page.photoIDs.allSatisfy(edits.wrappedValue.wordless.contains) },
@@ -230,8 +230,14 @@ struct PhoneAlbumPageEditor: View {
 
     @ViewBuilder
     private func candidates(for shown: String, _ context: PhoneAlbumPageContext) -> some View {
-        Text(String(localized: "Photos from \(context.book.headings[context.page.sectionID] ?? "") that are not in the book. Only this one changes.", table: "Review"))
-            .font(.subheadline).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(String(localized: "Photos from \(context.book.headings[context.page.sectionID] ?? "") that are not in the book. Only this one changes.", table: "Review"))
+            if context.edits.wrappedValue.swapTakesWords(of: shown, written: context.written) {
+                Text(String(localized: "The old photo’s words leave this page too. They stay in Moments.", table: "Review"))
+                    .accessibilityIdentifier("phone.album.swapWords")
+            }
+        }
+        .font(.subheadline).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
         grid(context.page.choices(for: shown, spares: context.spares), columns: 3, in: context.book, id: "phone.album.candidate") { id in
             // The page can have moved on while this list was open.
             if context.page.photoIDs.contains(shown) { context.edits.wrappedValue.swap(shown, for: id, on: context.page) }

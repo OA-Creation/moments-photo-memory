@@ -190,7 +190,7 @@ public struct PhoneYearRecapPDFSheet: View {
         let includesPartner = options.includesPartnerWriting
         return PhoneAlbumPageContext(
             book: album, index: index, page: page, spares: model.shownPlan?.spares[page.sectionID] ?? [],
-            hasWords: page.photoIDs.contains { id in data.photosByID[id]?.memories.contains { includesPartner || $0.isOwn } ?? false },
+            written: Set(page.photoIDs.filter { id in data.photosByID[id]?.memories.contains { includesPartner || $0.isOwn } ?? false }),
             edits: Binding(get: { options.edits }, set: { edits in
                 options.edits = edits
                 AnnualAlbumChoices.save(edits, year: data.year)

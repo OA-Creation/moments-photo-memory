@@ -106,6 +106,12 @@ public struct AnnualAlbumEdits: Codable, Equatable, Sendable {
         if wordless.remove(shown) != nil { wordless.insert(replacement) }
     }
 
+    /// Whether swapping `shown` takes words out of the book. `written`: the
+    /// photos with words the book may print.
+    public func swapTakesWords(of shown: String, written: Set<String>) -> Bool {
+        written.contains(shown) && !wordless.contains(shown)
+    }
+
     public mutating func setWordless(_ isWordless: Bool, on page: AlbumPageInfo) {
         if isWordless { wordless.formUnion(page.photoIDs) } else { wordless.subtract(page.photoIDs) }
     }
