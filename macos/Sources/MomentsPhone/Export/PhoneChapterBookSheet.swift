@@ -157,10 +157,12 @@ struct PhoneChapterBookSheet: View {
         let withMemories = snapshot?.withMemoriesCount ?? 0, allCount = snapshot?.allPhotosCount ?? chapter.orderedItems.count
         return VStack(spacing: 0) {
             PhoneExportRow(label: String(localized: "Photos")) {
-                Picker(String(localized: "Photos"), selection: $choices.options.photos) {
+                PhoneExportMenu(label: String(localized: "Photos"),
+                                chosen: choices.options.photos == .all ? String(localized: "All photos (\(allCount))") : String(localized: "Only photos with memories (\(withMemories))"),
+                                selection: $choices.options.photos, identifier: "phone.chapterBook.photos") {
                     Text("Only photos with memories (\(withMemories))").tag(MemoryBookOptions.Photos.withMemories)
                     Text("All photos (\(allCount))").tag(MemoryBookOptions.Photos.all)
-                }.pickerStyle(.menu).labelsHidden().accessibilityIdentifier("phone.chapterBook.photos")
+                }
             }; PhoneExportRowDivider()
             PhoneExportRow(label: String(localized: "Include partner’s memories & replies", table: "Review")) {
                 Toggle("", isOn: $choices.options.includesPartnerWriting).labelsHidden()
@@ -175,8 +177,10 @@ struct PhoneChapterBookSheet: View {
                     .accessibilityLabel(Text("Place descriptions and replies", tableName: "Review")).accessibilityIdentifier("phone.chapterBook.details")
             }; PhoneExportRowDivider()
             PhoneExportRow(label: String(localized: "Page size", table: "Review")) {
-                Picker(String(localized: "Page size", table: "Review"), selection: $choices.pageSize) { ForEach(MemoryBookPageSize.allCases) { Text(L10nTable.review.localized($0.labelKey)).tag($0) } }
-                    .pickerStyle(.menu).labelsHidden().accessibilityIdentifier("phone.chapterBook.pageSize")
+                PhoneExportMenu(label: String(localized: "Page size", table: "Review"), chosen: L10nTable.review.localized(choices.pageSize.labelKey),
+                                selection: $choices.pageSize, identifier: "phone.chapterBook.pageSize") {
+                    ForEach(MemoryBookPageSize.allCases) { Text(L10nTable.review.localized($0.labelKey)).tag($0) }
+                }
             }
         }.phoneGroup().disabled(runner.isExporting)
     }
