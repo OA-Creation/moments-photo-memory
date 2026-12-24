@@ -1,24 +1,24 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "%@, %@, dates, rough places and who is in the photos" : {
+    "%@, %@, the chapter's name, dates, rough places and who is in the photos" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@, %@, Daten, ungefähre Orte und wer auf den Fotos ist"
+            "value" : "%@, %@, der Name des Kapitels, Daten, ungefähre Orte und wer auf den Fotos ist"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@, %@, dates, rough places and who is in the photos"
+            "value" : "%@, %@, the chapter's name, dates, rough places and who is in the photos"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@，%@，日期、大概地点、照片里是谁"
+            "value" : "%@，%@，篇章名、日期、大概地点、照片里是谁"
           }
         }
       }
