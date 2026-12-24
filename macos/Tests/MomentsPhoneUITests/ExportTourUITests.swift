@@ -51,21 +51,27 @@ final class ExportTourUITests: PhoneTourCase {
     }
 
     /// One page of the book being changed, and the photos it can be given.
-    /// In this chapter the first spread is a day with a second photo that is
-    /// not in the book, so there is one to swap in.
+    /// The third spread of this chapter is 3 January: `D0003` with words from
+    /// both people, and a second photo of that day that is not in the book.
     private func shotAlbumPage() {
         relaunch(open: "chapter/journeyA")
         find("chapter.more", timeout: 5)?.tap()
         find("chapter.more.memoryBook", timeout: 5)?.tap()
-        find("phone.album.spread.1")?.tap()
+        find("phone.album.spread.2")?.tap()
         guard let page = pageInView() else {
-            missing("05", "回忆册改一页", "翻到第 2 个跨页，没有能点的页")
+            missing("05", "回忆册改一页", "翻到第 3 个跨页，没有能点的页")
             missing("06", "回忆册换照片", "没有打开能改的页")
             return
         }
         page.tap()
         shot("05", "回忆册改一页", when: "phone.album.editedPage", else: "点一页后没有打开这一页")
-        if let photo = find("phone.album.swap", timeout: 5) {
+        // The photos can be below the edge of the sheet.
+        let photo = app.buttons.matching(identifier: "phone.album.swap").firstMatch
+        for _ in 0..<3 where !(photo.exists && photo.isHittable) {
+            app.swipeUp()
+            settle(0.6)
+        }
+        if photo.exists {
             photo.tap()
             shot("06", "回忆册换照片", when: "phone.album.candidate", else: "点照片后没有可换的照片")
         } else {
