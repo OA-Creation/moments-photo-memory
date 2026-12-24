@@ -69,6 +69,7 @@ final class PhoneShareInviteTests: XCTestCase {
 
         let app = PhoneApp(
             launch: PhoneLaunch(library: .own, scenario: nil, link: nil, isUnitTestHost: false),
+            replyLibrary: library,
             openSession: { (_: PhoneLaunch) async throws -> PhoneSession in
                 try await PhoneSession.openOwn(
                     library: library,
@@ -136,6 +137,7 @@ final class PhoneShareInviteTests: XCTestCase {
         var acceptedIDs: [String] = []
         let app = PhoneApp(
             launch: PhoneLaunch(library: .own, scenario: nil, link: nil, isUnitTestHost: false),
+            replyLibrary: library,
             openSession: { (_: PhoneLaunch) async throws -> PhoneSession in
                 try await PhoneSession.openOwn(
                     library: library,
@@ -178,6 +180,7 @@ final class PhoneShareInviteTests: XCTestCase {
 
         let app = PhoneApp(
             launch: PhoneLaunch(library: .own, scenario: nil, link: nil, isUnitTestHost: false),
+            replyLibrary: library,
             openSession: { (_: PhoneLaunch) async throws -> PhoneSession in
                 attempts += 1
                 if attempts == 1 { throw SyntheticOpenError.locked }
@@ -482,6 +485,7 @@ final class PhoneShareInviteTests: XCTestCase {
 
         let app = PhoneApp(
             launch: PhoneLaunch(library: .own, scenario: nil, link: nil, isUnitTestHost: false),
+            replyLibrary: library,
             openSession: { (_: PhoneLaunch) async throws -> PhoneSession in
                 attempts += 1
                 if attempts == 1 { throw SyntheticOpenError.locked }
