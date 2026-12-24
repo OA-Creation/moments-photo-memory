@@ -22,6 +22,8 @@ SHARE_EXTENSION = 'Config/en.lproj/MomentsShareExtension-InfoPlist.strings'
 # What the exports of 9d5cd0b9 and 9f3ab992 with Xcode 27.3 (27C47) hold
 # without German or Chinese.
 RECORDED = [
+    # Expected, not yet seen in an export: the name was added after them.
+    (MAC_WIDGETS, 'CFBundleDisplayName', 'Moments'),
     (MAC_WIDGETS, 'CFBundleName', 'MomentsMacWidgets'),
     (PHONE_WIDGETS, 'CFBundleDisplayName', 'Moments 测试'),
     (PHONE_WIDGETS, 'CFBundleName', 'MomentsPhoneWidgets'),

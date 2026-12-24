@@ -309,6 +309,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(MOMENTS_BUNDLE_ID).MacWidgets
         MARKETING_VERSION: "1.2.0"
         CURRENT_PROJECT_VERSION: "1"
+        # Without it the system can only show the bundle's name, "MomentsMacWidgets".
+        INFOPLIST_KEY_CFBundleDisplayName: Moments
         INFOPLIST_FILE: Config/MomentsMacWidgets-Info.plist
         CODE_SIGN_ENTITLEMENTS: $(MOMENTS_MAC_WIDGET_ENTITLEMENTS)
         ENABLE_HARDENED_RUNTIME: $(MOMENTS_HARDENED_RUNTIME)
