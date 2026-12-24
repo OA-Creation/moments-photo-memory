@@ -45,14 +45,14 @@ final class OwnZonePlaceEngineTests: XCTestCase {
     }
 
     /// With a device list, as the app always has one.
-    private func makeEngine(_ fake: FakeCloudSyncBackend, deviceID: String? = "dev-own-place") async throws -> CloudSyncEngine {
+    private func makeEngine(_ fake: FakeCloudSyncBackend, deviceID: String? = "dev-own-place", sharing: Bool = true) async throws -> CloudSyncEngine {
+        var zones: [CloudSyncEngine.ZoneRegistration] = [
+            .init(space: .own, zoneID: ownZone, stateFolder: folder.appending(path: "own"), recordNameKey: ownKey)
+        ]
+        if sharing { zones.insert(.init(space: .shared, zoneID: sharedZone, stateFolder: folder.appending(path: "shared")), at: 0) }
         let engine = try CloudSyncEngine.makeForTesting(
             container: container, scope: .privateDatabase,
-            zones: [
-                .init(space: .shared, zoneID: sharedZone, stateFolder: folder.appending(path: "shared")),
-                .init(space: .own, zoneID: ownZone, stateFolder: folder.appending(path: "own"),
-                      recordNameKey: ownKey)
-            ],
+            zones: zones,
             accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
             previews: SharedPreviewFiles(folder: folder.appending(path: "previews")),
             deviceID: deviceID)
@@ -284,6 +284,34 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         for _ in 0..<4 { await pass(again) }
         XCTAssertFalse(sharedWords(fake).contains("private words"))
         await again.stop()
+    }
+
+    /// Missed while nothing was shared from this device: the photo still waits
+    /// once it is. One deleted meanwhile waits for the news of that.
+    func testAMissBeforeSharingStartsStillHoldsThePhoto() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let settled = try await settledEngine(fake)
+        await settled.stop()
+        let record = CKRecord.ID(recordName: OwnZoneRecordName.make(type: .mediaItem, wireID: "photo", key: ownKey), zoneID: ownZone)
+        fake.unreadable.withLock { $0 = [record] }
+
+        let alone = try await makeEngine(fake, sharing: false)
+        let applied = await alone.testApplyDirectReadPage(
+            zoneID: ownZone, modifications: [], missed: [record.recordName], tokenData: Data([1]))
+        XCTAssertTrue(applied)
+        try await alone.testEndIncrementalRead(for: .own)
+        await alone.stop()
+
+        let engine = try await makeEngine(fake)
+        let found = await engine.testCoordinator(for: .own)
+        let own = try XCTUnwrap(found)
+        try await engine.testEndIncrementalRead(for: .own)
+        XCTAssertEqual(own.unreadPhotos, [SyncRecordKey(.mediaItem, "photo")])
+        fake.unreadable.withLock { $0 = [] }
+        fake.removeSeededRecord(record)
+        try await engine.testEndIncrementalRead(for: .own)
+        XCTAssertEqual(own.unreadPhotos, [SyncRecordKey(.mediaItem, "photo")])
+        await engine.stop()
     }
 
     /// Words that can never be read stop nothing. The choice of what is

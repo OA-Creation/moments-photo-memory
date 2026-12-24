@@ -85,8 +85,11 @@ extension CloudSyncEngine {
         mirrorPendingIntoEngine(for: sharedSlot)
     }
 
-    /// Whether what the own zone says decides what is shared.
-    private var ownZoneDecides: Bool { ownZoneRead.board != nil || sharedSlot?.coordinator.ownZone != nil }
+    /// Whether what the own zone says decides what is shared. Without a shared
+    /// zone here, it will once there is one: a miss is remembered until then.
+    private var ownZoneDecides: Bool {
+        sharedSlot.map { $0.coordinator.ownZone != nil } ?? OwnZonePlaceFlag.isEnabled()
+    }
 
     /// A read reached the end of the zone. Not one that may have missed the
     /// choice of what is shared (`unread` nil), or a record for a newer app.
@@ -135,7 +138,12 @@ extension CloudSyncEngine {
             for (id, result) in results {
                 switch result {
                 case .success(let record): found.append(record)
-                case .failure(let error): guard (error as? CKError)?.code == .unknownItem else { continue }
+                case .failure(let error):
+                    // One deleted just now still has its old place here: it
+                    // waits until the next page brings the deletion.
+                    guard (error as? CKError)?.code == .unknownItem,
+                          slot.coordinator.localKey(type: .mediaItem, recordName: id.recordName).map({ slot.state.hasBase(for: $0) }) != true
+                    else { continue }
                 }
                 left.remove(id.recordName)
             }
