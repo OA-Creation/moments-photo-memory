@@ -386,7 +386,22 @@ final class OwnZonePlaceEngineTests: XCTestCase {
 
     /// This person's iPhone shares a trip and takes it back: photo and words
     /// arrive after the read, all of it leaves again, and the own zone keeps it.
+    /// On a first launch CloudKit's engine reads the shared zone from its start.
     func testAnIPhoneSharesATripAndTakesItBack() async throws {
+        try await shareAndTakeBack(engineHadState: false)
+    }
+
+    /// The same when the share was just made and the engine goes on from an
+    /// earlier state: this app then lists the new zone itself.
+    func testAnIPhoneInUseSharesATripAndTakesItBack() async throws {
+        try await shareAndTakeBack(engineHadState: true)
+    }
+
+    private func shareAndTakeBack(engineHadState: Bool) async throws {
+        if engineHadState {
+            let own = try SyncStateStore(folder: folder.appending(path: "phone-own"))
+            try own.saveEngineState(Data("earlier".utf8), for: .privateDatabase)
+        }
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
         let trips = OSAllocatedUnfairLock<Set<String>>(initialState: [])
         let engine = try CloudSyncEngine.makeForTesting(
@@ -403,6 +418,11 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         let clock = self.clock
         await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
         await engine.start()
+        let before = await engine.testFormatsMaySend(for: .shared)
+        XCTAssertFalse(before, "an iPhone sends nothing into a zone it has not read")
+        // The test's cloud stands in for sends and this app's own reads, not
+        // for the fetch CloudKit's engine starts each pass with.
+        if !engineHadState { await engine.testSimulateEngineFetchedZone(forZoneID: sharedZone) }
         func phonePass() async {
             clock.withLock { $0 = $0.addingTimeInterval(20) }
             await engine.phoneSyncPrepare(saved: [], deleted: [])
