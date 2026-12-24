@@ -13,6 +13,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_700_000_000)
     private let sharedZone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
     private let ownZone = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+    private let ownKey = Data(repeating: 0x33, count: 32)
     private let clock = OSAllocatedUnfairLock(initialState: Date.now)
     private var folder: URL!
     private var container: ModelContainer!
@@ -50,7 +51,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
             zones: [
                 .init(space: .shared, zoneID: sharedZone, stateFolder: folder.appending(path: "shared")),
                 .init(space: .own, zoneID: ownZone, stateFolder: folder.appending(path: "own"),
-                      recordNameKey: Data(repeating: 0x33, count: 32))
+                      recordNameKey: ownKey)
             ],
             accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
             previews: SharedPreviewFiles(folder: folder.appending(path: "previews")),
@@ -219,6 +220,90 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         await engine.testCompleteDirectReadTokenListing(for: .own)
         XCTAssertEqual(own.completedReads, before + 2)
         XCTAssertTrue(own.unreadPhotos.isEmpty)
+        await engine.stop()
+    }
+
+    /// Another device made the photo private, and this one is told of the
+    /// change but cannot read it. Nothing counts as read then, also not what
+    /// CloudKit's engine fetches; from the next listing on only that photo
+    /// waits, until its record is read.
+    func testAMoveThatAReadMissedHoldsThePhotoUntilItIsRead() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await settledEngine(fake)
+        let found = await engine.testCoordinator(for: .own)
+        let own = try XCTUnwrap(found)
+        let photo = SyncRecordKey(.mediaItem, "photo")
+        let name = OwnZoneRecordName.make(type: .mediaItem, wireID: "photo", key: ownKey)
+        let old = try XCTUnwrap(fake.records(in: ownZone).first { $0.recordID.recordName == name })
+        let moves: [SyncRecord] = [
+            SyncRecord(type: .trip, id: "t-private", fields: [
+                SyncSchema.idField: .string("t-private"), "name": .string("Private"), "updatedAt": .date(t0)]),
+            SyncRecord(type: .mediaItem, id: "photo", fields: [
+                SyncSchema.idField: .string("photo"), "tripID": .reference("t-private"), "kindRaw": .string("photo"),
+                "width": .int(100), "height": .int(100), "ownerAccountID": .string("_synthetic-owner"),
+                "captureDate": .date(t0), "updatedAt": .date(t0.addingTimeInterval(50)), "updatedBy": .string("_synthetic-owner")])
+        ]
+        for move in moves {
+            fake.seedRecord(try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: move, space: .own, recordName: OwnZoneRecordName.make(type: move.type, wireID: move.id, key: ownKey),
+                zoneID: ownZone, systemFields: nil, assetFile: { _ in nil })))
+        }
+        fake.unreadable.withLock { $0 = [old.recordID] }
+
+        let before = own.completedReads
+        let first = await engine.testApplyDirectReadPage(zoneID: ownZone, modifications: [], tokenData: Data([1]))
+        XCTAssertTrue(first)
+        let missed = await engine.testApplyDirectReadPage(zoneID: ownZone, modifications: [], missedARecord: true, tokenData: Data([2]))
+        XCTAssertTrue(missed)
+        let token = await engine.testDirectReadTokenData(forZoneID: ownZone)
+        XCTAssertNil(token, "the next read, also after a restart, lists the whole zone")
+        await engine.testFinishEmptyIncrementalRead(forZoneID: ownZone)
+        await engine.testSimulateEngineFetchedZone(forZoneID: ownZone)
+        XCTAssertEqual(own.completedReads, before)
+
+        try write("private words", at: 60)
+        for _ in 0..<3 { await pass(engine) }
+        XCTAssertGreaterThan(own.completedReads, before, "one broken record does not stop the rest")
+        XCTAssertEqual(own.unreadPhotos, [photo])
+        await engine.testSimulateEngineFetchedZone(forZoneID: ownZone)
+        await engine.testFinishEmptyIncrementalRead(forZoneID: ownZone)
+        XCTAssertEqual(own.unreadPhotos, [photo], "a read that brought nothing new lets nothing go")
+        await pass(engine)
+        XCTAssertEqual(sharedWords(fake), ["first"])
+
+        fake.unreadable.withLock { $0 = [] }
+        for _ in 0..<4 { await pass(engine) }
+        XCTAssertTrue(own.unreadPhotos.isEmpty)
+        XCTAssertFalse(sharedWords(fake).contains("private words"))
+        let context = ModelContext(container)
+        let trips = try context.fetch(FetchDescriptor<MediaItem>()).map(\.tripID)
+        XCTAssertEqual(trips, ["t-private"])
+        await engine.stop()
+    }
+
+    /// Words that can never be read stop nothing. The choice of what is
+    /// shared does: what it says decides where everything goes.
+    func testOnlyAnUnreadableSharingChoiceStopsEverything() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await settledEngine(fake)
+        let found = await engine.testCoordinator(for: .own)
+        let own = try XCTUnwrap(found)
+        let words = CKRecord.ID(recordName: OwnZoneRecordName.make(type: .memory, wireID: "words", key: ownKey), zoneID: ownZone)
+        XCTAssertTrue(fake.records(in: ownZone).contains { $0.recordID == words })
+        fake.unreadable.withLock { $0 = [words] }
+        try write("later", at: 60)
+        for _ in 0..<3 { await pass(engine) }
+        XCTAssertEqual(sharedWords(fake), ["later"])
+
+        let choice = OwnZoneRecordName.make(type: .peopleGroup, wireID: CrossDeviceSyncKeys.ownerSharingScopeRecordID, key: ownKey)
+        let record = CKRecord(recordType: "OwnPeopleGroup", recordID: CKRecord.ID(recordName: choice, zoneID: ownZone))
+        fake.seedRecord(record)
+        fake.unreadable.withLock { $0 = [record.recordID] }
+        let before = own.completedReads
+        try write("held", at: 70)
+        for _ in 0..<3 { await pass(engine) }
+        XCTAssertEqual(own.completedReads, before)
+        XCTAssertEqual(sharedWords(fake), ["later"])
         await engine.stop()
     }
 

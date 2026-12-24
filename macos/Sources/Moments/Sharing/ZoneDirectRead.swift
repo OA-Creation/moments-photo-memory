@@ -24,6 +24,7 @@ enum ZoneDirectRead {
         var deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)]
         var token: CKServerChangeToken
         var moreComing: Bool
+        var missedARecord: Bool { presentIDs.count > modifications.count }
     }
 
     /// Reads one page of `zoneID`'s changes since `token` (nil: from the
