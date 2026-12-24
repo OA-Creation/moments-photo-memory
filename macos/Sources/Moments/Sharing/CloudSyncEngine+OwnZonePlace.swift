@@ -54,28 +54,41 @@ extension CloudSyncEngine {
         mirrorPendingIntoEngine(for: sharedSlot)
     }
 
+    /// Whether what the own zone says decides what is shared.
+    private var ownZoneDecides: Bool { sharedSlot?.coordinator.ownZone != nil }
+
+    /// A read reached the end of the zone. Not one that may have missed the
+    /// choice of what is shared (`unread` nil), or a record for a newer app.
+    func noteZoneRead(_ slot: ZoneSlot, unread: Set<SyncRecordKey>?) {
+        guard let unread, slot.formats?.needsUpdate != true else { return }
+        slot.coordinator.unreadPhotos = unread
+        slot.coordinator.noteCompletedRead()
+    }
+
+    /// The own zone named a record it could not hand over, perhaps a photo
+    /// made private on another device. A newer token would never bring it
+    /// again, so there is none until a listing of the whole zone has read
+    /// everything, also after a restart. That listing says which photo waits.
+    func forgetTokenAfterAMiss(_ slot: ZoneSlot) {
+        guard ownZoneDecides, slot.kind == .own else { return }
+        slot.readMissedARecord = true
+        slot.directReadToken.remove()
+    }
+
     /// The photos behind the records a listing could not read. Only they wait
-    /// then, so that one broken record does not stop all sharing. Nil when it
-    /// cannot be told, or when it may be the choice of what is shared:
-    /// everything waits for the next read.
-    static func unreadPhotos(unlisted: Set<String>, failed: [CKRecord], in slot: ZoneSlot) -> Set<SyncRecordKey>? {
-        var photos = Set<SyncRecordKey>()
-        for name in unlisted {
-            guard let photo = slot.coordinator.localKey(type: .mediaItem, recordName: name) else { return nil }
-            photos.insert(photo)
+    /// then, so that one broken record does not stop all sharing: any other
+    /// kind of record holds nothing, and a photo unknown here waits by itself,
+    /// as the own zone has no version of it. Nil when it may be the choice of
+    /// what is shared: everything waits for the next read.
+    static func unreadPhotos(behind names: Set<String>, in slot: ZoneSlot) -> Set<SyncRecordKey>? {
+        guard !names.isEmpty else { return [] }
+        func name(_ type: SyncRecordType, _ id: String) -> String {
+            slot.recordNameKey.map { OwnZoneRecordName.make(type: type, wireID: id, key: $0) } ?? SyncRecordName.make(type: type, id: id)
         }
-        for record in failed {
-            switch SyncWireNames.decode(recordTypeName: record.recordType, in: slot.space) {
-            case .mediaItem:
-                // One unknown here waits by itself: the own zone has no version of it.
-                if let photo = slot.coordinator.localKey(type: .mediaItem, recordName: record.recordID.recordName) { photos.insert(photo) }
-            case .peopleGroup:
-                let key = slot.coordinator.localKey(type: .peopleGroup, recordName: record.recordID.recordName)
-                if key == nil || key?.id == CrossDeviceSyncKeys.ownerSharingScopeRecordID { return nil }
-            default: continue
-            }
-        }
-        return photos
+        guard !names.contains(name(.peopleGroup, CrossDeviceSyncKeys.ownerSharingScopeRecordID)) else { return nil }
+        // One the zone had dropped may be back in it.
+        let dropped = slot.coordinator.droppedKeys.filter { $0.type == .mediaItem && names.contains(name(.mediaItem, $0.id)) }
+        return dropped.union(names.compactMap { slot.coordinator.localKey(type: .mediaItem, recordName: $0) })
     }
 
     func beginOwnZonePass() {

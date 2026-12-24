@@ -3830,6 +3830,8 @@ private final class MockOwnPreviewBackend: OwnPreviewCloudBackend, @unchecked Se
 
 final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable {
     let nextRecordError = OSAllocatedUnfairLock<CKError?>(initialState: nil)
+    /// Records the zone names but does not hand over.
+    let unreadable = OSAllocatedUnfairLock<Set<CKRecord.ID>>(initialState: [])
     /// While set, every save is refused with it.
     let saveError = OSAllocatedUnfairLock<CKError?>(initialState: nil)
     /// Runs before a point read answers; throwing fails the whole request.
@@ -3948,13 +3950,14 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
         zoneID: CKRecordZone.ID,
         desiredKeys: [CKRecord.FieldKey]?
     ) async throws -> (modifications: [CKRecord], presentIDs: [CKRecord.ID]) {
-        try state.withLock { s in
+        let hidden = unreadable.withLock { $0 }
+        return try state.withLock { s in
             s.directReadAttempts[zoneID, default: 0] += 1
             guard s.zones.contains(zoneID) else {
                 throw CKError(.zoneNotFound)
             }
             let zoneRecords = s.recordsByID.values.filter { $0.recordID.zoneID == zoneID }
-            return (Array(zoneRecords), zoneRecords.map(\.recordID))
+            return (zoneRecords.filter { !hidden.contains($0.recordID) }, zoneRecords.map(\.recordID))
         }
     }
 
