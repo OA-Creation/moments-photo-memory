@@ -387,21 +387,6 @@ final class SyncStateStoreTests: XCTestCase {
         XCTAssertTrue(shares("new"), "unreadable settings prove nothing")
     }
 
-    func testWhatCannotBeReadMayBeTheOtherPersons() throws {
-        let root: URL = SyncFixtures.temporaryFolder()
-        defer { try? FileManager.default.removeItem(at: root) }
-        XCTAssertFalse(SyncStateStore.mayReceiveShares(root: root.appendingPathComponent("missing")), "never shared")
-        let store = try SyncStateStore(folder: SyncStateStore.accountFolder(root: root, accountID: "one"))
-        XCTAssertFalse(SyncStateStore.mayReceiveShares(root: root))
-        try store.saveSettings(SyncStateStore.Settings(role: .owner))
-        XCTAssertFalse(SyncStateStore.mayReceiveShares(root: root), "one's own share brings no chapters")
-        try store.saveSettings(SyncStateStore.Settings(role: .participant))
-        XCTAssertTrue(SyncStateStore.mayReceiveShares(root: root))
-        let file: URL = SyncStateStore.accountFolder(root: root, accountID: "one").appendingPathComponent("settings.json")
-        try Data("?".utf8).write(to: file)
-        XCTAssertTrue(SyncStateStore.mayReceiveShares(root: root))
-    }
-
     func testAccountFolderDoesNotContainTheAccountID() {
         let root = URL(fileURLWithPath: "/tmp/root")
         let folder: URL = SyncStateStore.accountFolder(root: root, accountID: SyncFixtures.ownerAccount)

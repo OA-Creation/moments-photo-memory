@@ -123,12 +123,9 @@ enum DrawnFilmWorkshop {
     /// deleted, moved out of the chapter or no longer shared is not sent again.
     private static func material(_ chapterID: String, keeping known: [String: String]?, container: ModelContainer) async throws -> DrawnFilmDrawing.Material {
         let isShared: Bool = isCertainlyShared(chapterID, sharing: SharingController.current)
-        let receives: Bool = SharingController.sharingOnThisMac(context: container.mainContext).receivesShares
-        let mayReceive: Bool = !AppIdentityMigration.isTestProcess && (SharingController.stateRoot.map { SyncStateStore.mayReceiveShares(root: $0) } ?? true)
-        let receivesShares: Bool = receives || mayReceive
         let reading = Task.detached(priority: .userInitiated) { () throws -> DrawnFilmGathering.Chapter in
             guard let trip = try trip(chapterID, container: container) else { throw CocoaError(.fileNoSuchFile) }
-            return try DrawnFilmGathering.chapter(trip, isShared: isShared, receivesShares: receivesShares, container: container)
+            return try DrawnFilmGathering.chapter(trip, isShared: isShared, container: container)
         }
         let chapter: DrawnFilmGathering.Chapter = try await reading.value
         let packed: DrawnFilmGathering.Packed = try await DrawnFilmGathering.pack(chapter, keeping: known)

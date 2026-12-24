@@ -26,14 +26,11 @@ enum DrawnFilmGathering {
 
     /// Reads the chapter on a context of its own. `isShared`: this chapter is
     /// in the share right now; pass false while that is not known.
-    /// `receivesShares`: this library gets chapters of the partner's, so a
-    /// chapter's name may be theirs.
     /// `knownPlaces` is nil when the person's own places cannot be read, or
     /// were never kept on this device: any town may be theirs, so none is named.
     static func chapter(
         _ trip: TimelineTrip,
         isShared: Bool,
-        receivesShares: Bool = true,
         container: ModelContainer,
         relations: PersonRelations = PeopleRelationStore.relations(),
         knownPlaces: KnownPlaceBook? = ownPlaces()
@@ -101,7 +98,7 @@ enum DrawnFilmGathering {
                 dayWords.append((memory.scopeKey, words))
             }
         }
-        let title: DrawnFilmSource.Words? = try typedTitle(of: trip.id, receivesShares: receivesShares, context: context)
+        let title: DrawnFilmSource.Words? = try typedTitle(of: trip.id, context: context)
         let source = DrawnFilmSource(
             title: title?.text ?? "", titleIsOwn: title?.isOwn ?? true, isShared: isShared, photos: photos,
             dayWords: dayWords, chapterWords: chapterWords, ownPlaces: knownPlaces?.coordinates ?? []
@@ -157,11 +154,11 @@ enum DrawnFilmGathering {
     /// sent: it holds the town or even the spot (`TripNaming`,
     /// `EventSuggestions.name`), also around home. A chapter the app made from
     /// an event does not record whether its name was typed, so it has none here.
-    private static func typedTitle(of id: String, receivesShares: Bool, context: ModelContext) throws -> DrawnFilmSource.Words? {
+    private static func typedTitle(of id: String, context: ModelContext) throws -> DrawnFilmSource.Words? {
         guard let trip = try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id })).first,
               let typed = trip.overrideName?.trimmingCharacters(in: .whitespacesAndNewlines), !typed.isEmpty else { return nil }
-        // Renaming does not write down who did it.
-        let isOwn: Bool = trip.updatedBy == nil ? !receivesShares : AuthorNames.isLocal(trip.updatedBy)
+        // One nobody signed may be the partner's, also long after sharing ended.
+        let isOwn: Bool = trip.updatedBy != nil && AuthorNames.isLocal(trip.updatedBy)
         return DrawnFilmSource.Words(isOwn: isOwn, text: typed)
     }
 

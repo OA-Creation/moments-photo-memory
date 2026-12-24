@@ -366,7 +366,7 @@ Change one only with the owner's answer.
   `DrawnFilmDrawing.showsStills` turns the stills off; `DrawnFilmStageTests.testTheStillsForTheAIHoldNoPhoto` pins that no photo is in them.
   Every later request also gives the AI back the film's code as it wrote it.
   Never originals, videos, screenshots, file names, paths, ids, times of day, EXIF, coordinates, face positions, embeddings or face crops; a town within 25 km of one of the person's own places (home, work) is not named, nor any town while those places cannot be read, and a chapter name the app made is not sent, because it holds the town or the spot.
-  Also left out: words to be opened together until both people have written, letters (time capsules), voice memories, notes not organized yet, photos in Recently Deleted, and everything the partner wrote or took when the chapter is not shared, or the app cannot tell.
+  Also left out: words to be opened together until both people have written, letters (time capsules), voice memories, notes not organized yet, photos in Recently Deleted, and everything the partner wrote or took when the chapter is not shared, or the app cannot tell; a chapter name nobody signed counts as the partner's.
   `DrawnFilmPacketTests` pins this item by item and `DrawnFilmGatheringTests` from the store.
   Only while AI is on and the custom model is chosen; once AI is turned off or another service or key is connected in the middle of a film, nothing more is sent for it until the person goes on.
   Another model chosen at the same service in the middle of a film counts from the next press on.
