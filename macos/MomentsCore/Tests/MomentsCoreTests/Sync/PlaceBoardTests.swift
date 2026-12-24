@@ -46,10 +46,11 @@ final class PlaceBoardTests: XCTestCase {
         }
 
         /// As the app does it: the own zone first, then the shared zone.
-        func pass(readingOwnZone: Bool = true) {
+        func pass(readingOwnZone: Bool = true, noOwnZone: Bool = false) {
             reconcile()
             board.beginPass()
             if readingOwnZone { ownLink.fetch(); ownLink.send() }
+            if noOwnZone { board.noteOwnZoneMissing() }
             sharedLink.fetch()
             sharedLink.send()
             board.endPass()
@@ -139,6 +140,41 @@ final class PlaceBoardTests: XCTestCase {
         for _ in 0..<2 { mac.pass() }
         XCTAssertEqual(sharedWords(shared), ["held", "sent"])
         XCTAssertTrue(mac.shared.pending.isEmpty)
+    }
+
+    /// An iPhone alone never makes the own zone. Told that there is none, the
+    /// shared zone goes by itself in that pass, and in no other.
+    func testWithoutAnOwnZoneWordsGoOnceICloudSaysSo() throws {
+        let (shared, own) = try zones()
+        let phone = try Mac(shared, own, rows)
+        for _ in 0..<3 { phone.pass(readingOwnZone: false) }
+        XCTAssertEqual(sharedWords(shared), [])
+        for _ in 0..<3 { phone.pass(readingOwnZone: false, noOwnZone: true) }
+        XCTAssertEqual(sharedWords(shared), ["first"])
+        XCTAssertTrue(phone.shared.pending.isEmpty)
+
+        // The answer is over with its pass, and one between passes counts for nothing.
+        try edit(phone, words, "text", .string("later"), at: 20)
+        phone.board.noteOwnZoneMissing()
+        phone.reconcile()
+        phone.sharedLink.send()
+        phone.pass(readingOwnZone: false)
+        XCTAssertEqual(sharedWords(shared), ["first"])
+
+        // A photo made private here leaves the share, and its words stay here.
+        try edit(phone, photo, "tripID", .reference("s"), at: 30)
+        try edit(phone, words, "text", .string("private"), at: 31)
+        for _ in 0..<3 { phone.pass(readingOwnZone: false, noOwnZone: true) }
+        XCTAssertEqual(sharedWords(shared), [])
+        XCTAssertEqual(phone.local.record(for: words)?.string("text"), "private")
+
+        // A Mac made the zone meanwhile: from then on it decides again.
+        try edit(phone, photo, "tripID", .reference("a"), at: 40)
+        phone.pass(readingOwnZone: false)
+        XCTAssertEqual(sharedWords(shared), [])
+        for _ in 0..<4 { phone.pass() }
+        XCTAssertEqual(sharedWords(shared), ["private"])
+        XCTAssertEqual(own.records(of: .mediaItem).first?.string("tripID"), "a")
     }
 
     /// Opened again, a zone tells what it already held; forgotten, nothing.

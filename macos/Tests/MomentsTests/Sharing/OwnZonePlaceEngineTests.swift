@@ -260,14 +260,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
     /// then do the words go; when it cannot be read, a next pass is asked for.
     func testTheInvitedPersonsTwoEnginesWaitForEachOther() async throws {
         let host = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_synthetic-owner")
-        var trip = SyncRecord(type: .trip, id: "t-shared")
-        trip["name"] = .string("Shared")
-        trip["updatedAt"] = .date(t0)
-        trip[SyncSchema.idField] = .string("t-shared")
-        trip[SyncSchema.formatField] = .int(1)
-        let tripRecord = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
-            from: trip, space: .shared, recordName: SyncRecordName.make(type: .trip, id: "t-shared"),
-            zoneID: host, systemFields: nil, assetFile: { _ in nil }))
+        let tripRecord = try hostsTrip(in: host)
         let sharedFake = FakeCloudSyncBackend(initialZones: [host], initialRecords: [tripRecord])
         let ownFake = FakeCloudSyncBackend(initialZones: [ownZone])
         let accounts = SyncAccountMap(currentAccountID: "_synthetic-partner", partnerAccountID: "_synthetic-owner")
@@ -323,6 +316,80 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         await own.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
         clock.withLock { $0 = $0.addingTimeInterval(900) }
         for _ in 0..<3 { await pass() }
+        XCTAssertEqual(words(), ["offline"])
+        await shared.stop()
+        await own.stop()
+    }
+
+    private func hostsTrip(in host: CKRecordZone.ID) throws -> CKRecord {
+        var trip = SyncRecord(type: .trip, id: "t-shared")
+        trip["name"] = .string("Shared")
+        trip["updatedAt"] = .date(t0)
+        trip[SyncSchema.idField] = .string("t-shared")
+        trip[SyncSchema.formatField] = .int(1)
+        return try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: trip, space: .shared, recordName: SyncRecordName.make(type: .trip, id: "t-shared"),
+            zoneID: host, systemFields: nil, assetFile: { _ in nil }))
+    }
+
+    /// The invited person has only an iPhone, which never makes the own zone.
+    /// On a first launch it asks for the zone, learns that there is none, and
+    /// shares without it. No answer is not that answer.
+    func testAnInvitedPersonsIPhoneWithoutAnOwnZoneStillShares() async throws {
+        let host = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_synthetic-owner")
+        let tripRecord = try hostsTrip(in: host)
+        let sharedFake = FakeCloudSyncBackend(initialZones: [host], initialRecords: [tripRecord])
+        let ownFake = FakeCloudSyncBackend(initialZones: [])
+        let accounts = SyncAccountMap(currentAccountID: "_synthetic-partner", partnerAccountID: "_synthetic-owner")
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "previews"))
+        let shared = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: host, stateFolder: folder.appending(path: "ph-shared"), phonePushOnly: true, isPartner: true)],
+            accounts: accounts, previews: previews, deviceID: "dev-invited-phone")
+        let own = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .privateDatabase,
+            zones: [.init(space: .own, zoneID: ownZone, stateFolder: folder.appending(path: "ph-own"), phonePushOnly: true, isPartner: true,
+                          othersTripsProvider: { ["t-shared"] }, sharedZoneReadyProvider: { true },
+                          recordNameKey: Data(repeating: 0x55, count: 32))],
+            accounts: accounts, previews: previews, deviceID: "dev-invited-phone")
+        let board = PlaceBoard()
+        let clock = self.clock
+        for (engine, fake) in [(shared, sharedFake), (own, ownFake)] {
+            await engine.setPlaceBoard(board)
+            await engine.testAttachFakeSyncBackend(fake)
+            await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+            await engine.start()
+        }
+        await shared.testApplyFetched(modifications: [tripRecord])
+
+        func pass(_ saved: Set<SyncRecordKey>) async {
+            clock.withLock { $0 = $0.addingTimeInterval(20) }
+            await shared.phoneSyncPrepare(saved: saved, deleted: [])
+            await own.phoneSyncPrepare(saved: saved, deleted: [], partnerOthersTrips: ["t-shared"], sharedZoneReady: true)
+            board.beginPass()
+            _ = await own.syncNow()
+            _ = await shared.syncNow()
+            board.endPass()
+            await shared.scheduleOwnZoneRead()
+        }
+        func words() -> [String] {
+            sharedFake.records(in: host).filter { $0.recordType == "Memory" }.compactMap { $0["text"] as? String }
+        }
+        let photo = SyncRecordKey(.mediaItem, "photo"), text = SyncRecordKey(.memory, "words")
+        await pass([photo, text])
+        for _ in 0..<4 { await pass([]) }
+        let trace = await shared.testOwnPlaceTrace()
+        XCTAssertEqual(words(), ["first"], trace)
+        XCTAssertEqual(ownFake.zoneSaveCount(for: ownZone), 0, "this iPhone still makes no own zone")
+
+        await own.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: { _, _ in CKError(.networkUnavailable) })
+        try write("offline", at: 60)
+        await pass([text])
+        await pass([])
+        XCTAssertEqual(words(), ["first"])
+        await own.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+        clock.withLock { $0 = $0.addingTimeInterval(900) }
+        for _ in 0..<3 { await pass([]) }
         XCTAssertEqual(words(), ["offline"])
         await shared.stop()
         await own.stop()

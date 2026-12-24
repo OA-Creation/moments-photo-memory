@@ -63,6 +63,19 @@ extension CloudSyncEngine {
         if let shared = sharedSlot?.coordinator { board.noteShare(waits: !shared.pending.isEmpty) }
     }
 
+    /// The invited person's iPhone never makes the own zone, so it asks whether
+    /// there is one, also on a first launch, and shares without it if not.
+    func mayLackOwnZone(_ slot: ZoneSlot) -> Bool {
+        ownZoneRead.board != nil && slot.kind == .own && slot.phonePushOnly && slot.isPartner
+    }
+
+    /// iCloud answered that the zone does not exist. While this iPhone still
+    /// knows records of it, it was deleted: that is settled first.
+    func noteZoneGone(_ slot: ZoneSlot) {
+        guard mayLackOwnZone(slot), slot.state.allBaseKeys().isEmpty else { return }
+        ownZoneRead.board?.noteOwnZoneMissing()
+    }
+
     /// CloudKit's engine asks for a batch only when it was told of a change,
     /// and it is not told of one that waits. The own zone has been read by now,
     /// so what waited for it is told before the pass sends.

@@ -4139,6 +4139,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             || slot.zoneSavedByEngine
             || (scope == .sharedDatabase && slot.space == .circle)
             || canCreatePhoneOwnZoneOnDemand(for: slot)
+            || mayLackOwnZone(slot)
     }
 
     private func noteSavedZones(_ zoneIDs: [CKRecordZone.ID]) {
@@ -4496,6 +4497,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         switch ZoneDirectRead.failure(of: error, in: slot.zoneID) {
         case .zoneGone:
             slot.zoneSavedByEngine = false
+            noteZoneGone(slot)
             MomentsLog.notice(.sharing, "direct-read-zone-gone")
             if slot.kind == .partnerShared,
                (scope == .sharedDatabase
@@ -4624,6 +4626,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             applyDirectReadWait(seconds, to: slot)
         case .zoneGone:
             slot.zoneSavedByEngine = false
+            noteZoneGone(slot)
             if slot.kind == .own, scope == .privateDatabase, !slot.state.isZonePendingDeletion {
                 if Self.isUserDeletedZone(error) || !slot.state.allBaseKeys().isEmpty {
                     if !slot.phonePushOnly {

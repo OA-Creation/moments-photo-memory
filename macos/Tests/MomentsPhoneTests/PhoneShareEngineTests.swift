@@ -1132,7 +1132,7 @@ final class PhoneShareEngineTests: XCTestCase {
             await ownEngine.testApplyFetched(modifications: own)
 
             let controller = SharingController(phonePushOnly: true)
-            if registered { await controller.registerZones(of: [sharedEngine, ownEngine]) }
+            if registered { await controller.registerZones(of: [sharedEngine, ownEngine], on: nil) }
             await sharedEngine.testApplyFetched(modifications: shared)
 
             let context = ModelContext(container)

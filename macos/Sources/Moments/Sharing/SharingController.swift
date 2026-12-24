@@ -3685,9 +3685,10 @@ final class SharingController {
         // Chain the first scheduled pass behind `start()` on every engine so
         // `syncNow` never races ahead of creating the inner `CKSyncEngine`.
         let previous = runningSync
+        let board = placeBoard
         runningSync = Task {
             await previous?.value
-            await self.registerZones(of: enginesToStart)
+            await self.registerZones(of: enginesToStart, on: board)
             for eng in enginesToStart {
                 await self.wireAndStartEngine(eng, isSharedDB: eng === self.sharedEngine, startLive: true)
             }
@@ -3703,7 +3704,7 @@ final class SharingController {
     /// own zone's engine starts, and it asks what the own zone holds and
     /// dropped. ``wireAndStartEngine(_:isSharedDB:startLive:)`` then sets the
     /// full membership handler.
-    func registerZones(of engines: [CloudSyncEngine]) async {
+    func registerZones(of engines: [CloudSyncEngine], on board: PlaceBoard?) async {
         let membership = self.zoneMembership
         for eng in engines {
             await eng.setExternalZoneHold { space, key in
@@ -3712,7 +3713,7 @@ final class SharingController {
                 }
             }
             await eng.setOwnZoneDrops(ownZoneDrops)
-            if let placeBoard { await eng.setPlaceBoard(placeBoard) }
+            if let board { await eng.setPlaceBoard(board) }
             await eng.setZoneMembershipHandler { space, keys in membership.withLock { $0[space] = keys } }
         }
     }
@@ -3795,7 +3796,7 @@ final class SharingController {
             }
         }
         await eng.setSpaceStatusHandler(spaceStatusHandler)
-        await registerZones(of: [eng])
+        await registerZones(of: [eng], on: placeBoard)
         await eng.setZoneMembershipHandler(membershipUpdate)
         await eng.setShareEndedHandler(ended)
         await eng.setCircleZoneEndedHandler(circleZoneEnded)

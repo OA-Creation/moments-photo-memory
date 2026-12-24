@@ -16,6 +16,7 @@ public final class PlaceBoard: @unchecked Sendable {
     private var unread = Set<SyncRecordKey>()
     private var readsAtPassStart: Int?
     private var shareWaits = false
+    private var missing = false
 
     public init() {}
 
@@ -39,18 +40,26 @@ public final class PlaceBoard: @unchecked Sendable {
                 knowsOnlyPart: { [weak self] in self?.lock.withLock { self?.knowsOnlyPart } ?? false }
             )
             coordinator.ownZone?.isUnread = { [weak self] key in self?.lock.withLock { self?.unread.contains(key) } ?? false }
+            coordinator.ownZone?.isMissing = { [weak self] in self?.isMissing ?? false }
             coordinator.ownZoneUnreadInPass = { [weak self] in self?.isUnreadInPass ?? true }
         }
     }
 
     // MARK: One pass over both engines
 
-    public func beginPass() { lock.withLock { readsAtPassStart = reads } }
-    public func endPass() { lock.withLock { readsAtPassStart = nil } }
+    public func beginPass() { lock.withLock { readsAtPassStart = reads; missing = false } }
+    public func endPass() { lock.withLock { readsAtPassStart = nil; missing = false } }
 
     /// True between passes too: CloudKit's engine then sends by itself, though
     /// a move made on another device may not have been read.
-    public var isUnreadInPass: Bool { lock.withLock { readsAtPassStart.map { reads <= $0 } ?? true } }
+    public var isUnreadInPass: Bool { lock.withLock { readsAtPassStart.map { reads <= $0 && !missing } ?? true } }
+
+    /// iCloud answered in this pass that there is no own zone. The invited
+    /// person's iPhone never makes one, so without a Mac nothing would ever be
+    /// read, and what waits for that would wait for ever. The answer holds for
+    /// this pass only: a Mac may make the zone at any time.
+    public func noteOwnZoneMissing() { lock.withLock { missing = readsAtPassStart != nil } }
+    private var isMissing: Bool { lock.withLock { missing } }
 
     /// Whether the shared zone has something queued that a read may let go.
     public var shareAwaitsRead: Bool { lock.withLock { shareWaits } && isUnreadInPass }
@@ -58,7 +67,7 @@ public final class PlaceBoard: @unchecked Sendable {
 
     // MARK: Written by the zones
 
-    func noteCompletedRead() { lock.withLock { reads += 1; knowsOnlyPart = false } }
+    func noteCompletedRead() { lock.withLock { reads += 1; knowsOnlyPart = false; missing = false } }
     func noteKnowsOnlyPart() { lock.withLock { knowsOnlyPart = true } }
     func noteUnread(_ photos: Set<SyncRecordKey>) { lock.withLock { unread = photos } }
 
@@ -66,6 +75,7 @@ public final class PlaceBoard: @unchecked Sendable {
         lock.withLock {
             guard let key else { versions[space] = [:]; return }
             versions[space, default: [:]][key] = record.map(Self.short)
+            if space == .own, record != nil { missing = false }
         }
     }
 

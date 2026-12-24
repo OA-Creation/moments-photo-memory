@@ -71,6 +71,8 @@ public final class SyncCoordinator {
         public let knowsOnlyPart: () -> Bool
         /// Whether the own zone's record of a photo could not be read.
         public var isUnread: (SyncRecordKey) -> Bool = { _ in false }
+        /// Whether iCloud just answered that there is no own zone to wait for.
+        public var isMissing: () -> Bool = { false }
 
         public init(version: @escaping (SyncRecordKey) -> SyncRecord?, completedReads: @escaping () -> Int, knowsOnlyPart: @escaping () -> Bool) {
             self.version = version
@@ -714,7 +716,7 @@ public final class SyncCoordinator {
     /// own zone holds the photo where it is here: its answer is where moves
     /// made on two devices meet, before anyone else sees the words.
     private func waitsForOwnZone(_ key: SyncRecordKey, deleting: Bool) -> Bool {
-        guard let ownZone, space == .shared, !deleting || !unsettledPlaces.isEmpty, let photoKey = ownPhotoKey(of: key) else { return false }
+        guard let ownZone, space == .shared, !deleting || !unsettledPlaces.isEmpty, let photoKey = ownPhotoKey(of: key), !ownZone.isMissing() else { return false }
         if let reads = unsettledPlaces[photoKey], ownZone.completedReads() <= reads { return true }
         if deleting {
             // The own zone put it back where the shared zone has it: the next
