@@ -139,7 +139,7 @@ public struct PhoneYearRecapPDFSheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() }.accessibilityIdentifier("phone.yearPDF.close") } }
             .accessibilityElement(children: .contain).accessibilityIdentifier("phone.yearPDF.sheet")
         } destination: { route in
-            PhoneAlbumPageEditor(route: route, context: pageContext, browsing: $browsing)
+            PhoneAlbumPageEditor(route: route, context: pageContext(for:), browsing: $browsing)
         }
         .sheet(item: $model.sharePayload, onDismiss: { model.runner.cleanupShare() }) { PhoneShareActivityBridge(url: $0.url) { model.runner.cleanupShare() } }
         .task(id: selectedYear) {
@@ -185,8 +185,8 @@ public struct PhoneYearRecapPDFSheet: View {
         )
     }
 
-    private var pageContext: PhoneAlbumPageContext? {
-        guard let album, let data = model.data, let index = browsing.page?.index(in: album.pages), let page = album.pages[index].album else { return nil }
+    private func pageContext(for open: AlbumPageInfo?) -> PhoneAlbumPageContext? {
+        guard let album, let data = model.data, let index = open?.index(in: album.pages), let page = album.pages[index].album else { return nil }
         let includesPartner = options.includesPartnerWriting
         return PhoneAlbumPageContext(
             book: album, index: index, page: page, spares: model.shownPlan?.spares[page.sectionID] ?? [],
