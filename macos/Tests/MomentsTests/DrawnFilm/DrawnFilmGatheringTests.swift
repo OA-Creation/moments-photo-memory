@@ -54,6 +54,26 @@ final class DrawnFilmGatheringTests: XCTestCase {
         for word in ["SECRET", "PRIVATE-NAME", "0.41", "12:00"] { XCTAssertFalse(text.contains(word), word) }
     }
 
+    /// A name nobody signed may be the partner's, also in a chapter that
+    /// stayed after sharing ended because it holds one's own photo. Typing a
+    /// name signs it.
+    func testANameNobodySignedStaysHomeUnlessTheChapterIsShared() throws {
+        let library = try library()
+        let context: ModelContext = library.container.mainContext
+        XCTAssertFalse(try json(library, shared: false).contains("Synthetic trip"))
+        XCTAssertTrue(try json(library, shared: true).contains("Synthetic trip"))
+        let trip: Trip = try XCTUnwrap(context.fetch(FetchDescriptor<Trip>()).first { $0.id == self.tripID })
+        for author in ["partner", nil] {
+            trip.updatedBy = author
+            try context.save()
+            XCTAssertTrue(TripRenaming.rename(trip, to: "Synthetic trip", context: context))
+            XCTAssertEqual(trip.updatedBy, author, "confirming a name is not typing it")
+            XCTAssertFalse(try json(library, shared: false).contains("Synthetic trip"))
+        }
+        XCTAssertTrue(TripRenaming.rename(trip, to: "Typed here", context: context))
+        XCTAssertTrue(try json(library, shared: false).contains("Typed here"))
+    }
+
     func testANameTheAppMadeStaysHome() throws {
         // The spot the person named, with its day, as `EventSuggestions` names an event.
         let library = try library { context, _ in

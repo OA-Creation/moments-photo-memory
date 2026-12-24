@@ -713,6 +713,7 @@ struct AISettingsSections: View {
             return String(localized: "Runs on this Mac when it can, and then your words never leave it. When it can't, a custom model is used if you set one up.") + " " + words
         case .cloud:
             return String(localized: "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its dates, how many photos, the city, how far from home, roughly what the photos show); choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words you both wrote on it. Never the originals or GPS coordinates.")
+                + " " + String(localized: "Drawing a chapter's film also sends scaled-down photos, the words you both wrote and who is in the photos; the page says so before “Start Drawing”.")
                 + " " + String(localized: "When you choose “My AI” for automatic translation, Moments sends your partner’s memories and replies to the AI service you set up. It sends only the text, the languages and terms to keep unchanged. Refining one translation may also include how you address each other, nearby replies on the same photo and a general place name. Photos, GPS coordinates and your people list are never sent.")
                 + " " + String(localized: "The key is kept in your Mac's keychain.") + " " + words
         }

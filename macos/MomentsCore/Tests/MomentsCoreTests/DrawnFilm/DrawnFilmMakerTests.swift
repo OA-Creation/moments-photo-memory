@@ -221,6 +221,90 @@ final class DrawnFilmMakerTests: XCTestCase {
         XCTAssertEqual(first.status(for: trip).phase, .done)
     }
 
+    /// The person agreed to one AI: another one gets nothing before they press.
+    func testAPausedFilmGoesOnByItselfOnlyWithTheSameAI() async throws {
+        let mine = AIEndpoint.anthropic(apiKey: "test-key", model: "claude-opus-5-6")
+        let others: [AIEndpoint?] = [
+            AIEndpoint(style: .openAICompatible, url: URL(string: "https://other.invalid/v1/chat/completions")!, apiKey: "test-key", model: "claude-opus-5-6"),
+            .anthropic(apiKey: "other-key", model: "claude-opus-5-6"), .anthropic(apiKey: "test-key", model: "claude-sonnet-5-6"), nil,
+        ]
+        for isRedraw in [false, true] {
+            for other in others {
+                endpoint = mine
+                let isHeld = Flag()
+                let first: String = isRedraw ? Self.film.replacingOccurrences(of: "b();", with: "broken();") : Self.film
+                let looks: [FakeAI.Answer] = isRedraw ? [.text("可以。"), .text("可以。"), .text("可以。")] : [.text("可以。")]
+                let service = FakeAI([.text(first)] + looks + [.text(Self.shot(1, "good();"))])
+                let maker = maker(service) { isHeld.isSet }
+                maker.start(trip)
+                try await settle(maker)
+                let asked: Int = service.requests.count
+                isHeld.set(true)
+                if isRedraw { maker.redraw(trip, part: "s02") } else { maker.revise(trip, saying: "红一点") }
+                maker.interrupt()
+                try await settle(maker)
+                isHeld.set(false)
+
+                endpoint = other
+                XCTAssertFalse(maker.comeBack(trip))
+                XCTAssertEqual(maker.status(for: trip).phase, .stopped(.interrupted))
+                XCTAssertEqual(DrawnFilmScreen(maker.status(for: trip))?.canResume, true)
+                // Back to the first one: it still waits.
+                endpoint = mine
+                XCTAssertFalse(maker.comeBack(trip))
+                try await Task.sleep(for: .milliseconds(20))
+                XCTAssertEqual(service.requests.count, asked, "nothing goes out before the person presses")
+
+                endpoint = other ?? mine
+                maker.resume(trip)
+                try await settle(maker)
+                XCTAssertGreaterThan(service.requests.count, asked)
+                XCTAssertEqual(maker.status(for: trip).phase, .done)
+                maker.forget(trip)
+            }
+        }
+    }
+
+    /// Leaving and coming back is no press: again and again would cost more than was said.
+    func testComingBackGivesNoNewAllowance() async throws {
+        let isHeld = Flag()
+        isHeld.set(true)
+        let service = FakeAI([.text(Self.film), .text("可以。")])
+        let maker = maker(service) { isHeld.isSet }
+        maker.start(trip)
+        try await Task.sleep(for: .milliseconds(50))
+        maker.interrupt()
+        try await settle(maker)
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.interrupted))
+        isHeld.set(false)
+        // The answer that was on its way may have cost all of it.
+        XCTAssertTrue(maker.comeBack(trip))
+        try await settle(maker)
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.allowance))
+        XCTAssertEqual(service.requests.count, 0)
+        maker.resume(trip)
+        try await settle(maker)
+        XCTAssertEqual(maker.status(for: trip).phase, .done)
+    }
+
+    /// Another film got dear while this page was open: its number still holds.
+    func testAStartKeepsToTheNumberOnThePage() async throws {
+        let service = FakeAI([.long(Self.film), .text(Self.shot(1, "b();"))])
+        service.output = { $0 }
+        let maker = maker(service)
+        let shown = await maker.offer(for: trip).dollars
+        var dear = try DrawnFilmDrawing(shelf: shelf, tools: service.tools).begin("another-trip", model: "claude-opus-5-6")
+        dear.usage = AIUsage(input: 100_000, output: 180_000)
+        dear.finishedAt = Date(timeIntervalSince1970: 9)
+        try shelf.save(dear)
+        XCTAssertGreaterThan(try XCTUnwrap(DrawnFilmPrice.range(endpoint: XCTUnwrap(endpoint), films: shelf.all())).upperBound, 4)
+        XCTAssertLessThan(try XCTUnwrap(shown).upperBound, 2)
+        maker.start(trip)
+        try await settle(maker)
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.allowance))
+        XCTAssertEqual(service.longest, [64_000])
+    }
+
     func testWhatThePersonStoppedStaysStoppedWhenTheAppLeavesAtOnce() async throws {
         let isHeld = Flag()
         let service = FakeAI([.text(Self.film), .text("可以。")])
@@ -269,6 +353,30 @@ final class DrawnFilmMakerTests: XCTestCase {
         endpoint = nil
         offer = await maker.offer(for: trip)
         XCTAssertEqual(offer.readiness, .noAI)
+    }
+
+    func testWithoutAnAIAFinishedFilmSaysSoAndStaysAsItIs() async throws {
+        let service = FakeAI([.text(Self.film), .text("可以。"), .text(Self.shot(1, "good();"))])
+        let maker = maker(service)
+        maker.start(trip)
+        try await settle(maker)
+        let before: DrawnFilmStatus = maker.status(for: trip)
+        XCTAssertEqual(before.phase, .done)
+        let asked: Int = service.requests.count
+        let part: String = try XCTUnwrap(before.parts.first).id
+        endpoint = nil
+        maker.revise(trip, saying: "红一点")
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.noAI))
+        maker.redraw(trip, part: part)
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.noAI))
+        XCTAssertEqual(maker.status(for: trip).parts, before.parts)
+        maker.resume(trip)
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.noAI))
+        XCTAssertEqual(service.requests.count, asked)
+        endpoint = .anthropic(apiKey: "test-key", model: "claude-opus-5-6")
+        maker.resume(trip)
+        XCTAssertEqual(maker.status(for: trip).phase, .revising([part]), "the redraw asked for before goes on")
+        try await settle(maker)
     }
 
     func testThePriceFollowsWhatFilmsReallyUsed() throws {

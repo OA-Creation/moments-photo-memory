@@ -17,15 +17,20 @@ import UIKit
 enum DrawnFilmWorkshop {
     static func maker(container: ModelContainer, library: URL, defaults: UserDefaults = .standard) -> DrawnFilmMaker {
         let app = DrawnFilmMaker.App(
-            endpoint: { try? NoteOrganizerFactory.cloudEndpoint(settings: AISettings.load()).get() },
+            endpoint: { connectedAI() },
             packet: { (chapterID: String) async -> DrawnFilmPacket? in
                 try? await material(chapterID, keeping: nil, container: container).packet
             },
             tools: { (chapterID: String, endpoint: AIEndpoint) -> DrawnFilmDrawing.Tools in
-                DrawnFilmDrawing.Tools(
+                // Without a named model, the next one when the key cannot use this one.
+                let all: [AIEndpoint] = connectedAIs(startingAt: usable)
+                let endpoints: [AIEndpoint] = all.first == endpoint ? all : [endpoint]
+                return DrawnFilmDrawing.Tools(
                     gather: { known in try await material(chapterID, keeping: known, container: container) },
                     ask: { request, used, text in
-                        try await request.ask(endpoint, throttle: AIThrottle.shared, open: { try await DrawnFilmConnection.open($0) }, used: used, text: text)
+                        try await request.ask(firstOf: startingFromRemembered(endpoints), throttle: AIThrottle.shared, open: { (sent: URLRequest) async throws -> AIStreamedReply in
+                            try await send(sent, to: endpoint, connected: connectedAI(), open: { try await DrawnFilmConnection.open($0) })
+                        }, switched: { (next: AIEndpoint) in await remember(next) }, used: used, text: text)
                     },
                     look: { ids, film, folder in try await look(at: ids, of: film, in: folder) },
                     changed: { _, _ in }
@@ -41,6 +46,58 @@ enum DrawnFilmWorkshop {
         pauseInBackground(maker)
         #endif
         return maker
+    }
+
+    /// The AI of Settings › AI, only while AI is on and the custom model is
+    /// chosen: a key kept from before is not a yes. The same rule as for
+    /// covers, chapters and translations.
+    static func connectedAI(settings: AISettings = .load(), apiKey: (CloudProvider) -> String? = AIKeychain.key(for:)) -> AIEndpoint? {
+        connectedAIs(settings: settings, apiKey: apiKey, startingAt: usable).first
+    }
+
+    /// The same AI, and while no model is named for Claude the models to try
+    /// in turn (`DrawnFilmRequest.claudeModels`), from the one the key could
+    /// use last.
+    static func connectedAIs(
+        settings: AISettings = .load(), apiKey: (CloudProvider) -> String? = AIKeychain.key(for:), startingAt usable: AIEndpoint?
+    ) -> [AIEndpoint] {
+        guard settings.enabled, settings.engine == .cloud else { return [] }
+        let isNamed: Bool = !settings.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let isClaude: Bool = settings.provider == .claude || AIService.isAnthropic(settings.baseURL)
+        let models: [String] = isNamed || !isClaude ? [settings.model] : DrawnFilmRequest.claudeModels
+        let endpoints: [AIEndpoint] = models.compactMap { (model: String) -> AIEndpoint? in
+            var film: AISettings = settings
+            film.model = model
+            // The effort in Settings was set for Haiku and the notes.
+            if !isNamed, isClaude { film.reasoningEffort = AIReasoningEffort.low.rawValue }
+            return try? NoteOrganizerFactory.cloudEndpoint(settings: film, apiKey: apiKey).get()
+        }
+        return isNamed ? endpoints : startingFromUsable(endpoints, usable: usable)
+    }
+
+    private static func startingFromRemembered(_ endpoints: [AIEndpoint]) -> [AIEndpoint] {
+        startingFromUsable(endpoints, usable: usable)
+    }
+
+    private static func startingFromUsable(_ endpoints: [AIEndpoint], usable: AIEndpoint?) -> [AIEndpoint] {
+        guard let usable, let from = endpoints.firstIndex(where: { $0.apiKey == usable.apiKey && $0.model == usable.model }) else { return endpoints }
+        return Array(endpoints[from...])
+    }
+
+    /// The model the key fell back to, until the app closes: the next request
+    /// and the cost on the page start from it.
+    private static var usable: AIEndpoint?
+    private static func remember(_ endpoint: AIEndpoint) { usable = endpoint }
+
+    /// Everything a film sends passes here, a second try too. Once AI is
+    /// turned off, or another service or key is connected, nothing more goes
+    /// out. Another model at the same service is for the next press.
+    static func send(
+        _ request: URLRequest, to endpoint: AIEndpoint, connected: AIEndpoint?,
+        open: @Sendable (URLRequest) async throws -> AIStreamedReply
+    ) async throws -> AIStreamedReply {
+        guard connected?.url == endpoint.url, connected?.apiKey == endpoint.apiKey else { throw AIFailure(.notSetUp) }
+        return try await open(request)
     }
 
     #if !os(macOS)
@@ -145,7 +202,8 @@ enum DrawnFilmWorkshop {
 
     /// Runs these shots and takes two stills of each, with blank prints where
     /// the photos go: the AI looks at its drawing, not at the photos again.
-    private static func look(at ids: [String], of film: DrawnFilm, in folder: DrawnFilmFolder) async throws -> (faults: [DrawnFilmFault], pictures: [DrawnFilmPicture]) {
+    /// No photo is handed to the page, so none can be in a still.
+    static func look(at ids: [String], of film: DrawnFilm, in folder: DrawnFilmFolder) async throws -> (faults: [DrawnFilmFault], pictures: [DrawnFilmPicture]) {
         let reading = Task.detached { () throws -> (cast: String, codes: [String: String]) in
             var codes: [String: String] = [:]
             for segment in film.segments where segment.state == .ready { codes[segment.id] = try? folder.code(of: segment) }

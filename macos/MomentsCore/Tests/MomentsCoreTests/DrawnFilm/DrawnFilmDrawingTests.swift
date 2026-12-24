@@ -70,6 +70,200 @@ final class DrawnFilmDrawingTests: XCTestCase {
         XCTAssertTrue(service.requests[1].person.contains("请从下一行接着写"))
     }
 
+    /// Some services and proxies close a lost answer without an error.
+    func testAnAnswerThatJustEndsWaitsForThePersonToo() async throws {
+        let service = FakeAI([.ended(Self.head + Self.shot(0) + Self.shot(1)), .text(Self.shot(1) + Self.shot(2)), .text("可以。")])
+        let (drawing, making) = try begin(service)
+        let stop = try await drawing.run(making)
+        XCTAssertEqual(stop, .offline)
+        XCTAssertEqual(service.requests.count, 1, "going on would be paid for without asking")
+        let end = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+        XCTAssertNil(end)
+        XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+    }
+
+    /// The same when the film is looked at, mended or changed: one request, then the person.
+    func testNoLaterAnswerThatJustEndsIsAskedForAgain() async throws {
+        let whole = Self.head + Self.shot(0) + Self.shot(1, "broken();")
+        // The look, with a shot still broken; then the mend after a look.
+        for (answers, asked) in [([FakeAI.Answer.text(whole), .ended(Self.shot(1, "good();"))], 2), ([.text(whole), .text("可以。"), .ended(Self.shot(1, "good();"))], 3)] {
+            let service = FakeAI(answers + [.text(Self.shot(1, "good();")), .text("可以。")])
+            let (drawing, making) = try begin(service)
+            let stop = try await drawing.run(making)
+            XCTAssertEqual(stop, .offline)
+            XCTAssertEqual(service.requests.count, asked)
+            let end = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+            XCTAssertNil(end)
+            XCTAssertEqual(try code(making), ["draw0();\n", "good();\n"])
+            try FileManager.default.removeItem(at: library)
+        }
+
+        // A redraw and a change, whose new cast breaks another shot: the film stays as it was.
+        let service = FakeAI([.text(Self.film), .text("可以。"), .ended(Self.shot(1, "good();")), .ended("//# cast\nbreakall();\n" + Self.shot(0, "red0();"))])
+        let (drawing, making) = try begin(service)
+        _ = try await drawing.run(making)
+        let film = try XCTUnwrap(shelf.shown(for: "synthetic-trip"))
+        let redrawn = try await drawing.redraw("s02", of: film)
+        XCTAssertEqual(redrawn, .offline)
+        XCTAssertEqual(service.requests.count, 3)
+        let change = try shelf.copy(film, saying: "all red", now: Date(timeIntervalSince1970: 2_000))
+        let changed = try await drawing.run(change)
+        XCTAssertEqual(changed, .offline)
+        XCTAssertEqual(service.requests.count, 4)
+        XCTAssertEqual(try code(making), ["draw0();\n", "draw1();\n", "draw2();\n"])
+    }
+
+    /// A new cast that breaks other shots goes back also when the rest of the answer is lost.
+    func testABreakingCastIsTakenBackAlsoWhenTheAnswerIsLost() async throws {
+        let bad = "//# cast\nbreakall();\n" + Self.shot(0, "red0();")
+        for cut in [FakeAI.Answer.ended(bad), .lost(bad)] {
+            // A look, with one shot broken.
+            let service = FakeAI([.text(Self.head + Self.shot(0) + Self.shot(1, "broken();")), cut, .text(Self.shot(1, "good();"))])
+            let (drawing, making) = try begin(service)
+            let stop = try await drawing.run(making)
+            XCTAssertEqual(stop, .offline)
+            XCTAssertEqual(service.requests.count, 2)
+            let end = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+            XCTAssertNil(end)
+            XCTAssertEqual(try code(making), ["draw0();\n", "good();\n"])
+
+            // A change.
+            service.answers = [cut, .text(Self.shot(0, "red0();"))]
+            let change = try shelf.copy(try XCTUnwrap(shelf.shown(for: "synthetic-trip")), saying: "all red", now: Date(timeIntervalSince1970: 2_000))
+            let changed = try await drawing.run(change)
+            XCTAssertEqual(changed, .offline)
+            let done = try await drawing.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+            XCTAssertNil(done)
+            XCTAssertEqual(service.requests.count, 5)
+            XCTAssertEqual(try code(change), ["red0();\n", "good();\n"])
+            for film in [making, change] {
+                let folder = DrawnFilmFolder(url: shelf.folder(chapterID: film.chapterID, filmID: film.filmID))
+                XCTAssertFalse(try folder.castCode(of: folder.open().film).contains("breakall"))
+            }
+            try FileManager.default.removeItem(at: library)
+        }
+    }
+
+    // MARK: What one press may cost
+
+    private let opus = AIEndpoint.anthropic(apiKey: "test-key", model: "claude-opus-5-6")
+
+    /// Opus, first film: the page says up to $1.6, and even answers as long
+    /// as they are allowed to get stay below that.
+    func testOnePressCostsAtMostWhatThePageSaid() async throws {
+        let longest = Self.head + Self.shot(0) + Self.shot(1)
+        let service = FakeAI([.long(longest), .text(Self.shot(1) + Self.shot(2)), .text("可以。")])
+        service.output = { $0 }
+        let drawing = DrawnFilmDrawing(shelf: shelf, tools: service.tools, allowance: DrawnFilmAllowance(endpoint: opus, films: []))
+        let making = try drawing.begin("synthetic-trip", model: opus.model)
+        let stop = try await drawing.run(making)
+        XCTAssertEqual(stop, .allowance)
+        XCTAssertEqual(service.longest, [64_000], "a second one could cost more than was said")
+        XCTAssertEqual(try code(making).count, 1, "what is drawn is kept")
+        // Another press, another allowance.
+        let next = DrawnFilmDrawing(shelf: shelf, tools: service.tools, allowance: DrawnFilmAllowance(endpoint: opus, films: []))
+        service.output = { _ in 9_000 }
+        let end = try await next.run(try XCTUnwrap(shelf.unfinished(for: "synthetic-trip")))
+        XCTAssertNil(end)
+        XCTAssertEqual(service.requests.count, 3)
+        XCTAssertEqual(try code(making).count, 3)
+    }
+
+    /// Whatever the answers take, the sum stays within the page's number.
+    func testTheLongestAnswersTogetherStayWithinTheNumber() throws {
+        for model in ["claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"] {
+            let endpoint = AIEndpoint.anthropic(apiKey: "test-key", model: model)
+            var film = DrawnFilmShelf.Making(chapterID: "synthetic-trip", filmID: UUID(), startedAt: Date(timeIntervalSince1970: 1), photoIDs: [:], model: model, usage: AIUsage(input: 20_000, output: 9_000))
+            film.finishedAt = Date(timeIntervalSince1970: 2)
+            for films in [[], [film]] {
+                let most = try XCTUnwrap(DrawnFilmPrice.range(endpoint: endpoint, films: films)).upperBound
+                for output in [2_000, 20_000, 64_000] {
+                    let allowance = DrawnFilmAllowance(endpoint: endpoint, films: films)
+                    var spent = 0.0
+                    var asked = 0
+                    var request = DrawnFilmRequest(system: String(repeating: "s", count: 12_000), turns: [.person([.text(String(repeating: "字", count: 10_000))])])
+                    while let longest = allowance.longestAnswer(to: request, atLeast: DrawnFilmAllowance.leastDrawing) {
+                        request.longest = longest
+                        let used = AIUsage(input: DrawnFilmAllowance.tokens(in: request), output: min(output, longest))
+                        allowance.spend(request, used: used, isCounted: true)
+                        spent += try XCTUnwrap(DrawnFilmPrice.dollars(used, endpoint: endpoint))
+                        asked += 1
+                    }
+                    XCTAssertGreaterThan(asked, 0, "one whole film always fits")
+                    XCTAssertLessThanOrEqual(spent, most, model)
+                }
+            }
+        }
+    }
+
+    /// An answer that broke off never says what it cost: it counts in full.
+    func testABrokenOffAnswerCountsInFull() throws {
+        let allowance = DrawnFilmAllowance(endpoint: opus, films: [])
+        let request = DrawnFilmRequest(system: "s", turns: [.person([.text("t")])])
+        allowance.spend(request, used: AIUsage(input: 10, output: 1), isCounted: false)
+        XCTAssertNil(allowance.longestAnswer(to: request, atLeast: DrawnFilmAllowance.leastDrawing))
+    }
+
+    /// Nobody knows the price: the number of requests is the limit.
+    func testAServiceWithoutAPriceGetsOnlySoManyRequests() async throws {
+        let other = AIEndpoint(style: .openAICompatible, url: URL(string: "https://ai.invalid/v1/chat/completions")!, apiKey: "test-key", model: "some-model")
+        let long = (0..<8).map { FakeAI.Answer.long(($0 == 0 ? Self.head : "") + Self.shot($0)) }
+        let service = FakeAI(long)
+        let drawing = DrawnFilmDrawing(shelf: shelf, tools: service.tools, allowance: DrawnFilmAllowance(endpoint: other, films: []))
+        let stop = try await drawing.run(try drawing.begin("synthetic-trip", model: other.model))
+        XCTAssertEqual(stop, .allowance)
+        XCTAssertEqual(service.requests.count, DrawnFilmAllowance.requests)
+    }
+
+    /// It thinks for minutes and then breaks, without a word on what that cost.
+    func testWithoutAPriceARequestTurnedDownCountsToo() async throws {
+        let other = AIEndpoint(style: .openAICompatible, url: URL(string: "https://ai.invalid/v1/chat/completions")!, apiKey: "test-key", model: "some-model")
+        let busy = FakeAI.Answer.fails(AIFailure(.overloaded))
+        let service = FakeAI([busy, busy, .long(Self.head + Self.shot(0)), busy, busy, busy])
+        let drawing = DrawnFilmDrawing(shelf: shelf, tools: service.tools, allowance: DrawnFilmAllowance(endpoint: other, films: []))
+        let stop = try await drawing.run(try drawing.begin("synthetic-trip", model: other.model))
+        XCTAssertEqual(stop, .allowance)
+        XCTAssertEqual(service.requests.count, DrawnFilmAllowance.requests)
+    }
+
+    /// $4.05 is written as $4 on the page.
+    func testTheAllowanceIsNeverRoundedUp() throws {
+        let fable = AIEndpoint.anthropic(apiKey: "test-key", model: "claude-fable-5")
+        let request = DrawnFilmRequest(system: "", turns: [])
+        let allowance = DrawnFilmAllowance(endpoint: fable, films: [])
+        allowance.spend(request, used: AIUsage(input: 0, output: 64_000), isCounted: true)
+        // $4.00 - $3.20 - $0.001 for the next question, at $50 for a million.
+        XCTAssertEqual(try XCTUnwrap(allowance.longestAnswer(to: request, atLeast: 1)), 15_980, accuracy: 1)
+    }
+
+    /// The second look is a bonus: without money for it the film is done.
+    func testAWholeFilmIsNotStoppedForItsSecondLook() async throws {
+        let service = FakeAI([.text(Self.film), .text("可以。")])
+        service.output = { $0 }
+        let drawing = DrawnFilmDrawing(shelf: shelf, tools: service.tools, allowance: DrawnFilmAllowance(endpoint: opus, films: []))
+        let stop = try await drawing.run(try drawing.begin("synthetic-trip", model: opus.model))
+        XCTAssertNil(stop)
+        XCTAssertNotNil(shelf.shown(for: "synthetic-trip")?.finishedAt)
+        XCTAssertLessThanOrEqual(service.requests.count, 2)
+    }
+
+    /// The one switch in case the owner wants no stills sent.
+    func testWithoutStillsNoneAreSentAndTheFilmIsDone() async throws {
+        let service = FakeAI([.text(Self.film)])
+        let drawing = DrawnFilmDrawing(shelf: shelf, tools: service.tools, showsStills: false)
+        let stop = try await drawing.run(try drawing.begin("synthetic-trip", model: "test-film-model"))
+        XCTAssertNil(stop)
+        XCTAssertEqual(service.requests.count, 1)
+
+        // One that does not run is still mended, told in words.
+        shelf.removeAll(of: "synthetic-trip")
+        service.answers = [.text(Self.head + Self.shot(0) + Self.shot(1, "broken();")), .text(Self.shot(1, "good();"))]
+        let mended = try await drawing.run(try drawing.begin("synthetic-trip", model: "test-film-model"))
+        XCTAssertNil(mended)
+        XCTAssertEqual(service.requests.count, 3)
+        XCTAssertEqual(service.requests.last?.pictures, 0)
+    }
+
     /// At its longest answer the film goes on by itself.
     func testALongFilmGoesOnByItself() async throws {
         let service = FakeAI([.long(Self.head + Self.shot(0) + Self.shot(1)), .text(Self.shot(1) + Self.shot(2)), .text("可以。")])
@@ -399,7 +593,7 @@ final class DrawnFilmDrawingTests: XCTestCase {
 
     func testWhyItStoppedIsTold() async throws {
         let cases: [(FakeAI.Answer, DrawnFilmStop)] = [
-            (.fails(AIFailure(.offline)), .offline), (.fails(AIFailure(.noBalance)), .outOfCredit), (.fails(AIFailure(.badKey)), .badKey),
+            (.fails(AIFailure(.offline)), .offline), (.fails(AIFailure(.noBalance)), .outOfCredit), (.fails(AIFailure(.badKey)), .badKey), (.fails(AIFailure(.notSetUp)), .noAI),
             (.fails(AIFailure(.badRequest, detail: "this model does not support image input")), .blindModel),
             (.fails(AIFailure(.refused)), .refused), (.text("I cannot draw this."), .refused), (.fails(AIFailure(.badRequest)), .unknown),
         ]
@@ -427,13 +621,16 @@ final class DrawnFilmDrawingTests: XCTestCase {
 /// An AI that answers what the test wrote, and a chapter read afresh for each request.
 final class FakeAI: @unchecked Sendable {
     enum Answer {
-        case text(String), long(String), lost(String, AIFailure = AIFailure(.offline)), fails(AIFailure), stopped(String), thought(AIFailure)
+        case text(String), long(String), ended(String), lost(String, AIFailure = AIFailure(.offline)), fails(AIFailure), stopped(String), thought(AIFailure)
     }
     struct Request { var person: String; var model: String; var pictures: Int }
 
     private let lock = NSLock()
     var answers: [Answer]
     private(set) var requests: [Request] = []
+    private(set) var longest: [Int] = []
+    /// What an answer took, given how long it was allowed to get.
+    var output: (Int) -> Int = { _ in 5 }
     private(set) var known: [[String: String]?] = []
     private(set) var waits: [Int] = []
     private(set) var seen: [[String]] = []
@@ -474,6 +671,7 @@ final class FakeAI: @unchecked Sendable {
             }
             let pictures = request.turns.flatMap(\.parts).filter { part in if case .picture = part { true } else { false } }.count
             if takesAwayAfterFirst { isTakenAway = true }
+            longest.append(request.longest)
             requests.append(Request(person: words(false), model: words(true), pictures: pictures))
             return answers.isEmpty ? .fails(AIFailure(.other)) : answers.removeFirst()
         }
@@ -484,11 +682,12 @@ final class FakeAI: @unchecked Sendable {
                 try text(String(rest.prefix(7)))
                 rest = rest.dropFirst(7)
             }
-            used(AIUsage(input: 10, output: 5))
+            used(AIUsage(input: 10, output: output(request.longest)))
         }
         switch answer {
         case .text(let answer): try send(answer); return .finished
         case .long(let answer): try send(answer); return .length
+        case .ended(let answer): try send(answer); return .cut
         case .lost(let answer, let failure): try send(answer); throw failure
         case .fails(let failure): throw failure
         case .thought(let failure): used(AIUsage(input: 10, output: 900)); throw failure

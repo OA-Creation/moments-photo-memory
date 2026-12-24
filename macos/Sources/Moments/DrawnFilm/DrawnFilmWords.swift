@@ -24,9 +24,14 @@ enum DrawnFilmWords {
     static func askRows(_ offer: DrawnFilmOffer) -> [Row] {
         let photos = String(localized: "\(offer.photos) scaled-down photos", table: "Review")
         let memories = String(localized: "\(offer.memories) memories")
+        var later: [String] = [String(localized: "If you change the film later, the words you type for it are sent too.", table: "Review")]
+        if DrawnFilmDrawing.showsStills {
+            later.insert(String(localized: "Once it is drawn, stills of the film go to the AI for a check, with blank spots where your photos are.", table: "Review"), at: 0)
+        }
         return [
             Row(label: String(localized: "Sent to the AI", table: "Review"),
-                text: String(localized: "\(photos), \(memories), dates, rough places and who is in the photos", table: "Review")),
+                text: String(localized: "\(photos), \(memories), the chapter's name, dates, rough places and who is in the photos", table: "Review")
+                    + "\n" + later.joined(separator: "\n")),
             Row(label: String(localized: "Never sent", table: "Review"),
                 text: String(localized: "Originals, videos, exact locations", table: "Review")),
             Row(label: String(localized: "How long", table: "Review"),
@@ -99,8 +104,10 @@ enum DrawnFilmWords {
         case .refused: String(localized: "The AI didn't want to draw this. Try again, or choose another model in Settings › AI.", table: "Review")
         case .outOfCredit: String(localized: "Your AI account has no credit left. Top it up, then go on drawing.", table: "Review")
         case .badKey: String(localized: "The AI key no longer works. Enter it again in Settings › AI.", table: "Review")
+        case .noAI: String(localized: "Connect an AI once", table: "Review")
         case .blindModel: String(localized: "This AI can't look at photos. Choose another model in Settings › AI.", table: "Review")
         case .busy: String(localized: "The AI service is busy right now. Go on in a little while.", table: "Review")
+        case .allowance: String(localized: "Paused so it doesn't cost more than expected. What is drawn is kept; going on costs extra.", table: "Review")
         case .badDrawing: String(localized: "One part didn't come out right. What is drawn is kept.", table: "Review")
         case .unknown: String(localized: "Drawing stopped halfway. What is drawn is kept.", table: "Review")
         }

@@ -102,10 +102,14 @@ enum TripRenaming {
             return false
         }
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let override: String? = value.isEmpty || value == trip.name ? nil : value
+        // Confirming the name as it is does not make it one's own.
+        guard trip.overrideName != override else { return true }
         let log = TripCorrectionSnapshotBuilder(context: context)
         let before = [log.trip(trip)]
-        trip.overrideName = value.isEmpty || value == trip.name ? nil : value
+        trip.overrideName = override
         trip.updatedAt = .now
+        if override != nil { trip.updatedBy = MomentsAccount.localID }
         context.saveOrReport()
         TripCorrectionRecorder.record(.rename, before: before, after: [log.trip(trip)])
         return true

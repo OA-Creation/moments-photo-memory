@@ -61,7 +61,7 @@ public struct DrawnFilmScreen: Equatable, Sendable {
         canUndo = rests && status.canUndo
         if case .stopped(let reason) = status.phase {
             canResume = true
-            offersSettings = [.badKey, .blindModel, .outOfCredit].contains(reason)
+            offersSettings = [.badKey, .noAI, .blindModel, .outOfCredit].contains(reason)
         } else {
             canResume = false
             offersSettings = false

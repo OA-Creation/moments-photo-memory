@@ -165,7 +165,8 @@ final class DrawnFilmPage {
         guard canSendWish else { return }
         dropVideo()
         maker.revise(chapterID, saying: wish.trimmingCharacters(in: .whitespacesAndNewlines))
-        wish = ""
+        // Not taken, as without an AI: the words stay to be sent again.
+        if case .revising = status.phase { wish = "" }
     }
 
     // MARK: Watching
