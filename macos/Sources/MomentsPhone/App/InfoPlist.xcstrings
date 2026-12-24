@@ -2,7 +2,7 @@
   "sourceLanguage" : "en",
   "strings" : {
     "CFBundleDisplayName" : {
-      "comment" : "Bundle display name: \"Moments 测试\" for the test app, \"Moments\" for the real one (MomentsPhone.xcconfig). A name, never translated.",
+      "comment" : "Bundle display name: \"Moments 测试版\" for the test app, \"Moments\" for the real one (MomentsPhone.xcconfig). A name, never translated.",
       "extractionState" : "extracted_with_value",
       "shouldTranslate" : false
     },

@@ -246,6 +246,7 @@ run xcodebuild archive \
   CODE_SIGN_STYLE=Automatic "CODE_SIGN_IDENTITY=Apple Development" \
   "DEVELOPMENT_TEAM=$team" \
   "CURRENT_PROJECT_VERSION=$build" \
+  MOMENTS_APP_NAME=Moments \
   MOMENTS_ENTITLEMENTS=Config/Moments.entitlements MOMENTS_HARDENED_RUNTIME=YES \
   MOMENTS_MAC_WIDGET_ENTITLEMENTS=Config/MomentsMacWidgets.entitlements \
   "MOMENTS_APP_GROUP=$app_group" \
@@ -380,6 +381,7 @@ if [[ $dry_run -eq 0 ]]; then
       || { echo "release: $appex_name version $appex_ver ($appex_bld), expected $version ($build)" >&2; exit 1; }
   done < <(find "$app/Contents/PlugIns" -maxdepth 1 -type d -name '*.appex' | sort)
 fi
+run python3 "$root/scripts/build_name.py" check-release "$app"
 run "$root/scripts/check_app_archs.sh" "$app"
 run "$root/scripts/check_date_symbols.sh" "$app"
 

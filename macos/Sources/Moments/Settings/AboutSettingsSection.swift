@@ -48,7 +48,7 @@ enum AppVersion {
     }
 
     static var build: String {
-        (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? "0"
+        ShownBuildNumber.from(Bundle.main.infoDictionary)
     }
 }
 

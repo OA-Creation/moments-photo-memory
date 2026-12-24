@@ -70,8 +70,8 @@ final class SelfCheckModel {
         report.access = SelfCheckPhotos.accessName(status)
         guard status == .authorized else {
             say(status == .limited
-                ? "只允许了部分照片，大多数照片查不到。请到「设置 › 隐私与安全性 › 照片 › Moments 测试」改成「所有照片」，再重新打开这个 App。"
-                : "没有拿到照片权限。请到「设置 › 隐私与安全性 › 照片 › Moments 测试」改成「所有照片」，再重新打开这个 App。")
+                ? "只允许了部分照片，大多数照片查不到。请到「设置 › 隐私与安全性 › 照片 › Moments 测试版」改成「所有照片」，再重新打开这个 App。"
+                : "没有拿到照片权限。请到「设置 › 隐私与安全性 › 照片 › Moments 测试版」改成「所有照片」，再重新打开这个 App。")
             write()
             step = .done
             return

@@ -100,10 +100,10 @@ NUMBER_KEYS = {
 # names, the same in every language; any other value fails.
 BUNDLE_NAMES = {
     ('Config/en.lproj/MomentsMacWidgets-InfoPlist.strings', 'CFBundleName'): {'MomentsMacWidgets'},
-    ('Config/en.lproj/MomentsPhoneWidgets-InfoPlist.strings', 'CFBundleDisplayName'): {'Moments', 'Moments 测试'},
+    ('Config/en.lproj/MomentsPhoneWidgets-InfoPlist.strings', 'CFBundleDisplayName'): {'Moments', 'Moments 测试版'},
     ('Config/en.lproj/MomentsPhoneWidgets-InfoPlist.strings', 'CFBundleName'): {'MomentsPhoneWidgets'},
-    # Shown in the share sheet: "Moments" in a release, "Moments 测试" in a test build.
-    ('Config/en.lproj/MomentsShareExtension-InfoPlist.strings', 'CFBundleDisplayName'): {'Moments', 'Moments 测试'},
+    # Shown in the share sheet: "Moments" in a release, "Moments 测试版" in a test build.
+    ('Config/en.lproj/MomentsShareExtension-InfoPlist.strings', 'CFBundleDisplayName'): {'Moments', 'Moments 测试版'},
     ('Config/en.lproj/MomentsShareExtension-InfoPlist.strings', 'CFBundleName'): {'MomentsShareExtension'},
 }
 

@@ -253,6 +253,7 @@ if [[ $dry_run -eq 0 ]]; then
     || { echo "release: built bundle identifier $(value CFBundleIdentifier), expected $bundle_id" >&2; exit 1; }
   [[ "$(value CFBundleDisplayName)" == "$display_name" ]] \
     || { echo "release: the app is named '$(value CFBundleDisplayName)', expected $display_name" >&2; exit 1; }
+  python3 "$root/scripts/build_name.py" check-release "$app"
   [[ "$(value CFBundleShortVersionString)" == "$version" && "$(value CFBundleVersion)" == "$build" ]] \
     || { echo "release: version $(value CFBundleShortVersionString) ($(value CFBundleVersion)), expected $version ($build)" >&2; exit 1; }
   [[ "$(value ITSAppUsesNonExemptEncryption)" == "false" ]] \
