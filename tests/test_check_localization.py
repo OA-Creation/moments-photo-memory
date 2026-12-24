@@ -18,10 +18,15 @@ RESOURCES = 'Sources/Moments/Resources/'
 RECENT = RESOURCES + 'Recent.xcstrings'
 MAC_WIDGETS = 'Config/en.lproj/MomentsMacWidgets-InfoPlist.strings'
 PHONE_WIDGETS = 'Config/en.lproj/MomentsPhoneWidgets-InfoPlist.strings'
-# What check_localization reported on 9d5cd0b9 with Xcode 27.3 (27C47).
+SHARE_EXTENSION = 'Config/en.lproj/MomentsShareExtension-InfoPlist.strings'
+# What the exports of 9d5cd0b9 and 9f3ab992 with Xcode 27.3 (27C47) hold
+# without German or Chinese.
 RECORDED = [
     (MAC_WIDGETS, 'CFBundleName', 'MomentsMacWidgets'),
     (PHONE_WIDGETS, 'CFBundleDisplayName', 'Moments 测试'),
+    (PHONE_WIDGETS, 'CFBundleName', 'MomentsPhoneWidgets'),
+    (SHARE_EXTENSION, 'CFBundleDisplayName', 'Moments 测试'),
+    (SHARE_EXTENSION, 'CFBundleName', 'MomentsShareExtension'),
     *((RESOURCES + file, key, key) for file, key in (
         ('Localizable.xcstrings', '%@ photos'),
         ('Localizable.xcstrings', 'All photos (%@)'),
@@ -129,6 +134,7 @@ class ExportFaults(unittest.TestCase):
 
     def test_a_bundle_name_fails_with_another_value_or_in_another_file(self):
         self.assertEqual(self.run_check([(MAC_WIDGETS, 'CFBundleName', 'Holiday pictures')])[0], 1)
+        self.assertEqual(self.run_check([(SHARE_EXTENSION, 'CFBundleDisplayName', 'Send photos')])[0], 1)
         units = [RECORDED[0], ('Config/en.lproj/Other-InfoPlist.strings', 'CFBundleName', 'Other')]
         self.assertEqual(self.run_check(units), (
             1, [('Config/en.lproj/Other-InfoPlist.strings', 'CFBundleName', ['de', 'zh-Hans'])]))
