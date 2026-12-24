@@ -62,8 +62,16 @@ final class MacNotificationReplyTests: XCTestCase {
         )
         replies.unsent.notices = center
         replies.saved.onTheWay = RepliesOnTheWay(defaults: defaults)
-        if opens { replies.open(try XCTUnwrap(container), startSharing: {}) }
+        if opens { try open(replies) }
         return replies
+    }
+
+    /// What the library's opening starts ends before the settings are taken
+    /// away (blocks run last in, first out): a look still waiting for sharing
+    /// would write into them after the test.
+    private func open(_ replies: MacNotificationReplies, startSharing: @escaping @MainActor () -> Void = {}) throws {
+        let first: Task<Void, Never>? = replies.open(try XCTUnwrap(container), startSharing: startSharing)
+        addTeardownBlock { await first?.value }
     }
 
     private func comments() throws -> [Comment] {
@@ -101,7 +109,7 @@ final class MacNotificationReplyTests: XCTestCase {
         await replies.answer("Later", to: .memory(id: "mem"), notification: "n")?.value
         XCTAssertEqual(try comments().count, 0)
         XCTAssertEqual(posted.map(\.recipient), [nil], "no promise about a network")
-        replies.open(try XCTUnwrap(container), startSharing: {})
+        try open(replies)
         await replies.lookAgain()
         XCTAssertEqual(try comments().map(\.text), ["Later"])
     }
@@ -201,7 +209,7 @@ final class MacNotificationReplyTests: XCTestCase {
             asked += 1
             return isSharingStarted ? .ended : nil
         }
-        replies.open(try XCTUnwrap(container)) { isSharingStarted = true }
+        try open(replies) { isSharingStarted = true }
         await replies.answer("Too late", to: .memory(id: "mem"), notification: "n")?.value
         XCTAssertTrue(isSharingStarted, "started without a window")
         XCTAssertGreaterThan(asked, 1)
@@ -238,7 +246,7 @@ final class MacNotificationReplyTests: XCTestCase {
             next.isOnline = { isOnline }
             next.sharingLimit = .milliseconds(600)
             next.share = { isSharingStarted ? .chapters([], isComplete: false) : nil }
-            next.open(try XCTUnwrap(container)) { isSharingStarted = true }
+            try open(next) { isSharingStarted = true }
             await next.lookAgain()
             XCTAssertTrue(isSharingStarted, "online: \(isOnline)")
             XCTAssertEqual(next.saved.onTheWay.keys, [key], "not out yet")
