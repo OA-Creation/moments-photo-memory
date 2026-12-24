@@ -197,6 +197,37 @@ final class PhotoPlaceTests: XCTestCase {
         XCTAssertEqual(sharedWords(shared), [])
     }
 
+    /// A voice on this person's photo waits like words do, and loses nothing by
+    /// it: it goes out whole, so does a later edit, and a deletion waits for nothing.
+    func testAVoiceWaitsForTheOwnZoneAndThenGoes() throws {
+        let shared = InMemorySyncServer(), own = InMemorySyncServer()
+        let one = try PlainMac(start(in: "a"), shared, own)
+        let key = SyncRecordKey(.voiceMemory, "v")
+        let audio = SyncValue.asset(SyncAssetRef(sha256: String(repeating: "a", count: 64), byteCount: 48_000, pixelWidth: 0, pixelHeight: 0))
+        func speak(_ text: String, at seconds: Double) {
+            one.local.write(SyncRecord(type: .voiceMemory, id: "v", fields: [
+                "mediaID": .reference("p"), "authorAccountID": .string(SyncAccountMap.localAlias), "transcript": .string(text),
+                "durationSeconds": .double(12.5), "byteCount": .int(48_000), "audio": audio,
+                "audioSHA256": .string(String(repeating: "a", count: 64)),
+                "createdAt": .date(F.at(20)), "updatedAt": .date(F.at(seconds))]))
+        }
+        for _ in 0..<4 { one.sync() }
+        for (text, seconds) in [("spoken", 20.0), ("spoken again", 30.0)] {
+            let before = shared.records(of: .voiceMemory).first
+            speak(text, at: seconds)
+            one.pass(); one.sharedLink.send()
+            XCTAssertEqual(shared.records(of: .voiceMemory).first, before)
+            for _ in 0..<2 { one.sync() }
+            XCTAssertEqual(shared.records(of: .voiceMemory).first?["transcript"], .string(text))
+            XCTAssertEqual(shared.records(of: .voiceMemory).first?["audio"], audio)
+            XCTAssertTrue(one.shared.pending.isEmpty && one.own.pending.isEmpty)
+        }
+        one.local.applyDeletion(key)
+        one.pass(); one.sharedLink.send()
+        XCTAssertTrue(shared.records(of: .voiceMemory).isEmpty)
+        XCTAssertNil(one.local.record(for: key))
+    }
+
     /// Whether a save waits is asked for what a batch may take, not for the
     /// whole queue each time: in the app every answer reads the library.
     func testABatchDoesNotLookUpTheWholeQueue() throws {
@@ -232,18 +263,19 @@ private final class PlainMac {
         ownLink = InMemorySyncDriver(coordinator: own, server: ownZone)
         shared.otherZonesHold = { [unowned own] (key: SyncRecordKey) -> Bool in own.isInZone(key) }
         own.otherZonesHold = { [unowned shared] (key: SyncRecordKey) -> Bool in shared.isInZone(key) }
+        for zone in [shared, own] { zone.voiceMemoriesEnabled = { true } }
         shared.ownZoneDropped = { [unowned own] (key: SyncRecordKey) -> Bool in own.hasDropped(key) }
         SyncCoordinator.join(shared: shared, own: own)
     }
 
     func pass() {
         let rows = Array(local.records.values)
-        let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(["a"]), records: rows)
+        let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(["a"]), records: rows, voiceMemoriesEnabled: true)
         shared.releaseHolds(outside: keys)
         shared.updateSharedKeys(keys)
         shared.reconcile(localRecords: rows)
-        own.releaseHolds(outside: OwnZoneScope(accounts: own.accounts, othersTrips: []).includedKeys(records: rows))
-        own.updateSharedKeys(OwnZoneScope(accounts: own.accounts, othersTrips: []).includedKeys(records: rows))
+        own.releaseHolds(outside: OwnZoneScope(accounts: own.accounts, othersTrips: [], voiceMemoriesEnabled: true).includedKeys(records: rows))
+        own.updateSharedKeys(OwnZoneScope(accounts: own.accounts, othersTrips: [], voiceMemoriesEnabled: true).includedKeys(records: rows))
         own.reconcile(localRecords: rows)
     }
     func sync() {
