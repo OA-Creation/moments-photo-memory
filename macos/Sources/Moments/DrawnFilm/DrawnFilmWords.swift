@@ -30,7 +30,7 @@ enum DrawnFilmWords {
         }
         return [
             Row(label: String(localized: "Sent to the AI", table: "Review"),
-                text: String(localized: "\(photos), \(memories), dates, rough places and who is in the photos", table: "Review")
+                text: String(localized: "\(photos), \(memories), the chapter's name, dates, rough places and who is in the photos", table: "Review")
                     + "\n" + later.joined(separator: "\n")),
             Row(label: String(localized: "Never sent", table: "Review"),
                 text: String(localized: "Originals, videos, exact locations", table: "Review")),

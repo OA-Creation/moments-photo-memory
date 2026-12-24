@@ -63,10 +63,13 @@ final class DrawnFilmGatheringTests: XCTestCase {
         XCTAssertFalse(try json(library, shared: false).contains("Synthetic trip"))
         XCTAssertTrue(try json(library, shared: true).contains("Synthetic trip"))
         let trip: Trip = try XCTUnwrap(context.fetch(FetchDescriptor<Trip>()).first { $0.id == self.tripID })
-        trip.updatedBy = "partner"
-        try context.save()
-        XCTAssertFalse(try json(library, shared: false).contains("Synthetic trip"))
-        trip.updatedBy = nil
+        for author in ["partner", nil] {
+            trip.updatedBy = author
+            try context.save()
+            XCTAssertTrue(TripRenaming.rename(trip, to: "Synthetic trip", context: context))
+            XCTAssertEqual(trip.updatedBy, author, "confirming a name is not typing it")
+            XCTAssertFalse(try json(library, shared: false).contains("Synthetic trip"))
+        }
         XCTAssertTrue(TripRenaming.rename(trip, to: "Typed here", context: context))
         XCTAssertTrue(try json(library, shared: false).contains("Typed here"))
     }
