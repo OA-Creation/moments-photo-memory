@@ -5725,6 +5725,28 @@
         }
       }
     },
+    "The old photo’s words leave this page too. They stay in Moments." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auch der Text zum bisherigen Foto verlässt diese Seite. In Moments bleibt er erhalten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The old photo’s words leave this page too. They stay in Moments."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "原来那张的字也离开这一页，在 Moments 里还在。"
+          }
+        }
+      }
+    },
     "The Two of Us" : {
       "localizations" : {
         "de" : {

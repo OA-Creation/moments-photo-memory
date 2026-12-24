@@ -89,6 +89,10 @@ final class MomentsChaptersRecapPDFUITests: XCTestCase {
         if swap.exists {
             swap.click()
             XCTAssertTrue(element(app, "recapPDF.candidate").waitForExistence(timeout: timeout))
+            // The first photo of January has a memory.
+            let words = element(app, "recapPDF.swapWords")
+            XCTAssertTrue(words.exists)
+            XCTAssertEqual(text(words), "原来那张的字也离开这一页，在 Moments 里还在。")
             Thread.sleep(forTimeInterval: 0.8)
             capture(app, small ? "album-swap-small-zh" : "album-swap-zh")
             element(app, "recapPDF.swapBack").click()

@@ -149,8 +149,18 @@ final class ExportUITests: PhoneUITestCase {
         for _ in 0..<4 where !(photo.exists && photo.isHittable) { app.swipeUp() }
         XCTAssertTrue(photo.exists, "The page should offer its photo for swapping")
         photo.tap()
-        expect("phone.album.candidate", "The day's other photo should be offered").tap()
+        let candidate = expect("phone.album.candidate", "The day's other photo should be offered")
+        let hint = app.staticTexts["phone.album.swapWords"]
+        XCTAssertEqual(hint.label, "The old photo’s words leave this page too. They stay in Moments.")
+        candidate.tap()
         waitUntil("The open page should show the other photo") { page.exists && !page.label.contains(words) }
+        // The other photo has no words, so swapping it back says nothing.
+        for _ in 0..<4 where !(photo.exists && photo.isHittable) { app.swipeUp() }
+        photo.tap()
+        _ = expect("phone.album.candidate", "The photo it stands for should be offered")
+        XCTAssertFalse(hint.exists, "No words leave the page")
+        app.navigationBars.buttons.firstMatch.tap()
+        waitUntil("Back should return to the page") { page.exists }
         let restore = reach("phone.album.restore")
         waitUntil("A changed page can be put back") { restore.isEnabled }
         restore.tap()
