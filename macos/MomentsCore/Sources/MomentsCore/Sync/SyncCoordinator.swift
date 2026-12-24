@@ -3343,6 +3343,7 @@ public final class SyncCoordinator {
         removedWrites[change.key] = nil
         knowsOnlyPart = true
         noteUnsettledPlace(server)
+        if unsettledPlaces[change.key] != nil { removalReads[change.key] = nil }
         _ = settleWithdrawnDelete(change.key)
         removalWriter?.recordServerLearned(server)
         let base = state.base(for: change.key)
@@ -3606,6 +3607,8 @@ public final class SyncCoordinator {
         if isIgnored(key) { return nil }
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }
         noteUnsettledPlace(server)
+        // An earlier read by name did not see this move.
+        if unsettledPlaces[key] != nil { removalReads[key] = nil }
         // In the zone again: a late save's drop no longer holds.
         droppedDuringFetch.remove(key)
         unreadPhotos.remove(key)
