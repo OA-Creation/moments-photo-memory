@@ -279,9 +279,11 @@ struct ChapterReadPage: View {
             myName: myName,
             partnerName: partnerName
         ) ?? PhoneTranslationGlossary.make(people: [], myName: myName, partnerName: partnerName)
-        // The real name, never her private one, stands in for a place (it can reach translation).
+        // The real name, never her private one. It stands in for a place on the
+        // story card only, not in what goes to be translated.
         let placeFallbackName: String = card?.realName ?? chapter.name
-        let chapterPlaceName: String? = chapter.cityNames.first ?? (placeFallbackName.isEmpty ? nil : placeFallbackName)
+        let storyPlaceName: String? = chapter.cityNames.first ?? (placeFallbackName.isEmpty ? nil : placeFallbackName)
+        let chapterPlaceName: String? = ChapterReadTranslationSupport.place(of: chapter)
         let openAISettings: (@MainActor () -> Void)? = router.map { activeRouter in
             { activeRouter.showSettings() }
         }
@@ -662,7 +664,7 @@ struct ChapterReadPage: View {
                 chapterTitle: chapter.name,
                 coverPhotoID: resolvedCoverID,
                 coverFocus: resolvedCoverFocus,
-                input: makeStoryCardInput(for: chapter, tripMemories: tripMemories, placeName: chapterPlaceName)
+                input: makeStoryCardInput(for: chapter, tripMemories: tripMemories, placeName: storyPlaceName)
             )
             .presentationDetents([.fraction(0.75), .large])
         }
