@@ -157,11 +157,15 @@ struct PhoneAlbumPageContext {
 /// one on it can be swapped for.
 struct PhoneAlbumPageEditor: View {
     let route: PhoneAlbumRoute
-    let context: PhoneAlbumPageContext?
+    /// Asked with the page in `browsing`, which this view reads itself: the
+    /// sheet is not drawn again when a page is opened, so a value it handed
+    /// over would still be the one from before the tap.
+    let context: @MainActor (AlbumPageInfo?) -> PhoneAlbumPageContext?
     @Binding var browsing: PhoneAlbumBrowsing
     @Environment(PhoneThumbnails.self) private var thumbnails
 
     var body: some View {
+        let context = self.context(browsing.page)
         PhoneSheetPage {
             if let context {
                 VStack(alignment: .leading, spacing: 16) {
@@ -172,10 +176,10 @@ struct PhoneAlbumPageEditor: View {
                 }
             }
         }
-        .navigationTitle(title)
+        .navigationTitle(title(context))
     }
 
-    private var title: String {
+    private func title(_ context: PhoneAlbumPageContext?) -> String {
         if case .swap = route { return String(localized: "Swap with…", table: "Review") }
         return context.map { AlbumBook.pageName($0.index) } ?? ""
     }

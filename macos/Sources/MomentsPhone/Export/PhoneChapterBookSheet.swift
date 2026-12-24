@@ -108,7 +108,7 @@ struct PhoneChapterBookSheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() }.accessibilityIdentifier("phone.chapterBook.close") } }
             .accessibilityElement(children: .contain).accessibilityIdentifier("phone.chapterBook.sheet")
         } destination: { route in
-            PhoneAlbumPageEditor(route: route, context: pageContext, browsing: $browsing)
+            PhoneAlbumPageEditor(route: route, context: pageContext(for:), browsing: $browsing)
         }
         .sheet(item: $runner.sharePayload, onDismiss: { runner.cleanupShare() }) { PhoneShareActivityBridge(url: $0.url) { runner.cleanupShare() } }
         .task { await loadBook() }
@@ -141,8 +141,8 @@ struct PhoneChapterBookSheet: View {
         )
     }
 
-    private var pageContext: PhoneAlbumPageContext? {
-        guard let album, let plan = snapshot?.plan, let index = browsing.page?.index(in: album.pages), let page = album.pages[index].album else { return nil }
+    private func pageContext(for open: AlbumPageInfo?) -> PhoneAlbumPageContext? {
+        guard let album, let plan = snapshot?.plan, let index = open?.index(in: album.pages), let page = album.pages[index].album else { return nil }
         return PhoneAlbumPageContext(
             book: album, index: index, page: page, spares: plan.spares[page.sectionID] ?? [],
             hasWords: page.photoIDs.contains { plan.photos[$0]?.hasMemory ?? false },
