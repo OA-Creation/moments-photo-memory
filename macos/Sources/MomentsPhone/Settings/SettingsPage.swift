@@ -881,7 +881,7 @@ struct SettingsPage: View {
         } header: {
             sectionHeader("Organize with AI")
         } footer: {
-            sectionFooter("Only the words you write, dates and place names are sent, never photos. Your words are never changed.")
+            sectionFooter("Organizing a memory sends only the words you write, dates and place names, never photos. Drawing a chapter's film also sends scaled-down photos, the words you both wrote and who is in the photos; the page says so before “Start Drawing”. Your words are never changed.")
         }
     }
 

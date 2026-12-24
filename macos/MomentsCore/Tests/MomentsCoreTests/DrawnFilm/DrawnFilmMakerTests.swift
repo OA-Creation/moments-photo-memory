@@ -221,6 +221,50 @@ final class DrawnFilmMakerTests: XCTestCase {
         XCTAssertEqual(first.status(for: trip).phase, .done)
     }
 
+    /// The person agreed to one AI: another one gets nothing before they press.
+    func testAPausedFilmGoesOnByItselfOnlyWithTheSameAI() async throws {
+        let mine = AIEndpoint.anthropic(apiKey: "test-key", model: "claude-opus-5-6")
+        let others: [AIEndpoint?] = [
+            AIEndpoint(style: .openAICompatible, url: URL(string: "https://other.invalid/v1/chat/completions")!, apiKey: "test-key", model: "claude-opus-5-6"),
+            .anthropic(apiKey: "other-key", model: "claude-opus-5-6"), .anthropic(apiKey: "test-key", model: "claude-sonnet-5-6"), nil,
+        ]
+        for isRedraw in [false, true] {
+            for other in others {
+                endpoint = mine
+                let isHeld = Flag()
+                let first: String = isRedraw ? Self.film.replacingOccurrences(of: "b();", with: "broken();") : Self.film
+                let looks: [FakeAI.Answer] = isRedraw ? [.text("可以。"), .text("可以。"), .text("可以。")] : [.text("可以。")]
+                let service = FakeAI([.text(first)] + looks + [.text(Self.shot(1, "good();"))])
+                let maker = maker(service) { isHeld.isSet }
+                maker.start(trip)
+                try await settle(maker)
+                let asked: Int = service.requests.count
+                isHeld.set(true)
+                if isRedraw { maker.redraw(trip, part: "s02") } else { maker.revise(trip, saying: "红一点") }
+                maker.interrupt()
+                try await settle(maker)
+                isHeld.set(false)
+
+                endpoint = other
+                XCTAssertFalse(maker.comeBack(trip))
+                XCTAssertEqual(maker.status(for: trip).phase, .stopped(.interrupted))
+                XCTAssertEqual(DrawnFilmScreen(maker.status(for: trip))?.canResume, true)
+                // Back to the first one: it still waits.
+                endpoint = mine
+                XCTAssertFalse(maker.comeBack(trip))
+                try await Task.sleep(for: .milliseconds(20))
+                XCTAssertEqual(service.requests.count, asked, "nothing goes out before the person presses")
+
+                endpoint = other ?? mine
+                maker.resume(trip)
+                try await settle(maker)
+                XCTAssertGreaterThan(service.requests.count, asked)
+                XCTAssertEqual(maker.status(for: trip).phase, .done)
+                maker.forget(trip)
+            }
+        }
+    }
+
     func testWhatThePersonStoppedStaysStoppedWhenTheAppLeavesAtOnce() async throws {
         let isHeld = Flag()
         let service = FakeAI([.text(Self.film), .text("可以。")])

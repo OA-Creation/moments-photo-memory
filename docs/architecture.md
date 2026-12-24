@@ -365,6 +365,7 @@ Change one only with the owner's answer.
   Also left out: words to be opened together until both people have written, letters (time capsules), voice memories, notes not organized yet, photos in Recently Deleted, and everything the partner wrote or took when the chapter is not shared, or the app cannot tell.
   `DrawnFilmPacketTests` pins this item by item and `DrawnFilmGatheringTests` from the store.
   Only while AI is on and the custom model is chosen; once AI is turned off or another service is connected in the middle of a film, nothing more is sent for it until the person goes on.
+  A film that stopped because the app left the screen goes on by itself only with the very same service, key and model.
   The feature is off until it is finished.
 - **Chapter covers (owner, 2026-12-06):** a chapter's cover is first picked on the device (Vision scores, no upload).
   Only when AI is on with a cloud model (Settings › AI) may the app then send that chapter, **once**, to the model the person set up, to choose the cover among the on-device shortlist: thumbnails of at most 512 px on the long edge of at most 12 shortlisted photos, re-encoded from images already on the device (no EXIF, nothing downloaded for this), numbered only; and the words written on that chapter (both people's memories on its photos, its days and the chapter itself).
