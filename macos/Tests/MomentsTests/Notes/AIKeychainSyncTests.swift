@@ -85,6 +85,37 @@ final class AIKeychainSyncTests: XCTestCase {
         XCTAssertEqual(AISettings.syncWithKeychain(defaults: defaults, backend: backend), .upToDate)
     }
 
+    /// Films and words use different Claude models while none is named, so
+    /// Settings must not write one down as if the person had chosen it.
+    func testNoClaudeModelIsFilledInAndTheSetupWorksWithoutOne() throws {
+        let listed = [AIModelOption(id: "newest"), AIModelOption(id: "older")]
+        let claude = "https://api.anthropic.com/v1"
+        let other = "https://api.deepseek.com/v1"
+        XCTAssertNil(AISettings.modelToFillIn(from: listed, model: "", address: claude))
+        XCTAssertEqual(AISettings.modelToFillIn(from: listed, model: " ", address: other), "newest")
+        XCTAssertNil(AISettings.modelToFillIn(from: listed, model: "chosen", address: other))
+        XCTAssertNil(AISettings.modelToFillIn(from: [], model: "", address: other))
+        XCTAssertTrue(AISettings.isFilledIn(address: claude, model: "", key: "fake-key"))
+        XCTAssertFalse(AISettings.isFilledIn(address: claude, model: "", key: " "))
+        XCTAssertFalse(AISettings.isFilledIn(address: other, model: "", key: "fake-key"))
+        XCTAssertFalse(AISettings.isFilledIn(address: "", model: "chosen", key: "fake-key"))
+        XCTAssertTrue(AISettings.keySettlesModel(address: claude, model: " ", key: "fake-key"))
+        XCTAssertFalse(AISettings.keySettlesModel(address: claude, model: "chosen", key: "fake-key"))
+        XCTAssertFalse(AISettings.keySettlesModel(address: other, model: "", key: "fake-key"))
+        XCTAssertFalse(AISettings.keySettlesModel(address: claude, model: "", key: ""))
+
+        // The person's other device: still no name, and ready to use.
+        let backend = MockKeychainBackend()
+        XCTAssertTrue(AISettings.keepKey("fake-key", forAddress: claude, model: "", defaults: try makeDefaults(), backend: backend))
+        let phone = try makeDefaults()
+        _ = AISettings.syncWithKeychain(defaults: phone, backend: backend)
+        let settings: AISettings = AISettings.load(from: phone)
+        XCTAssertEqual(settings.model, "")
+        XCTAssertEqual(phone.string(forKey: AISettings.engineKey), AIEngine.cloud.rawValue)
+        let words: AIEndpoint = try NoteOrganizerFactory.cloudEndpoint(settings: settings, apiKey: { _ in "fake-key" }).get()
+        XCTAssertEqual(words.model, "claude-haiku-5-5")
+    }
+
     func testLegacyMigrationNeverPairsKeyWithMismatchedHost() throws {
         let backend = MockKeychainBackend()
         let defaults = try makeDefaults()

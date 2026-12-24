@@ -485,7 +485,7 @@ final class PhotoNoteTests: XCTestCase {
         XCTAssertEqual(stored.map { $0.0 }, ["old-key"])
         XCTAssertEqual(stored.map { $0.1 }, [.openAICompatible])
         XCTAssertEqual(found.string(forKey: AISettings.baseURLKey), "https://api.anthropic.com/v1", "A stale address from trying another service is replaced")
-        XCTAssertEqual(found.string(forKey: AISettings.modelKey), CloudProvider.claude.defaultModel)
+        XCTAssertNil(found.string(forKey: AISettings.modelKey), "No model was named, so none is kept as if it were chosen")
         XCTAssertEqual(found.string(forKey: AISettings.providerKey), CloudProvider.openAICompatible.rawValue)
         XCTAssertEqual(found.string(forKey: AISettings.keyHostKey), "api.anthropic.com", "The key is Anthropic's, and goes nowhere else")
 

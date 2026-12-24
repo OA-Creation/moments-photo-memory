@@ -873,8 +873,8 @@ struct PhoneAIModelSheet: View {
                 modelFetchState = .idle
                 if !models.isEmpty {
                     manualModelEntry = false
-                    if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let first = models.first {
-                        model = first.id
+                    if let first = AISettings.modelToFillIn(from: models, model: model, address: baseURL) {
+                        model = first
                         markEdited()
                         AISettings.syncMetadataToKeychain(
                             address: baseURL,
@@ -988,8 +988,7 @@ struct PhoneAIModelSheet: View {
     // MARK: - Connection Test
 
     private var setupFilledIn: Bool {
-        [baseURL, model, apiKey].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            && Self.looksLikeAddress(baseURL)
+        AISettings.isFilledIn(address: baseURL, model: model, key: apiKey) && Self.looksLikeAddress(baseURL)
     }
 
     private func testClicked() {
