@@ -65,17 +65,75 @@ extension CloudSyncEngine {
         slot.coordinator.noteCompletedRead()
     }
 
-    /// The own zone named a record it could not hand over, perhaps a photo
-    /// made private on another device. A newer token would never bring it
-    /// again, so there is none until a listing of the whole zone has read
-    /// everything, also after a restart. That listing says which photo waits.
-    func forgetTokenAfterAMiss(_ slot: ZoneSlot) {
-        guard ownZoneDecides, slot.kind == .own else { return }
-        slot.readMissedARecord = true
-        slot.directReadToken.remove()
+    func noteZoneRead(_ slot: ZoneSlot, missed: Set<String>?) {
+        noteZoneRead(slot, unread: missed.flatMap { Self.unreadPhotos(behind: $0, in: slot) })
     }
 
-    /// The photos behind the records a listing could not read. Only they wait
+    /// Names of records the own zone listed but could not hand over, perhaps a
+    /// photo made private on another device. The token moves past them and
+    /// never brings them again, so they are kept beside it, also over a
+    /// restart, and asked for by name until they are read. Nil when the file
+    /// cannot be read: which photo waits is then unknown.
+    func missedRecords(of slot: ZoneSlot) -> Set<String>? {
+        let file = Self.missedRecordsFile(of: slot)
+        guard ownZoneDecides, slot.kind == .own, FileManager.default.fileExists(atPath: file.path) else { return [] }
+        return try? JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: file))
+    }
+
+    func setMissedRecords(_ names: Set<String>?, of slot: ZoneSlot) throws {
+        guard ownZoneDecides, slot.kind == .own, let names, names != missedRecords(of: slot) else { return }
+        let file = Self.missedRecordsFile(of: slot)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(names).write(to: file, options: .atomic)
+    }
+
+    /// Asks for what earlier reads missed: what came, and what is still
+    /// missed, also when iCloud did not answer. Nil when nothing was missed.
+    func askForMissedRecords(of slot: ZoneSlot) async -> (found: [CKRecord], left: Set<String>)? {
+        guard let missed = missedRecords(of: slot) else {
+            // Without a token the next read lists the zone, and says it anew.
+            slot.directReadToken.remove()
+            return nil
+        }
+        guard !missed.isEmpty else { return nil }
+        var found: [CKRecord] = []
+        var left = missed
+        let ids = missed.sorted().map { CKRecord.ID(recordName: $0, zoneID: slot.zoneID) }
+        for start in stride(from: 0, to: ids.count, by: 200) {
+            let results = (try? await readRecords(Array(ids[start..<min(start + 200, ids.count)]))) ?? [:]
+            for (id, result) in results {
+                switch result {
+                case .success(let record): found.append(record)
+                case .failure(let error): guard (error as? CKError)?.code == .unknownItem else { continue }
+                }
+                left.remove(id.recordName)
+            }
+        }
+        return (found, left)
+    }
+
+    /// Applies what ``askForMissedRecords(of:)`` brings, and says whether that
+    /// was anything. Nil when the zone changed here meanwhile: ask again later.
+    func readMissedRecords(of slot: ZoneSlot) async throws -> Bool? {
+        let before = (engine, engineGeneration, fetchedBatches, sentBatches)
+        guard let (found, left) = await askForMissedRecords(of: slot) else { return false }
+        guard isSameDirectReadEngine(engineAtStart: before.0, generationAtStart: before.1),
+              hasActiveEngineForLiveDirectRead, !engineFetching, slotsByZoneID[slot.zoneID] === slot,
+              before.2 == fetchedBatches, before.3 == sentBatches else { return nil }
+        if !found.isEmpty {
+            slot.coordinator.zoneIsComplete = false
+            guard applyFetched(modifications: found, deletions: []) else { throw DirectReadApplyRetry() }
+        }
+        try setMissedRecords(left, of: slot)
+        return !found.isEmpty
+    }
+
+    /// In the engine's state folder, forgotten with the token.
+    private static func missedRecordsFile(of slot: ZoneSlot) -> URL {
+        slot.directReadToken.url.deletingPathExtension().appendingPathExtension("missed")
+    }
+
+    /// The photos behind the records a read missed. Only they wait
     /// then, so that one broken record does not stop all sharing: any other
     /// kind of record holds nothing, and a photo unknown here waits by itself,
     /// as the own zone has no version of it. Nil when it may be the choice of
@@ -143,6 +201,12 @@ extension CloudSyncEngine {
 
     #if DEBUG
     func testJoinOwnPlaces() { Self.joinOwnPlaces(slots, pass: ownZoneRead, enabled: true) }
+    /// The end of `readSlotPagesCore`, after its last page.
+    func testEndIncrementalRead(for space: SyncSpace) async throws {
+        guard let slot = slot(space: space), let found = try await readMissedRecords(of: slot) else { return }
+        finishIncrementalRead(for: slot, applied: found, pages: 0)
+    }
+
     func testOwnZoneReadIsScheduled() -> Bool { ownZoneRead.task != nil }
     func testOwnZoneReadTries() -> Int { ownZoneRead.tries }
 
