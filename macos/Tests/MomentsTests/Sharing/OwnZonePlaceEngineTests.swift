@@ -444,13 +444,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
 
         trips.withLock { $0 = [] }
         _ = await engine.phoneUnshareTrips(["t-shared"], remainingSharedTripIDs: [])
-        for _ in 0..<4 {
-            // What leaves is read by name first, on a timer of its own.
-            clock.withLock { $0 = $0.addingTimeInterval(20) }
-            _ = await engine.testScheduleOwnerExitRetry()
-            await engine.testRunOwnerExitRetryNow()
-            await phonePass()
-        }
+        for _ in 0..<4 { await phonePass() }
         for type in ["Trip", "MediaItem", "Memory"] {
             XCTAssertEqual(ids(sharedZone, type), 0, type)
             XCTAssertEqual(ids(ownZone, "Own" + type), 1, type)
