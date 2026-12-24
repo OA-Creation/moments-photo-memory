@@ -573,6 +573,16 @@ private final class PhonePhotoPagerFlowLayout: UICollectionViewFlowLayout {
 /// `PhotoDismissPanGesture` while owning horizontal page drags.
 final class PhonePagingCollectionView: UICollectionView {
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        let begins: Bool = allowsBeginning(gestureRecognizer)
+        #if DEBUG
+        if gestureRecognizer === panGestureRecognizer {
+            PhotoPullLog.shared?.ask("pager", pan: panGestureRecognizer, begins: begins)
+        }
+        #endif
+        return begins
+    }
+
+    private func allowsBeginning(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGestureRecognizer {
             guard isScrollEnabled else { return false }
             let translation: CGPoint = panGestureRecognizer.translation(in: self)

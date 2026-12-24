@@ -2927,7 +2927,13 @@ struct WritingPage: View {
     private func verticalDismissGesture(containerSize: CGSize) -> PhotoDismissPanGesture {
         PhotoDismissPanGesture(
             canBegin: { (start: CGPoint, translation: CGSize, touchCount: Int, hasActiveTextInput: Bool) -> Bool in
-                PhotoZoomDismissPolicy.shouldBeginFallbackPan(
+                #if DEBUG
+                PhotoPullLog.shared?.blocks(
+                    multiTouch: hasMultipleActiveTouches, zoomed: isPhotoCurrentlyZoomed,
+                    pinching: isPhotoCurrentlyPinching, sheet: hasPresentedModalSheet
+                )
+                #endif
+                return PhotoZoomDismissPolicy.shouldBeginFallbackPan(
                     touchCount: touchCount,
                     hasMultipleTouches: hasMultipleActiveTouches,
                     isZoomed: isPhotoCurrentlyZoomed,
@@ -2962,6 +2968,9 @@ struct WritingPage: View {
                 isDraggingVertically = false
                 crossedCloseThreshold = false
                 guard !isFallbackDismissBlocked, wasDragging || dragTranslationY != 0 else {
+                    #if DEBUG
+                    PhotoPullLog.shared?.ended(closes: false, wasDragging: wasDragging, cancelled: cancelled)
+                    #endif
                     if dragTranslationY != 0 {
                         withAnimation(Motion.animation(Motion.toss, reduceMotion: reduceMotion)) {
                             dragTranslationY = 0
@@ -2971,8 +2980,12 @@ struct WritingPage: View {
                 }
 
                 let down = Double(PhotoDismissDrag.clampedTranslationY(Double(translation.height)))
-                if !cancelled, wasDragging,
-                   PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: Double(velocity.height)) {
+                let closes: Bool = !cancelled && wasDragging
+                    && PhotoDismissDrag.shouldDismiss(translationY: down, velocityY: Double(velocity.height))
+                #if DEBUG
+                PhotoPullLog.shared?.ended(closes: closes, wasDragging: wasDragging, cancelled: cancelled)
+                #endif
+                if closes {
                     isDismissing = true
                     videoController.stop()
                     livePhotoLoader.stop()
