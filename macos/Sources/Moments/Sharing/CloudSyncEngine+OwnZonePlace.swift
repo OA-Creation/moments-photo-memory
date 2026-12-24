@@ -86,7 +86,7 @@ extension CloudSyncEngine {
     }
 
     /// Whether what the own zone says decides what is shared.
-    private var ownZoneDecides: Bool { sharedSlot?.coordinator.ownZone != nil }
+    private var ownZoneDecides: Bool { ownZoneRead.board != nil || sharedSlot?.coordinator.ownZone != nil }
 
     /// A read reached the end of the zone. Not one that may have missed the
     /// choice of what is shared (`unread` nil), or a record for a newer app.
