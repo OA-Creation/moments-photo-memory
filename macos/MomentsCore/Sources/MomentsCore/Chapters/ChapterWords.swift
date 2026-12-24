@@ -126,16 +126,15 @@ public struct ChapterWords: Equatable, Sendable {
     }
 
     /// One from each day, then a second one from each, and so on; of many
-    /// days first those spread over the whole chapter.
+    /// days first those spread over the whole chapter, and far apart first,
+    /// so that long texts using up the budget don't leave out its end.
     private static func inTurn(_ indices: [Int], day: (Int) -> Int) -> [Int] {
         var byDay: [Int: [Int]] = [:]
         for index in indices { byDay[day(index), default: []].append(index) }
         let days = byDay.keys.sorted()
-        var spread = days
-        if days.count > textLimit {
-            let first = (0..<textLimit).map { days[$0 * days.count / textLimit] }
-            spread = first + days.filter { !first.contains($0) }
-        }
+        let first = days.count <= textLimit ? days : (0..<textLimit).map { days[$0 * days.count / textLimit] }
+        let farApart = [0, 4, 2, 6, 1, 5, 3, 7].filter { $0 < first.count }.map { first[$0] }
+        let spread = farApart + days.filter { !first.contains($0) }
         let rounds = byDay.values.map(\.count).max() ?? 0
         return (0..<rounds).flatMap { round in
             spread.compactMap { day -> Int? in

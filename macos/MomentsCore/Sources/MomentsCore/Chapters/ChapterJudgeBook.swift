@@ -42,8 +42,6 @@ public struct StoredVerdict: Codable, Equatable, Sendable {
     /// A digest of the words that went along (``ChapterWords``); nil when
     /// none did, or before words went along at all.
     public var wordsKey: String?
-    /// When it was last asked again only because its words had changed.
-    public var wordsAskedAt: Date?
 
     public init(verdict: ChapterVerdict, signature: String, judgedAt: Date) {
         self.verdict = verdict
@@ -51,7 +49,7 @@ public struct StoredVerdict: Codable, Equatable, Sendable {
         self.judgedAt = judgedAt
     }
 
-    private enum CodingKeys: String, CodingKey { case verdict, signature, judgedAt, checkClosedAt, deferredAt, asksFirst, modelMiss, wordsKey, wordsAskedAt }
+    private enum CodingKeys: String, CodingKey { case verdict, signature, judgedAt, checkClosedAt, deferredAt, asksFirst, modelMiss, wordsKey }
 
     /// An entry written before a field existed reads with that field unset.
     public init(from decoder: Decoder) throws {
@@ -66,7 +64,6 @@ public struct StoredVerdict: Codable, Equatable, Sendable {
         // the verdict as it is: it is asked again when its photos change.
         modelMiss = try? container.decodeIfPresent(ModelMiss.self, forKey: .modelMiss)
         wordsKey = try? container.decodeIfPresent(String.self, forKey: .wordsKey)
-        wordsAskedAt = try? container.decodeIfPresent(Date.self, forKey: .wordsAskedAt)
     }
 }
 
@@ -208,10 +205,14 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
     public var verdicts: [String: StoredVerdict] = [:]
     /// Newest first.
     public var examples: [JudgeExample] = []
+    /// When each chapter was asked again only because its words had changed,
+    /// in the last day. Apart from the verdicts, so that an answer or a
+    /// chapter that goes makes no room for another the same day.
+    public private(set) var wordsAskedAt: [String: Date] = [:]
 
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case enabled, askLevel, verdicts, examples }
+    private enum CodingKeys: String, CodingKey { case enabled, askLevel, verdicts, examples, wordsAskedAt }
 
     /// Reads every field it can, so a book written by another version keeps
     /// what it has in common.
@@ -225,6 +226,7 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
         verdicts = storedVerdicts.compactMapValues(\.value)
         let storedExamples = (try? container.decodeIfPresent([Lossy<JudgeExample>].self, forKey: .examples)) ?? []
         examples = storedExamples.compactMap(\.value)
+        wordsAskedAt = (try? container.decodeIfPresent([String: Date].self, forKey: .wordsAskedAt)) ?? [:]
     }
 
     /// An entry that may fail to decode without failing its list.
@@ -260,15 +262,16 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
     /// model judged them. Never one the person decided; one the model missed
     /// is asked again for that anyway.
     public func askedForWords(_ chapters: [(id: String, key: String)], now: Date) -> [String] {
-        func isRecent(_ stored: StoredVerdict) -> Bool {
-            guard let asked = stored.wordsAskedAt else { return false }
-            return abs(now.timeIntervalSince(asked)) < Self.wordsPause
-        }
-        let room = max(0, Self.wordsPerDay - verdicts.values.filter(isRecent).count)
+        let recent = recentlyAskedForWords(now: now)
+        let room = max(0, Self.wordsPerDay - recent.count)
         return Array(chapters.filter { id, key in
             guard let stored = verdicts[id], stored.verdict.source != .person, stored.modelMiss == nil else { return false }
-            return (stored.wordsKey ?? "") != key && !isRecent(stored)
+            return (stored.wordsKey ?? "") != key && recent[id] == nil
         }.map(\.id).prefix(room))
+    }
+
+    private func recentlyAskedForWords(now: Date) -> [String: Date] {
+        wordsAskedAt.filter { abs(now.timeIntervalSince($0.value)) < Self.wordsPause }
     }
 
     public func action(for id: String) -> JudgeAction? {
@@ -378,12 +381,11 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
         verdict.kind = kind
         verdict.alternatives = verdict.alternatives.compactMap(\.normalized).filter { $0 != kind }
         let earlier = verdicts[id]
-        let asksFirst = (earlier?.asksFirst ?? false) || (forWords && kind == .daily && earlier?.verdict.kind != .daily)
+        let asksFirst = (earlier?.asksFirst ?? false) || (forWords && kind == .daily)
         if asksFirst, kind == .daily { verdict.confidence = min(verdict.confidence, .low) }
         var stored = StoredVerdict(verdict: verdict, signature: signature, judgedAt: now)
         stored.asksFirst = asksFirst
         stored.wordsKey = wordsKey ?? earlier?.wordsKey
-        stored.wordsAskedAt = earlier?.wordsAskedAt
         // The same answer again: "Later" and the closed check still hold,
         // and the check keeps its age while it is the same check.
         if let earlier, earlier.verdict.source != .person, earlier.verdict.kind == kind {
@@ -402,7 +404,8 @@ public struct ChapterJudgeBook: Codable, Equatable, Sendable {
     /// The model is asked about these chapters again because of their words,
     /// whether or not it answers: a failure keeps the verdict there is.
     public mutating func noteAskedForWords(_ ids: [String], now: Date) {
-        for id in ids { verdicts[id]?.wordsAskedAt = now }
+        wordsAskedAt = recentlyAskedForWords(now: now)
+        for id in ids { wordsAskedAt[id] = now }
     }
 
     /// The person decided the chapter: the kind is theirs from now on, and

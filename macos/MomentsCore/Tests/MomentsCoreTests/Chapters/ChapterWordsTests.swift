@@ -51,7 +51,7 @@ final class ChapterWordsTests: XCTestCase {
         XCTAssertLessThanOrEqual(words.texts.count, 8)
         XCTAssertTrue(words.texts.allSatisfy { $0.text.count <= 200 })
         XCTAssertEqual(words.texts.reduce(0) { $0 + $1.text.count }, 1_200)
-        XCTAssertEqual(words.texts.map { $0.text.prefix { $0 != " " } }, ["0-0", "2-0", "5-0", "7-0", "10-0", "12-0"])
+        XCTAssertEqual(words.texts.map { $0.text.prefix { $0 != " " } }, ["0-0", "2-0", "5-0", "10-0", "12-0", "15-0"])
 
         let short = pages.map { page in
             var page = page
@@ -139,13 +139,29 @@ final class ChapterWordsTests: XCTestCase {
         XCTAssertEqual(book.verdicts["a"]?.wordsKey, "k1")
     }
 
-    func testThePersonsOwnAnswerIsNeverAskedAgain() throws {
+    func testAnswersAndChaptersThatGoMakeNoRoomTheSameDay() throws {
+        let ids = (0..<20).map { "c\($0)" }
+        var book = judged(ids)
+        let chapters = ids.map { (id: $0, key: "k") }
+        book.noteAskedForWords(book.askedForWords(chapters, now: now), now: now)
+        book.prune(keeping: Set(ids.dropFirst(3)))
+        let evidence = try evidence()
+        for id in ids[3..<6] { book.decide(.homeVisit, for: id, title: id, evidence: evidence, now: now) }
+        book = ChapterJudgeBook.decode(book.encoded())
+        XCTAssertEqual(book.askedForWords(chapters, now: now.addingTimeInterval(600)), [])
+        XCTAssertEqual(book.askedForWords(chapters, now: now.addingTimeInterval(86_400)).count, 10)
+    }
+
+    private func evidence() throws -> SegmentEvidence {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
         let stops = [PhotoStop(id: "p", date: now, coordinate: nil, localDayOrdinal: nil, timeZoneOffsetMinutes: 0)]
-        let evidence = try XCTUnwrap(SegmentEvidence.make(photos: stops, bases: [], calendar: calendar))
+        return try XCTUnwrap(SegmentEvidence.make(photos: stops, bases: [], calendar: calendar))
+    }
+
+    func testThePersonsOwnAnswerIsNeverAskedAgain() throws {
         var book = judged(["a"])
-        book.decide(.homeVisit, for: "a", title: "A", evidence: evidence, now: now)
+        book.decide(.homeVisit, for: "a", title: "A", evidence: try evidence(), now: now)
         XCTAssertEqual(book.askedForWords([(id: "a", key: "k")], now: now), [])
     }
 
@@ -157,5 +173,12 @@ final class ChapterWordsTests: XCTestCase {
         book.record(daily, for: "b", signature: "s2", now: now, wordsKey: "k")
         XCTAssertEqual(book.removals(among: ["a", "b"]), ["b"])
         XCTAssertEqual(book.action(for: "a"), .ask)
+        // Already a question about ordinary days, not yet answered.
+        for confidence in [JudgeConfidence.low, .medium] {
+            var asking = ChapterJudgeBook()
+            asking.record(ChapterVerdict(kind: .daily, confidence: confidence, source: .model), for: "a", signature: "s", now: now)
+            asking.record(daily, for: "a", signature: "s", now: now, wordsKey: "k", forWords: true)
+            XCTAssertEqual(asking.removals(among: ["a"]), [])
+        }
     }
 }
