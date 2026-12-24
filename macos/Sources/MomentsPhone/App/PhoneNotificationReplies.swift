@@ -24,7 +24,8 @@ extension PhoneApp {
 
     /// Answers with time asked of the system, as a launch for a push does.
     func holdingOnToAnswer(_ answer: PhoneNotificationDelegate.Answer) async {
-        let work: Task<Void, Never> = Task { @MainActor in await self.answer(answer) }
+        // Started here and now: the words are on disk before anything waits.
+        let work: Task<Void, Never> = Task.immediate { @MainActor in await self.answer(answer) }
         let hold = BackgroundHold()
         hold.begin(named: "Moments answering") { work.cancel() }
         let late: Task<Void, Never> = Task { @MainActor in
