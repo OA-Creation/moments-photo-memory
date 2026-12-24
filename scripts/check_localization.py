@@ -12,7 +12,7 @@ from a text passed there, which German and Chinese readers would see in
 English, so a `%@` key is never let through just because a `%lld` form exists.
 NUMBER_KEYS lists the keys read in the code, with every place that uses them.
 Such a key passes only while the same catalog has the `%lld` form translated
-and the code uses it nowhere else.
+and the code uses it in exactly those places.
 
 Also fails when a catalog lists a key twice.
 
@@ -31,9 +31,10 @@ DONE_STATES = {'translated', 'final', 'signed-off', 'needs-review-l10n'}
 
 CATALOGS = 'Sources/Moments/Resources/'
 # Key as exported: the catalogs it may come from, and every place that uses it
-# (file, what stands in the brackets) with how often at most. Before adding to it,
-# read the new place in the code: it must pass an Int there. A changed type under the
-# same name is not noticed, nor a key in a multi-line or raw string.
+# (file, what stands in the brackets) with exactly how often. A use too few
+# fails as well: its free slot would let an unread one in. Before changing the
+# list, read the place in the code: it must pass an Int there. Not noticed: a
+# type changed under the same name, and a key in a multi-line or raw string.
 NUMBER_KEYS = {
     '%@ photos': (['Localizable'], {
         ('Moments/Backup/BackupViews.swift', 'photos'): 1,
@@ -130,9 +131,8 @@ def places_using(key, sources):
 
 
 def used_only_where_read(key, sources):
-    """Whether every use of `key` is listed. None at all means one was missed."""
-    found = places_using(key, sources)
-    return bool(found) and not found - Counter(NUMBER_KEYS[key][1])
+    """Whether the uses of `key` are exactly the listed ones."""
+    return places_using(key, sources) == NUMBER_KEYS[key][1]
 
 
 def string_units(node):

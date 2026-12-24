@@ -110,6 +110,8 @@ class ExportFaults(unittest.TestCase):
                      self.uses + '; String(format: String(localized: "%@ circles"), name)',
                      # Another scope's `options`, under a name already read.
                      self.uses + '; Text("\\(options.count) circles")',
+                     # A free slot would let the next unread use in.
+                     'Text("\\(options.count) circles")',
                      'Text("No use left")'):
             with self.subTest(code=code):
                 self.assertEqual(self.run_check([self.circles], self.small_app(code))[0], 1)
