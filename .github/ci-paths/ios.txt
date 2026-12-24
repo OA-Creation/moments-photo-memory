@@ -16,6 +16,7 @@ macos/ios-shared-sources.txt
 macos/Config/**
 macos/Sources/Moments/**
 demo/sample-data.json
+scripts/build_name.py
 scripts/ios_ci.py
 scripts/ios_shared_sources.py
 scripts/mac_pick.py

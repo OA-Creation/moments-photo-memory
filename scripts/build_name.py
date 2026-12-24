@@ -113,6 +113,9 @@ def release_problems(app: Path) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):  # Xcode may run a build phase in an ASCII locale
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(errors='backslashreplace')
     if argv == ['stamp']:
         full = stamp(dict(os.environ), commit_count())
         print(f'test build: {full}' if full else f'release name: {RELEASE_NAME}')

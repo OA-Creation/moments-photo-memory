@@ -1,6 +1,8 @@
 """build_name.py names test builds and lets no test name into a release."""
+import os
 import plistlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -88,6 +90,13 @@ class BuildName(unittest.TestCase):
                 self.put(path, values)
                 self.assertEqual(build_name.main(['check-release', str(self.app)]), 1)
                 shutil.rmtree(self.contents / path.split('/')[0]) if '/' in path else None
+
+    def test_an_ascii_locale_does_not_stop_the_build(self):
+        done = subprocess.run([sys.executable, str(ROOT / 'scripts/build_name.py'), 'stamp'], capture_output=True, env={
+            **os.environ, 'PYTHONIOENCODING': 'ascii', 'MOMENTS_BUILD_NAME': 'Moments 测试版', 'PLATFORM_NAME': 'macosx',
+            'TARGET_BUILD_DIR': str(self.app.parent), 'INFOPLIST_PATH': 'Moments.app/Contents/Info.plist',
+            'UNLOCALIZED_RESOURCES_FOLDER_PATH': 'Moments.app/Contents/Resources'})
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_every_release_path_sets_the_plain_name_and_checks_it(self):
         for path, setting in (
