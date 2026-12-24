@@ -162,6 +162,9 @@ Postcards/DailyShareCardRenderer.swift
 Postcards/PostcardRenderer.swift
 Postcards/StoryCardRenderer.swift
 
+# Recent
+Recent/DailyReplyDraft.swift
+
 # Sharing
 Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift

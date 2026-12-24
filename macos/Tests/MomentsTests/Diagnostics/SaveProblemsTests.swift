@@ -26,6 +26,25 @@ final class SaveProblemsTests: XCTestCase {
         super.tearDown()
     }
 
+    /// Quitting asks every field that still holds words, once each, and none that is gone.
+    func testQuittingSavesTheFieldsThatStillHoldWords() {
+        let saves = QuitSaves()
+        var saved: [String] = []
+        let line = QuitSaves.Entry()
+        line.save = { saved.append("line") }
+        let title = QuitSaves.Entry()
+        title.save = { saved.append("title") }
+        saves.add(line)
+        saves.add(line)
+        saves.add(title)
+        saves.saveAll()
+        XCTAssertEqual(saved, ["line", "title"])
+        saves.remove(title)
+        line.save = { saved.append("newer line") }
+        saves.saveAll()
+        XCTAssertEqual(saved, ["line", "title", "newer line"])
+    }
+
     func testAFailedSaveKeepsTheMemoryAndTryingAgainWritesIt() throws {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         let context = container.mainContext

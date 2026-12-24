@@ -119,6 +119,7 @@ targets:
       - path: Sources/Moments/Postcards/DailyShareCardRenderer.swift
       - path: Sources/Moments/Postcards/PostcardRenderer.swift
       - path: Sources/Moments/Postcards/StoryCardRenderer.swift
+      - path: Sources/Moments/Recent/DailyReplyDraft.swift
       - path: Sources/Moments/Sharing/CircleSharingManager.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+Lab.swift

@@ -48,6 +48,8 @@ struct PhotoInfoPanel: View {
 
     @State private var placeText = ""
     @State private var tripNameText = ""
+    /// The name "New chapter…" filled in, to tell it from a typed one.
+    @State private var filledTripName = ""
     @State private var isRenamingTrip = false
     @State private var isCreatingTrip = false
     @State private var showingDatePicker = false
@@ -264,12 +266,17 @@ struct PhotoInfoPanel: View {
         .onChange(of: isVoiceInteractionActive) { _, value in isEditing = field != nil || value }
         // Paging away while typing: keep what was typed and give the keys back.
         .onDisappear {
-            commitPlace()
-            if isRenamingTrip || isCreatingTrip { commitTripName() }
-            if let id = namingFaceID, let face = faces.first(where: { $0.id == id }) { commitFaceName(face) }
+            commitTypedWords()
             isVoiceInteractionActive = false
             isEditing = false
         }
+        .savesBeforeQuit(when: field != nil) { commitTypedWords() }
+    }
+
+    private func commitTypedWords() {
+        commitPlace()
+        if isRenamingTrip || isCreatingTrip { commitTripName() }
+        if let id = namingFaceID, let face = faces.first(where: { $0.id == id }) { commitFaceName(face) }
     }
 
     private func row<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
@@ -577,7 +584,8 @@ struct PhotoInfoPanel: View {
                 .disabled(item.trip == nil)
                 Divider()
                 Button(String(localized: "New chapter…")) {
-                    tripNameText = suggestedTripName
+                    filledTripName = suggestedTripName
+                    tripNameText = filledTripName
                     isCreatingTrip = true
                 }
                 if let trip = item.trip {
@@ -621,8 +629,11 @@ struct PhotoInfoPanel: View {
 
     private func commitTripName() {
         if isCreatingTrip {
-            PhotoInfoEditing.moveToNewTrip(named: tripNameText, item: item, context: modelContext)
-            save()
+            // Quitting makes no chapter out of the suggested name alone.
+            if !(QuitSaves.shared.isQuitting && tripNameText == filledTripName) {
+                PhotoInfoEditing.moveToNewTrip(named: tripNameText, item: item, context: modelContext)
+                save()
+            }
         } else if isRenamingTrip, let trip = item.trip {
             if PhotoInfoEditing.renameTrip(trip, to: tripNameText, sharing: sharing) {
                 save()

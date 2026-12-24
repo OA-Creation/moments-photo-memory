@@ -66,6 +66,7 @@ struct EditableTripTitle: View {
                     .accessibilityIdentifier("trip.rename.refused.\(tripID)")
             }
         }
+        .savesBeforeQuit(when: isEditing) { commit() }
         .task(id: refusalMessage) {
             guard refusalMessage != nil else { return }
             try? await Task.sleep(for: .seconds(4))

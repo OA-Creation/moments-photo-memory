@@ -42,6 +42,36 @@ final class PhoneDailyStoreFeedTests: XCTestCase {
         return try XCTUnwrap(SharedPreview.render(image, maxPixelSize: 320, stripMetadata: true)).data
     }
 
+    /// A reply that was not sent waits for the next time; sent or emptied, it does not.
+    func testAnUnsentReplyWaitsUntilItIsSent() throws {
+        let store = try XCTUnwrap(temporaryDefaults("moments.test.replydraft.\(UUID().uuidString)"))
+        let first = "synthetic-moment-1"
+        let second = "synthetic-moment-2"
+        DailyReplyDraftKeeper(store: store, momentID: first).keep("Synthetic half a rep")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: first, in: store), "Synthetic half a rep")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: second, in: store), "", "Each moment keeps its own words")
+
+        // The field still reports the sent words while it closes.
+        let sending = DailyReplyDraftKeeper(store: store, momentID: first)
+        sending.finish(sent: "Synthetic reply")
+        sending.keep("Synthetic reply")
+        XCTAssertNil(store.object(forKey: DailyReplyDraftKeeper.key(momentID: first)))
+        // The next reply in the same field is kept again, even the same words.
+        sending.changed(to: "")
+        sending.changed(to: "Synthetic reply")
+        sending.keep("Synthetic reply")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: first, in: store), "Synthetic reply")
+        sending.keep(" ")
+        XCTAssertNil(store.object(forKey: DailyReplyDraftKeeper.key(momentID: first)), "A reply emptied by hand leaves nothing behind")
+
+        // Two windows: one that changed nothing leaves the other's words alone.
+        let untouched = DailyReplyDraftKeeper(store: store, momentID: second)
+        DailyReplyDraftKeeper(store: store, momentID: second).keep("Synthetic words")
+        untouched.keep("")
+        untouched.finish(sent: "Synthetic short reply")
+        XCTAssertEqual(DailyReplyDraftKeeper.words(for: second, in: store), "Synthetic words", "Sending in one window keeps the other's words")
+    }
+
     /// "Only you can see this" is said only when every own post, also a
     /// withdrawn one and one whose circle was left, is traced to its photo.
     func testAPostThatCannotBeTracedLeavesTheSentPhotosUnknown() throws {

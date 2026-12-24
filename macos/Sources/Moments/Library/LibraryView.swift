@@ -4504,6 +4504,7 @@ struct MemoryEditor: View {
                     finishEditing()
                 }
             }
+            .savesBeforeQuit(when: wasEdited || isFocused) { saveBeforeQuit() }
             .onDisappear {
                 finishEditing()
                 // The grid line goes away while its card is open only when
@@ -4572,6 +4573,15 @@ struct MemoryEditor: View {
         ) {
             service.organize(PhotoNoteService.addedWords(from: before, to: text), for: item, context: modelContext)
         }
+    }
+
+    /// Quitting saves the words like leaving the field does, but leaves the
+    /// AI step alone: there is no time for it, and the person may still
+    /// choose not to quit.
+    private func saveBeforeQuit() {
+        saveTask?.cancel()
+        guard wasEdited else { return }
+        persist(state.draft(for: item))
     }
 
     private func scheduleSave(_ newText: String) {

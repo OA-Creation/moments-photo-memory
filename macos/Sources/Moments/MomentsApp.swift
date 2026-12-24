@@ -313,6 +313,10 @@ struct MomentsApp: App {
                     try? DemoSeeder.addSyntheticChapters(count: count, context: container.mainContext)
                 }
             }
+            // With an on-disk store too, for what must survive a relaunch.
+            if Self.uiTestStoreDirectory != nil, ProcessInfo.processInfo.arguments.contains("-MomentsUITestMacDailyFeed") {
+                try? Self.seedMacDailyFeedSamples(context: container.mainContext)
+            }
             if isUITesting || testStoreURL != nil, let count = Self.uiTestStressCount {
                 // -MomentsUITestStressNoTrip: no chapter, so the Library lists them by month.
                 let inTrip: Bool = !ProcessInfo.processInfo.arguments.contains("-MomentsUITestStressNoTrip")
