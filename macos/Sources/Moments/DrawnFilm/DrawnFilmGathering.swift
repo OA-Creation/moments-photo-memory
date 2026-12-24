@@ -108,9 +108,10 @@ enum DrawnFilmGathering {
 
     /// The packet with its pictures, from thumbnails already on the device:
     /// nothing is downloaded. A photo that cannot be read gives its place to
-    /// the next best one.
+    /// the next best one. `keeping`: the codes of a film already begun.
     static func pack(
         _ chapter: Chapter,
+        keeping known: [String: String]? = nil,
         thumbnail: @Sendable (ThumbnailSource) async -> CGImage? = { (source: ThumbnailSource) async -> CGImage? in
             await ThumbnailCache.shared.lookImage(for: source, width: DrawnFilmPacket.maximumPixels, height: DrawnFilmPacket.maximumPixels)
         }
@@ -118,7 +119,7 @@ enum DrawnFilmGathering {
         var made: [String: DrawnFilmPicture] = [:]
         var unreadable: Set<String> = []
         while true {
-            let packet = DrawnFilmPacket.make(chapter.source, unreadable: unreadable)
+            let packet = DrawnFilmPacket.make(chapter.source, unreadable: unreadable, keeping: known)
             let missing: [String] = packet.photoIDs.values.filter { made[$0] == nil }.sorted()
             for id in missing {
                 try Task.checkCancellation()
@@ -156,7 +157,9 @@ enum DrawnFilmGathering {
     private static func typedTitle(of id: String, context: ModelContext) throws -> DrawnFilmSource.Words? {
         guard let trip = try context.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id })).first,
               let typed = trip.overrideName?.trimmingCharacters(in: .whitespacesAndNewlines), !typed.isEmpty else { return nil }
-        return DrawnFilmSource.Words(isOwn: AuthorNames.isLocal(trip.updatedBy), text: typed)
+        // One nobody signed may be the partner's, also long after sharing ended.
+        let isOwn: Bool = trip.updatedBy != nil && AuthorNames.isLocal(trip.updatedBy)
+        return DrawnFilmSource.Words(isOwn: isOwn, text: typed)
     }
 
     /// The town a place is in, by the name the import looked up: not the

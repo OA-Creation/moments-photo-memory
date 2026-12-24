@@ -9,6 +9,11 @@ import SwiftUI
 final class PhoneYearRecapPDFModel {
     var data: YearRecapPDFData?
     var plan: YearRecapPDFPlan?
+    /// The last layout of this year; it stays on screen while a new one is
+    /// worked out, but not once the partner's words are to be left out. Only
+    /// `plan` is ever exported.
+    private(set) var shownPlan: YearRecapPDFPlan?
+    private var shownWithPartner = false
     var isLoading = true
     var isPlanning = false
     var loadError: String?
@@ -33,7 +38,7 @@ final class PhoneYearRecapPDFModel {
 
     func load(year: Int, options: YearRecapPDFOptions, locale: Locale, loader: @escaping @Sendable () async -> YearRecapPDFData?) async {
         desiredYear = year; desiredOptions = options; desiredLocale = locale
-        planTask?.cancel(); planTask = nil; plan = nil; plannedYear = nil; plannedOptions = nil; isPlanning = false; loadError = nil
+        planTask?.cancel(); planTask = nil; plan = nil; plannedYear = nil; plannedOptions = nil; isPlanning = false; loadError = nil; shownPlan = nil
         if !runner.isExporting { runner.clearStatus() }
         loadGeneration &+= 1; let gen = loadGeneration
         if let cached = cache[year] { data = cached; isLoading = false; replan(options: desiredOptions, locale: desiredLocale); return }
@@ -49,6 +54,7 @@ final class PhoneYearRecapPDFModel {
 
     func replan(options: YearRecapPDFOptions, locale: Locale) {
         planTask?.cancel(); planTask = nil; plan = nil; plannedYear = nil; plannedOptions = nil
+        if shownWithPartner, !options.includesPartnerWriting { shownPlan = nil }
         if !runner.isExporting { runner.clearStatus() }
         guard let data, data.year == desiredYear else { isPlanning = false; return }
         isPlanning = true; planGeneration &+= 1
@@ -57,7 +63,7 @@ final class PhoneYearRecapPDFModel {
             let work = Task.detached(priority: .utility) { MemoryBookPDF.yearRecapPlan(data: data, options: snapOpts, locale: snapLoc, policy: snapPolicy) }
             let built = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             guard !Task.isCancelled, let self, self.planGeneration == gen, self.desiredYear == snapYear, self.desiredOptions == snapOpts else { return }
-            self.plan = built; self.plannedYear = snapYear; self.plannedOptions = snapOpts; self.isPlanning = false
+            self.plan = built; self.shownPlan = built; self.shownWithPartner = snapOpts.includesPartnerWriting; self.plannedYear = snapYear; self.plannedOptions = snapOpts; self.isPlanning = false
         }
     }
 
@@ -82,6 +88,7 @@ public struct PhoneYearRecapPDFSheet: View {
     let availableYears: [Int]
     let coverIDs: Set<String>
     @Environment(PhoneExportService.self) private var exportService
+    @Environment(PhoneThumbnails.self) private var thumbnails
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
@@ -89,6 +96,7 @@ public struct PhoneYearRecapPDFSheet: View {
     @State private var selectedYear: Int
     @State private var options = YearRecapPDFOptions()
     @State private var model = PhoneYearRecapPDFModel()
+    @State private var browsing = PhoneAlbumBrowsing()
 
     public init(initialYear: Int, availableYears: [Int], coverIDs: Set<String> = []) {
         self.availableYears = Array(Set(availableYears + [initialYear])).sorted(by: >)
@@ -96,12 +104,13 @@ public struct PhoneYearRecapPDFSheet: View {
     }
 
     public var body: some View {
-        PhoneNavigationSheet {
+        PhoneNavigationSheet(path: $browsing.path) {
             PhoneSheetPage {
                 if model.isLoading && model.data == nil { WaitingIndicator().frame(maxWidth: .infinity, minHeight: 180) }
                 else {
                     VStack(alignment: .leading, spacing: 12) {
-                        spreadPreview; optionsGroup
+                        if model.loadError == nil { bookPreview }
+                        optionsGroup
                         if let omitted = model.plan?.omittedPhotoCount, omitted > 0 {
                             Text(PhoneExportStatus.iOSPhotoCapNote(omitted: omitted)).font(.footnote).foregroundStyle(Paper.muted)
                                 .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("phone.yearPDF.capNote")
@@ -129,39 +138,81 @@ public struct PhoneYearRecapPDFSheet: View {
             .navigationTitle(Text("Save Year as Memory Book PDF", tableName: "Review"))
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() }.accessibilityIdentifier("phone.yearPDF.close") } }
             .accessibilityElement(children: .contain).accessibilityIdentifier("phone.yearPDF.sheet")
+        } destination: { route in
+            PhoneAlbumPageEditor(route: route, context: pageContext(for:), browsing: $browsing)
         }
         .sheet(item: $model.sharePayload, onDismiss: { model.runner.cleanupShare() }) { PhoneShareActivityBridge(url: $0.url) { model.runner.cleanupShare() } }
         .task(id: selectedYear) {
             let service = exportService, year = selectedYear, covers = coverIDs, me = myName, partner = partnerName
+            browsing = PhoneAlbumBrowsing()
+            options.edits = AnnualAlbumChoices.read(year: year)
             await model.load(year: year, options: options, locale: locale) { await service.loadYearRecapData(year: year, coverIDs: covers, myName: me, partnerName: partner) }
         }
+        .onChange(of: model.data?.year) { _, year in
+            if year == selectedYear, let data = model.data { options.edits = options.edits.available(in: Set(data.sources.keys)) }
+        }
         .onChange(of: options) { _, updated in model.updateOptions(updated, locale: locale) }
+        .onChange(of: model.plannedOptions) { if let plan = model.plan { browsing.follow(in: plan.pages) } }
         .onDisappear { model.cancelAll() }
     }
 
-    private var spreadPreview: some View {
-        let plan = model.plan, data = model.data
-        let sizeText = plan.map { String(localized: "Estimated file size: about \(ByteCountFormatter.string(fromByteCount: $0.estimatedBytes, countStyle: .file)) (print quality)", table: "Review") } ?? ""
-        let cityMeta = (data?.recap.summary.cityCount ?? 0) > 0 ? String(localized: LocalizedStringResource("\(data?.recap.summary.cityCount ?? 0) cities", table: "Review", locale: locale)) : ""
-        return PhoneSpreadPreview(
-            kicker: "MOMENTS · \(selectedYear)", coverTitle: plan?.title ?? String(format: MemoryBookPDF.localizedReview("Our %lld", locale: locale), Int64(selectedYear)),
-            coverMeta: cityMeta, sampleHeading: plan?.previewMonthHeading ?? String(selectedYear), pageBadge: plan.map { "\($0.previewPageNumber) / \($0.pageCount)" } ?? "",
-            summaryLine: sizeText, coverPhotoID: data?.recap.coverPhotoID, sampleCaption: plan?.previewDateCaption,
-            samplePhotoID: plan?.previewPhotoID, sampleLines: plan?.previewLines ?? [], aspectRatio: options.pageSize.aspectRatio
-        ).accessibilityElement(children: .combine).accessibilityIdentifier("phone.yearPDF.preview")
+    private var bookPreview: some View {
+        var notes: [String] = []
+        if let plan = model.shownPlan {
+            notes = [
+                PhoneAlbumWords.summary(plan.pages, edits: options.edits),
+                String(localized: "Estimated file size: about \(ByteCountFormatter.string(fromByteCount: plan.estimatedBytes, countStyle: .file)) (print quality)", table: "Review"),
+            ]
+        }
+        return PhoneAlbumBookView(book: album, isWaiting: model.isLoading || model.isPlanning, notes: notes, browsing: $browsing)
+            // New page views, so no drawn page keeps the partner's words.
+            .id(options.includesPartnerWriting)
+            .disabled(model.runner.isExporting).accessibilityElement(children: .contain).accessibilityIdentifier("phone.yearPDF.preview")
+    }
+
+    private var album: AlbumBook? {
+        guard let plan = model.shownPlan, let data = model.data, data.year == selectedYear else { return nil }
+        return AlbumBook(
+            pages: plan.pages, metrics: plan.metrics, routeStops: plan.routeStops, sources: data.sources,
+            headings: Dictionary(plan.document.days.map { ($0.id, plan.strings.heading(for: $0)) }, uniquingKeysWith: { first, _ in first }),
+            frontTitle: String(localized: "Footprints", table: "MainWindow"),
+            caption: { [locale] id in
+                guard let photo = data.photosByID[id] else { return "" }
+                let zone = data.photoTimeZoneOffsets[id].flatMap { TimeZone(secondsFromGMT: $0 * 60) } ?? .current
+                return AnnualAlbum.caption(date: photo.date, timeZone: zone, placeName: photo.placeName, locale: locale)
+            },
+            loader: thumbnails.albumPageLoader
+        )
+    }
+
+    private func pageContext(for open: AlbumPageInfo?) -> PhoneAlbumPageContext? {
+        guard let album, let data = model.data, let index = open?.index(in: album.pages), let page = album.pages[index].album else { return nil }
+        let includesPartner = options.includesPartnerWriting
+        return PhoneAlbumPageContext(
+            book: album, index: index, page: page, spares: model.shownPlan?.spares[page.sectionID] ?? [],
+            hasWords: page.photoIDs.contains { id in data.photosByID[id]?.memories.contains { includesPartner || $0.isOwn } ?? false },
+            edits: Binding(get: { options.edits }, set: { edits in
+                options.edits = edits
+                AnnualAlbumChoices.save(edits, year: data.year)
+            })
+        )
     }
 
     private var optionsGroup: some View {
         VStack(spacing: 0) {
             if availableYears.count > 1 {
                 PhoneExportRow(label: String(localized: "Year", table: "Review")) {
-                    Picker(String(localized: "Year", table: "Review"), selection: $selectedYear) { ForEach(availableYears, id: \.self) { Text(String($0)).tag($0) } }
-                        .pickerStyle(.menu).labelsHidden().accessibilityIdentifier("phone.yearPDF.year")
+                    PhoneExportMenu(label: String(localized: "Year", table: "Review"), chosen: String(selectedYear),
+                                    selection: $selectedYear, identifier: "phone.yearPDF.year") {
+                        ForEach(availableYears, id: \.self) { Text(String($0)).tag($0) }
+                    }
                 }; PhoneExportRowDivider()
             }
             PhoneExportRow(label: String(localized: "Include", table: "Review")) {
-                Picker(String(localized: "Include", table: "Review"), selection: $options.scope) { ForEach(YearRecapPDFContentScope.allCases) { Text(L10nTable.review.localized($0.labelKey)).tag($0) } }
-                    .pickerStyle(.menu).labelsHidden().accessibilityIdentifier("phone.yearPDF.scope")
+                PhoneExportMenu(label: String(localized: "Include", table: "Review"), chosen: L10nTable.review.localized(options.scope.labelKey),
+                                selection: $options.scope, identifier: "phone.yearPDF.scope") {
+                    ForEach(YearRecapPDFContentScope.allCases) { Text(L10nTable.review.localized($0.labelKey)).tag($0) }
+                }
             }; PhoneExportRowDivider()
             PhoneExportRow(label: String(localized: "Include partner’s memories & replies", table: "Review")) {
                 Toggle("", isOn: $options.includesPartnerWriting).labelsHidden()
@@ -172,8 +223,10 @@ public struct PhoneYearRecapPDFSheet: View {
                     .accessibilityLabel(Text("Include year footprints summary", tableName: "Review")).accessibilityIdentifier("phone.yearPDF.footprints")
             }; PhoneExportRowDivider()
             PhoneExportRow(label: String(localized: "Page size", table: "Review")) {
-                Picker(String(localized: "Page size", table: "Review"), selection: $options.pageSize) { ForEach(MemoryBookPageSize.allCases) { Text(L10nTable.review.localized($0.labelKey)).tag($0) } }
-                    .pickerStyle(.menu).labelsHidden().accessibilityIdentifier("phone.yearPDF.pageSize")
+                PhoneExportMenu(label: String(localized: "Page size", table: "Review"), chosen: L10nTable.review.localized(options.pageSize.labelKey),
+                                selection: $options.pageSize, identifier: "phone.yearPDF.pageSize") {
+                    ForEach(MemoryBookPageSize.allCases) { Text(L10nTable.review.localized($0.labelKey)).tag($0) }
+                }
             }
         }.phoneGroup().disabled(model.runner.isExporting)
     }

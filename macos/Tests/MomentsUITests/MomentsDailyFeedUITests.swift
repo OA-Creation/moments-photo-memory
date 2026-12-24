@@ -175,6 +175,34 @@ final class MomentsDailyFeedUITests: XCTestCase {
         }
     }
 
+    /// Words typed but not sent are back in the field after a visit to another page.
+    func testAReplyThatWasNotSentIsStillThereAfterLeavingThePage() {
+        let app = launchDailyFeedApp()
+        let id = "recent.daily.replyField.demo-daily-partner-1"
+        let field = find(app, id)
+        XCTAssertTrue(field.exists)
+        field.click()
+        field.typeText("Synthetic half a rep")
+        find(app, "sidebar.library").click()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: id).firstMatch.waitForNonExistence(timeout: 5),
+            "Recent should close when Moments opens"
+        )
+        find(app, "sidebar.recent").click()
+        let again = find(app, id)
+        XCTAssertTrue(again.exists)
+        XCTAssertEqual(again.value as? String, "Synthetic half a rep", "The unsent reply was lost on leaving the page")
+
+        // Sent, it leaves nothing behind.
+        again.click()
+        again.typeKey(.return, modifierFlags: [])
+        find(app, "sidebar.library").click()
+        find(app, "sidebar.recent").click()
+        let sent = find(app, id)
+        XCTAssertTrue(sent.exists)
+        XCTAssertFalse((sent.value as? String ?? "").contains("Synthetic"), "The sent reply is still in the field")
+    }
+
     func testDailyGroupsSheetShowsCirclesAndMembers() {
         let app = launchDailyFeedApp()
 

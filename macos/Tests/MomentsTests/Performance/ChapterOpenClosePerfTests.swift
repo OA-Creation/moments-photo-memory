@@ -12,8 +12,7 @@ import XCTest
 /// open/close animation smoothness (Orca Item 82):
 /// - Frame-0 immediate launch targets on both `beginOpen` (predicted cover frame)
 ///   and `beginClose` (warm shelf card coordinates without 16 ms polling delay)
-/// - `ignoresPrintGeometry` guard so the temporary 0.97 open shelf scale never
-///   corrupts resting 1.0-scale landing coordinates
+/// - A cover reported while its page is drawn smaller never moves the landing
 /// - Reduce Motion, double-click (`isOpening`/`isClosing`), and mid-flight cancel
 /// - `ChapterFlight` observation isolation (`coverUnderTitleBar`, `hiddenPrints`, `hiddenCover`)
 /// - Main-thread frame-0 cost benchmark for open/close state transitions and
@@ -58,6 +57,7 @@ final class ChapterOpenClosePerfTests: XCTestCase {
         flight.record(page: pageBounds, titleBar: 52)
         let cardFrame = CGRect(x: 244, y: 270, width: 209.6, height: 148.8)
         flight.record(prints: cardFrame, of: "trip-morocco", covers: covers, lifted: false, scale: 0.8)
+        flight.record(card: CGRect(x: 224, y: 254, width: 880, height: 181), of: "trip-morocco")
 
         // Open starts immediately with a known predicted cover target and pre-decoded NSImages.
         XCTAssertTrue(flight.hasVisiblePrints(of: "trip-morocco"))
@@ -68,8 +68,10 @@ final class ChapterOpenClosePerfTests: XCTestCase {
         let openShot = try XCTUnwrap(flight.shot)
         XCTAssertEqual(openShot.direction, .open)
         XCTAssertNotNil(openShot.image, "Front flying print should carry its cached NSImage directly")
-        XCTAssertEqual(openShot.backs.count, 2)
-        XCTAssertTrue(openShot.backs.allSatisfy { $0.image != nil }, "Back prints should carry cached NSImages directly")
+        // The whole card opens: its paper goes from the card to the page.
+        XCTAssertEqual(openShot.sheet?.card, CGRect(x: 224, y: 254, width: 880, height: 181))
+        XCTAssertEqual(openShot.sheet?.page, pageBounds)
+        XCTAssertEqual(openShot.sheet, flight.path(of: "trip-morocco"), "The page and its paper must take the same way")
         let scrollerStyle = NSScroller.preferredScrollerStyle
         let legacyScrollerWidth = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
         let expectedCoverWidth = pageBounds.width - (scrollerStyle == .legacy ? legacyScrollerWidth : 0)
@@ -83,11 +85,9 @@ final class ChapterOpenClosePerfTests: XCTestCase {
         XCTAssertEqual(flight.hiddenPrints, "trip-morocco")
         XCTAssertEqual(flight.hiddenCover, "trip-morocco")
 
-        // Temporary 0.97 shelf scale-down must not overwrite the resting 1.0-scale print coordinates.
-        flight.ignoresPrintGeometry = true
-        let scaledFrame = CGRect(x: 256, y: 278, width: 203.3, height: 144.3)
-        flight.record(prints: scaledFrame, of: "trip-morocco", covers: covers, lifted: false, scale: 0.8)
-        flight.ignoresPrintGeometry = false
+        // On its way in the page is drawn smaller: that cover is not where it lands.
+        flight.record(cover: CGRect(x: 262, y: 290, width: 300, height: 101.8), of: "trip-morocco", item: covers[0])
+        XCTAssertEqual(flight.shot?.to, expectedCover, "A cover drawn smaller must not retarget the flight")
 
         // Cover geometry report: within 0.5pt keeps target, larger delta (classic scrollbar) retargets cleanly.
         flight.record(cover: expectedCover, of: "trip-morocco", item: covers[0])
@@ -115,8 +115,7 @@ final class ChapterOpenClosePerfTests: XCTestCase {
         let closeShot = try XCTUnwrap(flight.shot)
         XCTAssertEqual(closeShot.direction, .close)
         XCTAssertNotNil(closeShot.image, "Closing cover should carry its cached NSImage directly")
-        XCTAssertEqual(closeShot.backs.count, 2, "Closing flight should populate back prints on frame 0")
-        XCTAssertTrue(closeShot.backs.allSatisfy { $0.image != nil })
+        XCTAssertEqual(closeShot.sheet?.cover, narrowerCover, "The page hangs on the cover as laid out")
 
         let expectedFront = try XCTUnwrap(TripPrints.placements(count: 3, lifted: false, scale: 0.8).last)
             .rect.offsetBy(dx: cardFrame.minX, dy: cardFrame.minY)
@@ -139,6 +138,7 @@ final class ChapterOpenClosePerfTests: XCTestCase {
         let pageBounds = CGRect(x: 200, y: 0, width: 960, height: 800)
         flight.record(page: pageBounds, titleBar: 52)
         flight.record(prints: CGRect(x: 244, y: 270, width: 209.6, height: 148.8), of: "trip-rm", covers: covers, lifted: false, scale: 0.8)
+        flight.record(card: CGRect(x: 224, y: 254, width: 880, height: 181), of: "trip-rm")
         flight.record(cover: CGRect(x: 200, y: 0, width: 960, height: 320), of: "trip-rm", item: covers[0])
 
         // Reduce Motion never creates a flight shot or hides either end.
@@ -156,15 +156,77 @@ final class ChapterOpenClosePerfTests: XCTestCase {
         XCTAssertNil(flight.shot)
         XCTAssertNil(flight.hiddenPrints)
         XCTAssertNil(flight.hiddenCover)
-        XCTAssertFalse(flight.isEntering("trip-rm"))
 
-        // Off-screen card falls back to `to == nil` on close so `waitForCard` can scroll & land.
+        // The second click handled only after the flight has expired: the page is open already.
+        XCTAssertTrue(ChapterFlight.shouldOpen("trip-rm", openTripID: nil, flight: flight))
+        XCTAssertTrue(flight.beginOpen("trip-rm", reduceMotion: false))
+        XCTAssertFalse(ChapterFlight.shouldOpen("trip-rm", openTripID: nil, flight: flight))
+        flight.finished(try XCTUnwrap(flight.shot).id, how: "expired")
+        XCTAssertFalse(ChapterFlight.shouldOpen("trip-rm", openTripID: "trip-rm", flight: flight))
+        XCTAssertTrue(ChapterFlight.shouldOpen("trip-rm", openTripID: "another", flight: flight))
+
+        // No card in sight: nothing flies and the page has no way to take, so it only fades.
         flight.forgetPrints(of: "trip-rm")
         XCTAssertFalse(flight.hasVisiblePrints(of: "trip-rm"))
-        XCTAssertTrue(flight.beginClose("trip-rm", reduceMotion: false))
-        XCTAssertNil(flight.shot?.to, "Off-screen card close should defer target to waitForCard after scrollTo")
-        flight.cancel()
+        XCTAssertFalse(flight.beginClose("trip-rm", reduceMotion: false))
         XCTAssertNil(flight.shot)
+        XCTAssertNil(flight.path(of: "trip-rm"))
+    }
+
+    /// Back while the page is still opening, and another card clicked while
+    /// one is closing: each page keeps the way it is on.
+    func testInterruptedPagesKeepTheirWay() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let covers = makeCovers(count: 3, in: context, prefix: "flight-way")
+        try context.save()
+
+        let flight = ChapterFlight()
+        flight.record(page: CGRect(x: 200, y: 0, width: 960, height: 800), titleBar: 52)
+        for (id, y) in [("trip-a", CGFloat(254)), ("trip-b", CGFloat(455))] {
+            flight.record(prints: CGRect(x: 244, y: y + 16, width: 209.6, height: 148.8), of: id, covers: covers, lifted: false, scale: 0.8)
+            flight.record(card: CGRect(x: 224, y: y, width: 880, height: 181), of: id)
+        }
+
+        XCTAssertTrue(flight.beginOpen("trip-a", reduceMotion: false))
+        let opening = try XCTUnwrap(flight.path(of: "trip-a"))
+        // The cover has a different place by now; the page must not jump to it.
+        flight.advance("trip-a", to: 0.5)
+        flight.record(cover: CGRect(x: 200, y: 0, width: 900, height: 320), of: "trip-a", item: covers[0])
+        let settled = try XCTUnwrap(flight.path(of: "trip-a"))
+        XCTAssertEqual(settled.photo(at: 0.5), opening.photo(at: 0.5), "The photo jumped to the cover's new place")
+        XCTAssertEqual(settled.sheet(at: 0.5), opening.sheet(at: 0.5))
+        XCTAssertEqual(settled.photo(at: 0), opening.photo(at: 0), "Turning back no longer ends on the card")
+        XCTAssertEqual(settled.photo(at: 1).width, 900, accuracy: 0.001, "The photo does not land on the cover")
+        XCTAssertFalse(flight.beginClose("trip-a", reduceMotion: false))
+        XCTAssertEqual(flight.path(of: "trip-a"), settled)
+        XCTAssertTrue(flight.cancel())
+        XCTAssertFalse(flight.cancel(), "Nothing flies any more")
+        XCTAssertEqual(flight.path(of: "trip-a"), settled, "The page turns back on the way it came")
+
+        // At rest, a new way: from the cover as laid out.
+        XCTAssertTrue(flight.beginClose("trip-a", reduceMotion: false))
+        let closing = try XCTUnwrap(flight.path(of: "trip-a"))
+        XCTAssertEqual(closing.cover.width, 900)
+        XCTAssertFalse(flight.beginOpen("trip-b", reduceMotion: false))
+        XCTAssertEqual(flight.path(of: "trip-a"), closing)
+        XCTAssertEqual(flight.path(of: "trip-b")?.card.minY, 455)
+        // Opened before, its card has moved since: it opens from where it is now.
+        flight.record(card: CGRect(x: 224, y: 405, width: 880, height: 181), of: "trip-b")
+        XCTAssertFalse(flight.beginOpen("trip-b", reduceMotion: false))
+        XCTAssertEqual(flight.path(of: "trip-b")?.card.minY, 405)
+        flight.cancel()
+
+        // Opened from a link or another chapter: no card to grow from.
+        flight.forgetPath(of: "trip-b")
+        XCTAssertNil(flight.path(of: "trip-b"))
+
+        // The cover scrolled away: nothing flies, but the page still goes
+        // back into its card.
+        flight.record(cover: CGRect(x: 200, y: -600, width: 900, height: 320), of: "trip-a", item: covers[0])
+        XCTAssertFalse(flight.beginClose("trip-a", reduceMotion: false))
+        XCTAssertNil(flight.shot)
+        XCTAssertNotNil(flight.path(of: "trip-a"))
     }
 
     func testChapterFlightObservationIsolationAcrossProperties() throws {
@@ -176,6 +238,7 @@ final class ChapterOpenClosePerfTests: XCTestCase {
         let flight = ChapterFlight()
         flight.record(page: CGRect(x: 200, y: 0, width: 960, height: 800), titleBar: 52)
         flight.record(prints: CGRect(x: 244, y: 270, width: 209.6, height: 148.8), of: "trip-obs", covers: covers, lifted: false, scale: 0.8)
+        flight.record(card: CGRect(x: 224, y: 254, width: 880, height: 181), of: "trip-obs")
 
         var coverHeightInvalidated = false
         var hiddenPrintsInvalidated = false
@@ -245,6 +308,7 @@ final class ChapterOpenClosePerfTests: XCTestCase {
         let pageBounds = CGRect(x: 200, y: 0, width: 960, height: 800)
         flight.record(page: pageBounds, titleBar: 52)
         flight.record(prints: CGRect(x: 244, y: 270, width: 209.6, height: 148.8), of: trip.id, covers: covers, lifted: false, scale: 0.8)
+        flight.record(card: CGRect(x: 224, y: 254, width: 880, height: 181), of: trip.id)
         flight.record(cover: CGRect(x: 200, y: 0, width: 960, height: 320), of: trip.id, item: covers[0])
 
         let cycles = 100

@@ -82,6 +82,18 @@ class DrawnFilmKitTests(unittest.TestCase):
                 self.assertGreater(len(first['steps']), 300)
                 self.assertEqual(first, again)
 
+    def test_the_figure_keeps_its_body_without_what_may_go(self):
+        """Long hair, glasses and scarf can each be cut out as the rules say; both arms and the coat stay."""
+        figure = (SOURCES / 'DrawnFilmLook.swift').read_text(encoding='utf-8').split('static let figure = ')[1]
+        cast = re.search(r'```\n(.*?)```', figure, re.DOTALL)[1]
+        bare, cut = re.subn(r'\n *// 可去掉：.*?// 去到这里(?=\n)', '', cast, flags=re.DOTALL)
+        self.assertEqual(cut, 3)
+        for who, coat, dark in (('A', 0x2c4a78ff, 0x213a60ff), ('B', 0xecdcbaff, 0xd3bf97ff)):
+            [[frame, _]] = self.frames([bare, f'person(480, 480, 1.2, {who}, {{}});', 1])
+            self.assertNotIn('fault', frame)
+            self.assertGreaterEqual(frame['steps'].count(coat), 2, 'the coat and the near arm')
+            self.assertGreaterEqual(frame['steps'].count(dark), 2, 'the placket and the far arm')
+
     def test_the_page_script_reads(self):
         done = subprocess.run(['node', '--check', '-'], input=script('DrawnFilmCanvas.swift'), capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)

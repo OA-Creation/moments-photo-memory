@@ -1,24 +1,24 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "%@, %@, dates, rough places and who is in the photos" : {
+    "%@, %@, the chapter's name, dates, rough places and who is in the photos" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@, %@, Daten, ungefähre Orte und wer auf den Fotos ist"
+            "value" : "%@, %@, der Name des Kapitels, Daten, ungefähre Orte und wer auf den Fotos ist"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@, %@, dates, rough places and who is in the photos"
+            "value" : "%@, %@, the chapter's name, dates, rough places and who is in the photos"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@，%@，日期、大概地点、照片里是谁"
+            "value" : "%@，%@，篇章名、日期、大概地点、照片里是谁"
           }
         }
       }
@@ -770,6 +770,58 @@
                 "stringUnit" : {
                   "state" : "translated",
                   "value" : "%lld pages. Click a page to change it."
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "variations" : {
+            "plural" : {
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "一共 %lld 页，点一页可以改"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld pages. Tap a page to change it." : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Seite. Tippe darauf, um sie zu ändern."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld Seiten. Tippe auf eine Seite, um sie zu ändern."
+                }
+              }
+            }
+          }
+        },
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld page. Tap it to change it."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld pages. Tap a page to change it."
                 }
               }
             }
@@ -2863,6 +2915,28 @@
         }
       }
     },
+    "If you change the film later, the words you type for it are sent too." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn du den Film später änderst, wird auch gesendet, was du dafür eintippst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If you change the film later, the words you type for it are sent too."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "以后要改动画时，你为它打的那句话也会发。"
+          }
+        }
+      }
+    },
     "Include" : {
       "localizations" : {
         "de" : {
@@ -3883,6 +3957,28 @@
         }
       }
     },
+    "Once it is drawn, stills of the film go to the AI for a check, with blank spots where your photos are." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn er fertig gezeichnet ist, gehen Standbilder des Films zur Prüfung an die KI; wo deine Fotos sind, bleibt es leer."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Once it is drawn, stills of the film go to the AI for a check, with blank spots where your photos are."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画好以后，还会把几张动画截图发给 AI 检查，放照片的地方是空白的。"
+          }
+        }
+      }
+    },
     "Once this chapter has photos, it can become a film." : {
       "localizations" : {
         "de" : {
@@ -3967,6 +4063,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有一段没画好，别的都在。"
+          }
+        }
+      }
+    },
+    "Open Moments to watch it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne Moments, um ihn anzusehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Moments to watch it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 Moments 就能看。"
           }
         }
       }
@@ -4187,6 +4305,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂停"
+          }
+        }
+      }
+    },
+    "Paused so it doesn't cost more than expected. What is drawn is kept; going on costs extra." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Angehalten, damit es nicht mehr kostet als erwartet. Was fertig ist, bleibt; Weiterzeichnen kostet extra."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Paused so it doesn't cost more than expected. What is drawn is kept; going on costs extra."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先停在这里，免得花得比预计多。已经画好的都留着，接着画会另外花钱。"
           }
         }
       }
@@ -5431,6 +5571,28 @@
         }
       }
     },
+    "Tap a photo to swap it" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tippe auf ein Foto, um es zu tauschen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tap a photo to swap it"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点一张来换"
+          }
+        }
+      }
+    },
     "Tap the screen for pause, mute, and AirPlay" : {
       "localizations" : {
         "de" : {
@@ -5963,6 +6125,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "AI 账号的额度用完了，充值以后再接着画。"
+          }
+        }
+      }
+    },
+    "Your film is ready" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Film ist fertig"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your film is ready"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "动画画好了"
+          }
+        }
+      }
+    },
+    "Your film stopped halfway" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Film ist auf halbem Weg stehen geblieben"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Your film stopped halfway"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "动画画到一半停住了"
           }
         }
       }

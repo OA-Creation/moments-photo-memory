@@ -1,16 +1,26 @@
 // high-risk: sharing: which notifications can be answered in place, and where the words go
 import Foundation
 
-/// Answering from the notification itself ("Write a Line"). Off until both
-/// the button and what happens without a network are in.
-/// `-MomentsNotificationReply YES` at launch turns it on.
+/// Answering from the notification itself ("Write a Line"). On by default;
+/// a debug build started with `-MomentsNotificationReply NO` turns it off.
 public enum NotificationReplyFlag {
     public static let defaultsKey = "MomentsNotificationReply"
-    public static let defaultEnabled = false
+    public static let defaultEnabled = true
 
     public static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
         guard defaults.object(forKey: defaultsKey) != nil else { return defaultEnabled }
         return defaults.bool(forKey: defaultsKey)
+    }
+
+    /// Keeps the launch argument as a setting, for a test build on a phone:
+    /// a launch the system makes for an answer has no arguments, and would
+    /// take the button away.
+    public static func rememberLaunchArgument(
+        _ arguments: [String: Any] = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain),
+        in defaults: UserDefaults = .standard
+    ) {
+        guard let value = arguments[defaultsKey] as? String else { return }
+        defaults.set((value as NSString).boolValue, forKey: defaultsKey)
     }
 }
 
@@ -119,4 +129,21 @@ public struct NotificationReply: Codable, Equatable, Identifiable, Sendable {
     let notification: String
     let digest: String
     var failedSaves: Int
+    /// When the library last refused it.
+    var refusedAt: Date?
+
+    public var isUndeliverable: Bool {
+        if case .undeliverable = state { true } else { false }
+    }
+
+    /// Written on this delivered notification.
+    public func answers(_ notification: String) -> Bool { self.notification == notification }
+
+    /// The record it becomes.
+    public var recordKey: SyncRecordKey {
+        switch target {
+        case .memory, .comment: SyncRecordKey(.comment, id)
+        case .dailyMoment: SyncRecordKey(.dailyReply, id)
+        }
+    }
 }

@@ -2,7 +2,7 @@
 import MomentsCore
 import SwiftUI
 
-/// The picture, 16 to 9. Until the first part is drawn it shows what the two
+/// The picture, 16 to 9. Until the first part is on show there is what the two
 /// people wrote, which is what the AI is reading.
 struct DrawnFilmWindow: View {
     let page: DrawnFilmPage
@@ -26,8 +26,11 @@ struct DrawnFilmWindow: View {
                         .padding(16)
                         .accessibilityIdentifier("drawnFilm.cannotShow")
                 }
-            } else {
-                DrawnFilmQuotes(quotes: quotes)
+            }
+            if !page.canPlay || page.isOpening {
+                Paper.well
+                // A film that was finished before opens too quickly to read them.
+                if !page.status.isWhole { DrawnFilmQuotes(quotes: quotes) }
             }
         }
         .aspectRatio(16 / 9, contentMode: .fit)
@@ -96,13 +99,14 @@ struct DrawnFilmControls: View {
             .accessibilityValue(DrawnFilmWords.clock(page.time))
             .accessibilityIdentifier("drawnFilm.position")
 
-            Text(verbatim: "\(DrawnFilmWords.clock(page.time)) / \(DrawnFilmWords.clock(timeline.seconds))")
+            // While it is drawn nobody knows how long it will be.
+            Text(verbatim: DrawnFilmWords.clock(page.time) + (timeline.isGrowing ? "" : " / " + DrawnFilmWords.clock(timeline.seconds)))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(Paper.muted)
                 .fixedSize()
                 .accessibilityHidden(true)
         }
-        .disabled(!page.canPlay)
+        .disabled(!page.canPlay || page.isStarting)
     }
 }
 
@@ -136,6 +140,7 @@ struct DrawnFilmStrip: View {
                                 Text("Not drawn well. Redraw", tableName: "Review")
                                     .foregroundStyle(Paper.accent)
                                     .multilineTextAlignment(.center)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         .font(.caption)
@@ -348,6 +353,23 @@ struct DrawnFilmLine: View {
                 .foregroundStyle(Paper.muted)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("drawnFilm.line")
+        }
+    }
+}
+
+/// How far the video is, and a way out: a film of a minute takes about as long.
+struct DrawnFilmSaving<Stop: View>: View {
+    let page: DrawnFilmPage
+    @ViewBuilder let stop: Stop
+
+    var body: some View {
+        if let share = page.savedShare {
+            ProgressView(value: share)
+                .tint(Paper.accent)
+                .frame(maxWidth: 120)
+                .accessibilityLabel(DrawnFilmWords.save(page.saving))
+                .accessibilityIdentifier("drawnFilm.saveProgress")
+            stop
         }
     }
 }

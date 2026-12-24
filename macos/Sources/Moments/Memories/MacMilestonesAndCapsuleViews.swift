@@ -783,6 +783,8 @@ struct MacTimeCapsuleSealSheet: View {
             }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !isDateValid).accessibilityIdentifier("capsule.seal.confirm")
         }.frame(width: 460, height: 540)
             .keepingTimeCapsuleDraft(TimeCapsuleDraft(title: title, text: text, tripID: tripID), with: keeper)
+            // As long as the sheet is open: an unchanged letter keeps nothing.
+            .savesBeforeQuit(when: true) { keeper.keep(TimeCapsuleDraft(title: title, text: text, tripID: tripID)) }
             .onChange(of: sharing?.phase, initial: true) { loadChapters() }
             .onChange(of: sharing?.effectiveSharedTripIDs) { loadChapters() }
     }

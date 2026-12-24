@@ -45,9 +45,13 @@ public enum DrawnFilmStop: String, CaseIterable, Equatable, Sendable {
     case refused
     case outOfCredit
     case badKey
+    /// AI was turned off, or no AI is connected any more.
+    case noAI
     case blindModel
     /// The AI service is overloaded or asks to slow down.
     case busy
+    /// Going on could cost more than the page said.
+    case allowance
     /// A part came out broken more than once.
     case badDrawing
     case unknown
@@ -95,6 +99,11 @@ public protocol DrawnFilmMaking: AnyObject {
     func start(_ chapterID: String)
     /// Goes on where a stopped film (or a stopped change) was.
     func resume(_ chapterID: String)
+    /// The app is in front again: goes on with what was being drawn when it
+    /// left, with the same AI, and with nothing else. Going on costs money, so a film left
+    /// behind by an earlier run waits for the person. False when it did nothing.
+    @discardableResult
+    func comeBack(_ chapterID: String) -> Bool
     /// The person stopped it; the parts that are drawn stay.
     func stop(_ chapterID: String)
     func revise(_ chapterID: String, saying words: String)
@@ -113,6 +122,8 @@ public protocol DrawnFilmPlaying: AnyObject {
     var isPlaying: Bool { get }
     /// Playback reached a part that is not drawn yet.
     var isWaiting: Bool { get }
+    /// There is a picture to look at; opening one takes a moment.
+    var hasPicture: Bool { get }
     /// The picture could not be opened; playing again tries again.
     var cannotShow: Bool { get }
     func play()
@@ -124,6 +135,7 @@ public protocol DrawnFilmPlaying: AnyObject {
 }
 
 extension DrawnFilmPlaying {
+    public var hasPicture: Bool { true }
     public var cannotShow: Bool { false }
 }
 #endif

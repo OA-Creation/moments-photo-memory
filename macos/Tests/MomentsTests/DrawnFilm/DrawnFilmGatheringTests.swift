@@ -54,6 +54,26 @@ final class DrawnFilmGatheringTests: XCTestCase {
         for word in ["SECRET", "PRIVATE-NAME", "0.41", "12:00"] { XCTAssertFalse(text.contains(word), word) }
     }
 
+    /// A name nobody signed may be the partner's, also in a chapter that
+    /// stayed after sharing ended because it holds one's own photo. Typing a
+    /// name signs it.
+    func testANameNobodySignedStaysHomeUnlessTheChapterIsShared() throws {
+        let library = try library()
+        let context: ModelContext = library.container.mainContext
+        XCTAssertFalse(try json(library, shared: false).contains("Synthetic trip"))
+        XCTAssertTrue(try json(library, shared: true).contains("Synthetic trip"))
+        let trip: Trip = try XCTUnwrap(context.fetch(FetchDescriptor<Trip>()).first { $0.id == self.tripID })
+        for author in ["partner", nil] {
+            trip.updatedBy = author
+            try context.save()
+            XCTAssertTrue(TripRenaming.rename(trip, to: "Synthetic trip", context: context))
+            XCTAssertEqual(trip.updatedBy, author, "confirming a name is not typing it")
+            XCTAssertFalse(try json(library, shared: false).contains("Synthetic trip"))
+        }
+        XCTAssertTrue(TripRenaming.rename(trip, to: "Typed here", context: context))
+        XCTAssertTrue(try json(library, shared: false).contains("Typed here"))
+    }
+
     func testANameTheAppMadeStaysHome() throws {
         // The spot the person named, with its day, as `EventSuggestions` names an event.
         let library = try library { context, _ in
@@ -107,6 +127,50 @@ final class DrawnFilmGatheringTests: XCTestCase {
         let theirs = try library { _, item in item.ownerAccountID = "partner" }
         XCTAssertFalse(try json(theirs, shared: false).contains("p1"))
         XCTAssertTrue(try json(theirs, shared: true).contains("p1"))
+    }
+
+    func testThePagesCountAndShowOnlyTheWordsThatAreSent() async throws {
+        let (container, _) = try library { context, item in
+            item.tripID = self.tripID
+            context.insert(Memory(text: "Theirs", authorAccountID: "partner", mediaItem: item))
+        }
+        let item: MediaItem = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<MediaItem>()).first)
+        let snapshot = TimelineItemSnapshot(item: item)
+        let trip: TimelineTrip = try XCTUnwrap(TimelineBuilder(calendar: .current).build(
+            items: [snapshot], trips: [TimelineSourceTrip(id: tripID, name: "Synthetic trip", itemIDs: [item.id])]
+        ).trips.first { $0.id == tripID })
+        for (isShared, expected) in [(true, ["Mine", "Theirs"]), (false, ["Mine"])] {
+            let packet = DrawnFilmPacket.make(try DrawnFilmGathering.chapter(trip, isShared: isShared, container: container, knownPlaces: KnownPlaceBook()).source)
+            let shelf = DrawnFilmShelf(library: FileManager.default.temporaryDirectory.appending(path: "gathering-\(UUID().uuidString)"))
+            let unused: @MainActor (String, AIEndpoint) -> DrawnFilmDrawing.Tools = { _, _ in fatalError("nothing is drawn") }
+            let maker = DrawnFilmMaker(shelf: shelf, app: .init(
+                endpoint: { nil }, packet: { _ in packet }, tools: unused, ended: { _, _ in },
+                defaults: try XCTUnwrap(UserDefaults(suiteName: "DrawnFilmGatheringTests"))
+            ))
+            let offer: DrawnFilmOffer = await maker.offer(for: tripID)
+            XCTAssertEqual(packet.facts.words.map(\.text).sorted(), expected)
+            XCTAssertEqual(offer.memories, expected.count)
+            XCTAssertEqual(DrawnFilmWords.quotes(from: trip, isShared: isShared).sorted(), expected)
+        }
+    }
+
+    /// An empty memory of the other's is no answer: the words stay sealed here as in the packet.
+    func testSealedWordsAreNotShownWhenTheOtherMemoryIsEmpty() throws {
+        for sealedIsOwn in [true, false] {
+            let (container, _) = try library { context, item in
+                item.tripID = self.tripID
+                let own = try XCTUnwrap(item.memories.first)
+                let theirs = Memory(text: "Theirs", authorAccountID: "partner", mediaItem: item)
+                context.insert(theirs)
+                (sealedIsOwn ? own : theirs).sealedUntilBothWritten = true
+                (sealedIsOwn ? theirs : own).text = " "
+            }
+            let item: MediaItem = try XCTUnwrap(container.mainContext.fetch(FetchDescriptor<MediaItem>()).first)
+            let trip: TimelineTrip = try XCTUnwrap(TimelineBuilder(calendar: .current).build(
+                items: [TimelineItemSnapshot(item: item)], trips: [TimelineSourceTrip(id: tripID, name: "Synthetic trip", itemIDs: [item.id])]
+            ).trips.first { $0.id == tripID })
+            XCTAssertEqual(DrawnFilmWords.quotes(from: trip, isShared: true), [])
+        }
     }
 
     func testAPhotoDeletedAfterThePageWasBuiltStaysHome() throws {

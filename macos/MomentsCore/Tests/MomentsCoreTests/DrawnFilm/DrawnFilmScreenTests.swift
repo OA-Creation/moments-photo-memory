@@ -53,7 +53,7 @@ final class DrawnFilmScreenTests: XCTestCase {
             let screen = try XCTUnwrap(DrawnFilmScreen(maker.status(for: id)))
             XCTAssertEqual(screen.line, .stopped(reason))
             XCTAssertTrue(screen.canResume, "\(reason)")
-            XCTAssertEqual(screen.offersSettings, [.badKey, .blindModel, .outOfCredit].contains(reason), "\(reason)")
+            XCTAssertEqual(screen.offersSettings, [.badKey, .noAI, .blindModel, .outOfCredit].contains(reason), "\(reason)")
             XCTAssertFalse(screen.canSave, "half a film is not saved")
             maker.resume(id)
             XCTAssertEqual(DrawnFilmScreen(maker.status(for: id))?.line, .drawing(ready: 3), "the drawn parts stay")

@@ -58,8 +58,19 @@ final class MacDailyPromoteViewModelTests: XCTestCase {
         XCTAssertEqual(vm.picker.cta, .keepInChapter(name: "Winter Coast"))
         XCTAssertTrue(vm.picker.canSubmit)
 
-        let subtitle = vm.subtitle(for: try XCTUnwrap(vm.picker.suggestedByDate.first), locale: Locale(identifier: "en_US"))
-        XCTAssertTrue(subtitle.contains("·"), "Subtitle should join date range and sharing scope")
+        let english = Locale(identifier: "en_US")
+        let shared = try XCTUnwrap(vm.subtitle(for: try XCTUnwrap(vm.picker.suggestedByDate.first), locale: english))
+        XCTAssertTrue(shared.hasSuffix(" · Shared chapter"), "Subtitle should join date range and sharing scope: \(shared)")
+        // Another device can have shared it a moment ago, so nothing is promised.
+        let notKnownShared = try XCTUnwrap(vm.subtitle(for: try XCTUnwrap(vm.picker.recentChapters.first), locale: english))
+        XCTAssertFalse(notKnownShared.isEmpty)
+        XCTAssertFalse(notKnownShared.contains("·"), "only the dates: \(notKnownShared)")
+        XCTAssertFalse(notKnownShared.contains("Only you"))
+        let undated = DailyPromotionChapterOption(
+            id: "undated", name: "Someday", startDate: nil, endDate: nil,
+            isSharedWithPartner: false, matchesCaptureDate: false, coverPhotoID: nil
+        )
+        XCTAssertNil(vm.subtitle(for: undated, locale: english))
     }
 
     func testSubmitSupportsExistingChapterNewChapterAndDisabledFlagError() throws {

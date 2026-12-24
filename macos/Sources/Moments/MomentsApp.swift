@@ -37,7 +37,7 @@ struct MomentsApp: App {
     @State private var photosImportController = PhotosImportController(importer: PhotosImporter(source: PhotoKitAssetSource.shared))
     #endif
     @State private var showingPhotosImport = false
-    @State private var sharing = SharingController()
+    @State private var sharing: SharingController
     @State private var backups = BackupController()
     /// Built-in updates (Sparkle): Moments › Check for Updates… and the
     /// switch in Settings › About.
@@ -194,6 +194,9 @@ struct MomentsApp: App {
         #else
         MainThreadTurns.start()
         #endif
+        FilmNotifier.prepare()
+        let sharing = SharingController()
+        _sharing = State(initialValue: sharing)
         let backups = BackupController()
         _backups = State(initialValue: backups)
         #if DEBUG
@@ -313,11 +316,24 @@ struct MomentsApp: App {
                     try? DemoSeeder.addSyntheticChapters(count: count, context: container.mainContext)
                 }
             }
+            // With an on-disk store too, for what must survive a relaunch.
+            if Self.uiTestStoreDirectory != nil, ProcessInfo.processInfo.arguments.contains("-MomentsUITestMacDailyFeed") {
+                try? Self.seedMacDailyFeedSamples(context: container.mainContext)
+            }
             if isUITesting || testStoreURL != nil, let count = Self.uiTestStressCount {
                 // -MomentsUITestStressNoTrip: no chapter, so the Library lists them by month.
                 let inTrip: Bool = !ProcessInfo.processInfo.arguments.contains("-MomentsUITestStressNoTrip")
                 try? DemoSeeder.generateSyntheticLibrary(count: count, spacing: Self.uiTestStressSpacing, inTrip: inTrip, context: container.mainContext)
             }
+            #endif
+            #if DEBUG
+            if isUITesting || testStoreURL != nil {
+                DrawnFilmTrial.openDeskIfAsked(container: container)
+            } else {
+                DrawnFilmDesk.openOwn(container: container, folder: MomentsPersistence.defaultStoreFolder())
+            }
+            #else
+            DrawnFilmDesk.openOwn(container: container, folder: MomentsPersistence.defaultStoreFolder())
             #endif
             // Once: words saved before they became memories right away. Test
             // stores start empty, and must not mark the real Mac's flag.
@@ -366,6 +382,8 @@ struct MomentsApp: App {
                 isInitialLoadInProgress: store.isInitialLoadInProgress
             )
             _selection = State(initialValue: SelectionModel(initialPage: initialPage))
+            // An answer to a notification may launch the app without a window.
+            MacNotificationReplies.shared.open(container) { sharing.configure(container: container) }
             #if DEBUG
             // The sharing lab starts at launch, not when the window appears.
             // In a test user's background session macOS sometimes restores
@@ -374,8 +392,6 @@ struct MomentsApp: App {
             // an app that never opened its window. The window's own call
             // later finds both already done.
             if SharingLab.isEnabled {
-                let sharing = SharingController()
-                _sharing = State(initialValue: sharing)
                 Task { @MainActor in
                     sharing.configure(container: container)
                     SharingLabRemote.startIfRequested(sharing: sharing, container: container)
@@ -487,7 +503,6 @@ struct MomentsApp: App {
                         // Resume any in-progress film/character runs, clean stale
                         // temp files & orphaned film folders, and watch partner
                         // requests only when linked.
-                        FilmNotifier.prepare()
                         FilmDirector.shared.resumeAtLaunch(container: modelContainer)
                         if let pendingLink = MacNotificationRouter.shared.consumePendingLink() {
                             Self.openPageLink(pendingLink, selection: selection, container: modelContainer)
@@ -555,6 +570,7 @@ struct MomentsApp: App {
                     .sheet(isPresented: $showingPhotosImport) {
                         PhotosImportSheet(controller: photosImportController)
                     }
+                    .macUnsentReplySheet(MacNotificationReplies.shared.unsent)
                     .modifier(StoreRecoveryAlert(backups: backups))
                     // Last, so the views beside the content (the people
                     // driver in the background, the import sheet) read the

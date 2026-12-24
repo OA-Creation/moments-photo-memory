@@ -427,6 +427,19 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertEqual(controller.sharedZoneHolds(photoIDs: ["a"]), true)
         XCTAssertEqual(controller.sharedZoneHolds(photoIDs: ["b"]), false)
         XCTAssertNil(controller.sharedZoneHolds(photoIDs: ["a", "b"]))
+        XCTAssertTrue(controller.hasReadSharedZones(since: t0))
+
+        // A failed pass ends like any other, and proves nothing.
+        controller.testEndPass()
+        controller.testSetSharedZone(photoIDs: ["a"], hasRead: false)
+        XCTAssertFalse(controller.hasReadSharedZones(since: t0))
+        controller.testSetSharedZone(photoIDs: ["a"], hasRead: true, readAt: t0)
+        XCTAssertFalse(controller.hasReadSharedZones(since: t0.addingTimeInterval(1)), "read before, not since")
+        XCTAssertTrue(controller.hasReadSharedZones(since: t0.addingTimeInterval(-1)))
+        controller.testSetSharedZone(photoIDs: ["a"], hasRead: true, trouble: .busy)
+        XCTAssertFalse(controller.hasReadSharedZones(since: t0))
+        controller.testSetSharedZone(photoIDs: ["a"], hasRead: true, catchingUp: true)
+        XCTAssertFalse(controller.hasReadSharedZones(since: t0))
 
         let shared = CKRecordZone.ID(zoneName: "moments-shared"), circle = CKRecordZone.ID(zoneName: "moments-circle-a")
         XCTAssertTrue(SharedZoneReads().isDone, "an engine without such zones has nothing to wait for")

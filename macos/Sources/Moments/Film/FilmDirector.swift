@@ -1342,8 +1342,9 @@ enum FilmNotifier {
     static let declineAction = "moments.film.decline"
     private static let handler = FilmNotificationHandler()
 
-    /// Once at launch: the Confirm / Cancel buttons on the partner's request,
-    /// and who answers them.
+    /// Before launching ends, so that an answer which launched the app
+    /// arrives: the buttons on the partner's film request, "Write a Line" on
+    /// what they wrote, and who answers them.
     static func prepare() {
         #if DEBUG
         if TestDataIsolationGuard.isTestProcess { return }
@@ -1351,7 +1352,12 @@ enum FilmNotifier {
         let center = UNUserNotificationCenter.current()
         let confirm = UNNotificationAction(identifier: confirmAction, title: String(localized: "Confirm"), options: [])
         let decline = UNNotificationAction(identifier: declineAction, title: String(localized: "Cancel"), options: [])
-        center.setNotificationCategories([UNNotificationCategory(identifier: askCategory, actions: [confirm, decline], intentIdentifiers: [])])
+        #if DEBUG
+        NotificationReplyFlag.rememberLaunchArgument()
+        #endif
+        let ask = UNNotificationCategory(identifier: askCategory, actions: [confirm, decline], intentIdentifiers: [])
+        NotificationCategories.add([ask] + (NotificationReplyFlag.isEnabled() ? NotificationCategories.partnerCategories() + [UnsentReplyNotice.category] : []))
+        MacNotificationReplies.shared.prepare()
         center.delegate = handler
     }
 
@@ -1438,7 +1444,23 @@ extension Notification.Name {
 /// on partner memory/reply notifications into the Mac window.
 final class FilmNotificationHandler: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        let userInfo = response.notification.request.content.userInfo
+        let request = response.notification.request
+        let userInfo = request.content.userInfo
+        if response.actionIdentifier == NotificationCategories.replyAction {
+            guard let text = (response as? UNTextInputNotificationResponse)?.userText,
+                  let target = NotificationReplyTarget(notification: userInfo) else { return }
+            let delivered = "\(request.identifier)|\(response.notification.date.timeIntervalSince1970)"
+            // No page opens: the words are on disk before anything else.
+            await MacNotificationReplies.shared.answer(text, to: target, notification: delivered)
+            return
+        }
+        if UnsentReplyNotice.isOne(userInfo) {
+            // Cleared away, it may still have carried the only copy.
+            let opens: Bool = response.actionIdentifier != UNNotificationDismissActionIdentifier
+            if opens { await MainActor.run { NSApp.activate(ignoringOtherApps: true) } }
+            await MacNotificationReplies.shared.unsentNotice(UnsentReplyNotice.carried(in: userInfo), opens: opens)
+            return
+        }
         if let id = userInfo["filmJob"] as? String {
             switch response.actionIdentifier {
             case FilmNotifier.confirmAction:
@@ -1459,6 +1481,13 @@ final class FilmNotificationHandler: NSObject, UNUserNotificationCenterDelegate,
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        []
+        Self.presentation(of: notification.request.content.userInfo)
+    }
+
+    /// The system drops a notice that is neither shown nor listed. One about
+    /// words that were not sent may carry them, and with the sheet closed on
+    /// this visit it is all that says so.
+    static func presentation(of userInfo: [AnyHashable: Any]) -> UNNotificationPresentationOptions {
+        UnsentReplyNotice.isOne(userInfo) ? .list : []
     }
 }

@@ -75,6 +75,13 @@ public final class DrawnFilmStandIn: DrawnFilmMaking {
         goOn(chapterID)
     }
 
+    @discardableResult
+    public func comeBack(_ chapterID: String) -> Bool {
+        guard status(for: chapterID).phase == .stopped(.interrupted), halted[chapterID] != nil else { return false }
+        resume(chapterID)
+        return true
+    }
+
     public func stop(_ chapterID: String) {
         halt(chapterID, for: .byPerson)
     }

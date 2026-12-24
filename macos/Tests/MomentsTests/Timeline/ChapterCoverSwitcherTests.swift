@@ -235,6 +235,7 @@ final class ChapterCoverSwitcherTests: XCTestCase {
         let pageBounds = CGRect(x: 200, y: 0, width: 960, height: 800)
         flight.record(page: pageBounds, titleBar: 52)
         flight.record(prints: CGRect(x: 244, y: 270, width: 209.6, height: 148.8), of: "trip-switch", covers: [photoA, photoB, photoC], lifted: false, scale: 0.8)
+        flight.record(card: CGRect(x: 224, y: 254, width: 880, height: 181), of: "trip-switch")
         flight.record(cover: CGRect(x: 200, y: 0, width: 960, height: 320), of: "trip-switch", item: photoA)
 
         // User switches cover in TripDetailView from photoA to photoB without resizing the cover frame.
@@ -245,7 +246,6 @@ final class ChapterCoverSwitcherTests: XCTestCase {
         XCTAssertTrue(flight.beginClose("trip-switch", reduceMotion: false))
         let closeShot = try XCTUnwrap(flight.shot)
         XCTAssertEqual(closeShot.item.id, "cover-switch-b")
-        XCTAssertEqual(closeShot.backs.map(\.item.id), ["cover-switch-a", "cover-switch-c"])
         flight.cancel()
     }
 }

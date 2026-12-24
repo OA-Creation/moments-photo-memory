@@ -29,6 +29,8 @@ final class DrawnFilmPlayer {
     private(set) var isPlaying = false
     /// Playback reached what is not drawn yet, and goes on when it is.
     private(set) var isWaiting = false
+    /// The page has drawn something; until then it is white.
+    private(set) var hasPicture = false
     /// No page could be opened, twice in a row. The next play or seek tries again.
     private(set) var cannotShow = false
     private(set) var timeline = DrawnFilmTimeline(segments: [], stillDrawing: true)
@@ -55,6 +57,7 @@ final class DrawnFilmPlayer {
         self.read = read
         stage.pageChanged = { [weak self] page in
             self?.page = page
+            self?.hasPicture = false
             // Lost while it stood still: the picture comes back by itself.
             if page == nil, self?.rolling == 0 { self?.roll() }
         }
@@ -64,7 +67,8 @@ final class DrawnFilmPlayer {
         guard !isPlaying else { return }
         if time >= timeline.seconds, !timeline.isGrowing { time = 0 }
         isPlaying = true
-        roll()
+        // Closed by another window that showed it: read anew, and then played.
+        if reel == nil { Task { await refresh() } } else { roll() }
     }
 
     func pause() {
@@ -77,6 +81,12 @@ final class DrawnFilmPlayer {
             guard let stopped = await stage.rest(), mine == turn else { return }
             time = stopped
         }
+    }
+
+    /// Paused before the first picture was there, such as by leaving the app:
+    /// the picture is drawn after all, and stands still.
+    func showPicture() {
+        if !hasPicture, !isPlaying, !cannotShow, reel != nil { roll() }
     }
 
     func seek(to time: Double) {
@@ -172,13 +182,17 @@ final class DrawnFilmPlayer {
         var lostAt: String?
         var hadNoPage = false
         while mine == turn, let style = reel?.film.style.base {
-            guard !timeline.spans.isEmpty else { return arrive() }
+            guard !timeline.spans.isEmpty else {
+                if !timeline.isGrowing { cannotShow = true }
+                return arrive()
+            }
             isWaiting = false
-            let clock: Task<Void, Never>? = isPlaying ? follow(mine) : nil
+            let clock: Task<Void, Never>? = isPlaying ? follow(mine, from: time) : nil
             defer { clock?.cancel() }
             do {
                 let run: DrawnFilmStage.Run = try await stage.roll(timeline.spans, from: time, style: style, plays: isPlaying, calm: isCalm) { mine == turn }
                 guard mine == turn else { return }
+                hasPicture = true
                 time = run.time
                 guard isPlaying else { return }
                 lastRun = run
@@ -214,12 +228,14 @@ final class DrawnFilmPlayer {
     }
 
     /// Moves the bar along, and finds out when the page hangs.
-    private func follow(_ mine: Int) -> Task<Void, Never> {
+    private func follow(_ mine: Int, from start: Double) -> Task<Void, Never> {
         Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
                 guard let now = await self?.stage.now() else { continue }
                 guard !Task.isCancelled, let self, self.turn == mine else { return }
+                // The page's clock only moves once a frame is drawn.
+                if now > start { self.hasPicture = true }
                 self.time = now
             }
         }
@@ -240,7 +256,10 @@ struct DrawnFilmProjection<Version: Equatable>: View {
             .accessibilityHidden(true)
             .task(id: version) { await player.refresh() }
             .onChange(of: reduceMotion, initial: true) { player.isCalm = reduceMotion }
-            .onChange(of: scenePhase) { if scenePhase == .background { player.pause() } }
+            .onChange(of: scenePhase) {
+                if scenePhase == .background { player.pause() }
+                if scenePhase == .active { player.showPicture() }
+            }
             .onDisappear { player.close() }
     }
 }

@@ -24,10 +24,12 @@ final class NotificationReplyReachTests: XCTestCase {
 
     func testMissingBeforeTheZoneWasReadIsNotGone() {
         let share = NotificationReplyReach.Share.chapters([], isComplete: false)
-        XCTAssertFalse(NotificationReplyReach.missingIsGone(share: share, hasReadZone: false))
-        XCTAssertTrue(NotificationReplyReach.missingIsGone(share: share, hasReadZone: true))
-        XCTAssertFalse(NotificationReplyReach.missingIsGone(share: .unknown, hasReadZone: true))
-        XCTAssertTrue(NotificationReplyReach.missingIsGone(share: .ended, hasReadZone: false))
+        XCTAssertFalse(NotificationReplyReach.missingIsGone(share: share, target: .memory(id: "m"), hasReadZone: false))
+        XCTAssertTrue(NotificationReplyReach.missingIsGone(share: share, target: .memory(id: "m"), hasReadZone: true))
+        XCTAssertFalse(NotificationReplyReach.missingIsGone(share: .unknown, target: .memory(id: "m"), hasReadZone: true))
+        XCTAssertTrue(NotificationReplyReach.missingIsGone(share: .ended, target: .memory(id: "m"), hasReadZone: false))
+        XCTAssertFalse(NotificationReplyReach.missingIsGone(share: .ended, target: .dailyMoment(id: "d"), hasReadZone: false), "a circle goes on")
+        XCTAssertTrue(NotificationReplyReach.missingIsGone(share: .ended, target: .dailyMoment(id: "d"), hasReadZone: true))
     }
 
     func testAnEndedShareReachesNobodyButTheCircles() {

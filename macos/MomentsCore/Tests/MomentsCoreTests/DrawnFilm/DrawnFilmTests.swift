@@ -75,8 +75,13 @@ final class DrawnFilmTests: XCTestCase {
         XCTAssertEqual(whole.span(at: 99)?.filmTime(at: 99), 12)
     }
 
-    func testTheFlagIsOffUntilTurnedOn() throws {
+    func testTheFlagIsOnUntilTurnedOff() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "drawn-film-\(UUID().uuidString)"))
+        XCTAssertTrue(DrawnFilmFlag.isEnabled(in: defaults))
+        defaults.set(false, forKey: DrawnFilmFlag.defaultsKey)
+        XCTAssertFalse(DrawnFilmFlag.isEnabled(in: defaults))
+        // As a launch argument writes it.
+        defaults.set("NO", forKey: DrawnFilmFlag.defaultsKey)
         XCTAssertFalse(DrawnFilmFlag.isEnabled(in: defaults))
         defaults.set(true, forKey: DrawnFilmFlag.defaultsKey)
         XCTAssertTrue(DrawnFilmFlag.isEnabled(in: defaults))

@@ -9,7 +9,10 @@ enum MacPhotoAudience {
     /// - Parameters:
     ///   - photos: the photo and its folded counterparts.
     ///   - sentPhotoIDs: what ``DailySentPhotos`` answered; nil while not known.
-    static func resolve(photos: [MediaItem], sharing: SharingController?, sentPhotoIDs: Set<String>?) -> PhotoAudience? {
+    static func resolve(
+        photos: [MediaItem], sharing: SharingController?, sentPhotoIDs: Set<String>?,
+        saysOnlyMe: Bool = PhotoAudience.saysOnlyMe
+    ) -> PhotoAudience? {
         guard let sharing, let photo = photos.first, sharing.joining == nil else { return nil }
         let state: SyncStatusFacts.Sharing
         switch sharing.phase {
@@ -35,7 +38,8 @@ enum MacPhotoAudience {
             isPhotoInSharedZone: sharing.sharedZoneHolds(photoIDs: ids),
             isChapterShared: chapterID.map(sharedChapterIDs.contains) ?? false,
             areOwnWordsSealed: areOwnWordsWaiting(on: photos),
-            mayBeInDaily: sentPhotoIDs.map { !$0.isDisjoint(with: ids) } ?? true
+            mayBeInDaily: sentPhotoIDs.map { !$0.isDisjoint(with: ids) } ?? true,
+            saysOnlyMe: saysOnlyMe
         )
     }
 

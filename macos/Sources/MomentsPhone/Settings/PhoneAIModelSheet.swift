@@ -167,7 +167,7 @@ struct PhoneAIModelSheet: View {
 
     private var privacyFooter: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Only the words you write, dates and place names are sent, never photos. Your words are never changed.")
+            Text("Organizing a memory sends only the words you write, dates and place names, never photos. Drawing a chapter's film also sends scaled-down photos, the words you both wrote and who is in the photos; the page says so before “Start Drawing”. Your words are never changed.")
                 .font(.footnote)
                 .foregroundStyle(Paper.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -873,8 +873,8 @@ struct PhoneAIModelSheet: View {
                 modelFetchState = .idle
                 if !models.isEmpty {
                     manualModelEntry = false
-                    if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let first = models.first {
-                        model = first.id
+                    if let first = AISettings.modelToFillIn(from: models, model: model, address: baseURL) {
+                        model = first
                         markEdited()
                         AISettings.syncMetadataToKeychain(
                             address: baseURL,
@@ -988,8 +988,7 @@ struct PhoneAIModelSheet: View {
     // MARK: - Connection Test
 
     private var setupFilledIn: Bool {
-        [baseURL, model, apiKey].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            && Self.looksLikeAddress(baseURL)
+        AISettings.isFilledIn(address: baseURL, model: model, key: apiKey) && Self.looksLikeAddress(baseURL)
     }
 
     private func testClicked() {

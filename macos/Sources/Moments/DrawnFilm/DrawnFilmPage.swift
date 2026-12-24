@@ -25,9 +25,12 @@ final class DrawnFilmDesk {
     var maker: (any DrawnFilmMaking)?
     var screening: ((_ chapterID: String) -> Screening)?
     @ObservationIgnored private var pages: [String: DrawnFilmPage] = [:]
+    @ObservationIgnored private let isOn: () -> Bool
+
+    init(isOn: @escaping () -> Bool = { DrawnFilmFlag.isEnabled() }) { self.isOn = isOn }
 
     var isOpen: Bool {
-        DrawnFilmFlag.isEnabled() && maker != nil && screening != nil
+        isOn() && maker != nil && screening != nil
     }
 
     /// One page per chapter, kept while the app runs: words not sent yet and
@@ -36,10 +39,20 @@ final class DrawnFilmDesk {
         guard isOpen, let maker, let screening else { return nil }
         if let page = pages[chapterID] { return page }
         // No page is made yet, so these are what an earlier run left behind.
-        if pages.isEmpty { try? FileManager.default.removeItem(at: DrawnFilmPage.videoFolder) }
+        if pages.isEmpty {
+            try? FileManager.default.removeItem(at: DrawnFilmPage.videoFolder)
+            try? FileManager.default.removeItem(at: DrawnFilmVideo.folder)
+        }
         let page = DrawnFilmPage(chapterID: chapterID, maker: maker, screening: screening(chapterID))
         pages[chapterID] = page
         return page
+    }
+
+    /// The pages of a library that is no longer the open one. A video of it,
+    /// being made or waiting to be handed out, is given up and its file deleted.
+    func forgetPages() {
+        for page in pages.values { page.giveUp() }
+        pages = [:]
     }
 }
 
@@ -77,7 +90,7 @@ final class DrawnFilmPage {
     private(set) var handout: Handout?
     /// The finished video, kept, also behind a closed page, until it is
     /// answered for or the film changes.
-    @ObservationIgnored private var video: URL?
+    private var video: URL?
     @ObservationIgnored private var answer: CheckedContinuation<Bool?, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// Counts up when the film changes, so a video of the old one is dropped.
@@ -106,7 +119,12 @@ final class DrawnFilmPage {
     }
 
     var time: Double { player.time }
-    var isPlaying: Bool { player.isPlaying }
+    /// Not before there is a picture that moves.
+    var isPlaying: Bool { player.isPlaying && player.hasPicture }
+    /// Something can be played, but its picture is not there yet.
+    var isOpening: Bool { canPlay && !player.hasPicture && !player.cannotShow }
+    /// Play was pressed and the picture is on its way. Paused before it came, the button starts it again.
+    var isStarting: Bool { isOpening && player.isPlaying }
     var isWaiting: Bool { player.isWaiting }
     var cannotShow: Bool { player.cannotShow }
     var canPlay: Bool { (screen?.readyCount ?? 0) > 0 }
@@ -123,6 +141,10 @@ final class DrawnFilmPage {
         dropVideo()
         maker.start(chapterID)
     }
+
+    /// Work that stops when the iPhone locks itself, so its page keeps the
+    /// screen on: drawing, and making a video until it can be handed out.
+    var needsScreen: Bool { screen?.canStop == true || (isSaving && video == nil) }
 
     func resume() { dropVideo(); maker.resume(chapterID) }
     func stop() { maker.stop(chapterID) }
@@ -143,7 +165,8 @@ final class DrawnFilmPage {
         guard canSendWish else { return }
         dropVideo()
         maker.revise(chapterID, saying: wish.trimmingCharacters(in: .whitespacesAndNewlines))
-        wish = ""
+        // Not taken, as without an AI: the words stay to be sent again.
+        if case .revising = status.phase { wish = "" }
     }
 
     // MARK: Watching
@@ -167,7 +190,7 @@ final class DrawnFilmPage {
     /// The app is in front again: a film that only stopped because the app
     /// was away goes on by itself.
     func comeBack() {
-        if case .stopped(.interrupted) = status.phase { resume() }
+        if maker.comeBack(chapterID) { dropVideo() }
     }
 
     func leave() {
@@ -202,7 +225,7 @@ final class DrawnFilmPage {
     }
 
     func togglePlaying() {
-        guard canPlay else { return }
+        guard canPlay, !isStarting else { return }
         if player.isPlaying { player.pause() } else { player.play() }
     }
 
@@ -236,6 +259,15 @@ final class DrawnFilmPage {
         return task
     }
 
+    /// How much of the video is made; nil when none is being made, also while
+    /// a finished one waits for where it goes.
+    var savedShare: Double? { if case .working(let share) = saving, video == nil { share } else { nil } }
+
+    func stopSaving() {
+        guard savedShare != nil else { return }
+        dropVideo()
+    }
+
     /// How the handing out went: kept, failed, or (nil) they changed their mind.
     func handedOut(_ kept: Bool?) {
         // An answer that comes after the page closed is not about this video.
@@ -253,6 +285,12 @@ final class DrawnFilmPage {
     private func offerVideo() {
         guard canOffer, let video else { return }
         handout = Handout(url: video)
+    }
+
+    /// Its library is no longer open.
+    func giveUp() {
+        player.pause()
+        dropVideo()
     }
 
     private func dropVideo() {

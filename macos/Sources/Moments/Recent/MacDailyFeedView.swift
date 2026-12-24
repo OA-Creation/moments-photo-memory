@@ -45,7 +45,7 @@ struct MacDailyFeedView: View {
                         MacDailyMomentCard(
                             item: card, photoSize: MacDailyPhotoLayout.size(isNarrow: isNarrow), glossary: glossary, locale: locale,
                             onToggleLike: { _ = MacDailyFeedActions.toggleLike(momentID: card.id, in: modelContext) },
-                            onSubmitReply: { _ = MacDailyFeedActions.addReply(momentID: card.id, text: $0, myName: myName, in: modelContext) },
+                            onSubmitReply: { MacDailyFeedActions.addReply(momentID: card.id, text: $0, myName: myName, in: modelContext) != nil },
                             onPromote: { promotingCard = card },
                             onOpenChapter: onOpenChapter
                         )
@@ -135,12 +135,11 @@ private struct MacDailyMomentCard: View {
     let glossary: TranslationGlossary
     let locale: Locale
     let onToggleLike: () -> Void
-    let onSubmitReply: (String) -> Void
+    let onSubmitReply: (String) -> Bool
     let onPromote: () -> Void
     let onOpenChapter: (String) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var replyDraft = ""
     @State private var repliesExpanded = false
 
     private var visibleReplies: [MacDailyReplyItem] {
@@ -230,18 +229,8 @@ private struct MacDailyMomentCard: View {
             .accessibilityValue(item.isLikedByMe ? "liked" : "unliked")
             .accessibilityIdentifier("recent.daily.like.\(item.id)")
 
-            HStack(spacing: 6) {
-                TextField(String(localized: "Write a reply…", table: "Recent"), text: $replyDraft)
-                    .textFieldStyle(.plain).font(.callout).foregroundStyle(Paper.ink)
-                    .onSubmit(submitReply)
-                    .accessibilityIdentifier("recent.daily.replyField.\(item.id)")
-                if !replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Button(action: submitReply) {
-                        Text("Send").font(.caption.weight(.medium)).foregroundStyle(Paper.accent)
-                    }.buttonStyle(.plain).accessibilityIdentifier("recent.daily.replySend.\(item.id)")
-                }
-            }
-            .frame(maxWidth: .infinity)
+            MacDailyReplyField(momentID: item.id, onSubmit: onSubmitReply)
+                .frame(maxWidth: .infinity)
 
             if let tripID = item.promotedTripID {
                 let label = item.promotedTripName.map { String(localized: "Kept in “\($0)”", table: "Recent") } ?? String(localized: "Keep in Chapter", table: "Recent")
@@ -275,11 +264,50 @@ private struct MacDailyMomentCard: View {
             if item.likeCount > 1 { Text("\(item.likeCount)").monospacedDigit() }
         }
     }
+}
 
-    private func submitReply() {
-        let trimmed = replyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        onSubmitReply(trimmed); replyDraft = ""
+/// The reply line of a card. Words that are not sent yet are kept.
+private struct MacDailyReplyField: View {
+    let momentID: String
+    /// False when it could not be sent: the words stay in the field.
+    let onSubmit: (String) -> Bool
+    @State private var draft: String
+    @State private var keeper: DailyReplyDraftKeeper
+    @FocusState private var isFocused: Bool
+
+    init(momentID: String, store: any DecisionStore = LibraryDecisions.shared, onSubmit: @escaping (String) -> Bool) {
+        self.momentID = momentID
+        self.onSubmit = onSubmit
+        _draft = State(initialValue: DailyReplyDraftKeeper.words(for: momentID, in: store))
+        _keeper = State(initialValue: DailyReplyDraftKeeper(store: store, momentID: momentID))
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            TextField(String(localized: "Write a reply…", table: "Recent"), text: $draft)
+                .textFieldStyle(.plain).font(.callout).foregroundStyle(Paper.ink)
+                .focused($isFocused)
+                .onSubmit(submit)
+                .accessibilityIdentifier("recent.daily.replyField.\(momentID)")
+            if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button(action: submit) {
+                    Text("Send").font(.caption.weight(.medium)).foregroundStyle(Paper.accent)
+                }.buttonStyle(.plain).accessibilityIdentifier("recent.daily.replySend.\(momentID)")
+            }
+        }
+        .keepingDailyReply(draft, with: keeper)
+        // Kept on leaving the field, so quitting only has to ask the field being typed in.
+        .onChange(of: isFocused) { _, isFocused in
+            if !isFocused { keeper.keep(draft) }
+        }
+        .savesBeforeQuit(when: isFocused) { keeper.keep(draft) }
+    }
+
+    private func submit() {
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, onSubmit(trimmed) else { return }
+        keeper.finish(sent: draft)
+        draft = ""
     }
 }
 

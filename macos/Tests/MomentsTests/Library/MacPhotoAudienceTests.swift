@@ -37,7 +37,7 @@ final class MacPhotoAudienceTests: XCTestCase {
         try context.save()
         let sharing = try makeSharing(.shared(isOwner: false), in: container)
         func line(_ item: MediaItem, sent: Set<String>? = []) -> PhotoAudience? {
-            MacPhotoAudience.resolve(photos: [item], sharing: sharing, sentPhotoIDs: sent)
+            MacPhotoAudience.resolve(photos: [item], sharing: sharing, sentPhotoIDs: sent, saysOnlyMe: true)
         }
 
         sharing.testSetSharedZone(photoIDs: ["ours"], hasRead: false)
@@ -45,6 +45,8 @@ final class MacPhotoAudienceTests: XCTestCase {
         sharing.testSetSharedZone(photoIDs: ["ours"], hasRead: true)
         XCTAssertEqual(line(ours), .bothOfUs)
         XCTAssertEqual(line(mine), .onlyMe)
+        XCTAssertNil(MacPhotoAudience.resolve(photos: [mine], sharing: sharing, sentPhotoIDs: []), "the app does not say it")
+        XCTAssertEqual(MacPhotoAudience.resolve(photos: [ours], sharing: sharing, sentPhotoIDs: []), .bothOfUs)
         XCTAssertNil(line(mine, sent: ["mine"]), "a copy is in Daily")
         XCTAssertNil(line(mine, sent: nil), "a post cannot be traced")
         sharing.testSetSharedZone(photoIDs: ["ours", "mine"], hasRead: true)
@@ -69,7 +71,9 @@ final class MacPhotoAudienceTests: XCTestCase {
         sharing.testSetSharedZone(photoIDs: [], hasRead: true)
         let sent = DailySentPhotos.Answer(ids: [], revision: store.dailyMomentRevision)
         func line() -> PhotoAudience? {
-            MacPhotoAudience.resolve(photos: [mine], sharing: sharing, sentPhotoIDs: sent.photoIDs(at: store.dailyMomentRevision))
+            MacPhotoAudience.resolve(
+                photos: [mine], sharing: sharing, sentPhotoIDs: sent.photoIDs(at: store.dailyMomentRevision), saysOnlyMe: true
+            )
         }
         XCTAssertEqual(line(), .onlyMe)
         let engineContext = ModelContext(container)

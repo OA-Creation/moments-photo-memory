@@ -24,9 +24,14 @@ enum DrawnFilmWords {
     static func askRows(_ offer: DrawnFilmOffer) -> [Row] {
         let photos = String(localized: "\(offer.photos) scaled-down photos", table: "Review")
         let memories = String(localized: "\(offer.memories) memories")
+        var later: [String] = [String(localized: "If you change the film later, the words you type for it are sent too.", table: "Review")]
+        if DrawnFilmDrawing.showsStills {
+            later.insert(String(localized: "Once it is drawn, stills of the film go to the AI for a check, with blank spots where your photos are.", table: "Review"), at: 0)
+        }
         return [
             Row(label: String(localized: "Sent to the AI", table: "Review"),
-                text: String(localized: "\(photos), \(memories), dates, rough places and who is in the photos", table: "Review")),
+                text: String(localized: "\(photos), \(memories), the chapter's name, dates, rough places and who is in the photos", table: "Review")
+                    + "\n" + later.joined(separator: "\n")),
             Row(label: String(localized: "Never sent", table: "Review"),
                 text: String(localized: "Originals, videos, exact locations", table: "Review")),
             Row(label: String(localized: "How long", table: "Review"),
@@ -78,6 +83,19 @@ enum DrawnFilmWords {
         }
     }
 
+    /// The system notification when nobody is looking. The chapter is not
+    /// named: a locked screen shows it to everybody. Nil when there is nothing to tell.
+    static func notification(_ phase: DrawnFilmStatus.Phase) -> (title: String, body: String)? {
+        switch phase {
+        case .done:
+            (String(localized: "Your film is ready", table: "Review"), String(localized: "Open Moments to watch it.", table: "Review"))
+        case .stopped(.byPerson), .stopped(.interrupted), .none, .thinking, .drawing, .revising:
+            nil
+        case .stopped(let reason):
+            (String(localized: "Your film stopped halfway", table: "Review"), stopped(reason))
+        }
+    }
+
     private static func stopped(_ reason: DrawnFilmStop) -> String {
         switch reason {
         case .offline: String(localized: "No internet connection. What is drawn is kept.", table: "Review")
@@ -86,8 +104,10 @@ enum DrawnFilmWords {
         case .refused: String(localized: "The AI didn't want to draw this. Try again, or choose another model in Settings › AI.", table: "Review")
         case .outOfCredit: String(localized: "Your AI account has no credit left. Top it up, then go on drawing.", table: "Review")
         case .badKey: String(localized: "The AI key no longer works. Enter it again in Settings › AI.", table: "Review")
+        case .noAI: String(localized: "Connect an AI once", table: "Review")
         case .blindModel: String(localized: "This AI can't look at photos. Choose another model in Settings › AI.", table: "Review")
         case .busy: String(localized: "The AI service is busy right now. Go on in a little while.", table: "Review")
+        case .allowance: String(localized: "Paused so it doesn't cost more than expected. What is drawn is kept; going on costs extra.", table: "Review")
         case .badDrawing: String(localized: "One part didn't come out right. What is drawn is kept.", table: "Review")
         case .unknown: String(localized: "Drawing stopped halfway. What is drawn is kept.", table: "Review")
         }
@@ -105,11 +125,17 @@ enum DrawnFilmWords {
     }
 
     /// Up to four things the two people wrote in the chapter, shown while the
-    /// AI reads them. A memory still sealed for the reader is never among them.
-    static func quotes(from chapter: TimelineTrip) -> [String] {
+    /// AI reads them, so only what may be sent (`DrawnFilmPacket`): nothing
+    /// still sealed from either side, and the partner's words only while the
+    /// chapter is certainly shared.
+    static func quotes(from chapter: TimelineTrip, isShared: Bool) -> [String] {
         var quotes: [String] = []
         for photo in chapter.orderedItems where quotes.count < 4 {
-            for memory in photo.unmaskedMemories() where quotes.count < 4 {
+            // As the packet does it: an empty memory does not count as having written.
+            let written = photo.memories.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let isSealed: Bool = written.contains(where: \.isSealedUntilBothWritten) && Set(written.map(\.isOwn)).count < 2
+            if isSealed { continue }
+            for memory in photo.unmaskedMemories() where quotes.count < 4 && (isShared || memory.isOwn) {
                 let words: String = memory.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !words.isEmpty { quotes.append(words) }
             }

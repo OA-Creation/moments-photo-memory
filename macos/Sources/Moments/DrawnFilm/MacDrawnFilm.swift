@@ -19,7 +19,7 @@ struct MacDrawnFilmButton: View {
         .accessibilityIdentifier("drawnFilm.button")
         .sheet(isPresented: $isOpen) {
             if let page = DrawnFilmDesk.shared.page(for: trip.id) {
-                MacDrawnFilmSheet(page: page, title: title, quotes: DrawnFilmWords.quotes(from: trip))
+                MacDrawnFilmSheet(page: page, title: title, quotes: DrawnFilmWords.quotes(from: trip, isShared: DrawnFilmWorkshop.isCertainlyShared(trip.id, sharing: SharingController.current)))
             }
         }
     }
@@ -165,12 +165,25 @@ struct MacDrawnFilmSheet: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("drawnFilm.resume")
         }
+        DrawnFilmSaving(page: page) {
+            Button(String(localized: "Stop")) { page.stopSaving() }
+                .accessibilityIdentifier("drawnFilm.stopSaving")
+        }
         if screen.canSave {
-            Button(DrawnFilmWords.save(page.saving)) { page.save(title: title) }
-                .buttonStyle(.borderedProminent)
-                .disabled(page.isSaving)
-                .background { MacDrawnFilmAnchor(box: saveAnchor) }
-                .accessibilityIdentifier("drawnFilm.save")
+            // While saving these are words, not a disabled button, which is
+            // too pale to read. The stack keeps the share menu's anchor.
+            HStack {
+                if page.isSaving {
+                    Text(DrawnFilmWords.save(page.saving))
+                        .foregroundStyle(Paper.muted)
+                        .accessibilityIdentifier("drawnFilm.save")
+                } else {
+                    Button(DrawnFilmWords.save(page.saving)) { page.save(title: title) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("drawnFilm.save")
+                }
+            }
+            .background { MacDrawnFilmAnchor(box: saveAnchor) }
         }
     }
 

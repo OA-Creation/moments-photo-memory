@@ -40,6 +40,28 @@ final class DrawnFilmStageTests: XCTestCase {
         XCTAssertNil(checked.fault)
     }
 
+    /// The stills the AI looks at: an empty print where a photo belongs, also
+    /// when the page does hold the photo.
+    func testTheStillsForTheAIHoldNoPhoto() async throws {
+        let space: CGColorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context: CGContext = try XCTUnwrap(CGContext(
+            data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+        let red: Data = try XCTUnwrap(ChapterCoverLooks.jpeg(try XCTUnwrap(context.makeImage()), maximumPixels: 400))
+        let shot = DrawnFilmStage.Shot(id: "s01", start: 0, end: 2, code: fine + "photo('p1', 480, 270, 500);")
+        func still(_ jpeg: Data?, blanks: Bool) async throws -> Data {
+            try await stage.show(cast: "", shots: [shot], pictures: [DrawnFilmStage.Picture(id: "p1", jpeg: jpeg)])
+            return try await stage.still(shot: "s01", at: 1, width: 640, style: "flat", blanks: blanks)
+        }
+        let empty: Data = try await still(nil, blanks: true)
+        let blanked: Data = try await still(red, blanks: true)
+        let shown: Data = try await still(red, blanks: false)
+        XCTAssertEqual(blanked, empty)
+        XCTAssertNotEqual(shown, empty, "the photo is there otherwise")
+    }
+
     // MARK: - Network
 
     /// Ways out, each knocking on a port of its own. https, because the
@@ -163,6 +185,86 @@ final class DrawnFilmStageTests: XCTestCase {
         try await Task.sleep(for: .seconds(3))
         let ended = try await web.callAsyncJavaScript("return [...open].filter(([, shot]) => shot.broken?.code === 'hung').map(([id]) => id).join()", arguments: [:], in: nil, contentWorld: .page)
         XCTAssertEqual(ended as? String, "s01")
+    }
+
+    /// Shapes drawn by hand are kept and used again: a frame looks the same
+    /// whether or not others came before it. A page too slow for the shake and
+    /// the paper leaves them out while it plays, never in a saved picture.
+    func testTheHandDrawnLookIsTheSameEveryTime() async throws {
+        let code = "sky('#88bbee', '#ffffff'); circ(200 + u * 500, 270, 60 + u * 40, '#d13f34'); line(g => { g.moveTo(100, 400); g.lineTo(800, 300 + u * 90); }, '#335577', 12);"
+        try await show([code])
+        let first: Data = try await stage.still(shot: "s01", at: 0.5, width: 960, style: "flat")
+        for step in 1..<20 { _ = try await stage.still(shot: "s01", at: Double(step) / 10, width: 960, style: "flat") }
+        let web = try XCTUnwrap(stage.webView)
+        let script = "const seen = []; for (const gap of [16, 40, 40]) { for (let i = 0; i < 45; i++) keepUp(gap); seen.push(less); } return seen.join()"
+        let left = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(left as? String, "0,1,2")
+        let again: Data = try await stage.still(shot: "s01", at: 0.5, width: 960, style: "flat")
+        XCTAssertEqual(first, again)
+        let later: Data = try await stage.still(shot: "s01", at: 0.7, width: 960, style: "flat")
+        XCTAssertNotEqual(first, later)
+    }
+
+    /// Code may ask for paths of any length and squeeze what it draws: neither
+    /// may cost more and more, nor pull a shape apart.
+    func testTheHandDrawnLookStaysWithinItsLimits() async throws {
+        try await show([
+            "paint(g => { for (let i = 0; i < 19000; i++) g.lineTo(i % 2 * 4000, i % 540); }, '#ffffff');",
+            "paint(g => { for (let i = 0; i < 19000; i++) g.rect(-960, i * .01 + t, 2880, 5); }, '#ffffff', { flat: 1 });",
+        ])
+        let zigzag: Data = try await stage.still(shot: "s01", at: 1, width: 960, style: "flat")
+        XCTAssertFalse(zigzag.isEmpty)
+        for step in 0..<8 { _ = try await stage.still(shot: "s02", at: 2 + Double(step) / 8, width: 960, style: "flat") }
+        let web = try XCTUnwrap(stage.webView)
+        // What is kept stays small, and no point strays further than the table says, however the shape is squeezed.
+        let script = """
+        const kept = [...fresh.values(), ...stale.values()], numbers = kept.reduce((sum, k) => sum + k.steps.length, 0);
+        let far = 0, at = 0; const to = { moveTo() { at = 0; }, lineTo(x, y) { at++; far = Math.max(far, Math.abs(y - 50) * 1, Math.abs(x - at * 9 / .1) * .1); }, closePath() { } };
+        for (const way of drifts()) { const by = new Hand(to, way, [.1, 1], () => { }); by.moveTo(0, 50); by.lineTo(9000, 50); }
+        return [numbers <= 2 * FULL, far > .5 && far <= HAND.edge + HAND.shake].join()
+        """
+        let limits = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(limits as? String, "true,true")
+    }
+
+    /// A path may move itself, a sky may be see-through and stripes are no sky:
+    /// each pair is one picture written in two ways.
+    func testTheHandDrawnLookDrawsWhatTheCodeSays() async throws {
+        let busy = "for (let k = 0; k < 15; k++) paint(g => { for (let i = 0; i < 31; i++) g.lineTo(i % 2 * 4000, i * 9); }, '#ffffff', { flat: 1 });"
+        let moved = "paint(g => { g.translate(100, 0); g.arc(200, 270, 60, 0, 7); }, '#d13f34'); line(g => { g.translate(100, 0); g.moveTo(400, 200); g.lineTo(600, 200); }, '#335577', 12);"
+        let plain = "paint(g => { g.arc(300, 270, 60, 0, 7); }, '#d13f34'); line(g => { g.moveTo(500, 200); g.lineTo(700, 200); }, '#335577', 12);"
+        let bands = "for (let i = 0; i < 18; i++) rect(-960, i * 30 - 1, 2880, 32, i < 9 ? '#88bbee' : '#ffffff', { flat: 1 });"
+        let stripes = "for (let i = 0; i < 6; i++) rect(0, i * 90, 960, 90, i % 2 ? '#ffffff' : '#d13f34', { flat: 1 });"
+        let clipped = "clip(g => { g.translate(480, 270); g.rect(-100, -100, 200, 200); }, () => rect(-40, -40, 80, 80, '#d13f34', { flat: 1 }));"
+        let unclipped = "rect(440, 230, 80, 80, '#d13f34', { flat: 1 });"
+        try await show([moved, plain, busy + moved, busy + plain, "G.globalAlpha = .5; " + bands, "G.globalAlpha = .5; " + bands.replacingOccurrences(of: "2880", with: "2881"), stripes, clipped, unclipped])
+        func picture(_ shot: Int, _ width: Int) async throws -> Data {
+            try await stage.still(shot: "s0\(shot)", at: Double(shot) * 2 - 1, width: width, style: "flat")
+        }
+        let small = try await [picture(1, 320), picture(2, 320)]
+        XCTAssertEqual(small[0], small[1])
+        let crowded = try await [picture(3, 960), picture(4, 960)]
+        XCTAssertEqual(crowded[0], crowded[1])
+        let faint = try await [picture(5, 960), picture(6, 960)]
+        XCTAssertEqual(faint[0], faint[1])
+        // What a clip's path moves stays moved for what is drawn within, in every style.
+        for style in ["pixel", "chalk", "paper"] {
+            let within = try await stage.still(shot: "s08", at: 15, width: 960, style: style)
+            let without = try await stage.still(shot: "s09", at: 15, width: 960, style: style)
+            XCTAssertEqual(within, without, style)
+        }
+        // Just above and below the line between two stripes: still one colour and the other.
+        let web = try XCTUnwrap(stage.webView)
+        let script = """
+        const c = document.createElement('canvas'); c.width = 960; c.height = 540; draw(c, await at('s07', 13), 13, 'flat', true, 2);
+        const green = y => c.getContext('2d').getImageData(480, y, 1, 1).data[1];
+        const stripes = green(80) < 120 && green(100) > 230;
+        const steps = await at('s08', 15); draw(c, steps, 15, 'flat', true, 2); const large = green(270) < 120;
+        c.width = 320; c.height = 180; draw(c, steps, 15, 'flat', true, 2);
+        return stripes && large && c.getContext('2d').getImageData(160, 90, 1, 1).data[1] < 120;
+        """
+        let clear = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page)
+        XCTAssertEqual(clear as? Bool, true)
     }
 
     /// The player goes on asking for frames while a mended shot is being loaded.

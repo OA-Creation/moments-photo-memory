@@ -20,6 +20,8 @@ enum DrawnFilmLook {
     ## 要什么
     - 总长 20 到 26 秒，6 到 9 段。横屏 960 x 540。
     - 流动：下一段要从上一段的画面里长出来。东西变成东西（形状相近的两样互相变），或者镜头跟着一样东西走进下一个地方。不许黑场、淡入淡出、整屏推移、硬切。每部最少有三处「变形」式的转场，要让人看得懂是什么变成了什么。
+    - 每段有自己的取景：人在哪里、手上在做什么、镜头远近，和上一段比至少变一样。不要让两个人从头到尾站在同一个位置，只换小东西和字。
+    - 他们手上做的事要一眼看得见：东西画在手边，画得够大，手真的碰到它。屋里做的事，桌子挡在人的前面，东西放在桌上，不要掉在地上。
     - 接缝：前一段最后一刻的画面，和后一段第一刻的画面，必须几乎一样。把两段都要画的东西写成 cast 里的函数，两段用同样的参数调用。
     - 节奏：有动有停。一个动作做完，停半秒到一秒，让人看清表情，再开始下一个。停的时候人还在呼吸、眨眼，头发和衣角慢慢静下来，不是冻住。镜头也一样：跟着人走，到了就停，不要从头到尾一直滑。每 2 到 3 秒有一样新东西就够。
     - 动作要流畅，每一刻都连着变，不要做成一格一格地跳。
@@ -29,7 +31,7 @@ enum DrawnFilmLook {
       - 动作靠关节和重心：身子绕臀部转，手臂绕肩和肘，腿绕髋和膝。跳起落地就屈膝、停住。摔倒是臀部先着地，身子再倒，手撑住，再起来。
       - 幅度要看得见，但不夸张（身高 224 的人，跟着人的缩放变）：跑步大腿前后 0.67 弧度、手臂 0.77、身子起伏 6；跳起头上下 7 到 15；举手手升高约 80，手肘弯着朝上，两臂不平举；摔倒身子倒 1.0 弧度，头落下约 100；站着只有呼吸，前后不到 0.01 弧度。走多远照故事需要。
       - 快慢：摔下去约 0.09 秒，躺住约 0.1 秒，起来约 0.13 秒，重要的一次多停一会儿；举手 0.3 到 0.4 秒；起步和停步慢慢过渡，不要突然换姿势。
-    - 内容来自他们写的话。不要编没写过的事，也不要把照片和话连起来编情节。画面上的字用原话（可以截短，不改字），一次最多一句，每句停留最少 1.6 秒，不挡脸，不压在花的背景上，字号 34 以上，离边 40 以上。
+    - 内容来自他们写的话。不要编没写过的事，也不要把照片和话连起来编情节。画面上的字用原话（可以截短，不改字），哪句话说的是哪件事，就配那件事的画面，一次最多一句，每句停留最少 1.6 秒，不挡脸，不压在花的背景上，字号 34 以上，离边 40 以上。
     - 片名和日期要出现。最后让最少 3 张真照片出现（不够 3 张就全部用上），也要从画面里长出来，看清楚最少 2 秒。中间也可以用照片。
     - 这一部的照片这样出场：{照片办法}。不要「照片在上面排一排、人坐在下面」的结尾。
     - 两个主角是卡通人物，每段长得一样，按照片里的特征画（发型、眼镜、衣服颜色）。圆润可爱靠五官和轮廓：头连头发约占身高 36%；眼睛是小黑椭圆加一点高光，脸颊有一点红，手脚用粗圆线，不画手指。角色在画面里要够大，主要镜头身高 200 以上。
@@ -42,7 +44,7 @@ enum DrawnFilmLook {
     /// nothing is squashed. The AI copies them and changes hair, clothes and colours.
     static let figure = """
     ## 人物照这个画
-    两个主角把下面的代码抄进 cast。骨架、比例和关节不要改，只按照片换颜色、发型、眼镜、围巾和衣服；头和外套的轮廓写死，不要让风改它们的宽高。常量名别和自己的重复。要新姿势就给 arms、legs、tilt、down、knee 别的值，或者照同样的办法加参数。
+    两个主角把下面的代码抄进 cast。骨架、比例和关节不要改，只按照片换颜色、发型、眼镜、围巾和衣服。示范里的眼镜、长发和围巾只是例子：照片里没有的，把从「可去掉」到「去到这里」的那几行删掉；照片里有的（马尾、帽子、胡子、围裙）照着加上。外套那一笔就是身子，一定留着，换成照片里的衣服时只改颜色、门襟和扣子；头和外套的轮廓写死，不要让风改它们的宽高。常量名别和自己的重复。要新姿势就给 arms、legs、tilt、down、knee 别的值，或者照同样的办法加参数。
 
     ```
     const A = { id: 'A', hair: '#26242c', coat: '#2c4a78', dark: '#213a60', leg: '#3b3f4c', boot: '#24252e', hand: '#f3c9a6' };
@@ -71,11 +73,16 @@ enum DrawnFilmLook {
       };
       const head = f => at(0, -72, HEAD, -lean * lerp(.6, .1, down) + (p.nod || 0), f), hh = -43;
       at(x, y, s, 0, () => {
-        upper(() => { if (!isA) head(() => paint(g => {
-          const q = (wind * 30 + slow * 3 - 18 * d * go) * AMT;
-          g.moveTo(-45, hh - 6); g.quadraticCurveTo(-46, hh - 48, 0, hh - 49); g.quadraticCurveTo(46, hh - 48, 45, hh - 6);
-          g.quadraticCurveTo(50 + q * .3, hh + 34, 38 + q, hh + 72); g.quadraticCurveTo(q, hh + 82, -38 + q, hh + 72); g.quadraticCurveTo(-50 + q * .3, hh + 34, -45, hh - 6); g.closePath();
-        }, w.hair)); arm(0); });
+        upper(() => {
+          // 可去掉：B 的长发
+          if (!isA) head(() => paint(g => {
+            const q = (wind * 30 + slow * 3 - 18 * d * go) * AMT;
+            g.moveTo(-45, hh - 6); g.quadraticCurveTo(-46, hh - 48, 0, hh - 49); g.quadraticCurveTo(46, hh - 48, 45, hh - 6);
+            g.quadraticCurveTo(50 + q * .3, hh + 34, 38 + q, hh + 72); g.quadraticCurveTo(q, hh + 82, -38 + q, hh + 72); g.quadraticCurveTo(-50 + q * .3, hh + 34, -45, hh - 6); g.closePath();
+          }, w.hair));
+          // 去到这里
+          arm(0);
+        });
         [-1, 1].forEach(k => {
           const a = lerp(lerp(k * .05, Math.sin(run) * k * .95 * AMT, go) + knee, legs[k < 0 ? 0 : 1][0], down), b = lerp(Math.max(0, Math.cos(run) * k) * 1.3 * AMT * go + knee * 2, legs[k < 0 ? 0 : 1][1], down);
           const h = [k * 11 * lerp(1, .5, down), hipY], K = [h[0] + 30 * d * Math.sin(a), h[1] + 30 * Math.cos(a)], L = [K[0] + 29 * d * Math.sin(a - b), Math.min(-5, K[1] + 29 * Math.cos(a - b))];
@@ -99,16 +106,20 @@ enum DrawnFilmLook {
             if (isA) {
               paint(g => { g.moveTo(-43, hh - 2); g.quadraticCurveTo(-46, hh - 50, 0, hh - 50); g.quadraticCurveTo(46, hh - 50, 43, hh - 2);
                 g.lineTo(34, hh - 20); g.lineTo(fx + 16, hh - 13); g.lineTo(fx + 5, hh - 22); g.lineTo(fx - 9, hh - 13); g.lineTo(fx - 18, hh - 21); g.lineTo(-35, hh - 17); g.closePath(); }, w.hair, F);
+              // 可去掉：A 的眼镜
               [-15, 15].forEach(k => line(g => g.arc(fx + k, ey, 12.5, 0, 7), '#4a4f5e', 3));
               line(g => { g.moveTo(fx - 3, ey); g.lineTo(fx + 3, ey); }, '#4a4f5e', 3);
+              // 去到这里
             } else paint(g => { g.moveTo(-44, hh + 8); g.quadraticCurveTo(-48, hh - 49, 0, hh - 49); g.quadraticCurveTo(48, hh - 49, 44, hh + 8);
               g.quadraticCurveTo(36, hh - 12, fx + 8, hh - 27); g.quadraticCurveTo(fx - 10, hh - 10, -36, hh - 8); g.closePath(); }, w.hair, F);
           });
+          // 可去掉：B 的围巾
           if (!isA) {
             const q = (wind * 60 - 58 * d * go) * AMT + 7, z = slow * 6 * AMT;
             paint(g => { g.moveTo(-8, -76); g.lineTo(10, -76); g.quadraticCurveTo(q * .5 + 8, -54 + z, q + 9, -24 - Math.abs(q) * .6 - z); g.lineTo(q - 9, -20 - Math.abs(q) * .45 - z); g.quadraticCurveTo(q * .4 - 8, -44 + z, -8, -76); g.closePath(); }, '#b8332b');
             rr(-27, -85, 54, 20, 10, RED);
           }
+          // 去到这里
           arm(1);
         });
       });

@@ -21,12 +21,13 @@ final class ChapterSlideshowUITests: PhoneUITestCase {
 
         entryButton.tap()
 
-        _ = expect("slideshow.root", "tapping Slideshow did not open the portrait slideshow")
+        // Pause before looking at anything else: the controls hide after 3 seconds
+        // without a touch, and each element looked up first takes about one of them.
         let playPause = expect("slideshow.playPause", "play/pause button did not appear")
-        // Pause right away so auto-advance and idle auto-hide cannot race with control checks.
         playPause.tap()
         settle(0.25)
 
+        _ = expect("slideshow.root", "tapping Slideshow did not open the portrait slideshow")
         _ = expect("slideshow.header", "slideshow top header did not appear")
         let stage = expect("slideshow.stage", "slideshow photo stage did not appear")
         _ = expect("slideshow.controls", "slideshow bottom glass controls did not appear")
@@ -62,8 +63,8 @@ final class ChapterSlideshowUITests: PhoneUITestCase {
 
         // Tap the accessible immersive hint button itself to restore controls, pause, then swipe left to end page.
         hint.tap()
-        _ = expect("slideshow.controls", "tapping immersive hint did not bring controls back")
         expect("slideshow.playPause", "play/pause missing after restoring controls").tap()
+        _ = expect("slideshow.controls", "tapping immersive hint did not bring controls back")
         settle(0.2)
 
         for _ in 0..<25 {
@@ -80,8 +81,8 @@ final class ChapterSlideshowUITests: PhoneUITestCase {
 
         // Replay returns to slide 1, then pause and close back to the chapter cover.
         replayButton.tap()
-        _ = expect("slideshow.stage", "tapping Play Again did not restart playback")
         expect("slideshow.playPause", "play/pause did not appear after replay").tap()
+        _ = expect("slideshow.stage", "tapping Play Again did not restart playback")
         expect("slideshow.close", "Close button did not appear").tap()
         XCTAssertTrue(
             app.descendants(matching: .any).matching(identifier: "slideshow.root").firstMatch.waitForNonExistence(timeout: timeout),
