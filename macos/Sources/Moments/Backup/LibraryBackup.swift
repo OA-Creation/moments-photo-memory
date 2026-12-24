@@ -504,10 +504,16 @@ enum LibraryBackup {
                 previous = LibraryDecisionKeys.snapshot(defaults)
                 LibraryDecisionKeys.apply(values, to: defaults, keys: keys)
             }
+            // The photos in the backup's Recently Deleted get their 30 days
+            // from now. Noted before the swap too, so a crash in between
+            // never opens the restored library without it.
+            let restoredBefore: Date? = RecentlyDeleted.libraryRestoredAt(defaults)
+            defaults.set(now, forKey: RecentlyDeleted.libraryRestoredAtKey)
             do {
                 try swapIn(staging: staging, location: location)
             } catch {
                 if let previous { LibraryDecisionKeys.apply(previous, to: defaults, keys: keys) }
+                defaults.set(restoredBefore, forKey: RecentlyDeleted.libraryRestoredAtKey)
                 throw error
             }
             // A new Mac has no correction log yet; an existing one keeps its
