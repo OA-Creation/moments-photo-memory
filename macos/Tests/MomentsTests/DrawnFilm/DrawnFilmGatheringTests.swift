@@ -125,6 +125,18 @@ final class DrawnFilmGatheringTests: XCTestCase {
         let session = TripEdits.Session(context: context, defaults: defaults)
         let made: Trip = TripEdits.create(named: " Typed three ", start: .now, end: .now, session: session, locked: []).trip
         XCTAssertEqual(TypedChapterNameStore.names(defaults: defaults).own(made.overrideName, for: made.id), "Typed three")
+        let found: Trip = TripEdits.create(named: "APP-NAME", isTyped: false, start: .now, end: .now, session: session, locked: []).trip
+        XCTAssertEqual(found.overrideName, "APP-NAME")
+        XCTAssertNil(TypedChapterNameStore.names(defaults: defaults).own(found.overrideName, for: found.id), "the app chose it")
+    }
+
+    /// A rename field opened on the partner's name and left as it was saves
+    /// nothing, also when a sync brought another name meanwhile.
+    func testAFieldLeftAsItWasIsNotTyping() {
+        XCTAssertFalse(TripRenaming.isTyped("PARTNER-NAME", filled: "PARTNER-NAME"))
+        XCTAssertFalse(TripRenaming.isTyped(" PARTNER-NAME ", filled: "PARTNER-NAME"))
+        XCTAssertTrue(TripRenaming.isTyped("Typed", filled: "PARTNER-NAME"))
+        XCTAssertTrue(TripRenaming.isTyped("", filled: "PARTNER-NAME"), "taking the name away")
     }
 
     func testANameTheAppMadeStaysHome() throws {

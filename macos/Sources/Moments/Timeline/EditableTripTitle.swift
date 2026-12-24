@@ -16,6 +16,8 @@ struct EditableTripTitle: View {
     var onClick: (() -> Void)? = nil
     @State private var isEditing = false
     @State private var draft = ""
+    /// What the field held when it opened.
+    @State private var filled = ""
     @State private var refusalMessage: String?
     @FocusState private var isFocused: Bool
 
@@ -49,6 +51,7 @@ struct EditableTripTitle: View {
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) {
                         draft = title
+                        filled = title
                         isEditing = true
                     }
                     .onTapGesture(count: 1) { onClick?() }
@@ -56,6 +59,7 @@ struct EditableTripTitle: View {
                     .accessibilityIdentifier("trip.title.\(tripID)")
                     .accessibilityAction(named: Text(String(localized: "Rename"))) {
                         draft = title
+                        filled = title
                         isEditing = true
                     }
             }
@@ -78,7 +82,7 @@ struct EditableTripTitle: View {
         guard isEditing else { return }
         isEditing = false
         let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard value != title else { return }
+        guard value != title, TripRenaming.isTyped(draft, filled: filled) else { return }
         let id = tripID
         guard let trip = try? modelContext.fetch(FetchDescriptor<Trip>(predicate: #Predicate { $0.id == id })).first else { return }
         if !TripRenaming.rename(trip, to: value, context: modelContext, sharing: sharing) {
@@ -88,6 +92,13 @@ struct EditableTripTitle: View {
 }
 
 enum TripRenaming {
+    /// Whether the person changed what the field held when it opened. Left as
+    /// it was, it is not theirs to save: a sync may have brought another name
+    /// meanwhile, and the old one may be the partner's.
+    static func isTyped(_ draft: String, filled: String) -> Bool {
+        draft.trimmingCharacters(in: .whitespacesAndNewlines) != filled.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// An empty name goes back to the trip's default name.
     /// Returns `false` and leaves `Trip` untouched when a partner tries to
     /// rename a received shared chapter before sync can save her private name.
