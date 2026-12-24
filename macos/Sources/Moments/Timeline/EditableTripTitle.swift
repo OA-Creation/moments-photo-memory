@@ -93,7 +93,7 @@ enum TripRenaming {
     /// rename a received shared chapter before sync can save her private name.
     @MainActor
     @discardableResult
-    static func rename(_ trip: Trip, to name: String, context: ModelContext, sharing: SharingController? = nil) -> Bool {
+    static func rename(_ trip: Trip, to name: String, context: ModelContext, sharing: SharingController? = nil, defaults: any DecisionStore = TripAssignmentLocks.store) -> Bool {
         let activeSharing = sharing ?? SharingController.current
         if let activeSharing, activeSharing.canSetPrivateChapterName(for: trip.id) {
             _ = activeSharing.setPrivateChapterName(name, for: trip.id, realName: trip.effectiveName)
@@ -109,6 +109,7 @@ enum TripRenaming {
         let log = TripCorrectionSnapshotBuilder(context: context)
         let before = [log.trip(trip)]
         trip.overrideName = override
+        TypedChapterNameStore.note(override, for: trip.id, defaults: defaults)
         trip.updatedAt = .now
         if override != nil { trip.updatedBy = MomentsAccount.localID }
         context.saveOrReport()

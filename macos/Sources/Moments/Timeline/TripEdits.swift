@@ -625,7 +625,10 @@ enum TripEdits {
             updatedBy: MomentsAccount.localID
         )
         let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !typed.isEmpty { trip.overrideName = typed }
+        if !typed.isEmpty {
+            trip.overrideName = typed
+            TypedChapterNameStore.note(typed, for: trip.id, defaults: session.defaults)
+        }
         session.context.insert(trip)
         session.created(trip)
         // The dates this trip takes are part of `create`, not a second entry.

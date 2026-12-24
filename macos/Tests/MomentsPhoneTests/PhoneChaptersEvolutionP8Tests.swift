@@ -316,6 +316,7 @@ final class PhoneChaptersEvolutionP8Tests: XCTestCase {
 
         // Rename chapter updates Trip.overrideName and immediately reflects on ChapterShelf cards.
         XCTAssertTrue(shelf.renameChapter(id: trip.id, to: "Autumn in Kyoto"))
+        XCTAssertEqual(TypedChapterNameStore.names(defaults: suite).own("Autumn in Kyoto", for: trip.id), "Autumn in Kyoto")
         XCTAssertEqual(shelf.cards.first(where: { $0.id == trip.id })?.name, "Autumn in Kyoto")
         XCTAssertEqual(trip.overrideName, "Autumn in Kyoto")
 

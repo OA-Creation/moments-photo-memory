@@ -74,6 +74,59 @@ final class DrawnFilmGatheringTests: XCTestCase {
         XCTAssertTrue(try json(library, shared: false).contains("Typed here"))
     }
 
+    /// The partner named the chapter, and this person's own edit then signed
+    /// all of it. Sharing has ended.
+    func testThePartnersNameStaysHomeAfterOnesOwnEditSignedTheChapter() throws {
+        let library = try library()
+        let context: ModelContext = library.container.mainContext
+        let trip: Trip = try XCTUnwrap(context.fetch(FetchDescriptor<Trip>()).first { $0.id == self.tripID })
+        trip.overrideName = "PARTNER-NAME"
+        trip.updatedBy = "partner"
+        let later: Date = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2000, month: 3, day: 5, hour: 12)))
+        context.insert(MediaItem(id: "own-later", captureDate: later, width: 1200, height: 800, title: "later.jpg", localDayKey: "2000-03-05"))
+        try context.save()
+        // `ShareExtensionInbox` and `DailyPromotionService` sign it the same way.
+        let defaults: UserDefaults = try XCTUnwrap(temporaryDefaults("typed-names-\(UUID().uuidString)"))
+        TripEdits.add(["own-later"], to: trip, session: TripEdits.Session(context: context, defaults: defaults))
+        XCTAssertEqual(trip.updatedBy, MomentsAccount.localID, "the edit signs the whole chapter")
+        XCTAssertFalse(try json(library, shared: false).contains("PARTNER-NAME"))
+        XCTAssertTrue(try json(library, shared: true).contains("PARTNER-NAME"))
+        // Confirming the name is not typing it.
+        XCTAssertTrue(TripRenaming.rename(trip, to: "PARTNER-NAME", context: context))
+        XCTAssertFalse(try json(library, shared: false).contains("PARTNER-NAME"))
+    }
+
+    /// Each way to name a chapter keeps the name as typed here, until the
+    /// partner's own name arrives through sync.
+    func testANameTypedHereGoesUntilThePartnerRenamesTheChapter() throws {
+        let library = try library()
+        let context: ModelContext = library.container.mainContext
+        let trip: Trip = try XCTUnwrap(context.fetch(FetchDescriptor<Trip>()).first { $0.id == self.tripID })
+        let defaults: UserDefaults = try XCTUnwrap(temporaryDefaults("typed-names-\(UUID().uuidString)"))
+        func sent() throws -> String {
+            try context.save()
+            let chapter = try DrawnFilmGathering.chapter(
+                library.trip, isShared: false, container: library.container, relations: PersonRelations(),
+                knownPlaces: KnownPlaceBook(), typedNames: TypedChapterNameStore.names(defaults: defaults)
+            )
+            return try DrawnFilmPacket.make(chapter.source).json()
+        }
+        XCTAssertTrue(TripRenaming.rename(trip, to: "Typed one", context: context, defaults: defaults))
+        XCTAssertTrue(try sent().contains("Typed one"))
+        XCTAssertTrue(PhotoInfoEditing.renameTrip(trip, to: "Typed two", defaults: defaults))
+        XCTAssertTrue(try sent().contains("Typed two"))
+        trip.overrideName = "PARTNER-NAME"
+        XCTAssertFalse(try sent().contains("PARTNER-NAME"))
+        trip.overrideName = "Typed two"
+        XCTAssertTrue(try sent().contains("Typed two"), "an Undo that puts the name back")
+        defaults.set("not names", forKey: TypedChapterNameStore.defaultsKey)
+        XCTAssertFalse(try sent().contains("Typed two"), "nothing readable is nothing known")
+
+        let session = TripEdits.Session(context: context, defaults: defaults)
+        let made: Trip = TripEdits.create(named: " Typed three ", start: .now, end: .now, session: session, locked: []).trip
+        XCTAssertEqual(TypedChapterNameStore.names(defaults: defaults).own(made.overrideName, for: made.id), "Typed three")
+    }
+
     func testANameTheAppMadeStaysHome() throws {
         // The spot the person named, with its day, as `EventSuggestions` names an event.
         let library = try library { context, _ in

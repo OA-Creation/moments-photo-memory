@@ -108,7 +108,7 @@ enum PhotoInfoEditing {
     /// For a partner's received shared chapter, updates only her private name,
     /// or fails closed (returning `false`) if she cannot set a private name yet.
     @discardableResult
-    static func renameTrip(_ trip: Trip, to name: String, now: Date = .now, sharing: SharingController? = nil) -> Bool {
+    static func renameTrip(_ trip: Trip, to name: String, now: Date = .now, sharing: SharingController? = nil, defaults: any DecisionStore = TripAssignmentLocks.store) -> Bool {
         let activeSharing = sharing ?? SharingController.current
         if let activeSharing, activeSharing.canSetPrivateChapterName(for: trip.id) {
             _ = activeSharing.setPrivateChapterName(name, for: trip.id, realName: trip.effectiveName, now: now)
@@ -125,6 +125,7 @@ enum PhotoInfoEditing {
         }
         let before: [TripCorrectionSnapshot] = log.map { (builder: TripCorrectionSnapshotBuilder) -> [TripCorrectionSnapshot] in [builder.trip(trip)] } ?? []
         trip.overrideName = override
+        TypedChapterNameStore.note(override, for: trip.id, defaults: defaults)
         trip.updatedAt = now
         trip.updatedBy = MomentsAccount.localID
         let after: [TripCorrectionSnapshot] = log.map { (builder: TripCorrectionSnapshotBuilder) -> [TripCorrectionSnapshot] in [builder.trip(trip)] } ?? []

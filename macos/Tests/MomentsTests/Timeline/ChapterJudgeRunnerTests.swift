@@ -124,6 +124,33 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         XCTAssertTrue(ChapterJudgeMisses.isEnabled(in: defaults), "Set on, it is off")
     }
 
+    /// Neither as the chapter's own name nor among the earlier decisions,
+    /// whoever changed the chapter last.
+    func testOnlyANameThePersonTypedGoesToTheModel() async throws {
+        let trips = try chapters(3)
+        trips[0].overrideName = "PARTNER-DECIDED"
+        trips[1].overrideName = "PARTNER-NAME"
+        for trip in trips { trip.updatedBy = MomentsAccount.localID }
+        let context: ModelContext = try XCTUnwrap(container?.mainContext)
+        XCTAssertTrue(TripRenaming.rename(trips[2], to: "Typed here", context: context, defaults: defaults))
+        let decided: SegmentEvidence = try XCTUnwrap(ChapterJudgeEvidence.evidence(of: trips[0], places: KnownPlaceBook(), found: []))
+        ChapterJudgeStore.change(defaults: defaults) { (book: inout ChapterJudgeBook) in
+            _ = book.decide(.trip, for: trips[0].id, title: trips[0].effectiveName, evidence: decided, now: self.clock)
+        }
+        var asked: [String] = []
+        let answer = self.answer
+        reply = { (prompt: JudgePrompt) throws -> String in
+            asked.append(prompt.user)
+            return answer
+        }
+        await pass(runner(asksAgain: true), trips)
+        let sent: String = asked.joined(separator: "\n")
+        XCTAssertEqual(asked.count, 2)
+        XCTAssertTrue(sent.contains("Their earlier decisions"), sent)
+        XCTAssertTrue(sent.contains("Title they gave it: Typed here"), sent)
+        XCTAssertFalse(sent.contains("PARTNER"), sent)
+    }
+
     func testAWrongKeyCostsOneRequestAndTheChaptersAreAskedAgainOnceTheSetupWorks() async throws {
         let trips = try chapters()
         let ids: [String] = trips.map(\.id)
