@@ -413,9 +413,9 @@ final class SettingsUITests: PhoneUITestCase {
         XCTAssertFalse(inviteBefore.isEnabled, "Invite button must be disabled before selecting any chapter")
 
         let rowC = scrollToTopAndExpect("sharing.not-shared.chapter.journeyC", listIdentifier: "settings.sharing.page")
-        rowC.tap()
+        choose(rowC)
         let rowB = scrollToElement("sharing.not-shared.chapter.journeyB", message: "journeyB chapter row is missing", listIdentifier: "settings.sharing.page")
-        rowB.tap()
+        choose(rowB)
 
         let inviteAfter = scrollToElement("sharing.invite", message: "Invite button missing after selecting chapters", listIdentifier: "settings.sharing.page")
         XCTAssertTrue(inviteAfter.isEnabled, "Invite button must enable after selecting 2 chapters")
@@ -518,8 +518,8 @@ final class SettingsUITests: PhoneUITestCase {
         XCTAssertTrue(expect("sharing.chapter.journeyB", "journeyB disappeared after resend").exists)
     }
 
-    /// Taps a chapter in the picker once the list stands still, and checks
-    /// that this chapter is the one now chosen.
+    /// Taps a chapter in a list of chapters to share once the list stands
+    /// still, and checks that this chapter is the one now chosen.
     private func choose(_ row: XCUIElement) {
         waitUntilStill(row)
         XCTAssertEqual(row.value as? String, "unselected", "\(row.identifier) was chosen before the tap")
