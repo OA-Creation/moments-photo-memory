@@ -25,11 +25,18 @@ final class DrawnFilmMakerTests: XCTestCase {
     private static func shot(_ index: Int, _ code: String) -> String { "//# shot {\"name\":\"S\",\"start\":\(index * 3),\"end\":\(index * 3 + 3)}\n\(code)\n" }
     private static let film = "//# film {\"title\":\"Snow\"}\n//# cast\nconst RED = 1;\n" + shot(0, "a();") + shot(1, "b();")
 
-    private func maker(_ service: FakeAI) -> DrawnFilmMaker {
+    /// - Parameter holds: while true, a request is sent and never answered.
+    private func maker(_ service: FakeAI, holds: @escaping @Sendable () -> Bool = { false }) -> DrawnFilmMaker {
         let clock = Clock()
+        var tools = service.tools
+        let ask = tools.ask
+        tools.ask = { request, used, text in
+            if holds() { try await Task.sleep(for: .seconds(60)) }
+            return try await ask(request, used, text)
+        }
         return DrawnFilmMaker(shelf: shelf, app: DrawnFilmMaker.App(
             endpoint: { [unowned self] in self.endpoint }, packet: { _ in try? await service.tools.gather(nil).packet },
-            tools: { _, _ in service.tools }, ended: { [unowned self] in self.ended.append($1.phase) }, defaults: UserDefaults(suiteName: suite)!
+            tools: { [tools] _, _ in tools }, ended: { [unowned self] in self.ended.append($1.phase) }, defaults: UserDefaults(suiteName: suite)!
         ), now: { clock.tick() })
     }
 
@@ -175,6 +182,60 @@ final class DrawnFilmMakerTests: XCTestCase {
         XCTAssertEqual(service.requests.count, 6, "there is nothing left to go on with")
     }
 
+    // MARK: Leaving the app and coming back
+
+    func testOnlyWhatWasBeingDrawnGoesOnByItself() async throws {
+        let isHeld = Flag()
+        let broken = Self.film.replacingOccurrences(of: "b();", with: "broken();")
+        let service = FakeAI([.text(broken), .text("可以。"), .text("可以。"), .text("可以。"), .text(Self.shot(1, "good();")), .text(Self.shot(0, "red();"))])
+        let first = maker(service) { isHeld.isSet }
+        first.start(trip)
+        try await settle(first)
+        XCTAssertFalse(first.comeBack(trip), "nothing was going on")
+
+        isHeld.set(true)
+        first.revise(trip, saying: "红一点")
+        first.interrupt()
+        try await settle(first)
+        XCTAssertEqual(first.status(for: trip).phase, .stopped(.interrupted))
+        isHeld.set(false)
+        let asked: Int = service.requests.count
+
+        // Opened anew, with the change left halfway: another tap is no leave to go on with it.
+        let second = maker(service) { isHeld.isSet }
+        XCTAssertFalse(second.comeBack(trip))
+        second.redraw(trip, part: "s02")
+        try await settle(second)
+        XCTAssertEqual(second.status(for: trip).phase, .stopped(.interrupted))
+        XCTAssertFalse(second.comeBack(trip))
+        endpoint = nil
+        second.revise(trip, saying: "蓝一点")
+        endpoint = .anthropic(apiKey: "test-key", model: "claude-opus-5-6")
+        XCTAssertFalse(second.comeBack(trip))
+        XCTAssertEqual(service.requests.count, asked + 1, "the redraw alone")
+
+        // The one that drew it when the app left goes on, once.
+        XCTAssertTrue(first.comeBack(trip))
+        XCTAssertFalse(first.comeBack(trip))
+        try await settle(first)
+        XCTAssertEqual(first.status(for: trip).phase, .done)
+    }
+
+    func testWhatThePersonStoppedStaysStoppedWhenTheAppLeavesAtOnce() async throws {
+        let isHeld = Flag()
+        let service = FakeAI([.text(Self.film), .text("可以。")])
+        let maker = maker(service) { isHeld.isSet }
+        maker.start(trip)
+        try await settle(maker)
+        isHeld.set(true)
+        maker.revise(trip, saying: "红一点")
+        maker.stop(trip)
+        maker.interrupt()
+        try await settle(maker)
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.byPerson))
+        XCTAssertFalse(maker.comeBack(trip))
+    }
+
     func testAForgottenChapterLeavesNothing() async throws {
         let maker = maker(FakeAI([.text(Self.film), .text("可以。")]))
         maker.start(trip)
@@ -249,4 +310,11 @@ private final class Clock: @unchecked Sendable {
     private let lock = NSLock()
     private var second = 0.0
     func tick() -> Date { lock.withLock { second += 1; return Date(timeIntervalSince1970: second) } }
+}
+
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set(_ new: Bool) { lock.withLock { value = new } }
 }
