@@ -77,17 +77,6 @@ extension MotionStep {
 
 /// The fixed numbers that go with the tempos.
 public enum MotionTiming {
-    /// Delay between consecutive followers of a transition's lead.
-    public static let staggerStep: Double = 0.04
-    /// At most this many things are staggered; the rest arrive with the last.
-    public static let maxStaggered = 6
-
-    /// The extra delay of the follower at `index`, added to the base delay
-    /// at which the followers start (0 is the first follower).
-    public static func staggerDelay(_ index: Int) -> Double {
-        Double(min(max(index, 0), maxStaggered - 1)) * staggerStep
-    }
-
     /// Ease-out fades. Appearing is a little slower than disappearing.
     public static let fadeIn: Double = 0.18
     public static let fadeOut: Double = 0.12
@@ -97,8 +86,6 @@ public enum MotionTiming {
     /// decoupled from `MotionStep.open` so fast open transitions never speed up pulsing.
     public static let breath: Double = 0.9
 
-    /// How far something travels as it enters, in points.
-    public static let entryOffset: Double = 6
     /// Nothing enters smaller than this; only glass starts from below 1.
     public static let minimumEntryScale: Double = 0.9
 

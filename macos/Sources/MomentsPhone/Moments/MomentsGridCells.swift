@@ -377,16 +377,13 @@ final class MomentsPhotoTileView: UIView {
         max(image.size.width, image.size.height) * image.scale >= side * displayScale * 0.98
     }
 
-    private func show(_ picture: UIImage?, animated: Bool) {
+    /// Puts a picture in the tile. Internal so a test can see how it comes in.
+    func show(_ picture: UIImage?, animated: Bool) {
         guard imageView.image !== picture else { return }
-        let fade: Bool = animated && !reduceMotion && window != nil
-        if fade, imageView.image == nil {
-            imageView.alpha = 0
-            imageView.image = picture
-            UIView.animate(withDuration: MotionTiming.fadeIn, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-                self.imageView.alpha = 1
-            }
-        } else if fade {
+        // Only a small copy turning sharp dissolves. A tile's first picture is
+        // simply there: a screenful each fading in on its own reads as flicker.
+        let dissolve: Bool = animated && !reduceMotion && window != nil && imageView.image != nil
+        if dissolve {
             UIView.transition(
                 with: imageView,
                 duration: MotionTiming.fadeIn,

@@ -2350,6 +2350,38 @@ final class MomentsGridViewTests: XCTestCase {
         tile.cancelLoad()
     }
 
+    /// A tile's first picture takes the grey's place at once: a screenful of
+    /// tiles each fading in on its own reads as flicker.
+    func testATilesFirstPictureIsThereAtOnce() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        window.rootViewController = UIViewController()
+        window.isHidden = false
+        windows.append(window)
+        let tile = MomentsPhotoTileView(frame: CGRect(x: 0, y: 0, width: 124, height: 124))
+        window.rootViewController?.view.addSubview(tile)
+        let thumbnails = try makeThumbnails()
+        let photo = makeSection(id: "first", count: 1).photos[0]
+        tile.configure(photo: photo, tier: .threeColumns, thumbnails: thumbnails, actions: nil,
+                       displayScale: 3, reduceMotion: false)
+        tile.cancelLoad()
+        XCTAssertNil(tile.shownImage)
+        XCTAssertNotNil(tile.window)
+
+        let size = CGSize(width: 8, height: 8)
+        let picture: UIImage = UIGraphicsImageRenderer(size: size).image { (context: UIGraphicsImageRendererContext) in
+            UIColor.orange.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        tile.show(picture, animated: true)
+
+        let imageView = try XCTUnwrap(tile.subviews.first?.subviews.first as? UIImageView)
+        XCTAssertTrue(tile.shownImage === picture)
+        XCTAssertEqual(imageView.alpha, 1)
+        XCTAssertNil(imageView.layer.animation(forKey: "opacity"), "the first picture must not fade in from the grey")
+    }
+
     func testRepeatedTileLayoutKeepsBadgeGeometryUntilSizeOrTierChanges() throws {
         let tile = MomentsPhotoTileView(frame: CGRect(x: 0, y: 0, width: 124, height: 124))
         let thumbnails = try makeThumbnails()

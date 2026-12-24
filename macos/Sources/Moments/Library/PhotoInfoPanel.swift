@@ -20,8 +20,6 @@ struct PhotoInfoPanel: View {
     /// True while one of the column's own fields is being typed in, so the
     /// viewer leaves Esc and the arrow keys to that field.
     @Binding var isEditing: Bool
-    /// Just opened: the lines come in one after another under the photo.
-    let entrance: Bool
     /// While the viewer's GPU open flight is in the air, renders visually
     /// identical lightweight SwiftUI text/surfaces instead of mounting AppKit
     /// `NSTextField`, `NSTextView`, `Menu`, `Popover`, and `Canvas` subtrees
@@ -98,7 +96,6 @@ struct PhotoInfoPanel: View {
         counterpartItems: [MediaItem] = [],
         libraryState: LibraryViewState,
         isEditing: Binding<Bool>,
-        entrance: Bool = false,
         isInFlight: Bool = false,
         autoFocusReply: Bool = false,
         onConsumeAutoFocusReply: (() -> Void)? = nil,
@@ -108,7 +105,6 @@ struct PhotoInfoPanel: View {
         self.counterpartItems = counterpartItems
         self.libraryState = libraryState
         _isEditing = isEditing
-        self.entrance = entrance
         self.isInFlight = isInFlight
         self.autoFocusReply = autoFocusReply
         self.onConsumeAutoFocusReply = onConsumeAutoFocusReply
@@ -140,7 +136,6 @@ struct PhotoInfoPanel: View {
                         WeatherBadge(snapshot: dayWeather)
                     }
                 }
-                .entrance(0, active: entrance)
                 row(String(localized: "Place")) {
                     // The name is typed over in place. Under it, the small
                     // map opens the large one at this photo, and the link
@@ -159,7 +154,6 @@ struct PhotoInfoPanel: View {
                         }
                     }
                 }
-                .entrance(1, active: entrance)
                 row(String(localized: "Chapter")) {
                     tripField
                     if let audience = MacPhotoAudience.resolve(
@@ -172,7 +166,6 @@ struct PhotoInfoPanel: View {
                         )
                     }
                 }
-                    .entrance(2, active: entrance)
                 if hasPeople {
                     row(String(localized: "People")) {
                         if isInFlight {
@@ -181,7 +174,6 @@ struct PhotoInfoPanel: View {
                             peopleList(visibleFaces: shownFaces.visible, ignoredFaces: shownFaces.ignored)
                         }
                     }
-                    .entrance(3, active: entrance)
                 }
                 row(String(localized: "Memory")) {
                     if isInFlight {
@@ -208,7 +200,6 @@ struct PhotoInfoPanel: View {
                         )
                     }
                 }
-                .entrance(hasPeople ? 4 : 3, active: entrance)
             }
             .padding(20)
         }
