@@ -19,7 +19,7 @@ final class OwnZoneRemovalTests: XCTestCase {
     }
     override func tearDown() { try? FileManager.default.removeItem(at: folder) }
 
-    private enum Step: CaseIterable { case read, fetched }
+    private enum Step: CaseIterable { case read, fetched, fetchedAfterARead }
 
     /// The owner's iPhone, wired as in the app.
     private final class Phone {
@@ -91,6 +91,13 @@ final class OwnZoneRemovalTests: XCTestCase {
         else { return XCTFail("The server should store the change") }
     }
 
+    private func readByName(_ shared: SyncCoordinator) {
+        for read in shared.unresolvedExitReads() {
+            let copy = sharedZone.read(read.recordName)
+            shared.verifiedExit(read, record: copy?.record, systemFields: copy?.fields)
+        }
+    }
+
     private func moved(to trip: String, at seconds: Double) -> SyncRecord {
         var row = F.media("p", trip: trip)
         row["updatedAt"] = .date(F.at(seconds))
@@ -103,9 +110,10 @@ final class OwnZoneRemovalTests: XCTestCase {
         for step in Step.allCases {
             setUp()
             let phone = try phoneThatUnshared()
+            if step == .fetchedAfterARead { readByName(phone.shared.coordinator) }
             put(moved(to: "b", at: 50), in: sharedZone)
             put(F.memory("m", media: "p", text: "private", at: 60), in: ownZone)
-            if step == .fetched { phone.shared.fetch() } else { phone.shared.send() }
+            if step == .read { phone.shared.send() } else { phone.shared.fetch() }
             XCTAssertEqual(phone.place, "a", "\(step)")
             for _ in 0..<5 {
                 phone.sync()
@@ -125,8 +133,10 @@ final class OwnZoneRemovalTests: XCTestCase {
         for step in Step.allCases {
             setUp()
             let phone = try phoneThatUnshared()
+            if step == .fetchedAfterARead { readByName(phone.shared.coordinator) }
             for zone in [ownZone, sharedZone] { put(moved(to: "b", at: 50), in: zone) }
-            if step == .fetched { phone.shared.fetch() } else { phone.shared.send() }
+            if step == .read { phone.shared.send() } else { phone.shared.fetch() }
+            if step == .fetchedAfterARead { phone.own.fetch(); phone.shared.send() }
             for round in 0..<5 {
                 XCTAssertEqual(sharedZone.records(of: .mediaItem).map { $0.string("tripID") }, ["b"], "\(step), round \(round)")
                 phone.sync()
@@ -158,10 +168,7 @@ final class OwnZoneRemovalTests: XCTestCase {
             mac.syncSharedZone(sending: false)
             XCTAssertEqual(shared.pending.pending(photo)?.operation, .delete)
             for zone in [ownZone, sharedZone] { put(moved(to: "c", at: 50), in: zone) }
-            for read in shared.unresolvedExitReads() {
-                let copy = sharedZone.read(read.recordName)
-                shared.verifiedExit(read, record: copy?.record, systemFields: copy?.fields)
-            }
+            readByName(shared)
             if readsOwnZoneInThePass { mac.fetch(mac.own) }
             mac.shared.driver.send()
             for round in 0..<5 {
