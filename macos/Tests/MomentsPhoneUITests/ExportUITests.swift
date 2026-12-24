@@ -61,14 +61,74 @@ final class ExportUITests: PhoneUITestCase {
         expect("phone.chapterBook.close", "Chapter book close button should exist").tap()
     }
 
-    /// With the largest text the bar at the bottom is at its tallest.
-    func testLastChoiceScrollsClearOfTheBarWithLargestText() {
-        launch(open: "chapter/journeyB", more: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+    /// With the largest text the bar at the bottom is at its tallest, and the
+    /// words of a choice need several lines.
+    func testChapterBookChoicesWithLargestText() {
+        checkChapterBookChoices(language: "en", labels: [
+            "Photos", "Include partner’s memories & replies", "Chapter and day memories", "Place descriptions and replies", "Page size",
+        ])
+    }
+
+    func testPageSizeCanBeChosenWithLargestText() {
+        launch(open: "chapter/journeyB", more: largestText)
         expect("chapter.more", "Chapter read top bar should show More menu").tap()
         expect("chapter.more.memoryBook", "Chapter More menu should include Make Memory Book PDF").tap()
         _ = expect("phone.album.stage", "The book should be there")
+        let menu = reach("phone.chapterBook.pageSize", aboveBar: true)
+        XCTAssertEqual(menu.value as? String, "A5 Book (ideal for printing)")
+        menu.tap()
+        let letter = app.buttons["US Letter"].firstMatch
+        XCTAssertTrue(letter.waitForExistence(timeout: timeout), "The menu should list the page sizes")
+        letter.tap()
+        waitUntil("The size chosen should show") { menu.value as? String == "US Letter" }
+    }
+
+    /// German has the longest words.
+    func testChapterBookChoicesWithLargestTextInGerman() {
+        checkChapterBookChoices(language: "de", labels: [
+            "Fotos", "Erinnerungen & Antworten des Partners", "Erinnerungen zu Kapiteln und Tagen", "Ortsbeschreibungen und Antworten", "Seitengröße",
+        ])
+    }
+
+    func testYearBookChoicesWithLargestText() {
+        checkYearBookChoices(language: "en", labels: ["Include", "Include partner’s memories & replies", "Include year footprints summary", "Page size"])
+    }
+
+    func testYearBookChoicesWithLargestTextInGerman() {
+        checkYearBookChoices(language: "de", labels: ["Inhalt", "Erinnerungen & Antworten des Partners", "Jahres-Spuren-Übersicht beifügen", "Seitengröße"])
+    }
+
+    private let largestText = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+
+    private func checkChapterBookChoices(language: String, labels: [String]) {
+        launch(open: "chapter/journeyB", language: language, more: largestText)
+        expect("chapter.more", "Chapter read top bar should show More menu").tap()
+        expect("chapter.more.memoryBook", "Chapter More menu should include Make Memory Book PDF").tap()
+        _ = expect("phone.album.stage", "The book should be there")
+        checkChoices(labels, ["photos", "partner", "collection", "details", "pageSize"].map { "phone.chapterBook." + $0 })
+    }
+
+    private func checkYearBookChoices(language: String, labels: [String]) {
+        launch(language: language, more: ["-MomentsPhoneYearRecapPDF"] + largestText)
+        _ = expect("phone.album.stage", "The book should be there")
+        checkChoices(labels, ["scope", "partner", "footprints", "pageSize"].map { "phone.yearPDF." + $0 })
+    }
+
+    /// The last choice clears the bar, and each label and choice ends before
+    /// the next begins, inside the screen.
+    private func checkChoices(_ labels: [String], _ identifiers: [String]) {
         XCTAssertGreaterThan(barNote.frame.height, 100, "The app did not take the larger text size")
-        _ = reach("phone.chapterBook.pageSize", aboveBar: true)
+        _ = reach(identifiers[identifiers.count - 1], aboveBar: true)
+        var end = -CGFloat.infinity
+        for (label, identifier) in zip(labels, identifiers) {
+            let name = app.staticTexts[label].firstMatch
+            XCTAssertTrue(name.exists, "\(label) should name its choice")
+            for (what, frame) in [(label, name.frame), (identifier, expect(identifier, "\(identifier) should exist").frame)] {
+                XCTAssertGreaterThanOrEqual(frame.minY, end - 1, "\(what) should not run over the one above it")
+                XCTAssertTrue(frame.minX >= 0 && frame.maxX <= app.frame.maxX, "\(what) should stay inside the screen: \(frame)")
+                end = frame.maxY
+            }
+        }
     }
 
     /// 3 January of this chapter has a second photo that is not in the book
@@ -134,7 +194,8 @@ final class ExportUITests: PhoneUITestCase {
 
     /// The words at the top of the bar at the bottom of a sheet, above its button.
     private var barNote: XCUIElement {
-        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Generated on this iPhone")).firstMatch
+        let words = launchedLanguage == "de" ? "Auf diesem iPhone erstellt" : "Generated on this iPhone"
+        return app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", words)).firstMatch
     }
 
     /// Scrolls to the end of the page, until the element holds still. One

@@ -202,13 +202,17 @@ public struct PhoneYearRecapPDFSheet: View {
         VStack(spacing: 0) {
             if availableYears.count > 1 {
                 PhoneExportRow(label: String(localized: "Year", table: "Review")) {
-                    Picker(String(localized: "Year", table: "Review"), selection: $selectedYear) { ForEach(availableYears, id: \.self) { Text(String($0)).tag($0) } }
-                        .pickerStyle(.menu).labelsHidden().accessibilityIdentifier("phone.yearPDF.year")
+                    PhoneExportMenu(label: String(localized: "Year", table: "Review"), chosen: String(selectedYear),
+                                    selection: $selectedYear, identifier: "phone.yearPDF.year") {
+                        ForEach(availableYears, id: \.self) { Text(String($0)).tag($0) }
+                    }
                 }; PhoneExportRowDivider()
             }
             PhoneExportRow(label: String(localized: "Include", table: "Review")) {
-                Picker(String(localized: "Include", table: "Review"), selection: $options.scope) { ForEach(YearRecapPDFContentScope.allCases) { Text(L10nTable.review.localized($0.labelKey)).tag($0) } }
-                    .pickerStyle(.menu).labelsHidden().accessibilityIdentifier("phone.yearPDF.scope")
+                PhoneExportMenu(label: String(localized: "Include", table: "Review"), chosen: L10nTable.review.localized(options.scope.labelKey),
+                                selection: $options.scope, identifier: "phone.yearPDF.scope") {
+                    ForEach(YearRecapPDFContentScope.allCases) { Text(L10nTable.review.localized($0.labelKey)).tag($0) }
+                }
             }; PhoneExportRowDivider()
             PhoneExportRow(label: String(localized: "Include partner’s memories & replies", table: "Review")) {
                 Toggle("", isOn: $options.includesPartnerWriting).labelsHidden()
@@ -219,8 +223,10 @@ public struct PhoneYearRecapPDFSheet: View {
                     .accessibilityLabel(Text("Include year footprints summary", tableName: "Review")).accessibilityIdentifier("phone.yearPDF.footprints")
             }; PhoneExportRowDivider()
             PhoneExportRow(label: String(localized: "Page size", table: "Review")) {
-                Picker(String(localized: "Page size", table: "Review"), selection: $options.pageSize) { ForEach(MemoryBookPageSize.allCases) { Text(L10nTable.review.localized($0.labelKey)).tag($0) } }
-                    .pickerStyle(.menu).labelsHidden().accessibilityIdentifier("phone.yearPDF.pageSize")
+                PhoneExportMenu(label: String(localized: "Page size", table: "Review"), chosen: L10nTable.review.localized(options.pageSize.labelKey),
+                                selection: $options.pageSize, identifier: "phone.yearPDF.pageSize") {
+                    ForEach(MemoryBookPageSize.allCases) { Text(L10nTable.review.localized($0.labelKey)).tag($0) }
+                }
             }
         }.phoneGroup().disabled(model.runner.isExporting)
     }

@@ -94,13 +94,58 @@ enum PhoneExportStatus {
 struct PhoneExportRow<Control: View>: View {
     let label: String
     @ViewBuilder let control: () -> Control
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        HStack(spacing: 8) {
-            Text(label).font(.body).foregroundStyle(Paper.ink).lineLimit(1).minimumScaleFactor(0.85)
-            Spacer(minLength: 4)
-            control().lineLimit(1)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                // No room side by side: the choice goes below its whole name.
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(label).font(.body).foregroundStyle(Paper.ink).minimumScaleFactor(0.85).fixedSize(horizontal: false, vertical: true)
+                    control()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 8) {
+                    Text(label).font(.body).foregroundStyle(Paper.ink).lineLimit(1).minimumScaleFactor(0.85)
+                    Spacer(minLength: 4)
+                    control().lineLimit(1)
+                }
+            }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
+    }
+}
+
+/// The menu of a `PhoneExportRow`. The system's menu button does not tell the
+/// row how tall it is once its words wrap, so with accessibility text sizes
+/// the words of the choice are laid out here.
+struct PhoneExportMenu<Value: Hashable, Options: View>: View {
+    let label: String
+    /// The words of the option chosen now.
+    let chosen: String
+    @Binding var selection: Value
+    let identifier: String
+    @ViewBuilder let options: () -> Options
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            Menu {
+                Picker(label, selection: $selection, content: options).pickerStyle(.inline).labelsHidden()
+            } label: {
+                HStack(spacing: 8) {
+                    Text(chosen).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+                }
+                .font(.body).foregroundStyle(Paper.accent).contentShape(Rectangle())
+            }
+            .accessibilityLabel(label).accessibilityValue(chosen).accessibilityIdentifier(identifier)
+        } else {
+            Picker(label, selection: $selection, content: options)
+                .pickerStyle(.menu).labelsHidden().accessibilityIdentifier(identifier)
+        }
     }
 }
 
