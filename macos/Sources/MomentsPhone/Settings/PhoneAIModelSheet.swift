@@ -167,13 +167,13 @@ struct PhoneAIModelSheet: View {
 
     private var privacyFooter: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Organizing a memory sends only the words you write, dates and place names, never photos. Drawing a chapter's film also sends scaled-down photos, the words you both wrote and who is in the photos; the page says so before “Start Drawing”. Your words are never changed.")
+            Text("Organizing a memory sends only the words you write, dates and place names, never photos. Drawing a chapter's film also sends scaled-down photos, the words you and your partner wrote, the chapter name either of you chose and who is in the photos; the page says so before “Start Drawing”. Your words are never changed.", tableName: "Settings")
                 .font(.footnote)
                 .foregroundStyle(Paper.muted)
                 .fixedSize(horizontal: false, vertical: true)
 
             if engine == .cloud {
-                Text("When you choose “My AI” for automatic translation, Moments sends your partner’s memories and replies to the AI service you set up. It sends only the text, the languages and terms to keep unchanged. Refining one translation may also include how you address each other, nearby replies on the same photo and a general place name. Photos, GPS coordinates and your people list are never sent.")
+                Text("When you choose “My AI” for automatic translation, Moments sends your partner’s memories and replies, and the chapter names they chose, to the AI service you set up. It sends only the text, the languages and terms to keep unchanged. Refining one translation may also include how you address each other, nearby replies on the same photo and a general place name, or the chapter's name when no place is known. Photos, GPS coordinates and your people list are never sent.", tableName: "Settings")
                     .font(.footnote)
                     .foregroundStyle(Paper.muted)
                     .fixedSize(horizontal: false, vertical: true)
