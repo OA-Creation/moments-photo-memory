@@ -215,6 +215,27 @@ final class DrawnFilmDrawingTests: XCTestCase {
         XCTAssertEqual(service.requests.count, DrawnFilmAllowance.requests)
     }
 
+    /// It thinks for minutes and then breaks, without a word on what that cost.
+    func testWithoutAPriceARequestTurnedDownCountsToo() async throws {
+        let other = AIEndpoint(style: .openAICompatible, url: URL(string: "https://ai.invalid/v1/chat/completions")!, apiKey: "test-key", model: "some-model")
+        let busy = FakeAI.Answer.fails(AIFailure(.overloaded))
+        let service = FakeAI([busy, busy, .long(Self.head + Self.shot(0)), busy, busy, busy])
+        let drawing = DrawnFilmDrawing(shelf: shelf, tools: service.tools, allowance: DrawnFilmAllowance(endpoint: other, films: []))
+        let stop = try await drawing.run(try drawing.begin("synthetic-trip", model: other.model))
+        XCTAssertEqual(stop, .allowance)
+        XCTAssertEqual(service.requests.count, DrawnFilmAllowance.requests)
+    }
+
+    /// $4.05 is written as $4 on the page.
+    func testTheAllowanceIsNeverRoundedUp() throws {
+        let fable = AIEndpoint.anthropic(apiKey: "test-key", model: "claude-fable-5")
+        let request = DrawnFilmRequest(system: "", turns: [])
+        let allowance = DrawnFilmAllowance(endpoint: fable, films: [])
+        allowance.spend(request, used: AIUsage(input: 0, output: 64_000), isCounted: true)
+        // $4.00 - $3.20 - $0.001 for the next question, at $50 for a million.
+        XCTAssertEqual(try XCTUnwrap(allowance.longestAnswer(to: request, atLeast: 1)), 15_980, accuracy: 1)
+    }
+
     /// The second look is a bonus: without money for it the film is done.
     func testAWholeFilmIsNotStoppedForItsSecondLook() async throws {
         let service = FakeAI([.text(Self.film), .text("可以。")])

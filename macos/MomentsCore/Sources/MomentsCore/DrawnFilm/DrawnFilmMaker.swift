@@ -61,6 +61,9 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
     /// and with what is left of that press.
     @ObservationIgnored private var away: [String: (endpoint: AIEndpoint, allowance: DrawnFilmAllowance)] = [:]
 
+    /// The upper number each chapter's page shows, which its next start keeps to.
+    @ObservationIgnored private var said: [String: Double] = [:]
+
     public init(shelf: DrawnFilmShelf, app: App, now: @escaping @Sendable () -> Date = { Date() }) {
         self.shelf = shelf
         self.app = app
@@ -80,9 +83,11 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
         } else {
             readiness = .noAI
         }
+        let dollars: ClosedRange<Double>? = endpoint.flatMap { DrawnFilmPrice.range(endpoint: $0, films: shelf.all()) }
+        said[chapterID] = dollars?.upperBound
         return DrawnFilmOffer(
             readiness: readiness, photos: packet?.facts.photos.count ?? 0, memories: packet?.facts.words.count ?? 0,
-            minutes: Self.minutes, dollars: endpoint.flatMap { DrawnFilmPrice.range(endpoint: $0, films: shelf.all()) }
+            minutes: Self.minutes, dollars: dollars
         )
     }
 
@@ -123,7 +128,7 @@ public final class DrawnFilmMaker: DrawnFilmMaking {
         let style: String = status(for: chapterID).style
         do {
             let making = try DrawnFilmDrawing(shelf: shelf, tools: app.tools(chapterID, endpoint), now: now).begin(chapterID, model: endpoint.model)
-            run(making, .run, endpoint, style: style)
+            run(making, .run, endpoint, style: style, with: DrawnFilmAllowance(endpoint: endpoint, films: shelf.all(), said: said[chapterID]))
         } catch {
             known[chapterID] = failed(chapterID)
         }

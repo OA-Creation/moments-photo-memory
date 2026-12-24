@@ -370,7 +370,8 @@ Change one only with the owner's answer.
   `DrawnFilmPacketTests` pins this item by item and `DrawnFilmGatheringTests` from the store.
   Only while AI is on and the custom model is chosen; once AI is turned off or another service or key is connected in the middle of a film, nothing more is sent for it until the person goes on.
   Another model chosen at the same service in the middle of a film counts from the next press on.
-  One press may cost at most the upper number the page shows; for a service without a known price it is 4 requests (`DrawnFilmAllowance`). After that the film stops and waits for the person.
+  One press may cost at most the upper number the page shows, thinking included; for a service without a known price it is 4 requests, those turned down included (`DrawnFilmAllowance`). After that the film stops and waits for the person.
+  No other model may step in for a declined answer, because it would be paid for on top.
   A film that stopped because the app left the screen goes on by itself only with the very same service, key and model.
   The feature is off until it is finished.
 - **Chapter covers (owner, 2026-12-06):** a chapter's cover is first picked on the device (Vision scores, no upload).

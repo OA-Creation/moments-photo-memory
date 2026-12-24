@@ -59,6 +59,15 @@ public struct DrawnFilmRequest: Equatable, Sendable {
         body["stream"] = true
         switch endpoint.style {
         case .anthropic:
+            // Exactly as long as was reckoned, thinking included, and by this
+            // model alone: another one stepping in would be paid for on top.
+            body["max_tokens"] = longest
+            if var thinking = body["thinking"] as? [String: Any], let budget = thinking["budget_tokens"] as? Int {
+                thinking["budget_tokens"] = min(budget, max(1_024, longest / 2))
+                body["thinking"] = thinking
+            }
+            body["fallbacks"] = nil
+            request.setValue(nil, forHTTPHeaderField: "anthropic-beta")
             body["messages"] = turns.map { message($0) { ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": $0]] } }
         case .openAICompatible:
             if countsUsage { body["stream_options"] = ["include_usage": true] }

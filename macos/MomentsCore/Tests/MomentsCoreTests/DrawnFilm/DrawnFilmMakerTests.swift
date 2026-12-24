@@ -287,6 +287,24 @@ final class DrawnFilmMakerTests: XCTestCase {
         XCTAssertEqual(maker.status(for: trip).phase, .done)
     }
 
+    /// Another film got dear while this page was open: its number still holds.
+    func testAStartKeepsToTheNumberOnThePage() async throws {
+        let service = FakeAI([.long(Self.film), .text(Self.shot(1, "b();"))])
+        service.output = { $0 }
+        let maker = maker(service)
+        let shown = await maker.offer(for: trip).dollars
+        var dear = try DrawnFilmDrawing(shelf: shelf, tools: service.tools).begin("another-trip", model: "claude-opus-5-6")
+        dear.usage = AIUsage(input: 100_000, output: 180_000)
+        dear.finishedAt = Date(timeIntervalSince1970: 9)
+        try shelf.save(dear)
+        XCTAssertGreaterThan(try XCTUnwrap(DrawnFilmPrice.range(endpoint: XCTUnwrap(endpoint), films: shelf.all())).upperBound, 4)
+        XCTAssertLessThan(try XCTUnwrap(shown).upperBound, 2)
+        maker.start(trip)
+        try await settle(maker)
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.allowance))
+        XCTAssertEqual(service.longest, [64_000])
+    }
+
     func testWhatThePersonStoppedStaysStoppedWhenTheAppLeavesAtOnce() async throws {
         let isHeld = Flag()
         let service = FakeAI([.text(Self.film), .text("可以。")])

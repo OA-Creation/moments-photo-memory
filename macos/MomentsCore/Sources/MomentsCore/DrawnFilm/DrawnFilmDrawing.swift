@@ -373,7 +373,8 @@ public struct DrawnFilmDrawing: Sendable {
                 defer {
                     work.count(taker.usage)
                     // Turned down before any answer: nothing was paid for.
-                    if taker.hasText || taker.usage != AIUsage() || isCounted || Task.isCancelled {
+                    if taker.hasText || taker.usage != AIUsage() || isCounted || Task.isCancelled
+                        || allowance?.countsEveryRequest == true {
                         allowance?.spend(request, used: taker.usage, isCounted: isCounted)
                     }
                 }

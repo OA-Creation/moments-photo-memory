@@ -20,11 +20,17 @@ public final class DrawnFilmAllowance: @unchecked Sendable {
     private var left: Double
     private var requestsLeft = DrawnFilmAllowance.requests
 
-    public init(endpoint: AIEndpoint, films: [DrawnFilmShelf.Making]) {
+    /// `said`: the upper number the page showed, when it showed one.
+    public init(endpoint: AIEndpoint, films: [DrawnFilmShelf.Making], said: Double? = nil) {
         price = DrawnFilmPrice.price(of: endpoint)
-        // As the page writes it, in tens of cents.
-        left = DrawnFilmPrice.range(endpoint: endpoint, films: films).map { min($0.upperBound, ($0.upperBound * 10).rounded() / 10) } ?? 0
+        let most: Double = DrawnFilmPrice.range(endpoint: endpoint, films: films)?.upperBound ?? 0
+        // The page writes tens of cents: never more than it shows.
+        left = (min(most, said ?? most) * 10).rounded(.down) / 10
     }
+
+    /// Only the number of requests holds here, so even one that was turned
+    /// down counts: nobody knows whether it cost something.
+    var countsEveryRequest: Bool { price == nil }
 
     /// How long the answer to this request may get; nil when it may not be sent.
     func longestAnswer(to request: DrawnFilmRequest, atLeast least: Int) -> Int? {
