@@ -54,19 +54,22 @@ final class MacNotificationReplies {
     }
 
     /// The library is open: what still waits goes in. `startSharing` is for
-    /// a launch without a window, which nothing else starts it in.
-    func open(_ container: ModelContainer, startSharing: @escaping @MainActor () -> Void) {
+    /// a launch without a window, which nothing else starts it in. The task
+    /// ends once that is done.
+    @discardableResult
+    func open(_ container: ModelContainer, startSharing: @escaping @MainActor () -> Void) -> Task<Void, Never>? {
         // Tests start this app with a library of their own; the real app's
         // notices and list are not theirs to clear.
-        if self === Self.shared, TestDataIsolationGuard.isTestProcess { return }
+        if self === Self.shared, TestDataIsolationGuard.isTestProcess { return nil }
         self.container = container
         self.startSharing = startSharing
-        Task { await lookAgain() }
-        guard self === Self.shared, !isWatchingReturns else { return }
+        let first = Task { await lookAgain() }
+        guard self === Self.shared, !isWatchingReturns else { return first }
         isWatchingReturns = true
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in await MacNotificationReplies.shared.lookAgain() }
         }
+        return first
     }
 
     /// Whether something is still shared is known only once iCloud has
