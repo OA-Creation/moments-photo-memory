@@ -573,24 +573,24 @@
         }
       }
     },
-    "Uses your configured AI service automatically for partner memories and replies." : {
+    "Uses your configured AI service automatically for your partner's memories, replies and chapter names." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Nutzt automatisch deinen eingerichteten KI-Dienst für Erinnerungen und Antworten deines Partners."
+            "value" : "Nutzt automatisch deinen eingerichteten KI-Dienst für Erinnerungen, Antworten und Kapitelnamen deines Partners."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Uses your configured AI service automatically for partner memories and replies."
+            "value" : "Uses your configured AI service automatically for your partner's memories, replies and chapter names."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "自动使用你已配置的 AI 服务翻译对方写的回忆和留言。"
+            "value" : "自动使用你已配置的 AI 服务，翻译对方写的回忆、留言和起的篇章名。"
           }
         }
       }
