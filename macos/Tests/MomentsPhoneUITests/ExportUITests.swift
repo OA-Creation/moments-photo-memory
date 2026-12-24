@@ -50,15 +50,25 @@ final class ExportUITests: PhoneUITestCase {
         _ = expect("phone.chapterBook.preview", "Chapter Memory Book spread preview should render")
         lookThroughBook()
         _ = expect("phone.chapterBook.preview", "Going back should show the whole book again")
-        let partnerSwitch = reach("phone.chapterBook.partner")
+        let partnerSwitch = reach("phone.chapterBook.partner", aboveBar: true)
         let before = partnerSwitch.value as? String
         partnerSwitch.tap()
         let after = partnerSwitch.value as? String
         XCTAssertNotEqual(before, after, "Tapping chapter book partner switch should toggle its state")
-        XCTAssertTrue(reach("phone.chapterBook.pageSize").exists)
+        XCTAssertTrue(reach("phone.chapterBook.pageSize", aboveBar: true).exists)
         _ = expect("phone.chapterBook.share", "Chapter book share button should be visible")
 
         expect("phone.chapterBook.close", "Chapter book close button should exist").tap()
+    }
+
+    /// With the largest text the bar at the bottom is at its tallest.
+    func testLastChoiceScrollsClearOfTheBarWithLargestText() {
+        launch(open: "chapter/journeyB", more: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        expect("chapter.more", "Chapter read top bar should show More menu").tap()
+        expect("chapter.more.memoryBook", "Chapter More menu should include Make Memory Book PDF").tap()
+        _ = expect("phone.album.stage", "The book should be there")
+        XCTAssertGreaterThan(barNote.frame.height, 100, "The app did not take the larger text size")
+        _ = reach("phone.chapterBook.pageSize", aboveBar: true)
     }
 
     /// 3 January of this chapter has a second photo that is not in the book
@@ -122,10 +132,36 @@ final class ExportUITests: PhoneUITestCase {
         app.navigationBars.buttons.firstMatch.tap()
     }
 
-    /// Scrolls the sheet until the element is above the footer.
-    private func reach(_ identifier: String) -> XCUIElement {
+    /// The words at the top of the bar at the bottom of a sheet, above its button.
+    private var barNote: XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Generated on this iPhone")).firstMatch
+    }
+
+    /// Scrolls to the end of the page, until the element holds still. One
+    /// partly under the bar already counts as hittable, and a tap on it would
+    /// press the bar's button.
+    private func reach(_ identifier: String, aboveBar: Bool = false) -> XCUIElement {
         let element = expect(identifier, "\(identifier) should exist")
-        for _ in 0..<4 where !element.isHittable { app.swipeUp() }
+        var last = CGRect.null
+        for _ in 0..<8 {
+            settle(0.4)
+            let now = element.frame
+            if now == last { break }
+            last = now
+            if aboveBar {
+                // Beside the choices, and not on the bar, which does not scroll;
+                // far enough up for the sheet to grow first.
+                let screen = app.coordinate(withNormalizedOffset: .zero)
+                let from = screen.withOffset(CGVector(dx: 8, dy: barNote.frame.minY - 30))
+                from.press(forDuration: 0.05, thenDragTo: screen.withOffset(CGVector(dx: 8, dy: 60)))
+            } else {
+                app.swipeUp()
+            }
+        }
+        XCTAssertTrue(element.isHittable, "\(identifier) should be in view")
+        if aboveBar {
+            XCTAssertLessThanOrEqual(element.frame.maxY, barNote.frame.minY, "\(identifier) should scroll clear of the bar")
+        }
         return element
     }
 
@@ -140,7 +176,7 @@ final class ExportUITests: PhoneUITestCase {
         _ = expect("phone.yearPDF.preview", "Year recap spread preview should render")
         lookThroughBook()
         _ = expect("phone.yearPDF.preview", "Going back should show the whole book again")
-        let partnerSwitch = reach("phone.yearPDF.partner")
+        let partnerSwitch = reach("phone.yearPDF.partner", aboveBar: true)
         let before = partnerSwitch.value as? String
         partnerSwitch.tap()
         let after = partnerSwitch.value as? String
