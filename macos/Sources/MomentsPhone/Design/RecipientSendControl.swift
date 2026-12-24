@@ -56,26 +56,36 @@ struct RecipientSendTapGate: Equatable, Sendable {
 }
 
 /// What saving without sending to Daily is called, which depends on who will
-/// read the words: "Only me" is said only when nobody else will.
+/// read the words. "Only me" is not said for now, for the reason given at
+/// ``PhotoAudience/saysOnlyMe``: another device can have shared the chapter a
+/// moment ago, and the words saved here then reach the other person.
 enum KeepWordsCopy {
-    static func pill(_ audience: WordsAudience) -> String {
-        audience == .onlyMe ? String(localized: "Only me", table: "Recent") : String(localized: "Just here", table: "Recent")
+    static func pill(_ audience: WordsAudience, saysOnlyMe: Bool = PhotoAudience.saysOnlyMe) -> String {
+        promisesPrivacy(audience, saysOnlyMe) ? String(localized: "Only me", table: "Recent") : String(localized: "Just here", table: "Recent")
     }
 
     /// The picker's row and button, and the checkmark's VoiceOver label.
-    static func action(_ audience: WordsAudience) -> String {
-        audience == .onlyMe ? String(localized: "Save for Only Me", table: "Recent") : String(localized: "Keep with the photo", table: "Recent")
+    static func action(_ audience: WordsAudience, saysOnlyMe: Bool = PhotoAudience.saysOnlyMe) -> String {
+        promisesPrivacy(audience, saysOnlyMe)
+            ? String(localized: "Save for Only Me", table: "Recent") : String(localized: "Keep with the photo", table: "Recent")
     }
 
-    static func explanation(_ audience: WordsAudience) -> String {
-        switch audience {
-        case .onlyMe: String(localized: "Keep in your own memories without sending", table: "Recent")
-        case .bothOfUs: String(localized: "You can both see it. Not sent to Daily.", table: "Recent")
-        case .unsure: String(localized: "Not sent to Daily", table: "Recent")
+    static func explanation(_ audience: WordsAudience, saysOnlyMe: Bool = PhotoAudience.saysOnlyMe) -> String {
+        if promisesPrivacy(audience, saysOnlyMe) {
+            return String(localized: "Keep in your own memories without sending", table: "Recent")
         }
+        return audience == .bothOfUs
+            ? String(localized: "You can both see it. Not sent to Daily.", table: "Recent") : String(localized: "Not sent to Daily", table: "Recent")
     }
 
-    static func symbol(_ audience: WordsAudience) -> String { audience == .onlyMe ? "lock" : "photo" }
+    static func symbol(_ audience: WordsAudience, saysOnlyMe: Bool = PhotoAudience.saysOnlyMe) -> String {
+        promisesPrivacy(audience, saysOnlyMe) ? "lock" : "photo"
+    }
+
+    /// Also decides whether the pill has a lock.
+    static func promisesPrivacy(_ audience: WordsAudience, _ saysOnlyMe: Bool = PhotoAudience.saysOnlyMe) -> Bool {
+        saysOnlyMe && audience == .onlyMe
+    }
 }
 
 /// Top-right iOS 26 Liquid Glass quick-send control on `WritingPage`:
@@ -108,7 +118,7 @@ struct RecipientSendControl: View {
         case .onlyMe:
             pillButton(accessibilityID: "writing.recipient.pill", action: onOpenPicker) {
                 HStack(spacing: 5) {
-                    if audience == .onlyMe {
+                    if KeepWordsCopy.promisesPrivacy(audience) {
                         Image(systemName: "lock.fill").font(.caption.weight(.semibold)).accessibilityHidden(true)
                     }
                     Text(verbatim: KeepWordsCopy.pill(audience)).lineLimit(1)
