@@ -30,6 +30,8 @@ final class ChapterJudgeRunnerTests: XCTestCase {
     private var clock = Date(timeIntervalSince1970: 1_800_000_000)
     /// Whether every chapter is shared; nil while that is not known.
     private var isShared: Bool? = false
+    /// What happens while a question waits for its turn.
+    private var inLine: (() -> Void)?
 
     private let answer = #"{"kind":"trip","confidence":"high","reason":"Synthetic: a few days away."}"#
 
@@ -75,7 +77,9 @@ final class ChapterJudgeRunnerTests: XCTestCase {
     private func runner(asksAgain: Bool, manyAtOnce: Bool = false) -> ChapterJudgeRunner {
         var tools = ChapterJudgeRunner.Tools()
         tools.engine = { [unowned self] in self.engine }
-        tools.answer = { [unowned self] (prompt: JudgePrompt, _: ChapterJudgeEngine) async throws -> String in
+        tools.answer = { [unowned self] (prompt: JudgePrompt, _: ChapterJudgeEngine, beforeSending: @escaping @MainActor @Sendable () async throws -> Void) async throws -> String in
+            self.inLine?()
+            try await beforeSending()
             self.calls += 1
             if let later = self.replyLater { return try await later(prompt) }
             return try self.reply(prompt)
@@ -761,24 +765,33 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         XCTAssertEqual(calls, 2, "no longer shared: judged without the partner's words")
     }
 
-    /// The second chapter is ready while the first is still being asked;
-    /// sharing ends before its turn.
-    func testAChapterNoLongerSharedWhileItWaitsIsNotSent() async throws {
+    /// A question can wait in the service's line long after it was made ready.
+    func testWordsNoLongerSharedOrDeletedMeanwhileAreNotSent() async throws {
         isShared = true
-        let trips = try chapters()
+        let trips = try chapters(1)
         try write("Synthetic partner line", on: trips[0], partner: true)
-        let answer: String = self.answer
         var sheets: [String] = []
-        reply = { [unowned self] (prompt: JudgePrompt) throws -> String in
-            sheets.append(prompt.user)
-            self.isShared = false
-            return answer
+        answerAll { sheets.append($0) }
+        let runner = runner(asksAgain: true)
+        inLine = { [unowned self] in self.isShared = false }
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 0)
+        XCTAssertNil(book.verdict(for: trips[0].id), "called off, it waits for the next pass")
+
+        isShared = true
+        let memory: Memory = try XCTUnwrap(trips[0].orderedItems.first?.memories.first)
+        inLine = {
+            memory.modelContext?.delete(memory)
+            try? trips[0].modelContext?.save()
         }
-        await pass(runner(asksAgain: true), trips)
-        XCTAssertFalse(sheets.contains { (sheet: String) -> Bool in sheet.contains("Synthetic partner line") })
-        await pass(runner(asksAgain: true), trips)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 0)
+
+        inLine = nil
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 1)
+        XCTAssertFalse(sheets[0].contains("Synthetic partner line"))
         XCTAssertEqual(book.verdict(for: trips[0].id)?.source, .model)
-        XCTAssertFalse(sheets.contains { (sheet: String) -> Bool in sheet.contains("Synthetic partner line") })
     }
 
     func testWordsNeverTakeAChapterAwayOrOverruleThePerson() async throws {

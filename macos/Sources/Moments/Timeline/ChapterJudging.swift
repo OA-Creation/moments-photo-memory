@@ -276,14 +276,21 @@ enum ChapterJudgeModel {
     /// `AIFailure`; the custom model is asked like every other question,
     /// as work that goes on by itself, through the app's throttle
     /// (`AIThrottle`): a slow-down is waited out and the question sent again,
-    /// as is a service's passing trouble, up to three times.
-    static func answer(_ prompt: JudgePrompt, engine: ChapterJudgeEngine, settings: AISettings = .load()) async throws -> String {
+    /// as is a service's passing trouble, up to three times. `beforeSending`
+    /// runs right before each request, after any wait, and throws to call it off.
+    static func answer(
+        _ prompt: JudgePrompt,
+        engine: ChapterJudgeEngine,
+        settings: AISettings = .load(),
+        beforeSending: @escaping @MainActor @Sendable () async throws -> Void
+    ) async throws -> String {
         switch engine {
         case .rules:
             throw AIFailure(.notSetUp)
         case .onDevice:
             #if canImport(FoundationModels)
             if #available(macOS 26.0, iOS 26.0, *) {
+                try await beforeSending()
                 let session = LanguageModelSession(instructions: prompt.system)
                 do {
                     return try await session.respond(to: prompt.user).content
@@ -297,7 +304,8 @@ enum ChapterJudgeModel {
             let endpoint = try NoteOrganizerFactory.cloudEndpoint(settings: settings).get()
             let written: AIQuestion = Self.question(for: prompt)
             return try await AIThrottle.shared.ask(endpoint, .background) {
-                try await AIService.ask(written, of: endpoint) { (request: URLRequest) async throws -> (Data, URLResponse) in
+                try await beforeSending()
+                return try await AIService.ask(written, of: endpoint) { (request: URLRequest) async throws -> (Data, URLResponse) in
                     try await AIConnection.judging.data(for: request)
                 }
             }
@@ -384,8 +392,10 @@ final class ChapterJudgeRunner {
     /// a test's.
     struct Tools {
         var engine: @MainActor () -> ChapterJudgeEngine = { ChapterJudgeEngine.current() }
-        var answer: @MainActor (JudgePrompt, ChapterJudgeEngine) async throws -> String = { (prompt: JudgePrompt, engine: ChapterJudgeEngine) in
-            try await ChapterJudgeModel.answer(prompt, engine: engine)
+        /// The last one runs right before a request goes, and throws to call it off.
+        var answer: @MainActor (JudgePrompt, ChapterJudgeEngine, @escaping @MainActor @Sendable () async throws -> Void) async throws -> String = {
+            (prompt: JudgePrompt, engine: ChapterJudgeEngine, beforeSending: @escaping @MainActor @Sendable () async throws -> Void) in
+            try await ChapterJudgeModel.answer(prompt, engine: engine, beforeSending: beforeSending)
         }
         /// Chapters asked one at a time: the on-device model, which runs on
         /// this Mac, and the rules alone. A cloud model is asked as its
@@ -614,8 +624,6 @@ private final class ChapterJudgePass {
         let prompt: JudgePrompt?
         /// Of the words in the prompt; nil when they could not be read.
         let wordsKey: String?
-        /// Whether the trip was shared when its words were read.
-        let wasShared: Bool?
         /// Its place in the pass's work.
         var index = 0
     }
@@ -697,9 +705,10 @@ private final class ChapterJudgePass {
 
     /// A trip's words as they are now; nil when they could not be read, or
     /// sharing stopped or started meanwhile.
-    private func words(of entry: Entry, isShared: Bool?) async -> ChapterWords? {
+    private func words(of entry: Entry) async -> ChapterWords? {
         guard let context = entry.trip.modelContext else { return nil }
         let id: String = entry.trip.id
+        let isShared: Bool? = tools.sharing(context)(id)
         // Asked only for the words: not with half of them.
         if entry.forWords, isShared == nil { return nil }
         let chapter = ChapterJudgeWords.Chapter(id: id, isShared: isShared ?? false, dayKeys: entry.dayKeys)
@@ -756,9 +765,7 @@ private final class ChapterJudgePass {
         // so a judge that is cancelled stops asking Vision.
         let scenes: [[String]] = await ChapterEvidenceBuilder.scenes(photos)
         guard !Task.isCancelled, stands(entry.trip) else { return nil }
-        // Read last, so that what was deleted meanwhile stays here.
-        let wasShared: Bool? = entry.trip.modelContext.flatMap { tools.sharing($0)(entry.trip.id) }
-        let words: ChapterWords? = asking ? await self.words(of: entry, isShared: wasShared) : nil
+        let words: ChapterWords? = asking ? await self.words(of: entry) : nil
         guard !Task.isCancelled, words != nil || !entry.forWords else { return nil }
         // The trip may have gone while its photos were looked at.
         guard stands(entry.trip),
@@ -774,7 +781,23 @@ private final class ChapterJudgePass {
         let prompt: JudgePrompt? = asking
             ? JudgePrompt.make(evidence: evidence, book: book, language: ChapterJudgeModel.language, calendar: entry.calendar, privateNames: names, words: words ?? ChapterWords())
             : nil
-        return Question(evidence: evidence, rules: RuleJudge.judge(evidence, book: book), prompt: prompt, wordsKey: words.map { ChapterJudgeWords.key($0) }, wasShared: wasShared)
+        return Question(evidence: evidence, rules: RuleJudge.judge(evidence, book: book), prompt: prompt, wordsKey: words.map { ChapterJudgeWords.key($0) })
+    }
+
+    /// Right before a request goes, which can be long after the question was
+    /// made ready: when the trip went, or its words are no longer the ones in
+    /// the question (deleted, changed, no longer shared), it is called off,
+    /// and the trip stays as it was for the next pass.
+    private func readyToSend(_ question: Question) async throws {
+        let entry = work[question.index]
+        guard stands(entry.trip) else { throw CancellationError() }
+        if let key = question.wordsKey {
+            guard let words = await words(of: entry), ChapterJudgeWords.key(words) == key else { throw CancellationError() }
+        }
+        guard !Task.isCancelled, stands(entry.trip) else { throw CancellationError() }
+        guard entry.forWords else { return }
+        let id: String = entry.trip.id
+        ChapterJudgeStore.change(defaults: decisions) { $0.noteAskedForWords([id], now: tools.now()) }
     }
 
     /// The model's verdict; nil with nothing to ask (the rules alone). An
@@ -783,16 +806,9 @@ private final class ChapterJudgePass {
     /// two in a row cost two requests, as one at a time.
     private func ask(_ question: Question) async throws -> ChapterVerdict? {
         guard let prompt = question.prompt else { return nil }
-        let entry = work[question.index]
-        // Made ready a while ago: a trip that went or is no longer shared
-        // meanwhile is not asked now, and stays as it was.
-        guard stands(entry.trip), let context = entry.trip.modelContext else { throw CancellationError() }
-        let id: String = entry.trip.id
-        if question.wasShared == true, tools.sharing(context)(id) != true { throw CancellationError() }
-        if entry.forWords {
-            ChapterJudgeStore.change(defaults: decisions) { $0.noteAskedForWords([id], now: tools.now()) }
+        let text = try await tools.answer(prompt, engine) { [self] () async throws -> Void in
+            try await readyToSend(question)
         }
-        let text = try await tools.answer(prompt, engine)
         guard let model = prompt.parse(text) else { throw AIFailure(.badAnswer) }
         return model
     }
