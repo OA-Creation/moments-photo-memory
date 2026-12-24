@@ -161,6 +161,11 @@ final class LibraryDecisions: DecisionStore, @unchecked Sendable {
         }
     }
 
+    /// Writes what is queued at once, for quitting: the queued turn on the
+    /// main thread would come too late.
+    @MainActor
+    func writeNow() { writeDirty() }
+
     /// Waits for queued writes; tests call it before reading the store.
     @MainActor
     func flush() async {

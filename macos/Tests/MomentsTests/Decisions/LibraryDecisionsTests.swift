@@ -23,6 +23,17 @@ final class LibraryDecisionsTests: XCTestCase {
 
     private var storeURL: URL { folder.appending(path: "Moments.store") }
 
+    /// Quitting cannot wait for the queued write.
+    func testWriteNowDoesNotWaitForTheQueuedWrite() throws {
+        let container: ModelContainer = try MomentsPersistence.makeContainer(url: storeURL)
+        let decisions = LibraryDecisions()
+        decisions.configure(container: container, importingFrom: nil)
+        decisions.set("synthetic words", forKey: "synthetic.key")
+        decisions.writeNow()
+        let rows: [LocalDecision] = try ModelContext(container).fetch(FetchDescriptor<LocalDecision>())
+        XCTAssertEqual(rows.map(\.key), ["synthetic.key"])
+    }
+
     /// A V8 store with synthetic data opens with the V9 schema: nothing is
     /// lost and the new table works.
     func testV8StoreWithDataOpensAsV9() throws {
