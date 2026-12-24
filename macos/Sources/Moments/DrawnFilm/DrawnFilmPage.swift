@@ -142,6 +142,10 @@ final class DrawnFilmPage {
         maker.start(chapterID)
     }
 
+    /// Work that stops when the iPhone locks itself, so its page keeps the
+    /// screen on: drawing, and making a video until it can be handed out.
+    var needsScreen: Bool { screen?.canStop == true || (isSaving && video == nil) }
+
     func resume() { dropVideo(); maker.resume(chapterID) }
     func stop() { maker.stop(chapterID) }
     func redraw(_ part: String) { dropVideo(); maker.redraw(chapterID, part: part) }

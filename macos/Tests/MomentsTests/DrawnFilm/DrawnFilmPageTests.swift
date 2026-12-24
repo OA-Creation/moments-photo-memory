@@ -86,6 +86,31 @@ final class DrawnFilmPageTests: XCTestCase {
         XCTAssertEqual(stopped.status.phase, .stopped(.byPerson), "what the person stopped stays stopped")
     }
 
+    func testTheScreenStaysOnOnlyWhileItIsDrawnOrAVideoIsMade() async throws {
+        for scene: DrawnFilmStandIn.Scene in [.stopped(.byPerson), .stopped(.interrupted), .done] {
+            XCTAssertFalse(open(scene).0.needsScreen, "\(scene)")
+        }
+        let (page, maker, player) = open(.drawing)
+        XCTAssertTrue(page.needsScreen)
+        page.stop()
+        XCTAssertFalse(page.needsScreen)
+        page.resume()
+        XCTAssertTrue(page.needsScreen)
+        while maker.step(id) {}
+        XCTAssertFalse(page.needsScreen, "a finished film needs nothing")
+
+        page.appear(reduceMotion: true)
+        player.holdsVideo = true
+        let task: Task<Void, Never> = try XCTUnwrap(page.save(title: "A"))
+        XCTAssertTrue(page.needsScreen)
+        player.holdsVideo = false
+        _ = try await handout(of: page)
+        XCTAssertFalse(page.needsScreen, "the share menu can wait with the screen off")
+        page.handedOut(true)
+        await task.value
+        XCTAssertFalse(page.needsScreen)
+    }
+
     /// Saves, and answers the hand-out as the page on screen would.
     private func save(_ page: DrawnFilmPage, kept: Bool?) async throws -> URL {
         let task: Task<Void, Never> = try XCTUnwrap(page.save(title: "海边/三天:夏"))

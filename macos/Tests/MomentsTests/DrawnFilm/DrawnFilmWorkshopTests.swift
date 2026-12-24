@@ -123,6 +123,33 @@ final class DrawnFilmWorkshopTests: XCTestCase {
         XCTAssertNil(try DrawnFilmWorkshop.trip("trip-2", container: container))
     }
 
+    func testFilmsGoThirtyDaysAfterTheirChapter() throws {
+        let (container, _) = try library()
+        let context: ModelContext = container.mainContext
+        let trip = Trip(id: "trip-1", name: "Synthetic trip")
+        let group = UserGroup(id: "event-1", name: "Synthetic event", kind: .chapter)
+        context.insert(trip)
+        context.insert(group)
+        try context.save()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("films-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shelf = DrawnFilmShelf(library: folder)
+        let start = Date(timeIntervalSince1970: 951_998_400)
+        for id in ["trip-1", group.chapterPageID] {
+            try shelf.save(DrawnFilmShelf.Making(chapterID: id, filmID: UUID(), startedAt: start, photoIDs: [:], model: "test"))
+        }
+        let late: Date = start.addingTimeInterval(RecentlyDeleted.retention)
+        XCTAssertEqual(DrawnFilmWorkshop.letGo(shelf, container: container, now: start), [])
+        XCTAssertEqual(DrawnFilmWorkshop.letGo(shelf, container: container, now: late), [], "both chapters are there")
+        context.delete(trip)
+        try context.save()
+        for day in 0..<RecentlyDeleted.retentionDays {
+            XCTAssertEqual(DrawnFilmWorkshop.letGo(shelf, container: container, now: late.addingTimeInterval(Double(day) * 86_400)), [])
+        }
+        XCTAssertEqual(DrawnFilmWorkshop.letGo(shelf, container: container, now: late.addingTimeInterval(RecentlyDeleted.retention)), ["trip-1"])
+        XCTAssertEqual(shelf.films(of: group.chapterPageID).count, 1)
+    }
+
     func testAChapterThatIsNoTripIsReadToo() throws {
         let (container, _) = try library()
         let context: ModelContext = container.mainContext

@@ -100,17 +100,33 @@ enum RecentlyDeleted {
         return back.map(\.id)
     }
 
+    /// When a backup last replaced this library. Kept in user defaults, as it
+    /// is about this device's copy and never syncs.
+    static let libraryRestoredAtKey = "moments.recentlyDeleted.libraryRestoredAt"
+
+    static func libraryRestoredAt(_ defaults: UserDefaults = .standard) -> Date? {
+        defaults.object(forKey: libraryRestoredAtKey) as? Date
+    }
+
+    /// When the 30 days begin: at the deletion or, for a photo that came back
+    /// in Recently Deleted with a backup, at the restore. Otherwise an old
+    /// backup's deleted photos would be purged the moment it opens. The
+    /// photo's own date stays as it is, because it syncs.
+    private static func waitBegan(_ item: MediaItem, restoredAt: Date?) -> Date? {
+        item.deletedAt.map { (deletedAt: Date) -> Date in max(deletedAt, restoredAt ?? deletedAt) }
+    }
+
     /// Whole days before a photo in Recently Deleted is purged, as Photos
     /// counts them: a photo deleted today has 30 days left.
-    static func daysLeft(_ item: MediaItem, now: Date = .now) -> Int {
-        guard let deletedAt = item.deletedAt else { return retentionDays }
-        let remaining = deletedAt.addingTimeInterval(retention).timeIntervalSince(now)
+    static func daysLeft(_ item: MediaItem, now: Date = .now, restoredAt: Date? = RecentlyDeleted.libraryRestoredAt()) -> Int {
+        guard let began = waitBegan(item, restoredAt: restoredAt) else { return retentionDays }
+        let remaining = began.addingTimeInterval(retention).timeIntervalSince(now)
         return max(0, Int((remaining / 86_400).rounded(.up)))
     }
 
-    static func isExpired(_ item: MediaItem, now: Date = .now) -> Bool {
-        guard let deletedAt = item.deletedAt else { return false }
-        return now.timeIntervalSince(deletedAt) >= retention
+    static func isExpired(_ item: MediaItem, now: Date = .now, restoredAt: Date? = RecentlyDeleted.libraryRestoredAt()) -> Bool {
+        guard let began = waitBegan(item, restoredAt: restoredAt) else { return false }
+        return now.timeIntervalSince(began) >= retention
     }
 
     static func trashedItems(context: ModelContext) -> [MediaItem] {
@@ -123,9 +139,10 @@ enum RecentlyDeleted {
     static func purgeExpired(
         now: Date = .now,
         context: ModelContext,
-        previewFiles: SharedPreviewFiles? = SharedPreviewFiles.standard
+        previewFiles: SharedPreviewFiles? = SharedPreviewFiles.standard,
+        restoredAt: Date? = RecentlyDeleted.libraryRestoredAt()
     ) -> Int {
-        let expired = trashedItems(context: context).filter { isExpired($0, now: now) }
+        let expired = trashedItems(context: context).filter { isExpired($0, now: now, restoredAt: restoredAt) }
         // Whoever deleted it, the 30 days are the same for both of us.
         return purge(expired, context: context, previewFiles: previewFiles)
     }

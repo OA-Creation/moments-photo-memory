@@ -88,7 +88,8 @@ final class DailySendUITests: PhoneUITestCase {
         XCTAssertNil(find("writing.audience", timeout: 2), "A post that cannot be traced may be this photo")
 
         launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerPartialSharing", "-MomentsDailyCircles", "NO"])
-        XCTAssertEqual(expect("writing.audience", "No line on a private photo").label, "Only you can see this")
+        _ = expect("writing.back", "The photo did not open")
+        XCTAssertNil(find("writing.audience", timeout: 2), "The page must not promise that only you can see a photo")
 
         launch(open: "photo/D0001", more: ["-MomentsPhoneSharingDemo", "ownerMixedChapters"])
         _ = expect("writing.back", "The photo did not open")
@@ -142,14 +143,16 @@ final class DailySendUITests: PhoneUITestCase {
         return title.frame
     }
 
-    /// In a chapter that is not shared, saving is private and says so.
-    func testSavingOnAPrivateChapterPhotoStillSaysOnlyMe() {
+    /// Even in a chapter that is not shared: another device can have shared
+    /// it a moment ago, so the page only says that nothing is sent to Daily.
+    func testSavingOnAPrivateChapterPhotoDoesNotPromisePrivacy() {
         // D0001 comes with a memory of one's own, which leaves no prompt to tap.
         launch(open: "photo/D0002", more: ["-MomentsPhoneSharingDemo", "ownerPartialSharing"])
         expect("writing.prompt", "Photo without own words did not show its prompt").tap()
         expect("writing.recipient.pill", "Recipient pill did not appear").tap()
         let row = expect("recipient.picker.action.onlyMe", "Save row missing in the recipient picker")
-        XCTAssertTrue(row.label.contains("Save for Only Me"), "A private photo must still say Only Me; got: \(row.label)")
+        XCTAssertTrue(row.label.contains("Keep with the photo"), "The row must not promise privacy; got: \(row.label)")
+        XCTAssertTrue(row.label.contains("Not sent to Daily"), "The row must say nothing is sent; got: \(row.label)")
     }
 
     /// The last chapter is not shared, but its photos are the other person's:

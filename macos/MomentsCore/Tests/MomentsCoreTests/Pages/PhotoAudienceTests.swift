@@ -11,8 +11,34 @@ final class PhotoAudienceTests: XCTestCase {
     ) -> PhotoAudience? {
         PhotoAudience.resolve(
             sharing: sharing, words: words, isPhotoInSharedZone: inZone,
-            isChapterShared: chapterShared, areOwnWordsSealed: sealed, mayBeInDaily: mayBeInDaily
+            isChapterShared: chapterShared, areOwnWordsSealed: sealed, mayBeInDaily: mayBeInDaily,
+            saysOnlyMe: true
         )
+    }
+
+    /// What the apps ask, without the switch the other tests turn on.
+    func testTheAppsNeverSayOnlyYou() {
+        for sharing in [SyncStatusFacts.Sharing.joined, .invited] {
+            XCTAssertNil(PhotoAudience.resolve(
+                sharing: sharing, words: .onlyMe, isPhotoInSharedZone: false,
+                isChapterShared: false, areOwnWordsSealed: false, mayBeInDaily: false
+            ))
+            XCTAssertNil(PhotoAudience.whileWriting(
+                sharing: sharing, words: .onlyMe, isPhotoInSharedZone: false, sendingTo: [], areOwnWordsSealed: false
+            ))
+        }
+        func shared(_ sharing: SyncStatusFacts.Sharing, _ words: WordsAudience, sealed: Bool = false) -> PhotoAudience? {
+            PhotoAudience.resolve(
+                sharing: sharing, words: words, isPhotoInSharedZone: true,
+                isChapterShared: true, areOwnWordsSealed: sealed, mayBeInDaily: false
+            )
+        }
+        XCTAssertEqual(shared(.joined, .bothOfUs), .bothOfUs)
+        XCTAssertEqual(shared(.joined, .bothOfUs, sealed: true), .wordsSealed)
+        XCTAssertEqual(shared(.invited, .unsure), .afterJoining)
+        XCTAssertEqual(PhotoAudience.whileWriting(
+            sharing: .joined, words: .bothOfUs, isPhotoInSharedZone: true, sendingTo: [.couple], areOwnWordsSealed: false
+        ), .bothOfUs)
     }
 
     func testASettledPhotoSaysWhoSeesIt() {
@@ -46,7 +72,7 @@ final class PhotoAudienceTests: XCTestCase {
     func testWithoutSharingThereIsNoLine() {
         for words in [WordsAudience.bothOfUs, .onlyMe, .unsure] {
             XCTAssertNil(line(.none, words, inZone: false))
-            XCTAssertNil(PhotoAudience.whileWriting(sharing: .none, words: words, isPhotoInSharedZone: false, sendingTo: [], areOwnWordsSealed: false))
+            XCTAssertNil(PhotoAudience.whileWriting(sharing: .none, words: words, isPhotoInSharedZone: false, sendingTo: [], areOwnWordsSealed: false, saysOnlyMe: true))
         }
     }
 
@@ -54,7 +80,7 @@ final class PhotoAudienceTests: XCTestCase {
         func writing(_ words: WordsAudience, _ to: [DailyRecipient], sealed: Bool = false, inZone: Bool? = nil) -> PhotoAudience? {
             PhotoAudience.whileWriting(
                 sharing: .joined, words: words, isPhotoInSharedZone: inZone ?? (words == .bothOfUs),
-                sendingTo: to, areOwnWordsSealed: sealed
+                sendingTo: to, areOwnWordsSealed: sealed, saysOnlyMe: true
             )
         }
         XCTAssertNil(writing(.onlyMe, [], inZone: true), "the photo is still on its way out")

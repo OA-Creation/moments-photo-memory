@@ -141,12 +141,12 @@ final class WritingVoiceUITests: PhoneUITestCase {
             language: "zh-Hans",
             more: [
                 "-MomentsVoiceMemories", "YES", "-MomentsUITestVoiceSeed",
-                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge",
-            ]
+            ] + TextSize.accessibility5.arguments
         )
         _ = expect("writing.panel.reading", "WritingPage reading card did not appear at largest Dynamic Type")
         let axPlay = expect("voice.strip.demo-voice-D0029-me.play", "Own voice play button missing at largest Dynamic Type")
         XCTAssertTrue(axPlay.exists)
+        expectLargeText(expect("writing.memory.own", "The written memory is missing at largest Dynamic Type"), tallerThan: 80)
         captureShot("v14-7-writing-a11y-xxl-zh")
     }
 }
