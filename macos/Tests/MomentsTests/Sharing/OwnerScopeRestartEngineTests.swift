@@ -58,6 +58,47 @@ final class OwnerScopeRestartEngineTests: XCTestCase {
         }.filter { $0.type == .memory }.map { $0.string("text") }
     }
 
+    /// A trip taken out of the share while nothing can be sent: the status
+    /// says since when, also after a restart, until shared again or removed.
+    func testTheStatusSaysSinceWhenARemovalWaits() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let context = container.mainContext
+        let trip = Trip(id: "chosen", name: "Synthetic trip", updatedAt: t0)
+        context.insert(trip)
+        context.insert(MediaItem(id: "photo", captureDate: t0, width: 800, height: 600, trip: trip, updatedAt: t0))
+        try context.save()
+        let fake = FakeCloudSyncBackend(initialZones: [zone])
+        let clock = OSAllocatedUnfairLock(initialState: Date.now)
+        let first = try await open(container, state: "state", fake: fake, scale: true, clock: clock)
+        for _ in 0..<3 { await pass(first, trips: ["chosen"], clock: clock) }
+        var status = await first.status(for: .shared)
+        XCTAssertNil(status.removalsSince, "Nothing was taken out")
+
+        let before = Date.now
+        _ = await first.reconcile(sharingScope: .selectedTrips([]), localChanges: .unknown)
+        status = await first.status(for: .shared)
+        let since = try XCTUnwrap(status.removalsSince)
+        XCTAssertFalse(since < before)
+
+        _ = await first.reconcile(sharingScope: .selectedTrips(["chosen"]), localChanges: .unknown)
+        status = await first.status(for: .shared)
+        XCTAssertNil(status.removalsSince, "Shared again, it is not waiting to be removed")
+
+        _ = await first.reconcile(sharingScope: .selectedTrips([]), localChanges: .unknown)
+        await first.stop()
+        let second = try await open(container, state: "state", fake: fake, scale: true, clock: clock)
+        _ = await second.reconcile(sharingScope: .selectedTrips([]), localChanges: .unknown)
+        status = await second.status(for: .shared)
+        XCTAssertEqual(status.removalsSince, .distantPast, "Queued before this start")
+
+        for _ in 0..<3 { await pass(second, trips: [], clock: clock) }
+        status = await second.status(for: .shared)
+        XCTAssertNil(status.removalsSince, "Everything was removed")
+        XCTAssertFalse(fake.records(in: zone).contains { $0.recordType == SyncRecordType.mediaItem.rawValue })
+        await second.stop()
+    }
+
     func testRestartAfterALandedFirstSaveRemovesTheCopyAndKeepsLaterWordsPrivate() async throws {
         for scale in [true, false] {
             let container = try MomentsPersistence.makeContainer(inMemory: true)

@@ -193,35 +193,7 @@ extension Animation {
     }
 }
 
-// MARK: - Entrances and waiting
-
-extension View {
-    /// Comes in after the lead of a transition: the follower at `index`
-    /// fades in and rises a few points, `MotionTiming.staggerStep` after the
-    /// one before, starting `after` seconds in. Inactive, it is simply there.
-    func entrance(_ index: Int, after base: Double = 0.08, active: Bool = true) -> some View {
-        modifier(StaggeredEntrance(delay: base + MotionTiming.staggerDelay(index), active: active))
-    }
-}
-
-private struct StaggeredEntrance: ViewModifier {
-    let delay: Double
-    let active: Bool
-    @State private var shown = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        let hidden: Bool = active && !shown
-        content
-            .opacity(hidden ? 0 : 1)
-            .offset(y: hidden && !reduceMotion ? MotionTiming.entryOffset : 0)
-            .onAppear {
-                guard active, !shown else { return }
-                let animation: Animation = reduceMotion ? Motion.fadeIn : Motion.fadeIn.delay(delay)
-                withAnimation(animation) { shown = true }
-            }
-    }
-}
+// MARK: - Counts and waiting
 
 extension View {
     /// A count that rolls smoothly to its new digits without shifting width.
@@ -330,15 +302,18 @@ extension View {
 /// turned off.
 struct PaperFieldStyle: TextFieldStyle {
     var invalid = false
+    /// The least height of the whole field; nil leaves it to the text.
+    var minHeight: CGFloat?
 
     func _body(configuration: TextField<_Label>) -> some View {
-        PaperField(content: configuration, invalid: invalid)
+        PaperField(content: configuration, invalid: invalid, minHeight: minHeight)
     }
 }
 
 private struct PaperField<Content: View>: View {
     let content: Content
     let invalid: Bool
+    let minHeight: CGFloat?
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -349,6 +324,7 @@ private struct PaperField<Content: View>: View {
             .foregroundStyle(Paper.ink)
             .padding(.horizontal, 9)
             .padding(.vertical, 6)
+            .frame(minHeight: minHeight)
             .background(
                 RoundedRectangle(cornerRadius: PaperRadius.control, style: .continuous)
                     .fill(focused ? Paper.raised : Paper.well)
@@ -363,6 +339,7 @@ private struct PaperField<Content: View>: View {
 extension TextFieldStyle where Self == PaperFieldStyle {
     static var paper: PaperFieldStyle { PaperFieldStyle() }
     static func paper(invalid: Bool) -> PaperFieldStyle { PaperFieldStyle(invalid: invalid) }
+    static func paper(minHeight: CGFloat?) -> PaperFieldStyle { PaperFieldStyle(minHeight: minHeight) }
 }
 
 // MARK: - Surfaces

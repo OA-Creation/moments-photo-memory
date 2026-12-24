@@ -17,9 +17,12 @@ public struct MomentsGridGeometry: Equatable, Sendable {
     public struct Section: Equatable, Sendable {
         public var photoCount: Int
         public var headerHeight: Double
+        /// Empty places before the first photo, less than a row (`GridLead`).
+        public var blanks: Int
 
-        public init(photoCount: Int, headerHeight: Double) {
+        public init(photoCount: Int, headerHeight: Double, blanks: Int = 0) {
             self.photoCount = max(photoCount, 0)
+            self.blanks = max(blanks, 0)
             self.headerHeight = headerHeight.isFinite ? max(headerHeight, 0) : 0
         }
     }
@@ -61,7 +64,7 @@ public struct MomentsGridGeometry: Equatable, Sendable {
             }
             starts.append(y)
             y += section.headerHeight + Self.headerToGrid + Self.gridHeight(
-                photoCount: section.photoCount,
+                photoCount: section.photoCount > 0 ? section.photoCount + section.blanks : 0,
                 columns: tier.columnCount,
                 side: side,
                 spacing: tier.gridSpacing
@@ -85,6 +88,16 @@ public struct MomentsGridGeometry: Equatable, Sendable {
         sections.indices.contains(section) ? sections[section].photoCount : 0
     }
 
+    private func blanks(inSection section: Int) -> Int {
+        sections.indices.contains(section) ? sections[section].blanks : 0
+    }
+
+    public func rowCount(inSection section: Int) -> Int {
+        let count: Int = photoCount(inSection: section)
+        guard count > 0 else { return 0 }
+        return (count + blanks(inSection: section) + tier.columnCount - 1) / tier.columnCount
+    }
+
     // MARK: Frames
 
     /// The section's header, the grid's whole width.
@@ -103,8 +116,9 @@ public struct MomentsGridGeometry: Equatable, Sendable {
     public func itemFrame(section: Int, item: Int) -> CGRect {
         let columns: Int = tier.columnCount
         let pitch: Double = tileSide + tier.gridSpacing
-        let row: Int = max(item, 0) / columns
-        let column: Int = max(item, 0) % columns
+        let place: Int = max(item, 0) + blanks(inSection: section)
+        let row: Int = place / columns
+        let column: Int = place % columns
         return CGRect(
             x: tier.horizontalInset + Double(column) * pitch,
             y: gridTop(section: section) + Double(row) * pitch,
@@ -150,7 +164,8 @@ public struct MomentsGridGeometry: Equatable, Sendable {
         let count: Int = photoCount(inSection: section)
         guard count > 0, maxY >= minY else { return 0..<0 }
         let columns: Int = tier.columnCount
-        let rows: Int = (count + columns - 1) / columns
+        let rows: Int = rowCount(inSection: section)
+        let blanks: Int = blanks(inSection: section)
         let pitch: Double = tileSide + tier.gridSpacing
         let gridTop: Double = gridTop(section: section)
         let firstRow: Int = Int(((minY - gridTop - tileSide) / pitch).rounded(.up))
@@ -158,7 +173,7 @@ public struct MomentsGridGeometry: Equatable, Sendable {
         let from: Int = min(max(firstRow, 0), rows)
         let through: Int = min(max(lastRow, -1), rows - 1)
         guard through >= from else { return 0..<0 }
-        return (from * columns)..<min((through + 1) * columns, count)
+        return max(from * columns - blanks, 0)..<min((through + 1) * columns - blanks, count)
     }
 
     // MARK: The photo under the fingers
@@ -169,22 +184,39 @@ public struct MomentsGridGeometry: Equatable, Sendable {
         let y = Double(point.y)
         let x = Double(point.x)
         guard let section = nearestSectionWithPhotos(to: y) else { return nil }
-        let count: Int = sections[section].photoCount
-        let columns: Int = tier.columnCount
-        let rows: Int = (count + columns - 1) / columns
-        let pitch: Double = tileSide + tier.gridSpacing
-        let row: Int = min(max(Int(((y - gridTop(section: section)) / pitch).rounded(.down)), 0), rows - 1)
-        let column: Int = min(max(Int(((x - tier.horizontalInset) / pitch).rounded(.down)), 0), columns - 1)
-        var item: Int = row * columns + column
-        if item >= count {
-            item = count - 1
-        }
+        let item: Int = nearestItem(inSection: section, to: point)
         let frame: CGRect = itemFrame(section: section, item: item)
         let fraction = CGPoint(
             x: min(max((x - Double(frame.minX)) / tileSide, 0), 1),
             y: min(max((y - Double(frame.minY)) / tileSide, 0), 1)
         )
         return MomentsGridAnchor(section: section, item: item, fraction: fraction)
+    }
+
+    /// The photo of `section` (which has some) in the row and column at
+    /// `point`, else the nearest one along that row.
+    public func nearestItem(inSection section: Int, to point: CGPoint) -> Int {
+        let columns: Int = tier.columnCount
+        let pitch: Double = tileSide + tier.gridSpacing
+        let row: Int = min(
+            max(Int(((Double(point.y) - gridTop(section: section)) / pitch).rounded(.down)), 0),
+            rowCount(inSection: section) - 1
+        )
+        let column: Int = min(max(Int(((Double(point.x) - tier.horizontalInset) / pitch).rounded(.down)), 0), columns - 1)
+        let item: Int = row * columns + column - blanks(inSection: section)
+        return min(max(item, 0), photoCount(inSection: section) - 1)
+    }
+
+    /// The lead that keeps `anchor` under fingers `x` points from the left
+    /// in this tier, in the chapter `sectionID`.
+    public func lead(keeping anchor: MomentsGridAnchor, atX x: Double, sectionID: String) -> GridLead {
+        let fromFirstColumn: Double = x - tier.horizontalInset - Double(anchor.fraction.x) * tileSide
+        return GridLead(
+            sectionID: sectionID,
+            columns: tier.columnCount,
+            keeping: anchor.item,
+            atColumn: fromFirstColumn / (tileSide + tier.gridSpacing)
+        )
     }
 
     /// Where `anchor` sits in this tier.

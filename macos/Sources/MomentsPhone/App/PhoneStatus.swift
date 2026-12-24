@@ -69,6 +69,17 @@ final class PhoneStatus {
         return sharing.sync.pendingMemoryIDs.union(sharing.ownSync.pendingMemoryIDs)
     }
 
+    /// This person's comments not sent yet, those written on a notification
+    /// also after a restart. Without a network also those no sync pass has
+    /// taken; with one they are on their way.
+    var unsentCommentIDs: Set<String> {
+        if fixed != nil { return fixedUnsentCommentIDs }
+        guard let sharing else { return [] }
+        let queued: Set<String> = sharing.sync.pendingCommentIDs
+            .union(sharing.ownSync.pendingCommentIDs).union(RepliesOnTheWay.shared.commentIDs)
+        return facts.isOnline ? queued : queued.union(sharing.savedCommentIDs)
+    }
+
     /// True when the account's own private zone (`moments-own`) is active.
     var ownZoneActive: Bool {
         if fixed != nil { return fixedOwnZoneActive }
@@ -126,6 +137,21 @@ final class PhoneStatus {
         }
     }
 
+    /// True once iCloud has answered whether anything is shared. Until then
+    /// `facts.sharing == .none` only means "not known yet".
+    var isShareStateSettled: Bool {
+        if fixed != nil { return true }
+        guard sharing?.hasSharingChosenElsewhere != true else { return false }
+        return Self.isShareStateSettled(phase: sharing?.phase ?? .checking, connection: connection)
+    }
+    static func isShareStateSettled(phase: SharingController.Phase, connection: Connection) -> Bool {
+        guard connection == .connected else { return false }
+        switch phase {
+        case .notShared, .invited, .shared: return true
+        case .unavailable, .checking, .signedOut: return false
+        }
+    }
+
     var isShareOwner: Bool { sharingRole == .owner }
     var partnerJoinedAt: Date? { fixed != nil ? demoPartnerJoinedAt : sharing?.partnerJoinedAt }
     var hasExplicitSharedTripIDs: Bool { fixed == nil || demoSharedTripIDs != nil }
@@ -137,6 +163,14 @@ final class PhoneStatus {
             ownerIntentIDs: sharing.sharedTripIDs,
             effectiveIDs: sharing.effectiveSharedTripIDs
         )
+    }
+    /// The chapters the shared zone holds, whether or not they are (still)
+    /// chosen for sharing: words on their photos may go out.
+    var zoneTripIDs: Set<String> { fixed != nil ? [] : (sharing?.effectiveSharedTripIDs ?? []) }
+    /// Whether the shared zone holds these photos; nil when this phone cannot
+    /// tell. A demo state has no zone: a shared chapter's photos are in it.
+    func sharedZoneHolds(photoIDs: Set<String>, isChapterShared: Bool) -> Bool? {
+        fixed != nil ? isChapterShared : sharing?.sharedZoneHolds(photoIDs: photoIDs)
     }
     var isExiting: Bool { isRunningExitAction || (fixed != nil ? demoIsExiting : (sharing?.isExiting ?? false)) }
     var exitProblem: ShareExit.Reason? { fixed != nil ? demoExitProblem : sharing?.exitProblem }
@@ -351,6 +385,7 @@ final class PhoneStatus {
     private var demoExitProblem: ShareExit.Reason?
     private var demoLastSharingError: String?
     @ObservationIgnored private let fixedUnsentMemoryIDs: Set<String>
+    @ObservationIgnored private let fixedUnsentCommentIDs: Set<String>
     @ObservationIgnored private let fixedOwnZoneActive: Bool
     @ObservationIgnored private let fixedInitialSyncInProgress: Bool?
     @ObservationIgnored private let sharing: SharingController?
@@ -371,6 +406,7 @@ final class PhoneStatus {
     init(
         fixed facts: SyncStatusFacts,
         unsentMemoryIDs: Set<String> = [],
+        unsentCommentIDs: Set<String> = [],
         ownZoneActive: Bool = false,
         connection: Connection = .connected,
         invitationState: InvitationState = .idle,
@@ -378,6 +414,7 @@ final class PhoneStatus {
     ) {
         fixed = facts
         fixedUnsentMemoryIDs = unsentMemoryIDs
+        fixedUnsentCommentIDs = unsentCommentIDs
         fixedOwnZoneActive = ownZoneActive
         fixedInitialSyncInProgress = initialSyncInProgress
         sharing = nil
@@ -390,6 +427,7 @@ final class PhoneStatus {
     init(sharing: SharingController, network: NetworkWatch) {
         fixed = nil
         fixedUnsentMemoryIDs = []
+        fixedUnsentCommentIDs = []
         fixedOwnZoneActive = false
         fixedInitialSyncInProgress = nil
         self.sharing = sharing

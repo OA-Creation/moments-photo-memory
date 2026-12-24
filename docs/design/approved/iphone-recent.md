@@ -4,6 +4,7 @@ maple 12-03 23:14 认可手机样稿 v2，12-04 00:24 全部定稿（含写完�
 样稿：/mnt/project-files/design/iphone-mock-2026-12-03/v2/iphone-mock-v2.html。
 文案以 `docs/design/copy.md` 第 4 节的现行叫法为准（样稿上的「图库」「评论」「修改历史」「一起记录」已经改名）。
 本清单覆盖阶段 1（U5）与阶段 2（R1）。
+时光胶囊信的「关于哪个篇章」三行：maple 12-22 22:57 看过样稿后说「一来一回可以按照你的推荐做」，推荐是开了共享时只列结伴的篇章。
 
 <!-- approved: macos/Sources/MomentsPhone/Recent/*.swift -->
 
@@ -28,3 +29,6 @@ maple 12-03 23:14 认可手机样稿 v2，12-04 00:24 全部定稿（含写完�
 | iphone-recent.capsule-read | 双人仪式感 · 到期拆封读信页 | 到期拆封打开暖纸全屏读信 Sheet：顶部「封存于某年某月某日」、可选 4:3 相纸框附图、暖纸卡片呈现标题与按作者着色的衬线信件正文、底部鼠尾草绿确认「已留在这里，随时可以重温」；个人拆封状态记入 `LocalDecision`（`moments.capsule.openedIDs`），拆封后自动退出「今天卡」到期槽位 | 2026-12-16 | /mnt/project-files/design/1.1.0/P-Couple-A/04-milestones-and-capsule.png | 02-13 | `MomentsPhoneUITests/RecentUITests/testCoupleRitualsDaysCapsuleImportantDatesAndTimeCapsuleFlows` |
 | iphone-recent.capsule-seal | 双人仪式感 · 封进时光胶囊与 24 小时撤回 | 原生底部 Sheet「封进时光胶囊 / 修改已封存胶囊」：顶部暖信封徽标与温和平静说明、标题与写给未来的信件框、「约定哪天一起拆开」原生分组单选（「明年今日 / 下一个周年 / 自选日期…」严禁选今天或过去）；24 小时内作者撤回修改时支持重新封存或删除 | 2026-12-16 | /mnt/project-files/design/1.1.0/P-Couple-A/04-milestones-and-capsule.png | 02-14 | `MomentsPhoneUITests/RecentUITests/testCoupleRitualsDaysCapsuleImportantDatesAndTimeCapsuleFlows` |
 | iphone-recent.voice-update | 2026-12-18 · 最近动态语音回忆行（#30） | 开启 VoiceMemoriesFlag 后，「最近」新动态卡展示对方新留语音行（梅子紫 `waveform` 徽标 + 等宽时长 + 篇章名 + 译文预览或「环境声 · 点按直达收听」），点按直达看图页播放；对方封存盲盒未拆开前仅示防剧透占位且不露时长与转写；开关关闭时与基线完全一致 | 2026-12-18 | mockups/1.1.0/V14-voice/06-iphone-playback-surfaces-light.png | 02-15 | `MomentsPhoneUITests/ChapterReadAndRecentVoiceUITests/testRecentVoiceUpdateRowOpensPhotoMasksBlindBoxAndFlagOff`、`MomentsPhoneTests/PhoneVoiceReadDisplayTests/testRecentVoiceActivitiesRespectFlagAmbientAndBlindBoxMasking` |
+| iphone-recent.capsule-chapter | 时光胶囊 · 写信页「关于哪个篇章」 | 信件框下面多一行「关于哪个篇章」，默认「不选」；选了以后显示小封面和篇章名；撤回修改时保留，可以换，也可以改回「不选」；没有可选的篇章时没有这一行 | 2026-12-22 | /mnt/project-files/design/reply-and-letters-2026-12-22/02-letter-chapter.png | 02-22 | `MomentsPhoneUITests/RecentUITests/testALetterCanBeAboutAChapterAndOpensItWhenRead` |
+| iphone-recent.capsule-chapter-pick | 时光胶囊 · 选篇章 | 推入一页：顶上搜索框，「不选」单独一组，下面「结伴的篇章」新的在前，每行小封面、名字和日期，选中的打勾，点一下就选好并回到写信页；底部说明拆信那天能翻到这个篇章；开了共享时只列结伴的篇章并写明，没开共享时列全部、不写这句 | 2026-12-22 | /mnt/project-files/design/reply-and-letters-2026-12-22/02-letter-chapter.png | 02-21 | `MomentsPhoneUITests/RecentUITests/testALetterCanBeAboutAChapterAndOpensItWhenRead` |
+| iphone-recent.capsule-read-chapter | 时光胶囊 · 拆信页的篇章 | 信纸下面一行：小封面、篇章现在的名字、日期和「打开篇章」，点了翻到那个篇章；没选或这台手机上找不到那个篇章时没有这一行，也不报错 | 2026-12-22 | /mnt/project-files/design/reply-and-letters-2026-12-22/02-letter-chapter.png | 02-13 | `MomentsPhoneUITests/RecentUITests/testALetterCanBeAboutAChapterAndOpensItWhenRead` |

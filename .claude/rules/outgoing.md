@@ -1,10 +1,10 @@
 ---
 paths:
-  - "macos/Sources/Moments/{Film,Notes,Translation,Voice,Weather,Diagnostics}/**"
+  - "macos/Sources/Moments/{DrawnFilm,Film,Notes,Translation,Voice,Weather,Diagnostics}/**"
   - "macos/Sources/Moments/Timeline/{ChapterCoverPicking,ChapterJudging,SlideshowAudioPlayer}.swift"
   - "macos/Sources/Moments/Settings/{AppUpdates,SendDiagnosticsSheet,WeatherSettingsSection}.swift"
   - "macos/Sources/MomentsPhone/{Settings,Writing,Recent,Moments,ChapterRead,Chapters}/**"
-  - "macos/MomentsCore/**/{AI,Chapters,Film,Translation,Voice,Weather,Diagnostics}/**"
+  - "macos/MomentsCore/**/{AI,Chapters,DrawnFilm,Film,Translation,Voice,Weather,Diagnostics}/**"
 ---
 
 # What the app sends out
@@ -19,6 +19,7 @@ Nothing it does not list may be sent, and a new flow is the owner's decision.
 | judging a chapter's kind | a text description of the chapter, to that AI |
 | chapter covers | once, thumbnails (≤512 px) of at most 12 photos and the words written on the chapter, to that AI |
 | chapter films | the chapter's package (words, days, rough places, who is in each photo, thumbnails, some copies ≤2048 px), through the owner's relay |
+| drawn chapter films | at most 12 photos (≤512 px), the words, dates, towns, a typed chapter name and who is in each photo; once, stills of the drawn film with empty prints for the photos; the sentence the person submits to change a film; to that AI; nothing sealed, deleted, or the partner's from a chapter not shared |
 | translation | on the device; with My AI, single texts with the terms to keep (a refinement the person asks for adds a little context), to that AI |
 | historical weather | a coordinate rounded to 0.1° and the day, to WeatherKit |
 | slideshow music, update checks | plain downloads from this repository's Releases, no user data |

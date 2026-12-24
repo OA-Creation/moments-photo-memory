@@ -106,7 +106,7 @@ final class RecentlyDeletedTests: XCTestCase {
         RecentlyDeleted.moveToTrash([old], now: now.addingTimeInterval(-31 * day), context: context)
         RecentlyDeleted.moveToTrash([recent], now: now.addingTimeInterval(-2 * day), context: context)
 
-        XCTAssertEqual(RecentlyDeleted.purgeExpired(now: now, context: context), 1)
+        XCTAssertEqual(RecentlyDeleted.purgeExpired(now: now, context: context, restoredAt: nil), 1)
         XCTAssertEqual(Set(try context.fetch(FetchDescriptor<MediaItem>()).map(\.id)), ["recent", "kept"])
         XCTAssertTrue(try context.fetch(FetchDescriptor<Memory>()).isEmpty)
         XCTAssertEqual(try context.fetch(FetchDescriptor<PhotoNote>()).map(\.mediaID), ["kept"])
@@ -373,7 +373,7 @@ final class RecentlyDeletedTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         RecentlyDeleted.moveToTrash([old], now: now.addingTimeInterval(-31 * day), context: context)
         RecentlyDeleted.moveToTrash([manual], now: now.addingTimeInterval(-1 * day), context: context)
-        XCTAssertEqual(RecentlyDeleted.purgeExpired(now: now, context: context, previewFiles: nil), 1)
+        XCTAssertEqual(RecentlyDeleted.purgeExpired(now: now, context: context, previewFiles: nil, restoredAt: nil), 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: oldAudio.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: manualAudio.path))
         XCTAssertEqual(try context.fetch(FetchDescriptor<VoiceMemory>()).map(\.id), ["voice-manual-recording"])
@@ -445,14 +445,21 @@ final class RecentlyDeletedTests: XCTestCase {
         context.insert(partners)
         try context.save()
         let selection = SelectionModel()
+        let systemBeep = PhotoDeletion.beep
+        defer { PhotoDeletion.beep = systemBeep }
+        var beeps = 0
+        PhotoDeletion.beep = { beeps += 1 }
 
         PhotoDeletion.request(["mine", "partners"], confirm: true, selection: selection, context: context, undoManager: nil)
         XCTAssertEqual(selection.pendingDeletion, PendingDeletion(itemIDs: ["mine"], othersCount: 1))
         XCTAssertNil(mine.deletedAt, "nothing moves before the alert is confirmed")
+        XCTAssertEqual(beeps, 0)
 
         selection.pendingDeletion = nil
         PhotoDeletion.request(["partners"], confirm: true, selection: selection, context: context, undoManager: nil)
         XCTAssertNil(selection.pendingDeletion, "only a partner's photo: nothing to ask")
+        XCTAssertEqual(beeps, 1, "it says once that there is nothing to delete")
+        XCTAssertTrue(AppSound.isSilenced, "the test host itself makes no sound")
     }
 
     func testViewerMovesOnFromADeletedPhoto() {

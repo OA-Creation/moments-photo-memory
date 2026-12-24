@@ -116,6 +116,17 @@ final class MomentsVisualTourUITests: XCTestCase {
                         if find("capsule.seal.sheet", timeout: 5) != nil {
                             settle(0.6)
                             shot("03", "封进时光胶囊弹窗")
+                            if let chapter = find("capsule.seal.chapter", timeout: 4) {
+                                chapter.click()
+                                settle(0.4)
+                                shot("07", "关于哪个篇章 · 下拉菜单")
+                                find("capsule.chapter.option.journeyB", timeout: 4)?.click()
+                                settle(0.4)
+                                shot("08", "封进时光胶囊 · 选了篇章")
+                            } else {
+                                missing("07", "关于哪个篇章 · 下拉菜单", "封存页没有「关于哪个篇章」")
+                                missing("08", "封进时光胶囊 · 选了篇章", "封存页没有「关于哪个篇章」")
+                            }
                             escape()
                             settle(0.4)
                         } else {
@@ -520,6 +531,29 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// The line under the chapter of a shared photo, and its explanation.
+    func test02bViewerAudience() {
+        begin("02b", "大图：谁看得到", arguments: ["-MomentsUITestPartnerSharedChapter", "journeyA", "-MomentsUITestPhotoAudience",
+                                               "-moments.people.partnerName", "Synthetic Kai"])
+        guard firstPhoto() != nil, let photo = find("library.photo.D0003", timeout: 25) else {
+            missing("01", "大图：谁看得到", "没有结伴篇章里的照片")
+            return finish()
+        }
+        photo.doubleClick()
+        if let line = find("viewer.audience") {
+            line.click()
+            if find("viewer.audience.openChapter") != nil {
+                settle(0.5)
+                shot("01", "大图：谁看得到")
+            } else {
+                missing("01", "大图：谁看得到", "点小字没有出说明")
+            }
+        } else {
+            missing("01", "大图：谁看得到", "篇章下面没有小字")
+        }
+        finish()
+    }
+
     /// A burst shown as one stack, in the grid and in the viewer.
     func test03Stack() {
         begin("03", "连拍", arguments: ["-MomentsUITestBurst"])
@@ -631,6 +665,7 @@ final class MomentsVisualTourUITests: XCTestCase {
             escape()
             if openMenuItem(more, identifier: "trips.exportBook", title: "Make a Memory Book…") {
                 if find("memoryBook.sheet") != nil {
+                    _ = find("recapPDF.nextPage", timeout: 20)
                     settle(1.5)
                     shot("09", "做成回忆册")
                 } else {
@@ -669,6 +704,7 @@ final class MomentsVisualTourUITests: XCTestCase {
                 if find("recapPDF.checked", timeout: 20) != nil {
                     settle(0.8)
                     shot("13", "年度回忆册：挑照片")
+                    tourTheYearBook()
                 } else {
                     missing("13", "年度回忆册：挑照片", "没有显示自动挑选的照片")
                 }
@@ -700,6 +736,27 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("11", "年度回顾", "篇章顶栏没有「书架 | 回顾」切换")
         }
         finish()
+    }
+
+    /// The year's whole book, then one of its pages in the right column.
+    private func tourTheYearBook() {
+        find("recapPDF.next", timeout: 3)?.click()
+        guard let next = find("recapPDF.nextPage", timeout: 20) else {
+            missing("14", "年度回忆册：翻整本", "没有排出整本")
+            missing("15", "年度回忆册：改一页", "没有排出整本")
+            return
+        }
+        next.click()
+        next.click()
+        settle(1.0)
+        shot("14", "年度回忆册：翻整本")
+        find("recapPDF.page", timeout: 4)?.click()
+        if find("recapPDF.restorePage", timeout: 8) != nil {
+            settle(0.8)
+            shot("15", "年度回忆册：改一页")
+        } else {
+            missing("15", "年度回忆册：改一页", "点一页，右边没有换成这一页")
+        }
     }
 
     /// The question about what some days were, from its banner.
@@ -1104,6 +1161,33 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("01", "做动画：未绑定引导", "点未绑定的「动画」按钮没有弹出配置气泡")
         }
         escapeAll()
+        finish()
+    }
+
+    /// Films drawn with the person's own AI, on the stand-in: the page before
+    /// it starts, while it is drawn, done, and the states that need an answer.
+    func test09gDrawnFilm() {
+        let stops: [(id: String, title: String, scene: String, shows: String)] = [
+            ("01", "画动画：开始前说明", "fresh", "drawnFilm.start"),
+            ("02", "画动画：先连一次 AI", "first", "drawnFilm.settings"),
+            ("03", "画动画：边画边看", "drawing", "drawnFilm.stop"),
+            ("04", "画动画：画好了", "done", "drawnFilm.save"),
+            ("05", "画动画：没有网络", "stopped-offline", "drawnFilm.resume"),
+            ("06", "画动画：额度用完", "stopped-outOfCredit", "drawnFilm.settings"),
+            ("07", "画动画：有一段没画好", "broken", "drawnFilm.part.s04"),
+        ]
+        for stop in stops {
+            begin("09g", "画篇章动画", arguments: ["-MomentsDrawnFilm", "YES", "-MomentsDrawnFilmStandIn", stop.scene])
+            find("sidebar.trips")?.click()
+            find("trips.card.journeyA", timeout: 20)?.click()
+            find("drawnFilm.button", timeout: 10)?.click()
+            if find(stop.shows, timeout: 10) != nil {
+                settle(0.6)
+                shot(stop.id, stop.title)
+            } else {
+                missing(stop.id, stop.title, "这个状态没有出现（\(stop.scene)）")
+            }
+        }
         finish()
     }
 
@@ -1662,7 +1746,8 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("02", "小群管理弹窗", "没有找到小群按钮")
         }
 
-        if let promote = find("recent.daily.promote.demo-daily-own-1", timeout: 4) {
+        let promote = app.scrollRecent(to: "recent.daily.promote.demo-daily-own-1")
+        if promote.exists {
             promote.click()
             if find("daily.promote.sheet", timeout: 4) != nil {
                 settle(0.6)
@@ -1791,6 +1876,22 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("01", "对方只给自己改名弹窗", "右键菜单没有出现只给自己改名项")
         }
         finish()
+    }
+
+    /// A line written on a notification that was not sent, with each reason.
+    func test19UnsentReply() {
+        begin("19", "没发出去的回复", arguments: ["-MomentsUITestUnsentReply", "targetGone"])
+        shootUnsentReply("01", "没发出去：原来那条不在了")
+        app.terminate()
+        launch(["-MomentsUITestUnsentReply", "notSaved"])
+        shootUnsentReply("02", "没发出去：没能存进来")
+        finish()
+    }
+
+    private func shootUnsentReply(_ id: String, _ title: String) {
+        guard find("unsentReply.words", timeout: 20) != nil else { return missing(id, title, "面板没有打开") }
+        settle(0.6)
+        shot(id, title)
     }
 
     /// The system asks for Photos access over the sheet. Left open, the

@@ -49,6 +49,36 @@ final class PhoneActionsTests: XCTestCase {
         XCTAssertNil(zero)
     }
 
+    // MARK: Who can see a photo
+
+    /// The shelf leaves out a photo whose chapter this phone does not have,
+    /// but the photo still says which chapter it is in.
+    func testAPhotoInAChapterThisPhoneDoesNotHaveStillNamesIt() async throws {
+        let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters)
+        let built: Bool = await built(session)
+        XCTAssertTrue(built)
+        let context: ModelContext = session.container.mainContext
+        context.insert(MediaItem(id: "synthetic-elsewhere", tripID: "not-on-this-phone"))
+        try context.save()
+        await session.shelf.refresh()
+
+        XCTAssertNil(session.shelf.photo(id: "synthetic-elsewhere"))
+        XCTAssertEqual(session.actions.storedChapterID(ofPhoto: "synthetic-elsewhere"), "not-on-this-phone")
+    }
+
+    func testOpeningTheChapterOfAPhotoGoesBackToItOrOpensItOnTop() {
+        let router = PhoneRouter()
+        router.tab = .chapters
+        router.chaptersPath = [.chapter("A"), .photo("p", memoryID: nil)]
+        router.showChapter("A")
+        XCTAssertEqual(router.chaptersPath, [.chapter("A")])
+
+        router.tab = .moments
+        router.momentsPath = [.photo("p", memoryID: nil)]
+        router.showChapter("A")
+        XCTAssertEqual(router.momentsPath, [.photo("p", memoryID: nil), .chapter("A")])
+    }
+
     // MARK: Writing memories
 
     func testWritingMemoryAutosavesDraftFinishesAndOrganizes() async throws {

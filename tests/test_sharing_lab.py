@@ -117,6 +117,7 @@ class FakeApp(threading.Thread):
         self.saved_phase = None
         self.account_problem = None
         self.engine_missing = False
+        self.unsent_asked = 0
 
     def carry_over(self, old):
         """The library and settings of the app that quit, as a reopened
@@ -451,6 +452,19 @@ class FakeApp(threading.Thread):
             result = self.status()
             result['unsent'] = 0 if 'no-unsent-prompt' in self.faults else len(self.held)
             return result
+        if op == 'unsent':
+            result = self.status()
+            if 'no-engine-after-stop' in self.faults:
+                # As in the app: without an engine the own zone is not active.
+                result['ownZoneActive'] = False
+            if not result['ownZoneActive']:
+                result['engines'] = []
+                return result
+            stuck = 'stays-unsent' in self.faults or self.unsent_asked == 0 and 'slow-to-send' in self.faults
+            self.unsent_asked += 1
+            result['engines'] = [{'lastFailure': 'CKErrorDomain/2 > CKErrorDomain/26' if stuck else None,
+                                  'zones': [{'zone': 'own', 'kinds': {'save Trip': 2, 'save MediaItem': 5} if stuck else {}}]}]
+            return result
         if op == 'leave':
             self.exit_problem = None
             if args.get('sendFirst') == 'true' and 'leave-drops-last' not in self.faults:
@@ -665,6 +679,80 @@ class ScenarioTests(unittest.TestCase):
         device.wait_hello(timeout=5)
         device.transcript.append({'op': 'reopen', 'args': {}, 'ok': True, 'error': None, 'seconds': 0.0})
 
+    def start_empty(self, device):
+        """As run_scenario does through the helper: the app quits and starts
+        again on the same mailbox from an empty library."""
+        old = next(app for app in reversed(self.apps) if app.role == device.name)
+        device.reset()
+        old.stopped.set()
+        old.join(timeout=10)
+        assert not old.is_alive(), f'{device.name}: the app before did not quit'
+        app = FakeApp(old.mailbox, old.role, old.cloud, old.account, faults=old.faults, pid=old.pid + 1)
+        app.start()
+        self.apps.append(app)
+        device.wait_hello(timeout=5)
+
+    def leave_behind(self, app):
+        """An earlier run's trip, fetched before the wipe, one photo short."""
+        app.trips['lab-trip-1'] = {'name': 'Lab Trip 1', 'partner': False,
+                                   'photos': ['lab-trip-1-p0', 'lab-trip-1-p1']}
+
+    def test_trips_fetched_before_the_wipe_are_gone_before_seeding(self):
+        owner, partner = self.start()
+        self.leave_behind(self.apps[0])
+        report = self.scenario(owner, partner, start_empty=self.start_empty).run()
+        self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
+        self.assertEqual([app.role for app in self.apps[2:4]], ['owner', 'partner'])
+
+    def test_an_app_started_empty_is_waited_for_until_its_account_is_checked(self):
+        owner, partner = self.start()
+        phases = []
+
+        def slow_start(device):
+            self.start_empty(device)
+            app = self.apps[-1]
+            status, left = app.status, [3]
+
+            def checking_at_first():
+                left[0] -= 1
+                shown = status()
+                if left[0] >= 0:
+                    shown['phase'] = 'checking'
+                phases.append((app.role, shown['phase']))
+                return shown
+            app.status = checking_at_first
+        scenario = self.scenario(owner, partner, start_empty=slow_start)
+        scenario.step_ready()
+        scenario.step_clean()
+        for role in ('owner', 'partner'):
+            self.assertEqual([phase for name, phase in phases if name == role][:4], ['checking'] * 3 + ['notShared'])
+
+    def test_a_library_that_is_not_empty_after_the_wipe_stops_the_run(self):
+        owner, partner = self.start()
+        self.leave_behind(self.apps[0])
+        report = self.scenario(owner, partner).run()
+        clean = next(s for s in report.steps if s.name == 'clean')
+        self.assertEqual((clean.status, clean.detail),
+                         ('failed', 'owner: the library is not empty after the wipe: lab-trip-1 2'))
+        self.assertEqual(next(s for s in report.steps if s.name == 'seed').status, 'skipped')
+
+    def test_a_trip_seeded_without_all_its_photos_stops_the_run(self):
+        owner, partner = self.start()
+        app = self.apps[0]
+        perform = app.perform
+
+        def arrives_while_seeding(op, args):
+            if op == 'seed':
+                self.leave_behind(app)
+            return perform(op, args)
+        app.perform = arrives_while_seeding
+        report = self.scenario(owner, partner).run()
+        seed = next(s for s in report.steps if s.name == 'seed')
+        self.assertEqual((seed.status, seed.detail),
+                         ('failed', 'owner: photos per trip after seeding: lab-private 2, lab-trip-1 2, lab-trip-2 2; '
+                                    'expected lab-trip-1 3, lab-trip-2 2, lab-private 2'))
+        self.assertEqual(next(s for s in report.steps if s.name == 'invite').status, 'skipped')
+
     def test_the_whole_flow_passes(self):
         owner, partner = self.start()
         report = self.scenario(owner, partner).run()
@@ -672,8 +760,8 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(failed, [])
         self.assertTrue(report.passed)
         self.assertEqual([s.name for s in report.steps][:4], ['ready', 'clean', 'seed', 'invite'])
-        self.assertEqual([s.name for s in report.steps][-7:],
-                         ['full-partner', 'busy', 'restore', 'account', 'offline-leave', 'leave', 'stop'])
+        self.assertEqual([s.name for s in report.steps][-8:],
+                         ['full-partner', 'busy', 'restore', 'account', 'offline-leave', 'leave', 'stop', 'all-sent'])
         self.assertIn('✅', report.to_markdown())
         # Each app's process ID is kept for its lines in the system log; the
         # restore step reopens his app once (a restore runs at a launch), the
@@ -1232,6 +1320,57 @@ class ScenarioTests(unittest.TestCase):
         self.exit_step_fails('stop', '1 change(s) still not sent after iCloud refused the stop',
                              owner_faults={'no-resume'})
 
+    def all_sent_step(self, **faults):
+        owner, partner = self.start(**faults)
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += max(seconds, 3.0)
+            time.sleep(0.001)
+
+        scenario = self.scenario(owner, partner, sleep=sleep, clock=lambda: now[0])
+        try:
+            return scenario.step_all_sent(), owner, partner
+        except lab.LabError as error:
+            return str(error), owner, partner
+
+    def test_what_waits_after_the_stop_is_sent_before_the_wipe(self):
+        detail, owner, partner = self.all_sent_step(owner_faults={'slow-to-send'})
+        self.assertEqual(detail, 'owner had own: 5 save MediaItem, own: 2 save Trip, all sent; '
+                                 'partner had nothing waiting')
+        for device in (owner, partner):
+            self.assertNotIn('sync', [e['op'] for e in device.transcript], 'nobody presses Sync now')
+
+    def test_changes_that_stay_unsent_after_the_stop_fail_with_their_kinds_and_codes(self):
+        for role in ('owner', 'partner'):
+            detail, _, _ = self.all_sent_step(**{f'{role}_faults': {'stays-unsent'}})
+            self.assertRegex(detail, rf'^{role}: still not sent \d+ s after sharing ended: '
+                                     r'own: 5 save MediaItem, own: 2 save Trip; '
+                                     r'last sync error: CKErrorDomain/2 > CKErrorDomain/26$')
+            # The next pair uses the same folders: these must not answer for it.
+            for app in self.apps:
+                app.stopped.set()
+                app.join(timeout=2)
+
+    def test_no_engine_after_the_stop_is_not_taken_for_all_sent(self):
+        detail, _, _ = self.all_sent_step(owner_faults={'no-engine-after-stop'})
+        self.assertRegex(detail, r'^owner: still not sent \d+ s after sharing ended: no sync engine runs; ')
+
+    def test_an_own_zone_still_catching_up_is_not_taken_for_all_sent(self):
+        owner, partner = self.start()
+        self.apps[0].own_catching_up = True
+        now = [0.0]
+        scenario = self.scenario(owner, partner, clock=lambda: now[0],
+                                 sleep=lambda s: now.__setitem__(0, now[0] + max(s, 3.0)))
+        with self.assertRaisesRegex(lab.LabError, 'own: still catching up'):
+            scenario.step_all_sent()
+
+    def test_a_mac_that_never_had_its_own_zone_needs_no_engine_after_the_stop(self):
+        owner, partner = self.start(owner_faults={'no-own-zone'})
+        scenario = self.scenario(owner, partner)
+        scenario.note_own_zone(owner, owner.send('ping'))
+        self.assertIn('owner had nothing waiting', scenario.step_all_sent())
+
     def test_the_offline_step_needs_a_run_that_can_start_the_app_again(self):
         owner, partner = self.start()
         scenario = self.scenario(owner, partner, reopen=None)
@@ -1440,7 +1579,12 @@ class FakeLab:
 
     def launch(self, role):
         self._step('launch', role)
-        self.start_app(role)
+        old = next((app for app in reversed(self.apps) if app.role == role), None)
+        if old is not None:
+            old.stopped.set()
+            old.join(timeout=10)
+            assert not old.is_alive(), f'{role}: the app before did not quit'
+        self.start_app(role, pid=old.pid + 1 if old else None)
 
     def keep_before_reopen(self, role, device, number, minutes):
         self._step('keep_before_reopen', role)
@@ -1461,9 +1605,9 @@ class FakeLab:
         assert not old.is_alive(), f'{role}: the app before did not quit'
         self.start_app(role, carry_over=old)
 
-    def start_app(self, role, carry_over=None):
+    def start_app(self, role, carry_over=None, pid=None):
         app = FakeApp(self.mailbox(role), role, self.cloud, account=self.config['partner']['account'],
-                      faults=self.faults.get(role, ()), pid=carry_over.pid + 1 if carry_over else None)
+                      faults=self.faults.get(role, ()), pid=carry_over.pid + 1 if carry_over else pid)
         if carry_over:
             app.carry_over(carry_over)
         app.start()
@@ -1683,6 +1827,8 @@ class RunTests(unittest.TestCase):
         code, printed = self.run_lab()
         self.assertEqual(code, 0, printed)
         names = [(name, role) for name, role in self.lab.calls]
+        # Once to get listening, once more, empty, after the wipe.
+        self.assertEqual([role for name, role in names if name == 'launch'], ['owner', 'partner'] * 2)
         self.assertLess(names.index(('deploy', None)), names.index(('renew_helper', 'partner')))
         self.assertLess(names.index(('renew_helper', 'partner')), names.index(('launch', 'owner')))
         self.assertNotIn(('renew_helper', 'owner'), names)

@@ -62,14 +62,6 @@ final class MotionTempoTests: XCTestCase {
         XCTAssertNil(MotionStep.glass.tempo(on: .mac))
     }
 
-    func testStaggerIsCappedAtSixThings() {
-        XCTAssertEqual(MotionTiming.staggerDelay(0), 0)
-        XCTAssertEqual(MotionTiming.staggerDelay(1), 0.04, accuracy: 1e-9)
-        XCTAssertEqual(MotionTiming.staggerDelay(5), 0.2, accuracy: 1e-9)
-        XCTAssertEqual(MotionTiming.staggerDelay(40), 0.2, accuracy: 1e-9)
-        XCTAssertEqual(MotionTiming.staggerDelay(-3), 0)
-    }
-
     func testInkRevealGrowsWithTheTextAndIsCapped() {
         XCTAssertEqual(MotionTiming.inkRevealDuration(characters: 0), 0.35, accuracy: 1e-9)
         XCTAssertEqual(MotionTiming.inkRevealDuration(characters: 10), 0.53, accuracy: 1e-9)

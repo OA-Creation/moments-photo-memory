@@ -34,6 +34,7 @@ The app's lab commands:
 - `leave`: `sendFirst` true is "Sync first, then leave"; without it, Leave as when nothing waits, or "Leave anyway".
 - `leavePrompt`: how many changes pressing Leave would ask about, those not sent yet (`unsent`).
   On the owner's Mac it is the same count.
+- `unsent`: what each running sync engine still has to send, own zone included and with or without a share: per zone how many of each kind of record, and the codes of that engine's last failed pass (never a record's name or content).
 - `pretendOffline`: `offline` true or false, as if that Mac had no connection, since both lab users share one network.
   While on, its sync stops with the queue kept, and each iCloud step of leaving or ending the share fails the way CloudKit fails offline.
   Starting the app again ends it, too.
@@ -86,7 +87,7 @@ Every answer carries the app's status, with:
 
 The scenario:
 
-1. Both signed in on the development environment; leftovers removed; synthetic trips on both sides.
+1. Both signed in on the development environment; leftovers removed from iCloud, then both apps started again from an empty library and confirmed empty (an app that started before the wipe may already have fetched an earlier run's trips; `scenario` does not start them again and stops if a library is not empty); synthetic trips on both sides, with every trip's photo count checked.
 2. Invite, accept in code, and the owner sees the partner joined.
 3. The shared trip arrives with its previews; her memory reaches him and his reaches her.
 4. Rename; stamp an unknown field onto the shared trip in CloudKit, fetch it, rename the trip again through the normal sync engine without writing that field, wait for her to see the new name, and confirm CloudKit kept the unknown field unchanged; a second trip shared, then unshared, and after one more read of the zone his Mac still holds that trip and its photos (iCloud may hand his own removals back); unshared trips and her own trips never cross.
@@ -114,6 +115,7 @@ The scenario:
 14. Offline, stopping sharing changes nothing and says he needs a connection.
     Refused by iCloud it changes nothing either, and his syncing goes on: the memory he writes next is sent with nobody pressing Sync now.
     Then he stops sharing.
+15. Before the cleanup deletes the zones, everything still waiting on either Mac is sent by the apps' own passes, own zones included; what stays unsent fails the run with its kinds of record and error codes.
 
 Most steps sync both sides while they wait and record how long the other side took.
 The full-iCloud and busy-iCloud steps, and the tries iCloud refuses in steps 12 and 14, never press Sync now on the Mac that wrote, so that nothing but the app's own passes sends the memory.
@@ -139,7 +141,9 @@ Twice on 12-06 the owner's invitation failed this way ("Network Failure", NSURLE
   is not the user that owns the shared folder, and that nobody else can
   change the shared folder or the helper. Otherwise it does nothing and its
   heartbeat says why, which `status` and the first line of a run show. The
-  last run's library is moved aside (one copy), not deleted.
+  library before that start is moved aside (one copy), not deleted; the
+  two-person scenario starts each app twice, so the copy is then the library
+  from before its wipe, not the last run's.
 - Every step that reaches iCloud is refused unless the build is signed for
   CloudKit's **development** environment, so the lab never touches the
   production data the real app uses.

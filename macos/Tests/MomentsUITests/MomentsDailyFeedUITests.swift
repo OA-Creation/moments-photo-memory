@@ -5,6 +5,8 @@ import XCTest
 /// - Circle filter pills switch between Just us, Berlin Crew, and All.
 /// - Like toggle and inline reply persist in place.
 /// - Small groups sheet lists Just us and joined circles with members.
+/// - Prints are 340×255, and 280×210 in a 900×600 window, with every button in reach.
+/// - The title bar shows no second "Recent", while the window keeps its name.
 /// - One-tap "+ Keep in Chapter" promotes own daily moment into its chapter.
 final class MomentsDailyFeedUITests: XCTestCase {
     private let timeout: TimeInterval = 12
@@ -13,7 +15,7 @@ final class MomentsDailyFeedUITests: XCTestCase {
         continueAfterFailure = false
     }
 
-    private func launchDailyFeedApp(language: String = "zh-Hans") -> XCUIApplication {
+    private func launchDailyFeedApp(language: String = "zh-Hans", extraArguments: [String] = []) -> XCUIApplication {
         let locale = language == "zh-Hans" ? "zh_CN" : language
         let app = XCUIApplication()
         app.launchArguments = [
@@ -23,7 +25,7 @@ final class MomentsDailyFeedUITests: XCTestCase {
             "-MomentsUITestMacDailyFeed",
             "-AppleLanguages", "(\(language))",
             "-AppleLocale", locale,
-        ]
+        ] + extraArguments
         app.launch()
         app.activate()
         app.assertForeground()
@@ -104,7 +106,7 @@ final class MomentsDailyFeedUITests: XCTestCase {
         XCTAssertTrue(replyLabel.waitForExistence(timeout: timeout), "Submitted daily reply should appear on the card")
 
         // 5. "+ Keep in Chapter" on own daily moment opens the promote sheet and flips to sage "Kept in" badge.
-        let promoteButton = find(app, "recent.daily.promote.demo-daily-own-1")
+        let promoteButton = app.scrollRecent(to: "recent.daily.promote.demo-daily-own-1")
         XCTAssertTrue(promoteButton.exists, "Own daily moment should show + Keep in Chapter button")
         XCTAssertFalse(
             app.descendants(matching: .any).matching(identifier: "recent.daily.promote.demo-daily-partner-1").firstMatch.exists,
@@ -114,6 +116,91 @@ final class MomentsDailyFeedUITests: XCTestCase {
         XCTAssertTrue(find(app, "daily.promote.sheet").exists, "Clicking + Keep in Chapter should open the warm-paper promote sheet")
         find(app, "daily.promote.confirm").click()
         XCTAssertTrue(find(app, "recent.daily.promoted.demo-daily-own-1").exists, "Own moment should switch to sage Kept in badge after promotion")
+    }
+
+    func testLargePrintsAndOneTitle() {
+        let app = launchDailyFeedApp(extraArguments: ["-MomentsUITestMacDailyFeedShapes", "-MomentsUITestWindowWidth", "1240"])
+        let window = app.windows.firstMatch
+        XCTAssertEqual(window.title, "最近", "The window must keep its name for the Window menu and VoiceOver")
+        let titles = app.staticTexts.matching(NSPredicate(format: "value == %@ OR label == %@", "最近", "最近"))
+        let largeTitle = find(app, "recent.title")
+        let titleBarTitles = titles.allElementsBoundByIndex.filter {
+            $0.frame.midY < largeTitle.frame.minY && $0.frame.minX >= find(app, "recent.page").frame.minX
+        }
+        XCTAssertTrue(titleBarTitles.isEmpty, "The title bar must not repeat the page's title")
+        let avatar = app.descendants(matching: .any).matching(identifier: "toolbar.partnerActivity").firstMatch
+        XCTAssertTrue(avatar.waitForExistence(timeout: timeout), "The seeded partner activity should show the partner button")
+        XCTAssertGreaterThan(avatar.frame.midX, window.frame.maxX - 120, "The partner button must stay at the right end of the title bar")
+
+        let portrait = find(app, "recent.daily.print.demo-daily-own-portrait")
+        XCTAssertEqual(portrait.frame.width, 356, accuracy: 1, "A print is 340 points wide plus its white edge")
+        capture(app, named: "mac-recent-large-prints")
+
+        // The title bar gets its title back on the next page.
+        find(app, "sidebar.trips").click()
+        XCTAssertTrue(find(app, "trips.new").exists)
+        // Chapters adds its count as a subtitle, which macOS reads out after the title.
+        let chaptersTitle = NSPredicate(format: "title MATCHES %@", "篇章( – [0-9]+ 个篇章)?")
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: chaptersTitle, object: window)], timeout: 5),
+            .completed,
+            "Chapters must have its own window title, not \(window.title)"
+        )
+        capture(app, named: "mac-recent-next-page-title")
+
+        // Back on Recent, the button is at the right end again.
+        find(app, "sidebar.recent").click()
+        XCTAssertTrue(find(app, "recent.page").exists)
+        XCTAssertTrue(avatar.waitForExistence(timeout: timeout), "The partner button is missing after coming back")
+        XCTAssertGreaterThan(avatar.frame.midX, window.frame.maxX - 120, "The partner button must stay at the right end after coming back")
+        capture(app, named: "mac-recent-back-again")
+    }
+
+    func testSmallWindowKeepsEveryButton() {
+        for language in ["zh-Hans", "en", "de"] {
+            let app = launchDailyFeedApp(language: language, extraArguments: ["-MomentsUITestMacDailyFeedShapes", "-MomentsUITestSmallWindow"])
+            let card = find(app, "recent.daily.card.demo-daily-own-portrait")
+            let print = find(app, "recent.daily.print.demo-daily-own-portrait")
+            XCTAssertEqual(print.frame.width, 296, accuracy: 1, "\(language): a print is 280 points wide in a small window")
+            for id in ["recent.daily.like", "recent.daily.replyField", "recent.daily.promote"] {
+                let part = find(app, "\(id).demo-daily-own-portrait")
+                XCTAssertTrue(part.exists, "\(language): \(id) is missing")
+                XCTAssertTrue(card.frame.contains(part.frame), "\(language): \(id) leaves the card: \(part.frame) in \(card.frame)")
+            }
+            XCTAssertGreaterThan(find(app, "recent.daily.replyField.demo-daily-own-portrait").frame.width, 50, "\(language): no room to write a reply")
+            capture(app, named: "mac-recent-900x600-\(language)")
+            XCTAssertTrue(app.scrollRecent(to: "recent.daily.replyField.demo-daily-partner-replies").isHittable, "\(language): a card with many replies must scroll into reach")
+            capture(app, named: "mac-recent-900x600-\(language)-many-replies")
+            app.terminate()
+        }
+    }
+
+    /// Words typed but not sent are back in the field after a visit to another page.
+    func testAReplyThatWasNotSentIsStillThereAfterLeavingThePage() {
+        let app = launchDailyFeedApp()
+        let id = "recent.daily.replyField.demo-daily-partner-1"
+        let field = find(app, id)
+        XCTAssertTrue(field.exists)
+        field.click()
+        field.typeText("Synthetic half a rep")
+        find(app, "sidebar.library").click()
+        XCTAssertTrue(
+            app.descendants(matching: .any).matching(identifier: id).firstMatch.waitForNonExistence(timeout: 5),
+            "Recent should close when Moments opens"
+        )
+        find(app, "sidebar.recent").click()
+        let again = find(app, id)
+        XCTAssertTrue(again.exists)
+        XCTAssertEqual(again.value as? String, "Synthetic half a rep", "The unsent reply was lost on leaving the page")
+
+        // Sent, it leaves nothing behind.
+        again.click()
+        again.typeKey(.return, modifierFlags: [])
+        find(app, "sidebar.library").click()
+        find(app, "sidebar.recent").click()
+        let sent = find(app, id)
+        XCTAssertTrue(sent.exists)
+        XCTAssertFalse((sent.value as? String ?? "").contains("Synthetic"), "The sent reply is still in the field")
     }
 
     func testDailyGroupsSheetShowsCirclesAndMembers() {
@@ -134,5 +221,19 @@ final class MomentsDailyFeedUITests: XCTestCase {
             app.descendants(matching: .any).matching(identifier: "daily.groups.sheet").firstMatch.waitForNonExistence(timeout: 5),
             "Done should close the small groups sheet"
         )
+    }
+}
+
+extension XCUIApplication {
+    /// Scrolls the Recent page down until the element is on screen. The daily
+    /// feed builds its cards lazily, so one further down does not exist yet.
+    func scrollRecent(to identifier: String) -> XCUIElement {
+        let element = descendants(matching: .any).matching(identifier: identifier).firstMatch
+        _ = element.waitForExistence(timeout: 4)
+        for _ in 0..<8 where !(element.exists && element.isHittable) {
+            windows.firstMatch.scroll(byDeltaX: 0, deltaY: -200)
+            _ = element.waitForExistence(timeout: 1)
+        }
+        return element
     }
 }

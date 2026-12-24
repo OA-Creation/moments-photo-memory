@@ -28,7 +28,12 @@ jobs:
     name: MomentsCore tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    container: public.ecr.aws/docker/library/swift:6.1-noble
+    # From Docker Hub, which does not limit public pulls by GitHub's runners
+    # (docs.github.com/actions/reference/limits). Amazon's public registry
+    # allows an address 500 GB a month, and runners share addresses. The
+    # digest names the exact image; to update it, take the tag's new one:
+    # docker buildx imagetools inspect swift:6.1-noble
+    container: swift:6.1-noble@sha256:2f011429ef0f255f22fab7f0860c613a669b7d770ac69d2477c8d76df724288e
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

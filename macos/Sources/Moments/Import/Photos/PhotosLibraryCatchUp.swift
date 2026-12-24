@@ -110,6 +110,10 @@ enum PhotosLibraryStore {
     /// so restoring it in Photos brings it back. A protected photo stays,
     /// marked as no longer in Photos. Only this Mac's own photos. Returns the
     /// local identifiers moved to Recently Deleted.
+    ///
+    /// When a large part of the library goes at once (`PhotosDeletionBurst`),
+    /// nothing is moved: the photos are only marked, and those moved since
+    /// the loss began come back out of Recently Deleted, marked too.
     @discardableResult
     static func followDeletions(localIdentifiers: [String], in container: ModelContainer, now: Date = .now) throws -> [String] {
         guard !localIdentifiers.isEmpty else { return [] }
@@ -122,6 +126,10 @@ enum PhotosLibraryStore {
             (item.ownerAccountID ?? MomentsAccount.localID) == MomentsAccount.localID
         }
         guard !items.isEmpty else { return [] }
+        if try isUnusualLoss(of: items, context: context, now: now) {
+            try PeopleScanWriteBarrier.withLock { try keepInsteadOfDeleting(items, context: context, now: now) }
+            return []
+        }
         let protectedIDs = try protectedPhotoIDs(items, context: context)
         return try PeopleScanWriteBarrier.withLock {
             var trashed: [String] = []
@@ -150,6 +158,57 @@ enum PhotosLibraryStore {
             try context.save()
             return trashed
         }
+    }
+
+    /// The photos followed into Recently Deleted within the burst window.
+    /// Read from the library, so quitting never starts the count again.
+    private static func recentlyFollowed(context: ModelContext, now: Date) throws -> [MediaItem] {
+        let followed = PhotosDeletedWithPhotos.identifiers()
+        guard !followed.isEmpty else { return [] }
+        let photos = MediaSource.photos.rawValue
+        let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate { $0.sourceRaw == photos && $0.deletedAt != nil })
+        return try context.fetch(descriptor).filter { item in
+            guard let local = item.photosLocalIdentifier, followed.contains(local), RecentlyDeleted.canDelete(item) else { return false }
+            return PhotosDeletionBurst.continues(lastSeen: item.deletedAt, now: now)
+        }
+    }
+
+    private static func isUnusualLoss(of items: [MediaItem], context: ModelContext, now: Date) throws -> Bool {
+        if PhotosDeletionBurst.continues(lastSeen: PhotosUnusualLoss.lastSeen(), now: now) { return true }
+        let going = items.filter { $0.deletedAt == nil && $0.photosAssetMissing != true }.count
+        let gone = try recentlyFollowed(context: context, now: now).count
+        guard going + gone >= PhotosDeletionBurst.minimumCount else { return false }
+        let photos = MediaSource.photos.rawValue
+        let missing: Bool? = true
+        let kept = try context.fetchCount(FetchDescriptor<MediaItem>(predicate: #Predicate {
+            $0.sourceRaw == photos && $0.deletedAt == nil
+        }))
+        let marked = try context.fetchCount(FetchDescriptor<MediaItem>(predicate: #Predicate {
+            $0.sourceRaw == photos && $0.deletedAt == nil && $0.photosAssetMissing == missing
+        }))
+        return PhotosDeletionBurst.isUnusual(removed: going + gone, library: kept - marked + gone)
+    }
+
+    private static func keepInsteadOfDeleting(_ items: [MediaItem], context: ModelContext, now: Date) throws {
+        let back = try recentlyFollowed(context: context, now: now)
+        // Read before the marks below. A photo or two deleted meanwhile does
+        // not make the loss last longer, or someone who deletes a little
+        // every day would never be followed again.
+        let going = items.filter { $0.deletedAt == nil && $0.photosAssetMissing != true }.count
+        let goesOn = PhotosDeletionBurst.continues(lastSeen: PhotosUnusualLoss.lastSeen(), now: now)
+        for item in back {
+            item.deletedAt = nil
+            item.deletedBy = nil
+            item.updatedAt = now
+            item.updatedBy = MomentsAccount.localID
+        }
+        for item in items + back where item.photosAssetMissing != true { item.photosAssetMissing = true }
+        // Remembered before the save: a step that arrives after a failed save
+        // must not be followed as an ordinary deletion.
+        if !goesOn || going >= PhotosDeletionBurst.minimumCount { PhotosUnusualLoss.remember(now) }
+        if context.hasChanges { try context.save() }
+        PhotosDeletedWithPhotos.remove(back.compactMap(\.photosLocalIdentifier))
+        MomentsLog.notice(.importing, "photos-unusual-loss-only-marked", count: items.count + back.count)
     }
 
     /// Brings back photos that went to Recently Deleted because they were
@@ -447,6 +506,21 @@ enum PhotosAlbumMembers {
     static func remember(_ members: Set<String>, for albums: [String], store: any DecisionStore = LibraryDecisions.shared) {
         store.set(members.sorted(), forKey: key)
         store.set(Array(Set(albums)).sorted(), forKey: albumsKey)
+    }
+}
+
+/// When Apple Photos last lost an unusually large part of the library
+/// (`PhotosDeletionBurst`), so later, smaller steps of the same loss are only
+/// marked too, also after a restart. A library decision, never synced.
+enum PhotosUnusualLoss {
+    static let key = "moments.photos.unusualLossSeenAt"
+
+    static func lastSeen(store: any DecisionStore = LibraryDecisions.shared) -> Date? {
+        (store.object(forKey: key) as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+    }
+
+    static func remember(_ date: Date, store: any DecisionStore = LibraryDecisions.shared) {
+        store.set(NSNumber(value: date.timeIntervalSince1970), forKey: key)
     }
 }
 

@@ -119,6 +119,11 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
         return recognizerScale.isFinite && recognizerScale > 0 ? recognizerScale : 1
     }
 
+    /// Any finger is down on the grid.
+    var isTouched: Bool {
+        activeTouches.contains { $0.phase != .ended && $0.phase != .cancelled }
+    }
+
     var currentScale: Double {
         Self.effectiveScale(
             recognizerScale: Double(scale),
@@ -127,9 +132,29 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
         )
     }
 
+    /// Two fingers have been down since the grid was last untouched.
+    private var hadTwoTouches = false
+    private var twoTouchesEndedAt: Date = .distantPast
+
+    /// A photo picked now was picked by one of two fingers that are, or were
+    /// a moment ago, down together, seen as a pinch or not: it is no tap.
+    var isTapFromTwoTouches: Bool {
+        hadTwoTouches
+            || Date().timeIntervalSince(twoTouchesEndedAt) < MomentsGridPinchPolicy.postPinchTapSuppressionInterval
+    }
+
+    private func noteTwoTouchesOver() {
+        guard hadTwoTouches else { return }
+        hadTwoTouches = false
+        twoTouchesEndedAt = Date()
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         for touch in touches where !activeTouches.contains(where: { $0 === touch }) {
             activeTouches.append(touch)
+        }
+        if activeTouches.count >= 2 {
+            hadTwoTouches = true
         }
         captureInitialTwoFingerPointsIfNeeded()
         noteSpan(in: event)
@@ -160,6 +185,7 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
             liftTimestamp = nil
         }
         if activeTouches.isEmpty {
+            noteTwoTouchesOver()
             onAllTouchesEnded?()
         }
         super.touchesEnded(touches, with: event)
@@ -180,6 +206,7 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
             liftTimestamp = nil
         }
         if activeTouches.isEmpty {
+            noteTwoTouchesOver()
             onAllTouchesEnded?()
         }
         super.touchesCancelled(touches, with: event)
@@ -188,6 +215,7 @@ final class MomentsGridPinchRecognizer: UIPinchGestureRecognizer {
     override func reset() {
         super.reset()
         activeTouches.removeAll()
+        noteTwoTouchesOver()
         initialTwoFingerContentPoint = nil
         initialTwoFingerViewportPoint = nil
         initialTwoFingerSpan = nil
@@ -336,6 +364,8 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     private var session: Session?
     private var settle: Settle?
     private var geometries: [MomentsGridZoomTier: MomentsGridGeometry] = [:]
+    /// The lead each tier was drawn with, so it is laid out alike on lifting.
+    private var leads: [MomentsGridZoomTier: GridLead] = [:]
     nonisolated(unsafe) private var displayLink: CADisplayLink?
     private var lastEndedAt: Date = .distantPast
 
@@ -466,15 +496,13 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         controller.selectionDriver?.cancelActiveDragAndRevertSelection()
         controller.cancelSystemMultiSelectAndRevertIfNeeded()
         let collectionView: UICollectionView = controller.collectionView
+        // Before the scroll stops, which may move the grid's content.
+        guard let anchor = controller.layout.geometry.anchor(at: contentPoint) else { return }
         // Stop a scroll the fingers had started, and its momentum, and keep
         // the fingers from scrolling until they lift: the grid is placed
         // under them when they do.
         collectionView.setContentOffset(collectionView.contentOffset, animated: false)
         collectionView.panGestureRecognizer.isEnabled = false
-        guard let anchor = controller.layout.geometry.anchor(at: contentPoint) else {
-            collectionView.panGestureRecognizer.isEnabled = true
-            return
-        }
         start(anchor: anchor, fingers: fingers)
         if initialScale.isFinite, initialScale > 0, abs(initialScale - 1) > 1e-6 {
             pinchChanged(scale: initialScale, fingers: fingers)
@@ -486,6 +514,8 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         let geometry: MomentsGridGeometry = controller.layout.geometry
         let reduceMotion: Bool = controller.inputs?.reduceMotion ?? false
         geometries = [geometry.tier: geometry]
+        leads = [:]
+        leads[geometry.tier] = controller.lead
         session = Session(
             startTier: geometry.tier,
             pinch: MomentsGridPinch(tier: geometry.tier, gridWidth: geometry.width),
@@ -542,12 +572,23 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
     /// completely and cross-dissolves the collection view in place.
     private func glide(to target: MomentsGridZoomTier) {
         guard let session, let controller else { return }
+        if target != session.startTier, let drawn = geometries[target],
+           lead(in: drawn, for: session) != leads[target] {
+            // The fingers wandered to another column since this tier was
+            // first drawn: arrange it for where they lifted, and dissolve.
+            geometries[target] = nil
+            canvas.rearrange(target)
+        }
+        // A flick may settle on a tier not drawn yet: this works out its lead.
+        _ = geometry(for: target)
+        let targetLead: GridLead? = leads[target]
         let collectionView: UICollectionView = controller.collectionView
         let reduceMotion: Bool = controller.pendingInputs?.reduceMotion ?? session.reduceMotion
         if reduceMotion {
             let applyTargetTier: () -> Void = {
                 _ = controller.adoptTier(
                     target,
+                    lead: targetLead,
                     keeping: session.anchor,
                     atViewportY: session.fingers.y
                 )
@@ -589,6 +630,7 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         // scroll during the glide would move the grid out from under it.
         let restingY: CGFloat = controller.adoptTier(
             target,
+            lead: targetLead,
             keeping: session.anchor,
             atViewportY: session.fingers.y
         ) ?? session.fingers.y
@@ -666,6 +708,7 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
         self.session = nil
         settle = nil
         geometries = [:]
+        leads = [:]
         canvas.end()
         lastEndedAt = Date()
         guard let controller else { return }
@@ -684,12 +727,24 @@ final class MomentsGridPinchDriver: NSObject, UIGestureRecognizerDelegate {
             return known
         }
         guard let controller else { return nil }
-        let made: MomentsGridGeometry = controller.makeGeometry(
-            tier: tier,
-            width: controller.collectionView.bounds.width
-        )
+        let width: CGFloat = controller.collectionView.bounds.width
+        var made: MomentsGridGeometry = controller.makeGeometry(tier: tier, width: width, lead: nil)
+        if let session, let lead = lead(in: made, for: session) {
+            leads[tier] = lead
+            made = controller.makeGeometry(tier: tier, width: width, lead: lead)
+        }
         geometries[tier] = made
         return made
+    }
+
+    /// The lead that gives the photo under the fingers the column under them.
+    private func lead(in geometry: MomentsGridGeometry, for session: Session) -> GridLead? {
+        guard let controller, controller.sections.indices.contains(session.anchor.section) else { return nil }
+        return geometry.lead(
+            keeping: session.anchor,
+            atX: Double(session.fingers.x),
+            sectionID: controller.sections[session.anchor.section].id
+        )
     }
 
     private func draw() {
@@ -828,6 +883,17 @@ final class MomentsGridPinchCanvas: UIView {
             drawing.draw(sheet, fingers: fingers, viewport: bounds, controller: controller)
         }
         CATransaction.commit()
+    }
+
+    /// `tier` is about to be drawn with its photos in other columns: the
+    /// frame on screen dissolves into it instead of jumping.
+    func rearrange(_ tier: MomentsGridZoomTier) {
+        guard let drawing = drawings.first(where: { $0.tier == tier }) else { return }
+        drawing.forgetTier()
+        let dissolve = CATransition()
+        dissolve.type = .fade
+        dissolve.duration = MotionTiming.fadeIn
+        layer.add(dissolve, forKey: "moments.rearrange")
     }
 
     /// The tiers drawn now, bottom first, with their opacity.
@@ -978,6 +1044,11 @@ final class MomentsGridDrawing: UIView {
         tile.cancelLoad()
         tile.isHidden = true
         spareTiles.append(tile)
+    }
+
+    func forgetTier() {
+        recycleAll()
+        tier = nil
     }
 
     private func recycleAll() {

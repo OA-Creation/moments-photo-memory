@@ -307,6 +307,19 @@ final class SharingLabRemote {
             var result = status()
             result["unsent"] = .int(await sharing.unsentChanges())
             return result
+        case "unsent":
+            // What still waits in every zone, own ones included, share or not.
+            try requireDevelopment()
+            var result = status()
+            result["engines"] = .array(await sharing.labUnsent().map { (engine: (zones: [LabUnsent], lastFailure: String?)) -> SharingLabValue in
+                .object([
+                    "lastFailure": .optional(engine.lastFailure),
+                    "zones": .array(engine.zones.map { (zone: LabUnsent) -> SharingLabValue in
+                        .object(["zone": .string(zone.zone), "kinds": .object(zone.kinds.mapValues { .int($0) })])
+                    }),
+                ])
+            })
+            return result
         case "pretendOffline":
             try requireDevelopment()
             let offline = try command.argument("offline")

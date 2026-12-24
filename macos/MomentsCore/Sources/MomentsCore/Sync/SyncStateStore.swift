@@ -567,6 +567,24 @@ public final class SyncStateStore {
         return found
     }
 
+    /// Whether this Mac's library also took part in a share under another
+    /// iCloud account, by the saved settings (unreadable ones count). The Mac
+    /// keeps its library when the account changes, so a photo can still be in
+    /// that share, which the account signed in now cannot read.
+    public static func sharesInAnotherAccount(root: URL, accountID: String, fileManager: FileManager = .default) -> Bool {
+        guard fileManager.fileExists(atPath: root.path) else { return false }
+        guard let folders = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return true }
+        let own: String = accountFolder(root: root, accountID: accountID).lastPathComponent
+        return folders.contains { folder in
+            guard folder.lastPathComponent.hasPrefix("account-"), folder.lastPathComponent != own else { return false }
+            let file: URL = folder.appendingPathComponent(settingsFileName)
+            guard fileManager.fileExists(atPath: file.path) else { return false }
+            guard let data = try? Data(contentsOf: file),
+                  let settings = try? decoder.decode(Settings.self, from: data) else { return true }
+            return settings.role != nil
+        }
+    }
+
     // MARK: Engine state
 
     public func engineState(for scope: SyncDatabaseScope) -> Data? {

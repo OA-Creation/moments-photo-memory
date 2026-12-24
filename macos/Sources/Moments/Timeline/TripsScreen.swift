@@ -53,10 +53,10 @@ struct TripsScreen: View {
     @Environment(PhotoStackModel.self) private var stacks: PhotoStackModel?
     /// The card to scroll back to when leaving a trip.
     @State private var returnTripID: String?
-    /// True while the shelf steps back (scales to 0.97) during chapter open;
-    /// silently reset to false once invisible so returning cards stay still
-    /// and report exact 1.0-scale coordinates across window resizes.
-    @State private var shelfScaledDown = false
+    /// True while the shelf stays drawn behind a page opening over it;
+    /// reset once the page covers it, so the open page has nothing to redraw
+    /// under it.
+    @State private var shelfHeld = false
     /// Rebuilt only when the inputs change, not on every selection change or render.
     @State private var document = TimelineDocument(trips: [])
     /// Thumbnails need the models; looked up by id, rebuilt with `document`.
@@ -736,15 +736,20 @@ struct TripsScreen: View {
                 .safeAreaInset(edge: .top, spacing: 0) {
                     shelfBanners
                 }
-                .scaleEffect(shelfScaledDown && !motionReduced ? 0.97 : 1)
-                .opacity(isShelfVisible ? 1 : 0)
+                // Still behind the page until the page covers it.
+                .opacity(isShelfVisible || shelfHeld ? 1 : 0)
                 .transaction(value: isShelfVisible) { transaction in
                     if motionReduced {
                         transaction.animation = Motion.fadeIn
+                    } else if isShelfVisible {
+                        transaction.animation = nil
                     }
                 }
                 .allowsHitTesting(isShelfVisible)
                 .accessibilityHidden(!isShelfVisible)
+
+                // The card's paper and photo opening into the page, and back.
+                ChapterFlightLayer()
 
                 if let trip = currentOpenTrip {
                     let tripTarget: ChapterTarget? = target(of: trip.id, tripsByID: tripsByID)
@@ -763,7 +768,9 @@ struct TripsScreen: View {
                         frequent: frequentPlace(trip.id),
                         onOpenOuting: openChapter
                     )
-                    .transition(motionReduced ? ChapterMotion.fade : (flight?.isEntering(trip.id) == true ? ChapterMotion.pageUnderCover : ChapterMotion.page))
+                    .transition(motionReduced ? ChapterMotion.fade : ChapterMotion.sheet(of: trip.id, flight: flight))
+                    // On its way out too, over the paper and photo in flight.
+                    .zIndex(1)
                 } else if chaptersMode == .recap, let smartKind = openSmartCollection {
                     SmartCollectionsDetailView(
                         selectedKind: Binding(
@@ -813,8 +820,6 @@ struct TripsScreen: View {
                 LibraryFilterPublisher(ignoresSearch: currentOpenTrip != nil || chaptersMode == .recap)
             }
         }
-        // A chapter's prints growing into its cover, and back.
-        .overlay { ChapterFlightLayer() }
         .overlay(alignment: .bottom) {
             if isWorking {
                 TripWorkingBar()
@@ -832,40 +837,32 @@ struct TripsScreen: View {
             judgeBook = ChapterJudgeStore.book()
             notice = nil
         }
+        .modifier(ChapterOpenedReport(openTripID: selection.openTripID, flight: flight))
         // However the chapter closed (the window's back button too), the
         // shelf comes back at its card. Heavy ordinary-day settling waits
         // until the close flight finishes so frame 0 stays free.
         .onChange(of: selection.openTripID) { (old: String?, new: String?) in
             if new == nil, let old {
                 returnTripID = old
-                if shelfScaledDown {
-                    flight?.ignoresPrintGeometry = false
-                    withAnimation(Motion.animation(Motion.close, reduceMotion: motionReduced)) {
-                        shelfScaledDown = false
-                    }
-                }
+                shelfHeld = false
             }
         }
         .task(id: selection.openTripID) {
             if selection.openTripID != nil {
-                guard shelfScaledDown else { return }
-                // Wait for the GPU flight to finish hiding the shelf, then
-                // silently restore 1.0 scale so returning cards stay still and
-                // report exact coordinates if the window resizes.
+                guard shelfHeld else { return }
+                // The page covers the shelf by now, with or without a photo
+                // in flight: stop drawing it.
+                try? await Task.sleep(for: ChapterMotion.shelfHold)
                 await TransitionFreezeGate.shared.waitUntilSettled()
                 guard !Task.isCancelled, selection.openTripID != nil else { return }
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
-                withTransaction(transaction) { shelfScaledDown = false }
-                flight?.ignoresPrintGeometry = false
+                withTransaction(transaction) { shelfHeld = false }
             } else if returnTripID != nil {
                 await TransitionFreezeGate.shared.waitUntilSettled()
                 guard !Task.isCancelled, selection.openTripID == nil else { return }
                 settleOrdinaryDays()
             }
-        }
-        .onDisappear {
-            flight?.ignoresPrintGeometry = false
         }
         // Ordinary days left while another change's Undo was up.
         .onChange(of: notice == nil) { (_: Bool, cleared: Bool) in
@@ -1871,25 +1868,20 @@ struct TripsScreen: View {
         return built
     }
 
-    /// From its card: the print in front grows into the chapter's cover on GPU
-    /// `CALayer`s in the same transaction while `TransitionFreezeGate` pauses
-    /// heavy secondary work, eliminating the Turn-2 main-thread stall.
+    /// From its card: the card opens into the chapter's page in
+    /// the same transaction, while `TransitionFreezeGate` pauses heavy
+    /// secondary work.
     private func open(_ trip: TimelineTrip) {
-        if flight?.isOpening(trip.id) == true { return }
+        guard ChapterFlight.shouldOpen(trip.id, openTripID: openTrip?.id, flight: flight) else { return }
         let animation: Animation? = Motion.animation(Motion.open, reduceMotion: motionReduced)
-        if let flight, flight.beginOpen(trip.id, reduceMotion: motionReduced) {
-            flight.ignoresPrintGeometry = true
-            withAnimation(animation) {
-                shelfScaledDown = true
-                selection.openTripID = trip.id
-            }
+        let bringIn: () -> Void = {
+            if !motionReduced { shelfHeld = true }
+            selection.openTripID = trip.id
+        }
+        if let flight {
+            flight.open(trip.id, reduceMotion: motionReduced, animation: animation, bringIn)
         } else {
-            flight?.cancel()
-            flight?.ignoresPrintGeometry = false
-            withAnimation(animation) {
-                if !motionReduced { shelfScaledDown = true }
-                selection.openTripID = trip.id
-            }
+            withAnimation(animation, bringIn)
         }
     }
 
@@ -1897,25 +1889,28 @@ struct TripsScreen: View {
     private func openChapter(_ id: String) {
         selection.viewerRequest = nil
         flight?.cancel()
-        flight?.ignoresPrintGeometry = false
+        flight?.forgetPath(of: id)
         withAnimation(Motion.animation(Motion.open, reduceMotion: motionReduced)) {
             selection.openTripID = id
         }
     }
 
-    private func closeTrip() {
+    /// `atOnce` for a change that takes the chapter away or opens another one
+    /// right after: the page is gone from the model when this returns.
+    private func closeTrip(atOnce: Bool = false) {
         selection.viewerRequest = nil
         returnTripID = selection.openTripID
         let animation: Animation? = Motion.animation(Motion.close, reduceMotion: motionReduced)
-        if let flight, let id = selection.openTripID {
-            if flight.isClosing(id) { return }
-            if flight.beginClose(id, reduceMotion: motionReduced) {
-                withAnimation(animation) { selection.openTripID = nil }
-                return
+        if !atOnce, let flight, let id = selection.openTripID {
+            let close: () -> Void = {
+                if selection.openTripID == id { selection.openTripID = nil }
             }
+            flight.close(id, reduceMotion: motionReduced, animation: animation, plainly: close, close)
+        } else {
+            flight?.cancel()
+            if let id = selection.openTripID { flight?.forgetPath(of: id) }
+            withAnimation(animation) { selection.openTripID = nil }
         }
-        flight?.cancel()
-        withAnimation(animation) { selection.openTripID = nil }
     }
 
     // MARK: Changes
@@ -1969,6 +1964,7 @@ struct TripsScreen: View {
                     guard !isReceivedNow(trip) else { return }
                     let name = PrivateChapterNamePolicy.displayTitle(for: other, sharing: sharing)
                     edit(String(localized: "Merged into “\(name)”")) { SharedTripJoining.merge(trip, into: other, session: $0) }
+                    flight?.forgetPath(of: other.id)
                     withAnimation(Motion.animation(Motion.open, reduceMotion: reduceMotion)) {
                         selection.openTripID = other.id
                     }
@@ -1986,7 +1982,7 @@ struct TripsScreen: View {
                 // Only the person who shared a trip deletes it.
                 if case let .trip(trip) = target, isReceivedNow(trip) { return }
                 let name = target.name
-                closeTrip()
+                closeTrip(atOnce: true)
                 // Brought back with Undo, the judge asks about it rather
                 // than taking it away again.
                 var deleted: ChapterJudgeUndo?
@@ -2521,7 +2517,7 @@ struct TripsScreen: View {
         guard kept else { return false }
         if kind == .daily {
             let name = trip.effectiveName
-            if selection.openTripID == trip.id { closeTrip() }
+            if selection.openTripID == trip.id { closeTrip(atOnce: true) }
             let session = TripEdits.Session(context: modelContext)
             var message = String(localized: "“\(name)” is daily life now.")
             var placesBefore: KnownPlaceBook?
@@ -2797,7 +2793,7 @@ struct TripsScreen: View {
         let trip = request.trip
         let name = trip.effectiveName
         let dates = trip.items.compactMap(\.effectiveCaptureDate)
-        closeTrip()
+        closeTrip(atOnce: true)
         let session = TripEdits.Session(context: modelContext)
         var chapterID: String?
         var message: String
@@ -3621,6 +3617,7 @@ private struct TripCoverCard: View {
         .padding(.vertical, 16)
         .frame(maxWidth: 880, alignment: .leading)
         .background(trip.isUnsorted ? Paper.well.opacity(0.6) : Paper.raised, in: shape)
+        .modifier(ChapterCardPlacementReport(tripID: trip.isUnsorted ? nil : trip.id))
         .overlay(alignment: .topTrailing) {
             if sharing?.isShared(tripID: trip.id) == true || sharing?.effectiveSharedTripIDs.contains(trip.id) == true {
                 SharedTripBadge().padding(8)
@@ -3920,11 +3917,11 @@ struct TripPrints: View {
                     .frame(width: place.rect.width, height: place.rect.height)
                     .rotationEffect(.degrees(place.rotation))
                     .offset(x: place.rect.minX, y: place.rect.minY)
+                    .modifier(TripPrintsFlightOpacity(flightID: isFront ? flightID : nil))
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .modifier(TripPrintsFlightOpacity(flightID: flightID))
         .modifier(PrintsPlacementReport(flightID: flightID, covers: covers, lifted: lifted, scale: scale))
         .accessibilityElement(children: isInteractive ? .contain : .ignore)
         .accessibilityHidden(!isInteractive)
@@ -4004,9 +4001,8 @@ private struct PrintsPlacementReport: ViewModifier {
     }
 }
 
-/// Opening a chapter: the shelf steps back (fades and shrinks a little)
-/// while the chapter's page rises into place; closing, the page sinks away
-/// and the shelf comes forward again.
+/// Opening a chapter: its card opens into the page while the shelf stays
+/// still behind it; closing, the page goes back into the card's place.
 ///
 /// The transitions carry no animation of their own: they play only inside
 /// the animated change of a chapter click (`withAnimation(Motion.open)` /
@@ -4015,8 +4011,9 @@ private struct PrintsPlacementReport: ViewModifier {
 /// for page switches. With their own animation they ran on every such swap
 /// and cost about 0.3 s of main-thread work per visit (batch probe 12-05).
 enum ChapterMotion {
-    /// How far the page travels as it comes and goes.
-    static let rise = CGFloat(MotionTiming.chapterBodyRise)
+    /// How long the shelf stays drawn behind a page on its way in: longer
+    /// than `Motion.open` takes to settle.
+    static let shelfHold: Duration = .milliseconds(500)
 
     /// With Reduce Motion: a plain 0.2 s cross-fade, nothing moves. It keeps
     /// its own animation because the chapter clicks then change without one.
@@ -4024,20 +4021,12 @@ enum ChapterMotion {
         AnyTransition.opacity.animation(Motion.fadeIn)
     }
 
-    /// Leaving, the shelf fades and shrinks a little; coming back it only
-    /// fades in, so the card the cover flies back onto stays still.
-    static var shelf: AnyTransition {
-        .asymmetric(insertion: .opacity, removal: AnyTransition.opacity.combined(with: .scale(scale: 0.97)))
-    }
-
-    /// Opening from the card: the page fades in and only its body rises
-    /// (`ChapterBodyRise`), so the cover stays where the photo lands.
-    static var pageUnderCover: AnyTransition {
-        .asymmetric(insertion: .opacity, removal: page)
-    }
-
-    static var page: AnyTransition {
-        AnyTransition.opacity.combined(with: .offset(y: rise))
+    /// The card opens into the page and closes back into its place.
+    static func sheet(of tripID: String, flight: ChapterFlight?) -> AnyTransition {
+        .modifier(
+            active: ChapterSheetReveal(flight: flight, tripID: tripID, progress: 0),
+            identity: ChapterSheetReveal(flight: flight, tripID: tripID, progress: 1)
+        )
     }
 }
 
@@ -4077,6 +4066,7 @@ private struct TripDetailView: View {
     @Environment(\.translationCoordinator) private var translationCoordinator
     @State private var exportingBook = false
     @State private var showingSlideshow = false
+    @Environment(\.openSettings) private var openSettings
     @State private var filmPanel: FilmPanel?
     @State private var filmSetupPopover = ClampedPopoverState()
     @State private var around: [TripNearbyDay] = []
@@ -4290,6 +4280,12 @@ private struct TripDetailView: View {
         target != nil && !trip.isUnsorted
     }
 
+    /// Films drawn with the person's own AI take the toolbar button; the way
+    /// over the relay moves into "More".
+    private var drawsFilms: Bool {
+        canShowFilmButton && DrawnFilmDesk.shared.isOpen
+    }
+
     /// A chapter of one's own or a shared one can become a film once this
     /// Mac is linked to a film relay (Settings › Chapter Films).
     private var makesFilms: Bool {
@@ -4433,7 +4429,6 @@ private struct TripDetailView: View {
                     partnerFace: partnerFace,
                     myName: myName,
                     partnerName: partnerName,
-                    entering: flight?.isEntering(trip.id) ?? false,
                     canChangeCover: canChangeCover,
                     canPickCover: hasPhotosToPickCover,
                     isPickingCover: $isPickingCover,
@@ -4679,8 +4674,8 @@ private struct TripDetailView: View {
             #if DEBUG
             .onAppear { PageProbe.contentReady(token: PageProbe.phaseToken) }
             #endif
-            .modifier(ChapterBodyRise(entering: cover != nil && flight?.isEntering(trip.id) == true))
             }
+            .background { ChapterPageAnchor(flight: flight, tripID: trip.id).id(trip.id) }
         }
         .scrollDisabled(isRepositioningCover)
         .onChange(of: isRepositioningCover) { _, active in
@@ -4691,7 +4686,7 @@ private struct TripDetailView: View {
         .scrollIndicators(.automatic)
         // The cover starts at the window's top edge, under the title bar.
         .ignoresSafeArea(.container, edges: cover == nil ? [] : .top)
-        .background(Paper.canvas)
+        .background { ChapterPagePaper(tripID: trip.id) }
         // The title bar holds the trip's name; double-click it to rename.
         // While the cover is under it, the name is on the cover instead.
         // Isolated so flipping `coverUnderTitleBar` never re-runs `TripDetailView.body`.
@@ -4711,7 +4706,11 @@ private struct TripDetailView: View {
                     ChapterSlideshowToolbarButton { showingSlideshow = true }
                 }
             }
-            if canShowFilmButton {
+            if drawsFilms {
+                ToolbarItem {
+                    MacDrawnFilmButton(trip: trip, title: realTitleForExternalSharing)
+                }
+            } else if canShowFilmButton {
                 ToolbarItem {
                     FilmToolbarButton(chapterID: trip.id, panel: $filmPanel, setupPopover: filmSetupPopover)
                 }
@@ -4783,6 +4782,15 @@ private struct TripDetailView: View {
                             }
                             if hasPhotosToPickCover || actions.hasManualCover(trip.id) {
                                 TrailingMenuItem.divider
+                            }
+                        }
+                        if drawsFilms {
+                            TrailingMenuItem.action(
+                                title: String(localized: "Earlier Way to Make Films…", table: "Review"),
+                                systemImage: "play.rectangle",
+                                identifier: "trips.more.relayFilm"
+                            ) {
+                                MacDrawnFilmButton.openRelayFilm(for: trip.id, panel: $filmPanel, openSettings: { openSettings() })
                             }
                         }
                         TrailingMenuItem.action(

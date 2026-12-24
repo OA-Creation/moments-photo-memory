@@ -83,6 +83,10 @@ struct TripMemoryLines: View {
             saveNew()
             saveEdit()
         }
+        .savesBeforeQuit(when: focus != nil || !draft.isEmpty || editingID != nil) {
+            saveNew()
+            saveEdit()
+        }
     }
 
     private func ruledField(text: Binding<String>, prompt: String, field: Field) -> some View {
@@ -420,7 +424,6 @@ struct TranslatedChapterCover<DateLine: View>: View {
     let partnerFace: FaceObservation?
     let myName: String
     let partnerName: String
-    let entering: Bool
     let canChangeCover: Bool
     let canPickCover: Bool
     let isPickingCover: Binding<Bool>
@@ -455,7 +458,6 @@ struct TranslatedChapterCover<DateLine: View>: View {
             partnerFace: partnerFace,
             myName: myName,
             partnerName: partnerName,
-            entering: entering,
             canChangeCover: canChangeCover,
             canPickCover: canPickCover,
             isPickingCover: isPickingCover,

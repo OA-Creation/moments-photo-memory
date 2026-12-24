@@ -111,6 +111,7 @@ enum MemoryBookPDF {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = lineSpacing(text.style)
         paragraph.lineBreakMode = .byWordWrapping
+        if text.isTrailing { paragraph.alignment = .right }
         let result = NSMutableAttributedString()
         for run in text.runs {
             var attributes: [NSAttributedString.Key: Any] = [
@@ -147,6 +148,67 @@ enum MemoryBookPDF {
         case couldNotCreate
     }
 
+    /// Takes a PDF's bytes to the disk and remembers the first error. Core
+    /// Graphics writing to a URL itself says nothing when the disk is full,
+    /// and half a file would then replace the person's older one.
+    final class PDFFile {
+        /// Tests fail a write after this many bytes, as a full disk does.
+        @TaskLocal static var byteLimit: Int?
+
+        private(set) var failure: POSIXError?
+        private var stream: UnsafeMutablePointer<FILE>?
+        private var room: Int
+
+        init(_ url: URL) throws {
+            room = Self.byteLimit ?? .max
+            stream = fopen(url.path(percentEncoded: false), "wb")
+            if stream == nil { throw Self.lastError() }
+        }
+
+        deinit {
+            if let stream { fclose(stream) }
+        }
+
+        func consumer() -> CGDataConsumer? {
+            var callbacks = CGDataConsumerCallbacks(
+                putBytes: { info, bytes, count in
+                    guard let info else { return 0 }
+                    Unmanaged<PDFFile>.fromOpaque(info).takeUnretainedValue().put(bytes, count)
+                    return count
+                },
+                releaseConsumer: { info in
+                    if let info { Unmanaged<PDFFile>.fromOpaque(info).release() }
+                }
+            )
+            let info = Unmanaged.passRetained(self)
+            guard let consumer = CGDataConsumer(info: info.toOpaque(), cbks: &callbacks) else {
+                info.release()
+                return nil
+            }
+            return consumer
+        }
+
+        private func put(_ bytes: UnsafeRawPointer, _ count: Int) {
+            guard failure == nil, let stream else { return }
+            guard count <= room else { return failure = POSIXError(.ENOSPC) }
+            room -= count
+            if fwrite(bytes, 1, count, stream) < count { failure = Self.lastError() }
+        }
+
+        /// Everything is on the disk, or this throws.
+        func finish() throws {
+            guard let stream else { return }
+            if failure == nil, fflush(stream) != 0 { failure = Self.lastError() }
+            // Some volumes have no fsync; that is not a failed write.
+            if failure == nil, fsync(fileno(stream)) != 0, ![EINVAL, ENOTSUP, EOPNOTSUPP].contains(errno) { failure = Self.lastError() }
+            self.stream = nil
+            if fclose(stream) != 0, failure == nil { failure = Self.lastError() }
+            if let failure { throw failure }
+        }
+
+        private static func lastError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
     /// Writes the pages to `url`, one page at a time so a big chapter never
     /// holds all its photos at once. `image` gives the prepared photo for
     /// a photo piece (see `MemoryBookImages.forPDF`), keyed by its place on the page; `page` is called after each
@@ -154,6 +216,7 @@ enum MemoryBookPDF {
     /// each cropped photo after it is anchored on its faces, or by
     /// `insideFocus` when a test gives one (a nil answer means the middle).
     /// Only the crop uses these: they are not written anywhere.
+    /// Throws when any byte did not reach the disk.
     static func write(
         _ pages: [MemoryBookPage],
         title: String,
@@ -166,7 +229,8 @@ enum MemoryBookPDF {
         page: (Int) async throws -> Void
     ) async throws {
         var mediaBox = CGRect(x: 0, y: 0, width: metrics.pageWidth, height: metrics.pageHeight)
-        guard let context = CGContext(url as CFURL, mediaBox: &mediaBox, [
+        let file = try PDFFile(url)
+        guard let consumer = file.consumer(), let context = CGContext(consumer: consumer, mediaBox: &mediaBox, [
             kCGPDFContextCreator: "Moments",
             kCGPDFContextTitle: title,
         ] as CFDictionary) else { throw Failure.couldNotCreate }
@@ -204,10 +268,12 @@ enum MemoryBookPDF {
                 context.restoreGState()
                 context.endPDFPage()
             }
+            if let failure = file.failure { throw failure }
             try await page(index)
         }
         context.closePDF()
         closed = true
+        try file.finish()
     }
 
     /// One page into a context whose origin is the page's top left.
@@ -690,6 +756,9 @@ struct YearRecapPDFData: Sendable {
     let routeStops: [TripRouteStop]
     let myName, partnerName: String
     var selection: AnnualAlbumSelection? = nil
+    /// The faces already found on this device (normalized, top-left origin).
+    /// Only used to decide whether a photo may fill its page.
+    var faces: [String: [CoverCrop.Rect]] = [:]
 }
 
 struct YearRecapPDFPreviewLine: Equatable, Sendable {
@@ -710,6 +779,10 @@ struct YearRecapPDFPlan: Sendable {
     let estimatedBytes: Int64
     let previewMonthHeading, previewDateCaption, previewPhotoID: String?
     let previewLines: [YearRecapPDFPreviewLine]
+    /// Photos of each section that are not in the book, by section.
+    var spares: [String: [String]] = [:]
+    /// The photos printed in another one's place, with that one.
+    var standIns: [String: String] = [:]
     var pageCount: Int { pages.count }
 }
 
@@ -746,7 +819,7 @@ extension MemoryBookPDF {
     static func yearRecapPlan(
         data: YearRecapPDFData, options: YearRecapPDFOptions = YearRecapPDFOptions(),
         locale: Locale = .autoupdatingCurrent, calendar: Calendar = .autoupdatingCurrent,
-        policy: YearRecapPDFPolicy = .default, measure: MemoryBookLayout.Measure = MemoryBookPDF.measure
+        policy: YearRecapPDFPolicy = .default, measure: @escaping MemoryBookLayout.Measure = MemoryBookPDF.measure
     ) -> YearRecapPDFPlan {
         let year = data.year
         let title = String(format: localizedReview("Our %lld", locale: locale), Int64(year))
@@ -760,18 +833,19 @@ extension MemoryBookPDF {
         var days: [MemoryBookDay] = []
         var usedPhotoIDs: Set<String> = []
 
-        func addSection(id: String, heading: String, date: Date?, photoIDs: [String]) {
-            let photos = photoIDs.compactMap { id -> MemoryBookPhoto? in
-                guard let source = data.photosByID[id] else { return nil }
-                var photo = filteredPhoto(source, includePartner: options.includesPartnerWriting)
-                let moment = momentByID[id]
-                photo.placeName = AnnualAlbum.place(photo.placeName, alternative: moment?.cityName)
-                if let name = photo.placeName {
-                    let key = (moment?.countryKey.map { $0.uppercased() + ":" } ?? "") + name
-                    photo.placeName = AnnualAlbum.place(name, alternative: albumTownNames[key])
-                }
-                return photo
+        func printed(_ id: String) -> MemoryBookPhoto? {
+            guard let source = data.photosByID[id] else { return nil }
+            var photo = filteredPhoto(source, includePartner: options.includesPartnerWriting)
+            let moment = momentByID[id]
+            photo.placeName = AnnualAlbum.place(photo.placeName, alternative: moment?.cityName)
+            if let name = photo.placeName {
+                let key = (moment?.countryKey.map { $0.uppercased() + ":" } ?? "") + name
+                photo.placeName = AnnualAlbum.place(name, alternative: albumTownNames[key])
             }
+            return photo
+        }
+        func addSection(id: String, heading: String, date: Date?, photoIDs: [String]) {
+            let photos = photoIDs.compactMap(printed)
             guard !photos.isEmpty else { return }
             let index = sectionTitles.count + 1
             sectionTitles[index] = heading
@@ -837,11 +911,21 @@ extension MemoryBookPDF {
             : selection.automaticCover(recap: recapCover, selected: days.flatMap { $0.photos.map(\.id) })
         if let automaticCover { automaticIDs.insert(automaticCover) }
         let edits = options.edits.available(in: Set(momentByID.keys))
-        if edits != AnnualAlbumEdits() {
+        if edits.changesSelection {
             let collections = days.filter { $0.id.hasPrefix("collection-") }
             let inCollections = Set(collections.flatMap { $0.photos.map(\.id) })
             var monthly = Set(days.flatMap { $0.photos.map(\.id) }).subtracting(inCollections).union(edits.added)
-            if let cover = edits.cover, !inCollections.contains(cover) { monthly.insert(cover) }
+            // A cover that stands in for another photo is in the book already.
+            let coverStandsIn = edits.swaps.contains { original, shown in
+                guard shown == edits.cover, !edits.removed.contains(original) else { return false }
+                if inCollections.contains(original) {
+                    return data.collections.contains { $0.photoIDs.contains(shown) && $0.photoIDs.contains(original) }
+                }
+                return monthly.contains(original) && byMonth.values.contains { month in
+                    month.contains { $0.id == shown } && month.contains { $0.id == original }
+                }
+            }
+            if let cover = edits.cover, !inCollections.contains(cover), !coverStandsIn { monthly.insert(cover) }
             monthly.subtract(edits.removed)
             let oldTitles = sectionTitles
             days.removeAll()
@@ -857,6 +941,17 @@ extension MemoryBookPDF {
             }
         }
 
+        let picked = Set(days.flatMap { $0.photos.map(\.id) })
+        var pools: [String: Set<String>] = [:]
+        for section in days {
+            pools[section.id] = section.id.hasPrefix("collection-")
+                ? Set(data.collections.first { section.id == "collection-\($0.kind.rawValue)" }?.photoIDs ?? [])
+                : Set((byMonth[section.date.map { gregorian.component(.month, from: $0) } ?? 0] ?? []).map(\.id))
+        }
+        let edited = edits.applied(to: days, pools: pools, printed: printed)
+        let choices = edited.choices, standIns = edited.standIns
+        days = edited.sections
+
         let summary: YearRecapSummary
         if options.includesPartnerWriting {
             summary = data.recap.summary
@@ -869,8 +964,7 @@ extension MemoryBookPDF {
             }
             summary = YearRecapBuilder.build(year: year, from: ownMoments, couple: RecapCouplePeople(), calendar: gregorian)?.summary ?? data.recap.summary
         }
-        var metrics = options.pageSize.metrics
-        if options.pageSize == .a5 { metrics.horizontalMargin = 36 }
+        let metrics = options.pageSize.albumMetrics
         var chapterMemories: [MemoryBookNote] = []
         if options.includesFootprintsSummary {
             var sentence = yearRecapSummarySentence(summary, locale: locale)
@@ -924,6 +1018,12 @@ extension MemoryBookPDF {
         let coverID = edits.cover.flatMap { data.sources[$0] == nil ? nil : $0 }
             ?? automaticCover.flatMap { edits.removed.contains($0) ? nil : $0 }
             ?? document.photos.first?.id
+        // The cover's photo is in the book too.
+        let inBook = picked.union(standIns.keys).union([coverID].compactMap { $0 })
+        let spares = pools.mapValues { pool in
+            pool.subtracting(inBook).compactMap { momentByID[$0] }
+                .filter { data.photosByID[$0.id] != nil }.sorted(by: chronological).map(\.id)
+        }
         let includesRouteMap = options.includesFootprintsSummary && MemoryBookCollector.hasDistinctRoute(data.routeStops)
         let captionInZone: (@Sendable (Date?, Int?, String?) -> String)?
         if data.photoTimeZoneOffsets.isEmpty {
@@ -934,14 +1034,25 @@ extension MemoryBookPDF {
                 return Self.formattedYearBookPhotoCaption(date: date, timeZone: zone, placeName: place, locale: locale)
             }
         }
-        let pages = MemoryBookLayout.annualPages(
+        let ranks = selection.ranks, aspectRatios = data.sources.compactMapValues(\.aspectRatio)
+        var weights: [String: AlbumWeight] = [:]
+        for id in Set(days.flatMap { $0.photos.map(\.id) }).union(choices.originals.values.map(\.id)) {
+            var weight = AlbumWeight(rank: ranks[id] ?? .max)
+            if let moment = momentByID[id] {
+                weight.ownFavorite = moment.isOwnFavorite
+                weight.partnerFavorite = moment.isPartnerFavorite
+            }
+            weight.keepsWhole = metrics.cutsFace(data.faces[id], aspectRatio: aspectRatios[id])
+            weights[id] = weight
+        }
+        let pages = MemoryBookLayout.albumPages(
             MemoryBookLayout.Input(
-                document: document, strings: strings, aspectRatios: data.sources.compactMapValues(\.aspectRatio),
+                document: document, strings: strings, aspectRatios: aspectRatios,
                 coverPhotoID: coverID, coverFooterRight: Date.now.formatted(.dateTime.year().month(.wide).locale(locale)),
                 madeWith: localizedReview("Made with Moments", locale: locale),
                 photoTimeZoneOffsets: data.photoTimeZoneOffsets, photoCaptionInZone: captionInZone, includesRouteMap: includesRouteMap
             ),
-            metrics: metrics, measure: measure
+            weights: weights, choices: choices, metrics: metrics, measure: measure
         )
         let uniquePhotoIDs = Set(pages.flatMap(\.photoIDs))
         let previewDay = days.first { $0.photos.contains(where: \.hasMemory) } ?? days.first
@@ -956,7 +1067,8 @@ extension MemoryBookPDF {
             previewMonthHeading: previewDay?.number.flatMap { sectionTitles[$0] },
             previewDateCaption: previewPhoto?.date.map { $0.formatted(.dateTime.month(.abbreviated).day().locale(locale)) },
             previewPhotoID: previewPhoto?.id ?? coverID,
-            previewLines: (previewPhoto?.memories ?? []).prefix(2).map { YearRecapPDFPreviewLine(author: strings.author($0.isOwn), text: $0.text, isOwn: $0.isOwn) }
+            previewLines: (previewPhoto?.memories ?? []).prefix(2).map { YearRecapPDFPreviewLine(author: strings.author($0.isOwn), text: $0.text, isOwn: $0.isOwn) },
+            spares: spares, standIns: standIns
         )
     }
 

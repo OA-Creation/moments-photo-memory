@@ -867,6 +867,28 @@
         }
       }
     },
+    "Not removed for the other person yet. It will be once this Mac is online." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bei der anderen Person noch nicht entfernt. Das passiert automatisch, sobald dieser Mac online ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not removed for the other person yet. It will be once this Mac is online."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还没从对方那边移除，连上网后会自动移除。"
+          }
+        }
+      }
+    },
     "Not set" : {
       "localizations" : {
         "de" : {
@@ -973,28 +995,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "只在写了回忆时触发，拍了照不写字不会发。"
-          }
-        }
-      }
-    },
-    "Only you" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nur für dich"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Only you"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅自己"
           }
         }
       }

@@ -145,7 +145,7 @@ final class EjectedDiskTests: XCTestCase {
     func testCleanupReportsTheOriginalInspectionErrorWhenRecoveryFails() {
         let image = URL(fileURLWithPath: "/synthetic/test.dmg")
         var calls = 0
-        XCTAssertThrowsError(try SyntheticDiskImage.cleanup(image, inspect: {
+        XCTAssertThrowsError(try SyntheticDiskImage.cleanup(image, listedWithin: 0, inspect: {
             calls += 1
             throw NSError(domain: "hdiutil", code: 1, userInfo: [NSLocalizedDescriptionKey: "inspection \(calls)"])
         }, detach: { _ in XCTFail("No verified device") })) { error in
@@ -155,12 +155,34 @@ final class EjectedDiskTests: XCTestCase {
         }
     }
 
+    func testCleanupWaitsForAListingThatLagsWithoutDetachingAgain() throws {
+        let image = URL(fileURLWithPath: "/synthetic/test.dmg")
+        let listed = [SyntheticDiskImage.Attachment(device: "/dev/disk91", mounts: [])]
+        var inspections = 0
+        var detaches = 0
+        // Two looks in each of the three passes, then two more that lag.
+        try SyntheticDiskImage.cleanup(image, listedWithin: 10, inspect: {
+            inspections += 1
+            return inspections <= 8 ? listed : []
+        }, detach: { _ in
+            detaches += 1
+            throw NSError(domain: "hdiutil", code: 1, userInfo: [NSLocalizedDescriptionKey: "No such file or directory"])
+        })
+        XCTAssertEqual(inspections, 9)
+        XCTAssertEqual(detaches, 3, "a device is not detached while only its listing is waited for")
+
+        XCTAssertThrowsError(try SyntheticDiskImage.cleanup(image, listedWithin: 0.2, inspect: { listed }, detach: { _ in })) { error in
+            let message: String = error.localizedDescription
+            XCTAssertTrue(message.contains("Image still attached, 1 records: /dev/disk91 at []"), message)
+        }
+    }
+
     func testUnresolvedImageIsNotTreatedAsDetached() {
         let image = URL(fileURLWithPath: "/synthetic/test.dmg")
         let records = SyntheticDiskImage.attachments(image, records: [
             ["image-path": image.path, "system-entities": [["dev-entry": "/dev/disk91s1"]]]
         ])
-        XCTAssertThrowsError(try SyntheticDiskImage.cleanup(image, inspect: { records }, detach: { _ in
+        XCTAssertThrowsError(try SyntheticDiskImage.cleanup(image, listedWithin: 0, inspect: { records }, detach: { _ in
             XCTFail("Cannot detach a slice")
         })) { error in
             XCTAssertTrue(error.localizedDescription.contains(image.path))
@@ -179,8 +201,15 @@ final class EjectedDiskTests: XCTestCase {
                 ["dev-entry": "/dev/disk92"], ["dev-entry": "/dev/disk93s1", "mount-point": path + " 1"]
             ]]
         ])
-        XCTAssertThrowsError(try SyntheticDiskImage.mountedDevice(records, at: path))
-        XCTAssertEqual(try SyntheticDiskImage.mountedDevice(records, at: path + " 1"), "/dev/disk92")
+        XCTAssertThrowsError(try SyntheticDiskImage.mountedDevice(records, at: path, step: "attach")) { error in
+            let message: String = error.localizedDescription
+            XCTAssertTrue(message.hasPrefix("attach: "), "the step is missing: \(message)")
+            XCTAssertTrue(
+                message.contains("1 records: /dev/disk92 at [\(path) 1]"),
+                "what hdiutil listed is missing: \(message)"
+            )
+        }
+        XCTAssertEqual(try SyntheticDiskImage.mountedDevice(records, at: path + " 1", step: "attach"), "/dev/disk92")
     }
 
     private func makeImporter() -> FolderImporter {
@@ -279,7 +308,10 @@ fileprivate final class SyntheticDiskImage {
     // Never unlink before a successful empty inspection. A stalled device must
     // not starve the others, and a disk number may be reused between attempts.
     static func cleanup(
-        _ image: URL, inspect: () throws -> [Attachment], detach: (String) throws -> Void
+        _ image: URL,
+        listedWithin: TimeInterval = SyntheticDiskImage.listedWithin,
+        inspect: () throws -> [Attachment],
+        detach: (String) throws -> Void
     ) throws {
         var failures: [String] = []
         // Three passes, each with bounded inspection and detach commands.
@@ -303,21 +335,62 @@ fileprivate final class SyntheticDiskImage {
             }
             Thread.sleep(forTimeInterval: 0.1 * Double(attempt))
         }
+        // Only looked at from here on, never detached again: a device that is
+        // gone may still be listed, and its number may be someone else's soon.
         do {
-            if try inspect().isEmpty { return }
-            failures.append("Image still attached")
+            try eventually(within: listedWithin) {
+                let records = try inspect()
+                if !records.isEmpty { throw failure("Image still attached, \(describe(records))") }
+            }
+            return
         } catch {
             failures.append(error.localizedDescription)
         }
         throw failure("Keeping \(image.path) for recovery. \(failures.joined(separator: " | "))")
     }
 
-    static func mountedDevice(_ records: [Attachment], at path: String) throws -> String {
+    /// `step` and the records go into the error: a failure here once left
+    /// nothing to tell an attach from an eject, or what hdiutil had listed.
+    static func mountedDevice(_ records: [Attachment], at path: String, step: String) throws -> String {
         guard records.count == 1, let record = records.first, let device = record.device,
               record.mounts.contains(path) else {
-            throw failure("Cannot verify the synthetic image owns \(path)")
+            throw failure("\(step): cannot verify the synthetic image owns \(path); \(describe(records))")
         }
         return device
+    }
+
+    private static func describe(_ records: [Attachment]) -> String {
+        let listed: [String] = records.map { record in
+            "\(record.device ?? "no whole device") at [\(record.mounts.joined(separator: ", "))]"
+        }
+        return "\(records.count) records: \(listed.joined(separator: " | "))"
+    }
+
+    /// On a busy Mac `hdiutil info` lags behind what was just attached or
+    /// detached (seen once: a device that was gone, still listed). So a check
+    /// of the listing is made again until it holds, for this long at most;
+    /// what it checks stays the same, and the last failure is thrown.
+    static let listedWithin: TimeInterval = 20
+
+    @discardableResult
+    static func eventually<Value>(
+        within limit: TimeInterval, pause: TimeInterval = 0.5, _ check: () throws -> Value
+    ) throws -> Value {
+        let deadline = DispatchTime.now() + limit
+        while true {
+            do {
+                return try check()
+            } catch {
+                guard DispatchTime.now() < deadline else { throw error }
+                Thread.sleep(forTimeInterval: pause)
+            }
+        }
+    }
+
+    private func listedDevice(step: String) throws -> String {
+        try Self.eventually(within: Self.listedWithin) {
+            try Self.mountedDevice(Self.inspect(image), at: volume.path, step: step)
+        }
     }
 
     func attach() throws {
@@ -326,15 +399,22 @@ fileprivate final class SyntheticDiskImage {
             ["attach", "-nobrowse", "-noautoopen", "-noverify", image.path],
             until: { FileManager.default.fileExists(atPath: path) }
         )
-        _ = try Self.mountedDevice(Self.inspect(image), at: path)
+        _ = try listedDevice(step: "attach")
         XCTAssertTrue(FileManager.default.fileExists(atPath: path), "the disk image is not at \(path)")
     }
 
     func eject() throws {
-        let path = volume.path
-        let device = try Self.mountedDevice(Self.inspect(image), at: path)
-        try Self.run(["detach", device], until: { try Self.inspect(image).isEmpty }, validate: {
-            guard try Self.mountedDevice(Self.inspect(image), at: path) == device else {
+        let device = try listedDevice(step: "before eject")
+        try Self.run(["detach", device], until: {
+            // The disk of a detach that reported an error can be gone and
+            // still be listed for a moment.
+            let gone: Bool? = try? Self.eventually(within: 5) {
+                guard try Self.inspect(image).isEmpty else { throw Self.failure("still listed") }
+                return true
+            }
+            return gone == true
+        }, validate: {
+            guard try listedDevice(step: "before detach") == device else {
                 throw Self.failure("Synthetic device changed before eject")
             }
         })
