@@ -273,6 +273,7 @@ private struct MacDailyReplyField: View {
     let onSubmit: (String) -> Bool
     @State private var draft: String
     @State private var keeper: DailyReplyDraftKeeper
+    @FocusState private var isFocused: Bool
 
     init(momentID: String, store: any DecisionStore = LibraryDecisions.shared, onSubmit: @escaping (String) -> Bool) {
         self.momentID = momentID
@@ -285,6 +286,7 @@ private struct MacDailyReplyField: View {
         HStack(spacing: 6) {
             TextField(String(localized: "Write a reply…", table: "Recent"), text: $draft)
                 .textFieldStyle(.plain).font(.callout).foregroundStyle(Paper.ink)
+                .focused($isFocused)
                 .onSubmit(submit)
                 .accessibilityIdentifier("recent.daily.replyField.\(momentID)")
             if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -294,6 +296,11 @@ private struct MacDailyReplyField: View {
             }
         }
         .keepingDailyReply(draft, with: keeper)
+        // Kept on leaving the field, so quitting only has to ask the field being typed in.
+        .onChange(of: isFocused) { _, isFocused in
+            if !isFocused { keeper.keep(draft) }
+        }
+        .savesBeforeQuit(when: isFocused) { keeper.keep(draft) }
     }
 
     private func submit() {
