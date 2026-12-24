@@ -111,7 +111,7 @@ struct PhotoDismissPanGesture: UIGestureRecognizerRepresentable {
 
         #if DEBUG
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            PhotoPullLog.shared?.touch(at: touch.location(in: nil))
+            PhotoPullLog.shared?.touch(touch)
             return true
         }
         #endif
