@@ -1640,6 +1640,9 @@ final class SharingController {
             #endif
             throw InvitationProblem(lookup: error) ?? error
         }
+        // Apple answers an address without an account with a participant that
+        // has none, not with an error (documentation of `CKShare`).
+        guard found.userIdentity.hasiCloudAccount else { throw InvitationProblem.noSuchAccount }
         if let name = found.userIdentity.userRecordID?.recordName,
            name == CKCurrentUserDefaultName || name == accounts?.currentAccountID {
             throw InvitationProblem.ownAccount
