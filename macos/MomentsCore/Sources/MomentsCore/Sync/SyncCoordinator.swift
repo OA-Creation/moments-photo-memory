@@ -1771,27 +1771,33 @@ public final class SyncCoordinator {
     /// On the partner's devices: own text whose photo of the owner's (or
     /// memory on it, or trip a note is about) left the share. It stays in the
     /// zone too, so every deletion of such text there is one made by hand,
-    /// and is applied on all of this person's devices. What hangs off this person's own photo
-    /// here still leaves, and so do notes about a day or a place.
-    private func lostTheirPhoto(_ base: SyncRecord) -> Bool {
-        let texts: Set<SyncRecordType> = [.memory, .memoryRevision, .photoNote, .comment, .voiceMemory, .collectionMemory]
-        guard texts.contains(base.type) else { return false }
+    /// and is applied on all of this person's devices. What hangs off this
+    /// person's own photo here still leaves, and so do notes about a day or a
+    /// place.
+    private func lostTheirPhoto(_ base: SyncRecord) -> Bool { missingAbove(base) != nil }
+
+    private static let textTypes: Set<SyncRecordType> = [.memory, .memoryRevision, .photoNote, .comment, .voiceMemory, .collectionMemory]
+
+    /// What such text lost: the owner's photo, or the memory or trip that is
+    /// not here.
+    private func missingAbove(_ base: SyncRecord) -> SyncRecordKey? {
+        guard Self.textTypes.contains(base.type) else { return nil }
         var current = base
         for _ in 0..<8 {
-            if current.type == .placeNote { return false }
+            if current.type == .placeNote { return nil }
             if current.type == .collectionMemory {
-                guard ref(current, "scopeRaw") == "trip", let id = ref(current, "scopeKey") else { return false }
-                return local.record(for: SyncRecordKey(.trip, id)) == nil
+                guard ref(current, "scopeRaw") == "trip", let id = ref(current, "scopeKey") else { return nil }
+                return local.record(for: SyncRecordKey(.trip, id)) == nil ? SyncRecordKey(.trip, id) : nil
             }
             let up = current.anchorKeys(includingTrip: false)
-            guard !up.isEmpty else { return false }
+            guard !up.isEmpty else { return nil }
             guard let next = up.lazy.compactMap({ self.state.base(for: $0) ?? self.local.record(for: $0) }).first else {
-                return !up.contains(where: ownGone.contains)
+                return up.contains(where: ownGone.contains) ? nil : up.first
             }
-            if next.type == .mediaItem { return accounts.role(of: next.fields["ownerAccountID"]?.stringValue) != .me }
+            if next.type == .mediaItem { return accounts.role(of: next.fields["ownerAccountID"]?.stringValue) != .me ? next.key : nil }
             current = next
         }
-        return false
+        return nil
     }
 
     /// This person's own photos and texts that left the zone since launch.
@@ -1800,23 +1806,48 @@ public final class SyncCoordinator {
     private var ownGone = Set<SyncRecordKey>()
 
     private func noteOwnGone(_ key: SyncRecordKey) {
-        guard space == .shared, database == .sharedDatabase, let base = state.base(for: key), accounts.canEdit(base) else { return }
-        if key.type == .mediaItem ? !isOthersPhoto(key) : isOwnWriting(base) { ownGone.insert(key) }
+        guard space == .shared, database == .sharedDatabase, let base = state.base(for: key) else { return }
+        // Asked again when something returns.
+        wordsByWhatTheyLost = nil
+        let isMine = accounts.canEdit(base) && (key.type == .mediaItem ? !isOthersPhoto(key) : isOwnWriting(base))
+        if isMine { ownGone.insert(key) }
     }
 
-    /// On the partner's Mac: own text now in the zone without its photo.
-    /// Worked out again after each launch.
-    private var wordsWithoutPhoto = Set<SyncRecordKey>()
+    /// On the partner's devices: own texts in the zone, by what they lost.
+    /// Read from the last known versions when something returns.
+    private var wordsByWhatTheyLost: [SyncRecordKey: [SyncRecordKey]]?
+    /// Texts whose photo is back, for the next scope pass (on a Mac, a save
+    /// goes out only once a pass has placed it).
+    private var returnedWords = Set<SyncRecordKey>()
 
-    /// The photo is back: its words are sent once more, unchanged. An owner's
-    /// device holds back a deletion of words it saw left behind, because a
-    /// Mac up to 1.2.0 deletes them by itself; this tells it that the next
-    /// one is made by hand.
+    /// The zone has something it had not, as far as this device knows. Words
+    /// that lost it are sent once more, unchanged: an owner's device holds
+    /// back a deletion of words it saw left behind, because a Mac up to 1.2.0
+    /// deletes them by itself, and this tells it that the next one is made by
+    /// hand. Queued at once, so a relaunch before the next pass keeps it.
+    private func resendWords(thatLost key: SyncRecordKey) {
+        guard space == .shared, database == .sharedDatabase, [.mediaItem, .memory, .trip].contains(key.type), !state.hasBase(for: key) else { return }
+        ownGone.remove(key)
+        if wordsByWhatTheyLost == nil {
+            var found: [SyncRecordKey: [SyncRecordKey]] = [:]
+            for text in state.allBaseKeys() where Self.textTypes.contains(text.type) {
+                if let base = state.base(for: text), isOwnWriting(base), let lost = missingAbove(base) { found[lost, default: []].append(text) }
+            }
+            wordsByWhatTheyLost = found
+        }
+        for text in wordsByWhatTheyLost?.removeValue(forKey: key) ?? [] where pending.pending(text) == nil && local.record(for: text) != nil {
+            returnedWords.insert(text)
+            pending.enqueueSave(text)
+            pendingDirty = true
+            pendingMustFlushImmediately = true
+        }
+    }
+
     private func resendReturnedWords(_ keys: Set<SyncRecordKey>) {
-        for key in wordsWithoutPhoto.intersection(keys).sorted() where pending.pending(key) == nil && state.hasBase(for: key) {
+        for key in returnedWords.intersection(keys).sorted() where pending.pending(key) == nil && state.hasBase(for: key) {
             enqueuePendingSave(key)
         }
-        wordsWithoutPhoto.subtract(keys)
+        returnedWords.subtract(keys)
     }
 
     /// The server's version differs from the last one seen here, though the
@@ -2448,11 +2479,7 @@ public final class SyncCoordinator {
                     if onlyItsTripIsMissingHere(base) { continue }
                 } else {
                     guard isOwnWriting(base), photoOwner(of: base) == nil else { continue }
-                    if lostTheirPhoto(base) {
-                        wordsWithoutPhoto.insert(key)
-                        continue
-                    }
-                    if aTripIsMissingHere { continue }
+                    if aTripIsMissingHere || lostTheirPhoto(base) { continue }
                 }
                 leaving.append(key)
             }
@@ -3744,13 +3771,14 @@ public final class SyncCoordinator {
         removalWriter?.recordServerLearned(server)
         if isIgnored(key) { return nil }
         // In the zone again, changed there, or sent again by the partner
-        // (``resendReturnedWords(_:)``): from here on its deletion is one made
+        // (``resendWords(thatLost:)``): from here on its deletion is one made
         // by hand. The same copy read twice says nothing.
         if keptWords.contains(key), state.base(for: key).map({ Self.comparable($0).digest != Self.comparable(server).digest }) ?? true
             || wasSentAgain(key, tag: recordChangeTag, fields: systemFields) {
             keptWords.remove(key)
         }
         noteWhosePhoto(server)
+        resendWords(thatLost: key)
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }
         noteUnsettledPlace(server)
         // An earlier read by name did not see this move.
