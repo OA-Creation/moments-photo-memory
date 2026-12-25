@@ -315,6 +315,9 @@ final class GuestZoneViewTests: XCTestCase {
         XCTAssertFalse(view.takes(voice("known", of: "acct-x", on: "mine")), "An ID of this person's")
         XCTAssertFalse(view.takes(voice("partners", of: "acct-x", on: "mine")), "An ID of somebody else's")
         XCTAssertFalse(view.takes(voice("mine-on-mine", of: SyncAccountMap.localAlias, on: "mine")), "The own zone brings it")
+        // The app trims an ID before it names the file, and before it finds the photo.
+        for id in [" known", "known\n"] { XCTAssertFalse(view.takes(voice(id, of: "acct-x", on: "theirs")), id) }
+        XCTAssertFalse(view.takes(voice("on-mine", of: SyncAccountMap.localAlias, on: " mine")))
     }
 
     func testRitualsDailyAndOthersChaptersStayOut() {

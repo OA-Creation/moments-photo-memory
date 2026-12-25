@@ -579,11 +579,19 @@ final class GuestZoneFileEngineTests: XCTestCase {
             try voiceRecord("from-guest", of: guest, on: "mine", hertz: 520),
             try voiceRecord("from-stranger", of: "_synthetic-stranger", on: "mine", hertz: 560),
             try voiceRecord("my-voice", of: guest, on: "mine", hertz: 600),
-            try voiceRecord("partners-voice", of: guest, on: "mine", hertz: 640)])
+            try voiceRecord("partners-voice", of: guest, on: "mine", hertz: 640),
+            // The same file name as "my-voice", once trimmed.
+            try voiceRecord(" my-voice", of: owner, on: "theirs", hertz: 680)])
         let engine = try await start(fake)
         await passes(engine)
         XCTAssertNotNil(VoiceAudioStore.existingAudioFileURL(for: "from-guest", in: voices))
         XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "from-stranger", in: voices))
+        // Taking them out again takes no file but the guest's.
+        let gone = ["from-guest", "my-voice", "partners-voice", " my-voice"].map { (id: String) -> (id: CKRecord.ID, type: CKRecord.RecordType) in
+            (CKRecord.ID(recordName: SyncRecordName.make(type: .voiceMemory, id: id), zoneID: guestZone), SyncRecordType.voiceMemory.rawValue)
+        }
+        await engine.applyFetched(modifications: [], deletions: gone)
+        XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "from-guest", in: voices))
         for id in ["my-voice", "partners-voice"] {
             let kept = try XCTUnwrap(VoiceAudioStore.existingAudioFileURL(for: id, in: voices))
             XCTAssertEqual(try Data(contentsOf: kept.url), before, id)
@@ -641,6 +649,17 @@ final class GuestZoneFileEngineTests: XCTestCase {
         let board = GuestBoard(zones: [hostZone])
         board.noteOwnZone(.readToItsEnd)
         await engine.setGuestBoard(board)
+        // The own zone is in this person's other engine, and was read in this pass.
+        let ownState = try SyncStateStore(folder: folder.appending(path: "state/own"))
+        ownState.setBase(SyncRecord(type: .mediaItem, id: "mine", fields: ["tripID": .reference("hosts")]), recordName: "mine", systemFields: nil)
+        let own = SyncCoordinator(
+            accounts: SyncAccountMap(currentAccountID: owner, partnerAccountID: partner), state: ownState,
+            database: .privateDatabase, space: .own, local: InMemorySyncLocalStore())
+        let places = PlaceBoard()
+        places.attach(own, guests: true)
+        places.beginPass()
+        own.noteCompletedRead()
+        await engine.setPlaceBoard(places)
         await engine.start()
         try await engine.registerGuestSlot(.init(
             kind: .guest(id: guestID), zoneID: hostZone,
@@ -663,7 +682,10 @@ final class GuestZoneFileEngineTests: XCTestCase {
         await engine.waitForGuestPictures()
         let after = await engine.testGuest(hostZone)
         XCTAssertEqual(after?.owesScope, true)
-        await passes(engine, 2)
+        for _ in 0..<4 {
+            own.noteCompletedRead()
+            await passes(engine, 1)
+        }
         XCTAssertEqual(try held(fake, hostZone, "mine"), SharedPreview.sha256(ready))
         await engine.stop()
     }

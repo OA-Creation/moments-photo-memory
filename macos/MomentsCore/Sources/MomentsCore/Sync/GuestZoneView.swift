@@ -311,6 +311,11 @@ public final class GuestZoneView: SyncLocalStore {
     /// The record as the library takes it, or nil to leave the library as it is.
     private func taken(_ arrived: SyncRecord) -> SyncRecord? {
         let lookup = library.record(for:)
+        // The app trims these before it names the file or finds the photo, so
+        // it would be another voice's file, or a photo that was not asked about.
+        if arrived.type == .voiceMemory, [arrived.id, arrived.string("mediaID") ?? ""].contains(where: {
+            $0 != $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }) { return nil }
         // This app names the maker of all it sends, so what has no name is
         // not this person's.
         let incoming = naming(otherAccountID, in: arrived)

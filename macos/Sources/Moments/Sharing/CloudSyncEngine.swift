@@ -3765,9 +3765,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
             if !isVoiceMemoriesEnabled && type.isVoiceMemoryType { continue }
-            let deletedVoiceID: String? = (type == .voiceMemory)
+            var deletedVoiceID: String? = (type == .voiceMemory)
                 ? slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id
                 : nil
+            // A guest's deletion takes a file only with a voice memory it took.
+            if slot.guest != nil, let id = deletedVoiceID, store.record(for: SyncRecordKey(.voiceMemory, id)) == nil { deletedVoiceID = nil }
             if slot.kind == .own,
                !isDailyCirclesEnabled,
                type == .peopleGroup,
