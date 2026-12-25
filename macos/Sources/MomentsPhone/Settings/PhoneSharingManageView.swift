@@ -92,7 +92,11 @@ struct PhoneSharingManageView: View {
             }
         }
         .sheet(item: Binding(get: { status.pendingInvitation }, set: { status.pendingInvitation = $0 })) { payload in
-            if let link = payload.link { PhoneCloudShareSheet(link: link) { _ in status.pendingInvitation = nil } }
+            if let link = payload.link, let card = payload.card {
+                PhoneInvitationCardPage(link: link, card: card)
+            } else if let link = payload.link {
+                PhoneCloudShareSheet(link: link) { _ in status.pendingInvitation = nil }
+            }
         }
         .overlay(alignment: .bottom) {
             if status.simulatedInvitationCount > 0 {

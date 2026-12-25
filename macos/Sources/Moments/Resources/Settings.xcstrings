@@ -573,6 +573,50 @@
         }
       }
     },
+    "Install Moments first." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installiere zuerst Moments."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install Moments first."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先装好 Moments。"
+          }
+        }
+      }
+    },
+    "Invite your partner" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partner einladen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invite your partner"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "邀请对方"
+          }
+        }
+      }
+    },
     "Invite your partner… (%lld chapters)" : {
       "localizations" : {
         "de" : {
@@ -731,6 +775,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "让 AI 挑封面"
+          }
+        }
+      }
+    },
+    "Let’s write our memories together" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsere Erinnerungen, zu zweit"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Let’s write our memories together"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一起写我们的回忆"
           }
         }
       }
@@ -1351,6 +1417,28 @@
         }
       }
     },
+    "Save this picture, then touch and hold the code in Photos." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sichere dieses Bild und halte in Fotos den Code gedrückt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save this picture, then touch and hold the code in Photos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存下这张图，在「照片」里按住二维码打开。"
+          }
+        }
+      }
+    },
     "Selected: %@" : {
       "localizations" : {
         "de" : {
@@ -1369,6 +1457,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已选：%@"
+          }
+        }
+      }
+    },
+    "Send card…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Karte senden …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send card…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发卡片…"
+          }
+        }
+      }
+    },
+    "Send link…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Link senden …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send link…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发链接…"
           }
         }
       }
@@ -1803,6 +1935,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在同步你的回忆…"
+          }
+        }
+      }
+    },
+    "The card shows no photo, no chapter name and not your name. Send it to your partner only: the first person to open it joins." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf der Karte stehen kein Foto, kein Kapitelname und nicht dein Name. Schick sie nur deinem Partner: Wer sie zuerst öffnet, ist dabei."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The card shows no photo, no chapter name and not your name. Send it to your partner only: the first person to open it joins."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "卡片上没有照片、篇章名和你的名字。只发给对方一个人：第一个打开的人就会加入。"
+          }
+        }
+      }
+    },
+    "The first person to open it joins, and nobody else." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wer es zuerst öffnet, ist dabei, sonst niemand."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The first person to open it joins, and nobody else."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第一个打开的人加入，之后别人就不能用了。"
           }
         }
       }

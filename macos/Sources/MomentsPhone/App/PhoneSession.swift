@@ -1326,7 +1326,7 @@ final class PhoneSession {
         case "ownerSharing": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), allIDs)
         case "ownerPartialSharing": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), Set(chapterIDs.prefix(2)))
         case "ownerMixedChapters": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), Set(chapterIDs.prefix(1)))
-        case "invitedWaiting": (SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true), .owner, nil, Set(chapterIDs.prefix(2)))
+        case "invitedWaiting", "invitationCard": (SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true), .owner, nil, Set(chapterIDs.prefix(2)))
         case "partnerOfflineUnsent": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: false, unsent: 3), .partner, nil, allIDs)
         case "partnerUnsent": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true, unsent: 3), .partner, nil, allIDs)
         case "partnerClean": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true, unsent: 0), .partner, nil, allIDs)
@@ -1334,6 +1334,9 @@ final class PhoneSession {
         }
         guard let (facts, role, joinedAt, ids) = config else { return }
         status.updateFixedSharing(facts: facts, role: role, partnerJoinedAt: .some(joinedAt), sharedTripIDs: ids)
+        if mode == "invitationCard", let link = URL(string: "https://example.invalid/share/synthetic") {
+            status.pendingInvitation = PhoneShareInvitationPayload(link: link, tripIDs: ids, card: InvitationCard.picture(for: link))
+        }
         if mode == "notSharedJoining" { status.invitationState = .inProgress }
         session.shelf.sharedChapterIDs = ids
         status.onUnsentChanges = { [weak status] in status?.facts.unsent ?? 0 }

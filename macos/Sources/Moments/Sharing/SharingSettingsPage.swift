@@ -174,6 +174,7 @@ private struct SharingLibrarySections: View {
     /// Leave was pressed and the changes not sent yet are being counted.
     @State private var countingUnsent = false
     @State private var anchor = SharingPickerAnchor.Holder()
+    @State private var invitation: InvitationToSend?
     @State private var syncProgress = SharingSyncBatchProgress()
     @State private var syncFadeTask: Task<Void, Never>?
     @State private var cloudFootprintBytes: Int64?
@@ -205,7 +206,14 @@ private struct SharingLibrarySections: View {
                 applyPendingPreselection()
                 mediaCacheBudget = MediaCacheBudget.current()
                 partnerAutoSave.refreshFromStore()
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestInvitationCard"),
+                   let link = URL(string: "https://example.invalid/share/synthetic"), let card = InvitationCard.picture(for: link) {
+                    invitation = InvitationToSend(link: link, card: card)
+                }
+                #endif
             }
+            .sheet(item: $invitation) { (invitation: InvitationToSend) in InvitationCardSheet(invitation: invitation) }
             .onChange(of: sharing.preselectionRevision) { _, _ in
                 applyPendingPreselection()
             }
@@ -932,8 +940,12 @@ private struct SharingLibrarySections: View {
             Task {
                 // Sending the invitation again keeps the trips as they are now.
                 let trips = sharing.phase == .notShared ? chosenOwnTripIDs : sharing.sharedTripIDs
-                guard let link = await sharing.invitationLink(tripIDs: trips),
-                      let view = anchor.view else { return }
+                guard let link = await sharing.invitationLink(tripIDs: trips) else { return }
+                if let card = InvitationCard.picture(for: link) {
+                    invitation = InvitationToSend(link: link, card: card)
+                    return
+                }
+                guard let view = anchor.view else { return }
                 NSSharingServicePicker(items: [link]).show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
             }
         }

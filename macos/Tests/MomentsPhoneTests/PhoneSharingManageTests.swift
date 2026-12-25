@@ -498,7 +498,7 @@ final class PhoneSharingManageTests: XCTestCase {
         XCTAssertEqual(calls, 0, "a joining phone must never create a share of its own")
     }
 
-    func testInvitationGuardAgainstConcurrentTapsLivesOnStatusAndKeepsThePayload() async {
+    func testInvitationGuardAgainstConcurrentTapsLivesOnStatusAndKeepsThePayload() async throws {
         let status = PhoneStatus(fixed: SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true))
         status.updateFixedSharing(role: .owner, sharedTripIDs: ["t1", "t2"])
         var calls = 0
@@ -520,6 +520,10 @@ final class PhoneSharingManageTests: XCTestCase {
         XCTAssertFalse(status.isPreparingInvitation)
         XCTAssertEqual(status.pendingInvitation?.tripIDs, ["t1", "t2"], "the prepared invitation waits on PhoneStatus for the page to present it")
         XCTAssertEqual(status.pendingInvitation?.link?.absoluteString, "https://example.invalid/share")
+        let card: CGImage = try XCTUnwrap(status.pendingInvitation?.card)
+        XCTAssertEqual(InvitationCard.read(card), "https://example.invalid/share", "the card carries the very link that was made")
+        let sheet = PhoneCloudShareSheet.makeActivityViewController(link: try XCTUnwrap(status.pendingInvitation?.link), card: card)
+        XCTAssertEqual(sheet.excludedActivityTypes?.contains(.saveToCameraRoll), true, "the sender's Photos must not keep the link")
     }
 
     func testNotSharedChecklistCollapsesButKeepsChosenChaptersVisible() {
