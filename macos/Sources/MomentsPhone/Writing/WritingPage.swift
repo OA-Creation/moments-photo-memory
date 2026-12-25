@@ -388,6 +388,9 @@ struct WritingPage: View {
     @State private var isScrubbingFilmstrip = false
 
     @FocusState private var isEditorFocused: Bool
+    /// The typing box holds more than fits above the keyboard, so it scrolls.
+    @State private var typingBoxOverflows = false
+    private static let typingFieldID = "writing.typing.field"
     @FocusState private var focusedCommentTarget: CommentsComposerTarget?
 
     init(
@@ -1822,56 +1825,70 @@ struct WritingPage: View {
             )
         )
 
-        let capsuleContent = VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 8) {
-                WritingPlaceMetadataRow(
-                    placeState: placeState,
-                    dateText: dateText,
-                    isShowingDescription: false,
-                    skipPlaceAnimation: skipNextPlaceAnimation,
-                    badgeNamespace: aiBadgeNamespace,
-                    onToggleDescription: togglePlaceDescription,
-                    onUndoPlaceFix: undoAI
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                if showsDraftSaved {
-                    HStack(spacing: 4) {
-                        Image(systemName: "checkmark")
-                            .accessibilityHidden(true)
-                        Text("Draft saved")
-                    }
-                    .font(.caption)
-                    .foregroundStyle(Paper.muted)
-                    .fixedSize()
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("writing.draftSaved")
-                    .transition(.opacity)
-                } else {
-                    WritingAIStatusMark(
-                        state: aiStatusMark,
-                        lastOrganizedAt: aiLastOrganizedAt
-                    )
+        let placeRow = WritingPlaceMetadataRow(
+            placeState: placeState,
+            dateText: dateText,
+            isShowingDescription: false,
+            skipPlaceAnimation: skipNextPlaceAnimation,
+            badgeNamespace: aiBadgeNamespace,
+            onToggleDescription: togglePlaceDescription,
+            onUndoPlaceFix: undoAI
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+        let statusMark = Group {
+            if showsDraftSaved {
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark")
+                        .accessibilityHidden(true)
+                    Text("Draft saved")
                 }
+                .font(.caption)
+                .foregroundStyle(Paper.muted)
+                .fixedSize()
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("writing.draftSaved")
+                .transition(.opacity)
+            } else {
+                WritingAIStatusMark(
+                    state: aiStatusMark,
+                    lastOrganizedAt: aiLastOrganizedAt
+                )
+            }
+        }
+        let expandButton = CompactInlineHitArea(visualMinHeight: 28, alignment: .center) {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.caption.weight(.semibold))
+                .frame(width: 28, height: 28)
+        } control: {
+            Button {
+                isShowingExpandedEditor = true
+                isEditorFocused = false
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Paper.muted)
+                    .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Expand editor")
+            .accessibilityIdentifier("writing.composer.expand")
+        }
 
-                CompactInlineHitArea(visualMinHeight: 28, alignment: .center) {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.caption.weight(.semibold))
-                        .frame(width: 28, height: 28)
-                } control: {
-                    Button {
-                        isShowingExpandedEditor = true
-                        isEditorFocused = false
-                    } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Paper.muted)
-                            .frame(minWidth: PhoneMetrics.control, minHeight: PhoneMetrics.control)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Expand editor")
-                    .accessibilityIdentifier("writing.composer.expand")
+        let capsuleContent = VStack(alignment: .leading, spacing: 8) {
+            if dynamicTypeSize.isAccessibilitySize {
+                // Beside the status, large text leaves the place only a few letters a line.
+                placeRow
+                HStack(alignment: .center, spacing: 8) {
+                    Spacer(minLength: 0)
+                    statusMark
+                    expandButton
+                }
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    placeRow
+                    statusMark
+                    expandButton
                 }
             }
 
@@ -1902,13 +1919,16 @@ struct WritingPage: View {
                     )
                     .allowsHitTesting(false)
                 )
-            if actions.isVoiceMemoriesEnabled && !isLocalOnlyPhoto {
-                PhoneVoiceRecorderControl(photoID: ownWritingTargetID, onWillStartRecording: {
-                    isEditorFocused = false; videoController.pause()
-                }) { editorField }
-            } else {
-                editorField
+            Group {
+                if actions.isVoiceMemoriesEnabled && !isLocalOnlyPhoto {
+                    PhoneVoiceRecorderControl(photoID: ownWritingTargetID, onWillStartRecording: {
+                        isEditorFocused = false; videoController.pause()
+                    }) { editorField }
+                } else {
+                    editorField
+                }
             }
+            .id(Self.typingFieldID)
 
             if ritual.isAnsweringBlindBox {
                 if !activeDraftBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1951,15 +1971,40 @@ struct WritingPage: View {
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
 
-        return ViewThatFits(in: .vertical) {
-            capsuleContent
-                .fixedSize(horizontal: false, vertical: true)
-
-            ScrollView(.vertical, showsIndicators: false) {
-                capsuleContent
+        // One text field for every height. Choosing between a plain and a
+        // scrolling copy (`ViewThatFits`) swaps the field when the box outgrows
+        // its room; that drops the keyboard, and losing it saves the words.
+        return CappedHeightLayout(maxHeight: maxCapsuleHeight) {
+            ScrollViewReader { (reader: ScrollViewProxy) in
+                ScrollView(.vertical, showsIndicators: false) {
+                    capsuleContent
+                }
+                .onScrollGeometryChange(for: Bool.self) { (geometry: ScrollGeometry) -> Bool in
+                    geometry.contentSize.height > geometry.containerSize.height + 0.5
+                } action: { (_: Bool, overflows: Bool) in
+                    typingBoxOverflows = overflows
+                }
+                .onDisappear { typingBoxOverflows = false }
+                .scrollBounceBehavior(.basedOnSize)
+                // While everything fits, a downward drag belongs to the gesture
+                // that puts the keyboard away, and nothing is cut at the edge.
+                .scrollDisabled(!typingBoxOverflows)
+                .scrollClipDisabled(!typingBoxOverflows)
+                // Reading back must not end the writing: that saves the words.
+                .scrollDismissesKeyboard(.never)
+                // "Draft saved" makes the top taller; the words stay where they are.
+                .defaultScrollAnchor(.bottom, for: .sizeChanges)
+                // The keyboard, or a button below the first words, takes room
+                // from the words: bring them back into sight.
+                .onScrollGeometryChange(for: CGFloat.self) { (geometry: ScrollGeometry) -> CGFloat in
+                    geometry.containerSize.height
+                } action: { (_: CGFloat, _: CGFloat) in
+                    if isEditorFocused { reader.scrollTo(Self.typingFieldID, anchor: .bottom) }
+                }
+                .onChange(of: activeDraftBinding.wrappedValue.isEmpty) {
+                    if isEditorFocused { reader.scrollTo(Self.typingFieldID, anchor: .bottom) }
+                }
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(height: maxCapsuleHeight)
         }
         .glassEffect(.regular.tint(Paper.raised.opacity(tintOpacity)), in: capsuleShape)
         .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
@@ -1990,7 +2035,8 @@ struct WritingPage: View {
     private var capsuleKeyboardDismissGesture: some Gesture {
         DragGesture(minimumDistance: 12)
             .onEnded { (value: DragGesture.Value) in
-                guard isEditorFocused else { return }
+                // A box that scrolls uses the drag for scrolling.
+                guard isEditorFocused, !typingBoxOverflows else { return }
                 let absX: CGFloat = abs(value.translation.width)
                 let absY: CGFloat = abs(value.translation.height)
                 guard absY > absX,
@@ -3706,10 +3752,26 @@ final class WritingMomentsPhotoIDsCache {
     }
 }
 
+/// As tall as its one child wants to be, up to `maxHeight`. The child is the
+/// same view at every height, so a focused text field in it stays focused.
+struct CappedHeightLayout: Layout {
+    let maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let ideal: CGSize = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? ideal.width, height: min(ideal.height, maxHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 /// Legacy panel height calculations retained solely for backwards compatibility
 /// with existing unit tests (`PhoneUIAndA11yRTLW6cTests`).
 /// `WritingPage` (Item 106 M2) now sizes its bottom overlay via single-pass
-/// `ViewThatFits` + `WritingComposerMetrics` without self-measuring state loops.
+/// `CappedHeightLayout` + `WritingComposerMetrics` without self-measuring state loops.
 enum WritingPanelMetrics {
     static func maxPanelHeight(containerHeight: CGFloat) -> CGFloat {
         max(220, containerHeight - PhoneMetrics.control - 36)
