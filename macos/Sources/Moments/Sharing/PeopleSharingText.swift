@@ -47,9 +47,20 @@ enum PeopleSharingText {
         return names.filter { (name: String) -> Bool in said.insert(name).inserted }.formatted(.list(type: .and))
     }
 
+    /// Why nothing syncs while who may see what is not known; nil otherwise.
+    static func waitingForLedger(_ sharing: any PeopleSharing) -> String? {
+        guard sharing.waitsForLedger else { return nil }
+        return String(localized: "Sharing is paused until Moments can read who you share with. It continues by itself.", table: "Sharing")
+    }
+
     /// The grey line under a person: how many chapters, and how syncing goes.
+    /// Empty while their chapters are not known and nothing else is to say.
     static func line(for person: SharedPerson, showsSync: Bool = true) -> String {
         if person.state == .left { return String(localized: "Left the share", table: "Sharing") }
+        guard person.knowsTrips else {
+            guard showsSync, let sync = person.sync, !sync.isCurrent else { return "" }
+            return syncLine(sync)
+        }
         let count = String(localized: "\(person.tripIDs.count) shared chapters", table: "Sharing")
         guard showsSync, let sync = person.sync else { return count }
         return "\(count) · \(syncLine(sync))"
@@ -67,7 +78,8 @@ enum PeopleSharingText {
         case .offline: return String(localized: "No connection")
         case .busy: return String(localized: "iCloud is busy right now. Moments tries again later.")
         case .signedOut: return String(localized: "Sign in to iCloud first")
-        case .notSavedHere, .other: return generalProblem
+        case .notSavedHere, .other:
+            return String(localized: "Something went wrong while syncing, and some changes may not have synced. Send diagnostics so the cause can be found.")
         case nil: break
         }
         if sync.isSyncing { return String(localized: "Syncing…") }
@@ -143,13 +155,8 @@ enum PeopleSharingText {
         case (_, .join):
             return String(localized: "Couldn't join the shared chapters right now. Try again in a moment.", table: "Settings")
         case (.offline, .chapters), (.refused, _), (.notReady, _), (.unavailable, _):
-            return generalProblem
+            return String(localized: "That didn’t work. Nothing has changed. Try again in a moment.", table: "Sharing")
         }
-    }
-
-    /// Today's words for a refusal, until maple has chosen some for these pages.
-    private static var generalProblem: String {
-        String(localized: "Something went wrong while syncing, and some changes may not have synced. Send diagnostics so the cause can be found.")
     }
 }
 
