@@ -6,14 +6,14 @@ import SwiftData
 extension EndedHostZone {
     /// Takes out of the library, in one save, what this zone brought and
     /// nobody else holds, and then the files. A second run finds the files a
-    /// first one left.
+    /// first one left. Returns what waits for another zone.
     @MainActor
     func remove(
         from container: ModelContainer,
         previews: SharedPreviewFiles? = SharedPreviewFiles.standard,
         voiceAudioRoot: URL? = VoiceAudioStore.shared.rootFolder,
         removeThumbnails: Bool = true
-    ) throws {
+    ) throws -> Set<SyncRecordKey> {
         let context = ModelContext(container)
         context.autosaveEnabled = false
         // Deleting asks no account who somebody is.
@@ -66,5 +66,6 @@ extension EndedHostZone {
             VoiceAudioStore.removeAudioFiles(voiceIDs: Array(voiceIDs), bucket: nil, in: voiceAudioRoot)
         }
         if removeThumbnails, !photoIDs.isEmpty { ThumbnailCache.shared.removeFiles(for: photoIDs) }
+        return leaving.waitsFor
     }
 }

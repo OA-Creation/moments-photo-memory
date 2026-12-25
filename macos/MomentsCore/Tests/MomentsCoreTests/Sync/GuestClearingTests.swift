@@ -62,13 +62,15 @@ final class GuestClearingTests: XCTestCase {
     }
 
     /// As the app does it: one save, then the files.
-    private func remove(_ zone: EndedHostZone) throws {
+    private func remove(_ zone: EndedHostZone) throws -> Set<SyncRecordKey> {
         asked.append(zone.id)
         if stopsAt == 1 { throw CocoaError(.fileWriteOutOfSpace) }
         let leaving = zone.leaving(Array(library.values), originals: [])
         for key in leaving.records { library[key] = nil }
         if stopsAt == 2 { throw CocoaError(.fileWriteOutOfSpace) }
+        files.subtract(leaving.records.map(\.id))
         files.subtract(zone.photosWithoutRow(Set(library.keys.filter { $0.type == .mediaItem }.map(\.id))))
+        return leaving.waitsFor
     }
 
     private func ids(_ type: SyncRecordType) -> Set<String> { Set(library.keys.filter { $0.type == type }.map(\.id)) }
@@ -188,7 +190,7 @@ final class GuestClearingTests: XCTestCase {
                 XCTAssertNil(try index().hosts[a]?.clearedAt)
             } else {
                 // Everything done but the mark and the folder.
-                try remove(EndedHostZone(id: a, keys: Set(rows.map(\.key)), tripIDs: ["t"], heldElsewhere: [], hosts: ["_host"]))
+                _ = try remove(EndedHostZone(id: a, keys: Set(rows.map(\.key)), tripIDs: ["t"], heldElsewhere: [], hosts: ["_host"]))
             }
             stopsAt = 0
             XCTAssertTrue(launch().clearEnded(remove: remove))
@@ -214,8 +216,11 @@ final class GuestClearingTests: XCTestCase {
         try save(b, "_other", ended: false)
         try hold([rows[1]], in: folder(b))
         let before = try Data(contentsOf: XCTUnwrap(basesOf(folder(b)).first))
-        XCTAssertTrue(launch().clearEnded(remove: remove))
+        XCTAssertFalse(launch().clearEnded(remove: remove))
         XCTAssertEqual(ids(.mediaItem), ["p"], "The other zone would send its deletion")
+        XCTAssertNil(try index().hosts[a]?.clearedAt, "Not all is gone")
+        XCTAssertFalse(launch().clearEnded(remove: remove))
+        XCTAssertEqual(asked, [a], "Nothing changed, so the library is not read again")
         XCTAssertEqual(files, ["p"])
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(basesOf(folder(b)).first)), before)
         // That one ends as well.
@@ -223,6 +228,93 @@ final class GuestClearingTests: XCTestCase {
         XCTAssertTrue(launch().clearEnded(remove: remove))
         XCTAssertEqual(ids(.mediaItem), [])
         XCTAssertEqual(files, [])
+    }
+
+    /// As the engine does it: the library has the photo from one, so the other
+    /// one's copy is refused, and nothing but a note says that zone has it.
+    func testAPhotoTheOtherZoneHasButCouldNotBringStaysUntilItGoesThere() async throws {
+        let rows = try endedZone()
+        try save(b, "_other", ended: false)
+        let hers = InMemorySyncLocalStore(rows), server = InMemorySyncServer()
+        let photo = F.media("p", trip: "other-trip")
+        let his = InMemorySyncLocalStore([F.trip("other-trip"), photo])
+        let owner = try Side(his, .owner, "_other", "_me", server)
+        owner.pass(["other-trip"])
+        let guest = try Side(hers, .guest, "_me", "_other", server, folder: folder(b))
+        guest.driver.fetch()
+        try guest.coordinator.state.flushBases()
+        XCTAssertEqual(hers.record(for: rows[1].key)?.string("ownerAccountID"), "_host")
+        XCTAssertFalse(guest.coordinator.state.hasBase(for: rows[1].key))
+
+        XCTAssertFalse(launch().clearEnded(remove: remove))
+        XCTAssertEqual(ids(.mediaItem), ["p"], "It would not come again")
+        // They take it out.
+        his.remove(photo.key)
+        owner.pass(["other-trip"])
+        guest.driver.fetch()
+        try guest.coordinator.state.flushBases()
+        XCTAssertTrue(launch().clearEnded(remove: remove))
+        try expectCleared()
+    }
+
+    func testTheirOwnChapterByHandGoesWithItsLastPhoto() async {
+        let rows = [
+            photo("p", trip: "t", by: "_host"), photo("mine", trip: "own", by: nil),
+            row(.userGroup, "gone", ["ownerAccountID": "_host"]), row(.userGroup, "in-use", ["ownerAccountID": "_host"]),
+            row(.userGroup, "own", ["ownerAccountID": SyncAccountMap.localAlias]),
+            row(.userGroupItem, "1", ["groupID": "gone", "mediaID": "p"]), row(.userGroupItem, "2", ["groupID": "in-use", "mediaID": "mine"]),
+            row(.userGroupItem, "3", ["groupID": "in-use", "mediaID": "p"]), row(.userGroupItem, "4", ["groupID": "own", "mediaID": "p"]),
+        ]
+        XCTAssertEqual(Set(zone(keys: rows).leaving(rows, originals: []).records.map(\.id)), ["p", "gone", "1", "3", "4"])
+        XCTAssertEqual(Set(zone(keys: [rows[0]]).leaving(rows, originals: []).records.map(\.id)), ["p", "gone", "1", "3", "4"], "Also when only the photo is known")
+    }
+
+    // MARK: After a backup took the library's place
+
+    private func restore() throws {
+        // The folder's name is the one of an account.
+        accountID = "account-me"
+        try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: F.at(20))
+    }
+
+    func testWhatABackupBringsBackGoesAgain() async throws {
+        for wasCleared in [true, false] {
+            library = [:]
+            files = []
+            accountID = "account-me"
+            try? FileManager.default.removeItem(at: account)
+            let rows = try endedZone()
+            if wasCleared { XCTAssertTrue(launch().clearEnded(remove: remove)) } else { try save(a, "_host", ended: false) }
+            try restore()
+            write(rows)
+            if !wasCleared {
+                // Their share ends before it was read again.
+                var index = try index()
+                index.hosts[a]?.endedAt = F.at(30)
+                try index.save(accountFolder: account)
+            }
+            XCTAssertTrue(launch().clearEnded(remove: remove))
+            try expectCleared()
+        }
+    }
+
+    func testAfterABackupNothingGoesBeforeTheOthersWereReadAgain() async throws {
+        accountID = "account-me"
+        let rows = try endedZone()
+        try hold([rows[1]], in: account.appendingPathComponent("own"))
+        try restore()
+        XCTAssertFalse(launch().clearEnded(remove: remove))
+        XCTAssertEqual(asked, [])
+        XCTAssertEqual(library.count, rows.count)
+    }
+
+    func testAZoneNobodyKnowsAnythingOfIsNotCalledCleared() async throws {
+        accountID = "account-me"
+        try save(a, "_host", ended: true)
+        _ = try SyncStateStore(folder: folder(a))
+        try restore()
+        XCTAssertFalse(launch().clearEnded(remove: remove))
+        XCTAssertNil(try index().hosts[a]?.clearedAt)
     }
 
     private func basesOf(_ folder: URL) throws -> [URL] {
@@ -236,7 +328,7 @@ final class GuestClearingTests: XCTestCase {
             try? FileManager.default.removeItem(at: account)
             let rows = try endedZone()
             try hold([rows[1]], in: account.appendingPathComponent(name))
-            XCTAssertTrue(launch().clearEnded(remove: remove))
+            XCTAssertFalse(launch().clearEnded(remove: remove))
             XCTAssertEqual(ids(.mediaItem), ["p"], name)
         }
     }
@@ -300,11 +392,11 @@ final class GuestClearingTests: XCTestCase {
         let driver: InMemorySyncDriver
         let library: InMemorySyncLocalStore
 
-        init(_ library: InMemorySyncLocalStore, _ side: GuestZoneView.Side, _ me: String, _ other: String, _ server: InMemorySyncServer) throws {
+        init(_ library: InMemorySyncLocalStore, _ side: GuestZoneView.Side, _ me: String, _ other: String, _ server: InMemorySyncServer, folder: URL = F.temporaryFolder()) throws {
             self.library = library
             view = GuestZoneView(library: library, side: side, currentAccountID: me, otherAccountID: other)
             coordinator = SyncCoordinator(
-                accounts: SyncAccountMap(currentAccountID: me, partnerAccountID: other), state: try SyncStateStore(folder: F.temporaryFolder()),
+                accounts: SyncAccountMap(currentAccountID: me, partnerAccountID: other), state: try SyncStateStore(folder: folder),
                 database: side == .owner ? .privateDatabase : .sharedDatabase, local: view)
             view.zoneVersion = { [weak coordinator] in coordinator?.state.base(for: $0) }
             driver = InMemorySyncDriver(coordinator: coordinator, server: server)

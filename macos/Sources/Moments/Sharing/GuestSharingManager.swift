@@ -271,8 +271,8 @@ final class GuestSharingManager: PeopleSharing {
 
     /// Between two pairs of engines: see ``GuestInvitations/clearEnded(remove:)``.
     func clearEnded(in container: ModelContainer) {
-        invitations.clearEnded { (zone: EndedHostZone) throws in
-            do { try zone.remove(from: container) } catch {
+        invitations.clearEnded { (zone: EndedHostZone) throws -> Set<SyncRecordKey> in
+            do { return try zone.remove(from: container) } catch {
                 MomentsLog.error(.sharing, "ended-zone-not-cleared", error: error)
                 throw error
             }

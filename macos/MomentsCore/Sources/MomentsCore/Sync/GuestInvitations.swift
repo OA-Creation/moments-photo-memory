@@ -43,6 +43,8 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
         /// Since when nothing it brought is in the library any more
         /// (``GuestInvitations/clearEnded(remove:)``).
         public var clearedAt: Date?
+        /// Of what it brought, what stays only because another zone holds it.
+        var waitsFor: Set<SyncRecordKey>?
 
         public init(zoneOwnerName: String, accountID: String? = nil, since: Date? = nil, endedAt: Date? = nil) {
             self.zoneOwnerName = zoneOwnerName
@@ -103,6 +105,19 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
         guard index.nameless.isEmpty else { throw PeopleSharingProblem.notReady }
         for (id, host) in index.hosts {
             index.hosts[id]?.tripIDs = try host.chapters(id: id, accountFolder: accountFolder)
+        }
+        if !index.hosts.isEmpty { try index.save(accountFolder: accountFolder) }
+    }
+
+    /// Before a backup takes the library's place, and the zones' folders are
+    /// emptied for it: it may bring back what was cleared, so that counts as
+    /// not cleared, and the chapters say what came from whom.
+    static func libraryIsReplaced(accountFolder: URL) throws {
+        var index = try load(accountFolder: accountFolder)
+        for (id, host) in index.hosts {
+            index.hosts[id]?.tripIDs = try host.chapters(id: id, accountFolder: accountFolder)
+            index.hosts[id]?.clearedAt = nil
+            index.hosts[id]?.waitsFor = nil
         }
         if !index.hosts.isEmpty { try index.save(accountFolder: accountFolder) }
     }

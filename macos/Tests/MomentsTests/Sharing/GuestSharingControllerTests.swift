@@ -655,12 +655,12 @@ final class GuestSharingControllerTests: XCTestCase {
             GuestInvitations.Account(
                 accountID: "_synthetic-owner", folder: account, cloud: cloud, ledgers: NoLedgers(), register: { _ in }, ledgerChanged: { _ in })
         })
-        func remove(_ zone: EndedHostZone) throws {
+        func remove(_ zone: EndedHostZone) throws -> Set<SyncRecordKey> {
             try zone.remove(from: container, previews: previews, voiceAudioRoot: voices, removeThumbnails: false)
         }
         // Ends after the library is saved and before anything was noted.
-        XCTAssertFalse(sharing.clearEnded { (zone: EndedHostZone) throws in
-            try remove(zone)
+        XCTAssertFalse(sharing.clearEnded { (zone: EndedHostZone) throws -> Set<SyncRecordKey> in
+            _ = try remove(zone)
             try Data([1]).write(to: previews.url(mediaID: "gone"))
             throw CocoaError(.fileWriteOutOfSpace)
         })

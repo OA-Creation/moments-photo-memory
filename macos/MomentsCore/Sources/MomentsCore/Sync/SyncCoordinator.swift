@@ -3926,9 +3926,13 @@ public final class SyncCoordinator {
             // or the next reconcile would read the gap as a local delete.
             state.removeBase(key)
             recoveredFirstSaves.remove(key)
-        }
+            // The zone holds it all the same (``EndedHostZone``).
+            if keepsRefused { state.noteRefused(key, type: key.type, recordName: recordName) }
+        } else if keepsRefused { state.noteRefused(nil, type: key.type, recordName: recordName) }
         return nil
     }
+
+    private var keepsRefused: Bool { local is GuestZoneView }
 
     /// A record was deleted from the zone. When this device has no server
     /// version of it, the deletion is this device's own (a delete it sent, or
@@ -3936,6 +3940,7 @@ public final class SyncCoordinator {
     public func fetchedDeletion(type: SyncRecordType, recordName: String) {
         guard type.spaces.contains(space) else { return }
         if type == .mediaItem { removalWriter?.forgetPartnerPhoto(recordName: recordName) }
+        if keepsRefused { state.noteRefused(nil, type: type, recordName: recordName) }
         if standsStill { missedWhileWaiting = true; return }
         guard let key = localKey(type: type, recordName: recordName), !isIgnored(key) else { return }
         local.zoneWillChange(key, from: state.base(for: key))
