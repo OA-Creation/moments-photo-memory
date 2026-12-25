@@ -340,7 +340,8 @@ class FakeApp(threading.Thread):
         if op in ('plainLink', 'inviteByLink'):
             with c.lock:
                 c.zone = True
-                if op == 'inviteByLink' and (c.one_time is None or c.claimed or 'new-link-each-time' in self.faults):
+                if op == 'inviteByLink' and (c.one_time is None or (c.claimed and 'sends-the-used-link' not in self.faults)
+                                             or 'new-link-each-time' in self.faults):
                     c.claimed = False
                     c.links += 1
                     if 'keeps-old-invitation' not in self.faults:
@@ -821,6 +822,7 @@ class ScenarioTests(unittest.TestCase):
             ((('new-link-each-time',), ()), 'one-time-link', 'gave another link'),
             ((('keeps-old-invitation',), ()), 'one-time-link', 'the ended invitation by address let her in'),
             ((('joins-own-share',), ()), 'own-link', 'opening his own link went from phase invited to sharedPartner'),
+            ((('sends-the-used-link',), ()), 'left', 'the link she had used was handed out again'),
             ((('link-outlives-the-share',), ()), 'removed', 'the link of a share that ended let her in'),
         ):
             with self.subTest(step=step_name):
@@ -835,10 +837,18 @@ class ScenarioTests(unittest.TestCase):
     def test_a_link_icloud_does_not_know_yet_is_opened_again(self):
         owner, partner = self.start()
         early = '<CKError 0x1: "Participant May Need Verification" (33/8013)>'
-        # The first two answers are for the plain link, which stays refused.
-        self.apps[1].fail_next['accept'] = [early] * 2
-        report = self.invite_link_scenario(owner, partner).run()
+        scenario = self.invite_link_scenario(owner, partner)
+        own_link = scenario.step_own_link
+
+        def then_refuse_twice():
+            # The next link she opens is the good one.
+            self.apps[1].fail_next['accept'] = [early] * 2
+            return own_link()
+
+        scenario.step_own_link = then_refuse_twice
+        report = scenario.run()
         self.assertTrue(report.passed, [(s.name, s.detail) for s in report.steps])
+        self.assertEqual(self.apps[1].fail_next['accept'], [])
 
     def test_a_lost_connection_or_an_app_not_ready_is_not_taken_for_a_refused_link(self):
         for errors, expected in (([self.LOST] * 3, 'Network Failure'), (['Sharing is not ready yet.'], 'not ready')):

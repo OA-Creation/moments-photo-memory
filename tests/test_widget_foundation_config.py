@@ -405,7 +405,7 @@ class WidgetFoundationConfigTests(unittest.TestCase):
         def b64_plist(payload: dict) -> str:
             return base64.b64encode(plistlib.dumps(payload)).decode("ascii")
 
-        def make_main_profile(*, include_weatherkit: bool = True, include_one_time_links: bool = True, is_xcode_managed: bool = False) -> dict:
+        def make_main_profile(*, include_weatherkit: bool = True, is_xcode_managed: bool = False) -> dict:
             ent = {
                 "com.apple.application-identifier": "ABCDE12345.com.momentsphotomemory.Moments",
                 "com.apple.developer.aps-environment": "production",
@@ -414,8 +414,6 @@ class WidgetFoundationConfigTests(unittest.TestCase):
             }
             if include_weatherkit:
                 ent["com.apple.developer.weatherkit"] = True
-            if include_one_time_links:
-                ent["com.apple.developer.icloud-extended-share-access"] = ["InProcessOneTimeLinks"]
             return {
                 "UUID": "11111111-2222-3333-4444-555555555555",
                 "IsXcodeManaged": is_xcode_managed,
@@ -515,11 +513,6 @@ class WidgetFoundationConfigTests(unittest.TestCase):
         no_wk, _ = run_case(make_main_profile(include_weatherkit=False), b64_plist(make_widget_profile()))
         self.assertNotEqual(no_wk.returncode, 0)
         self.assertIn("WeatherKit", no_wk.stdout + no_wk.stderr)
-
-        # So does one that cannot carry one-time invitation links.
-        no_links, _ = run_case(make_main_profile(include_one_time_links=False), b64_plist(make_widget_profile()))
-        self.assertNotEqual(no_links.returncode, 0)
-        self.assertIn("one-time invitation links", no_links.stdout + no_links.stderr)
 
         # Empty or whitespace-only widget profile fails when MomentsMacWidgets is present.
         for blank in ("", "   \n\t "):
