@@ -19,6 +19,8 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
     private let ownKey = Data(repeating: 0x45, count: 32)
     private let clock = OSAllocatedUnfairLock(initialState: Date.now)
     private var folder: URL!
+    /// The invited person's two engines tell each other through it.
+    private var board: PlaceBoard?
     private var container: ModelContainer!
 
     override func setUp() async throws {
@@ -66,7 +68,8 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
             coupleRitualsEnabled: { true })
         await engine.testAttachFakeSyncBackend(fake)
         await answer(engine, with: nil)
-        if invited { await engine.setPlaceBoard(PlaceBoard()) }
+        board = invited ? PlaceBoard() : nil
+        if let board { await engine.setPlaceBoard(board) }
         await engine.start()
         return engine
     }
@@ -86,7 +89,20 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
         for turn in 0..<count {
             clock.withLock { $0 = $0.addingTimeInterval(step) }
             await engine.phoneSyncPrepare(saved: turn == 0 ? saved : [], deleted: turn == 0 ? deleted : [])
+            // As the controller does around each pass.
+            board?.beginPass()
             _ = await engine.syncNow()
+            board?.endPass()
+        }
+    }
+
+    /// The app ran before. CloudKit's engine keeps its state on disk then, and
+    /// a phone reads its zones again; on a first launch CloudKit's own fetch
+    /// brings them, which the fake server does not do.
+    private func launchedBefore(folder name: String = "a") throws {
+        for zone in ["own", "shared"] {
+            try SyncStateStore(folder: folder.appending(path: "\(name)/\(zone)"))
+                .saveEngineState(Data("synthetic-token".utf8), for: .privateDatabase)
         }
     }
 
@@ -237,9 +253,11 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
         for withGuest in [false, true] {
             container = try library()
             let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+            try launchedBefore(folder: "same-\(withGuest)")
             let engine = try await start(fake, folder: "same-\(withGuest)")
             if withGuest { try await engine.registerGuestSlot(registration) }
             await passes(engine)
+            await passes(engine, saved: [SyncRecordKey(.memory, "words")])
             held.append(names(fake, sharedZone))
             await engine.stop()
         }
@@ -395,6 +413,7 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
         context.delete(received)
         try context.save()
 
+        try launchedBefore()
         let again = try await start(fake)
         try await again.registerGuestSlot(registration)
         // The save above reaches the phone's writers as deletions made here.
@@ -467,6 +486,7 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
         XCTAssertEqual(waiting, [])
         XCTAssertFalse(try SyncStateStore(folder: registration.stateFolder).loadPending().keys(for: .save).contains(picture))
 
+        try launchedBefore()
         await engine.start()
         await picturePasses(engine)
         XCTAssertTrue(names(fake, guestZone).contains(name(.previewAsset, picture.id)))
