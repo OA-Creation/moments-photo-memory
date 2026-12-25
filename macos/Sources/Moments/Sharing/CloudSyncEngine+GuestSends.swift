@@ -99,8 +99,9 @@ extension CloudSyncEngine {
     private static func knownGuests(
         _ ledgers: [(id: String, ledger: GuestLedger?)], board: GuestBoard?, ownZone: KnownGuests.OwnZone
     ) -> KnownGuests {
-        guard !ledgers.isEmpty || board != nil || GuestSharingFlag.isEnabled() else { return .none }
-        return KnownGuests(ledgers: ledgers.map(\.ledger), hosts: board?.hosts ?? [], ownZone: ownZone)
+        let isInUse = board != nil || GuestSharingFlag.isEnabled()
+        guard !ledgers.isEmpty || isInUse else { return .none }
+        return KnownGuests(ledgers: ledgers.map(\.ledger), hosts: board?.hosts ?? [], ownZone: ownZone, isFlagOn: isInUse)
     }
 
     func setGuestBoard(_ board: GuestBoard) {
