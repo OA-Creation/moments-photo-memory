@@ -453,7 +453,6 @@ private struct CommentThreadList: View {
                     .accessibilityIdentifier("library.comment.new.\(memoryID)")
             }
         }
-        .accessibilityIdentifier("library.comments.\(memoryID)")
         .onAppear {
             MemoryComments.applyAutoFocusReply(
                 autoFocusReply,
@@ -563,7 +562,6 @@ private struct CommentRow: View {
                 }
             }
         }
-        .accessibilityIdentifier("library.comment.\(comment.id)")
         .confirmationDialog(String(localized: "Delete this reply?"), isPresented: $confirmsDelete) {
             Button(String(localized: "Delete"), role: .destructive) { delete() }
             Button(String(localized: "Cancel"), role: .cancel) {}
