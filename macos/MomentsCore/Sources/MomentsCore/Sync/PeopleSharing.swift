@@ -181,13 +181,13 @@ public extension PeopleSharing {
     }
 }
 
-#if DEBUG
-/// For previews and tests: does what the real one does, in memory.
 @MainActor
 extension PeopleSharing {
     public var hasEveryOwnChapter: Bool { false }
 }
 
+#if DEBUG
+/// For previews and tests: does what the real one does, in memory.
 @MainActor
 @Observable
 public final class FakePeopleSharing: PeopleSharing {
