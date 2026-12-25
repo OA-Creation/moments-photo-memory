@@ -1533,7 +1533,7 @@ final class SharingController {
                 // "Again" is for a share that is still there, not for one
                 // that was ended on another device.
                 let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
-                let isThere = try await whileSharingStaysAsItIs { try await self.existingShare(in: cloud.privateCloudDatabase, zoneID: zoneID) != nil }
+                let isThere = try await whileSharingStaysAsItIs { try await self.fetchZoneWideShare(in: cloud.privateCloudDatabase, zoneID: zoneID) != nil }
                 guard isThere else { throw InvitationProblem.needsAddress }
             }
             let share = try await makeShare(tripIDs: tripIDs)
@@ -4455,12 +4455,16 @@ extension SharingController {
     }
 
     /// What the Invite button does with an address typed into its field, or
-    /// the problem the person is told, with CloudKit's own error behind it.
+    /// the problem the person is told. Of CloudKit's error only the codes go
+    /// out, written as CloudKit writes them: its words can quote the address.
     func labInviteByAddress(_ address: String, tripIDs: Set<String>) async throws -> URL {
         labLastFailure = nil
         guard let url = await invitationLink(tripIDs: tripIDs, address: address) else {
-            let cause = labLastFailure.map { (error: any Error) -> String in " \(String(describing: error))" } ?? ""
-            throw SharingLabError.refused((invitationProblem?.rawValue ?? "no link") + cause)
+            let codes = labLastFailure.map { (error: any Error) -> String in DiagnosticSanitizer.errorChain(of: error) } ?? ""
+            let cause = codes.components(separatedBy: " > ").map { (link: String) -> String in
+                link.hasPrefix("CKErrorDomain/") ? "<CKError lab: \"codes only\" (\(link.dropFirst("CKErrorDomain/".count))/0)>" : link
+            }.joined(separator: " ")
+            throw SharingLabError.refused("\(invitationProblem?.rawValue ?? "no link") \(cause)")
         }
         return url
     }

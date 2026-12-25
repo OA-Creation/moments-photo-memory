@@ -305,13 +305,15 @@ there, try two accounts in one region before reading it as a bug in Moments.
 
 `scripts/sharing_lab.py run --scenario invite-address` checks inviting by the address typed beside the Invite button, on the button's own code path (`SharingController.invitationLink`):
 
-1. No address, or one Apple does not know, is refused by name, and nothing is shared.
+1. No address, a mistyped one or a phone number without its country code is refused by name, and nothing is shared.
 2. Her address gives a link; sending again, with or without the address, gives the same one.
 3. She opens it and joins, and the shared trip arrives.
 4. Inviting once more says that she has joined.
 5. She leaves; her address typed again lets her back in.
 6. The owner stops sharing, and she is out.
+7. An email address and a phone number that no account has are refused by name, and nothing is shared.
 
+The report holds only the codes of CloudKit's errors here, because their words can quote the address.
 It needs no entitlement beyond iCloud. Not run here: opening the link from a chat app, and the field itself, which `testSettingsNotSharedSelectChaptersAndStartInvitation` types into.
 
 ## Same-account Mac + iPhone (`own-zone-mac-iphone`)

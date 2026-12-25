@@ -1365,15 +1365,17 @@ class InviteAddressScenario(Scenario):
     email address or phone number and gets a link that works from any app."""
 
     name = "invite-address"
-    # An address of a reserved domain: no Apple Account can have it.
-    NOBODY = "moments-lab-nobody@example.invalid"
+    # A reserved domain, and a number kept free for fiction: nobody's account.
+    NOBODY = ("moments-lab-nobody@example.invalid", "+1 202 555 0143")
+    # A slip in the address, and a phone number without its country code.
+    UNREADABLE = ("moments-lab-nobody@example", "202 555 0143")
 
     def steps(self) -> list[tuple[str, str, Callable[[], str]]]:
         return [
             ("ready", "Both apps signed in, development environment / 两边已登录、开发环境", self.step_ready),
             ("clean", "Leftovers from earlier runs removed / 清掉上次留下的", self.step_clean),
             ("seed", "Synthetic trips on both Macs / 两边放入虚拟旅程", self.step_seed),
-            ("no-address", "No address, or one Apple does not know: says so and shares nothing / 没填或查无此账号：说清楚，什么都不共享",
+            ("no-address", "No address, a wrong one, a phone number without its country code: says so and shares nothing / 没填、写错、手机号没有区号：说清楚，什么都不共享",
              self.step_no_address),
             ("invite", "Owner types her address and gets a link; sending again gives the same one / 填对方账号得到链接；再发一次还是同一个",
              self.step_invite),
@@ -1384,6 +1386,9 @@ class InviteAddressScenario(Scenario):
             ("invited-anew", "She leaves; typing her address again lets her back in / 对方退出后，再填一次账号又能加入",
              self.step_invited_anew),
             ("stopped", "Owner stops sharing: she is out / 停止共享后，对方被移出", self.step_stopped),
+            # Last: should Apple take such an address, the rest is proven.
+            ("unknown-account", "An email address and a phone number no account has: says so and shares nothing / 查无此账号的邮箱和手机号：说清楚，什么都不共享",
+             self.step_unknown_account),
         ]
 
     def make_link(self, address: str) -> str:
@@ -1403,7 +1408,13 @@ class InviteAddressScenario(Scenario):
         raise LabError(f"owner: got a link where {problem} was expected")
 
     def step_no_address(self) -> str:
-        said = [self.told("", "needsAddress"), self.told(self.NOBODY, "noSuchAccount")]
+        said = [self.told(address, "needsAddress") for address in ("", *self.UNREADABLE)]
+        return self.nothing_shared(said)
+
+    def step_unknown_account(self) -> str:
+        return self.nothing_shared([self.told(address, "noSuchAccount") for address in self.NOBODY])
+
+    def nothing_shared(self, said: list[str]) -> str:
         phase = self.owner.send("ping").get("phase")
         if phase != "notShared":
             raise LabError(f"owner: phase {phase} after an invitation that was not made")

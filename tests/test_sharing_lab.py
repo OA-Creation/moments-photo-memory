@@ -338,12 +338,12 @@ class FakeApp(threading.Thread):
             with c.lock:
                 if c.accepted and 'invites-a-third' not in self.faults:
                     raise RuntimeError('refused: alreadyJoined')
-                if not address and not c.invited:
-                    raise RuntimeError('refused: needsAddress')
-                if address.endswith('nobody@example.invalid') and 'invites-nobody' not in self.faults:
+                if (not address and not c.invited) or address in lab.InviteAddressScenario.UNREADABLE:
                     if 'shares-first' in self.faults:
                         self.phase = 'invited'
-                    raise RuntimeError('refused: noSuchAccount <CKError 0x1: "Unknown Item" (11/2003)>')
+                    raise RuntimeError('refused: needsAddress')
+                if address in lab.InviteAddressScenario.NOBODY and 'invites-nobody' not in self.faults:
+                    raise RuntimeError('refused: noSuchAccount <CKError lab: "codes only" (11/0)>')
                 c.zone, c.invited = True, address or c.invited
                 c.links += 1
             self.shared |= set(args['trips'].split(','))
@@ -800,11 +800,17 @@ class ScenarioTests(unittest.TestCase):
     def test_the_invite_field_flow_passes(self):
         report = self.invite_address_scenario(*self.start()).run()
         self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
-        self.assertEqual(len(report.steps), 11)
+        self.assertEqual(len(report.steps), 12)
+
+    def test_an_invitation_that_meets_a_lost_connection_is_made_again(self):
+        owner, partner = self.start()
+        self.apps[0].fail_next['inviteByAddress'] = ['refused: offline <CKError lab: "codes only" (4/0)>']
+        scenario = self.invite_address_scenario(owner, partner)
+        self.assertEqual(scenario.make_link('partner@example.invalid'), 'https://www.icloud.com/share/named')
 
     def test_the_invite_field_flow_catches_faults(self):
         for fault, step_name, expected in (
-            ('invites-nobody', 'no-address', 'got a link where noSuchAccount was expected'),
+            ('invites-nobody', 'unknown-account', 'got a link where noSuchAccount was expected'),
             ('shares-first', 'no-address', 'phase invited after an invitation that was not made'),
             ('new-link-each-time', 'invite', 'sending again with the same address gave another link'),
             ('invites-a-third', 'already-joined', 'got a link where alreadyJoined was expected'),
