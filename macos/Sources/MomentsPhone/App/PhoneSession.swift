@@ -290,7 +290,9 @@ final class PhoneSession {
         let store = PhoneDailyStore(
             container: container, shelf: shelf, previews: previews, defaults: defaults,
             sharingScope: { [weak sharing, weak shelf] in
-                if let sharing { return .selectedTrips(sharing.effectiveSharedTripIDs) }
+                if let sharing {
+                    return .selectedTrips(sharing.effectiveSharedTripIDs.union(sharing.peopleSharing.chapterIDsWithMorePeople))
+                }
                 return shelf?.sharedChapterIDs.map(SharingScope.selectedTrips) ?? .wholeLibrary
             },
             dailyCirclesEnabled: dailyCirclesEnabled,
@@ -776,6 +778,7 @@ final class PhoneSession {
     /// keep the "Shared" glass mark. Demo sessions (`sharing == nil`) keep
     /// `sharedChapterIDs == nil` so every demo chapter shows as shared.
     func syncSharedChapterIDs() {
+        shelf.chapterIDsWithMorePeople = status.chapterIDsWithMorePeople
         guard sharing != nil else { return }
         let sharedIDs = status.sharedTripIDs
         if shelf.sharedChapterIDs != sharedIDs {

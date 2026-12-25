@@ -30,4 +30,32 @@ final class ChapterSharingLabelTests: XCTestCase {
         XCTAssertEqual(PhoneShareChaptersPickerView.pill(isShared: true)?.text, "Shared")
         XCTAssertEqual(PhoneShareChaptersPickerView.pill(isShared: true)?.positive, true)
     }
+
+    /// A chapter only a guest has, or whose link still waits, has the mark too.
+    /// With nobody but today's partner in the list every card stays as it was.
+    func testACardIsMarkedForEverybodyWhoHasTheChapter() async throws {
+        let session = try PhoneSession.openInMemory(scenario: .threeChapters)
+        for _ in 0..<200 where session.shelf.cards.count < 3 { try await Task.sleep(for: .milliseconds(25)) }
+        let chapterIDs: [String] = try XCTUnwrap(session.demo?.chapterIDs)
+        PhoneSession.configureSharingDemo(mode: "ownerSharing", session: session, chapterIDs: chapterIDs)
+        for id in chapterIDs.dropFirst() { session.status.setTrip(id, shared: false) }
+        func marked() -> Set<String> {
+            session.syncSharedChapterIDs()
+            let cards: [ChapterCard] = session.shelf.cards.filter { (card: ChapterCard) -> Bool in card.showsSharedMark }
+            return Set(cards.map(\.id))
+        }
+        let first = SharedPerson(id: .first, state: .joined, tripIDs: [chapterIDs[0]])
+        let before: [ChapterCard] = session.shelf.cards
+        XCTAssertEqual(marked(), [chapterIDs[0]])
+        session.status.demoPeopleSharing = FakePeopleSharing(people: [first])
+        XCTAssertEqual(marked(), [chapterIDs[0]])
+        XCTAssertEqual(session.shelf.cards, before)
+
+        let waiting = SharedPerson(id: .guest("a"), state: .waiting, tripIDs: [chapterIDs[1]])
+        let gone = SharedPerson(id: .guest("b"), state: .left, tripIDs: [chapterIDs[2]])
+        session.status.demoPeopleSharing = FakePeopleSharing(people: [first, waiting, gone])
+        XCTAssertEqual(marked(), [chapterIDs[0], chapterIDs[1]])
+        let card: ChapterCard = try XCTUnwrap(session.shelf.cards.first { (card: ChapterCard) -> Bool in card.id == chapterIDs[1] })
+        XCTAssertFalse(card.isShared, "today's partner does not have it")
+    }
 }

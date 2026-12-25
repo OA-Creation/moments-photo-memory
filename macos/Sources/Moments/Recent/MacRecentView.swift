@@ -589,7 +589,7 @@ private struct MacRecentContentView: View {
                     if showsDaily {
                         MacDailyFeedView(
                             snapshot: dailyFeedSnapshot,
-                            sharingScope: .selectedTrips(sharing?.effectiveSharedTripIDs ?? []),
+                            sharingScope: .selectedTrips((sharing?.effectiveSharedTripIDs ?? []).union(sharing?.peopleSharing.chapterIDsWithMorePeople ?? [])),
                             onOpenChapter: onOpenChapter
                         )
                     }
