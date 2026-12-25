@@ -18,9 +18,6 @@ public final class GuestZoneView: SyncLocalStore {
     private let otherAccountID: String?
     /// Chapters that came from another person's zone: not this person's to share.
     private let isOthersTrip: (String) -> Bool
-    /// A place or tag without a maker's name that is surely this person's,
-    /// because it was never in a zone someone else writes to.
-    private let isSurelyOwn: (SyncRecordKey) -> Bool
     /// The zone's version of a record, as this device last saw it.
     public var zoneVersion: (SyncRecordKey) -> SyncRecord? = { _ in nil }
     /// Removes the picture this zone brought for a photo. It is kept apart
@@ -39,15 +36,13 @@ public final class GuestZoneView: SyncLocalStore {
         side: Side,
         currentAccountID: String,
         otherAccountID: String?,
-        isOthersTrip: @escaping (String) -> Bool = { _ in false },
-        isSurelyOwn: @escaping (SyncRecordKey) -> Bool = { _ in false }
+        isOthersTrip: @escaping (String) -> Bool = { _ in false }
     ) {
         self.library = library
         self.side = side
         self.currentAccountID = currentAccountID
         self.otherAccountID = otherAccountID
         self.isOthersTrip = isOthersTrip
-        self.isSurelyOwn = isSurelyOwn
     }
 
     // MARK: Reading
@@ -135,11 +130,18 @@ public final class GuestZoneView: SyncLocalStore {
             guard let photo = photo.flatMap({ inZone ? zone($0) ?? lookup($0) : lookup($0) }) else { return .unknown }
             return who(photo.string("ownerAccountID"))
         case .place, .tag, .mediaTag, .userGroupItem:
-            if record.editor == nil { return isSurelyOwn(record.key) ? .me : .unknown }
+            if record.editor == nil { return Self.isNamedByTheApp(record) ? .me : .unknown }
             return who(record.editor)
         default:
             return who(authorField(of: record.type).flatMap { record.string($0) })
         }
+    }
+
+    /// A place from an import made before the app noted who imported it. Its
+    /// name was looked up from a position, and nobody wrote it: what a person
+    /// types is a pin of theirs, with their name, or an override.
+    private static func isNamedByTheApp(_ record: SyncRecord) -> Bool {
+        record.type == .place && record.editor == nil && !record.id.hasPrefix(ManualLocation.placeIDPrefix)
     }
 
     private func authorField(of type: SyncRecordType) -> String? {
@@ -187,6 +189,11 @@ public final class GuestZoneView: SyncLocalStore {
         var copy = record
         // Friends' names and replies kept with a photo that came from a small group.
         if record.type == .mediaItem { copy.fields["dailySourceJSON"] = nil }
+        // A place says who named it, not whose photos it was made for. That may
+        // be another person, so it goes without its position. A photo has its own.
+        if record.type == .place {
+            for field in ["latitude", "longitude", "mapLink"] { copy.fields[field] = nil }
+        }
         // A place somebody else named stays out; the photo keeps its position.
         for field in ["placeID", "parentID"] {
             if record.type == .mediaItem || record.type == .place, let id = record.string(field),
@@ -262,6 +269,10 @@ public final class GuestZoneView: SyncLocalStore {
 
     // MARK: Changes from the zone
 
+    /// Whether the library would take the record. Asked before a voice
+    /// memory's file is written.
+    public func takes(_ incoming: SyncRecord) -> Bool { taken(incoming) != nil }
+
     public func apply(_ record: SyncRecord) {
         guard record.type != .previewAsset else { return }
         if let taken = taken(record) { library.apply(taken) }
@@ -300,6 +311,11 @@ public final class GuestZoneView: SyncLocalStore {
     /// The record as the library takes it, or nil to leave the library as it is.
     private func taken(_ arrived: SyncRecord) -> SyncRecord? {
         let lookup = library.record(for:)
+        // The app trims these before it names the file or finds the photo, so
+        // it would be another voice's file, or a photo that was not asked about.
+        if arrived.type == .voiceMemory, [arrived.id, arrived.string("mediaID") ?? ""].contains(where: {
+            $0 != $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }) { return nil }
         // This app names the maker of all it sends, so what has no name is
         // not this person's.
         let incoming = naming(otherAccountID, in: arrived)

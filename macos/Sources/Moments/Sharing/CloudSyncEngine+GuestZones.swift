@@ -292,9 +292,9 @@ extension CloudSyncEngine {
     }
 
     #if DEBUG
-    func testGuest(_ zoneID: CKRecordZone.ID) -> (isShut: Bool, owesRead: Bool, guest: String?, needsDeviceList: Bool)? {
+    func testGuest(_ zoneID: CKRecordZone.ID) -> (isShut: Bool, owesRead: Bool, owesScope: Bool, guest: String?, needsDeviceList: Bool)? {
         guard let slot = slotsByZoneID[zoneID], let guest = slot.guest else { return nil }
-        return (slot.isShut, slot.owesRead, guest.otherAccountID, slot.formats?.needsDeviceList == true)
+        return (slot.isShut, slot.owesRead, guest.owesScope, guest.otherAccountID, slot.formats?.needsDeviceList == true)
     }
     #endif
 }

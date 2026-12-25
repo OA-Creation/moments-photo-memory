@@ -531,6 +531,22 @@ final class VoiceEngineGateAndLeaveTests: XCTestCase {
         XCTAssertNil(rejectedURL, "SHA-256 mismatch must be rejected")
         let cachedBad = await storeOn.existingAudio(for: badID)
         XCTAssertNil(cachedBad, "rejected audio must never be persisted to disk")
+
+        // 5E) A guest's audio is in their zone alone: found only where that zone is given.
+        let guestBackend = MockVoiceBackend()
+        let guestZoneID = CKRecordZone.ID(zoneName: "moments-with-synthetic", ownerName: CKCurrentUserDefaultName)
+        let guestID = "v-guest-evicted"
+        let guestRec = CKRecord(recordType: "VoiceMemory", recordID: CKRecord.ID(recordName: SyncRecordName.make(type: .voiceMemory, id: guestID), zoneID: guestZoneID))
+        guestRec["audio"] = CKAsset(fileURL: goodFixture.url)
+        guestBackend.put(guestRec)
+        let missingURL = await storeOn.fetchAudioOnDemand(voiceID: guestID, expectedSHA256: goodFixture.sha256, isOwn: false)
+        XCTAssertNil(missingURL)
+        await storeOn.configure(
+            sharedBackend: sharedBackend, sharedZoneID: sharedZoneID,
+            guestZones: [VoiceAudioStore.GuestVoiceZone(backend: guestBackend, zoneID: guestZoneID)])
+        let guestURL = await storeOn.fetchAudioOnDemand(voiceID: guestID, expectedSHA256: goodFixture.sha256, isOwn: false)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(guestURL)), goodFixture.data)
+        XCTAssertEqual(guestBackend.calls.map { (call: (CKRecord.ID, [CKRecord.FieldKey])) -> CKRecordZone.ID in call.0.zoneID }, [guestZoneID])
     }
 
     // MARK: - 6. Refused-slice hardening (missing-file voice slice drains into valid records behind it)
