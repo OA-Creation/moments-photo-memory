@@ -8,6 +8,7 @@ final class GuestClearingTests: XCTestCase {
     private typealias F = SyncFixtures
     private let cloud = GuestInvitationsTests.Cloud()
     private var root: URL!
+    private let ledgers = GuestInvitationsTests.Ledgers()
     private var accountID = "_me"
     private let (a, b) = (GuestZone.newID(), GuestZone.newID())
     private var library: [SyncRecordKey: SyncRecord] = [:]
@@ -27,7 +28,7 @@ final class GuestClearingTests: XCTestCase {
     private func launch() -> GuestInvitations {
         GuestInvitations(account: { [unowned self] in
             GuestInvitations.Account(
-                accountID: accountID, folder: account, cloud: cloud, ledgers: GuestInvitationsTests.Ledgers(),
+                accountID: accountID, folder: account, cloud: cloud, ledgers: ledgers,
                 register: { _ in }, ledgerChanged: { _ in })
         }, now: { F.at(9) })
     }
@@ -311,10 +312,53 @@ final class GuestClearingTests: XCTestCase {
     func testAZoneNobodyKnowsAnythingOfIsNotCalledCleared() async throws {
         accountID = "account-me"
         try save(a, "_host", ended: true)
-        _ = try SyncStateStore(folder: folder(a))
+        for hasFolder in [false, true] {
+            if hasFolder { _ = try SyncStateStore(folder: folder(a)) }
+            try restore()
+            XCTAssertFalse(launch().clearEnded(remove: remove))
+            XCTAssertNil(try index().hosts[a]?.clearedAt)
+        }
+        XCTAssertEqual(asked, [])
+    }
+
+    func testABackupMayBringBackAChapterTheyTookOutSince() async throws {
+        accountID = "account-me"
+        let rows = try endedZone()
+        try save(a, "_host", ended: false)
+        XCTAssertTrue(launch().clearEnded(remove: remove))
+        // They take it out, then end the share.
+        let state = try SyncStateStore(folder: folder(a))
+        for row in rows { state.removeBase(row.key) }
+        try state.flushBases()
+        library = [:]
+        var index = try index()
+        index.hosts[a]?.endedAt = F.at(30)
+        try index.save(accountFolder: account)
+        XCTAssertTrue(launch().clearEnded(remove: remove))
+        try restore()
+        write(rows)
+        XCTAssertTrue(launch().clearEnded(remove: remove))
+        try expectCleared()
+    }
+
+    /// Closed on another device, or a link nobody opened: no engine reads it
+    /// again, so nothing may wait for that. One with somebody in it is waited for.
+    func testOwnZonesNobodyReadsHoldNothingBack() async throws {
+        accountID = "account-me"
+        let rows = try endedZone()
+        let ids = (0..<4).map { _ in GuestZone.newID() }
+        var closed = GuestLedger(ownerAccountID: accountID), joined = closed
+        XCTAssertTrue(joined.join(accountID: "_guest", at: F.at(1)))
+        XCTAssertTrue(closed.join(accountID: "_guest", at: F.at(1)))
+        closed.close(at: F.at(2))
+        ledgers.rows = [ids[0]: closed, ids[1]: GuestLedger(ownerAccountID: accountID), ids[2]: joined]
+        for id in ids { try hold([rows[1]], in: GuestZone.engineFolder(accountFolder: account, id: id, owned: true)) }
         try restore()
         XCTAssertFalse(launch().clearEnded(remove: remove))
-        XCTAssertNil(try index().hosts[a]?.clearedAt)
+        XCTAssertEqual(asked, [])
+        ledgers.rows[ids[2]] = closed
+        XCTAssertTrue(launch().clearEnded(remove: remove))
+        try expectCleared()
     }
 
     private func basesOf(_ folder: URL) throws -> [URL] {

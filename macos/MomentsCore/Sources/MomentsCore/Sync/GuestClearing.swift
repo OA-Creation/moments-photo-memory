@@ -191,11 +191,12 @@ extension GuestInvitations {
             for (id, host) in index.hosts where host.endedAt != nil && host.clearedAt != nil {
                 try? Self.deleteFolder(id, in: account)
             }
+            // Known without the folder from here on. At every start, also with
+            // nothing ended: a backup may bring back a chapter they took out since.
+            if !index.hosts.isEmpty { try GuestZoneIndex.keepChapters(accountFolder: account.folder) }
+            index = try GuestZoneIndex.load(accountFolder: account.folder)
             let ended: [String] = index.hosts.filter { $0.value.endedAt != nil && $0.value.clearedAt == nil }.keys.sorted()
             guard !ended.isEmpty else { return true }
-            // Their chapters are known without the folder from here on.
-            try GuestZoneIndex.keepChapters(accountFolder: account.folder)
-            index = try GuestZoneIndex.load(accountFolder: account.folder)
             var isDone = true
             for id in ended {
                 guard !busy.contains("from-" + id), var host = index.hosts[id] else {
@@ -231,30 +232,41 @@ extension GuestInvitations {
         func path(_ id: String) -> String {
             GuestZone.engineFolder(accountFolder: account.folder, id: id, owned: false).resolvingSymlinksInPath().path
         }
+        // One's own zones that no engine reads: closed ones, and links nobody used.
+        var closed = Set<String>(), read = Set<String>()
+        let own: [String: GuestLedger?] = try account.ledgers.all()
+        for (id, ledger) in own {
+            let path = GuestZone.engineFolder(accountFolder: account.folder, id: id, owned: true).resolvingSymlinksInPath().path
+            if ledger?.closedAt != nil { closed.insert(path) }
+            if ledger == nil || ledger?.guestAccountID != nil { read.insert(path) }
+        }
         let here = path(id)
         // An ended zone sends no deletion, and one that comes back is read whole.
         let ended = Set(index.hosts.filter { $0.value.endedAt != nil }.map { path($0.key) })
         let inUse = Set(index.hosts.filter { $0.value.endedAt == nil }.map { path($0.key) })
-        var keys = Set<SyncRecordKey>(), held = Set<SyncRecordKey>(), read = Set<String>()
+        var keys = Set<SyncRecordKey>(), held = Set<SyncRecordKey>(), known = Set<String>()
         for folder in try engineFolders(in: account.folder) {
             let path = folder.resolvingSymlinksInPath().path
-            guard path == here || !ended.contains(path) else { continue }
+            guard path == here || !ended.union(closed).contains(path) else { continue }
             let state = try SyncStateStore(folder: folder)
             let found = try state.everyKeyHeld()
             if path == here {
-                // A backup took the library's place, and nobody can say what came from here.
-                if state.isCatchingUpAfterRestore, host.tripIDs?.isEmpty != false { throw PeopleSharingProblem.notReady }
                 keys = found
                 continue
             }
             // Restored from a backup and not read again: what is missing in
             // the library then counts as deleted by hand.
-            guard !state.isCatchingUpAfterRestore else { throw PeopleSharingProblem.notReady }
-            if !found.isEmpty { read.insert(path) }
+            if state.isCatchingUpAfterRestore {
+                if folder.deletingLastPathComponent().lastPathComponent.hasPrefix("with-"), !read.contains(path) { continue }
+                throw PeopleSharingProblem.notReady
+            }
+            if !found.isEmpty { known.insert(path) }
             held.formUnion(found)
         }
         // One that was not read yet may hold the same photos.
-        guard inUse.isSubset(of: read) else { throw PeopleSharingProblem.notReady }
+        guard inUse.isSubset(of: known) else { throw PeopleSharingProblem.notReady }
+        // Nobody can say what came from here. Not called cleared: a backup may have brought it back.
+        if keys.isEmpty, host.tripIDs?.isEmpty != false { throw PeopleSharingProblem.notReady }
         return EndedHostZone(id: id, keys: keys, tripIDs: host.tripIDs ?? [], heldElsewhere: held, hosts: index.everyHost)
     }
 
