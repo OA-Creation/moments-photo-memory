@@ -22,14 +22,16 @@ final class PartnerZoneModelTests: XCTestCase {
         /// Wraps the library for a coordinator, given the zone's versions.
         let wrap: (@escaping (SyncRecordKey) -> SyncRecord?) -> SyncLocalStore
         let database: SyncDatabaseScope
+        /// Nothing sees a zone that isn't open.
+        let isOpen: () -> Bool
         /// Nil while the zone is shut.
         private(set) var driver: InMemorySyncDriver?
         private(set) var token = 0
 
-        init(_ library: InMemorySyncLocalStore, me: String, other: String, server: InMemorySyncServer, owner: Bool,
+        init(_ library: InMemorySyncLocalStore, me: String, other: String, server: InMemorySyncServer, owner: Bool, isOpen: @escaping () -> Bool = { true },
              wrap: @escaping (@escaping (SyncRecordKey) -> SyncRecord?) -> SyncLocalStore) throws {
             (self.library, self.me, self.other, self.server, self.wrap) = (library, me, other, server, wrap)
-            database = owner ? .privateDatabase : .sharedDatabase
+            (database, self.isOpen) = (owner ? .privateDatabase : .sharedDatabase, isOpen)
             try start()
         }
 
@@ -40,6 +42,7 @@ final class PartnerZoneModelTests: XCTestCase {
             token = driver?.token ?? token
             try driver?.coordinator.flush(force: true)
             driver = nil
+            guard isOpen() else { return }
             let state = try SyncStateStore(folder: folder)
             let local = wrap { state.base(for: $0) }
             if let view = local as? PartnerZoneView, view.guests.waitsFor != nil { return }
@@ -51,6 +54,7 @@ final class PartnerZoneModelTests: XCTestCase {
             guard let driver else { return }
             reconcile(trips)
             driver.fetch()
+            driver.coordinator.settleDroppedAfterFetch { _ in false }
             reconcile(trips)
             driver.send(now: now)
         }
@@ -104,9 +108,10 @@ final class PartnerZoneModelTests: XCTestCase {
             view.zoneVersion = version
             return view
         }
+        func isOpen(_ index: Int) -> Bool { ledgers[index].guestAccountID != nil && ledgers[index].closedAt == nil }
         func guestEnd(_ index: Int, owner: Bool, store: InMemorySyncLocalStore, list: @escaping () -> BroughtByOthers) throws -> End {
             let me = owner ? F.ownerAccount : Self.guestIDs[index], other = owner ? Self.guestIDs[index] : F.ownerAccount
-            return try End(store, me: me, other: other, server: servers[index], owner: owner) { version in
+            return try End(store, me: me, other: other, server: servers[index], owner: owner, isOpen: { !owner || isOpen(index) }) { version in
                 let view = GuestZoneView(library: store, side: owner ? .owner : .guest, currentAccountID: me, otherAccountID: other,
                                          isOthersTrip: { $0 == Self.hostsTrip }, brought: list())
                 view.zoneVersion = version
@@ -117,7 +122,6 @@ final class PartnerZoneModelTests: XCTestCase {
         let guests = try Self.guestIDs.indices.map { try guestEnd($0, owner: false, store: InMemorySyncLocalStore()) { BroughtByOthers() } }
         let phoneHosts = try Self.guestIDs.indices.map { try guestEnd($0, owner: true, store: phoneLibrary) { phoneList } }
         var trips: Set<String> = ["trip0", "trip1"], guestTrips: [Set<String>] = [["trip0"], ["trip0", "trip1"]]
-        func isOpen(_ index: Int) -> Bool { ledgers[index].guestAccountID != nil && ledgers[index].closedAt == nil }
         /// The app learns from the ledgers it has read who the guests are.
         func tell(_ guests: KnownGuests) throws {
             known = guests
@@ -215,6 +219,7 @@ final class PartnerZoneModelTests: XCTestCase {
                 } else if step > 70, Int.random(in: 0..<3, using: &random) == 0 {
                     ledgers[who].close(at: now)
                 }
+                for end in [hosts[who], phoneHosts[who]] where (end.driver != nil) != isOpen(who) { try end.start() }
                 try tell(KnownGuests(ledgers: ledgers, ownZone: known.waitsFor == nil ? .readToItsEnd : .notRead, isFlagOn: true))
             case 9:
                 // The app starts; the ledgers come in some time after it.

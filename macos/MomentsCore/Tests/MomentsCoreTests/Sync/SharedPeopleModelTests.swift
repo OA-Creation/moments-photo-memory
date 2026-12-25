@@ -26,7 +26,7 @@ final class SharedPeopleModelTests: XCTestCase {
             var did = ""
             // Every other day is mostly about one file that several people have.
             let choice = seed % 2 == 0 && Int.random(in: 0..<4, using: &random) > 0
-                ? [0, 0, 4, 4, 5, 8, 8, 10, 10, 11, 15, 18, 19, 21, 22, 25, 26, 27, 28, 29].randomElement(using: &random)! : Int.random(in: 0..<30, using: &random)
+                ? [0, 0, 4, 4, 5, 8, 8, 10, 10, 11, 15, 18, 19, 21, 22, 25, 26, 27, 28, 29, 30, 30].randomElement(using: &random)! : Int.random(in: 0..<31, using: &random)
             if isAlone, World.guests.contains(device.account) || device.account == World.host || [19, 27, 29].contains(choice) { continue }
             switch choice {
             case 0, 1:
@@ -151,6 +151,22 @@ final class SharedPeopleModelTests: XCTestCase {
             case 27: if isMine { did = try world.breakOrMendList(device) ? "list can't be read" : "list as before" }
             case 28: if isMine { try world.pass(device, closesBeforeLook: true); did = "closed after reading" }
             case 29: if isMine { device.isOff.toggle(); did = "guests switched \(device.isOff ? "off" : "on")" }
+            case 30:
+                // The photo is replaced, or goes to another chapter, and all of that comes in one read.
+                if !isMine, device.isOnline, var photo = somePhoto(), photo.id != "h0", isOwn(photo) {
+                    if Bool.random(using: &random) {
+                        try world.pass(device)
+                        world.delete(photo.key, on: device)
+                        try world.pass(device)
+                        world.addPhoto(photo.id, trip: photo.string("tripID")!, on: device)
+                        did = "\(photo.id) taken back and shared again"
+                    } else if let trip = some(.trip) {
+                        photo["tripID"] = .reference(trip.id); photo["updatedAt"] = .date(now); photo["updatedBy"] = .string(alias)
+                        device.library.write(photo)
+                        did = "\(photo.id) to \(trip.id)"
+                    }
+                    try world.pass(device)
+                }
             default: try world.quit(device); did = "relaunch"
             }
             if !did.isEmpty { world.log.append("\(step) \(isMine ? "me\(device === world.mine[0] ? 1 : 2)" : device.account): \(did)") }

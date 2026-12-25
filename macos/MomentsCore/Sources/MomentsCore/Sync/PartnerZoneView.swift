@@ -84,8 +84,9 @@ public final class PartnerZoneView: SharedZoneView {
         isOthersTrip: @escaping (String) -> Bool = { _ in false },
         brought: BroughtByOthers,
         everything: @escaping () -> [SyncRecord]
-    ) {
-        super.init(library: library, currentAccountID: currentAccountID, otherAccountID: partnerAccountID, isOthersTrip: isOthersTrip, guests: guests, brought: brought, everything: everything)
+    ) throws {
+        // Today's partner alone never waits for the list.
+        try super.init(library: library, currentAccountID: currentAccountID, otherAccountID: partnerAccountID, isOthersTrip: isOthersTrip, guests: guests, brought: brought, everything: everything, isAlone: guests.accountIDs.isEmpty)
     }
 
     /// Whether another device of this person deleted a record, by the own zone
@@ -98,7 +99,8 @@ public final class PartnerZoneView: SharedZoneView {
     // MARK: Reading
 
     /// A whole snapshot as this zone sees it, for the scope and reconcile.
-    public func visible(_ look: LibraryLook) -> [SyncRecord] {
+    /// `sharedTrips`: on the owner's side the chapters the partner was given.
+    public func visible(_ look: LibraryLook, sharedTrips: Set<String>? = nil) -> [SyncRecord] {
         if hidesNothing { return look.records }
         // Places, with those they lie in, where only guests' photos are.
         let photos = Dictionary(grouping: look.records.filter { $0.type == .mediaItem }) { look.people[$0.key]?.contains(where: isGuest) == true }
@@ -110,7 +112,7 @@ public final class PartnerZoneView: SharedZoneView {
             return found
         }
         othersPlaces = places(photos[true]).subtracting(places(photos[false]))
-        return show(look)
+        return show(look, sharedTrips: sharedTrips)
     }
 
     override func shownHere(_ record: SyncRecord) -> SyncRecord? {
@@ -201,6 +203,8 @@ public final class PartnerZoneView: SharedZoneView {
 
     // MARK: Changes from the zone
 
+    /// With no guest there is no other copy.
+    public override func isSettledLater(_ key: SyncRecordKey) -> Bool { !hidesNothing && super.isSettledLater(key) }
     public override func isHere(_ key: SyncRecordKey) -> Bool { library.record(for: key) != nil }
 
     /// True for a record that is kept as it is here: the zone's copy stays
@@ -208,11 +212,9 @@ public final class PartnerZoneView: SharedZoneView {
     public override func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
         if hidesNothing { return library.applyCheckingPresence(incoming) }
         if isSecondCopy(incoming) || isKept(incoming.key) { return true }
-        // Where the library has another copy than this zone, the words are on this one.
-        for key in GuestZoneView.restsOn(incoming) where key.type == .mediaItem {
-            let there = library.record(for: key)
-            if there.map({ isThird($0.maker) }) ?? true { brought.note([incoming.key], by: there == nil ? BroughtByOthers.gone : otherAccountID) }
-        }
+        noteWhoseCopy(incoming)
+        // Whose copy they are on shows when the photo comes.
+        if GuestZoneView.restsOn(incoming).contains(where: { $0.type == .mediaItem && library.record(for: $0) == nil }) { brought.note([incoming.key], by: BroughtByOthers.gone) }
         return library.applyCheckingPresence(restored(incoming))
     }
 

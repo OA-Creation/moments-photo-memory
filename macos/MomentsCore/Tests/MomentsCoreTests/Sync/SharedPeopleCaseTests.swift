@@ -16,7 +16,7 @@ final class SharedPeopleCaseTests: XCTestCase {
     }
 
     private final class Zone {
-        let server: InMemorySyncServer, driver: InMemorySyncDriver, visible: ([SyncRecord]) -> [SyncRecord], library: InMemorySyncLocalStore
+        let server: InMemorySyncServer, driver: InMemorySyncDriver, visible: ([SyncRecord], Set<String>) -> [SyncRecord], library: InMemorySyncLocalStore
         let folder = SyncFixtures.temporaryFolder()
         private(set) var guestView: GuestZoneView?, partnerView: PartnerZoneView?
         var trips: Set<String> = ["t"]
@@ -27,21 +27,21 @@ final class SharedPeopleCaseTests: XCTestCase {
                 let view = GuestZoneView(library: library, side: .owner, currentAccountID: SyncFixtures.ownerAccount, otherAccountID: guest, guests: guests, isOthersTrip: { $0 == hosts }, brought: list)
                 view.zoneVersion = { state.base(for: $0) }
                 (local, guestView) = (view, view)
-                visible = { view.visible($0, sharedTrips: ["t"]) }
+                visible = { view.visible($0, sharedTrips: $1) }
             } else {
                 let view = PartnerZoneView(library: library, currentAccountID: SyncFixtures.ownerAccount, partnerAccountID: SyncFixtures.partnerAccount, guests: guests, isOthersTrip: { $0 == hosts }, brought: list)
                 view.zoneVersion = { state.base(for: $0) }
                 (local, partnerView) = (view, view)
-                visible = view.visible
+                visible = { view.visible($0, sharedTrips: $1) }
             }
             driver = InMemorySyncDriver(coordinator: SyncCoordinator(accounts: SyncAccountMap(currentAccountID: SyncFixtures.ownerAccount, partnerAccountID: guest ?? SyncFixtures.partnerAccount), state: state, database: .privateDatabase, local: local), server: server)
         }
         deinit { try? FileManager.default.removeItem(at: folder) }
         func reconcile() {
-            let seen = visible(library.records.values.sorted { $0.key < $1.key })
+            let seen = visible(library.records.values.sorted { $0.key < $1.key }, trips)
             driver.coordinator.reconcileSharedSnapshot(seen, keys: SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: seen, coupleRitualsEnabled: true), memoryChanges: nil)
         }
-        func pass(_ at: Double = 10) { driver.fetch(); reconcile(); driver.send(now: SyncFixtures.at(at)) }
+        func pass(_ at: Double = 10) { driver.fetch(); driver.coordinator.settleDroppedAfterFetch { _ in false }; reconcile(); driver.send(now: SyncFixtures.at(at)) }
         func save(_ row: SyncRecord) {
             let name = SyncRecordName.make(type: row.type, id: row.id)
             _ = server.save(row, recordName: name, systemFields: server.read(name)?.fields)
@@ -329,12 +329,14 @@ final class SharedPeopleCaseTests: XCTestCase {
     func testACopyOfAnEndedShareDoesNotStepIn() throws {
         for isOver in [false, true] {
             let library = InMemorySyncLocalStore([F.trip("t")]), list = BroughtByOthers()
-            let x = try Zone(library, list, guests: known, guest: guest), partner = try Zone(library, list, guests: known)
+            let partner = try Zone(library, list, guests: known)
+            var x: Zone? = try Zone(library, list, guests: known, guest: guest)
             partner.save(by(F.partnerAccount, F.media("same", trip: "t")))
-            for _ in 0..<2 { partner.pass(); x.pass() }
-            x.save(by(guest, F.media("same", trip: "t")))
-            for _ in 0..<2 { partner.pass(); x.pass() }
-            if isOver { list.forgetCopies(from: guest) }
+            for _ in 0..<2 { partner.pass(); x?.pass() }
+            x?.save(by(guest, F.media("same", trip: "t")))
+            for _ in 0..<2 { partner.pass(); x?.pass() }
+            // Nothing sees that zone any more.
+            if isOver { x = nil }
             partner.server.delete(.mediaItem, recordName: SyncRecordName.make(type: .mediaItem, id: "same"))
             partner.pass(20)
             XCTAssertEqual(library.record(for: SyncRecordKey(.mediaItem, "same"))?.string("ownerAccountID"), isOver ? nil : guest)
@@ -394,7 +396,7 @@ final class SharedPeopleCaseTests: XCTestCase {
             func shown(_ row: SyncRecord) throws -> [(String, SyncRecord?)] {
                 try [("the partner", nil), ("the other guest", "acct-y")].map { name, person in
                     let zone = try Zone(InMemorySyncLocalStore(rows + [row]), BroughtByOthers(), guests: known, guest: person)
-                    return (name, zone.visible(rows + [row]).first { $0.key == row.key })
+                    return (name, zone.visible(rows + [row], ["t"]).first { $0.key == row.key })
                 }
             }
             // A chapter is always this person's; a place is no secret.

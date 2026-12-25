@@ -42,6 +42,20 @@ public protocol SyncLocalStore: AnyObject {
     /// have a copy. The library then settles itself what stays, whatever
     /// other zones hold.
     func settlesCopies(of key: SyncRecordKey) -> Bool
+
+    /// The zone this store is seen by, on disk.
+    func runs(on state: SyncStateStore)
+    /// Whether what is queued waits. Deletions never do.
+    func holdsSaves() -> Bool
+    /// Whether what the zone just dropped stays here until the zone is read to
+    /// its end (``settle(_:)``).
+    func isSettledLater(_ key: SyncRecordKey) -> Bool
+    /// Deletes it or keeps it for good, and says what left the library. Nil
+    /// for what still waits, or was dropped for another reason.
+    func settle(_ key: SyncRecordKey) -> Set<SyncRecordKey>?
+    /// Whether another zone may have what this one has not.
+    func awaitsOthers() -> Bool
+    func readToItsEnd()
 }
 
 public extension SyncLocalStore {
@@ -52,6 +66,12 @@ public extension SyncLocalStore {
     func isWithdrawn(_ key: SyncRecordKey) -> Bool { false }
     func isHere(_ key: SyncRecordKey) -> Bool { record(for: key) != nil }
     func settlesCopies(of key: SyncRecordKey) -> Bool { false }
+    func runs(on state: SyncStateStore) {}
+    func holdsSaves() -> Bool { false }
+    func isSettledLater(_ key: SyncRecordKey) -> Bool { false }
+    func settle(_ key: SyncRecordKey) -> Set<SyncRecordKey>? { nil }
+    func awaitsOthers() -> Bool { false }
+    func readToItsEnd() {}
 
     func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
         apply(incoming)
@@ -153,6 +173,11 @@ public final class SyncCoordinator {
     /// zone keeps the local record until ``settleDroppedAfterFetch(wasDeleted:)``
     /// decides whether it left the library or is held back from this zone.
     public var otherZonesHold: ((SyncRecordKey) -> Bool)?
+    /// The own zone brings this person's own copy of a photo that is here as
+    /// another person's. Look at the whole library now
+    /// (``BroughtByOthers/look(_:me:isOthersTrip:)``): words nobody looked at
+    /// yet are on that other copy.
+    public var ownCopyArrives: (() -> Void)?
     /// For the owner's shared zone: this person's own zone's version of `key`
     /// as this device last saw it. It says what was changed here when the
     /// shared zone brings a record of theirs for the first time.
@@ -570,6 +595,7 @@ public final class SyncCoordinator {
         // After a restore the owner's Mac, too, knows the zone only once it
         // has fetched it again.
         self.fetchedWholeZone = database == .privateDatabase && !state.isCatchingUpAfterRestore
+        local.runs(on: state)
     }
 
     private func enqueuePendingSave(_ key: SyncRecordKey) {
@@ -1365,6 +1391,8 @@ public final class SyncCoordinator {
     public func settleDroppedAfterFetch(wasDeleted: (SyncRecord) -> Bool) {
         let keys = droppedDuringFetch
         droppedDuringFetch.removeAll()
+        settleHeld()
+        local.readToItsEnd()
         for key in keys where !isIgnored(key) {
             guard let record = local.record(for: key) else { continue }
             if wasDeleted(record) {
@@ -1373,6 +1401,22 @@ public final class SyncCoordinator {
             } else {
                 if heldBackKeys.insert(key).inserted { heldBackDirty = true }
             }
+        }
+    }
+
+    /// What is held until the zone, or every zone, is read
+    /// (``holdUntilRead(_:_:)``), also when the app was closed before that.
+    private func settleHeld() {
+        guard zoneIsComplete, completedReads > 0 else { return }
+        // Words before the photo they are on.
+        for key in heldBackKeys.sorted(by: { $0.type.uploadRank > $1.type.uploadRank }) where !isIgnored(key) && (otherZonesHold?(key) != true || local.settlesCopies(of: key)) {
+            // What was saved when the words were held (``holdUntilRead(_:_:)``).
+            let rescued = unsyncedAuthoredTextRevisions(for: key, base: nil).compactMap { local.record(for: $0.key) }
+            guard let left = local.settle(key) else { continue }
+            heldBackKeys.remove(key)
+            heldBackDirty = true
+            noteTakenOutByTheZone(left.subtracting(rescued.map(\.key)))
+            for revision in rescued where local.record(for: revision.key) == nil { local.apply(revision) }
         }
     }
 
@@ -1386,8 +1430,9 @@ public final class SyncCoordinator {
     /// records (for example couple rituals while their feature flag is off)
     /// keep their holds until the flag is back on.
     public func releaseHolds(outside scope: Set<SyncRecordKey>) {
+        settleHeld()
         let updated = heldBackKeys.filter { (key: SyncRecordKey) -> Bool in
-            isIgnored(key) || (scope.contains(key) && local.record(for: key) != nil)
+            isIgnored(key) || local.isSettledLater(key) || (scope.contains(key) && local.record(for: key) != nil)
         }
         if updated != heldBackKeys {
             heldBackKeys = updated
@@ -2740,7 +2785,7 @@ public final class SyncCoordinator {
         sharedKeys keys: Set<SyncRecordKey>,
         saveLibrary: () throws -> Void = {}
     ) throws -> Bool {
-        guard state.isCatchingUpAfterRestore, zoneIsComplete else { return false }
+        guard state.isCatchingUpAfterRestore, zoneIsComplete, !local.awaitsOthers() else { return false }
         // Changes from the zone the library could not save yet go first:
         // the server versions saved below would otherwise be ahead of
         // them, and a relaunch would read them as deleted or changed here.
@@ -3033,6 +3078,7 @@ public final class SyncCoordinator {
     private func sendableChanges(limit: Int, now: Date, deletesOnly: Bool) -> [SyncPendingChange] {
         let held = removalWriter?.heldRemovalSaves
         let waiting = awaitingOwnerScope
+        let deletesOnly = deletesOnly || local.holdsSaves()
         // Scope checks below can hold a whole prefix. Count only eligible
         // owner operations against the limit so a delete behind it can run.
         let unsaved = unsavedExitMerges
@@ -3577,6 +3623,7 @@ public final class SyncCoordinator {
             onDropped?(change.key)
             return
         }
+        if holdUntilRead(change.key, rescuedEdits) { return }
         let left = local.applyDeletion(change.key)
         noteTakenOutByTheZone(left)
         if left.contains(change.key) || local.record(for: change.key) == nil {
@@ -3911,6 +3958,7 @@ public final class SyncCoordinator {
         }
         var taken = server
         if let mine = local.record(for: key), keepsPrivatePlace(mine, against: server) { Self.keepPlace(of: mine, in: &taken) }
+        if space == .own, key.type == .mediaItem, let row = local.record(for: key), accounts.role(of: row.maker) != .me { ownCopyArrives?() }
         if !local.applyCheckingPresence(taken) {
             // The local store could not take it. Forget the server version,
             // or the next reconcile would read the gap as a local delete.
@@ -3956,6 +4004,7 @@ public final class SyncCoordinator {
             onDropped?(key)
             return
         }
+        if holdUntilRead(key, rescuedEdits) { return }
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }
         // Deleting a photo in SwiftData cascades to its memories (and a memory
         // to its earlier versions). Snapshot any queued saves of this person's
@@ -3974,6 +4023,16 @@ public final class SyncCoordinator {
             }
         }
         noteTakenOutByTheZone(left.subtracting(restoredKeys))
+    }
+
+    /// Words that left the zone and may have to stay here
+    /// (``SyncLocalStore/isSettledLater(_:)``). Not sent again meanwhile, and
+    /// an edit the zone never had is kept as an earlier version already.
+    private func holdUntilRead(_ key: SyncRecordKey, _ rescuedEdits: [SyncRecord]) -> Bool {
+        guard local.isSettledLater(key) else { return false }
+        if heldBackKeys.insert(key).inserted { heldBackDirty = true }
+        for revision in rescuedEdits where local.record(for: revision.key) == nil { local.apply(revision) }
+        return true
     }
 
     /// Snapshots any unsynced local authored text (`Memory`, `CollectionMemory`,

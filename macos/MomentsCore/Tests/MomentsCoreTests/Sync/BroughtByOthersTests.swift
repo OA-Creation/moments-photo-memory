@@ -66,7 +66,7 @@ final class BroughtByOthersTests: XCTestCase {
         let list = BroughtByOthers(file: file)
         XCTAssertTrue(list.isReadable)
         note(list, "two")
-        for id in ["one", "two"] { XCTAssertTrue(isListed(SyncRecordKey(.comment, id)), id) }
+        for id in ["one"] { XCTAssertTrue(isListed(SyncRecordKey(.comment, id)), id) }
         let whole = try Data(contentsOf: file)
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
@@ -85,21 +85,26 @@ final class BroughtByOthersTests: XCTestCase {
         let whole = try Data(contentsOf: file), broken = Data("no list\n".utf8)
         try broken.write(to: file)
         let list = BroughtByOthers(file: file)
-        list.note([SyncRecordKey(.comment, "two")], by: guest)
         XCTAssertFalse(list.isReadable)
-        XCTAssertThrowsError(try list.save())
+        // The person's own work is still saved: nothing of anybody else's comes in.
+        try list.save()
         XCTAssertEqual(try Data(contentsOf: file), broken)
         for (ledgers, isFlagOn, wait) in [([], false, nil), ([], true, .unreadableLedger), ([GuestLedger.joined(guest)], false, .unreadableLedger)] as [([GuestLedger], Bool, KnownGuests.Wait?)] {
             XCTAssertEqual(KnownGuests(ledgers: ledgers, ownZone: .readToItsEnd, isFlagOn: isFlagOn, isListRead: list.isReadable).waitsFor, wait)
         }
-        // Should a view be asked all the same, anything gone may be a guest's.
-        let library = InMemorySyncLocalStore([F.media("p", trip: "t"), F.memory("m", media: "gone", text: "x")])
-        XCTAssertNil(partnerView(library, list).record(for: SyncRecordKey(.memory, "m")))
-        XCTAssertNil(guestView(library, list).record(for: SyncRecordKey(.memory, "m")))
+        // No zone can run: there is no view of one. The partner alone doesn't need the list.
+        let library = InMemorySyncLocalStore([F.media("p", trip: "t")])
+        func partnerView(_ ledgers: [GuestLedger]) throws -> PartnerZoneView {
+            try PartnerZoneView(library: library, currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount,
+                                guests: KnownGuests(ledgers: ledgers, ownZone: .readToItsEnd, isFlagOn: false), brought: list, everything: { [] })
+        }
+        XCTAssertThrowsError(try partnerView([.joined(guest)]))
+        XCTAssertThrowsError(try GuestZoneView(library: library, side: .owner, currentAccountID: F.ownerAccount, otherAccountID: guest, guests: .none, brought: list, everything: { [] }))
+        XCTAssertNotNil(try partnerView([]).record(for: SyncRecordKey(.mediaItem, "p")))
         try whole.write(to: file)
         XCTAssertTrue(list.isReadable)
         try list.save()
-        for id in ["one", "two"] { XCTAssertTrue(isListed(SyncRecordKey(.comment, id)), id) }
+        XCTAssertTrue(isListed(SyncRecordKey(.comment, "one")))
     }
 
     /// The list survives a restore on the same device. On another device the
@@ -146,7 +151,7 @@ final class BroughtByOthersTests: XCTestCase {
             let mine = [F.comment("c", memory: "w", text: "to them"), link]
             for row in mine { library.write(row) }
             let zones: [(String, SyncLocalStore, ([SyncRecord]) -> [SyncRecord])] = [
-                { let view = partnerView(library, list); return ("partner", view, view.visible) }(),
+                { let view = partnerView(library, list); return ("partner", view, { view.visible($0) }) }(),
                 { let view = guestView(library, list); return ("guest", view, { view.visible($0) }) }(),
                 { let view = guestView(library, list, other: "acct-other"); return ("other", view, { view.visible($0) }) }()
             ]

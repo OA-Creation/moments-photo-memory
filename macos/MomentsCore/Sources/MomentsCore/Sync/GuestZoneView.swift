@@ -9,7 +9,6 @@ public final class GuestZoneView: SharedZoneView {
     public enum Side: Sendable { case owner, guest }
 
     private let side: Side
-    private var sharedTrips: Set<String>?
 
     /// `otherAccountID`: the guest on the owner's side, the owner on the guest's.
     public init(
@@ -21,9 +20,9 @@ public final class GuestZoneView: SharedZoneView {
         isOthersTrip: @escaping (String) -> Bool = { _ in false },
         brought: BroughtByOthers,
         everything: @escaping () -> [SyncRecord]
-    ) {
+    ) throws {
         self.side = side
-        super.init(library: library, currentAccountID: currentAccountID, otherAccountID: otherAccountID, isOthersTrip: isOthersTrip, guests: guests, brought: brought, everything: everything)
+        try super.init(library: library, currentAccountID: currentAccountID, otherAccountID: otherAccountID, isOthersTrip: isOthersTrip, guests: guests, brought: brought, everything: everything)
     }
 
     // MARK: Reading
@@ -33,8 +32,7 @@ public final class GuestZoneView: SharedZoneView {
     /// as the scope has them. Without them a chapter counts until it is out
     /// of the zone, so words written before that could still follow it.
     public func visible(_ look: LibraryLook, sharedTrips: Set<String>? = nil) -> [SyncRecord] {
-        self.sharedTrips = sharedTrips
-        return show(look)
+        show(look, sharedTrips: sharedTrips)
     }
 
     /// What the coordinator may compare with the zone and send. Each side
@@ -46,6 +44,9 @@ public final class GuestZoneView: SharedZoneView {
     /// in turns.
     override func shownHere(_ record: SyncRecord) -> SyncRecord? {
         let zone = zone(record.key)
+        // What the zone lacks after a restore, the other person took back: the
+        // coordinator lets go of it, if it sees it.
+        if zone == nil, maker(of: record) == .other, isCatchingUp(), mayLieHere(record) { return record }
         if maker(of: record) != .me || zone.map({ maker(of: $0) != .me }) == true {
             // A place goes with a photo whoever named it, but only once: else
             // two apps that each took over the other's name would swap forever.
@@ -53,16 +54,13 @@ public final class GuestZoneView: SharedZoneView {
         }
         if !mayLieHere(record) || isOnPrivateCopy(record) { return nil }
         guard isOnlyOurs(record) else { return zone }
-        if guests.holdsBack(from: otherAccountID) {
-            // A photo still leaves with the chapter it is in now.
-            guard record.type == .mediaItem, var held = zone else { return zone }
-            held.fields["tripID"] = record.fields["tripID"]
-            return held
-        }
         // An answer to words nobody knows any more goes nowhere new.
         if zone == nil, Self.restsOn(record).contains(where: { $0.type == record.type && here($0) == nil }) { return nil }
         return cleaned(record)
     }
+
+    /// The edit is seen, so that one from another device meets it. It waits.
+    public override func holdsSaves() -> Bool { guests.holdsBack(from: otherAccountID) }
 
     private func belongs(_ account: String?) -> Bool { isMe(account) || isOther(account) }
 
@@ -108,6 +106,7 @@ public final class GuestZoneView: SharedZoneView {
                 return zone(key) != nil || here(key).map(isOnlyOurs) == true
             })
         }
+        if record.type == .trip, let other = record.string("mergeOverrideID"), isOthersTrip(other) { copy.fields["mergeOverrideID"] = nil }
         // The owner's own chapter or photo that somebody else edited, and a
         // place somebody else named, go out as the owner's.
         for field in record.type.spec.accountFields {
@@ -179,6 +178,7 @@ public final class GuestZoneView: SharedZoneView {
         // not this person's.
         let incoming = naming(otherAccountID, in: incoming)
         if isSecondCopy(incoming) { return true }
+        noteWhoseCopy(incoming)
         // Not taken, the zone's version is known all the same: what is deleted
         // or withdrawn here has to leave the zone, also while it is held back.
         guard isTaken(incoming) else { return library.record(for: incoming.key) != nil }
@@ -215,7 +215,7 @@ public final class GuestZoneView: SharedZoneView {
         }
         // A version kept from a conflict is new and replaces nothing. A tag of
         // one's own may be used only on the other person's photo.
-        return comesThroughHere(incoming) || incoming.type == .memoryRevision || incoming.type == .tag
+        return comesThroughHere(incoming) || Self.restsOn(incoming).contains(where: isOnlyHereMine) || incoming.type == .memoryRevision || incoming.type == .tag
     }
 
     /// Whether this zone is the way the record reaches this person's devices:

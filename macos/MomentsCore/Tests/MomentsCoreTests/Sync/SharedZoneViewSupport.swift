@@ -4,17 +4,19 @@
 extension PartnerZoneView {
     convenience init(library: SyncLocalStore, currentAccountID: String, partnerAccountID: String?, guests: KnownGuests,
                      isOthersTrip: @escaping (String) -> Bool = { _ in false }, brought: BroughtByOthers = BroughtByOthers()) {
-        self.init(library: library, currentAccountID: currentAccountID, partnerAccountID: partnerAccountID, guests: guests, isOthersTrip: isOthersTrip, brought: brought,
+        try! self.init(library: library, currentAccountID: currentAccountID, partnerAccountID: partnerAccountID, guests: guests, isOthersTrip: isOthersTrip, brought: brought,
                   everything: { (library as? InMemorySyncLocalStore).map { Array($0.records.values) } ?? [] })
     }
 
-    func visible(_ records: [SyncRecord]) -> [SyncRecord] { visible(brought.look(records, me: currentAccountID, isOthersTrip: isOthersTrip)) }
+    func visible(_ records: [SyncRecord], sharedTrips: Set<String>? = nil) -> [SyncRecord] {
+        visible(brought.look(records, me: currentAccountID, isOthersTrip: isOthersTrip), sharedTrips: sharedTrips)
+    }
 }
 
 extension GuestZoneView {
     convenience init(library: SyncLocalStore, side: Side, currentAccountID: String, otherAccountID: String?, guests: KnownGuests = .none,
                      isOthersTrip: @escaping (String) -> Bool = { _ in false }, brought: BroughtByOthers = BroughtByOthers()) {
-        self.init(library: library, side: side, currentAccountID: currentAccountID, otherAccountID: otherAccountID, guests: guests, isOthersTrip: isOthersTrip, brought: brought,
+        try! self.init(library: library, side: side, currentAccountID: currentAccountID, otherAccountID: otherAccountID, guests: guests, isOthersTrip: isOthersTrip, brought: brought,
                   everything: { (library as? InMemorySyncLocalStore).map { Array($0.records.values) } ?? [] })
     }
 

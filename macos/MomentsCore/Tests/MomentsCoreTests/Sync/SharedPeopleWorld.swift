@@ -29,6 +29,8 @@ final class SharedPeopleWorld {
     private(set) var facts: [SyncRecordKey: Fact] = [:]
     /// Who has, or had, a copy of a file.
     private(set) var copies: [String: Set<String>] = [:]
+    /// The chapters somebody imported it to.
+    private var tripsOf: [String: Set<String>] = [:]
     private(set) var deleted = Set<SyncRecordKey>()
     private(set) var deletedByMe = Set<SyncRecordKey>()
     /// People who got a chapter back that they had before.
@@ -61,6 +63,7 @@ final class SharedPeopleWorld {
     let own = Zone(owner: me, other: nil)
     /// By the other person.
     private(set) var zones: [String: Zone] = [:]
+    private var endedZones: [Zone] = []
 
     /// One device's end of one zone.
     final class End {
@@ -89,6 +92,8 @@ final class SharedPeopleWorld {
         var backup: [SyncRecord]?
         /// Restored, and not all its zones were read again.
         var isCatchingUp = false
+        /// It had these, and the backup it was put back to had not.
+        var restoredAway = Set<SyncRecordKey>(), wasRestored = false
         /// Sharing with guests and hosts is switched off on this device.
         var isOff = false
         /// What the list of makers was before it became unreadable.
@@ -145,14 +150,12 @@ final class SharedPeopleWorld {
         if isOwn {
         } else if zone.other == Self.partner {
             if device.account == Self.me {
-                let view = PartnerZoneView(library: device.library, currentAccountID: device.account, partnerAccountID: other, guests: known(device), isOthersTrip: { $0.hasPrefix("h") }, brought: device.list)
-                view.zoneVersion = { state.base(for: $0) }
+                let view = try PartnerZoneView(library: device.library, currentAccountID: device.account, partnerAccountID: other, guests: known(device), isOthersTrip: { $0.hasPrefix("h") }, brought: device.list, everything: { device.rows })
                 (partnerView, local) = (view, view)
             }
         } else {
-            let view = GuestZoneView(library: device.library, side: isOwner ? .owner : .guest, currentAccountID: device.account, otherAccountID: other, guests: device.account == Self.me ? known(device) : .none,
-                                     isOthersTrip: { isOwner && device.account == Self.me && $0.hasPrefix("h") }, brought: device.list)
-            view.zoneVersion = { state.base(for: $0) }
+            let view = try GuestZoneView(library: device.library, side: isOwner ? .owner : .guest, currentAccountID: device.account, otherAccountID: other, guests: device.account == Self.me ? known(device) : .none,
+                                     isOthersTrip: { isOwner && device.account == Self.me && $0.hasPrefix("h") }, brought: device.list, everything: { device.rows })
             (guestView, local) = (view, view)
         }
         let coordinator = SyncCoordinator(accounts: accounts, state: state, database: isOwner ? .privateDatabase : .sharedDatabase, space: isOwn ? .own : .shared, local: local)
@@ -188,6 +191,7 @@ final class SharedPeopleWorld {
             end.coordinator.ownZoneUnreadInPass = { [weak device] in device?.ownReadInPass != true }
             if end.coordinator === shared { SyncCoordinator.join(shared: end.coordinator, own: own) } else { SyncCoordinator.joinGuest(end.coordinator, own: own) }
         }
+        own.ownCopyArrives = { [weak device] in device.map { $0.list.lookAtLaunch($0.rows, me: $0.account) } }
         own.otherZonesHold = { [weak shared] in shared?.isInZone($0) == true }
         own.isSharedWithGuest = { [weak self] trip in trip.hasPrefix("h") || Self.guests.contains { self?.scope[$0]?.contains(trip) == true } }
     }
@@ -210,11 +214,13 @@ final class SharedPeopleWorld {
         try quit(device)
         let kept = Set(backup.map(\.key))
         // What only this device had goes, and what was gone may be back.
-        let elsewhere = mine.first { $0 !== device }!, servers = ([own] + zones.values.map { $0 }).map { serverRows($0) }
+        let elsewhere = mine.first { $0 !== device }!, servers = ([own] + zones.values.filter { !$0.isEnded }).map { serverRows($0) }
         for row in device.rows where elsewhere.library.record(for: row.key)?.fields["text"] != row.fields["text"] && !servers.contains(where: { $0[row.key]?.fields["text"] == row.fields["text"] }) {
             restoredAway.insert(row.key)
             if let text = row.string("text") { dropped.insert(text) }
         }
+        device.wasRestored = true
+        device.restoredAway.formUnion(Set(device.library.records.keys).subtracting(kept))
         broughtBack.formUnion(kept.filter { device.library.record(for: $0) == nil || deletedByMe.contains($0) })
         // Deleted here, and not sent before the library was replaced.
         broughtBack.formUnion(deletedByMe.filter { key in servers.contains { $0[key] != nil } })
@@ -247,7 +253,9 @@ final class SharedPeopleWorld {
     func pass(_ device: Device, limit: Int? = nil, closesBeforeLook: Bool = false) throws {
         guard device.isOnline else { return }
         let isMine = device.account == Self.me
-        let open: [Zone] = isMine ? Self.others.filter { $0 == Self.partner || !device.isOff }.map { zones[$0]! }.filter { !$0.isEnded } : [zones[device.account]!].filter { !$0.isEnded }
+        // With an unreadable list there is no view, and so no zone but the own one.
+        let isReadable = device.list.isReadable
+        let open: [Zone] = !isReadable && !isAlone ? [] : isMine ? Self.others.map { zones[$0]! }.filter { !$0.isEnded } : [zones[device.account]!].filter { !$0.isEnded }
         func end(_ zone: Zone) throws -> End {
             let id = ObjectIdentifier(zone)
             if let end = device.ends[id] { return end }
@@ -260,7 +268,11 @@ final class SharedPeopleWorld {
         if isMine, device.ends.isEmpty { device.list.lookAtLaunch(device.rows, me: device.account) }
         // Zones that ended are not run any more; what they brought stays.
         let running = Set(open.map(ObjectIdentifier.init) + [ObjectIdentifier(own)])
-        for id in device.ends.keys where !running.contains(id) { device.ends[id] = nil }
+        for (id, end) in device.ends where !running.contains(id) {
+            device.tokens[id] = end.driver.token
+            try end.coordinator.flush(force: true)
+            device.ends[id] = nil
+        }
 
         func fetch(_ end: End) {
             end.driver.fetch(limit: limit)
@@ -274,12 +286,14 @@ final class SharedPeopleWorld {
             fetch(try end(own))
             if limit == nil { (device.ownWasRead, device.ownReadInPass) = (true, true) }
         }
-        let all = try open.filter { $0.person != Self.partner || !isMine }.map(end)
+        // All open zones have a view, also the one that has to wait.
+        // So has one that is switched off: its copies count, and it is not read.
+        let all = try open.map(end).filter { !isMine || $0.zone.person != Self.partner && !device.isOff }
         for end in all where !isMine || device.ownWasRead { fetch(end) }
         if limit != nil { device.look(); return try quit(device) }
 
         var working = all
-        if isMine, !zones[Self.partner]!.isEnded {
+        if isMine, !zones[Self.partner]!.isEnded, !open.isEmpty {
             let known = known(device)
             if known.waitsFor == nil {
                 let shared = try end(zones[Self.partner]!)
@@ -354,7 +368,7 @@ final class SharedPeopleWorld {
 
     private func seen(_ rows: [SyncRecord], by end: End, on device: Device, given: Set<String>) -> [SyncRecord] {
         if let view = end.guestView { return view.visible(rows, sharedTrips: end.zone.owner == device.account ? given : nil) }
-        return end.partnerView?.visible(rows) ?? rows
+        return end.partnerView?.visible(rows, sharedTrips: given) ?? rows
     }
 
     // MARK: Who may have what
@@ -401,6 +415,8 @@ final class SharedPeopleWorld {
             var row = wire
             if let id = wire.string(SyncSchema.idField) { row.id = id }
             row = SyncAccountMap(currentAccountID: Self.me).fromWire(row)
+            // Sent by the one device after the other deleted it.
+            if deletedWords.contains(row.key) { broughtBack.insert(row.key) }
             func leak(_ why: String) {
                 leaks.append("\(person == Self.partner ? "partner" : person) got \(row.key): \(why)")
                 log.append("   LEAK \(leaks.last!), by \(name(device))")
@@ -488,6 +504,7 @@ final class SharedPeopleWorld {
         photo.set("updatedAt", F.at(clock))
         device.library.write(photo)
         copies[id, default: []].insert(device.account)
+        tripsOf[id, default: []].insert(trip)
         facts[photo.key] = facts[photo.key] ?? Fact(maker: device.account)
     }
 
@@ -525,7 +542,11 @@ final class SharedPeopleWorld {
         device.library.write(row)
     }
     func deleteWords(_ key: SyncRecordKey, on device: Device) {
-        if device.account == Self.me, let old = device.library.record(for: key)?.string("text") { dropped.insert(old) }
+        if device.account == Self.me, let old = device.library.record(for: key)?.string("text") {
+            dropped.insert(old)
+            // The earlier versions go with them.
+            if let last = typed.lastIndex(where: { $0.text == old }) { for (text, words) in typed[..<last] where words == key { dropped.insert(text) } }
+        }
         delete(key, on: device)
     }
 
@@ -554,6 +575,8 @@ final class SharedPeopleWorld {
     /// Stops sharing with one guest; they get a new zone when it starts again.
     func end(_ person: String) { zones[person]!.isEnded = true; everEnded.insert(person) }
     func startAgain(_ person: String) {
+        // Kept: a new zone must not get the address, and so the tokens, of an old one.
+        endedZones.append(zones[person]!)
         zones[person] = person == Self.host ? Zone(owner: person, other: Self.me) : Zone(owner: Self.me, other: person)
         // They put what came with the old zone away.
         guard person != Self.host else { return }
@@ -565,10 +588,13 @@ final class SharedPeopleWorld {
     func reset(_ index: Int) throws {
         let device = mine[index]
         forgotten.formUnion(deletedByMe)
-        device.isOnline = true
+        (device.isOnline, device.isOff) = (true, false)
+        if device.readableList != nil { _ = try breakOrMendList(device) }
         for _ in 0..<2 { try pass(device) }
-        // An earlier version of words that are gone is on one device alone.
-        for row in device.rows where row.type == .memoryRevision && mine.first(where: { $0 !== device })!.library.record(for: row.key) == nil { row.string("text").map { _ = dropped.insert($0) } }
+        // An earlier version of words that are gone is on one device alone, and so is what I
+        // wrote on a photo once its share ended.
+        let servers = ([own] + zones.values.filter { !$0.isEnded }).map { serverRows($0) }
+        for row in device.rows where mine.first(where: { $0 !== device })!.library.record(for: row.key)?.fields["text"] != row.fields["text"] && !servers.contains(where: { $0[row.key]?.fields["text"] == row.fields["text"] }) { row.string("text").map { _ = dropped.insert($0) } }
         try quit(device)
         try? FileManager.default.removeItem(at: device.folder)
         (device.tokens, device.readOnce, device.had, device.gone, device.hadCopies) = ([:], [], [], [], [])
@@ -637,7 +663,7 @@ final class SharedPeopleWorld {
             if !everEnded.contains(person) { for (index, device) in mine.enumerated() {
                 for photo in device.all(.mediaItem) where photo.string("ownerAccountID") == person && there[photo.key]?.string("ownerAccountID") != person {
                     // After a restore the app lets go only of what is in a chapter that is shared.
-                    if broughtBack.contains(photo.key), sharedAgain.contains(person) || scope[person]?.contains(photo.string("tripID") ?? "") != true { continue }
+                    if broughtBack.contains(photo.key) || device.wasRestored, sharedAgain.contains(person) || scope[person]?.contains(photo.string("tripID") ?? "") != true { continue }
                     lost("\(name(index)) has \(photo.key) as the one of \(person), who took it back")
                 }
             } }
@@ -645,10 +671,12 @@ final class SharedPeopleWorld {
                 // Sent by a device that could not know: nothing more of it goes.
                 && people(key).isSubset(of: [Self.me, person]) {
                 for (index, device) in mine.enumerated() where text(device.library.record(for: key)) != text(row) {
+                    // Deleted before this zone was read: only a device that knew them there can take them out.
+                    if broughtBack.contains(key), device.library.record(for: key) == nil { continue }
                     lost("\(name(index)) has \(text(device.library.record(for: key))) for \(key), the zone with \(person) \(text(row))\(old(key, person))")
                 }
                 if zone.owner == Self.me, text(theirs[person]!.library.record(for: person == Self.me ? key : key)) != text(row) {
-                    lost("\(person) has \(text(theirs[person]!.library.record(for: key))) for \(key), the zone \(text(row))")
+                    lost("\(person) has \(text(theirs[person]!.library.record(for: key))) for \(key), the zone \(text(row))\(moved.contains(rootPhoto(key).id) ? " [moved]" : "")")
                 }
             }
             for key in there.keys where key.type == .mediaItem && !deletedByMe.contains(key) {
@@ -668,7 +696,9 @@ final class SharedPeopleWorld {
                     case .collectionMemory: belongs = root.string("scopeRaw") == "trip" && zone.owner == Self.me && scope[person]!.contains(root.string("scopeKey") ?? "")
                     default: belongs = false
                     }
-                    if belongs { lost("\(name(index)): \(person) never got \(row.key), \(text(row))") }
+                    // Back with a restore on a file somebody else has too: nobody knows any more whose copy it is on.
+                    if broughtBack.contains(row.key), copies[root.id]?.count ?? 0 > 1 { continue }
+                    if belongs { lost("\(name(index)): \(person) never got \(row.key), \(text(row))\(old(row.key, person))") }
                 }
             }
         }
@@ -676,20 +706,23 @@ final class SharedPeopleWorld {
         for (key, fact) in facts where fact.maker == Self.me && authored.contains(key.type) && !deletedByMe.contains(key) && !people(key).isEmpty {
             for (index, device) in mine.enumerated() where device.had.contains(key) && device.library.record(for: key) == nil && !restoredAway.contains(key) {
                 guard let photo = photo(of: key), !device.gone.contains(photo) else { continue }
-                lost("\(name(index)) lost my \(key)")
+                // Nothing can bring them again.
+                if device.restoredAway.contains(key), !zones.values.contains(where: { !$0.isEnded && serverRows($0)[key] != nil }) { continue }
+                lost("\(name(index)) lost my \(key)\(old(key, ""))")
             }
         }
         // What I typed is in the words or in an earlier version of them, unless I saw it and took it away.
-        for (text, key) in typed where !dropped.contains(text) {
-            guard let photo = photo(of: key), !mine.contains(where: { $0.gone.contains(photo) }), !mine.contains(where: { device in device.rows.contains { $0.string("text") == text } }) else { continue }
-            lost("nobody has \"\(text)\" for \(key)")
+        for (text, key) in typed where !dropped.contains(text) && !people(key).contains(where: everEnded.contains) {
+            guard let photo = photo(of: key), !deletedByMe.contains(SyncRecordKey(.mediaItem, photo)), !mine.contains(where: { $0.gone.contains(photo) }), !mine.contains(where: { device in device.rows.contains { $0.string("text") == text } }) else { continue }
+            lost("nobody has \"\(text)\" for \(key)\(people(key) == [Self.me] ? " [only mine]" : "")")
         }
         // What I deleted stays deleted, unless I wrote it anew elsewhere.
-        for key in deletedWords where !broughtBack.contains(key) && !forgotten.contains(key) && !typed.contains(where: { $0.words == key && !dropped.contains($0.text) }) {
+        // Words on the photo of somebody whose share ended reach the other device no more.
+        for key in deletedWords where !broughtBack.contains(key) && !people(key).contains(where: everEnded.contains) && !forgotten.contains(key) && !typed.contains(where: { $0.words == key && !dropped.contains($0.text) }) {
             for (index, device) in mine.enumerated() where device.library.record(for: key) != nil {
                 // Two devices do that in 1.2.1 as well when the words left a zone with their chapter meanwhile.
                 let photo = rootPhoto(key)
-                let isOld = moved.contains(photo.id) || mine.contains { $0.library.record(for: photo)?.string("tripID").map(moved.contains) == true }
+                let isOld = moved.contains(photo.id) || !moved.isDisjoint(with: tripsOf[photo.id] ?? []) || mine.contains { $0.library.record(for: photo)?.string("tripID").map(moved.contains) == true }
                 lost("\(name(index)) has \(key) again, which I deleted\(isOld ? " [moved]" : "")")
             }
         }
