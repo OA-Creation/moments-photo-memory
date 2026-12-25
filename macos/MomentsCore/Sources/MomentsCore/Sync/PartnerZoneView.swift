@@ -138,7 +138,9 @@ public final class PartnerZoneView: SharedZoneView {
     /// former partner, a friend from a small group) goes on as before, and so
     /// does a tag nobody knows the maker of.
     private func isHidden(_ record: SyncRecord) -> Bool {
-        if people(behind: record).contains(where: isGuest) { return true }
+        let people = people(behind: record)
+        if people.contains(where: isGuest) { return true }
+        if people.contains(BroughtByOthers.doubt) { return true }
         return record.type == .place && othersPlaces.contains(record.id)
     }
 
@@ -210,11 +212,10 @@ public final class PartnerZoneView: SharedZoneView {
     /// True for a record that is kept as it is here: the zone's copy stays
     /// known as the zone's (``record(for:)``).
     public override func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
+        noteArrival(incoming)
         if hidesNothing { return library.applyCheckingPresence(incoming) }
         if isSecondCopy(incoming) || isKept(incoming.key) { return true }
-        noteWhoseCopy(incoming)
-        // Whose copy they are on shows when the photo comes.
-        if GuestZoneView.restsOn(incoming).contains(where: { $0.type == .mediaItem && library.record(for: $0) == nil }) { brought.note([incoming.key], by: BroughtByOthers.gone) }
+        if isMe(incoming.maker), GuestZoneView.restsOn(incoming).contains(where: { isOther(zone($0)?.maker) }) { brought.note([incoming.key], by: otherAccountID) }
         return library.applyCheckingPresence(restored(incoming))
     }
 

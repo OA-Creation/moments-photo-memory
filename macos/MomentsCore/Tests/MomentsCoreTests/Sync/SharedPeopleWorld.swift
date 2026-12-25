@@ -108,7 +108,19 @@ final class SharedPeopleWorld {
             self.account = account
             library.deletesAlongAsTheAppDoes = true
             list = BroughtByOthers(file: folder.appendingPathComponent(BroughtByOthers.fileName))
+            beginList()
         }
+        /// The first launch with an empty library. Nobody else's own zone is played.
+        func beginList() {
+            list.begin([], me: account, everHadGuests: false)
+            if account != SharedPeopleWorld.me { list.ownZoneWasRead() }
+        }
+        /// What the app does as this person saves something.
+        func save(_ row: SyncRecord) {
+            library.write(row)
+            list.wrote(row, me: account, isOthersTrip: { [self] in isOthersTrip($0) }) { [self] in library.record(for: $0) }
+        }
+        func isOthersTrip(_ trip: String) -> Bool { trip.hasPrefix("h") == (account == SharedPeopleWorld.me) }
         deinit { try? FileManager.default.removeItem(at: folder) }
 
         var rows: [SyncRecord] { library.records.values.sorted { $0.key < $1.key } }
@@ -170,6 +182,7 @@ final class SharedPeopleWorld {
         }
         let coordinator = SyncCoordinator(accounts: accounts, state: state, database: isOwner ? .privateDatabase : .sharedDatabase, space: isOwn ? .own : .shared, local: local)
         coordinator.coupleRitualsEnabled = { true }
+        if isOwn { coordinator.marks = device.list }
         return End(zone, device.account, coordinator, token: device.tokens[id] ?? 0, guestView: guestView, partnerView: partnerView)
     }
 
@@ -221,6 +234,8 @@ final class SharedPeopleWorld {
     /// of every zone is forgotten, as the app does, and the list stays.
     func backUpOrRestore(_ device: Device) throws -> Bool {
         guard let backup = device.backup else { device.backup = device.rows; return false }
+        // It was launched to do that.
+        device.list.lookAtLaunch(device.rows, me: device.account)
         try quit(device)
         let kept = Set(backup.map(\.key))
         // What only this device had goes, and what was gone may be back.
@@ -237,6 +252,7 @@ final class SharedPeopleWorld {
         (device.isCatchingUp, wasRestored) = (true, true)
         for key in device.library.records.keys { device.library.remove(key) }
         for row in backup { device.library.write(row) }
+        device.list.libraryWasReplaced(backup, me: device.account)
         for folder in (try? FileManager.default.contentsOfDirectory(atPath: device.folder.path)) ?? [] where folder.hasPrefix("zone-") {
             try SyncStateStore.forgetProgressAfterRestore(root: device.folder.appendingPathComponent(folder), restoredAt: F.at(clock))
         }
@@ -251,6 +267,7 @@ final class SharedPeopleWorld {
         if let good = device.readableList {
             try good.write(to: file)
             device.readableList = nil
+            device.list.lookAtLaunch(device.rows, me: device.account)
         } else if let good = try? Data(contentsOf: file) {
             device.readableList = good
             try (good + Data("not a line\n".utf8)).write(to: file)
@@ -443,6 +460,7 @@ final class SharedPeopleWorld {
                 leaks.append("\(person == Self.partner ? "partner" : person) got \(row.key): \(why)")
                 log.append("   LEAK \(leaks.last!), by \(name(device))")
             }
+            if wire.fields[SyncSchema.restsOnField] != nil { leak("whom it rests on") }
             for (field, value) in wire.fields.sorted(by: { $0.key < $1.key }) {
                 let isPlaceName = row.type == .place && field == "name" || row.type == .placeOverride && field == "nameOverride" || row.type == .placeNote && ["placeKey", "placeName"].contains(field)
                 if field != SyncSchema.idField, row.type == .trip && ["name", "overrideName"].contains(field) || isPlaceName && !placesAreSecret { continue }
@@ -491,8 +509,42 @@ final class SharedPeopleWorld {
 
     // MARK: What people do
 
-    func write(_ row: SyncRecord, on device: Device) {
+    /// The app ends right after it saved the last thing I write now, before it is noted whose copy that is on.
+    var crashes = false
+    private var notNoted: SyncRecord?
+    private func save(_ row: SyncRecord, on device: Device) {
+        noteLast(on: device)
+        if device.account == Self.me, device.readableList != nil { writtenUnread.insert(row.key) }
+        guard crashes, device.account == Self.me else { return device.save(row) }
         device.library.write(row)
+        notNoted = row
+    }
+    /// The app goes on after a save only once that is noted.
+    private func noteLast(on device: Device) {
+        guard let row = notNoted else { return }
+        notNoted = nil
+        device.save(row)
+    }
+    /// After ``crashes``.
+    func crashed(_ device: Device) throws {
+        guard crashes else { return }
+        (crashes, notNoted) = (false, nil)
+        if device.account == Self.me { try quit(device) }
+    }
+    /// Written while the list could not be read: it is in doubt from then on, and so is what rests on it.
+    private var writtenUnread = Set<SyncRecordKey>()
+    private func isInDoubt(_ key: SyncRecordKey) -> Bool {
+        var next = [key], seen = Set<SyncRecordKey>()
+        while let key = next.popLast() {
+            guard seen.insert(key).inserted else { continue }
+            if writtenUnread.contains(key) { return true }
+            next += about(key, nil)
+        }
+        return false
+    }
+
+    func write(_ row: SyncRecord, on device: Device) {
+        save(row, on: device)
         var fact = Fact(maker: device.account)
         if let media = row.string("mediaID"), row.type != .placeOverride || row.string("mediaID") != nil {
             let photo = SyncRecordKey(.mediaItem, media)
@@ -537,6 +589,7 @@ final class SharedPeopleWorld {
     func text(_ words: String, by device: Device) -> String { "\(words) of \(device.account) at \(Int(clock))" }
 
     func delete(_ key: SyncRecordKey, on device: Device, clearsPointers: Bool = false) {
+        noteLast(on: device)
         // Words whose photo went stay where they are, as they always did.
         if let photo = facts[key]?.copyOf != nil ? photoOf[key] : nil, device.library.record(for: photo) == nil { broughtBack.insert(key) }
         // Deleted before this device read the words from every zone that has them: they come as new ones.
@@ -567,7 +620,7 @@ final class SharedPeopleWorld {
     func type(_ row: SyncRecord, on device: Device) {
         if let old = device.library.record(for: row.key)?.string("text") { dropped.insert(old) }
         if let text = row.string("text") { typed.append((text, row.key)) }
-        device.library.write(row)
+        save(row, on: device)
     }
     func deleteWords(_ key: SyncRecordKey, on device: Device) {
         if device.account == Self.me, let old = device.library.record(for: key)?.string("text") {
@@ -653,6 +706,7 @@ final class SharedPeopleWorld {
         (device.knowsCopyOf, device.readableList) = ([], nil)
         for key in device.library.records.keys { device.library.remove(key) }
         device.list = BroughtByOthers(file: device.folder.appendingPathComponent(BroughtByOthers.fileName))
+        device.beginList()
     }
 
     // MARK: The end
@@ -665,7 +719,9 @@ final class SharedPeopleWorld {
         var last = -1, quiet = 0
         for round in 0..<16 {
             clock += 50
+            let before = ([own] + zones.values).map { ($0, $0.server.latestToken) }
             for device in devices { try pass(device) }
+            if round > 13 { for (zone, token) in before { for change in zone.server.changes(since: token)?.changes ?? [] { log.append("STILL \(zone.person ?? "own"): \("\(change)".prefix(400))") } } }
             let tokens = zones.values.reduce(own.server.latestToken) { $0 + $1.server.latestToken }
             quiet = tokens == last ? quiet + 1 : 0
             if quiet == 2 { break }
@@ -726,6 +782,7 @@ final class SharedPeopleWorld {
                 // Sent by a device that could not know: nothing more of it goes.
                 && people(key).isSubset(of: [Self.me, person]) {
                 for (index, device) in mine.enumerated() where text(device.library.record(for: key)) != text(row) {
+                    if isInDoubt(key) { excused("an edit never sent: made while the list could not be read"); continue }
                     // Deleted before this zone was read: only a device that knew them there can take them out.
                     if broughtBack.contains(key), device.library.record(for: key) == nil { excused("deleted before the zone was read"); continue }
                     lost("\(name(index)) has \(text(device.library.record(for: key))) for \(key), the zone with \(person) \(text(row))\(old(key, person))")
@@ -753,6 +810,8 @@ final class SharedPeopleWorld {
                     }
                     // Back with a restore on a file somebody else has too: nobody knows any more whose copy it is on.
                     if broughtBack.contains(row.key), copies[root.id]?.count ?? 0 > 1 { excused("back with a restore on a file of two people"); continue }
+                    if belongs, isInDoubt(row.key) { excused("never sent: written while the list could not be read"); continue }
+                    if belongs { log.append("DBG \(row.key) \(mine.map { $0.list.wire(for: row) ?? "doubt" })") }
                     if belongs { lost("\(name(index)): \(person) never got \(row.key), \(text(row))\(old(row.key, person))") }
                 }
             }

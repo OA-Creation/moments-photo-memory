@@ -328,6 +328,10 @@ public final class InMemorySyncDriver {
                 formats.deviceListFetched()
             }
         }
+        if token > 0, limit == nil, coordinator.needsMarks, let all = server.changes(since: 0) {
+            for case .saved(let stored, let name, _) in all.changes { coordinator.noteMark(receive(stored, name)) }
+            coordinator.wholeOwnZoneWasRead()
+        }
         let fromStart: Bool = token == 0
         guard let result = server.changes(since: token, limit: limit) else { return merges }
         if let formats {
@@ -342,6 +346,7 @@ public final class InMemorySyncDriver {
         // A first fetch that stopped partway goes on from its token: the
         // read apart from the token then brings the device list.
         if complete {
+            if fromStart { coordinator.wholeOwnZoneWasRead() }
             if fromStart { formats?.fetchFromStartCompleted() } else { formats?.fetchCompleted() }
         }
         return merges

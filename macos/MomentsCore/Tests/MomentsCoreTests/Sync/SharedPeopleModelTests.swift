@@ -27,6 +27,7 @@ final class SharedPeopleModelTests: XCTestCase {
             // Every other day is mostly about one file that several people have.
             let choice = seed % 2 == 0 && Int.random(in: 0..<4, using: &random) > 0
                 ? [0, 0, 4, 4, 5, 8, 8, 10, 10, 11, 15, 18, 19, 21, 22, 25, 26, 27, 28, 29, 30, 30, 31, 33, 34, 34, 35].randomElement(using: &random)! : Int.random(in: 0..<36, using: &random)
+            world.crashes = isMine && Int.random(in: 0..<8, using: &random) == 0
             if isAlone, World.guests.contains(device.account) || device.account == World.host || [19, 27, 29].contains(choice) { continue }
             switch choice {
             case 0, 1:
@@ -47,7 +48,7 @@ final class SharedPeopleModelTests: XCTestCase {
                     let version = SyncRecord(type: .memoryRevision, id: id, fields: ["memoryID": .reference(words.id), "text": words["text"]!, "editedBy": .string(alias), "editedAt": .date(now), "baseRevision": .int(1), "reason": .string("edit")])
                     world.write(version, on: device)
                     words["text"] = .string(world.text("edited", by: device)); words.fields["sourceNoteID"] = nil; words["updatedAt"] = .date(now)
-                    if isMine { world.type(words, on: device) } else { device.library.write(words) }
+                    if isMine { world.type(words, on: device) } else { device.save(words) }
                     did = "edit \(words.key)"
                 }
             case 5:
@@ -222,6 +223,8 @@ final class SharedPeopleModelTests: XCTestCase {
                 }
             default: try world.quit(device); did = "relaunch"
             }
+            if world.crashes, !did.isEmpty { did += ", and the app ended" }
+            try world.crashed(device)
             if !did.isEmpty { world.log.append("\(step) \(isMine ? "me\(device === world.mine[0] ? 1 : 2)" : device.account): \(did)") }
             for other in world.devices where Int.random(in: 0..<3, using: &random) == 0 { try world.pass(other); world.log.append("   pass \(other.account == World.me ? "me\(other === world.mine[0] ? 1 : 2)" : other.account)") }
         }

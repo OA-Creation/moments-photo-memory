@@ -138,6 +138,13 @@ public final class GuestZoneView: SharedZoneView {
         return isOnPrivateCopy(mine)
     }
 
+    /// A host's zone holds what this person wrote on their own photo there.
+    /// The photo may be on its way here, or deleted on this device alone.
+    public override func isOnMissingPhoto(_ held: SyncRecord) -> Bool {
+        guard side == .guest, held.type != .mediaItem, held.anchorKeys(includingTrip: false).contains(where: { [.mediaItem, .memory, .comment, .photoNote].contains($0.type) }) else { return false }
+        return photo(of: held) { self.library.record(for: $0) ?? ($0.type == .mediaItem ? nil : self.zone($0)) } == nil
+    }
+
     /// What a record is about. The chapter it is in or points at is not that.
     static func restsOn(_ record: SyncRecord) -> [SyncRecordKey] {
         var rests = record.anchorKeys(includingTrip: false)
@@ -178,12 +185,12 @@ public final class GuestZoneView: SharedZoneView {
         // not this person's.
         let incoming = naming(otherAccountID, in: incoming)
         if isSecondCopy(incoming) { return true }
-        noteWhoseCopy(incoming)
         // Not taken, the zone's version is known all the same: what is deleted
         // or withdrawn here has to leave the zone, also while it is held back.
         guard isTaken(incoming) else { return library.record(for: incoming.key) != nil }
         // Before the library has it. Whatever else has the photo here, in this
         // zone the words are on this person's or the other's.
+        noteArrival(incoming)
         if comesThroughHere(incoming) { brought.note([incoming.key], by: otherAccountID) }
         return library.applyCheckingPresence(incoming)
     }

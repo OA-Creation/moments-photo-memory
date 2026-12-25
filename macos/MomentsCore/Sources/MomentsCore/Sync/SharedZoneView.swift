@@ -35,8 +35,6 @@ public class SharedZoneView: SyncLocalStore {
     private(set) var wasRead = false
     /// Photos the zone took out in this read. One may be in it again.
     private var wentInThisRead = Set<String>()
-    /// Whether the words here were looked at since the last whole snapshot.
-    private var wasLookedAt = false
 
     init(library: SyncLocalStore, currentAccountID: String, otherAccountID: String?, isOthersTrip: @escaping (String) -> Bool, guests: KnownGuests, brought: BroughtByOthers, everything: @escaping () -> [SyncRecord], isAlone: Bool = false) throws {
         (self.library, self.currentAccountID, self.otherAccountID) = (library, currentAccountID, otherAccountID)
@@ -65,6 +63,13 @@ public class SharedZoneView: SyncLocalStore {
     func here(_ key: SyncRecordKey) -> SyncRecord? { look.map { $0.byKey[key] } ?? library.record(for: key) }
 
     func people(behind record: SyncRecord) -> Set<String> {
+        let people = everybody(behind: record)
+        guard people.contains(BroughtByOthers.doubt), let otherAccountID else { return people }
+        return brought.people(behind: record, me: currentAccountID, isOthersTrip: isOthersTrip, for: (otherAccountID, zone), lookup: here)
+    }
+
+    /// The same without asking what this zone has already.
+    private func everybody(behind record: SyncRecord) -> Set<String> {
         if let look { return look.people[record.key] ?? [] }
         return brought.people(behind: record, me: currentAccountID, isOthersTrip: isOthersTrip, lookup: library.record(for:))
     }
@@ -74,7 +79,7 @@ public class SharedZoneView: SyncLocalStore {
     func shownHere(_ record: SyncRecord) -> SyncRecord? { record }
 
     func show(_ look: LibraryLook, sharedTrips: Set<String>?) -> [SyncRecord] {
-        (self.sharedTrips, wasLookedAt) = (sharedTrips, false)
+        self.sharedTrips = sharedTrips
         self.look = look
         defer { self.look = nil }
         return look.records.compactMap(shownHere)
@@ -92,6 +97,7 @@ public class SharedZoneView: SyncLocalStore {
     public func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey> { library.applyDeletion(key) }
     public func holdsSaves() -> Bool { false }
     public func isWithdrawn(_ key: SyncRecordKey) -> Bool { false }
+    public func isOnMissingPhoto(_ held: SyncRecord) -> Bool { false }
     public func isHere(_ key: SyncRecordKey) -> Bool { record(for: key) != nil }
 
     public func settlesCopies(of key: SyncRecordKey) -> Bool {
@@ -120,26 +126,24 @@ public class SharedZoneView: SyncLocalStore {
         return copy.string("tripID").map(sharedTrips.contains) == true ? copy : nil
     }
 
-    /// The row is about to become another person's copy: words nobody looked
-    /// at yet are on the one that is here.
-    private func lookFirst() {
-        if !wasLookedAt { _ = brought.look(everything(), me: currentAccountID, isOthersTrip: isOthersTrip) }
-        wasLookedAt = true
-    }
-
     /// Whether this is the other person's copy of a file that is here as a
     /// third person's. The row stays; the zone's version is on disk.
     func isSecondCopy(_ incoming: SyncRecord) -> Bool {
         incoming.type == .mediaItem && isOther(incoming.maker) && library.record(for: incoming.key).map { isThird($0.maker) } == true
     }
 
-    /// Words of this person that are new here came from another device. Where
-    /// the photo is here as their own copy and the zone has not that one, they
-    /// were written on the other person's.
-    func noteWhoseCopy(_ incoming: SyncRecord) {
-        guard library.record(for: incoming.key) == nil, let photo = GuestZoneView.restsOn(incoming).first(where: isOnlyHereMine) else { return }
-        // The zone may bring this person's own copy later in this read.
-        brought.note([incoming.key], by: zone(photo) == nil ? BroughtByOthers.unsure : otherAccountID)
+    /// Words of this person from this zone say nothing of whom they rest on:
+    /// their own zone does.
+    func noteArrival(_ incoming: SyncRecord) {
+        if isMe(incoming.maker) { brought.arrived(incoming, mark: nil, fromOwnZone: false, from: otherAccountID) }
+    }
+
+    /// Whether the other person is behind a record. While that is in doubt,
+    /// what this zone brought counts as resting on something of theirs.
+    func isBehind(_ row: SyncRecord) -> Bool {
+        guard let otherAccountID else { return false }
+        let people = everybody(behind: row)
+        return people.contains(otherAccountID) || !people.isDisjoint(with: [BroughtByOthers.doubt, BroughtByOthers.old]) && brought.has(row.key) { $0 == otherAccountID }
     }
 
     func isOnlyHereMine(_ photo: SyncRecordKey) -> Bool {
@@ -151,7 +155,6 @@ public class SharedZoneView: SyncLocalStore {
     /// that goes stay with the photo, bound to who had it.
     func staysWithAnotherCopy(_ row: SyncRecord) -> Bool {
         if row.type != .mediaItem { return isOnOneOfTwoCopies(row) }
-        lookFirst()
         wentInThisRead.insert(row.id)
         // This person's own copy does not go with the other's.
         guard isOther(row.maker) else { return isThird(row.maker) || isOther(zone(row.key)?.maker) }
@@ -162,7 +165,7 @@ public class SharedZoneView: SyncLocalStore {
 
     /// This person's words on the other's copy.
     private func isOnTheirCopy(_ row: SyncRecord) -> Bool {
-        guard row.type != .mediaItem, isMe(row.maker), otherAccountID.map(people(behind: row).contains) == true, let photo = photo(of: row, library.record(for:)) else { return false }
+        guard row.type != .mediaItem, isMe(row.maker), isBehind(row), let photo = photo(of: row, library.record(for:)) else { return false }
         // Or it only answers the other's words on this person's own photo.
         return !isMe(photo.maker) || isOther(zone(photo.key)?.maker) || wentInThisRead.contains(photo.id)
     }

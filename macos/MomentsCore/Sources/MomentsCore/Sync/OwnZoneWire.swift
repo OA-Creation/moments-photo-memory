@@ -91,6 +91,12 @@ public enum SyncWireNames {
         }
     }
 
+    /// Whether a record carries ``SyncSchema/restsOnField``. It is written only
+    /// where it is known: a save without it must not clear what is there.
+    public static func hasRestsOn(_ type: SyncRecordType, in space: SyncSpace) -> Bool {
+        space == .own && isPermitted(type, in: space) && WordMark.isMarked(type)
+    }
+
     /// The fields CloudKit encrypts on the device for `type` in `space`
     /// (`CKRecord.encryptedValues`, `ENCRYPTED` types in the schema). Only
     /// `.own` and `.ownPreviews` encrypt fields (every field except assets,
@@ -100,6 +106,7 @@ public enum SyncWireNames {
     public static func encryptedFields(_ type: SyncRecordType, in space: SyncSpace) -> Set<String> {
         guard (space == .own || space == .ownPreviews), isPermitted(type, in: space) else { return [] }
         var names: Set<String> = [SyncSchema.idField, SyncSchema.formatField]
+        if hasRestsOn(type, in: space) { names.insert(SyncSchema.restsOnField) }
         for field in type.spec.fields where field.kind != .asset {
             names.insert(field.name)
         }

@@ -161,6 +161,11 @@ public enum SyncSchema {
     /// (``sanitized(_:)``), never kept in a local record or a merge base.
     public static let formatField = "fmt"
 
+    /// The field that says whom this person's words rest on (``WordMark``),
+    /// in the own zone alone: no other zone has it, and no code writes it
+    /// there. Like ``formatField`` it exists only on the wire.
+    public static let restsOnField = "restsOn"
+
     /// The record type of the zone's device list (``SyncDeviceRegistration``).
     /// It is not a ``SyncRecordType``: it is bookkeeping about the zone, not
     /// part of anyone's library, so it never goes through the scope, the
