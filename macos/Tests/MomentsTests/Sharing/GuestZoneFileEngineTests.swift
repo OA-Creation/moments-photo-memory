@@ -247,6 +247,48 @@ final class GuestZoneFileEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// A chapter taken back from the guest takes their photo along. If this
+    /// person then imports the same file, the guest's picture is not used as
+    /// their own; shared again, the guest's photo has its picture back.
+    func testAPhotoThatLeftDoesNotLeaveItsPictureBehind() async throws {
+        let theirs = try picture(3)
+        try share(["chapter"])
+        let fake = FakeCloudSyncBackend(
+            initialZones: [sharedZone, ownZone, guestZone],
+            initialRecords: [try photoRecord("same", of: guest, in: guestZone), try previewRecord("same", theirs, in: guestZone)])
+        let engine = try await start(fake)
+        await passes(engine)
+        XCTAssertEqual(shown("same"), theirs)
+
+        try setShared(false, at: 60)
+        await engine.refreshGuestSlots()
+        await passes(engine, 3)
+        XCTAssertNil(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "same" }, in: ModelContext(container)))
+        XCTAssertNil(shown("same"))
+
+        try setShared(true, at: 120)
+        await engine.refreshGuestSlots()
+        await passes(engine, 3)
+        XCTAssertEqual(shown("same"), theirs)
+
+        try setShared(false, at: 180)
+        await engine.refreshGuestSlots()
+        await passes(engine, 3)
+        try addPhoto("same", original: try picture(7))
+        await passes(engine)
+        XCTAssertNotNil(shown("same"))
+        XCTAssertNotEqual(shown("same"), theirs)
+        XCTAssertEqual(previewed(fake, sharedZone), previewNames(["same"]))
+        await engine.stop()
+    }
+
+    private func setShared(_ shared: Bool, at seconds: TimeInterval) throws {
+        var ledger = try XCTUnwrap(CrossDeviceSyncKeys.loadGuestLedger(id: guestID, from: container))
+        ledger.scope.record(tripID: "chapter", shared: shared, at: t0.addingTimeInterval(seconds))
+        try CrossDeviceSyncKeys.saveGuestLedger(ledger, id: guestID, in: container.mainContext)
+        try container.mainContext.save()
+    }
+
     // MARK: Voice
 
     func testOnlyTheGuestsOwnVoiceIsKept() async throws {
@@ -352,28 +394,5 @@ final class GuestZoneFileEngineTests: XCTestCase {
         let theirs = Tag(displayName: "harbour", updatedBy: partner)
         context.insert(theirs)
         XCTAssertEqual(try Tag.lookupOrCreate(displayName: "harbour", in: context).updatedBy, partner, "Using it does not make it")
-    }
-
-    /// Naming the partner's pin does not make the pin this person's: it would
-    /// go to a guest.
-    func testNamingAPinDoesNotChangeItsMaker() throws {
-        let context = container.mainContext
-        let point = GeoPoint(latitude: 0.3, longitude: 0.3)
-        let first = MediaItem(id: "a", captureDate: t0), second = MediaItem(id: "b", captureDate: t0)
-        context.insert(first)
-        context.insert(second)
-        try context.save()
-        ManualLocationEditing.setLocation(point, name: nil, on: [first], context: context, now: t0)
-        let pin = try XCTUnwrap(first.place)
-        XCTAssertEqual(pin.updatedBy, MomentsAccount.localID)
-        pin.updatedBy = partner
-        try context.save()
-        let undo = ManualLocationEditing.setLocation(point, name: "Synthetic Harbour", on: [second], context: context, now: t0)
-        XCTAssertEqual(second.place?.id, pin.id)
-        XCTAssertEqual(pin.name, "Synthetic Harbour")
-        XCTAssertEqual(pin.updatedBy, partner)
-        undo?.perform(in: context)
-        XCTAssertEqual(pin.name, "")
-        XCTAssertEqual(pin.updatedBy, partner)
     }
 }

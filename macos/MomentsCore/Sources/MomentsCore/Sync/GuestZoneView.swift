@@ -157,9 +157,9 @@ public final class GuestZoneView: SyncLocalStore {
         var copy = record
         // Friends' names and replies kept with a photo that came from a small group.
         if record.type == .mediaItem { copy.fields["dailySourceJSON"] = nil }
-        // Whose photos such a place was first made for is not known, so only
-        // its name goes. A photo has its own position.
-        if Self.isNamedByTheApp(record) {
+        // A place says who named it, not whose photos it was made for. That may
+        // be another person, so it goes without its position. A photo has its own.
+        if record.type == .place {
             for field in ["latitude", "longitude", "mapLink"] { copy.fields[field] = nil }
         }
         // A place somebody else named stays out; the photo keeps its position.

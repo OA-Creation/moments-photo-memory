@@ -122,6 +122,25 @@ extension CloudSyncEngine {
         return written
     }
 
+    /// The guest's photo left this device, but the zone still has it: its
+    /// picture is kept with the zone. In the common folder it would become
+    /// this person's own if they import the same file.
+    func setPicturesAside(of slot: ZoneSlot) {
+        guard let guest = slot.guest else { return }
+        for key in slot.state.allBaseKeys() where key.type == .previewAsset {
+            guard let photo = SwiftDataSyncStore.mediaID(previewID: key.id) else { continue }
+            let url: URL = previews.url(mediaID: photo)
+            guard case .wait = guest.local.previewAnswer(photo: photo), SharedPreviewFiles.isNonEmptyFile(at: url) else { continue }
+            do {
+                _ = try guest.waiting.write(try Data(contentsOf: url), mediaID: photo)
+            } catch {
+                noteLocalFailure(error)
+            }
+            previews.remove(mediaID: photo)
+            verifiedPreviewReadyMediaIDs.remove(photo)
+        }
+    }
+
     // MARK: One preview stream for all zones
 
     /// The photos the zone may hold; nil for a zone the stream has nothing to do with.

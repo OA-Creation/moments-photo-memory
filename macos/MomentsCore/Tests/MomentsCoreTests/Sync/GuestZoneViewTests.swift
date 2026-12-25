@@ -208,6 +208,13 @@ final class GuestZoneViewTests: XCTestCase {
         XCTAssertEqual(sent.editor, SyncAccountMap.localAlias)
         for field in ["latitude", "longitude", "mapLink", "parentID"] { XCTAssertNil(sent.fields[field], field) }
 
+        // The owner named a pin somebody else dropped: the name goes, not where it is.
+        var named = SyncFixtures.place("manual-mine", name: "Our bench")
+        named["updatedBy"] = .string(SyncAccountMap.localAlias)
+        library.write(named)
+        XCTAssertEqual(view().record(for: named.key)?.string("name"), "Our bench")
+        XCTAssertNil(view().record(for: named.key)?.fields["latitude"])
+
         // The other person's record under the same ID changes nothing here.
         var other = SyncFixtures.place("city", name: "Changed")
         other["updatedBy"] = .string("x")
