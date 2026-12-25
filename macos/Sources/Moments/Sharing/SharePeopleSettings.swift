@@ -14,6 +14,7 @@ struct SharePeopleRows: View {
     @State private var anchor = SharingPickerAnchor.Holder()
 
     var body: some View {
+        SharePeopleWaitingLine(sharing: sharing)
         ForEach(sharing.people) { (person: SharedPerson) in
             SharePeopleSettingsRow(sharing: sharing, person: person, ownTrips: ownTrips, trips: trips)
         }
@@ -102,6 +103,7 @@ private struct SharePeopleSettingsRow: View {
     private var withdrawal: PeopleSharingText.Question { PeopleSharingText.withdrawQuestion(line: chapterNames) }
 
     private var chapterNames: String {
+        guard person.knowsTrips else { return "" }
         let names: [String] = trips.filter { (trip: Trip) -> Bool in person.tripIDs.contains(trip.id) }.map(\.effectiveName)
         return PeopleSharingText.waitingLine(chapterNames: names, count: person.tripIDs.count)
     }
@@ -132,15 +134,18 @@ struct SharePeoplePersonSheet: View {
 
     var body: some View {
         let name: String = PeopleSharingText.name(of: person, partnerName: partnerName)
-        let stop: PeopleSharingText.Question = PeopleSharingText.stopQuestion(name: name, count: person.tripIDs.count)
+        let stop: PeopleSharingText.Question = PeopleSharingText.stopQuestion(name: name, count: person.knowsTrips ? person.tripIDs.count : 0)
         PaperSheet(name, subtitle: since) {
             VStack(alignment: .leading, spacing: 12) {
                 // 「对应的人物」 has its row here with PR 8.
-                (Text(String(localized: "Shared chapters")) + Text(verbatim: " · \(person.tripIDs.count)"))
-                    .font(.callout)
-                    .foregroundStyle(Paper.muted)
-                chapterList
-                if person.isMine {
+                SharePeopleWaitingLine(sharing: sharing)
+                if person.knowsTrips {
+                    (Text(String(localized: "Shared chapters")) + Text(verbatim: " · \(person.tripIDs.count)"))
+                        .font(.callout)
+                        .foregroundStyle(Paper.muted)
+                    chapterList
+                }
+                if person.isMine && person.knowsTrips {
                     Button(String(localized: "Add chapters…")) {
                         // The next page says nothing about a stop that failed.
                         steps.forgetProblem()

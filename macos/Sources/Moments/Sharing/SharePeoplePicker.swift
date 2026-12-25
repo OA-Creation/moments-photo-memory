@@ -152,6 +152,7 @@ struct SharePeoplePicker: View {
             Text(String(localized: "Share with", table: "Sharing"))
                 .font(PaperType.heading)
                 .accessibilityAddTraits(.isHeader)
+            SharePeopleWaitingLine(sharing: sharing)
             if joined.count + shownInPhotos.count > Self.rowsWithoutScrolling {
                 ScrollView { rows(joined) }.frame(height: 320)
             } else {
@@ -207,7 +208,7 @@ struct SharePeoplePicker: View {
     }
 
     private func personRow(_ person: SharedPerson) -> some View {
-        let sees: Bool = person.tripIDs.contains(tripID)
+        let sees: Bool = person.knowsTrips && person.tripIDs.contains(tripID)
         let isOn: Bool = sees || ticked.contains(person.id)
         let name: String = PeopleSharingText.name(of: person, partnerName: partnerName)
         return Button {
@@ -229,7 +230,8 @@ struct SharePeoplePicker: View {
             }
         }
         .buttonStyle(.plain)
-        .disabled(person.state == .closing)
+        // Unknown chapters: neither a tick nor its absence would be true.
+        .disabled(person.state == .closing || !person.knowsTrips)
         .accessibilityAddTraits(isOn ? .isSelected : [])
         .accessibilityIdentifier("share.people.person.\(person.id.identifier)")
     }
@@ -249,7 +251,7 @@ struct SharePeoplePicker: View {
 
     private func footer(_ joined: [SharedPerson]) -> some View {
         let chosen: [SharedPerson] = joined.filter { (person: SharedPerson) -> Bool in
-            person.state == .joined && ticked.contains(person.id) && !person.tripIDs.contains(tripID)
+            person.state == .joined && person.knowsTrips && ticked.contains(person.id) && !person.tripIDs.contains(tripID)
         }
         let names: [String] = chosen.map { (person: SharedPerson) -> String in PeopleSharingText.name(of: person, partnerName: partnerName) }
         let title: String = names.isEmpty
@@ -305,6 +307,22 @@ struct SharePeoplePicker: View {
     }
 }
 
+/// Says that nothing syncs until everybody's chapters are known.
+struct SharePeopleWaitingLine: View {
+    let sharing: any PeopleSharing
+
+    var body: some View {
+        if let words = PeopleSharingText.waitingForLedger(sharing) {
+            Label { Text(words) } icon: { Image(systemName: "pause.circle").accessibilityHidden(true) }
+                .font(.callout)
+                .foregroundStyle(Paper.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("share.people.waiting")
+        }
+    }
+}
+
 /// Why the last step was not done; read out as it appears.
 struct SharePeopleProblemLine: View {
     let steps: PeopleSharingSteps
@@ -332,8 +350,10 @@ struct SharePeopleRow<Face: View, Trailing: View>: View {
             face.accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(name).foregroundStyle(Paper.ink).lineLimit(1)
-                Text(detail).font(.caption).foregroundStyle(Paper.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !detail.isEmpty {
+                    Text(detail).font(.caption).foregroundStyle(Paper.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 8)
             trailing

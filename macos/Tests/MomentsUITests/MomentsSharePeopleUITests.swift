@@ -82,6 +82,17 @@ final class MomentsSharePeopleUITests: XCTestCase {
         app.terminate()
     }
 
+    /// A record of who sees what can't be read: no tick is offered for them.
+    func testUnreadChaptersLockTheTick() {
+        let app = launch("unread")
+        openPicker(of: "journeyA", in: app)
+        XCTAssertTrue(element(app, "share.people.waiting").waitForExistence(timeout: timeout), "Nothing says that sharing waits")
+        XCTAssertFalse(element(app, "share.people.person.guest.second").isEnabled, "A tick is offered though nobody knows what they see")
+        XCTAssertTrue(element(app, "share.people.person.first").isEnabled)
+        capture(app, "share-people-unread")
+        app.terminate()
+    }
+
     func testSettingsListsEverybodyAndStopsWithOne() {
         let app = launch("people")
         app.openSettings()

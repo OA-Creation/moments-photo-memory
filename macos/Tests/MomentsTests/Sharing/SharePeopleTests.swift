@@ -67,6 +67,17 @@ final class SharePeopleTests: XCTestCase {
         XCTAssertEqual(SharePeople.offered(found, relations: relations, by: sharing).count, 0)
     }
 
+    /// Whose chapters are unknown may be sharing any of them: today's badge
+    /// and button stay out of it, and the person can still be stopped.
+    func testUnknownChaptersAreNotClaimed() {
+        var unread = guest("u", .joined, trips: [])
+        unread.knowsTrips = false
+        let sharing = FakePeopleSharing(people: [unread])
+        XCTAssertEqual(SharePeople.sharedTripIDs(by: sharing), [])
+        XCTAssertTrue(SharePeople.asks(sharing, phase: .notShared))
+        XCTAssertNotNil(PeopleSharingText.waitingForLedger(sharing))
+    }
+
     func testOnlyJoinedOthersWhoSeeTheChapterAreNamed() {
         let sharing = FakePeopleSharing(people: [
             partner(), guest("j", .joined), guest("w", .waiting), guest("x", .joined, trips: ["b"]),

@@ -143,6 +143,10 @@ extension SharePeople {
         switch state {
         case "empty", "emptyOffline": sharing = FakePeopleSharing()
         case "off": sharing = FakePeopleSharing(people: [first])
+        case "unread":
+            sharing = FakePeopleSharing(people: [first, second])
+            sharing.people[1].tripIDs = []
+            sharing.people[1].knowsTrips = false
         default: sharing = FakePeopleSharing(people: [first, second, waiting, left, host])
         }
         sharing.canInvite = state != "off"
