@@ -423,6 +423,14 @@ final class SettingsUITests: PhoneUITestCase {
         XCTAssertGreaterThan(inviteAfter.frame.height, 36, "Invite button should not clip at AX text size")
         inviteAfter.tap()
 
+        // Nobody could open the link before the partner's account is named.
+        _ = scrollToElement("sharing.partner-account.problem", message: "Inviting without an account must say what is missing", listIdentifier: "settings.sharing.page")
+        XCTAssertNil(find("sharing.invite.hook", timeout: 0.5), "no invitation may be made without an account")
+        let account = scrollToElement("sharing.partner-account", message: "the field for the partner's account is missing", listIdentifier: "settings.sharing.page")
+        account.tap()
+        account.typeText("partner@example.com\n")
+        scrollToElement("sharing.invite", message: "Invite button missing after typing the account", listIdentifier: "settings.sharing.page").tap()
+
         let hook = expect("sharing.invite.hook", "UI-test share hook did not fire after tapping Invite")
         let hookValue = (hook.value as? String) ?? ""
         XCTAssertTrue(hookValue.hasPrefix("1:") && hookValue.contains("journeyB") && hookValue.contains("journeyC"), "unexpected share hook value: \(hookValue)")

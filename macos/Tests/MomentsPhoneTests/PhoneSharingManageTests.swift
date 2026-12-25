@@ -397,8 +397,8 @@ final class PhoneSharingManageTests: XCTestCase {
     }
 
     func testPhoneCloudShareSheetFactoryAndRouterSharingRequest() async throws {
-        let provider = NSItemProvider(object: "https://example.invalid/share" as NSString)
-        let controller = PhoneCloudShareSheet.makeActivityViewController(itemProvider: provider)
+        let link = try XCTUnwrap(URL(string: "https://example.invalid/share"))
+        let controller = PhoneCloudShareSheet.makeActivityViewController(link: link)
         XCTAssertNotNil(controller)
 
         let router = PhoneRouter()
@@ -414,7 +414,15 @@ final class PhoneSharingManageTests: XCTestCase {
         XCTAssertTrue(session.status.canOfferSharing)
 
         let picked: Set<String> = [chapterIDs[0], chapterIDs[1]]
-        let payload = await session.status.prepareShareInvitationPayload(tripIDs: picked)
+        for typed in ["", "partner"] {
+            let refused = await session.status.prepareShareInvitationPayload(tripIDs: picked, address: typed)
+            XCTAssertNil(refused, "without an address nobody could open the link")
+            XCTAssertEqual(session.status.invitationProblem, .needsAddress)
+            XCTAssertEqual(session.status.facts.sharing, .none, "nothing is shared yet")
+        }
+        session.status.clearInvitationProblem()
+        XCTAssertNil(session.status.invitationProblem)
+        let payload = await session.status.prepareShareInvitationPayload(tripIDs: picked, address: "partner@example.com")
         XCTAssertEqual(payload?.isSimulatedForTesting, true)
         XCTAssertEqual(payload?.tripIDs, picked)
         XCTAssertEqual(session.status.facts.sharing, .invited)
@@ -462,7 +470,7 @@ final class PhoneSharingManageTests: XCTestCase {
         let status = PhoneStatus(fixed: SyncStatusFacts(account: .signedIn, sharing: .joining, isOnline: true), invitationState: .inProgress)
         status.updateFixedSharing(role: PhoneSharingManageModel.Role.none, sharedTripIDs: [])
         var calls = 0
-        status.onPrepareShareInvitationItem = { _ in calls += 1; return nil }
+        status.onPrepareShareInvitationItem = { _, _ in calls += 1; return nil }
         let payload = await status.prepareShareInvitationPayload(tripIDs: ["t1"])
         XCTAssertNil(payload)
         XCTAssertEqual(calls, 0, "a joining phone must never create a share of its own")
@@ -473,23 +481,28 @@ final class PhoneSharingManageTests: XCTestCase {
         status.updateFixedSharing(role: .owner, sharedTripIDs: ["t1", "t2"])
         var calls = 0
         var resume: CheckedContinuation<Void, Never>?
-        status.onPrepareShareInvitationItem = { tripIDs in
+        var typed: [String] = []
+        status.onPrepareShareInvitationItem = { tripIDs, address in
             calls += 1
+            typed.append(address)
             await withCheckedContinuation { resume = $0 }
-            return PhoneShareInvitationPayload(itemProvider: NSItemProvider(object: "https://example.invalid/share" as NSString), tripIDs: tripIDs)
+            return PhoneShareInvitationPayload(link: URL(string: "https://example.invalid/share"), tripIDs: tripIDs)
         }
 
-        let first = Task { await status.startShareInvitation(tripIDs: ["t1", "t2"]) }
+        let first = Task { await status.startShareInvitation(tripIDs: ["t1", "t2"], address: "partner@example.com") }
         while resume == nil { await Task.yield() }
         XCTAssertTrue(status.isPreparingInvitation, "the in-flight flag must live on PhoneStatus, not the page")
-        await status.startShareInvitation(tripIDs: ["t1", "t2"])
+        let second = await status.startShareInvitation(tripIDs: ["t1", "t2"])
+        XCTAssertFalse(second)
         XCTAssertEqual(calls, 1, "a second tap (or a re-entered page) must not start a concurrent share")
 
         resume?.resume()
-        await first.value
+        let isMade = await first.value
+        XCTAssertTrue(isMade, "only then does the page empty its field")
+        XCTAssertEqual(typed, ["partner@example.com"])
         XCTAssertFalse(status.isPreparingInvitation)
         XCTAssertEqual(status.pendingInvitation?.tripIDs, ["t1", "t2"], "the prepared invitation waits on PhoneStatus for the page to present it")
-        XCTAssertNotNil(status.pendingInvitation?.itemProvider)
+        XCTAssertEqual(status.pendingInvitation?.link?.absoluteString, "https://example.invalid/share")
     }
 
     func testNotSharedChecklistCollapsesButKeepsChosenChaptersVisible() {

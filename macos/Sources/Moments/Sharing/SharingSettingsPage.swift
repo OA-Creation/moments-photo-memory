@@ -163,7 +163,7 @@ private struct SharingLibrarySections: View {
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
     @State private var chosen: Set<String> = []
-    @State private var isInviting = false
+    @State private var partnerAccount = ""
     @State private var showingAddTrips = false
     @State private var pendingUnshareAfterSheet: Trip?
     @State private var tripToUnshare: Trip?
@@ -292,13 +292,18 @@ private struct SharingLibrarySections: View {
             } header: {
                 Text(String(localized: "Chapters to share")) + Text(verbatim: " · ") + Text(String(localized: "\(chosenOwnTripIDs.count) chosen"))
             } footer: {
+                Text(String(localized: "You can add more from a chapter later."))
+                    .font(.caption)
+                    .foregroundStyle(Paper.muted)
+            }
+            Section {
+                partnerAccountField
+            } footer: {
                 HStack {
-                    Text(String(localized: "You can add more from a chapter later."))
-                        .font(.caption)
-                        .foregroundStyle(Paper.muted)
+                    partnerAccountNote
                     Spacer()
                     inviteButton(title: String(localized: "Invite your partner…"))
-                        .disabled(chosenOwnTripIDs.isEmpty || isInviting)
+                        .disabled(chosenOwnTripIDs.isEmpty || sharing.isInviting)
                 }
             }
             authorNamesSection
@@ -324,12 +329,15 @@ private struct SharingLibrarySections: View {
                     pill(waiting ? String(localized: "Waiting") : String(localized: "Joined"), positive: !waiting)
                 })
                 if waiting {
+                    partnerAccountField
+                    partnerAccountNote
                     HStack(spacing: 14) {
                         inviteButton(title: String(localized: "Send the invitation again…"))
+                            .disabled(sharing.isInviting)
                         Button(String(localized: "Withdraw invitation"), role: .destructive) { confirmStop = true }
                             .buttonStyle(.link)
                             .foregroundStyle(Paper.accent)
-                            .disabled(sharing.isExiting)
+                            .disabled(sharing.isExiting || sharing.isInviting)
                     }
                 }
             }
@@ -370,7 +378,7 @@ private struct SharingLibrarySections: View {
                     Button(String(localized: "Stop sharing"), role: .destructive) { confirmStop = true }
                         .buttonStyle(.link)
                         .foregroundStyle(Paper.accent)
-                        .disabled(sharing.isExiting)
+                        .disabled(sharing.isExiting || sharing.isInviting)
                 }
             }
             authorNamesSection
@@ -927,17 +935,44 @@ private struct SharingLibrarySections: View {
         }
     }
 
+    /// Where the invitation goes: the share lets in only the account typed
+    /// here, so it works from a chat app too. The text goes to Apple alone.
+    private var partnerAccountField: some View {
+        LabeledContent(String(localized: "Your partner's Apple Account", table: "Settings")) {
+            TextField(String(localized: "Email or phone number", table: "Settings"), text: $partnerAccount)
+                .textFieldStyle(.paper(invalid: sharing.invitationProblem != nil))
+                .frame(width: 220)
+                .autocorrectionDisabled()
+                .disabled(sharing.isInviting)
+                .accessibilityIdentifier("sharing.partner-account")
+        }
+        .onChange(of: partnerAccount) { if !partnerAccount.isEmpty { sharing.clearInvitationProblem() } }
+    }
+
+    private var partnerAccountNote: some View {
+        Group {
+            if let problem = sharing.invitationProblem {
+                Text(problem.message)
+                    .foregroundStyle(Paper.accent)
+                    .accessibilityIdentifier("sharing.partner-account.problem")
+            } else {
+                Text(String(localized: "Only this account can join with the invitation. Phone numbers need the country code, like +1.", table: "Settings"))
+                    .foregroundStyle(Paper.muted)
+            }
+        }
+        .font(.caption)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func inviteButton(title: String) -> some View {
         Button(title) {
-            isInviting = true
             Task {
-                defer { isInviting = false }
                 // Sending the invitation again keeps the trips as they are now.
                 let trips = sharing.phase == .notShared ? chosenOwnTripIDs : sharing.sharedTripIDs
-                guard let share = await sharing.shareForInvitation(tripIDs: trips),
-                      let item = sharing.invitationItem(for: share),
-                      let view = anchor.view else { return }
-                NSSharingServicePicker(items: [item]).show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+                guard let link = await sharing.invitationLink(tripIDs: trips, address: partnerAccount) else { return }
+                partnerAccount = ""
+                guard let view = anchor.view else { return }
+                NSSharingServicePicker(items: [link]).show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
             }
         }
         .buttonStyle(.borderedProminent)
