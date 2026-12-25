@@ -69,11 +69,11 @@ final class GuestZoneEngineTests: XCTestCase {
         return engine
     }
 
-    private func passes(_ engine: CloudSyncEngine, _ count: Int = 4) async {
+    private func passes(_ engine: CloudSyncEngine, _ count: Int = 4, readZone: Bool = false) async {
         for _ in 0..<count {
             clock.withLock { $0 = $0.addingTimeInterval(20) }
             _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
-            _ = await engine.syncNow()
+            _ = await engine.syncNow(readZone: readZone)
         }
     }
 
@@ -231,7 +231,8 @@ final class GuestZoneEngineTests: XCTestCase {
         await engine.holdGuestZone(zoneID: zone, true)
         wasRead = await engine.wasReadWhileHeld(zoneID: zone)
         XCTAssertFalse(wasRead)
-        await passes(engine)
+        // Nothing here is unread, so the controller asks (`readAgain`).
+        await passes(engine, readZone: true)
         wasRead = await engine.wasReadWhileHeld(zoneID: zone)
         XCTAssertTrue(wasRead)
         await engine.stop()
