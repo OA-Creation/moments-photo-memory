@@ -1558,6 +1558,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var phase1SharedPlan: (sharedMediaIDs: Set<String>, missingSources: [SharedPreviewProducer.Source])?
         do {
             previewOverflowMidReconcile = false
+            sharedSlot?.coordinator.takeOverTheirCopies()
             var records = try allRecords()
 
             if let sharedSlot, !sharedSlot.phonePushOnly {
@@ -1925,6 +1926,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         } else {
             epochBeforeRead = 0
         }
+        sharedSlot?.coordinator.takeOverTheirCopies()
         let records = try store.allRecordsWithoutPreviews()
         return (records, epochBeforeRead)
     }

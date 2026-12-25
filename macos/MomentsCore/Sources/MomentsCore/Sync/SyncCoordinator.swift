@@ -84,7 +84,7 @@ public final class SyncCoordinator {
     /// Joins one library's two zones on one device (``ownZone``), or parts
     /// them: each then goes by itself, as before the own zone had a say.
     public static func join(shared: SyncCoordinator, own: SyncCoordinator, enabled: Bool = true) {
-        guard enabled else { shared.ownZone = nil; own.sharedZoneVersion = nil; return }
+        guard enabled else { shared.ownZone = nil; own.sharedZoneVersion = nil; own.theirCopyWaits = nil; return }
         shared.ownZone = OwnZoneView(
             version: { [weak own] in own?.state.base(for: $0) },
             completedReads: { [weak own] in own?.completedReads ?? 0 },
@@ -92,6 +92,7 @@ public final class SyncCoordinator {
         )
         shared.ownZone?.isUnread = { [weak own] in own?.unreadPhotos.contains($0) == true }
         own.sharedZoneVersion = { [weak shared] in shared?.state.base(for: $0) }
+        own.theirCopyWaits = { [weak shared] in shared?.theirCopies[$0].map { $0.takenAt == nil } ?? false }
     }
 
     public let accounts: SyncAccountMap
@@ -137,6 +138,11 @@ public final class SyncCoordinator {
     /// For the own zone: the shared zone's version of `key` as this device
     /// last saw it. It says where a photo was before the own zone had it.
     public var sharedZoneVersion: ((SyncRecordKey) -> SyncRecord?)?
+    /// For the own zone: whether the shared zone remembers the other person's
+    /// record of the same file (``theirCopies``). When this person's own copy
+    /// joins theirs on another device, the own zone drops it: the photo then
+    /// stays here, and becomes theirs (``takeOverTheirCopies()``).
+    var theirCopyWaits: ((SyncRecordKey) -> Bool)?
     /// How often this zone was read to its end in this session
     /// (``noteCompletedRead()``).
     public private(set) var completedReads = 0
@@ -554,6 +560,8 @@ public final class SyncCoordinator {
             self.savedKeptWords = keptWords
             self.sameFileAsTheirs = state.loadSameFileAsTheirs()
             self.savedSameFileAsTheirs = sameFileAsTheirs
+            self.theirCopies = state.loadTheirCopies()
+            self.takenCopies = Set(theirCopies.filter { $0.value.takenAt != nil }.keys)
         }
         // After a restore the owner's Mac, too, knows the zone only once it
         // has fetched it again.
@@ -912,6 +920,94 @@ public final class SyncCoordinator {
     private var sameFileAsTheirs = Set<SyncRecordKey>()
     private var savedKeptWords = Set<SyncRecordKey>()
     private var savedSameFileAsTheirs = Set<SyncRecordKey>()
+
+    /// In the shared zone: photos of the other person that were left out here,
+    /// because this person has the same file as their own, private photo
+    /// (``landsOnOwnUnsharedPhoto(_:)``). The zone does not bring them again,
+    /// so they are remembered, on disk, for when that photo leaves the own zone.
+    /// There can be thousands (a folder both people imported), so they change
+    /// only through ``setTheirCopy(_:for:)``, one by one.
+    private var theirCopies: [SyncRecordKey: SyncStateStore.TheirCopy] = [:]
+    private var theirCopiesDirty = false
+    /// Those that became the photo here, with nothing yet to show that this
+    /// person had shared their own (``SyncStateStore/TheirCopy/takenAt``).
+    private var takenCopies = Set<SyncRecordKey>()
+    var waitingCopies: Set<SyncRecordKey> { Set(theirCopies.keys).subtracting(takenCopies) }
+
+    private func setTheirCopy(_ copy: SyncStateStore.TheirCopy?, for key: SyncRecordKey) {
+        guard theirCopies[key] != copy else { return }
+        theirCopies[key] = copy
+        theirCopiesDirty = true
+        let taken = copy?.takenAt != nil
+        if taken { takenCopies.insert(key) } else { takenCopies.remove(key) }
+        placeBoard?.noteTheirCopy(key, waits: copy != nil && !taken)
+    }
+
+    /// This person's own photo was dropped by their own zone while the shared
+    /// zone has the same file as the other person's: another device put it into
+    /// a shared trip, where the two became one photo, theirs. It becomes that
+    /// here too, in place, so nothing on it goes. Call it before a pass reads the
+    /// library: one that still saw the photo as private would take it, and
+    /// the words on it, for something that leaves the share.
+    public func takeOverTheirCopies() {
+        guard space == .shared, !theirCopies.isEmpty, !state.isCatchingUpAfterRestore else { return }
+        for key in theirCopies.keys.filter({ !takenCopies.contains($0) && (state.hasBase(for: $0) || ownZoneDropped?($0) == true) }).sorted() {
+            guard let copy = theirCopies[key] else { continue }
+            if state.hasBase(for: key) { setTheirCopy(nil, for: key); continue }
+            guard !pending.hasPendingSave(key), let mine = local.record(for: key),
+                  accounts.role(of: mine.fields["ownerAccountID"]?.stringValue) == .me else { continue }
+            let joinedElsewhere = isByThisPerson(copy.record) || hasOwnTexts(on: key)
+            guard local.applyCheckingPresence(copy.record) else { continue }
+            setTheirCopy(nil, for: key)
+            if copy.isGone {
+                // Taken out since: the picture goes with it, and this person's
+                // words stay, as when it had been theirs here all along.
+                noteTakenOutByTheZone(local.applyDeletion(key))
+                continue
+            }
+            state.setBase(copy.record, recordName: copy.recordName, systemFields: copy.systemFields, recordChangeTag: copy.changeTag)
+            sharedKeys?.insert(key)
+            if !joinedElsewhere {
+                // Or it was deleted by hand there: what was written here on the
+                // private photo must not go out with the other person's.
+                var taken = copy
+                taken.takenAt = now()
+                setTheirCopy(taken, for: key)
+            }
+        }
+    }
+
+    /// What the zone has on a photo that is still private here though another
+    /// device has shared it: until the own zone tells, that is no reason to
+    /// take it out of the share. One already on its way out goes.
+    private func sharedOnTheirCopies(outside scope: Set<SyncRecordKey>) -> Set<SyncRecordKey> {
+        guard space == .shared, theirCopies.count > takenCopies.count else { return [] }
+        return Set(state.allBaseKeys().filter { key in
+            guard !scope.contains(key), key.type != .mediaItem, pending.pending(key)?.operation != .delete, !isIgnored(key), !isHeld(key),
+                  local.record(for: key) != nil, let photo = state.base(for: key).flatMap({ photoKey(of: $0) }) else { return false }
+            return theirCopies[photo] != nil && !takenCopies.contains(photo) && !state.hasBase(for: photo)
+        })
+    }
+
+    /// Whether this person is named as the last to change it.
+    private func isByThisPerson(_ record: SyncRecord) -> Bool { record.editor.map { accounts.role(of: $0) == .me } ?? false }
+
+    /// Whether the zone has something this person wrote on a photo.
+    private func hasOwnTexts(on photo: SyncRecordKey) -> Bool {
+        state.allBaseKeys().contains { key in
+            guard Self.textTypes.contains(key.type), let base = state.base(for: key), isOwnWriting(base) else { return false }
+            return photoKey(of: base) == photo
+        }
+    }
+
+    /// Words written on a private photo before it became the other person's
+    /// here, with nothing to show that this person had shared it.
+    private func staysFromBeforeTaking(_ key: SyncRecordKey) -> Bool {
+        guard space == .shared, !takenCopies.isEmpty, key.type != .mediaItem, !state.hasBase(for: key),
+              let row = local.record(for: key), isOwnWriting(row), let photo = photoKey(of: row),
+              let takenAt = theirCopies[photo]?.takenAt else { return false }
+        return row.stamp.map { !(takenAt < $0) } ?? true
+    }
 
     /// Photos on their way out of the share on which something was written on
     /// this phone since. Not saved: after a restart
@@ -1361,6 +1457,7 @@ public final class SyncCoordinator {
     /// being re-uploaded to this zone.
     public func settleDroppedAfterFetch(wasDeleted: (SyncRecord) -> Bool) {
         letGoOfWordsOnWhatWasDeleted()
+        takeOverTheirCopies()
         let keys = droppedDuringFetch
         droppedDuringFetch.removeAll()
         for key in keys where !isIgnored(key) {
@@ -1385,7 +1482,7 @@ public final class SyncCoordinator {
     /// Whether `key` stays out of this zone: dropped, or here only through a
     /// trip that was.
     private func isHeld(_ key: SyncRecordKey) -> Bool {
-        hasDropped(key) || (restsOnDropped.contains(key) && !state.hasBase(for: key))
+        hasDropped(key) || (restsOnDropped.contains(key) && !state.hasBase(for: key)) || staysFromBeforeTaking(key)
     }
 
     /// Whether a save waits because the trip it belongs to left the zone: the
@@ -2354,7 +2451,8 @@ public final class SyncCoordinator {
     ) {
         guard !isPhoneMode else { return }
         if !state.isCatchingUpAfterRestore { holdWhatMayHaveBeenDropped(keys) }
-        let keys = Set(keys.filter { $0.type.spaces.contains(space) && !isHeld($0) && !isIgnored($0) })
+        var keys = Set(keys.filter { $0.type.spaces.contains(space) && !isHeld($0) && !isIgnored($0) })
+        keys.formUnion(sharedOnTheirCopies(outside: keys))
         let reuse = scaleEnabled && space == .shared && !snapshot.isEmpty && !state.isCatchingUpAfterRestore
         let previous = comparedRows
         comparedRows = [:]
@@ -3744,7 +3842,7 @@ public final class SyncCoordinator {
         }
         discardPending(change.key)
         state.removeBase(change.key)
-        if space != .own, otherZonesHold?(change.key) == true, local.record(for: change.key) != nil {
+        if let row = local.record(for: change.key), space == .own ? becomesTheirs(row) : otherZonesHold?(change.key) == true {
             // As when a fetch says so (``fetchedDeletion(type:recordName:)``):
             // taken out of this zone, it is not deleted from the library.
             // Gone from the own zone, it was: that zone holds the library.
@@ -3781,6 +3879,14 @@ public final class SyncCoordinator {
               let mine = local.record(for: incoming.key),
               accounts.role(of: mine.fields["ownerAccountID"]?.stringValue) == .me else { return false }
         return accounts.role(of: incoming.fields["ownerAccountID"]?.stringValue) != .me
+    }
+
+    /// A photo's owner never changes, so this is no change of the photo that
+    /// was here: it left the zone, and the other person shared the same file.
+    private func remadeByTheOther(_ incoming: SyncRecord) -> Bool {
+        guard incoming.type == .mediaItem, space == .shared, !state.isCatchingUpAfterRestore, let base = state.base(for: incoming.key) else { return false }
+        return accounts.role(of: base.fields["ownerAccountID"]?.stringValue) == .me
+            && accounts.role(of: incoming.fields["ownerAccountID"]?.stringValue) != .me
     }
 
     /// On the phone: this person's own photo is here in a trip that is not
@@ -3888,6 +3994,14 @@ public final class SyncCoordinator {
         // In the zone again: a late save's drop no longer holds.
         droppedDuringFetch.remove(key)
         unreadPhotos.remove(key)
+        // It is a photo of this zone here now. Changed by this person, or with
+        // their words on it, it was shared by them.
+        if !takenCopies.isEmpty {
+            if takenCopies.contains(key), isByThisPerson(server) { setTheirCopy(nil, for: key) }
+            if Self.textTypes.contains(key.type), isOwnWriting(server), let photo = photoKey(of: server), takenCopies.contains(photo) {
+                setTheirCopy(nil, for: photo)
+            }
+        }
         let removingFromShare = ownerShare && exitedSaves[key] == nil && pending.pending(key)?.operation == .delete
             && sharedKeys?.contains(key) == false
         if !followsMoveOnPhone(server), takeLateChange(server) || settleExit(server) || removingFromShare {
@@ -3905,6 +4019,7 @@ public final class SyncCoordinator {
             enqueuePendingDelete(key)
             return nil
         }
+        if remadeByTheOther(server) { state.removeBase(key) }
         let base = state.base(for: key)
         // The zone sending back what this device already holds as the
         // server's copy (most often its own save, echoed by the next fetch):
@@ -3920,6 +4035,7 @@ public final class SyncCoordinator {
             return nil
         }
         if landsOnOwnUnsharedPhoto(server) {
+            setTheirCopy(.init(record: server, recordName: recordName, systemFields: systemFields, changeTag: recordChangeTag), for: key)
             if database == .privateDatabase { sameFileAsTheirs.insert(key) }
             removalWriter?.recordPartnerPhoto(server, recordName: recordName)
             return nil
@@ -4110,6 +4226,14 @@ public final class SyncCoordinator {
     public func fetchedDeletion(type: SyncRecordType, recordName: String) {
         guard type.spaces.contains(space) else { return }
         if type == .mediaItem { removalWriter?.forgetPartnerPhoto(recordName: recordName) }
+        if type == .mediaItem, !theirCopies.isEmpty,
+           let photo = localKey(type: type, recordName: recordName) ?? theirCopies.first(where: { $0.value.recordName == recordName })?.key,
+           var copy = theirCopies[photo] {
+            // The own zone may tell only later that it had become theirs.
+            copy.isGone = true
+            setTheirCopy(copy.takenAt == nil ? copy : nil, for: photo)
+            takeOverTheirCopies()
+        }
         guard let key = localKey(type: type, recordName: recordName), !isIgnored(key) else { return }
         if finishExit(key) || settleOwnDeletion(key) { return }
         firstSaves.removeValue(forKey: key)
@@ -4136,7 +4260,7 @@ public final class SyncCoordinator {
         state.removeBase(key)
         sharedKeys?.remove(key)
         setAsideKeys.remove(key)
-        if let otherZonesHold, otherZonesHold(key), local.record(for: key) != nil {
+        if let row = local.record(for: key), otherZonesHold?(key) == true || becomesTheirs(row) {
             noteDropped(key)
             onDropped?(key)
             return
@@ -4159,6 +4283,12 @@ public final class SyncCoordinator {
             }
         }
         noteTakenOutByTheZone(left.subtracting(restoredKeys))
+    }
+
+    /// In the own zone: a photo it no longer has stays here to become the other
+    /// person's (``theirCopyWaits``), unless it was in Recently Deleted.
+    private func becomesTheirs(_ row: SyncRecord) -> Bool {
+        space == .own && row.type == .mediaItem && row.fields["deletedAt"] == nil && theirCopyWaits?(row.key) == true
     }
 
     /// On the owner's devices: words or choices of the other person that lost
@@ -4299,6 +4429,10 @@ public final class SyncCoordinator {
         if sameFileAsTheirs != savedSameFileAsTheirs {
             try state.saveSameFileAsTheirs(sameFileAsTheirs)
             savedSameFileAsTheirs = sameFileAsTheirs
+        }
+        if theirCopiesDirty {
+            try state.saveTheirCopies(theirCopies)
+            theirCopiesDirty = false
         }
         if !droppedDuringFetch.isSubset(of: state.droppedOnDisk.keys) {
             try state.saveDropped(.init(keys: state.droppedOnDisk.keys.union(droppedDuringFetch), unread: dropsUnread || state.droppedOnDisk.unread))

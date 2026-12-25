@@ -274,6 +274,7 @@ public final class SyncStateStore {
     private static let droppedFileName = "dropped.json"
     private static let keptWordsFileName = "kept-words.json"
     private static let sameFileFileName = "same-file-as-theirs.json"
+    private static let theirCopiesFileName = "their-copies.json"
     private static let authorizedZoneRemovalsFileName = "authorized-zone-removals.json"
     private static let firstSavesFileName = "first-saves.json"
 
@@ -376,7 +377,7 @@ public final class SyncStateStore {
         "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
         // A pending zone deletion is durable user intent, not a cursor.
         takenOutFileName, deletedHereFileName, heldBackFileName, droppedFileName, authorizedZoneRemovalsFileName,
-        firstSavesFileName, sameFileFileName
+        firstSavesFileName, sameFileFileName, theirCopiesFileName
     ]
 
     /// Removes stale progress in an engine's folder but keeps the unfinished restore
@@ -696,6 +697,26 @@ public final class SyncStateStore {
     /// Keys of the partner's photos that this person has here as their own.
     func loadSameFileAsTheirs() -> Set<SyncRecordKey> { load([SyncRecordKey].self, from: Self.sameFileFileName).map(Set.init) ?? [] }
     func saveSameFileAsTheirs(_ keys: Set<SyncRecordKey>) throws { try saveKeys(keys, to: Self.sameFileFileName) }
+
+    /// The other person's record of a photo that this person has here as their
+    /// own, private one, left out of the library for that
+    /// (``SyncCoordinator/landsOnOwnUnsharedPhoto(_:)``).
+    struct TheirCopy: Codable, Equatable {
+        var record: SyncRecord
+        var recordName: String
+        var systemFields: Data?
+        var changeTag: String?
+        /// The zone does not have it any more.
+        var isGone = false
+        /// When the photo here became theirs, while nothing showed that this
+        /// person had shared their own copy: words from before stay here.
+        var takenAt: Date?
+    }
+
+    func loadTheirCopies() -> [SyncRecordKey: TheirCopy] { load([SyncRecordKey: TheirCopy].self, from: Self.theirCopiesFileName) ?? [:] }
+    func saveTheirCopies(_ copies: [SyncRecordKey: TheirCopy]) throws {
+        if copies.isEmpty { try removeIfPresent(folder.appendingPathComponent(Self.theirCopiesFileName)) } else { try save(copies, to: Self.theirCopiesFileName) }
+    }
 
     private func saveKeys(_ keys: Set<SyncRecordKey>, to file: String) throws {
         if keys.isEmpty { try removeIfPresent(folder.appendingPathComponent(file)) } else { try save(keys.sorted(), to: file) }

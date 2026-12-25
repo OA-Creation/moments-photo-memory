@@ -596,6 +596,61 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// Another device put this person's private photo into a shared chapter
+    /// where the other person already has the same file: the two are one photo
+    /// now, theirs. Here it becomes that too, and the words on it stay.
+    func testMyWordsStayWhenAnotherDeviceSharesAPhotoTheOtherPersonHasToo() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await settledEngine(fake)
+        let before = Set(fake.records(in: ownZone).map(\.recordID))
+        let context = container.mainContext
+        let trip = Trip(id: "t-private", name: "Private", updatedAt: t0)
+        let photo = MediaItem(id: "same", captureDate: t0, width: 100, height: 100, title: "", trip: trip, updatedAt: t0)
+        photo.ownerAccountID = MomentsAccount.localID
+        photo.sourceRaw = SyncModelCoding.sharedSourceRaw
+        let mine = Memory(id: "mine", text: "my words", authorAccountID: MomentsAccount.localID,
+                          createdAt: t0, updatedAt: t0, mediaID: "same")
+        context.insert(trip)
+        context.insert(photo)
+        context.insert(mine)
+        try context.save()
+        saved.saved.formUnion([trip.persistentModelID, photo.persistentModelID, mine.persistentModelID])
+        for _ in 0..<4 { await pass(engine) }
+        let gone = fake.records(in: ownZone).filter { !before.contains($0.recordID) && ["OwnMediaItem", "OwnMemory"].contains($0.recordType) }
+        XCTAssertEqual(gone.count, 2)
+        XCTAssertEqual(sharedWords(fake), ["first"])
+
+        var theirs = SyncRecord(type: .mediaItem, id: "same")
+        theirs["ownerAccountID"] = .string("_synthetic-partner")
+        theirs["tripID"] = .reference("t-shared")
+        var words = SyncRecord(type: .memory, id: "mine")
+        words["mediaID"] = .reference("same")
+        words["text"] = .string("my words")
+        words["authorAccountID"] = .string("_synthetic-owner")
+        words["createdAt"] = .date(t0)
+        let there = try [theirs, words].map { (record: SyncRecord) -> CKRecord in
+            var record = record
+            record["updatedAt"] = .date(t0)
+            record[SyncSchema.idField] = .string(record.id)
+            record[SyncSchema.formatField] = .int(1)
+            return try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: record, space: .shared, recordName: SyncRecordName.make(type: record.type, id: record.id),
+                zoneID: sharedZone, systemFields: nil, assetFile: { _ in nil }))
+        }
+        _ = await engine.testApplyFetched(modifications: there, deletions: [])
+        XCTAssertEqual(photo.ownerAccountID, MomentsAccount.localID, "still private here")
+        for record in gone { fake.removeSeededRecord(record.recordID) }
+        _ = await engine.testApplyFetched(modifications: [], deletions: gone.map { (id: $0.recordID, type: $0.recordType) })
+        await reconcile(engine)
+
+        let fresh = ModelContext(container)
+        let kept = try XCTUnwrap(fresh.fetch(FetchDescriptor<MediaItem>()).first { $0.id == "same" })
+        XCTAssertEqual(kept.ownerAccountID, "_synthetic-partner")
+        XCTAssertEqual(kept.trip?.id, "t-shared")
+        XCTAssertEqual(try fresh.fetch(FetchDescriptor<Memory>()).first { $0.id == "mine" }?.text, "my words")
+        await engine.stop()
+    }
+
     /// On the invited person's devices each zone has an engine of its own.
     /// The own zone's engine reads because the shared zone waits, and only
     /// then do the words go; when it cannot be read, a next pass is asked for.
