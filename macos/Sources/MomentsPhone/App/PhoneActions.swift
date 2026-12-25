@@ -1052,7 +1052,10 @@ final class PhoneActions {
     /// shared again.
     private func takeBack(_ stretches: [Autosaves], from photoID: String) -> Bool {
         let item: MediaItem? = liveItem(id: photoID)
-        var memories: [Memory] = item?.memories ?? memoriesWithoutPhoto(Set(stretches.flatMap(\.written.keys)))
+        var memories: [Memory] = item?.memories ?? []
+        // Found by their own ids too, whatever the photo says about them.
+        let others: Set<String> = Set(stretches.flatMap(\.written.keys)).subtracting(memories.map(\.id))
+        memories += memoriesWithoutPhoto(others)
         var savedKeys = Set<SyncRecordKey>()
         var deletedKeys = Set<SyncRecordKey>()
         for autosaves in stretches.reversed() where !autosaves.written.isEmpty {
@@ -3044,7 +3047,9 @@ final class PhoneActions {
     }
 
     private func liveItem(id: String) -> MediaItem? {
-        if let item: MediaItem = store.liveItem(id: id) {
+        // The list follows a deletion a moment later: until then it may still
+        // hand out a photo that has just left, with no memories.
+        if let item: MediaItem = store.liveItem(id: id), !item.isDeleted, item.modelContext != nil {
             return item.deletedAt == nil ? item : nil
         }
         var descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == id && $0.deletedAt == nil })
