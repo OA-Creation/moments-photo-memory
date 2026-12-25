@@ -3842,6 +3842,8 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
     let unreadable = OSAllocatedUnfairLock<Set<CKRecord.ID>>(initialState: [])
     /// While set, every save is refused with it.
     let saveError = OSAllocatedUnfairLock<CKError?>(initialState: nil)
+    /// Names of records whose deletion iCloud takes, but its answer never arrives.
+    let losesDeleteAnswers = OSAllocatedUnfairLock<Set<String>>(initialState: [])
     /// Runs before a point read answers; throwing fails the whole request.
     let pointReadHook = OSAllocatedUnfairLock<(@Sendable () async throws -> Void)?>(initialState: nil)
     private struct State {
@@ -3855,6 +3857,8 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
         var pendingZoneSaves: [CKRecordZone.ID] = []
         var pendingRecordSaves: [CKRecord.ID] = []
         var pendingRecordDeletes: [CKRecord.ID] = []
+        var deleteRequests: [[CKRecord.ID]] = []
+        var saveRequests: [CKRecord.ID] = []
     }
 
     private let state: OSAllocatedUnfairLock<State>
@@ -3928,6 +3932,13 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
     func recordSaveCounts(in zoneID: CKRecordZone.ID) -> [CKRecord.ID: Int] {
         state.withLock { $0.recordSaveCounts.filter { $0.key.zoneID == zoneID } }
     }
+
+    /// Every record that was to be saved, also in a zone that is gone.
+    var saveRequests: [CKRecord.ID] { state.withLock { $0.saveRequests } }
+
+    /// What each request was to take out, in the order they came, also of a
+    /// zone that is gone.
+    var deleteRequests: [[CKRecord.ID]] { state.withLock { $0.deleteRequests } }
 
     func directReadAttemptCount(for zoneID: CKRecordZone.ID) -> Int {
         state.withLock { $0.directReadAttempts[zoneID] ?? 0 }
@@ -4040,6 +4051,7 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
         failedDeletes: [(CKRecord.ID, CKError)]
     ) {
         let refusal = saveError.withLock { $0 }
+        let losesAnswers = losesDeleteAnswers.withLock { $0 }
         return state.withLock { s in
             var saved: [CKRecord] = []
             var failedSaves: [(CKRecord, CKError)] = []
@@ -4064,8 +4076,10 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
                     continue
                 }
                 s.recordsByID.removeValue(forKey: id)
-                deleted.append(id)
+                if losesAnswers.contains(id.recordName) { failedDeletes.append((id, CKError(.networkFailure))) } else { deleted.append(id) }
             }
+            if !deleting.isEmpty { s.deleteRequests.append(deleting) }
+            s.saveRequests += saving.map(\.recordID)
             return (saved, failedSaves, deleted, failedDeletes)
         }
     }
