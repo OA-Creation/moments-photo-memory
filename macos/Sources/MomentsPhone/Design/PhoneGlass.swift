@@ -292,10 +292,43 @@ extension View {
     /// The app's tab bar: the system's glass bar, the selected tab in the
     /// accent, shrinking out of the way while a page scrolls down and back
     /// when it scrolls up (iOS 26's own behaviour; the mock-up's "the tab
-    /// bar tucks away while you read").
+    /// bar tucks away while you read"). With VoiceOver or Switch Control it
+    /// stays open (`PhoneTabBarShrinking`).
     func phoneTabBar() -> some View {
-        self
-            .tabBarMinimizeBehavior(.onScrollDown)
+        modifier(PhoneTabBarModifier())
+    }
+}
+
+/// When the tab bar may shrink into its one small button.
+///
+/// On a real iPhone the accessibility tree had no button for the shrunken
+/// bar, so someone who moves from element to element could lose the tabs.
+/// For them the bar stays open.
+enum PhoneTabBarShrinking {
+    #if DEBUG
+    /// XCTest cannot turn VoiceOver on, so UI tests pass this instead.
+    static let voiceOverArgument = "-MomentsPhoneUITestVoiceOver"
+    #endif
+
+    static func shrinks(
+        voiceOver: Bool, switchControl: Bool,
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) -> Bool {
+        #if DEBUG
+        if arguments.contains(voiceOverArgument) { return false }
+        #endif
+        return !voiceOver && !switchControl
+    }
+}
+
+private struct PhoneTabBarModifier: ViewModifier {
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver: Bool
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl: Bool
+
+    func body(content: Content) -> some View {
+        let shrinks: Bool = PhoneTabBarShrinking.shrinks(voiceOver: voiceOver, switchControl: switchControl)
+        content
+            .tabBarMinimizeBehavior(shrinks ? .onScrollDown : .never)
             .tint(Paper.accent)
     }
 }
