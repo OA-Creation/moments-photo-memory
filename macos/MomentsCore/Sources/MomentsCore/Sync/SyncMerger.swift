@@ -161,6 +161,11 @@ public enum SyncMerger {
                           let merged = mergeGuestLedger(localValue, serverValue) {
                     value = merged
                 } else if local.type == .peopleGroup,
+                          local.id == JoinedPersonMatches.recordID,
+                          name == "memberPersonIDs",
+                          let merged = mergeJoinedPeople(localValue, serverValue) {
+                    value = merged
+                } else if local.type == .peopleGroup,
                           local.id == Self.privateChapterNamesRecordID,
                           name == "memberPersonIDs",
                           let merged = mergePrivateChapterNames(localValue, serverValue) {
@@ -320,6 +325,14 @@ public enum SyncMerger {
         let lhs = decodeGuestLedger(a?.stringValue), rhs = decodeGuestLedger(b?.stringValue)
         let merged = lhs.map { l in rhs.map { GuestLedger.merge(l, $0) } ?? l } ?? rhs
         return merged.flatMap(encodeGuestLedger).map { .string($0) }
+    }
+
+    /// Merges whom two of the person's devices matched the people they share
+    /// with to: a choice by hand stays, whichever record was saved last.
+    private static func mergeJoinedPeople(_ a: SyncValue?, _ b: SyncValue?) -> SyncValue? {
+        let lhs = JoinedPersonMatches(encoded: a?.stringValue), rhs = JoinedPersonMatches(encoded: b?.stringValue)
+        let merged = lhs.map { l in rhs.map { JoinedPersonMatches.merge(l, $0) } ?? l } ?? rhs
+        return merged.flatMap { $0.encoded() }.map { .string($0) }
     }
 
     /// Merges concurrent private chapter name ledgers per trip (LWW; restore wins ties).
