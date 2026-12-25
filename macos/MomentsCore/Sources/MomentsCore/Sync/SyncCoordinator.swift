@@ -2257,6 +2257,11 @@ public final class SyncCoordinator {
                 enqueuePendingSave(key)
             }
         }
+        // Shared again before the partner's Mac took their words out of the
+        // zone: that deletion may still come, and must not count as one made
+        // by hand now that the photo is there again. Asked before the photo's own
+        // removal is withdrawn; one that never went out can't have told them.
+        for key in diff.upload where state.base(for: key).map({ wentWithWhatItIsAbout($0, onceSent: true) }) == true { keptWords.insert(key) }
         // Back in the scope before its removal went out (a trip shared
         // again, or a delete undone): it stays in the zone.
         var returningTrips = Set(diff.upload.filter { $0.type == .trip }.map(\.id))
@@ -2269,10 +2274,6 @@ public final class SyncCoordinator {
             }
             if key.type == .trip { returningTrips.insert(key.id) }
         }
-        // Shared again before the partner's Mac took their words out of the
-        // zone: that deletion may still come, and must not count as one made
-        // by hand now that the photo is there again.
-        for key in diff.upload where state.base(for: key).map(wentWithWhatItIsAbout) == true { keptWords.insert(key) }
         if database == .privateDatabase {
             let sharedTrips = Set(keys.filter { $0.type == .trip }.map(\.id))
             // A trip shared again, or a delete undone, before the other
@@ -3649,8 +3650,11 @@ public final class SyncCoordinator {
         removalWriter?.noteRemovalInput(key, record: server)
         removalWriter?.recordServerLearned(server)
         if isIgnored(key) { return nil }
-        // In the zone (again): from here on its deletion is one made by hand.
-        keptWords.remove(key)
+        // In the zone again, or changed there: from here on its deletion is
+        // one made by hand. The same copy read twice says nothing.
+        if keptWords.contains(key), state.base(for: key).map({ Self.comparable($0).digest != Self.comparable(server).digest }) ?? true {
+            keptWords.remove(key)
+        }
         noteWhosePhoto(server)
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }
         noteUnsettledPlace(server)
@@ -3940,7 +3944,8 @@ public final class SyncCoordinator {
     /// deletion was made by hand. Goes by the zone, not by the settings: a
     /// device may not know yet that the trip left the share. Notes about a
     /// day or a place still go: nothing here tells who took their photos out.
-    private func wentWithWhatItIsAbout(_ base: SyncRecord) -> Bool {
+    /// `onceSent`: a removal still queued counts only if it may have gone out.
+    private func wentWithWhatItIsAbout(_ base: SyncRecord, onceSent: Bool = false) -> Bool {
         guard space == .shared, database == .privateDatabase, writer(of: base) != nil, !accounts.canEdit(base),
               local.record(for: base.key) != nil else { return false }
         var current = base
@@ -3948,7 +3953,7 @@ public final class SyncCoordinator {
             let isTripNote = current.type == .collectionMemory && ref(current, "scopeRaw") == "trip"
             let up = isTripNote ? ref(current, "scopeKey").map { [SyncRecordKey(.trip, $0)] } ?? [] : current.anchorKeys(includingTrip: false)
             guard let next = up.first(where: { state.hasBase(for: $0) || local.record(for: $0) != nil }), next.type != .place else { return false }
-            if !state.hasBase(for: next) || pending.pending(next)?.operation == .delete {
+            if !state.hasBase(for: next) || (pending.pending(next)?.operation == .delete && (!onceSent || maybeSentDeletes.contains(next))) {
                 // Their own photo, which they took out: their words go too.
                 return local.record(for: next) != nil && !sameFileAsTheirs.contains(next)
             }

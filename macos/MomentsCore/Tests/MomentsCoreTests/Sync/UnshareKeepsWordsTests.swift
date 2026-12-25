@@ -227,6 +227,7 @@ final class UnshareKeepsWordsTests: XCTestCase {
         sync(hisMac, herMac, phone, times: 4)
         for device in [hisMac, phone] {
             XCTAssertFalse(device.has(.mediaItem, "m1"))
+            XCTAssertFalse(device.has(.memory, "w"))
             // The app takes the rest off the device it is deleted on.
             if device.kind == .phone {
                 XCTAssertEqual(Self.onHisSide.filter { $0.type != .collectionMemory && device.local.record(for: $0) != nil }, [])
@@ -341,9 +342,49 @@ final class UnshareKeepsWordsTests: XCTestCase {
         hisMac.sharedTrips = ["t1", "t2"]
         sync(hisMac, times: 1)
         XCTAssertTrue(inZone(SyncRecordKey(.mediaItem, "m1")))
+        // The app reads the zone twice: the same copies come once more.
+        for key in Self.onHisSide {
+            let name = SyncRecordName.make(type: key.type, id: key.id)
+            let row = try XCTUnwrap(sharedZone.record(type: key.type, recordName: name))
+            hisMac.shared.coordinator.fetched(row, recordName: name, systemFields: nil)
+        }
         herMac.shared.driver.send()
         sync(hisMac, herMac)
         XCTAssertEqual(missing(on: hisMac), [])
+    }
+
+    /// The photo's removal reached the zone, its answer did not, and the trip
+    /// is shared again. If the removal never went out, she knows nothing of
+    /// it, and what she then deletes is deleted by hand.
+    func testSharedAgainBeforeTheRemovalWasAnswered() throws {
+        for wentOut in [true, false] {
+            setUp()
+            let hisMac = try his(.mac, Self.hisLibrary), herMac = try her(.mac)
+            sharedWithHerWords(herMac, hisMac)
+            hisMac.sharedTrips = ["t2"]
+            hisMac.syncSharedZone(sending: false)
+            if wentOut {
+                for case .delete(let type, let name, _) in hisMac.shared.coordinator.outgoingBatch(now: Date()) {
+                    XCTAssertTrue(sharedZone.delete(type, recordName: name))
+                }
+                XCTAssertFalse(inZone(SyncRecordKey(.mediaItem, "m1")))
+                herMac.fetch(herMac.shared)
+                herMac.syncSharedZone(sending: false)
+            }
+            hisMac.sharedTrips = ["t1", "t2"]
+            hisMac.syncSharedZone(sending: false)
+            sync(hisMac, times: 2)
+            XCTAssertTrue(inZone(SyncRecordKey(.mediaItem, "m1")))
+            if !wentOut { herMac.local.applyDeletion(SyncRecordKey(.memory, "w")) }
+            if wentOut { herMac.shared.driver.send() }
+            sync(herMac, hisMac)
+            if wentOut {
+                XCTAssertFalse(inZone(SyncRecordKey(.memory, "w")))
+                XCTAssertEqual(missing(on: hisMac), [])
+            } else {
+                XCTAssertFalse(hisMac.has(.memory, "w"))
+            }
+        }
     }
 
     // MARK: The other way round
