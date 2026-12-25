@@ -20,18 +20,23 @@ public final class PlaceBoard: @unchecked Sendable {
 
     public init() {}
 
-    /// Joins one zone to the other one through this board.
-    public func attach(_ coordinator: SyncCoordinator) {
+    /// Joins one zone to the other one through this board. With `guests`, for
+    /// a guest zone and an own zone whose `moments-shared` is not on this
+    /// board: the guest zone asks the own zone, and nothing here ever stands
+    /// for `moments-shared`, or its photos would seem to have left it.
+    public func attach(_ coordinator: SyncCoordinator, guests: Bool = false) {
         let space = coordinator.space
         guard space == .shared || space == .own, coordinator.placeBoard !== self else { return }
         coordinator.placeBoard = self
-        coordinator.state.onBaseChanged = { [weak self] key, record in self?.note(record, for: key, in: space) }
-        var known: [SyncRecordKey: SyncRecord] = [:]
-        coordinator.state.forEachBase { known[$0.key] = Self.short($0) }
-        let filled = known
-        lock.withLock { versions[space] = filled }
+        if space == .own || !guests {
+            coordinator.state.onBaseChanged = { [weak self] key, record in self?.note(record, for: key, in: space) }
+            var known: [SyncRecordKey: SyncRecord] = [:]
+            coordinator.state.forEachBase { known[$0.key] = Self.short($0) }
+            let filled = known
+            lock.withLock { versions[space] = filled }
+        }
         if space == .own {
-            coordinator.sharedZoneVersion = { [weak self] in self?.version(of: $0, in: .shared) }
+            if !guests { coordinator.sharedZoneVersion = { [weak self] in self?.version(of: $0, in: .shared) } }
             noteUnread(coordinator.unreadPhotos)
         } else {
             coordinator.ownZone = .init(
