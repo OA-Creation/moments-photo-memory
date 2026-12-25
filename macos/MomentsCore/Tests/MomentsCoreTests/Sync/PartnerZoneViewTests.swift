@@ -40,6 +40,7 @@ final class PartnerZoneViewTests: XCTestCase {
     private final class Owner {
         let library: InMemorySyncLocalStore, folder = SyncFixtures.temporaryFolder()
         let server = InMemorySyncServer()
+        var trips: Set<String> = ["t"]
         private(set) var view: PartnerZoneView!
         private(set) var driver: InMemorySyncDriver!
 
@@ -65,7 +66,7 @@ final class PartnerZoneViewTests: XCTestCase {
         func pass() {
             driver.fetch()
             let seen = view.visible(library.records.values.sorted { $0.key < $1.key })
-            driver.coordinator.reconcileSharedSnapshot(seen, keys: SharingScopeResolver.includedKeys(scope: .selectedTrips(["t"]), records: seen), memoryChanges: nil)
+            driver.coordinator.reconcileSharedSnapshot(seen, keys: SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: seen), memoryChanges: nil)
             driver.send()
         }
 
@@ -145,10 +146,15 @@ final class PartnerZoneViewTests: XCTestCase {
         let theirs = owned(F.media("p", trip: "t"), "ownerAccountID", by: F.partnerAccount)
         let owner = try Owner([F.trip("t"), F.trip("s"), owned(F.media("p", trip: "s"), "ownerAccountID", by: guest)], known)
         owner.save(theirs)
+        owner.trips = ["t", "s"]
         for _ in 0..<2 { owner.pass() }
         try owner.start(KnownGuests(ledgers: [], ownZone: .notRead, isFlagOn: true))
         let coordinator = owner.driver.coordinator, library = owner.library.records, rows = Array(library.values)
-        owner.pass()
+        // With both chapters shared, with one, and with none.
+        for trips in [["t", "s"], ["t"], []] {
+            owner.trips = Set(trips)
+            owner.pass()
+        }
         coordinator.updateSharedKeys(Set(library.keys))
         coordinator.reconcile(localRecords: rows)
         coordinator.localRecordChanged(photo)
@@ -160,6 +166,7 @@ final class PartnerZoneViewTests: XCTestCase {
         XCTAssertEqual(owner.library.records, library)
         XCTAssertTrue(coordinator.state.hasBase(for: photo))
         owner.view.guests = known
+        owner.trips = ["t", "s"]
         for _ in 0..<2 { owner.pass() }
         XCTAssertEqual(owner.library.records, library)
         XCTAssertEqual(owner.server.records(of: .mediaItem).map { $0.string("tripID") }, ["t"])
