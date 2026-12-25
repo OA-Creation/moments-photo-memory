@@ -277,6 +277,51 @@ final class RecentLocalPhotoDeckTests: XCTestCase {
         XCTAssertEqual(deck.initialDraft(for: photo, actions: session.actions), "Graduated straight into the chapter.")
     }
 
+    /// Someone pauses under a photo that is already in the library, and types on
+    /// while its cloud identifier is still being looked up. The page must not
+    /// switch to the library photo with the words of the pause: the newer
+    /// letters are only in the text field.
+    func testTypingOnDuringTheLookupDoesNotSwitchToTheOlderWords() async throws {
+        let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters, startsStore: true)
+        await waitForShelf(session)
+        let firstCard: ChapterCard = try XCTUnwrap(session.shelf.cards.first)
+        let mediaID: String = try XCTUnwrap(
+            firstCard.coverPhotoIDs.first ?? session.shelf.chapter(id: firstCard.id)?.orderedItems.first?.id
+        )
+        let context = session.container.mainContext
+        let item: MediaItem = try XCTUnwrap(
+            try context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mediaID })).first
+        )
+        item.photosCloudIdentifier = "cloud-typing-1"
+        try context.save()
+        let wordsBefore: String? = item.ownMemory?.text
+
+        let day = Date(timeIntervalSince1970: 1_764_750_000)
+        let controller = RecentPhotosController(provider: MockCloudDraftPhotosProvider(
+            assets: [RecentSystemAsset(localIdentifier: "loc-typing-1", cloudIdentifier: nil, creationDate: day)],
+            asyncCloudMap: ["loc-typing-1": "cloud-typing-1"],
+            lookupDelayNanoseconds: 50_000_000
+        ))
+        await controller.prepareIfNeeded()
+        let store = RecentDayMemoryStore(persistsIn: nil)
+        let photo = RecentLocalPhoto(id: "loc-typing-1", localAssetID: "loc-typing-1", libraryPhotoID: nil, date: day)
+        let deck = PhoneRecentPhotoDeck(
+            photos: [photo], photosController: controller, dayMemoryStore: store, actions: session.actions
+        )
+
+        deck.saveDraft("Down by the", for: photo)
+        deck.typingContinued(for: photo)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertNil(deck.libraryPhotoID(for: photo.id, in: session.shelf), "the page switched under newer letters")
+        XCTAssertEqual(item.ownMemory?.text, wordsBefore)
+        XCTAssertEqual(store.localPhotoMemory(for: photo.id), "Down by the", "the words of the pause stay on the phone")
+
+        deck.saveDraft("Down by the sea", for: photo)
+        await deck.waitForPendingLookups()
+        XCTAssertEqual(item.ownMemory?.text, "Down by the sea")
+        XCTAssertNotNil(deck.libraryPhotoID(for: photo.id, in: session.shelf))
+    }
+
     /// Must-Fix #2: full-screen local paging images (> 600 px) use a dedicated
     /// bounded 48 MB cache, never thrashing the 16 MB grid thumbnail cache,
     /// prepare off-main for display, coalesce concurrent loads, and evict on

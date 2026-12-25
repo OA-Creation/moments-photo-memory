@@ -159,6 +159,14 @@ final class PhoneRecentPhotoDeck {
         pendingCloudLookupTasks[photoID] = task
     }
 
+    /// Newer letters are in the box than the running lookup would save. Were it
+    /// to finish now, the page would switch to the library photo with the older
+    /// words and drop these letters. The next pause, or leaving, saves them all
+    /// and looks again; `dayMemoryStore` keeps the older words until then.
+    func typingContinued(for photo: RecentLocalPhoto) {
+        pendingCloudLookupTasks.removeValue(forKey: photo.id)?.cancel()
+    }
+
     private func handleSaveOutcome(_ outcome: RecentDraftSaveOutcome, for photo: RecentLocalPhoto) {
         if case .attachedToMediaItem(let mediaID) = outcome {
             attachedLibraryIDByPhotoID[photo.id] = mediaID
