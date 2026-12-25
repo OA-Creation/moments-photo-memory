@@ -136,7 +136,48 @@ final class JoinedPersonMatchTests: XCTestCase {
         XCTAssertEqual(answer(link: "max", face: face(["lin": 1]), matches: matches), .known(personID: nil))
     }
 
+    func testAQuestionClosedWithoutAnAnswerIsNoChoiceAndDoesNotComeBack() {
+        var matches = JoinedPersonMatches()
+        matches.markAsked("new")
+        XCTAssertNil(matches.personID(for: "new"))
+        XCTAssertEqual(answer(name: "Somebody", matches: matches), .unanswered)
+        // A later picture or name may still match by itself, and a choice by hand works.
+        XCTAssertEqual(answer(name: "Anna", matches: matches), .matched(personID: "anna", because: .name))
+        XCTAssertTrue(matches.note("anna", for: "new", at: SyncFixtures.t0))
+        // The other device, where nobody was asked, does not ask either.
+        var other = JoinedPersonMatches()
+        other.note("max", for: "new", at: SyncFixtures.at(5))
+        let both = JoinedPersonMatches.merge(matches, other)
+        XCTAssertEqual(both, .merge(other, matches))
+        XCTAssertEqual(both.personID(for: "new"), "max")
+        XCTAssertEqual(answer(extra: [Candidate(id: "x", name: "X")], matches: .merge(other, matches)), .known(personID: "max"))
+        XCTAssertEqual(both.choices["new"]?.wasAsked, true)
+    }
+
     // MARK: Between one's own devices
+
+    func testWhenSharingEndsTheMatchGoesOnEveryDevice() {
+        for person in ["anna", nil] {
+            var mac = JoinedPersonMatches()
+            mac.markAsked("new")
+            mac.choose(person, for: "new", at: SyncFixtures.at(900))
+            let offline = mac
+            mac.end("new")
+            let once = mac
+            mac.end("new")
+            XCTAssertEqual(mac, once)
+            for merged in [JoinedPersonMatches.merge(mac, offline), .merge(offline, mac)] {
+                XCTAssertNil(merged.personID(for: "new"))
+                guard case .ask = answer(matches: merged) else { return XCTFail("asked anew") }
+                // Joined again: matched anew, and the old choice stays gone.
+                var again = merged
+                XCTAssertTrue(again.note("max", for: "new", at: SyncFixtures.at(1)))
+                XCTAssertEqual(JoinedPersonMatches.merge(again, offline).personID(for: "new"), "max")
+                XCTAssertEqual(JoinedPersonMatches.merge(offline, again).personID(for: "new"), "max")
+                XCTAssertEqual(JoinedPersonMatches.merge(again, mac).personID(for: "new"), "max")
+            }
+        }
+    }
 
     func testAChoiceByHandWinsOnEveryDeviceInAnyOrder() {
         var hand = JoinedPersonMatches(), automatic = JoinedPersonMatches(), later = JoinedPersonMatches()
@@ -208,7 +249,7 @@ final class JoinedPersonMatchTests: XCTestCase {
         var random = SeededGenerator(seed: 20_261_225)
         for run in 0..<200 {
             var devices = Array(repeating: JoinedPersonMatches(), count: 3)
-            var byHand = Set<String>()
+            var byHand = Set<String>(), ended = Set<String>()
             for _ in 0..<30 {
                 let device = Int.random(in: 0..<3, using: &random), account = ["a", "b", "c"].randomElement(using: &random)!
                 let person = people.randomElement(using: &random)!.id, date = SyncFixtures.at(Double(Int.random(in: 0..<20, using: &random)))
@@ -216,14 +257,18 @@ final class JoinedPersonMatchTests: XCTestCase {
                 case 0:
                     devices[device].choose(Bool.random(using: &random) ? person : nil, for: account, at: date)
                     byHand.insert(account)
-                case 1, 2, 3: devices[device].note(person, for: account, at: date)
+                case 1:
+                    devices[device].markAsked(account)
+                    if Int.random(in: 0..<6, using: &random) == 0 { devices[device].end(account); ended.insert(account) }
+                case 2, 3: devices[device].note(person, for: account, at: date)
                 default: devices[device] = .merge(devices[device], devices[Int.random(in: 0..<3, using: &random)])
                 }
             }
             let ends = [[0, 1, 2], [2, 1, 0], [1, 2, 0, 1]].map { $0.reduce(JoinedPersonMatches()) { .merge($0, devices[$1]) } }
             XCTAssertEqual(ends[0], ends[1], "run \(run)")
             XCTAssertEqual(ends[0], ends[2], "run \(run)")
-            XCTAssertEqual(Set(ends[0].choices.filter { $0.value.byHand }.keys), byHand, "run \(run)")
+            // Where sharing never ended, a choice by hand is still there.
+            XCTAssertEqual(Set(ends[0].choices.filter { $0.value.byHand }.keys).subtracting(ended), byHand.subtracting(ended), "run \(run)")
             XCTAssertEqual(JoinedPersonMatches(encoded: ends[0].encoded()), ends[0])
         }
         XCTAssertNil(JoinedPersonMatches(encoded: "{"))

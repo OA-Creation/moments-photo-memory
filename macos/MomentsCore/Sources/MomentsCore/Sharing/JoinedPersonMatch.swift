@@ -9,15 +9,23 @@ public struct JoinedPersonMatches: Codable, Equatable, Sendable {
     static let recordID = "moments.decision:" + decisionKey
 
     struct Choice: Codable, Equatable, Sendable {
-        /// Nil: none of one's own people.
+        /// Nil by hand: none of one's own people. Nil otherwise: no match.
         var personID: String?
-        var byHand: Bool
-        var atMilliseconds: Int64
+        var byHand = false
+        var atMilliseconds: Int64 = 0
+        /// The question was shown. Closing it is no choice, but it does not
+        /// come back by itself.
+        var wasAsked = false
+        /// How often sharing with this account ended. What a device still
+        /// knows from before an end counts no more.
+        var ends = 0
 
         /// By hand beats automatic, then the later one. The IDs decide a tie,
         /// so that every device takes the same one.
         func wins(over other: Choice) -> Bool {
+            if ends != other.ends { return ends > other.ends }
             if byHand != other.byHand { return byHand }
+            if (personID == nil) != (other.personID == nil), !byHand { return personID != nil }
             if atMilliseconds != other.atMilliseconds { return atMilliseconds > other.atMilliseconds }
             return (personID ?? "") > (other.personID ?? "")
         }
@@ -28,12 +36,12 @@ public struct JoinedPersonMatches: Codable, Equatable, Sendable {
 
     public init() {}
 
-    /// A choice by hand, for good: only a later one by hand replaces it, also
-    /// when this device's clock is behind the one that made the last choice.
+    /// A choice by hand: until sharing ends, only a later one by hand replaces
+    /// it, also when this device's clock is behind the last choice's.
     public mutating func choose(_ personID: String?, for account: String, at date: Date) {
         guard !account.isEmpty, personID != "" else { return }
         let last = choices[account].flatMap { $0.byHand ? $0 : nil }
-        choices[account] = Choice(personID: personID, byHand: true, atMilliseconds: Self.time(date, after: [last].compactMap { $0 }))
+        set(personID, byHand: true, at: Self.time(date, after: [last].compactMap { $0 }), for: account)
     }
 
     /// Notes an automatic match, later than what it replaces. False, and
@@ -42,8 +50,29 @@ public struct JoinedPersonMatches: Codable, Equatable, Sendable {
     public mutating func note(_ personID: String, for account: String, at date: Date) -> Bool {
         guard !account.isEmpty, !personID.isEmpty, choices[account]?.byHand != true else { return false }
         let replaced = choices.filter { $0.key == account || (!$0.value.byHand && $0.value.personID == personID) }.values
-        choices[account] = Choice(personID: personID, byHand: false, atMilliseconds: Self.time(date, after: Array(replaced)))
+        set(personID, byHand: false, at: Self.time(date, after: Array(replaced)), for: account)
         return true
+    }
+
+    private mutating func set(_ personID: String?, byHand: Bool, at time: Int64, for account: String) {
+        var choice = choices[account] ?? Choice()
+        (choice.personID, choice.byHand, choice.atMilliseconds) = (personID, byHand, time)
+        choices[account] = choice
+    }
+
+    /// The question about this account was shown.
+    public mutating func markAsked(_ account: String) {
+        guard !account.isEmpty else { return }
+        choices[account, default: Choice()].wasAsked = true
+    }
+
+    /// Sharing with this account ended: its match goes on every device,
+    /// "none of mine" and the question too. Who joins again starts anew.
+    public mutating func end(_ account: String) {
+        guard !account.isEmpty else { return }
+        let ends = choices[account]?.ends ?? 0
+        if ends > 0, choices[account] == Choice(ends: ends) { return }
+        choices[account] = Choice(ends: ends + 1)
     }
 
     /// The person this account is matched to. Two devices may have matched two
@@ -52,7 +81,7 @@ public struct JoinedPersonMatches: Codable, Equatable, Sendable {
     public func personID(for account: String) -> String? { standing(account)?.personID }
 
     func standing(_ account: String) -> Choice? {
-        guard let mine = choices[account] else { return nil }
+        guard let mine = choices[account], mine.byHand || mine.personID != nil else { return nil }
         guard !mine.byHand, let person = mine.personID else { return mine }
         let isBeaten = choices.contains { other, choice in
             guard other != account, choice.personID == person else { return false }
@@ -66,7 +95,11 @@ public struct JoinedPersonMatches: Codable, Equatable, Sendable {
     /// they meet.
     public static func merge(_ a: JoinedPersonMatches, _ b: JoinedPersonMatches) -> JoinedPersonMatches {
         var merged = a
-        merged.choices.merge(b.choices) { $1.wins(over: $0) ? $1 : $0 }
+        merged.choices.merge(b.choices) { one, two in
+            var winner = two.wins(over: one) ? two : one
+            if one.ends == two.ends { winner.wasAsked = one.wasAsked || two.wasAsked }
+            return winner
+        }
         return merged
     }
 
@@ -114,6 +147,8 @@ public enum JoinedPersonAnswer: Equatable, Sendable {
     /// Ask once. At most three people, the likeliest first; `mostSimilar` is
     /// the one whose face is nearest, when there was a picture to compare.
     case ask(people: [String], mostSimilar: String?)
+    /// Nobody fits, and the question was shown before: it is not shown again.
+    case unanswered
 
     /// - Parameters:
     ///   - partnerAccount: who shares `moments-shared`: they are the person marked 恋人.
@@ -197,6 +232,10 @@ public enum JoinedPersonAnswer: Equatable, Sendable {
             }
         }
 
+        if matches.choices[account]?.wasAsked == true {
+            self = .unanswered
+            return
+        }
         let similar = ranked.map(\.id).filter(freeIDs.contains)
         var listed = Set<String>()
         let order = (similar.prefix(1) + named + similar + free.map(\.id)).filter { freeIDs.contains($0) && listed.insert($0).inserted }
