@@ -82,6 +82,9 @@ final class SharePeopleUITests: PhoneUITestCase {
         expect("sharePeople.page", "Settings › Sharing does not list people")
         let withdraw: XCUIElement = expect("sharePeople.withdraw.guest.waiting", "the open link is missing")
         withdraw.tap()
+        let confirm: XCUIElement = app.buttons["撤回邀请"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: timeout), "a link must not be withdrawn before asking")
+        confirm.tap()
         XCTAssertTrue(withdraw.waitForNonExistence(timeout: timeout), "the link is still there")
 
         expect("sharePeople.person.guest.mum", "the guest is missing").tap()

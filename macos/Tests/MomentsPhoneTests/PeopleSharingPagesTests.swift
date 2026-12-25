@@ -65,7 +65,7 @@ final class PeopleSharingPagesTests: XCTestCase {
 
     func testASecondTapOnAFaceHandsOutTheSameLink() async {
         let sharing = FakePeopleSharing()
-        let steps = PeopleSharingSteps()
+        let steps = PeopleSharingSteps(links: LinksMade())
         let step = PeopleSharingSteps.Step.link(tripIDs: ["a"], localPersonID: "zhe")
         await steps.run(step, with: sharing)
         let link: SharingLink? = steps.link
@@ -86,9 +86,62 @@ final class PeopleSharingPagesTests: XCTestCase {
         XCTAssertEqual(sharing.people.count, 3)
     }
 
+    func testThePageOpenedAgainStillHasTheLink() async {
+        let sharing = FakePeopleSharing(), links = LinksMade()
+        let step = PeopleSharingSteps.Step.link(tripIDs: ["a"], localPersonID: "zhe")
+        await PeopleSharingSteps(links: links).run(step, with: sharing)
+        await PeopleSharingSteps(links: links).run(step, with: sharing)
+        XCTAssertEqual(sharing.people.count, 1)
+    }
+
+    func testALinkStillBeingMadeIsNotMadeTwiceAndBlocksNoTakingBack() async {
+        let sharing = RefusingPeopleSharing(person(.guest("a"), trips: ["a"])), links = LinksMade()
+        let step = PeopleSharingSteps.Step.link(tripIDs: ["a"], localPersonID: "zhe")
+        let page = PeopleSharingSteps(links: links), again = PeopleSharingSteps(links: links)
+        let first = Task { await page.run(step, with: sharing) }
+        while sharing.answers.isEmpty { await Task.yield() }
+        let second = Task { await again.run(step, with: sharing) }
+        while !again.isBusy { await Task.yield() }
+        let taken: Bool = await page.run(.chapters(["a"], shared: false, with: [.guest("a")]), with: sharing)
+        XCTAssertTrue(taken)
+        XCTAssertEqual(sharing.people.first?.tripIDs, [])
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(sharing.answers.count, 1, "one link for one face")
+        sharing.answers.forEach { (answer: CheckedContinuation<Void, Never>) in answer.resume() }
+        _ = await first.value
+        _ = await second.value
+        XCTAssertNotNil(page.link)
+        XCTAssertEqual(page.link, again.link)
+    }
+
+    func testAChapterThatCouldNotBeTakenBackSaysSoAndCanBeTriedAgain() async {
+        let sharing = RefusingPeopleSharing(person(.guest("a"), trips: ["a"]))
+        let steps = PeopleSharingSteps(links: LinksMade())
+        let step = PeopleSharingSteps.Step.chapters(["a"], shared: false, with: [.guest("a"), .guest("gone")])
+        sharing.refusal = .notReady
+        let done: Bool = await steps.run(step, with: sharing)
+        XCTAssertFalse(done)
+        XCTAssertNotNil(steps.problem)
+        XCTAssertEqual(steps.failed, step)
+        sharing.refusal = nil
+        await steps.tryAgain(with: sharing)
+        XCTAssertEqual(sharing.people.first?.tripIDs, [])
+        XCTAssertNil(steps.problem, "somebody who left meanwhile needs no message")
+    }
+
+    func testNobodyToChooseMeansNoPageToChoose() {
+        let sharing = FakePeopleSharing(people: [SharedPerson(id: .host("a"), state: .joined, isMine: false), person(.guest("b"), .waiting)])
+        XCTAssertTrue(PeopleSharingText.canChoosePeople(sharing))
+        sharing.canInvite = false
+        XCTAssertTrue(PeopleSharingText.showsPeople(sharing))
+        XCTAssertFalse(PeopleSharingText.canChoosePeople(sharing))
+        sharing.people.append(person(.guest("c")))
+        XCTAssertTrue(PeopleSharingText.canChoosePeople(sharing))
+    }
+
     func testOfflineKeepsTheStepAndTryingAgainDoesIt() async {
         let sharing = FakePeopleSharing(people: [person(.guest("a"))])
-        let steps = PeopleSharingSteps()
+        let steps = PeopleSharingSteps(links: LinksMade())
         sharing.problem = .offline
         let done: Bool = await steps.run(.link(tripIDs: ["a"], localPersonID: nil), with: sharing)
         XCTAssertFalse(done)
@@ -109,7 +162,7 @@ final class PeopleSharingPagesTests: XCTestCase {
     func testLeavingCanSendFirstAndSaysWhatStayed() async {
         let sharing = FakePeopleSharing(people: [SharedPerson(id: .host("a"), state: .joined, isMine: false)])
         sharing.unsent = 2
-        let steps = PeopleSharingSteps()
+        let steps = PeopleSharingSteps(links: LinksMade())
         await steps.run(.leave(.host("a"), sendingFirst: true), with: sharing)
         XCTAssertEqual(steps.problem, "2 changes haven't been sent yet")
         XCTAssertEqual(sharing.people.count, 1)
@@ -118,10 +171,42 @@ final class PeopleSharingPagesTests: XCTestCase {
     }
 
     func testAChangeMeanwhileSaysNothing() async {
-        let steps = PeopleSharingSteps()
+        let steps = PeopleSharingSteps(links: LinksMade())
         let done: Bool = await steps.run(.withdraw(.guest("gone")), with: FakePeopleSharing())
         XCTAssertFalse(done)
         XCTAssertNil(steps.problem)
         XCTAssertNil(steps.failed)
     }
+}
+
+/// Refuses to change who has a chapter, as when the ledger cannot be written,
+/// and keeps a link waiting until the test answers.
+@MainActor
+private final class RefusingPeopleSharing: PeopleSharing {
+    var people: [SharedPerson]
+    var refusal: PeopleSharingProblem?
+    let canInvite = true
+    let invitation: OpenedInvitation? = nil
+
+    init(_ person: SharedPerson) { people = [person] }
+
+    func setTrip(_ tripID: String, shared: Bool, with person: SharedPerson.ID) throws {
+        if let refusal { throw refusal }
+        guard let index = people.firstIndex(where: { (other: SharedPerson) -> Bool in other.id == person }) else { throw PeopleSharingProblem.changed }
+        if shared { people[index].tripIDs.insert(tripID) } else { people[index].tripIDs.remove(tripID) }
+    }
+    /// Links that wait for iCloud.
+    var answers: [CheckedContinuation<Void, Never>] = []
+    func makeLink(tripIDs: Set<String>) async throws -> SharingLink {
+        await withCheckedContinuation { (answer: CheckedContinuation<Void, Never>) in answers.append(answer) }
+        return SharingLink(person: .guest("new"), url: URL(fileURLWithPath: "/new"))
+    }
+    func linkAgain(for person: SharedPerson.ID) async throws -> SharingLink { throw PeopleSharingProblem.unavailable }
+    func join(_ invitation: OpenedInvitation) async throws { throw PeopleSharingProblem.unavailable }
+    func dismissInvitation() {}
+    func withdraw(_ person: SharedPerson.ID) async throws { throw PeopleSharingProblem.unavailable }
+    func stop(with person: SharedPerson.ID) async throws { throw PeopleSharingProblem.unavailable }
+    func unsentChanges(for person: SharedPerson.ID) async -> Int { 0 }
+    func leave(_ person: SharedPerson.ID, sendingFirst: Bool) async throws { throw PeopleSharingProblem.unavailable }
+    func newLink(for person: SharedPerson.ID) async throws -> SharingLink { throw PeopleSharingProblem.unavailable }
 }
