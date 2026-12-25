@@ -8,7 +8,7 @@ import Observation
 /// Playback state for chapter slideshow background music.
 /// Download or decode failures transition quietly to `.silent` with no error UI.
 enum SlideshowAudioState: Equatable, Sendable {
-    case idle, loading(SlideshowTrack), playing(SlideshowTrack), paused(SlideshowTrack), pending(SlideshowTrack), silent
+    case idle, loading(SlideshowPick), playing(SlideshowPick), paused(SlideshowPick), pending(SlideshowPick), silent
 }
 
 /// Distinguishes transient audio-session failures from genuinely corrupt cached audio files.
@@ -128,20 +128,36 @@ final class AVFoundationSlideshowAudioBackend: SlideshowAudioBackend {
 @MainActor
 @Observable
 final class SlideshowAudioPlayer {
-    private(set) var selectedTrack: SlideshowTrack
+    private(set) var selected: SlideshowPick
     private(set) var isMuted: Bool
     private(set) var state: SlideshowAudioState = .idle
     let cacheDirectory: URL
+    /// The person's own songs; nil in tests that do not need them.
+    let songs: SlideshowSongStore?
 
     @ObservationIgnored private let session: URLSession
     @ObservationIgnored private let backend: any SlideshowAudioBackend
     @ObservationIgnored private let fileManager: FileManager
     @ObservationIgnored private let allowNetworkDownload: Bool
     @ObservationIgnored private let expectedSHA256: @Sendable (SlideshowMusicAsset) -> String
+    /// Where the last pick is remembered on this device; nil remembers nothing.
+    @ObservationIgnored private let picks: UserDefaults?
+    @ObservationIgnored private let defaultTrack: SlideshowTrack
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var generation: Int = 0
     // The slideshow can pause even when audio is muted, idle or unavailable.
     @ObservationIgnored private var slideshowPaused = false
+
+    nonisolated static let pickKey = "moments.slideshow.music"
+
+    /// The player of the apps' slideshows. UI tests start from the default
+    /// track every time, so one test's pick never reaches the next.
+    static func live(isMacPlatform: Bool = defaultIsMacPlatform) -> SlideshowAudioPlayer {
+        let isTest: Bool = isTestEnvironment()
+        // A demo launch is no test process, so its store would be the real one.
+        let songs: SlideshowSongStore? = isTest && !TestDataIsolationGuard.isTestProcess ? nil : .shared
+        return SlideshowAudioPlayer(isMacPlatform: isMacPlatform, songs: songs, picks: isTest ? nil : .standard)
+    }
 
     private nonisolated static let defaultSession = makePrivacySafeSession()
 
@@ -204,9 +220,14 @@ final class SlideshowAudioPlayer {
         backend: (any SlideshowAudioBackend)? = nil,
         fileManager: FileManager = .default,
         allowNetworkDownload: Bool? = nil,
-        expectedSHA256: @escaping @Sendable (SlideshowMusicAsset) -> String = { $0.sha256 }
+        expectedSHA256: @escaping @Sendable (SlideshowMusicAsset) -> String = { $0.sha256 },
+        songs: SlideshowSongStore? = nil,
+        picks: UserDefaults? = nil
     ) {
-        self.selectedTrack = defaultTrack
+        self.songs = songs
+        self.picks = picks
+        self.defaultTrack = defaultTrack
+        self.selected = .starting(stored: picks?.string(forKey: Self.pickKey), songs: songs?.songs ?? [], defaultTrack: defaultTrack)
         self.isMuted = Self.defaultIsMuted(isMac: isMacPlatform)
         self.cacheDirectory = cacheDirectory
         self.session = session ?? Self.defaultSession
@@ -222,6 +243,18 @@ final class SlideshowAudioPlayer {
         SlideshowMusicCatalog.asset(for: track).map { cacheDirectory.appendingPathComponent($0.fileName, isDirectory: false) }
     }
 
+    /// The app track that is picked; nil while one of the person's songs is.
+    var selectedTrack: SlideshowTrack? {
+        if case .track(let track) = selected { return track }
+        return nil
+    }
+
+    /// The person's song that is picked, if one is.
+    var selectedSong: SlideshowSong? {
+        guard case .song(let id) = selected else { return nil }
+        return songs?.songs.first { $0.id == id }
+    }
+
     func isCached(_ track: SlideshowTrack) -> Bool {
         guard let url = cachedFileURL(for: track),
               let size = (try? fileManager.attributesOfItem(atPath: url.path))?[.size] as? NSNumber else { return false }
@@ -230,22 +263,43 @@ final class SlideshowAudioPlayer {
 
     func start(track: SlideshowTrack? = nil) {
         slideshowPaused = false
-        if let track { selectedTrack = track }
-        if isMuted || selectedTrack.isSilent {
+        if let track { selected = .track(track) }
+        if isMuted || selected.isSilent {
             stopPlayback(transitionTo: .silent, fadeOut: SlideshowMusicCatalog.fadeOutDuration)
             return
         }
-        loadAndPlay(selectedTrack)
+        loadAndPlay(selected)
     }
 
     func selectTrack(_ track: SlideshowTrack) {
-        selectedTrack = track
+        selected = .track(track)
         if track.isSilent {
             isMuted = true
             stopPlayback(transitionTo: .silent, fadeOut: SlideshowMusicCatalog.fadeOutDuration)
             return
         }
+        remember(selected)
         setMuted(false)
+    }
+
+    func selectSong(_ id: String) {
+        selected = .song(id: id)
+        remember(selected)
+        setMuted(false)
+    }
+
+    /// Keeps the pick for the next slideshow without playing it now.
+    func remember(_ pick: SlideshowPick) { picks?.set(pick.stored, forKey: Self.pickKey) }
+
+    /// The stored form of the pick the next slideshow starts with.
+    var rememberedPick: String? { picks?.string(forKey: Self.pickKey) }
+
+    /// The song that was playing is gone: back to the default track.
+    func songWasRemoved(_ id: String) {
+        guard selected == .song(id: id) else { return }
+        picks?.removeObject(forKey: Self.pickKey)
+        selected = .track(defaultTrack)
+        if !isMuted { setMuted(false) }
     }
 
     func setMuted(_ muted: Bool) {
@@ -254,11 +308,13 @@ final class SlideshowAudioPlayer {
             stopPlayback(transitionTo: .silent, fadeOut: SlideshowMusicCatalog.fadeOutDuration)
             return
         }
-        if selectedTrack.isSilent { selectedTrack = SlideshowMusicCatalog.defaultTrack }
+        if selected.isSilent {
+            selected = .starting(stored: picks?.string(forKey: Self.pickKey), songs: songs?.songs ?? [], defaultTrack: defaultTrack)
+        }
         if slideshowPaused {
-            if state != .paused(selectedTrack) { state = .pending(selectedTrack) }
+            if state != .paused(selected) { state = .pending(selected) }
         } else {
-            loadAndPlay(selectedTrack)
+            loadAndPlay(selected)
         }
     }
 
@@ -266,26 +322,26 @@ final class SlideshowAudioPlayer {
 
     func pause() {
         slideshowPaused = true
-        if case .playing(let track) = state {
+        if case .playing(let pick) = state {
             backend.pause()
-            state = .paused(track)
-        } else if case .loading(let track) = state {
-            stopPlayback(transitionTo: .paused(track), fadeOut: 0)
+            state = .paused(pick)
+        } else if case .loading(let pick) = state {
+            stopPlayback(transitionTo: .paused(pick), fadeOut: 0)
         }
     }
 
     func resume() {
         guard slideshowPaused else { return }
         slideshowPaused = false
-        guard !isMuted, !selectedTrack.isSilent else { return }
+        guard !isMuted, !selected.isSilent else { return }
         switch state {
-        case .pending(let track):
-            loadAndPlay(track)
-        case .paused(let track):
-            if isCached(track), backend.resume(volume: SlideshowMusicCatalog.defaultVolume, fadeIn: SlideshowMusicCatalog.fadeInDuration) {
-                state = .playing(track)
+        case .pending(let pick):
+            loadAndPlay(pick)
+        case .paused(let pick):
+            if isOnDisk(pick), backend.resume(volume: SlideshowMusicCatalog.defaultVolume, fadeIn: SlideshowMusicCatalog.fadeInDuration) {
+                state = .playing(pick)
             } else {
-                loadAndPlay(track)
+                loadAndPlay(pick)
             }
         default:
             break
@@ -310,6 +366,34 @@ final class SlideshowAudioPlayer {
         state = nextState
     }
 
+    private func isOnDisk(_ pick: SlideshowPick) -> Bool {
+        switch pick {
+        case .track(let track): return isCached(track)
+        case .song(let id): return songURL(id) != nil
+        }
+    }
+
+    private func songURL(_ id: String) -> URL? {
+        guard let songs, let song = songs.songs.first(where: { $0.id == id }) else { return nil }
+        let url = songs.fileURL(for: song)
+        return fileManager.fileExists(atPath: url.path) ? url : nil
+    }
+
+    private func loadAndPlay(_ pick: SlideshowPick) {
+        switch pick {
+        case .track(let track):
+            loadAndPlay(track)
+        case .song(let id):
+            cancelLoad()
+            guard let url = songURL(id) else {
+                selected = .track(defaultTrack)
+                loadAndPlay(defaultTrack)
+                return
+            }
+            playLocalFile(url, pick: pick)
+        }
+    }
+
     private func loadAndPlay(_ track: SlideshowTrack) {
         cancelLoad()
         let expectedGeneration = generation
@@ -318,7 +402,7 @@ final class SlideshowAudioPlayer {
             return
         }
         if isCached(track) {
-            playLocalFile(localURL, track: track)
+            playLocalFile(localURL, pick: .track(track))
             return
         }
         backend.stop(fadeOut: SlideshowMusicCatalog.fadeOutDuration)
@@ -327,7 +411,7 @@ final class SlideshowAudioPlayer {
             return
         }
 
-        state = .loading(track)
+        state = .loading(.track(track))
         let requiredHash = expectedSHA256(asset).lowercased()
         let cacheDir = cacheDirectory
         let urlSession = session
@@ -340,8 +424,8 @@ final class SlideshowAudioPlayer {
                     destinationURL: localURL,
                     session: urlSession
                 )
-                guard let self, !Task.isCancelled, self.generation == expectedGeneration, !self.isMuted, self.selectedTrack == track else { return }
-                self.playLocalFile(localURL, track: track)
+                guard let self, !Task.isCancelled, self.generation == expectedGeneration, !self.isMuted, self.selected == .track(track) else { return }
+                self.playLocalFile(localURL, pick: .track(track))
             } catch is CancellationError {
                 return
             } catch {
@@ -353,17 +437,20 @@ final class SlideshowAudioPlayer {
         }
     }
 
-    private func playLocalFile(_ localURL: URL, track: SlideshowTrack) {
+    private func playLocalFile(_ localURL: URL, pick: SlideshowPick) {
         do {
             try backend.playLooping(fileURL: localURL, volume: SlideshowMusicCatalog.defaultVolume, fadeIn: SlideshowMusicCatalog.fadeInDuration)
-            state = .playing(track)
+            state = .playing(pick)
         } catch SlideshowAudioBackendError.audioSessionUnavailable {
             MomentsLog.notice(.app, "slideshow-audio-session-silent-fallback")
             backend.stop(fadeOut: 0)
             state = .silent
         } catch {
-            TestDataIsolationGuard.assertSafeFileURL(localURL, purpose: "SlideshowAudioPlayer")
-            try? fileManager.removeItem(at: localURL)
+            // A damaged download is fetched again; the person's song is never deleted here.
+            if case .track = pick {
+                TestDataIsolationGuard.assertSafeFileURL(localURL, purpose: "SlideshowAudioPlayer")
+                try? fileManager.removeItem(at: localURL)
+            }
             MomentsLog.notice(.app, "slideshow-audio-playback-silent-fallback")
             backend.stop(fadeOut: 0)
             state = .silent
