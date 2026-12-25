@@ -327,4 +327,81 @@ final class UnfinishedWordsTests: XCTestCase {
         XCTAssertFalse(writing.holds(words))
         XCTAssertNil(writing.nextIdleRelease())
     }
+
+    /// An editor must know when the words it finds in the library may be with
+    /// others already.
+    func testTypingSaysWhenASittingStarts() {
+        let start = Date()
+        XCTAssertTrue(writing.typed(in: "box", now: start))
+        XCTAssertFalse(writing.typed(in: "box", now: start.addingTimeInterval(599)))
+        XCTAssertTrue(writing.typed(in: "box", now: start.addingTimeInterval(599 + 600)))
+        XCTAssertFalse(writing.typed(in: "box", now: start.addingTimeInterval(1_200)))
+        writing.leaveAll()
+        XCTAssertTrue(writing.typed(in: "box", now: start.addingTimeInterval(1_201)))
+    }
+
+    func testLeavingABoxAsksForASyncOnlyWhenSomethingWaited() {
+        let list: UnfinishedWords = writing
+        var asked = 0
+        let observer = NotificationCenter.default.addObserver(forName: UnfinishedWords.released, object: nil, queue: nil) { note in
+            if note.object as? UnfinishedWords === list { asked += 1 }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        writing.typed(in: "box")
+        writing.left("box")
+        XCTAssertEqual(asked, 0)
+        writing.willSave([words], in: "box")
+        writing.left("box")
+        writing.left("box")
+        XCTAssertEqual(asked, 1)
+    }
+
+    /// Words that must never go stay, whatever else counts as finished.
+    func testPinnedWordsWaitUntilTheirBoxIsLeft() {
+        writing.willSave([words], in: "box")
+        writing.pin("box")
+        writing.leaveAll()
+        XCTAssertTrue(writing.holds(words, now: Date().addingTimeInterval(86_400)))
+        XCTAssertNil(writing.nextIdleRelease())
+        write(on: hisPhone)
+        hisPhone.phoneWrite(F.memory("m", media: "p", text: "only for a circle", at: 20))
+        settle()
+        XCTAssertEqual(hisPhone.shared.coordinator.savesBeingWritten(), [words])
+        XCTAssertFalse(everyWordInICloud().contains("only for a circle"))
+        XCTAssertTrue(writing.left("box"))
+        XCTAssertFalse(writing.holds(words))
+    }
+
+    /// Words being written are not "waiting to be sent"; anything else is.
+    func testOnlyOtherChangesCountAsWaiting() {
+        let queue: SyncCoordinator = hisPhone.shared.coordinator
+        write(on: hisPhone)
+        XCTAssertFalse(queue.hasChangesToSend())
+        autosave("unfin", at: 20, on: hisPhone)
+        XCTAssertEqual(queue.savesBeingWritten(), [words])
+        XCTAssertFalse(queue.hasChangesToSend())
+        hisPhone.phoneWrite(F.memory("n", media: "q", text: "finished", at: 21))
+        XCTAssertTrue(queue.hasChangesToSend())
+        settle()
+        XCTAssertFalse(queue.hasChangesToSend())
+        writing.leaveAll()
+        XCTAssertTrue(queue.savesBeingWritten().isEmpty)
+        XCTAssertTrue(queue.hasChangesToSend())
+    }
+
+    /// A second window finishes the memory and keeps the first one's half
+    /// sentence as an earlier version: the first box still holds that.
+    func testAnEarlierVersionWaitsForEveryBoxThatWritesTheMemory() {
+        let list = UnfinishedWords()
+        let memory = SyncRecordKey(.memory, "m")
+        let version = SyncRecordKey(.memoryRevision, "v")
+        list.typed(in: "first")
+        list.willSave([memory], in: "first")
+        list.typed(in: "second")
+        list.willKeep(version, of: memory)
+        list.left("second")
+        XCTAssertTrue(list.holds(version))
+        list.left("first")
+        XCTAssertFalse(list.holds(version))
+    }
 }

@@ -836,6 +836,19 @@ final class LibraryViewState {
     /// The grid line whose (invisible) field has the keyboard, for the
     /// moment before its card takes it over.
     var memoryLineFocusedID: String?
+    /// What the grid line's field held back when its card took the focus: the
+    /// person writes on there, so the card's field takes this over.
+    @ObservationIgnored private var handedOver: (itemID: String, box: WritingBox)?
+
+    func handOver(_ box: WritingBox, for itemID: String) {
+        handedOver = (itemID, box)
+    }
+
+    func takeHandedOver(for itemID: String) -> WritingBox? {
+        guard let handedOver, handedOver.itemID == itemID else { return nil }
+        self.handedOver = nil
+        return handedOver.box
+    }
     /// The card a reveal request is waiting for; lazy grids build cards only
     /// near the viewport, so the final scroll happens when this card appears.
     var pendingRevealItemID: String?
