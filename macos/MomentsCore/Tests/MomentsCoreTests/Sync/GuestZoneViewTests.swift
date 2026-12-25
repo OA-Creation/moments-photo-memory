@@ -243,7 +243,7 @@ final class GuestZoneViewTests: XCTestCase {
         photo.set("ownerAccountID", "acct-other")
         state.setBase(photo, recordName: "theirs", systemFields: nil)
         var moved = photo
-        moved.set("tripID", nil)
+        moved.fields["tripID"] = nil
         library.write(moved)
         let view = GuestZoneView(library: library, side: .guest, currentAccountID: "acct-me", otherAccountID: "acct-other")
         view.zoneVersion = { state.base(for: $0) }
