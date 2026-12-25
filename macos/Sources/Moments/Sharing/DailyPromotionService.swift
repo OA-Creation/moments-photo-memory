@@ -248,7 +248,7 @@ enum DailyPromotionService {
 
         var writtenPreviewID: String?
         if let scrubbedPreviewData, let previews {
-            do { _ = try previews.write(scrubbedPreviewData, mediaID: newItem.id); writtenPreviewID = newItem.id }
+            do { _ = try previews.write(scrubbedPreviewData, mediaID: newItem.id, from: isOwn ? .own : .another); writtenPreviewID = newItem.id }
             catch {
                 MomentsLog.error(.sharing, "daily-promote-preview-copy-failed", error: error)
                 throw DailyPromotionError.previewCopyFailed

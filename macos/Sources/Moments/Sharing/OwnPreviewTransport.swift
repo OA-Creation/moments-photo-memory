@@ -155,6 +155,8 @@ actor OwnPreviewTransport {
     private var lastCleanPrunedStrays = false
     private var zoneEnsured = false
     private var isSyncing = false
+    /// Own photos of this pass that may have another person's picture here.
+    private var replacing: Set<String> = []
     private var queuedSync: (desiredMediaIDs: Set<String>, sources: [SharedPreviewProducer.Source], pruneStrays: Bool)?
     private var inFlightFetches: [String: Task<URL?, Never>] = [:]
     private var storageHold = SyncStorageHold()
@@ -347,7 +349,7 @@ actor OwnPreviewTransport {
                     storeAsset: { assetURL, type, _ in
                         guard type == .previewAsset,
                               let data = try? Data(contentsOf: assetURL),
-                              let stored = try? previews.write(data, mediaID: mediaID) else { return nil }
+                              let stored = try? previews.write(data, mediaID: mediaID, from: .own) else { return nil }
                         writtenURL = stored
                         return SyncAssetRef(
                             sha256: SharedPreview.sha256(data),
@@ -385,6 +387,7 @@ actor OwnPreviewTransport {
         if now() < retryNotBefore {
             return
         }
+        replacing = Set(sources.lazy.filter { $0.replacesAnothers }.map(\.mediaID))
         if knownServerRecordNames != nil,
            sources.isEmpty,
            lastCleanDesiredMediaIDs == desiredMediaIDs,
@@ -440,21 +443,12 @@ actor OwnPreviewTransport {
         let degradedServerSources = sources.filter { source in
             let name = recordNameByMediaID[source.mediaID] ?? Self.recordName(mediaID: source.mediaID, key: nameKey)
             guard desiredByRecordName[name] != nil, serverNames.contains(name) else { return false }
-            return SharedPreviewProducer.isDegradedPreviewFile(
-                at: previews.url(mediaID: source.mediaID),
-                originalWidth: source.pixelWidth,
-                originalHeight: source.pixelHeight
-            )
+            return needsMaking(source)
         }
         if !degradedServerSources.isEmpty {
             _ = await SharedPreviewProducer.produce(degradedServerSources, into: previews)
             for source in degradedServerSources {
-                let url = previews.url(mediaID: source.mediaID)
-                if !SharedPreviewProducer.isDegradedPreviewFile(
-                    at: url,
-                    originalWidth: source.pixelWidth,
-                    originalHeight: source.pixelHeight
-                ) {
+                if !needsMaking(source) {
                     let name = recordNameByMediaID[source.mediaID] ?? Self.recordName(mediaID: source.mediaID, key: nameKey)
                     namesToUpload.append(name)
                 }
@@ -565,6 +559,8 @@ actor OwnPreviewTransport {
     }
 
     private func buildUploadRecord(name: String, mediaID: String) -> CKRecord? {
+        // Another device of this person's would take it for their own.
+        if replacing.contains(mediaID), previews.isFromAnother(mediaID: mediaID) { return nil }
         let fileURL = previews.url(mediaID: mediaID)
         guard SharedPreviewFiles.isNonEmptyFile(at: fileURL), let data = try? Data(contentsOf: fileURL) else { return nil }
         let asset = SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
@@ -636,9 +632,16 @@ actor OwnPreviewTransport {
 
     private func isReadyPreviewFile(at url: URL, source: SharedPreviewProducer.Source?) -> Bool {
         if let source {
-            return SharedPreviewProducer.previewFileStatus(at: url, originalWidth: source.pixelWidth, originalHeight: source.pixelHeight) == .valid
+            return SharedPreviewProducer.isReady(source, in: previews)
         }
         return SharedPreviewFiles.isNonEmptyFile(at: url)
+    }
+
+    /// The file is too small, or another person's picture of the same photo.
+    private func needsMaking(_ source: SharedPreviewProducer.Source) -> Bool {
+        if source.replacesAnothers, previews.isFromAnother(mediaID: source.mediaID) { return true }
+        return SharedPreviewProducer.isDegradedPreviewFile(
+            at: previews.url(mediaID: source.mediaID), originalWidth: source.pixelWidth, originalHeight: source.pixelHeight)
     }
 
     private func performStreamingUploadPass(
@@ -676,12 +679,7 @@ actor OwnPreviewTransport {
             }
             let name = recordNameByMediaID[source.mediaID] ?? Self.recordName(mediaID: source.mediaID, key: nameKey)
             if desiredByRecordName[name] != nil,
-               serverNames.contains(name),
-               SharedPreviewProducer.isDegradedPreviewFile(
-                at: previews.url(mediaID: source.mediaID),
-                originalWidth: source.pixelWidth,
-                originalHeight: source.pixelHeight
-               ) {
+               serverNames.contains(name), needsMaking(source) {
                 sourcesToStream.append(source)
                 degradedServerEntries.append((name, source.mediaID))
             }

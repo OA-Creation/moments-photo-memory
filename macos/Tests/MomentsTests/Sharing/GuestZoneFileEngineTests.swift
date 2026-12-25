@@ -319,6 +319,133 @@ final class GuestZoneFileEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// The guest and this person have the same file. Everything the guest had
+    /// is gone before this person adds theirs, and the original cannot be read:
+    /// the guest's picture stays on screen and goes nowhere, also after a
+    /// restart. Once the original is there, a picture is made and goes out.
+    func testAGuestsPictureIsNeverSentAsOnesOwn() async throws {
+        let theirs = try picture(3)
+        try share(["chapter"])
+        let fake = FakeCloudSyncBackend(
+            initialZones: [sharedZone, ownZone, guestZone],
+            initialRecords: [try photoRecord("same", of: guest, in: guestZone), try previewRecord("same", theirs, in: guestZone)])
+        var engine = try await start(fake)
+        await passes(engine)
+        XCTAssertEqual(shown("same"), theirs)
+        XCTAssertTrue(previews.isFromAnother(mediaID: "same"))
+
+        try setShared(false, at: 60)
+        await engine.refreshGuestSlots()
+        await passes(engine, 3)
+        try addPhoto("same")
+        await passes(engine)
+        XCTAssertEqual(shown("same"), theirs, "Nothing better yet")
+        XCTAssertEqual(previewed(fake, sharedZone), [])
+        await engine.stop()
+
+        engine = try await start(fake)
+        await passes(engine)
+        XCTAssertEqual(shown("same"), theirs)
+        XCTAssertEqual(previewed(fake, sharedZone), [])
+
+        let original = try file("late.jpg", try picture(7))
+        let item = try XCTUnwrap(SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "same" }, in: container.mainContext))
+        item.originalBookmarkData = Data((OriginalMediaBookmark.pathFallbackPrefix + original.path).utf8)
+        try container.mainContext.save()
+        await passes(engine)
+        XCTAssertNotNil(shown("same"))
+        XCTAssertNotEqual(shown("same"), theirs)
+        XCTAssertFalse(previews.isFromAnother(mediaID: "same"))
+        XCTAssertEqual(previewed(fake, sharedZone), previewNames(["same"]))
+        await engine.stop()
+    }
+
+    /// The partner has the same file as a photo this person now shares with a guest.
+    func testThePartnersPictureDoesNotGoToAGuest() async throws {
+        let theirs = try picture(3)
+        _ = try previews.write(theirs, mediaID: "same", from: .another)
+        try addPhoto("same")
+        try addPhoto("mine", preview: try picture(5))
+        try share(["chapter"])
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        let engine = try await start(fake)
+        await passes(engine)
+        XCTAssertEqual(previewed(fake, guestZone), previewNames(["mine"]))
+        XCTAssertEqual(previewed(fake, sharedZone), previewNames(["mine"]))
+        XCTAssertEqual(shown("same"), theirs)
+        await engine.stop()
+    }
+
+    /// A picture may stand before its photo in what a zone brings. This
+    /// person's own, from their other Mac, is known as theirs all the same.
+    func testOnesOwnPictureFromAnotherMacIsOnesOwn() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone], initialRecords: [
+            try previewRecord("mine", try picture(5), in: sharedZone), try photoRecord("mine", of: owner, in: sharedZone),
+            try previewRecord("theirs", try picture(3), in: sharedZone), try photoRecord("theirs", of: partner, in: sharedZone)])
+        let engine = try await start(fake, withGuest: false)
+        await passes(engine)
+        XCTAssertNotNil(shown("mine"))
+        XCTAssertNotNil(shown("theirs"))
+        XCTAssertFalse(previews.isFromAnother(mediaID: "mine"))
+        XCTAssertTrue(previews.isFromAnother(mediaID: "theirs"))
+        await engine.stop()
+    }
+
+    // MARK: The mark on a file
+
+    func testTheMarkGoesWithTheFile() throws {
+        let data = try picture(3)
+        XCTAssertFalse(previews.isFromAnother(mediaID: "a"), "No file")
+        _ = try previews.write(data, mediaID: "a", from: .another)
+        XCTAssertTrue(previews.isFromAnother(mediaID: "a"))
+        XCTAssertEqual(shown("a"), data)
+
+        // Moved and copied, as when the iPhone puts an account's folder away.
+        let moved = SharedPreviewFiles(folder: folder.appending(path: "moved"))
+        try FileManager.default.moveItem(at: previews.folder, to: moved.folder)
+        XCTAssertTrue(moved.isFromAnother(mediaID: "a"))
+        try FileManager.default.copyItem(at: moved.folder, to: previews.folder)
+        XCTAssertTrue(previews.isFromAnother(mediaID: "a"))
+
+        _ = try previews.write(data, mediaID: "a", from: .own)
+        XCTAssertFalse(previews.isFromAnother(mediaID: "a"), "A picture of one's own takes its place")
+        _ = try previews.write(data, mediaID: "a", from: .another)
+        XCTAssertTrue(previews.isFromAnother(mediaID: "a"))
+    }
+
+    /// Stopped before the file has its name, the folder holds what it held:
+    /// never another person's picture without its mark.
+    func testAWriteThatStopsHalfwayChangesNothing() throws {
+        let mine = try picture(5), theirs = try picture(3)
+        _ = try previews.write(mine, mediaID: "a", from: .own)
+        try theirs.write(to: previews.folder.appending(path: "\(UUID().uuidString).tmp"))
+        XCTAssertEqual(shown("a"), mine)
+        XCTAssertFalse(previews.isFromAnother(mediaID: "a"))
+
+        // The last step fails: a folder that is not empty has the file's name.
+        let blocked = previews.url(mediaID: "b")
+        try FileManager.default.createDirectory(at: blocked.appending(path: "in-the-way"), withIntermediateDirectories: true)
+        let before = try FileManager.default.contentsOfDirectory(atPath: previews.folder.path).sorted()
+        XCTAssertThrowsError(try previews.write(theirs, mediaID: "b", from: .another))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: previews.folder.path).sorted(), before)
+    }
+
+    func testAMarkedFileIsMadeAnew() async throws {
+        let original = try file("original.jpg", try picture(7))
+        let bookmark = Data((OriginalMediaBookmark.pathFallbackPrefix + original.path).utf8)
+        let theirs = try picture(3)
+        for replaces in [false, true] {
+            _ = try previews.write(theirs, mediaID: "a", from: .another)
+            let source = SharedPreviewProducer.Source(
+                mediaID: "a", photosLocalIdentifier: nil, bookmark: bookmark,
+                pixelWidth: 640, pixelHeight: 480, replacesAnothers: replaces)
+            XCTAssertEqual(SharedPreviewProducer.isReady(source, in: previews), !replaces)
+            _ = await SharedPreviewProducer.produce([source], into: previews)
+            XCTAssertEqual(shown("a") == theirs, !replaces)
+            XCTAssertEqual(previews.isFromAnother(mediaID: "a"), !replaces)
+        }
+    }
+
     private func setShared(_ shared: Bool, at seconds: TimeInterval) throws {
         var ledger = try XCTUnwrap(CrossDeviceSyncKeys.loadGuestLedger(id: guestID, from: container))
         ledger.scope.record(tripID: "chapter", shared: shared, at: t0.addingTimeInterval(seconds))

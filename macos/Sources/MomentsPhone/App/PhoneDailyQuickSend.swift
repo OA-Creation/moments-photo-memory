@@ -431,7 +431,7 @@ private struct LocalSyntheticDailySendDispatcher: DailySendDispatcher {
                 circle.lastSentAt = now
             }
             let momentID = LiveDailySendDispatcher.momentID(for: draft.id, target: target, fanOutCount: targets.count)
-            if let previews { _ = try? previews.write(renderedPreview.data, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: momentID)) }
+            if let previews { _ = try? previews.write(renderedPreview.data, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: momentID), from: .own) }
             context.insert(DailyMoment(id: momentID, circleID: circleID, authorAccountID: draft.authorAccountID, authorDisplayName: draft.authorDisplayName, captureDate: draft.captureDate, createdAt: draft.queuedAt, updatedAt: now, mediaKind: draft.mediaKind, originalContentHash: draft.originalContentHash, photosLocalIdentifier: draft.photosLocalIdentifier, placeName: draft.placeName, remarkText: draft.remarkText))
             result[target] = momentID
         }

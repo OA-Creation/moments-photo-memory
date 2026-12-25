@@ -1305,7 +1305,7 @@ final class SharingLabRemote {
         let file = originals.appending(path: "\(id).jpg")
         try Self.writeImage(to: file, hue: hue)
         let raw = try Data(contentsOf: file)
-        _ = try previews?.write(SharedPreview.render(imageData: raw)?.data ?? raw, mediaID: id)
+        _ = try previews?.write(SharedPreview.render(imageData: raw)?.data ?? raw, mediaID: id, from: .own)
         let item = MediaItem(
             id: id, captureDate: date, latitude: lat, longitude: lon, kind: .photo,
             width: 1_200, height: 800, source: .file, title: title, tripID: trip.id,

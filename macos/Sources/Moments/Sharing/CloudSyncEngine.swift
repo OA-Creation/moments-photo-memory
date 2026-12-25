@@ -508,7 +508,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// (partner-sourced items or local items with a valid non-degraded preview
     /// on disk). Evicted incrementally on local MediaItem edits or preview writes.
     var verifiedPreviewReadyMediaIDs: Set<String> = []
-    var remadePictures: Set<String> = []
     private var previewPresenceToken: Int?
     private var previewOverflowMidReconcile = false
     private var sharedPreviewStreamTask: Task<Void, Never>?
@@ -529,6 +528,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// `applyFetched` batch, forwarded to `PartnerPhotosAutoSaver` only AFTER
     /// `saveLocal()` commits SwiftData rows.
     private var batchPartnerMediaIDs: Set<String> = []
+    var batchOwnPhotos: Set<String> = []
     private var storageHold = SyncStorageHold()
     private var storageRetry: Task<Void, Never>?
     private var storageCode: String?
@@ -1585,7 +1585,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var phase1SharedPlan: (sharedMediaIDs: Set<String>, missingSources: [SharedPreviewProducer.Source])?
         do {
             previewOverflowMidReconcile = false
-            dropOthersPicturesOfOwnPhotos()
             var records = try allRecords()
             refreshKnownGuests()
 
@@ -2231,12 +2230,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var sortMeta: [String: (isCover: Bool, captureDate: Date)] = [:]
         let coverIDs: Set<String> = prioritized ? Set(((try? CrossDeviceCoverSync.coverChoices(in: context)) ?? [:]).values) : []
         for item in ChunkedFetch.items(withIDs: unchecked, context: context) {
-            if item.sourceRaw == shared {
+            let isAnothers = hasGuests && SyncModelCoding.isOwnPhoto(item) && previews.isFromAnother(mediaID: item.id)
+            if item.sourceRaw == shared, !isAnothers {
                 verifiedPreviewReadyMediaIDs.insert(item.id)
                 continue
             }
             let url = previews.url(mediaID: item.id)
-            switch SharedPreviewProducer.previewFileStatus(
+            switch isAnothers ? .degraded : SharedPreviewProducer.previewFileStatus(
                 at: url,
                 originalWidth: item.width,
                 originalHeight: item.height
@@ -2250,7 +2250,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         photosLocalIdentifier: item.photosLocalIdentifier,
                         bookmark: item.originalBookmarkData,
                         pixelWidth: item.width,
-                        pixelHeight: item.height
+                        pixelHeight: item.height,
+                        replacesAnothers: isAnothers
                     )
                 )
                 if prioritized { sortMeta[item.id] = (coverIDs.contains(item.id), item.captureDate ?? .distantPast) }
@@ -3633,10 +3634,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         explicitDeletions: Bool = true
     ) -> Bool {
         let (modifications, deletions, all) = admitted(modifications, deletions)
-        dropOthersPicturesOfOwnPhotos()
         assetWriteFailedInBatch = false
         batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
         batchPartnerMediaIDs.removeAll(keepingCapacity: true)
+        batchOwnPhotos = ownPhotos(in: modifications)
         var arrivals: [PendingArrival] = []
         var touchedZoneIDs = Set<CKRecordZone.ID>()
         var touchedPartnerTrips = false
@@ -6254,6 +6255,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         if record.type == .previewAsset {
             let mediaID = record.fields["mediaID"]?.stringValue ?? ""
             let url = previews.url(mediaID: mediaID)
+            if isAnothersPictureOfOwnPhoto(mediaID) { return nil }
             return FileManager.default.fileExists(atPath: url.path) ? url : nil
         }
         if record.type == .dailyMoment, isDailyCirclesEnabled {
@@ -6284,7 +6286,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 ?? CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: kind.space)
             guard let mediaID, let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
             do {
-                _ = try previews.write(data, mediaID: mediaID)
+                _ = try previews.write(data, mediaID: mediaID, from: origin(of: mediaID, in: slot))
             } catch {
                 assetWriteFailedInBatch = true
                 noteLocalFailure(error, applying: true)
@@ -6317,7 +6319,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
             do {
-                _ = try previews.write(data, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: localID))
+                _ = try previews.write(data, mediaID: SharedPreview.dailyMomentPreviewKey(momentID: localID), from: .another)
             } catch {
                 assetWriteFailedInBatch = true
                 noteLocalFailure(error, applying: true)
