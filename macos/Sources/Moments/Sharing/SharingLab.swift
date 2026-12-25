@@ -277,15 +277,6 @@ final class SharingLabRemote {
             var result = status()
             result["url"] = .string(url.absoluteString)
             return result
-        case "inviteByAddress":
-            // The Invite button with an address typed into its field; empty
-            // sends the invitation again.
-            try requireDevelopment()
-            let trips = Set(try command.argument("trips").split(separator: ",").map { (part: Substring) -> String in String(part) })
-            let link = try await sharing.labInviteByAddress(command.args["account"] ?? "", tripIDs: trips)
-            var result = status()
-            result["url"] = .string(link.absoluteString)
-            return result
         case "accept":
             try requireDevelopment()
             let link = try command.argument("url")

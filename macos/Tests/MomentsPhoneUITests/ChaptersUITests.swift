@@ -669,8 +669,6 @@ final class ChaptersUITests: PhoneUITestCase {
         _ = expect("settings.sharing.page", "Share this chapter did not open Settings › Sharing")
         let row = expect("sharing.not-shared.chapter.journeyC", "the long-pressed chapter is missing from the checklist")
         XCTAssertEqual(row.value as? String, "selected", "the long-pressed chapter should arrive chosen")
-        // Below the field for the partner's account, so a small screen scrolls to it.
-        if find("sharing.invite", timeout: 1) == nil { app.swipeUp() }
         let invite = expect("sharing.invite", "Invite button is missing")
         XCTAssertTrue(invite.isEnabled, "Invite should be ready with the preselected chapter")
     }

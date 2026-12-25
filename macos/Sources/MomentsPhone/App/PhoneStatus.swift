@@ -174,12 +174,6 @@ final class PhoneStatus {
     }
     var isExiting: Bool { isRunningExitAction || (fixed != nil ? demoIsExiting : (sharing?.isExiting ?? false)) }
     var exitProblem: ShareExit.Reason? { fixed != nil ? demoExitProblem : sharing?.exitProblem }
-    /// Why the last invitation could not be made, told beside its field.
-    var invitationProblem: InvitationProblem? { fixed != nil ? demoInvitationProblem : sharing?.invitationProblem }
-    func clearInvitationProblem() {
-        demoInvitationProblem = nil
-        sharing?.clearInvitationProblem()
-    }
     var lastSharingError: String? { fixed != nil ? demoLastSharingError : sharing?.lastError }
     var canOfferSharing: Bool { facts.account == .signedIn && sharingRole != .partner }
     /// True only in a settled not-shared state, so starting a new share can
@@ -255,35 +249,33 @@ final class PhoneStatus {
     func prepareShareInvitation(tripIDs: Set<String>) async {
         guard !isExiting else { return }
         unsharingTripIDs.subtract(tripIDs)
-        if let onPrepareShareInvitation { await onPrepareShareInvitation(tripIDs) } else { _ = await sharing?.invitationLink(tripIDs: tripIDs, address: "") }
+        if let onPrepareShareInvitation { await onPrepareShareInvitation(tripIDs) } else { _ = await sharing?.shareForInvitation(tripIDs: tripIDs) }
     }
     /// Prepares the invitation and keeps what it made on this object, so the
     /// share survives leaving the page mid-save and a second tap cannot start
-    /// a concurrent `invitationLink`. `address` is what was typed for the
-    /// partner; it is handed on and not kept. True when there is a link.
-    @discardableResult
-    func startShareInvitation(tripIDs: Set<String>, address: String = "") async -> Bool {
-        guard let payload = await prepareShareInvitationPayload(tripIDs: tripIDs, address: address) else { return false }
+    /// a concurrent `shareForInvitation`.
+    func startShareInvitation(tripIDs: Set<String>) async {
+        guard let payload = await prepareShareInvitationPayload(tripIDs: tripIDs) else { return }
         if payload.isSimulatedForTesting {
             simulatedInvitationTripIDs = payload.tripIDs
             simulatedInvitationCount += 1
-        } else if payload.link != nil {
+        } else if payload.itemProvider != nil {
             pendingInvitation = payload
         }
-        return true
     }
-    func prepareShareInvitationPayload(tripIDs: Set<String>, address: String = "") async -> PhoneShareInvitationPayload? {
+    func prepareShareInvitationPayload(tripIDs: Set<String>) async -> PhoneShareInvitationPayload? {
         guard !isExiting, !isPreparingInvitation, isShareOwner || canStartSharing else { return nil }
         isPreparingInvitation = true
         defer { isPreparingInvitation = false }
         unsharingTripIDs.subtract(tripIDs)
-        if let onPrepareShareInvitationItem { return await onPrepareShareInvitationItem(tripIDs, address) }
+        if let onPrepareShareInvitationItem { return await onPrepareShareInvitationItem(tripIDs) }
         if fixed != nil {
             await onPrepareShareInvitation?(tripIDs)
-            return PhoneShareInvitationPayload(link: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
+            return PhoneShareInvitationPayload(itemProvider: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
         }
-        guard let sharing, let link = await sharing.invitationLink(tripIDs: tripIDs, address: address) else { return nil }
-        return PhoneShareInvitationPayload(link: link, tripIDs: tripIDs, isSimulatedForTesting: false)
+        guard let sharing, let share = await sharing.shareForInvitation(tripIDs: tripIDs),
+              let provider = sharing.invitationItem(for: share) else { return nil }
+        return PhoneShareInvitationPayload(itemProvider: provider, tripIDs: tripIDs, isSimulatedForTesting: false)
     }
     func updateFixedSharing(
         facts: SyncStatusFacts? = nil, role: PhoneSharingManageModel.Role? = nil, partnerJoinedAt: Date?? = nil,
@@ -392,7 +384,6 @@ final class PhoneStatus {
     private(set) var simulatedInvitationTripIDs: Set<String> = []
     private var demoExitProblem: ShareExit.Reason?
     private var demoLastSharingError: String?
-    var demoInvitationProblem: InvitationProblem?
     @ObservationIgnored private let fixedUnsentMemoryIDs: Set<String>
     @ObservationIgnored private let fixedUnsentCommentIDs: Set<String>
     @ObservationIgnored private let fixedOwnZoneActive: Bool
@@ -407,7 +398,7 @@ final class PhoneStatus {
     @ObservationIgnored var onStopSharing: (@MainActor () async -> Void)?
     @ObservationIgnored var onSetTripShared: (@MainActor (_ tripID: String, _ shared: Bool) -> Void)?
     @ObservationIgnored var onPrepareShareInvitation: (@MainActor (_ tripIDs: Set<String>) async -> Void)?
-    @ObservationIgnored var onPrepareShareInvitationItem: (@MainActor (_ tripIDs: Set<String>, _ address: String) async -> PhoneShareInvitationPayload?)?
+    @ObservationIgnored var onPrepareShareInvitationItem: (@MainActor (_ tripIDs: Set<String>) async -> PhoneShareInvitationPayload?)?
     /// True while a user-initiated join retry is in flight.
     private(set) var isRetryingJoin = false
 

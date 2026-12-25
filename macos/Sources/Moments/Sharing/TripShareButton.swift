@@ -92,7 +92,7 @@ class MomentsAppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, userDidAcceptCloudKitShareWith metadata: CKShare.Metadata) {
         Task { @MainActor in
             if let sharing = SharingController.current {
-                _ = await sharing.accept(metadata)
+                await sharing.accept(metadata)
             } else {
                 // Opened from the link before the main window was ready.
                 SharingController.pendingInvitation = metadata

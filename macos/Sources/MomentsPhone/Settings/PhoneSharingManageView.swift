@@ -31,8 +31,6 @@ struct PhoneSharingManageView: View {
     @State private var selectedTripIDs: Set<String> = []
     @State private var didSeedPreselection = false
     @State private var isShowingChapterPicker = false
-    @State private var partnerAccount = ""
-    @FocusState private var isTypingPartnerAccount: Bool
     static let pageAccessibilityIdentifier = "settings.sharing.page"
 
     private var isExitBusy: Bool { status.isExiting || isTriggeringExit }
@@ -94,7 +92,7 @@ struct PhoneSharingManageView: View {
             }
         }
         .sheet(item: Binding(get: { status.pendingInvitation }, set: { status.pendingInvitation = $0 })) { payload in
-            if let link = payload.link { PhoneCloudShareSheet(link: link) { _ in status.pendingInvitation = nil } }
+            if let provider = payload.itemProvider { PhoneCloudShareSheet(itemProvider: provider) { _ in status.pendingInvitation = nil } }
         }
         .overlay(alignment: .bottom) {
             if status.simulatedInvitationCount > 0 {
@@ -175,7 +173,6 @@ struct PhoneSharingManageView: View {
                     .foregroundStyle(Paper.accent).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2)
             }.disabled(isExitBusy || isInviting).accessibilityIdentifier("sharing.withdraw"))
         } header: { sectionHeader(String(localized: "Recording together with")) }
-        partnerAccountSection
         chaptersSection(state: state, showsUnshare: true, title: String(localized: "Shared chapters"), emptyText: String(localized: "No chapters shared right now.", table: "Settings"),
                         footer: String(localized: "Before your partner accepts, you can still add or remove chapters without changing the invitation link.", table: "Settings"))
         Section { row(syncRow) }
@@ -262,7 +259,6 @@ struct PhoneSharingManageView: View {
         } footer: {
             sectionFooter(String(localized: "You can add more anytime from Chapters. Chapters you don’t choose stay private to your own devices and sync quietly with your iCloud.", table: "Settings"))
         }
-        partnerAccountSection
         Section {
             PhoneActionButton(inviteButtonTitle(chosenCount: chosenCount), kind: .prominent, size: .large) {
                 startInvitation(tripIDs: state.selectedOwnTripIDs)
@@ -271,27 +267,6 @@ struct PhoneSharingManageView: View {
             .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)).listRowBackground(Color.clear)
         }
         if status.ownZoneActive { Section { row(syncRow) } }
-    }
-
-    /// Where the invitation goes: the share lets in only the account typed
-    /// here, so it works from a chat app too. The text goes to Apple alone.
-    private var partnerAccountSection: some View {
-        Section {
-            row(TextField(String(localized: "Your partner's Apple Account", table: "Settings"), text: $partnerAccount,
-                          prompt: Text("Email or phone number", tableName: "Settings"))
-                .textFieldStyle(.plain).font(.body).foregroundStyle(Paper.ink)
-                .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
-                .submitLabel(.done).focused($isTypingPartnerAccount)
-                .disabled(isInviting).accessibilityIdentifier("sharing.partner-account"))
-        } header: { sectionHeader(String(localized: "Your partner's Apple Account", table: "Settings")) } footer: {
-            if let problem = status.invitationProblem {
-                Text(problem.message).font(.footnote).foregroundStyle(Paper.accent).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("sharing.partner-account.problem")
-            } else {
-                sectionFooter(String(localized: "Only this account can join with the invitation. Phone numbers need the country code, like +1.", table: "Settings"))
-            }
-        }
-        .onChange(of: partnerAccount) { if !partnerAccount.isEmpty { status.clearInvitationProblem() } }
     }
 
     private var unavailableSection: some View {
@@ -344,10 +319,7 @@ struct PhoneSharingManageView: View {
 
     private func startInvitation(tripIDs: Set<String>) {
         guard !isInviting, !isExitBusy else { return }
-        isTypingPartnerAccount = false
-        Task {
-            if await status.startShareInvitation(tripIDs: tripIDs, address: partnerAccount) { partnerAccount = "" }
-        }
+        Task { await status.startShareInvitation(tripIDs: tripIDs) }
     }
 
     private func seedPreselection() {
