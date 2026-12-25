@@ -155,13 +155,13 @@ final class ReshareOwnWordsTests: XCTestCase {
 
     /// This person has the file with their words in a private chapter, and the
     /// other person has shared the same file with theirs.
-    private func sameFile(_ order: Order, theirTrip: String = "t0", imported: Bool = true) throws -> (mine: [App], partner: App) {
+    private func sameFile(_ order: Order, theirTrip: String = "t0", imported: Bool = true, day: String = "2023-11-14") throws -> (mine: [App], partner: App) {
         let (mine, partner) = try world(invited: order.invited, phone: order.phone)
         if imported { for app in [mine[0], partner] { app.local.ownImports = ["f"] } }
-        mine[0].local.write(F.media("f", trip: "private"))
+        mine[0].local.write(F.media("f", trip: "private", day: day))
         mine[0].local.write(F.memory("mine", media: "f", text: "my words"))
         settle(mine + [partner], ownFirst: order.ownFirst)
-        partner.local.write(F.media("f", trip: theirTrip))
+        partner.local.write(F.media("f", trip: theirTrip, day: day))
         partner.local.write(F.memory("theirs", media: "f", text: "their words"))
         settle(mine + [partner], ownFirst: order.ownFirst)
         XCTAssertNotNil(sharedZone.records(of: .mediaItem).first { $0.id == "f" }, "\(order)")
@@ -515,7 +515,7 @@ final class ReshareOwnWordsTests: XCTestCase {
         }
     }
 
-    private func note(_ type: SyncRecordType, _ id: String, from source: String? = nil) -> SyncRecord {
+    private func note(_ type: SyncRecordType, _ id: String, from source: String? = nil, day: String = "2023-11-14") -> SyncRecord {
         var record = SyncRecord(type: type, id: id)
         record["text"] = .string("private")
         record["authorAccountID"] = .string(SyncAccountMap.localAlias)
@@ -525,7 +525,7 @@ final class ReshareOwnWordsTests: XCTestCase {
             record["mediaID"] = .reference("f")
         } else {
             record["scopeRaw"] = .string("day")
-            record["scopeKey"] = .string("2023-11-14")
+            record["scopeKey"] = .string(day)
         }
         if let source { record["sourceNoteID"] = .reference(source) }
         return record
@@ -546,6 +546,27 @@ final class ReshareOwnWordsTests: XCTestCase {
             // The one about the day itself goes with any photo of that day.
             XCTAssertEqual(sharedZone.records(of: .collectionMemory).map(\.id), ["plain"], "\(order)")
             XCTAssertNotNil(mine[1].local.record(for: SyncRecordKey(.collectionMemory, "day")), "\(order)")
+        }
+    }
+
+    /// The photo's own note goes with it when it is deleted for good; the one
+    /// about the day, made from it, stays and must not tell of it.
+    func testADayNoteWhoseSourceWentWithThePhotoStays() throws {
+        for order in Order.all {
+            let (mine, partner) = try sameFile(order, day: "2023-12-24")
+            for row in [note(.photoNote, "n"), note(.collectionMemory, "day", from: "n", day: "2023-12-24")] { mine[0].local.write(row) }
+            settle(mine + [partner], ownFirst: order.ownFirst)
+            XCTAssertNotNil(mine[1].local.record(for: SyncRecordKey(.collectionMemory, "day")), "\(order)")
+            mine[0].trash("f")
+            mine[0].purge("f")
+            settle([mine[0]], ownFirst: order.ownFirst)
+            settle([mine[1], partner], ownFirst: order.ownFirst)
+            XCTAssertTrue(mine[1].hasTheirPhoto, "\(order)")
+            try mine[1].reopen()
+            settle(mine + [partner], ownFirst: order.ownFirst)
+            XCTAssertNil(mine[1].local.record(for: SyncRecordKey(.photoNote, "n")), "\(order)")
+            XCTAssertNotNil(mine[1].local.record(for: SyncRecordKey(.collectionMemory, "day")), "\(order)")
+            XCTAssertTrue(sharedZone.records(of: .collectionMemory).isEmpty, "\(order)")
         }
     }
 

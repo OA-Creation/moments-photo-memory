@@ -1042,15 +1042,28 @@ public final class SyncCoordinator {
     /// kept of it earlier) the one whose note it was made from.
     private func photoWrittenOn(_ row: SyncRecord) -> SyncRecordKey? {
         if let photo = photoKey(of: row) { return photo }
+        return sourceNote(of: row).flatMap { local.record(for: $0) ?? state.base(for: $0) }.flatMap { photoKey(of: $0) }
+    }
+
+    /// The photo note that a note about a place or a day was made from.
+    private func sourceNote(of row: SyncRecord) -> SyncRecordKey? {
         switch row.type {
         case .placeNote, .collectionMemory:
-            return ref(row, "sourceNoteID").flatMap { local.record(for: SyncRecordKey(.photoNote, $0)) }.flatMap { photoKey(of: $0) }
+            return ref(row, "sourceNoteID").map { SyncRecordKey(.photoNote, $0) }
         case .memoryRevision:
             let notes = anchorKeys(of: row).filter { $0.type == .placeNote || $0.type == .collectionMemory }
-            return notes.lazy.compactMap { self.local.record(for: $0) }.first.flatMap { photoWrittenOn($0) }
+            return notes.lazy.compactMap { self.local.record(for: $0) }.first.flatMap { sourceNote(of: $0) }
         default:
             return nil
         }
+    }
+
+    /// Made from a photo note that is gone, perhaps with a photo deleted by
+    /// hand elsewhere: which photo it was on cannot be told any more, so it
+    /// counts as one of those (``takenCopies``).
+    private func lostItsSource(_ row: SyncRecord) -> Bool {
+        guard let source = sourceNote(of: row) else { return false }
+        return local.record(for: source) == nil && !state.hasBase(for: source)
     }
 
     /// Tags and chapters that only what ``staysFromBeforeTaking(_:)`` holds
@@ -1097,11 +1110,18 @@ public final class SyncCoordinator {
     private func staysFromBeforeTaking(_ key: SyncRecordKey) -> Bool {
         guard space == .shared, !takenCopies.isEmpty, key.type != .mediaItem, key.type != .previewAsset, !state.hasBase(for: key) else { return false }
         if restsOnPrivate.contains(key) { return true }
-        guard let row = local.record(for: key), let photo = photoWrittenOn(row),
-              takenCopies.contains(photo), let copy = theirCopies[photo], let takenAt = copy.takenAt, !copy.shared.contains(key),
-              accounts.role(of: local.record(for: photo)?.fields["ownerAccountID"]?.stringValue) != .me || local.record(for: photo) == nil
-        else { return false }
-        return row.stamp.map { !(takenAt < $0) } ?? true
+        guard let row = local.record(for: key) else { return false }
+        let copies: [SyncStateStore.TheirCopy]
+        if let photo = photoWrittenOn(row) {
+            guard takenCopies.contains(photo), let copy = theirCopies[photo] else { return false }
+            if let here = local.record(for: photo), accounts.role(of: here.fields["ownerAccountID"]?.stringValue) == .me { return false }
+            copies = [copy]
+        } else {
+            guard lostItsSource(row) else { return false }
+            copies = takenCopies.compactMap { theirCopies[$0] }
+        }
+        guard !copies.contains(where: { $0.shared.contains(key) }), let last = copies.compactMap(\.takenAt).max() else { return false }
+        return row.stamp.map { !(last < $0) } ?? true
     }
 
     /// Photos on their way out of the share on which something was written on
