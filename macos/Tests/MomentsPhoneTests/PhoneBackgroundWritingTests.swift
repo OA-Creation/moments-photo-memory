@@ -199,12 +199,30 @@ final class PhoneBackgroundWritingTests: XCTestCase {
     /// The page turned to another copy of the photo: words of the same box
     /// that did not go out leave the memory, not the phone.
     func testWordsThatDidNotGoOutAreKept() throws {
-        actions.updateDraft("one", for: blank)
-        XCTAssertTrue(actions.commitForBackground(for: blank))
-        var kept: [String] = []
-        actions.takeBackAfterDailySend(of: "two", photoIDs: [blank]) { words, _ in kept.append(words) }
-        XCTAssertEqual(kept, ["one"])
-        XCTAssertNil(try item(blank).ownMemory)
+        for (step, expected) in [
+            ("", ["one"]), ("typed and undone", ["one"]), ("draft joins", ["one"]), ("emptied", []), ("Mac", []),
+        ] as [(String, [String])] {
+            try openSession()
+            actions.updateDraft("one", for: blank)
+            XCTAssertTrue(actions.commitForBackground(for: blank))
+            switch step {
+            case "typed and undone":
+                actions.updateDraft("onex", for: blank)
+                actions.updateDraft("one", for: blank)
+            case "draft joins":
+                actions.saveRecentLocalPhotoDraft("a draft", localIdentifier: "other", cloudIdentifier: "cloud-other")
+                try item(blank).photosCloudIdentifier = "cloud-other"
+                try context.save()
+                XCTAssertEqual(actions.reconcilePendingRecentDrafts(), [blank])
+            case "emptied": actions.updateDraft("", for: blank)
+            case "Mac": try arriveFromTheMac("From the Mac", on: blank)
+            default: break
+            }
+            var kept: [String] = []
+            actions.takeBackAfterDailySend(of: "two", photoIDs: [blank]) { words, _ in kept.append(words) }
+            XCTAssertEqual(kept, expected, step)
+            XCTAssertEqual(try item(blank).ownMemory?.text, ["draft joins": "a draft", "Mac": "From the Mac"][step], step)
+        }
     }
 
     /// The photo left before the background: the box still knows its words.
@@ -328,6 +346,17 @@ final class PhoneBackgroundWritingTests: XCTestCase {
                 launch().readWordsOfLastLaunch()
                 try await expectRead([])
             }
+        }
+        // From Recent: erased after coming back, at once or after typing on.
+        for typesOn in [false, true] {
+            try openSession()
+            try item(blank).photosLocalIdentifier = "recent"
+            try context.save()
+            let phone: PhoneActions = launch()
+            for (text, stage) in [("Only for a circle", .background), (typesOn ? "Only" : "", .pause), ("", .pause)] as [(String, RecentDraftStage)] {
+                phone.saveRecentLocalPhotoDraft(text, localIdentifier: "recent", cloudIdentifier: nil, stage: stage, openedWith: "")
+            }
+            XCTAssertEqual(marks(), [:])
         }
         try openSession()
         let phone: PhoneActions = launch()

@@ -346,6 +346,24 @@ final class RecentLocalPhotoDeckTests: XCTestCase {
         XCTAssertFalse(deck.hasUnfinishedDraft(for: photo))
     }
 
+    /// The background saved the words while the cloud identifier was looked up.
+    /// Someone who leaves before the answer saves them again, as finished: a
+    /// box set aside later would have nobody to end it.
+    func testLeavingDuringTheLookupOfTheBackgroundFinishesTheWords() async throws {
+        for leaves in [true, false] {
+            let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters, startsStore: true)
+            await waitForShelf(session)
+            let (deck, photo, item) = try await makePausedDeck(session)
+            deck.saveDraft("By the sea", for: photo, stage: .background)
+            XCTAssertTrue(deck.hasUnfinishedDraft(for: photo), "leaving has to save again")
+            if leaves { deck.saveDraft("By the sea", for: photo) }
+            await deck.waitForPendingLookups()
+            XCTAssertEqual(item.ownMemory?.text, "By the sea")
+            XCTAssertEqual(session.actions.isSetAside(photoID: item.id), !leaves)
+            XCTAssertFalse(deck.hasUnfinishedDraft(for: photo))
+        }
+    }
+
     /// Paused, emptied, left: nothing of the sitting stays.
     func testAnEmptiedBoxUnderARecentPhotoLeavesNothingBehind() async throws {
         let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters, startsStore: true)

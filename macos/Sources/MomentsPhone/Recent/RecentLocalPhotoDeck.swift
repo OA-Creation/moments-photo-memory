@@ -180,6 +180,9 @@ final class PhoneRecentPhotoDeck {
         }
 
         let photoID: String = photo.id
+        // Someone who leaves before the answer comes has to save again, as
+        // finished: nobody would end a box set aside after that.
+        if stage == .background { unfinishedPhotoIDs.insert(photoID) }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             let cloudID: String? = await self.photosController.cloudIdentifier(forLocalIdentifier: localID)
@@ -193,6 +196,7 @@ final class PhoneRecentPhotoDeck {
                 stage: stage,
                 openedWith: openedWith
             )
+            if stage == .background { self.unfinishedPhotoIDs.remove(photoID) }
             self.handleSaveOutcome(outcome, for: photo)
             self.pendingCloudLookupTasks.removeValue(forKey: photoID)
         }

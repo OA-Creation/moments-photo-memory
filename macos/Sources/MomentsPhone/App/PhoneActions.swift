@@ -1081,14 +1081,24 @@ final class PhoneActions {
                words != session.textAtStart, !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                words.trimmingCharacters(in: .whitespacesAndNewlines) != sent {
                 keep(words, photoID)
-            } else if let setAside = setAsideBoxes[photoID], writingSessions[photoID]?.wasEdited != true,
-                      setAside.mark != nil, setAside.words != sent {
-                // Not when the memory was changed elsewhere: those words count.
-                let item: MediaItem? = liveItem(id: photoID)
-                let now: String? = item?.ownMemory?.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if item == nil || now == setAside.words { keep(setAside.words, photoID) }
+            } else if let setAside = setAsideBoxes[photoID], setAside.mark != nil, setAside.words != sent {
+                // The box shows what the background saved, or was emptied.
+                let shown: String = (memoryDrafts[photoID] ?? savedOwnMemoryText(for: photoID) ?? setAside.words)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !shown.isEmpty, shown != sent, isHoldingWords(ofBoxOn: photoID) { keep(setAside.words, photoID) }
             }
             discardWritingForDailyQuickSend(for: photoID)
+        }
+    }
+
+    /// Whether taking this box back takes words out: a memory that was changed
+    /// elsewhere keeps what it says.
+    private func isHoldingWords(ofBoxOn photoID: String) -> Bool {
+        guard let item = liveItem(id: photoID) else { return true }
+        var stretches: [Autosaves] = setAsideBoxes[photoID]?.stretches ?? []
+        if let session = writingSessions[photoID] { stretches += session.letGo + [session.unsent] }
+        return item.memories.contains { (memory: Memory) -> Bool in
+            stretches.contains { $0.written[memory.id]?.text == memory.text }
         }
     }
 
@@ -2695,6 +2705,8 @@ final class PhoneActions {
     private func pauseRecentWriting(
         _ trimmed: String, for mediaID: String, localIdentifier: String, cloudID: String?
     ) -> RecentDraftSaveOutcome {
+        // Words the person has erased are not for the next launch either.
+        if trimmed.isEmpty { unreadByAI.removeValue(forKey: mediaID) }
         if trimmed.isEmpty, let paused = recentDraftBoxes[localIdentifier] {
             // Erased words must not wait there; the box stays open.
             let key: String = RecentSyncKeys.draftKey(forCloudID: paused.cloudID)
