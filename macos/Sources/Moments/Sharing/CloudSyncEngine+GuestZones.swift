@@ -25,8 +25,9 @@ final class GuestSlot {
     /// The own zone was read first, so what this zone brings may be applied.
     /// Stays so for this slot's life.
     fileprivate(set) var isOpen = false
-    /// Something of the zone was not applied, or it was never read whole.
-    var owesRead: Bool
+    /// Something of the zone may not be applied yet: from launch, as what an
+    /// earlier launch left out is not noted, until a direct read reaches the end.
+    var owesRead = true
 
     /// Nil for any other kind of zone.
     init?(
@@ -48,7 +49,6 @@ final class GuestSlot {
         self.accounts = SyncAccountMap(currentAccountID: library.currentAccountID, partnerAccountID: other)
         self.local = view
         self.ledger = ledger
-        self.owesRead = ZoneChangeTokenFile(stateFolder: registration.stateFolder, scope: scope.rawValue).load() == nil
         try saveSettings(to: state)
     }
 
