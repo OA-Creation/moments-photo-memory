@@ -126,8 +126,13 @@ final class ChapterReadTourUITests: PhoneTourCase {
         find("slideshow.songs.menu", timeout: 3)?.tap()
         if let remove = menuItem(["Remove", "移除", "Entfernen"]) {
             remove.tap()
-            shot("12", "放映：移除前确认")
-            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+            let cancel: XCUIElement = app.alerts.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "取消", "Abbrechen"])).firstMatch
+            if cancel.waitForExistence(timeout: timeout) {
+                shot("12", "放映：移除前确认")
+                cancel.tap()
+            } else {
+                missing("12", "放映：移除前确认", "确认里没有「取消」")
+            }
         } else {
             missing("12", "放映：移除前确认", "「···」里没有「移除」")
         }

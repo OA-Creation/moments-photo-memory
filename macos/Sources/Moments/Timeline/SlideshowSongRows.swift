@@ -87,10 +87,11 @@ struct SlideshowSongRows<RowMenu: View>: View {
                 if song.id != music.songs.last?.id { Rectangle().fill(Paper.line).frame(height: 0.5) }
             }
         }
-        .confirmationDialog(
+        // Not a confirmation dialog: the iPhone would leave out its Cancel button.
+        .alert(
             music.removing.map { String(localized: "Remove “\($0.title)”?") } ?? "",
             isPresented: Binding(get: { music.removing != nil }, set: { if !$0 { music.removing = nil } }),
-            titleVisibility: .visible, presenting: music.removing
+            presenting: music.removing
         ) { song in
             Button("Remove", role: .destructive) { music.remove(song) }
             Button("Cancel", role: .cancel) {}
