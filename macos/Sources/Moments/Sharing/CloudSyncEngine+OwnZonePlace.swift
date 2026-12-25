@@ -15,6 +15,24 @@ final class OwnZoneReadState {
     var board: PlaceBoard?
 }
 
+extension CloudSyncEngine.ZoneSlot {
+    /// Whether the next direct read lists the zone instead of going on from
+    /// its token. After an incremental read that began with drops another
+    /// read had left unsettled: its token may lie past the rest of them.
+    var readsTheWholeZone: Bool {
+        listsForDrops || (formats.map { $0.needsDeviceList || $0.needsRefetch } ?? false)
+    }
+
+    /// Whether a listing that lacks `missing` known records is not trusted to
+    /// say they were deleted.
+    func holdsBack(_ missing: Int, present: Set<String>) -> Bool {
+        let known = state.allBaseKeys().count
+        guard present.isEmpty || directReadToken.expired || (known > 20 && missing * 2 > known) else { return false }
+        MomentsLog.notice(.sharing, "direct-read-deletions-held-back", count: missing)
+        return true
+    }
+}
+
 extension CloudSyncEngine {
     /// Where this person's photo is, their own zone says: the shared zone's
     /// changes to it wait for that answer. Where one engine runs both
@@ -253,7 +271,7 @@ extension CloudSyncEngine {
     /// The end of `readSlotPagesCore`, after its last page.
     func testEndIncrementalRead(for space: SyncSpace) async throws {
         guard let slot = slot(space: space), let found = try await readMissedRecords(of: slot) else { return }
-        finishIncrementalRead(for: slot, applied: found, pages: 0)
+        finishIncrementalRead(for: slot, applied: found, pages: 0, droppedBefore: slot.coordinator.hasUnsettledDrops)
     }
 
     func testOwnZoneReadIsScheduled() -> Bool { ownZoneRead.task != nil }

@@ -584,9 +584,12 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         let photo = there.filter { $0.recordType == "MediaItem" }.prefix(1).map { (id: $0.recordID, type: $0.recordType) }
         _ = await engine.testApplyFetched(modifications: [], deletions: photo, finishFetch: false)
         if expired { _ = await engine.testSimulateDirectReadTokenExpired(in: .shared) }
+        let coordinator = await engine.testCoordinator(for: .shared)
+        // Its token may lie past the rest: an empty read proves nothing.
+        await engine.testFinishEmptyIncrementalRead()
+        XCTAssertEqual(coordinator?.hasUnsettledDrops, true)
         clock.withLock { $0 = $0.addingTimeInterval(20) }
         _ = await engine.syncNow(readZone: true)
-        let coordinator = await engine.testCoordinator(for: .shared)
         XCTAssertEqual(coordinator?.hasUnsettledDrops, waits)
         await engine.testSimulateEngineFetchedZone(forZoneID: sharedZone)
         XCTAssertEqual(coordinator?.hasUnsettledDrops, false)

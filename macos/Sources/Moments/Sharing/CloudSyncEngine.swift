@@ -204,6 +204,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             didSet { if fetchBroughtShare { inboxGate?.invalidate() } }
         }
         var fetchedSinceStart = false
+        /// See ``readsTheWholeZone``.
+        var listsForDrops = false
         /// See ``noteReadSinceStart()``.
         var wasReadSinceStart = false
         // A successful engine read supersedes a direct probe of this zone
@@ -4030,6 +4032,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func settleDroppedRecords(for slot: ZoneSlot) {
+        slot.listsForDrops = false
         // Settle records dropped by this zone while another zone held them.
         if slot.kind == .partnerShared && !slot.phonePushOnly {
             slot.coordinator.settleDroppedAfterFetch { record in
@@ -4190,7 +4193,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         #if DEBUG
         if testDirectReadHandler != nil { return true }
         #endif
-        let wholeZone: Bool = slot.formats.map { $0.needsDeviceList || $0.needsRefetch } ?? false
+        let wholeZone: Bool = slot.readsTheWholeZone
         if slot.directReadToken.load() == nil || wholeZone {
             return canTakeDirectReadToken(for: slot)
         }
@@ -4333,7 +4336,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func readSlotLiveForBatch(_ slot: ZoneSlot) async -> Error? {
-        let wholeZone: Bool = slot.formats.map { $0.needsDeviceList || $0.needsRefetch } ?? false
+        let wholeZone: Bool = slot.readsTheWholeZone
         guard let start = slot.directReadToken.load(), !wholeZone else {
             guard canTakeDirectReadToken(for: slot) else { return nil }
             batchedDirectReadWasTokenTake[slot.zoneID] = true
@@ -4381,7 +4384,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         #endif
         guard hasActiveEngineForLiveDirectRead else { return }
-        let wholeZone: Bool = slot.formats.map { $0.needsDeviceList || $0.needsRefetch } ?? false
+        let wholeZone: Bool = slot.readsTheWholeZone
         guard let start = slot.directReadToken.load(), !wholeZone else {
             guard canTakeDirectReadToken(for: slot), slot.directReadGate.take(now: directReadNow()) else { return }
             directReading = true
@@ -4399,15 +4402,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    func finishIncrementalRead(for slot: ZoneSlot, applied: Bool, pages: Int) {
+    func finishIncrementalRead(for slot: ZoneSlot, applied: Bool, pages: Int, droppedBefore: Bool) {
         slot.coordinator.zoneIsComplete = true
         noteZoneRead(slot, missed: missedRecords(of: slot))
         zoneReadToTheEnd(for: slot, fromStart: false)
         let isFirstRead: Bool = slot.noteReadSinceStart()
         slot.troubles.ended(.fetch)
-        if applied || slot.coordinator.waitedForWholeZone || slot.coordinator.hasUnsettledDrops {
+        if droppedBefore { slot.listsForDrops = true }
+        if applied || slot.coordinator.waitedForWholeZone {
             if applied { MomentsLog.notice(.sharing, "direct-read-applied", count: pages) }
-            fetchFinished(for: slot)
+            fetchFinished(for: slot, readTheZone: !droppedBefore)
             slot.status.lastSync = .now
             publish(slot: slot)
         } else if isFirstRead {
@@ -4433,6 +4437,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         let engineAtStart = engine
         let generationAtStart = engineGeneration
+        let droppedBefore = slot.coordinator.hasUnsettledDrops
         var token = startToken
         var applied = false
         var pages = 0
@@ -4472,7 +4477,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 token = page.token
                 if !page.moreComing {
                     guard let found = try await readMissedRecords(of: slot) else { break }
-                    finishIncrementalRead(for: slot, applied: applied || found, pages: pages)
+                    finishIncrementalRead(for: slot, applied: applied || found, pages: pages, droppedBefore: droppedBefore)
                     fetchEnded = true
                     return nil
                 }
@@ -4799,7 +4804,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.troubles.iCloudAnswered(.fetch)
             let changed = listed.filter { !isKnownAsIs($0, in: slot) }.map(\.recordID)
             var deletions = deletionsMissing(present: present, in: slot)
-            heldBack = !deletions.isEmpty && holdsBack(deletions.count, present: present, in: slot)
+            heldBack = !deletions.isEmpty && slot.holdsBack(deletions.count, present: present)
             if heldBack { deletions = [] }
             var fetched: [CKRecord] = []
             var failed: [CKRecord.ID] = []
@@ -4901,13 +4906,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             missing.append(deletion)
         }
         return missing
-    }
-
-    private func holdsBack(_ missing: Int, present: Set<String>, in slot: ZoneSlot) -> Bool {
-        let known = slot.state.allBaseKeys().count
-        guard present.isEmpty || slot.directReadToken.expired || (known > 20 && missing * 2 > known) else { return false }
-        MomentsLog.notice(.sharing, "direct-read-deletions-held-back", count: missing)
-        return true
     }
 
     private func isOwnDeleteUnderWay(_ deletion: (id: CKRecord.ID, type: CKRecord.RecordType), in slot: ZoneSlot) -> Bool {
@@ -5413,10 +5411,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     func testFinishEmptyIncrementalRead() {
-        if let sharedSlot { finishIncrementalRead(for: sharedSlot, applied: false, pages: 0) }
+        if let sharedSlot { finishIncrementalRead(for: sharedSlot, applied: false, pages: 0, droppedBefore: sharedSlot.coordinator.hasUnsettledDrops) }
     }
     func testFinishEmptyIncrementalRead(forZoneID id: CKRecordZone.ID) {
-        if let slot = slotsByZoneID[id] { finishIncrementalRead(for: slot, applied: false, pages: 0) }
+        if let slot = slotsByZoneID[id] { finishIncrementalRead(for: slot, applied: false, pages: 0, droppedBefore: slot.coordinator.hasUnsettledDrops) }
     }
 
     func testAcknowledgePhoneSaves(_ records: [CKRecord]) async {
