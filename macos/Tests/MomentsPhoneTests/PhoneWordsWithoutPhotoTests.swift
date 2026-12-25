@@ -227,23 +227,37 @@ final class PhoneWordsWithoutPhotoTests: XCTestCase {
 
     // MARK: Not in the library any more
 
-    /// The page now shows the person's own copy, or the Recent photo: a send
-    /// still ends the sitting where the words were typed.
-    func testASendEndsTheSittingItBeganIn() throws {
+    /// The page turned to the person's own copy, or to the Recent photo: a
+    /// send ends every sitting of the box, and sends what was typed last.
+    func testASendEndsEverySittingOfItsBox() throws {
         let item: MediaItem = try XCTUnwrap(
             context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == "D0028" })).first
         )
-        session.actions.updateDraft("Only for a circle", for: "D0028")
-        XCTAssertTrue(session.actions.saveDraft(for: "D0028"))
+        let actions: PhoneActions = session.actions
+        let isOpen: (String) -> Bool = { actions.isWriting(photoID: $0) }
+        var box = BoxSittings()
+        box.begin(on: "D0028")
+        actions.updateDraft("Only for a circle", for: "D0028")
+        box.typed(on: "D0028")
+        XCTAssertTrue(actions.saveDraft(for: "D0028"))
         try photoLeaves(item)
         for shown in ["D0031", nil] {
-            XCTAssertEqual(session.actions.sittingPhotoID(begunOn: "D0028", shown: shown), "D0028")
+            XCTAssertEqual(box.sending(shown: shown, isTypedUnderRecent: false, isOpen: isOpen), "D0028")
         }
-        XCTAssertEqual(session.actions.memoryText(for: "D0028"), "Only for a circle")
-        session.actions.discardWritingForDailyQuickSend(for: "D0028")
-        XCTAssertEqual(try words(on: "D0028").count, 0)
-        XCTAssertEqual(session.actions.sittingPhotoID(begunOn: "D0028", shown: "D0031"), "D0031")
-        XCTAssertNil(session.actions.sittingPhotoID(begunOn: "D0028", shown: nil))
+        XCTAssertNil(box.sending(shown: nil, isTypedUnderRecent: true, isOpen: isOpen), "typed again under Recent")
+
+        // Typed again on the own copy: that is sent, and both are taken back.
+        actions.updateDraft("Only for a circle!", for: "D0031")
+        box.typed(on: "D0031")
+        XCTAssertTrue(actions.saveDraft(for: "D0031"))
+        XCTAssertEqual(box.sending(shown: "D0031", isTypedUnderRecent: false, isOpen: isOpen), "D0031")
+        XCTAssertEqual(box.photoIDs, ["D0028", "D0031"])
+        for id in box.photoIDs { actions.discardWritingForDailyQuickSend(for: id) }
+        XCTAssertFalse(try everyWord().contains { $0.contains("Only for a circle") })
+
+        XCTAssertEqual(box.sending(shown: "D0031", isTypedUnderRecent: false, isOpen: isOpen), "D0031")
+        box.begin(on: nil)
+        XCTAssertNil(box.sending(shown: nil, isTypedUnderRecent: false, isOpen: isOpen))
     }
 
     /// The owner takes their photo out of the share: this person's words stay

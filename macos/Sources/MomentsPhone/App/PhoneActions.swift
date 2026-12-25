@@ -696,15 +696,6 @@ final class PhoneActions {
         writingSessions[photoID] != nil
     }
 
-    /// The library photo whose sitting a send ends: the one it began on, while
-    /// that is open, whatever the page would write to now. When the owner stops
-    /// sharing that photo, the page turns to the person's own copy, or to the
-    /// Recent photo (nil).
-    func sittingPhotoID(begunOn begun: String?, shown: String?) -> String? {
-        if let begun, isWriting(photoID: begun) { return begun }
-        return shown
-    }
-
     func isNewMemorySitting(for photoID: String) -> Bool {
         _ = stampsRevision; _ = store.writtenTextRevision
         if let session = writingSessions[photoID] { return session.initialBaseline == nil }
