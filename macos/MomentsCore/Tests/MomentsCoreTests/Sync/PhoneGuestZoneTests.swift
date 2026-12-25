@@ -122,8 +122,9 @@ final class PhoneGuestZoneTests: XCTestCase {
     }
 
     /// iCloud took the chapter out and the answer never came. Shared again
-    /// meanwhile, all of it goes back, though the phone has no Mac to do so.
-    func testAChapterSharedAgainAfterALostAnswerComesBack() throws {
+    /// meanwhile, it stays out: the phone cannot tell whose removal it was.
+    /// Nothing is lost here, and stopping and sharing once more brings it back.
+    func testAfterALostAnswerAChapterStaysOutUntilItIsSharedOnceMore() throws {
         for restarts in [false, true] {
             let folder = F.temporaryFolder(), server = InMemorySyncServer(), library = library()
             defer { try? FileManager.default.removeItem(at: folder) }
@@ -153,35 +154,14 @@ final class PhoneGuestZoneTests: XCTestCase {
                 phone.writer.settleWholeZone(localRecords: library.records.values.sorted { $0.key < $1.key })
             }
             for _ in 0..<4 { pass(phone, library) }
+            XCTAssertEqual(held(server), [], "restarts: \(restarts)")
+            XCTAssertNotNil(library.record(for: SyncRecordKey(.memory, "words")))
+            chosen.scope.record(tripID: "shared", shared: false, at: F.at(600))
+            pass(phone, library)
+            chosen.scope.record(tripID: "shared", shared: true, at: F.at(700))
+            for _ in 0..<2 { pass(phone, library) }
             XCTAssertEqual(held(server), before, "restarts: \(restarts)")
         }
-    }
-
-    /// This phone's removal never arrived and was taken back; a save settled
-    /// that. What the Mac removes later is not this phone's to put back.
-    func testAnAnsweredRemovalGivesNoRightToPutBack() throws {
-        let folder = F.temporaryFolder(), server = InMemorySyncServer(), library = library()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        var chosen = ledger(["shared"])
-        let phone = try phone(library, server, folder: folder, ledger: { chosen })
-        for _ in 0..<2 { pass(phone, library) }
-        let before = held(server)
-        chosen.scope.record(tripID: "shared", shared: false, at: F.at(100))
-        pass(phone, library, sends: false)
-        for read in phone.coordinator.unresolvedExitReads() {
-            let there = server.read(read.recordName)
-            phone.coordinator.verifiedExit(read, record: there?.record, systemFields: there?.fields)
-        }
-        phone.coordinator.librarySaved()
-        XCTAssertEqual(phone.coordinator.outgoingBatch(now: F.at(200)).count, before.count, "sent, and lost on the way")
-        chosen.scope.record(tripID: "shared", shared: true, at: F.at(300))
-        for _ in 0..<2 { pass(phone, library) }
-        XCTAssertEqual(held(server), before)
-        for type in SyncRecordType.allCases {
-            for record in server.records(of: type) { XCTAssertTrue(server.delete(type, recordName: SyncRecordName.make(type: type, id: record.id))) }
-        }
-        for _ in 0..<4 { pass(phone, library) }
-        XCTAssertEqual(held(server), [])
     }
 
     /// iCloud is full: the owner's Mac stopped the chapter, its removals went

@@ -895,7 +895,7 @@ public final class PhoneSyncWriter {
         guard case .shared = rule.zone, rule.libraryWritePolicy.isEnabled, rule.libraryWritePolicy.isOwner,
               coordinator.database == .privateDatabase, coordinator.space == .shared else { return [] }
         let targetTrips = tripIDs.intersection(rule.libraryWritePolicy.ownerSharedTripIDs)
-        if keepingNewer, targetTrips.isEmpty { coordinator.releaseHolds(outside: []); forgetSentRemovals(outside: []) }
+        if keepingNewer, targetTrips.isEmpty { coordinator.releaseHolds(outside: []) }
         guard !targetTrips.isEmpty else { return [] }
         let restoring = !removedTrips.isDisjoint(with: targetTrips)
         if ownerRemovalScope == nil { removedTrips.subtract(targetTrips) }
@@ -907,22 +907,17 @@ public final class PhoneSyncWriter {
         let byKey = Dictionary(eligible.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         let subgraph = SharingScopeResolver.includedKeys(scope: .selectedTrips(targetTrips), records: eligible, sharedDailyMomentIDs: [], coupleRitualsEnabled: rule.coupleRitualsEnabled, voiceMemoriesEnabled: rule.voiceMemoriesEnabled)
             .filter { $0.type != .milestoneDate && $0.type != .wishlistPlace && !($0.type == .timeCapsule && byKey[$0]?.fields["mediaID"] == nil) }
-        if keepingNewer {
-            // What another device took out stays out while the ledger here
-            // still calls it shared: that device may know better.
-            let mine: Set<SyncRecordKey> = evidence.sentRemovals ?? []
-            coordinator.releaseHolds(outside: subgraph.subtracting(mine))
-            forgetSentRemovals(outside: subgraph)
-        }
+        // What left the zone stays out while the ledger here still calls it
+        // shared: another device may have taken it out and know better. This
+        // phone never puts it back by itself, not even when it was its own
+        // removal that iCloud never answered. A pass that finds it no longer
+        // shared ends that; shared again after it, it goes out as new.
+        if keepingNewer { coordinator.releaseHolds(outside: subgraph) }
         var queued = Set<SyncRecordKey>()
         inPass(allowedLibraryKeys: subgraph) {
             for key in subgraph.sorted(by: PhoneWriteRule.wordsFirst) {
                 if keepingNewer, let base = coordinator.state.base(for: key), let mine = byKey[key], Self.isOlder(mine, than: base) { continue }
-                // Taken back before iCloud answered: only a save tells whether
-                // the removal went through.
-                let isUnanswered: Bool = keepingNewer && evidence.sentRemovals?.contains(key) == true
-                if isUnanswered, coordinator.pending.hasPendingSave(key) || coordinator.inFlightSaveRecord(for: key) != nil { continue }
-                if !isUnanswered, coordinator.pending.pending(key)?.operation != .delete, let base = coordinator.state.base(for: key), let localRec = coordinator.local.record(for: key),
+                if coordinator.pending.pending(key)?.operation != .delete, let base = coordinator.state.base(for: key), let localRec = coordinator.local.record(for: key),
                    SyncCoordinator.comparable(localRec).digest == SyncCoordinator.comparable(base).digest { continue }
                 coordinator.localRecordChanged(key)
                 if coordinator.isQueuedToSave(key) { queued.insert(key) }
@@ -996,29 +991,6 @@ public final class PhoneSyncWriter {
     func resetRemovalEvidence() {
         evidence = .init(epoch: removalEpoch)
         evidenceDirty = true
-    }
-
-    /// Before a removal can reach iCloud. The caller writes it to disk first.
-    func recordSentRemovals(_ keys: [SyncRecordKey]) {
-        guard takesOutLeftPhotos, !keys.isEmpty else { return }
-        let sent: Set<SyncRecordKey> = (evidence.sentRemovals ?? []).union(keys)
-        guard sent != evidence.sentRemovals else { return }
-        evidence.sentRemovals = sent
-        evidenceDirty = true
-    }
-
-    /// iCloud answered: the record is in the zone, or is out of it.
-    func recordAnswered(_ key: SyncRecordKey) {
-        guard evidence.sentRemovals?.remove(key) != nil else { return }
-        if evidence.sentRemovals?.isEmpty == true { evidence.sentRemovals = nil }
-        evidenceDirty = true
-    }
-
-    /// Out of the zone and out of what is shared, nothing is left to put back.
-    private func forgetSentRemovals(outside shared: Set<SyncRecordKey>) {
-        for key in evidence.sentRemovals ?? [] where !shared.contains(key) && coordinator.pending.pending(key)?.operation != .delete {
-            recordAnswered(key)
-        }
     }
 
     // Registration and dry runs do not count. Persist the first version
@@ -1161,7 +1133,6 @@ public final class PhoneSyncWriter {
         if evidence.epoch != removalEpoch {
             let before = evidence
             resetRemovalEvidence()
-            evidence.sentRemovals = before.sentRemovals
             evidence.removedPhotos = before.removedPhotos.filter { $0.value == Self.leftTripID }
             evidence.cleanupIntents = before.cleanupIntents?.filter { unfinished.contains($0.key) }
             evidence.uploads = before.uploads.filter { unfinished.contains($0.key) }
