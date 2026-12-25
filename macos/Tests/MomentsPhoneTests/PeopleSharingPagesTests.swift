@@ -31,6 +31,7 @@ final class PeopleSharingPagesTests: XCTestCase {
         XCTAssertEqual(PeopleSharingText.line(for: person(.guest("a"), .left, trips: ["a"])), "Left the share")
         XCTAssertEqual(PeopleSharingText.syncLine(.init(isSyncing: true, pendingCount: 3)), "Syncing…")
         XCTAssertEqual(PeopleSharingText.syncLine(.init(pendingCount: 3, trouble: .offline)), "No connection")
+        XCTAssertEqual(PeopleSharingText.syncLine(.init(hasSynced: false)), "Waiting for the first sync")
         XCTAssertEqual(PeopleSharingText.waitingLine(chapterNames: ["Kyoto"], count: 1), "Kyoto")
         // A chapter this phone does not hold yet: the number, not half the names.
         XCTAssertEqual(PeopleSharingText.waitingLine(chapterNames: ["Kyoto"], count: 2), "2 shared chapters")

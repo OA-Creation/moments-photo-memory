@@ -31,14 +31,21 @@ public struct SharedPerson: Identifiable, Equatable, Sendable {
         public var pendingCount: Int
         public var isStorageFull: Bool
         public var trouble: SyncTrouble?
+        /// False until the first pass with them since the app started: whether
+        /// anything is new is not known then.
+        public var hasSynced: Bool
+        /// iCloud holds something this version can't read: syncing stopped.
+        public var needsUpdate: Bool
         /// Nothing waits and nothing went wrong.
-        public var isCurrent: Bool { !isSyncing && pendingCount == 0 && !isStorageFull && trouble == nil }
+        public var isCurrent: Bool { hasSynced && !needsUpdate && !isSyncing && pendingCount == 0 && !isStorageFull && trouble == nil }
 
-        public init(isSyncing: Bool = false, pendingCount: Int = 0, isStorageFull: Bool = false, trouble: SyncTrouble? = nil) {
+        public init(isSyncing: Bool = false, pendingCount: Int = 0, isStorageFull: Bool = false, trouble: SyncTrouble? = nil, hasSynced: Bool = true, needsUpdate: Bool = false) {
             self.isSyncing = isSyncing
             self.pendingCount = pendingCount
             self.isStorageFull = isStorageFull
             self.trouble = trouble
+            self.hasSynced = hasSynced
+            self.needsUpdate = needsUpdate
         }
     }
 

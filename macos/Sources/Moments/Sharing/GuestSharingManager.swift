@@ -555,7 +555,8 @@ extension SharedPerson.Sync {
     init(_ status: CloudSyncEngine.Status) {
         self.init(
             isSyncing: status.isSyncing, pendingCount: status.pendingCount,
-            isStorageFull: status.storageFull, trouble: status.trouble
+            isStorageFull: status.storageFull, trouble: status.trouble, hasSynced: status.lastSync != nil,
+            needsUpdate: status.needsUpdate
         )
     }
 }

@@ -75,6 +75,7 @@ enum PeopleSharingText {
     }
 
     static func syncLine(_ sync: SharedPerson.Sync) -> String {
+        if sync.needsUpdate { return String(localized: "Update Moments to keep syncing") }
         if sync.isStorageFull {
             #if os(macOS)
             return String(localized: "iCloud storage is full. Changes are kept on this Mac and upload by themselves once there is space.")
@@ -92,6 +93,7 @@ enum PeopleSharingText {
         }
         if sync.isSyncing { return String(localized: "Syncing…") }
         if sync.pendingCount > 0 { return String(localized: "\(sync.pendingCount) changes waiting to be sent") }
+        guard sync.hasSynced else { return String(localized: "Waiting for the first sync") }
         return String(localized: "Up to date", table: "Sharing")
     }
 
