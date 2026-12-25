@@ -1365,6 +1365,9 @@ final class PhoneShareEngineTests: XCTestCase {
         XCTAssertTrue(requeued.contains(SyncRecordKey(.trip, "t1")), "phoneShareTrips must release heldBackKeys for explicitly re-shared t1")
         XCTAssertTrue(requeued.contains(SyncRecordKey(.mediaItem, "m1")), "phoneShareTrips must release heldBackKeys for m1")
 
+        // Nothing goes out before the fetch has ended.
+        if !finishFetch { await engine.testApplyFetched(modifications: []) }
+
         // Other held-back trip t2 must remain blocked from phoneCatchUp even if scopeBox included it.
         scopeBox.withLock { $0 = ["t1", "t2"] }
         await engine.testPhoneCatchUp(for: .shared)

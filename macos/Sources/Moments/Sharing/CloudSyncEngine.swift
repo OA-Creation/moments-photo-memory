@@ -4404,7 +4404,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         zoneReadToTheEnd(for: slot, fromStart: false)
         let isFirstRead: Bool = slot.noteReadSinceStart()
         slot.troubles.ended(.fetch)
-        if applied || slot.coordinator.waitedForWholeZone {
+        if applied || slot.coordinator.waitedForWholeZone || slot.coordinator.hasUnsettledDrops {
             if applied { MomentsLog.notice(.sharing, "direct-read-applied", count: pages) }
             fetchFinished(for: slot)
             slot.status.lastSync = .now
@@ -4720,7 +4720,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         if slot.formats?.needsUpdate != true {
             if !libraryOwesASave,
-               didApplyChanges || (zoneListingComplete && (!slot.fetchedSinceStart || slot.coordinator.waitedForWholeZone)) {
+               didApplyChanges || (zoneListingComplete && (!slot.fetchedSinceStart || slot.coordinator.waitedForWholeZone
+                   || slot.coordinator.hasUnsettledDrops)) {
                 fetchFinished(for: slot, markFetchedSinceStart: zoneListingComplete)
             } else if didApplyChanges, libraryOwesASave {
                 settleDroppedRecords(for: slot)

@@ -770,6 +770,17 @@ public final class PhoneSyncWriter {
         }
     }
 
+    /// What belongs in the shared zone by the trips this phone knows as shared.
+    private func whatIsShared(in records: [SyncRecord]) -> Set<SyncRecordKey> {
+        guard coordinator.space == .shared else { return Set(records.map(\.key)) }
+        let inZone = records.filter { $0.type == .trip && coordinator.isInZone($0.key) }.map(\.id)
+        return SharingScopeResolver.includedKeys(
+            scope: .selectedTrips(rule.libraryWritePolicy.ownerSharedTripIDs.union(inZone)), records: records,
+            sharedDailyMomentIDs: Set(records.filter { coordinator.dailyBelongsToZone?($0) == true }.map(\.id)),
+            coupleRitualsEnabled: rule.coupleRitualsEnabled, voiceMemoriesEnabled: rule.voiceMemoriesEnabled
+        )
+    }
+
     /// After a fetch, and at launch: this person's own words on the phone
     /// that the zone lacks or holds in another version, and that the rule
     /// now lets out (a note about a day the zone did not hold when it was
@@ -779,7 +790,7 @@ public final class PhoneSyncWriter {
     /// or an older store) is resolved as a conflict: the zone's words win on
     /// the phone and the phone's words are kept as an earlier version.
     public func catchUp(localRecords: [SyncRecord]) {
-        coordinator.holdWhatMayHaveBeenDropped(localRecords.lazy.map(\.key))
+        coordinator.holdWhatMayHaveBeenDropped(whatIsShared(in: localRecords))
         let placeCandidates: Set<SyncRecordKey> = rule.libraryWritePolicy.isEnabled ? Set(localRecords.compactMap { record -> SyncRecordKey? in
             guard record.type == .mediaItem || record.type == .trip, coordinator.pending.pending(record.key) == nil else { return nil }
             if let base = coordinator.state.base(for: record.key),

@@ -82,6 +82,11 @@ final class InterruptedUnshareTests: XCTestCase {
         F.memory("m", media: "p", text: "first"), F.memory("n", media: "q", text: "second"), F.memory("o", media: "r", text: "third")
     ]
 
+    private let note = SyncRecord(type: .collectionMemory, id: "note", fields: [
+        "scopeRaw": .string("trip"), "scopeKey": .string("a"), "text": .string("about it"),
+        "authorAccountID": .string(SyncAccountMap.localAlias), "createdAt": .date(F.t0), "updatedAt": .date(F.at(50))
+    ])
+
     private var visible: Set<String> {
         let types: [SyncRecordType] = [.trip, .mediaItem, .memory, .place, .collectionMemory]
         return Set(types.flatMap { sharedZone.records(of: $0) }.map(\.id))
@@ -185,10 +190,7 @@ final class InterruptedUnshareTests: XCTestCase {
             two.local.write(F.place("cafe", name: "Synthetic cafe"))
             two.local.write(F.media("late", trip: "a", place: "cafe"))
             two.local.write(F.memory("w", media: "late", text: "late words"))
-            two.local.write(SyncRecord(type: .collectionMemory, id: "note", fields: [
-                "scopeRaw": .string("trip"), "scopeKey": .string("a"), "text": .string("about it"),
-                "authorAccountID": .string(SyncAccountMap.localAlias), "createdAt": .date(F.t0), "updatedAt": .date(F.at(50))
-            ]))
+            two.local.write(note)
             // The other trip goes on as ever.
             two.local.write(F.media("s", trip: "b"))
             for _ in 0..<3 { two.sync() }
@@ -199,6 +201,70 @@ final class InterruptedUnshareTests: XCTestCase {
             try one.choose(["a", "b"]); try two.choose(["a", "b"])
             for _ in 0..<3 { one.sync(); two.sync() }
             XCTAssertEqual(visible, gone.union(["b", "r", "o", "s", "late", "w", "cafe", "note"]), "\(how)")
+        }
+    }
+
+    /// The app looks at the library first, then reads, then sends: what was
+    /// queued before the trip was seen leaving waits as well.
+    func testWhatWasQueuedBeforeTheReadWaitsToo() throws {
+        for limit in [3, nil] {
+            sharedZone = InMemorySyncServer(); ownZone = InMemorySyncServer()
+            let (_, two) = try unshared()
+            two.local.write(F.place("cafe", name: "Synthetic cafe"))
+            two.local.write(F.media("late", trip: "a", place: "cafe"))
+            two.local.write(note)
+            two.local.write(F.media("s", trip: "b"))
+            two.pass()
+            two.sharedLink.fetch(limit: limit)
+            two.fetchOwn(); two.send()
+            XCTAssertTrue(visible.isSubset(of: ["b", "r", "o", "s"]), "\(visible)")
+            for _ in 0..<3 { two.pass(); two.fetchShared(); two.fetchOwn(); two.send() }
+            XCTAssertEqual(visible, ["b", "r", "o", "s"])
+        }
+    }
+
+    /// The partner's photo and this person's words on it stay in the zone
+    /// until the partner's Mac takes them out. New words do not join them.
+    func testWordsOnThePartnersPhotoWaitWithTheTrip() throws {
+        for (how, limit) in [(Stop.quit, 3), (.offline, 3), (.quit, 5), (.offline, 5), (.offline, nil)] {
+            sharedZone = InMemorySyncServer(); ownZone = InMemorySyncServer()
+            var theirs = F.media("theirs", trip: "a")
+            theirs["ownerAccountID"] = .string(F.partnerAccount)
+            let more = rows + [theirs, F.memory("mine", media: "theirs", text: "before")]
+            let one = try Mac(more, sharedZone, ownZone), two = try Mac(more, sharedZone, ownZone)
+            let accounts = SyncAccountMap(currentAccountID: F.partnerAccount, partnerAccountID: F.ownerAccount)
+            let wire = accounts.toWire(theirs)
+            _ = sharedZone.save(wire, recordName: SyncRecordName.make(type: .mediaItem, id: wire.id), systemFields: nil)
+            for _ in 0..<4 { one.sync(); two.sync() }
+            func words() -> String? { sharedZone.records(of: .memory).first { $0.id == "mine" }?.string("text") }
+            XCTAssertEqual(words(), "before")
+            try one.choose(["b"])
+            one.sync(); one.sync()
+            if let limit { two.sharedLink.fetch(limit: limit) } else { two.fetchShared() }
+            try stop(two, how)
+            two.local.write(F.memory("mine", media: "theirs", text: "after", at: 50))
+            two.local.write(F.memory("fresh", media: "theirs", text: "after", at: 50))
+            for _ in 0..<3 { two.pass(); two.fetchOwn(); two.send() }
+            XCTAssertNotEqual(words(), "after", "\(how)")
+            XCTAssertFalse(visible.contains("fresh"), "\(how)")
+            XCTAssertEqual(two.local.record(for: SyncRecordKey(.memory, "mine"))?.string("text"), "after")
+        }
+    }
+
+    /// The first word of the trip having gone is a refused save.
+    func testAnEditAnsweredWithGoneIsNotSentAnew() throws {
+        for how in Stop.allCases {
+            sharedZone = InMemorySyncServer(); ownZone = InMemorySyncServer()
+            let (one, two) = try unshared()
+            two.local.write(F.memory("m", media: "p", text: "changed", at: 50))
+            two.fetchOwn(); two.pass(); two.fetchOwn(); two.send()
+            try stop(two, how)
+            for _ in 0..<3 { two.fetchOwn(); two.pass(); two.fetchOwn(); two.send() }
+            XCTAssertEqual(visible, ["b", "r", "o"], "\(how)")
+            try one.choose(["a", "b"])
+            for _ in 0..<4 { one.sync(); two.sync() }
+            XCTAssertEqual(visible, gone.union(["b", "r", "o"]), "\(how)")
+            XCTAssertEqual(sharedZone.records(of: .memory).first { $0.id == "m" }?.string("text"), "changed", "\(how)")
         }
     }
 
@@ -253,6 +319,30 @@ final class InterruptedUnshareTests: XCTestCase {
             XCTAssertEqual(visible, gone.union(["b", "r", "o", "s"]), name)
             XCTAssertEqual(sharedZone.records(of: .memory).first { $0.id == "m" }?.string("text"), "changed")
         }
+    }
+
+    /// A milestone hangs on no trip and could not be shared again by hand:
+    /// still queued, it was never dropped, and goes out.
+    func testADamagedListHoldsNothingThatWasStillQueuedAndHangsOnNoTrip() throws {
+        let folder = F.temporaryFolder()
+        let day = SyncRecord(type: .milestoneDate, id: "day", fields: ["title": .string("Synthetic"), "updatedAt": .date(F.t0)])
+        let late = F.media("late", trip: "a")
+        let local = InMemorySyncLocalStore([F.trip("a"), late, day])
+        func open() throws -> SyncCoordinator {
+            let one = SyncCoordinator(accounts: SyncAccountMap(currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount),
+                                      state: try SyncStateStore(folder: folder), database: .privateDatabase, local: local)
+            one.coupleRitualsEnabled = { true }
+            return one
+        }
+        let keys: Set<SyncRecordKey> = [SyncRecordKey(.trip, "a"), late.key, day.key]
+        let first = try open()
+        first.updateSharedKeys(keys)
+        try first.flush(force: true)
+        try Data("not a list".utf8).write(to: folder.appendingPathComponent("held-back.json"))
+        let second = try open()
+        second.updateSharedKeys(keys)
+        XCTAssertEqual(second.heldBackKeys, [SyncRecordKey(.trip, "a"), late.key])
+        XCTAssertEqual(second.outgoingBatch().count, 1)
     }
 
     /// Without room for the list, what the zone last held is not forgotten on
