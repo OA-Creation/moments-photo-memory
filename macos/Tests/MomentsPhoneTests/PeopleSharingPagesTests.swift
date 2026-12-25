@@ -36,6 +36,15 @@ final class PeopleSharingPagesTests: XCTestCase {
         XCTAssertEqual(PeopleSharingText.waitingLine(chapterNames: ["Kyoto"], count: 2), "2 shared chapters")
     }
 
+    func testChaptersThatAreNotKnownAreNotCountedAndSharingSaysThatItWaits() {
+        let guest = SharedPerson(id: .guest("a"), state: .joined, knowsTrips: false, sync: .init())
+        XCTAssertEqual(PeopleSharingText.line(for: guest), "")
+        let sharing = FakePeopleSharing(people: [person(.first)])
+        XCTAssertNil(PeopleSharingText.waitingForLedger(sharing))
+        sharing.people.append(guest)
+        XCTAssertEqual(PeopleSharingText.waitingForLedger(sharing), "Sharing is paused until Moments can read who you share with. It continues by itself.")
+    }
+
     func testOnlyTodaysPartnerHasTheTypedName() {
         XCTAssertEqual(PeopleSharingText.name(of: person(.first), partnerName: "Lu"), "Lu")
         XCTAssertEqual(PeopleSharingText.name(of: person(.guest("a")), partnerName: "Lu"), "Partner")
@@ -121,7 +130,7 @@ final class PeopleSharingPagesTests: XCTestCase {
         sharing.refusal = .notReady
         let done: Bool = await steps.run(step, with: sharing)
         XCTAssertFalse(done)
-        XCTAssertNotNil(steps.problem)
+        XCTAssertEqual(steps.problem, "That didn’t work. Nothing has changed. Try again in a moment.")
         XCTAssertEqual(steps.failed, step)
         sharing.refusal = nil
         await steps.tryAgain(with: sharing)
@@ -186,6 +195,7 @@ private final class RefusingPeopleSharing: PeopleSharing {
     var people: [SharedPerson]
     var refusal: PeopleSharingProblem?
     let canInvite = true
+    let isListRead = true
     let invitation: OpenedInvitation? = nil
 
     init(_ person: SharedPerson) { people = [person] }

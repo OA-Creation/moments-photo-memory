@@ -23,7 +23,7 @@ struct ShareWithSheet: View {
     private var isGone: Bool { !shelf.cards.contains { (other: ChapterCard) -> Bool in other.id == card.id } }
     /// Those chosen who can still be given the chapter.
     private var picked: [SharedPerson] {
-        joined.filter { (person: SharedPerson) -> Bool in chosen.contains(person.id) && person.state == .joined && !sees(person) }
+        joined.filter { (person: SharedPerson) -> Bool in chosen.contains(person.id) && person.state == .joined && person.knowsTrips && !sees(person) }
     }
 
     /// The people in this chapter's photos who can be sent a link, most
@@ -47,6 +47,7 @@ struct ShareWithSheet: View {
     var body: some View {
         PhoneNavigationSheet {
             List {
+                SharePeopleWaiting(sharing: sharing)
                 if !joined.isEmpty {
                     Section {
                         ForEach(joined) { (person: SharedPerson) in personRow(person).sharePeopleRow() }
@@ -124,7 +125,7 @@ struct ShareWithSheet: View {
             }
         }
         .buttonStyle(.plain)
-        .disabled(person.state == .closing || steps.isBusy)
+        .disabled(person.state == .closing || !person.knowsTrips || steps.isBusy)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isOn ? .isSelected : [])
         .accessibilityIdentifier("sharePeople.person.\(person.id.key)")

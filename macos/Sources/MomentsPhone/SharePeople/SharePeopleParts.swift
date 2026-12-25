@@ -20,7 +20,7 @@ struct SharePeopleRow<Leading: View, Trailing: View>: View {
     var body: some View {
         let words = VStack(alignment: .leading, spacing: 2) {
             Text(title).font(.body.weight(.medium)).foregroundStyle(Paper.ink)
-            if let line { Text(line).font(.footnote).foregroundStyle(Paper.muted).monospacedDigit() }
+            if let line, !line.isEmpty { Text(line).font(.footnote).foregroundStyle(Paper.muted).monospacedDigit() }
         }
         .fixedSize(horizontal: false, vertical: true)
         Group {
@@ -108,6 +108,22 @@ struct SharePeopleProblem: View {
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("sharePeople.problem")
             }
+        }
+    }
+}
+
+/// Says that nothing syncs until everybody's chapters are known.
+struct SharePeopleWaiting: View {
+    let sharing: any PeopleSharing
+
+    var body: some View {
+        if let words = PeopleSharingText.waitingForLedger(sharing) {
+            Label { Text(words) } icon: { Image(systemName: "pause.circle").accessibilityHidden(true) }
+                .font(.footnote).foregroundStyle(Paper.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("sharePeople.waiting")
+                .sharePeopleBareRow()
         }
     }
 }

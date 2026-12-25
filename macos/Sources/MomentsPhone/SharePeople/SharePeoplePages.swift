@@ -16,6 +16,7 @@ struct SharePeoplePage: View {
 
     var body: some View {
         List {
+            SharePeopleWaiting(sharing: sharing)
             if !sharing.people.isEmpty {
                 Section {
                     ForEach(sharing.people) { (person: SharedPerson) in
@@ -60,7 +61,7 @@ struct SharePeoplePage: View {
         switch person.state {
         case .waiting:
             let chapters: [String] = shelf.cards.filter { (card: ChapterCard) -> Bool in person.tripIDs.contains(card.id) }.map(\.name)
-            let line: String = PeopleSharingText.waitingLine(chapterNames: chapters, count: person.tripIDs.count)
+            let line: String = person.knowsTrips ? PeopleSharingText.waitingLine(chapterNames: chapters, count: person.tripIDs.count) : ""
             SharePeopleRow(title: String(localized: "Waiting for the link to be opened", table: "Sharing"), line: line) {
                 SharePeopleFace(person: person)
             } trailing: {
@@ -125,7 +126,8 @@ struct SharePersonPage: View {
         List {
             if let person {
                 let name: String = PeopleSharingText.name(of: person, partnerName: partnerName)
-                chapters(of: person, name: name)
+                SharePeopleWaiting(sharing: sharing)
+                if person.knowsTrips { chapters(of: person, name: name) }
                 SharePeopleProblem(steps: steps, sharing: sharing)
                 Button(role: .destructive) { askToEnd(person, name: name) } label: {
                     (person.isMine ? Text("Stop sharing with \(name)…", tableName: "Sharing") : Text("Leave sharing", tableName: "Settings"))
@@ -226,7 +228,7 @@ struct SharePersonPage: View {
     private func askToEnd(_ person: SharedPerson, name: String) {
         guard !person.isMine else {
             asked = SharePeopleAsked(
-                question: PeopleSharingText.stopQuestion(name: name, count: person.tripIDs.count), personID: person.id, tripID: nil
+                question: PeopleSharingText.stopQuestion(name: name, count: person.knowsTrips ? person.tripIDs.count : 0), personID: person.id, tripID: nil
             )
             return
         }

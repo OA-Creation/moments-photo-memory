@@ -361,6 +361,28 @@
         }
       }
     },
+    "Sharing is paused until Moments can read who you share with. It continues by itself." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Teilen pausiert, bis Moments lesen kann, mit wem du teilst. Es geht von selbst weiter."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sharing is paused until Moments can read who you share with. It continues by itself."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有份共享记录还没读到，先不同步，读到后自动继续。"
+          }
+        }
+      }
+    },
     "Stop sharing everything with %@" : {
       "localizations" : {
         "de" : {
@@ -443,6 +465,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "不再和%2$@共享「%1$@」？"
+          }
+        }
+      }
+    },
+    "That didn’t work. Nothing has changed. Try again in a moment." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das hat nicht geklappt. Es wurde nichts geändert. Versuch es gleich noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "That didn’t work. Nothing has changed. Try again in a moment."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没做成。什么都没变，稍后再试一次。"
           }
         }
       }

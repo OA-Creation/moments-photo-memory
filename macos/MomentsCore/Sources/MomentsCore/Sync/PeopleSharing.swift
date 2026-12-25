@@ -51,6 +51,9 @@ public struct SharedPerson: Identifiable, Equatable, Sendable {
     public var accountID: String?
     /// The chapters shared, also those iCloud has not taken yet.
     public var tripIDs: Set<String>
+    /// False while it is not known which: their ledger can't be read, or
+    /// their zone was not read yet. `tripIDs` then says nothing.
+    public var knowsTrips: Bool
     /// When they joined, or this person joined them.
     public var since: Date?
     /// Nil while this device does not sync with them.
@@ -58,13 +61,14 @@ public struct SharedPerson: Identifiable, Equatable, Sendable {
 
     public init(
         id: ID, state: State, isMine: Bool = true, accountID: String? = nil,
-        tripIDs: Set<String> = [], since: Date? = nil, sync: Sync? = nil
+        tripIDs: Set<String> = [], knowsTrips: Bool = true, since: Date? = nil, sync: Sync? = nil
     ) {
         self.id = id
         self.state = state
         self.isMine = isMine
         self.accountID = accountID
         self.tripIDs = tripIDs
+        self.knowsTrips = knowsTrips
         self.since = since
         self.sync = sync
     }
@@ -117,6 +121,9 @@ public protocol PeopleSharing: AnyObject {
     /// Everyone who has access, whom a link waits for, or who left; those with
     /// access also while the feature is off.
     var people: [SharedPerson] { get }
+    /// Whether `people` is everyone. False until it was read once, and while
+    /// it can't be: nobody in the list then does not mean nobody.
+    var isListRead: Bool { get }
     /// Whether new people can be invited. Off, the list and stopping still work.
     var canInvite: Bool { get }
     /// The link this person opened and has not answered.
@@ -154,6 +161,12 @@ public protocol PeopleSharing: AnyObject {
 public extension PeopleSharing {
     func leave(_ person: SharedPerson.ID) async throws { try await leave(person, sendingFirst: false) }
 
+    /// A ledger can't be read, so whose photos and words may go to whom is not
+    /// known: sharing in `moments-shared` waits until it can (``KnownGuests``).
+    var waitsForLedger: Bool {
+        people.contains { (person: SharedPerson) -> Bool in person.isMine && !person.knowsTrips }
+    }
+
     /// Who can see a chapter, or will once they open their link.
     func people(sharing tripID: String) -> [SharedPerson] {
         people.filter { (person: SharedPerson) -> Bool in
@@ -168,6 +181,7 @@ public extension PeopleSharing {
 @Observable
 public final class FakePeopleSharing: PeopleSharing {
     public var people: [SharedPerson]
+    public var isListRead = true
     public var canInvite = true
     public var invitation: OpenedInvitation?
     /// Every call that needs iCloud throws this while it is set.

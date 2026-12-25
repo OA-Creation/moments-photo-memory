@@ -6,7 +6,7 @@ import XCTest
 /// iCloud that can stop answering at any request, and with restarts.
 @MainActor
 final class GuestInvitationsTests: XCTestCase {
-    private final class Cloud: GuestZoneCloud {
+    final class Cloud: GuestZoneCloud {
         struct Zone {
             var share: GuestShare?
         }
@@ -44,6 +44,13 @@ final class GuestInvitationsTests: XCTestCase {
         func share(id: String) async throws -> GuestShare? { try await request { zones[id]?.share } }
         func deleteZone(id: String) async throws { try await request { zones[id] = nil } }
 
+        var chapters: [String: Set<String>] = [:]
+        var joined: [String: GuestZoneIndex.Host] = [:]
+        func ownZones() async throws -> Set<String> { try await request { Set(zones.keys) } }
+        func tripIDs(id: String) async throws -> Set<String> { try await request { chapters[id] ?? [] } }
+        func joinedZones() async throws -> [String: GuestZoneIndex.Host] { try await request { joined } }
+        func isGone(id: String, host: GuestZoneIndex.Host) async throws -> Bool { try await request { joined[id] == nil } }
+
         func open(_ id: String, as account: String) {
             zones[id]?.share?.participants[1] = Self.person("place-\(id)", accepted: true)
             zones[id]?.share?.joinedAccountIDs = [account]
@@ -54,7 +61,7 @@ final class GuestInvitationsTests: XCTestCase {
         }
     }
 
-    private final class Ledgers: GuestLedgerStore {
+    final class Ledgers: GuestLedgerStore {
         var rows: [String: GuestLedger?] = [:]
         var failsToSave = false
         func all() throws -> [String: GuestLedger?] { rows }
@@ -296,7 +303,8 @@ final class GuestInvitationsTests: XCTestCase {
     func testWhatCannotBeReadIsNotTakenForNothing() async throws {
         ledgers.rows["unreadable"] = .some(nil)
         let sharing = launch()
-        XCTAssertEqual(try sharing.people(), [SharedPerson(id: .guest("unreadable"), state: .joined)])
+        XCTAssertEqual(try sharing.people(), [SharedPerson(id: .guest("unreadable"), state: .joined, knowsTrips: false)])
+        XCTAssertTrue(sharing.isReadable, "Everyone is listed, though not everything is known")
 
         let account = folder.appendingPathComponent("_owner")
         let index = GuestZoneIndex.fileURL(accountFolder: account)
@@ -321,6 +329,36 @@ final class GuestInvitationsTests: XCTestCase {
             XCTAssertEqual(try sharing.people(), [])
             XCTAssertTrue(cloud.zones.isEmpty)
             XCTAssertEqual(try begun(), [])
+        }
+    }
+
+    /// Asked for on another device while the first one is still making the zone:
+    /// that device is about to show its link, so the zone must stay.
+    func testAnotherDeviceLeavesAZoneAloneThatIsStillBeingMade() async throws {
+        for request in 2...3 {
+            cloud.requests = 0
+            var answers: [PeopleSharingProblem?] = []
+            cloud.during = { [unowned self] number in
+                guard number == request, let id = ledgers.rows.keys.first else { return }
+                cloud.during = nil
+                // The other device: the same ledgers and iCloud, a disk of its own.
+                let other = GuestInvitations(account: { [unowned self] in
+                    GuestInvitations.Account(
+                        accountID: "_owner", folder: folder.appendingPathComponent("other"), cloud: cloud, ledgers: ledgers,
+                        register: { _ in }, ledgerChanged: { _ in })
+                }, now: { [unowned self] in clock })
+                do {
+                    _ = try await other.linkAgain(id: id)
+                    answers.append(nil)
+                } catch { answers.append(error as? PeopleSharingProblem) }
+            }
+            let link = try await launch().makeLink(tripIDs: ["kyoto"])
+            XCTAssertEqual(answers, [.notReady])
+            let id = try id(link)
+            XCTAssertNotNil(cloud.zones[id]?.share?.links["place-\(id)"], "The link shown leads somewhere")
+            XCTAssertEqual(ledgers.open, [id])
+            cleanUp(id)
+            cloud.zones = [:]
         }
     }
 

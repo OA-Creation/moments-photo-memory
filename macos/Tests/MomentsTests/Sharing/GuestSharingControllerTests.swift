@@ -43,6 +43,23 @@ final class GuestSharingControllerTests: XCTestCase {
             try ask()
             zones.removeValue(forKey: id)
         }
+        var joined: [String: GuestZoneIndex.Host] = [:]
+        func ownZones() async throws -> Set<String> {
+            try ask()
+            return Set(zones.keys)
+        }
+        func tripIDs(id: String) async throws -> Set<String> {
+            try ask()
+            return []
+        }
+        func joinedZones() async throws -> [String: GuestZoneIndex.Host] {
+            try ask()
+            return joined
+        }
+        func isGone(id: String, host: GuestZoneIndex.Host) async throws -> Bool {
+            try ask()
+            return joined[id] == nil
+        }
     }
 
     private let t0 = Date(timeIntervalSince1970: 1_770_000_000)
@@ -117,6 +134,9 @@ final class GuestSharingControllerTests: XCTestCase {
         XCTAssertEqual(people.people.map(\.state), [.joined, .waiting])
         XCTAssertEqual(people.people.map(\.tripIDs), [["kyoto"], ["oslo"]])
 
+        XCTAssertTrue(people.isListRead)
+        XCTAssertFalse(people.waitsForLedger)
+
         // Each keeps their own chapters.
         try people.setTrip("lisbon", shared: true, with: link.person)
         XCTAssertEqual(controller.sharedTripIDs, ["kyoto"])
@@ -188,6 +208,7 @@ final class GuestSharingControllerTests: XCTestCase {
         XCTAssertNil(controller.testCurrentAccountID)
         let people = controller.peopleSharing
         XCTAssertEqual(people.people.map(\.id), [.guest(id)])
+        XCTAssertFalse(people.isListRead, "Who is in today's share is not known")
         try people.setTrip("oslo", shared: false, with: .guest(id))
         XCTAssertEqual(CrossDeviceSyncKeys.loadGuestLedger(id: id, from: container)?.sharedTripIDs, [])
     }
@@ -202,6 +223,144 @@ final class GuestSharingControllerTests: XCTestCase {
         XCTAssertFalse(zones.contains(LiveGuestZoneCloud.zoneID(id)))
         let record: String = CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: GuestZone.decisionKey(for: id))
         XCTAssertTrue(controller.testPendingPhoneSavedKeys.contains(SyncRecordKey(.peopleGroup, record)))
+        await engine.stop()
+    }
+
+    // MARK: Joining
+
+    private var account: URL { folder.appending(path: "account") }
+    private let host = GuestZoneIndex.Host(zoneOwnerName: "_synthetic-host", accountID: "_synthetic-host")
+
+    private func open(_ id: String, from owner: String = "_synthetic-host", in controller: SharingController) async -> SharingController.AcceptRouteOutcome {
+        let link = SharingController.IncomingInvitation(
+            zoneName: GuestZone.zoneName(for: id), zoneOwnerName: owner, ownerAccountID: owner)
+        return await controller.routeAndAccept(
+            link, dailyCirclesEnabled: false,
+            acceptCloudShare: { XCTFail("Nothing is joined before the person says so") },
+            refreshAccountAfterAccept: { XCTFail("Not today's way in") },
+            rebuildAndSync: { _ in XCTFail("Not today's way in") })
+    }
+
+    private func saveHost(_ id: String, endedAt: Date? = nil) throws {
+        var index = GuestZoneIndex()
+        var host = self.host
+        host.endedAt = endedAt
+        index.hosts = [id: host]
+        try index.save(accountFolder: account)
+    }
+
+    /// Someone who shares their own chapters may join somebody else.
+    func testAnOpenedLinkJoinsOnlyWhenThePersonSaysSo() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        let id = GuestZone.newID()
+        var accepted = 0
+        var rebuilt = 0
+        controller.testAcceptGuestShare = { accepted += 1 }
+        controller.testOnRebuildEngines = { _ in rebuilt += 1 }
+        let people = controller.peopleSharing
+
+        let outcome = await open(id, in: controller)
+        XCTAssertEqual(outcome, .openedGuestInvitation(id: id))
+        XCTAssertEqual(accepted, 0)
+        XCTAssertNil(controller.joining)
+        let first = try XCTUnwrap(people.invitation)
+        XCTAssertEqual(first, OpenedInvitation(id: id, ownerAccountID: "_synthetic-host"))
+        people.dismissInvitation()
+        XCTAssertNil(people.invitation)
+        await expect(.changed) { try await people.join(first) }
+
+        _ = await open(id, in: controller)
+        controller.testAcceptGuestShare = { throw CKError(.networkUnavailable) }
+        await expect(.offline) { try await people.join(first) }
+        XCTAssertEqual(people.invitation, first, "It can be tried again")
+        XCTAssertEqual(people.people.map(\.id), [.first])
+
+        controller.testAcceptGuestShare = { accepted += 1 }
+        try await people.join(first)
+        XCTAssertEqual(accepted, 1)
+        XCTAssertGreaterThan(rebuilt, 0)
+        XCTAssertNil(people.invitation)
+        XCTAssertEqual(people.people.map(\.id), [.first, .host(id)])
+        XCTAssertEqual(people.people.last?.isMine, false)
+        XCTAssertEqual(controller.testGuestRegistrations(folder: account).hosts,
+                       [CKRecordZone.ID(zoneName: GuestZone.zoneName(for: id), ownerName: "_synthetic-host")])
+        XCTAssertEqual(controller.testSettingsSnapshot, ownerSettings, "Today's share never notices")
+        XCTAssertEqual(controller.phase, .shared(isOwner: true))
+        await engine.stop()
+    }
+
+    func testAnOwnLinkAndTheFlagOffChangeNothing() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        let id = GuestZone.newID()
+        let own = await open(id, from: "_synthetic-owner", in: controller)
+        XCTAssertEqual(own, .ownInvitation)
+        XCTAssertNil(controller.peopleSharing.invitation)
+        controller.testGuestSharingEnabled = false
+        let off = await open(id, in: controller)
+        XCTAssertEqual(off, .refusedUnknownZone(zoneName: GuestZone.zoneName(for: id)))
+        XCTAssertNil(controller.peopleSharing.invitation)
+        XCTAssertEqual(cloud.requests, 0)
+        await engine.stop()
+    }
+
+    // MARK: The two engines
+
+    /// Without anybody else and with the flag off, there is no board, so
+    /// `moments-shared` runs as it always did.
+    func testTheBoardIsThereOnlyWithMorePeople() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        controller.testGuestSharingEnabled = false
+        XCTAssertNil(controller.testPrepareGuestBoard(folder: account))
+        controller.testGuestSharingEnabled = true
+        XCTAssertEqual(controller.testPrepareGuestBoard(folder: account)?.othersTrips, [])
+
+        // Once there was somebody, also with the flag off.
+        controller.testGuestSharingEnabled = false
+        let id = GuestZone.newID()
+        try saveHost(id)
+        let board = try XCTUnwrap(controller.testPrepareGuestBoard(folder: account))
+        XCTAssertEqual(board.hosts, ["_synthetic-host"])
+        XCTAssertNil(board.othersTrips, "Their zone has not told yet")
+
+        // A zone that ended is not waited for; its chapters stay its owner's.
+        let state = try SyncStateStore(folder: GuestZone.engineFolder(accountFolder: account, id: id, owned: false))
+        state.setBase(SyncRecord(type: .trip, id: "theirs", fields: [:]), recordName: "Trip-theirs", systemFields: nil)
+        try state.flushBases()
+        try saveHost(id, endedAt: t0)
+        let later = try XCTUnwrap(controller.testPrepareGuestBoard(folder: account))
+        XCTAssertEqual(later.hosts, ["_synthetic-host"])
+        XCTAssertEqual(later.othersTrips, ["theirs"])
+        XCTAssertEqual(controller.testGuestRegistrations(folder: account).hosts, [])
+
+        // What cannot be read is not taken for nobody.
+        let index = GuestZoneIndex.fileURL(accountFolder: account)
+        try FileManager.default.removeItem(at: index)
+        try FileManager.default.createDirectory(at: index, withIntermediateDirectories: true)
+        XCTAssertNil(try XCTUnwrap(controller.testPrepareGuestBoard(folder: account)).othersTrips)
+        await engine.stop()
+    }
+
+    /// Leaving `moments-shared` takes everything received out of the library.
+    /// A guest zone that still knew it would delete it for the others.
+    func testLeavingTodaysShareNeverDeletesInOtherZones() async throws {
+        var settings = ownerSettings
+        settings.role = .participant
+        let (controller, engine) = try makeController(settings)
+        controller.testOnRebuildEngines = { _ in }
+        var folders: [URL] = []
+        for owned in [true, false] {
+            let state = GuestZone.engineFolder(accountFolder: account, id: GuestZone.newID(), owned: owned)
+            let store = try SyncStateStore(folder: state)
+            store.setBase(SyncRecord(type: .mediaItem, id: "received", fields: [:]), recordName: "MediaItem-received", systemFields: nil)
+            try store.flushBases()
+            folders.append(state)
+        }
+        var knownWhenRemoved: [Int] = []
+        controller.testRemoveReceivedOverride = {
+            for folder in folders { knownWhenRemoved.append(try SyncStateStore(folder: folder).allBaseKeys().count) }
+        }
+        await controller.testForgetSyncing(removingReceived: true)
+        XCTAssertEqual(knownWhenRemoved, [0, 0])
         await engine.stop()
     }
 
