@@ -64,6 +64,7 @@ Moments is a private app for two people to organize photos, places and shared me
   Nothing it does not list may be sent; `.claude/rules/outgoing.md` has the list in short.
 - Should any outside service ever see project content, it may only receive what is already in this public repository, never anything Privacy forbids and never gitignored files such as `macos/Config/Local.xcconfig`.
 - **Face data stays with its person:** it syncs only between one person's own devices, through their own zone in their own iCloud private database, encrypted; never into the shared zone, to the partner or into this repository.
+  The one exception is the small picture and the name a person chooses for themselves, for the people they share with directly ("Chosen picture and name" in `docs/architecture.md`).
 - **One's own zone holds one's own library, never the other person's:** a photo the other person takes out of the share leaves every device.
 
 ## Data safety (hard rules)
@@ -162,7 +163,7 @@ git diff --check
 | `ios.yml` | GitHub Mac | disabled; by hand only, after enabling it | shared-source check, iPhone builds, `MomentsPhoneTests`, `MomentsPhoneUITests`, `suite: tour` |
 | `ui-tests.yml` | GitHub Mac | disabled; by hand only, after enabling it | Mac UI tests (`only_testing`), `suite: tour` |
 | `main-batch.yml` | ubuntu | disabled | old batch check of `main` |
-| `release-mac.yml` | ubuntu, then GitHub Mac | a `v*` tag, or by hand (an unsigned test build unless a matching tag is named; `verify_profile` only checks the stored profile, on ubuntu) | builds, signs, notarizes and publishes the Mac app |
+| `release-mac.yml` | ubuntu, then GitHub Mac | a `v*` tag, or by hand (an unsigned test build unless a matching tag is named; `verify_profile` only checks the stored profile, on ubuntu; `verify_signing` rehearses signing and publishes nothing) | builds, signs, notarizes and publishes the Mac app |
 | `release-ios-testflight.yml` | ubuntu, then GitHub Mac | a `v*` tag, or by hand (unsigned unless asked) | builds and signs the iPhone app and uploads it to TestFlight |
 
 - No GitHub Mac runs on a PR, in the merge queue or in daily work; do not enable a disabled Mac workflow unless the owner asks for that run.
