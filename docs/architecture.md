@@ -433,6 +433,8 @@ Change one only with the owner's answer.
   The iPhone app syncs through `PhoneSyncWriter` in push-only mode (`CloudSyncEngine` never calls `reconcile` or `saveZone`, hands local saves and hand deletions to `PhoneSyncWriter.saved`, runs `catchUp` after fetches and at launch, registers the device and stamps `fmt` via `SyncDeviceRegistry`, and `SyncCoordinator` enforces the phone guard).
 - **Zones of one more person.** Here the phone passes over the whole zone (`PhoneSyncWriter.settleWholeZone`), once the own zone and the guest zone were read to their end and it is known who else shares: what the zone may hold and lacks goes up, and what the person's ledger says is taken back leaves. A record missing on the phone is still never a deletion.
   The owner's own photo that was moved to a private chapter leaves a guest zone with what hangs off it, and one in Recently Deleted says so there, as from a Mac.
+  So does a picture this person sent when the zone does not have its photo: once two complete reads of the own zone, begun after the picture was found and saying the same, say that the photo is private or gone.
+  That is the only thing taken out for a photo missing on the phone; the own zone says so, not the phone's library. If the photo comes back and is shared, its picture is made and sent again.
   What left a guest zone while the ledger here still calls it shared stays out: another device may have taken it out and its ledger not be here yet.
   The phone does not put back what it saw leave; stopping and sharing once more does. A phone that never saw it there (a new one, or one whose sync state was reset) goes by the ledger it has.
   The iPhone of a guest cannot do that for the photos they added: those stay until one of their Macs syncs.

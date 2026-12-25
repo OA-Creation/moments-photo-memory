@@ -28,7 +28,10 @@ import Foundation
 ///   (``deletionsToSend(_:in:)``): their own record that the zone holds,
 ///   unless it left the phone with something they may not take out of the
 ///   zone (a photo leaving the phone takes its memories with it, and those
-///   stay in the zone).
+///   stay in the zone). In the zone of one more person, a picture this person
+///   sent also goes when its photo, which that zone does not have, was made
+///   private or deleted, as two complete reads of their own zone say
+///   (``PhoneSyncWriter/hasPictureToTakeOut()``).
 /// - It must never work out what is shared or read a difference between
 ///   its library and a zone as a deletion
 ///   (``SyncCoordinator/reconcile(localRecords:)``,
@@ -780,12 +783,52 @@ public final class PhoneSyncWriter {
         (coordinator.local as? FilteredLocalStore)?.visible(records) ?? records
     }
 
+    /// Whether a pass has a picture to take out by now whose photo this person
+    /// made private or deleted. It waits for reads of the own zone, and nothing
+    /// else tells that they are done. Asked after each read.
+    public func hasPictureToTakeOut() -> Bool {
+        guard takesOutLeftPhotos else { return false }
+        coordinator.notePicturesAhead()
+        let left: Set<SyncRecordKey> = photosThatLeft()
+        return coordinator.picturesAhead.keys.contains { (key: SyncRecordKey) -> Bool in
+            coordinator.pending.pending(key)?.operation != .delete && mayTakeOutAhead(key)
+                && (isPhotoDeleted(ofPicture: key) || left.contains(Self.photo(of: key)))
+        }
+    }
+
+    /// What the question above and the pass both go by, so that no pass is
+    /// asked for that then does nothing. The guest may have the same file in
+    /// the zone; its picture stays.
+    private func mayTakeOutAhead(_ key: SyncRecordKey) -> Bool {
+        evidence.partnerPhotos[Self.photo(of: key).id] == nil && coordinator.isLeftBehind(key)
+    }
+
+    private func isPhotoDeleted(ofPicture key: SyncRecordKey) -> Bool { coordinator.local.record(for: Self.photo(of: key)) == nil }
+
+    private static func photo(of picture: SyncRecordKey) -> SyncRecordKey {
+        SyncRecordKey(.mediaItem, GuestZoneView.photo(ofPreview: picture.id))
+    }
+
+    /// Pictures of this person's that the zone has though their photo was
+    /// deleted for good. The one thing taken out for a photo that is not here,
+    /// and not because it is not: two complete reads of the own zone, begun
+    /// after the picture was found, say so. A photo that comes back is shared
+    /// as new, and its picture made and sent again.
+    private func picturesOfDeletedPhotos() -> Set<SyncRecordKey> {
+        guard takesOutLeftPhotos else { return [] }
+        return Set(coordinator.picturesAhead.keys.filter { (key: SyncRecordKey) -> Bool in
+            isPhotoDeleted(ofPicture: key) && mayTakeOutAhead(key)
+        })
+    }
+
     /// One whole pass over a zone that was read to its end, once this person
     /// shares with several people. It takes the whole library, previews
     /// included: what is no longer shared leaves, and
     /// what may be there and is not goes up. Only the ledger says that
-    /// something leaves, never a record that is missing here.
+    /// something leaves, never a record that is missing here
+    /// (``picturesOfDeletedPhotos()`` asks the own zone).
     public func settleWholeZone(localRecords: [SyncRecord]) {
+        coordinator.notePicturesAhead()
         refreshRemovals()
         catchUp(localRecords: localRecords)
         shareTrips(rule.libraryWritePolicy.ownerSharedTripIDs, localRecords: localRecords, keepingNewer: true)
@@ -1144,7 +1187,7 @@ public final class PhoneSyncWriter {
                 evidenceDirty = true
             }
         }
-        let isLeaving: Bool = !leftPhotos.isEmpty || !unfinished.isEmpty
+        let isLeaving: Bool = !leftPhotos.isEmpty || !unfinished.isEmpty || !picturesOfDeletedPhotos().isEmpty
         if ids.isEmpty, !isLeaving {
             needsCompleteRead = false
             heldRemovalSaves.removeAll()
@@ -1268,7 +1311,10 @@ public final class PhoneSyncWriter {
             }
             if r.type == .previewAsset, let media = r.string("mediaID"),
                baseByKey[SyncRecordKey(.mediaItem, media)] == nil,
-               evidence.removedPhotos[media] == nil, baseByKey[r.key] != nil { return true }
+               evidence.removedPhotos[media] == nil, baseByKey[r.key] != nil {
+                // It came before its photo, or the photo is not to come.
+                guard mayTakeOutAhead(r.key) else { return true }
+            }
             switch r.type {
             case .dailyMoment, .dailyReply, .dailyReaction, .milestoneDate, .wishlistPlace: return true
             case .timeCapsule where r.fields["mediaID"] == nil: return true
@@ -1379,7 +1425,7 @@ public final class PhoneSyncWriter {
             coordinator.discardUnsentSave(key)
         }
         guard coordinator.zoneIsComplete else { return [] }
-        let dropBase = dropAll.filter { baseByKey[$0] != nil }
+        let dropBase = dropAll.union(picturesOfDeletedPhotos()).filter { baseByKey[$0] != nil }
         coordinator.cancelZoneRemovals(except: dropBase)
         return coordinator.removeFromSharedZoneOnly(dropBase)
     }

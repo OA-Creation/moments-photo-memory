@@ -39,6 +39,9 @@ extension CloudSyncEngine {
         // Not by a stopped engine: another one may use the zone's folder by then.
         let makesPictures = hasActiveEngineForLiveDirectRead
         defer { if makesPictures { makeGuestPictures() } }
+        for slot in slots where slot.settlesAsWhole && !slot.owesPhonePass && mayPassOver(slot) {
+            if slot.phoneWriter?.hasPictureToTakeOut() == true { slot.owesPhonePass = true }
+        }
         guard slots.contains(where: { $0.settlesAsWhole && $0.owesPhonePass }) else { return }
         for slot in slots { noteReceivedTrips(slot) }
         let ready: [ZoneSlot] = slots.filter { (slot: ZoneSlot) -> Bool in

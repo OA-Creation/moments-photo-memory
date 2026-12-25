@@ -203,9 +203,15 @@ public final class SyncCoordinator {
     /// the own zone had been read then. Nothing of them leaves the shared
     /// zone until the next such read: the move may be on its way.
     private var unsettledPlaces: [SyncRecordKey: Int] = [:]
-    /// Pictures the zone has without their photo, and how many reads of the
-    /// own zone were done when each was found (``takeOutPicturesLeftBehind(keys:)``).
-    var picturesAhead: [SyncRecordKey: (picture: SyncRecord, reads: Int)] = [:]
+    /// A picture the zone has without its photo, and what the own zone said of
+    /// that photo when it was looked at last (``takeOutPicturesLeftBehind(keys:)``).
+    struct PictureAhead {
+        let picture: SyncRecord
+        let isNamed: Bool, tripID: String?
+        /// The own zone's reads when it first said so.
+        let reads: Int
+    }
+    var picturesAhead: [SyncRecordKey: PictureAhead] = [:]
     /// Records dropped by this zone during the current fetch while another
     /// zone held them; settled by ``settleDroppedAfterFetch(wasDeleted:)``.
     private var droppedDuringFetch = Set<SyncRecordKey>()
@@ -3983,6 +3989,8 @@ public final class SyncCoordinator {
         sharedKeys?.remove(key)
         setAsideKeys.remove(key)
         if let otherZonesHold, otherZonesHold(key), local.record(for: key) != nil {
+            // The file is this zone's alone, whoever else has the photo's picture.
+            if key.type == .previewAsset, local is GuestZoneView { local.applyDeletion(key) }
             droppedDuringFetch.insert(key)
             // A page is saved and never read again before the fetch ends:
             // closed in between, the app must still know that it was taken out.

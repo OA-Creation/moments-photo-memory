@@ -103,6 +103,25 @@ final class GuestPictureAheadTests: XCTestCase {
         }
     }
 
+    /// The own zone has a picture of the same photo. This zone's file goes at
+    /// once all the same.
+    func testAPictureTheZoneTookOutLeavesNoFileThoughAnotherZoneHasOne() throws {
+        for side in [GuestZoneView.Side.owner, .guest] {
+            let device = try Device(side)
+            device.library.write(F.trip("private"))
+            device.library.write(F.media("p", trip: "private"))
+            device.coordinator.otherZonesHold = { [picture, photo] in $0 == picture || $0 == photo }
+            device.arrives(preview)
+            for _ in 0..<2 { device.pass() }
+            XCTAssertEqual(device.removed, [], "\(side)")
+            let name = SyncRecordName.make(type: .previewAsset, id: picture.id)
+            device.server.delete(.previewAsset, recordName: name)
+            device.driver.fetch()
+            XCTAssertEqual(device.removed, ["p"], "\(side)")
+            XCTAssertNotNil(device.library.record(for: photo))
+        }
+    }
+
     /// Whatever the scope says, here that the zone may hold nothing at all.
     func testAGuestNeverDeletesSomebodyElsesPhotoOrPicture() throws {
         for isPhotoKnown in [false, true] {

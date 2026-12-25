@@ -288,7 +288,7 @@ public final class GuestZoneView: SyncLocalStore {
         return library.applyCheckingPresence(taken)
     }
 
-    private static func photo(ofPreview id: String) -> String {
+    static func photo(ofPreview id: String) -> String {
         id.hasPrefix("preview:") ? String(id.dropFirst("preview:".count)) : id
     }
 
@@ -393,7 +393,7 @@ extension SyncCoordinator {
                   let photo = held.string("mediaID").map({ SyncRecordKey(.mediaItem, $0) }) else { return nil }
             if keys.contains(photo) { return held }
             guard !state.hasBase(for: photo), local.record(for: photo) == nil,
-                  pending.pending(key)?.operation != .delete, !isLeftBehind(key, photo: photo) else { return nil }
+                  pending.pending(key)?.operation != .delete, !isLeftBehind(key) else { return nil }
             return held
         }
     }
@@ -403,19 +403,31 @@ extension SyncCoordinator {
     /// it out before the picture went up. Nothing else would, as what hangs off
     /// a photo leaves with the photo's row. Before a snapshot is reconciled.
     public func takeOutPicturesLeftBehind(keys: Set<SyncRecordKey>) {
-        let reads = ownZone?.completedReads() ?? 0
-        var ahead: [SyncRecordKey: (picture: SyncRecord, reads: Int)] = [:]
+        notePicturesAhead()
+        for (key, found) in picturesAhead where !keys.contains(key) {
+            guard let photo = found.picture.string("mediaID"), !keys.contains(SyncRecordKey(.mediaItem, photo)),
+                  pending.pending(key)?.operation != .delete, isLeftBehind(key) else { continue }
+            localRecordDeleted(key)
+        }
+    }
+
+    /// Finds the pictures the zone has without their photo. In every pass over
+    /// the zone, before ``isLeftBehind(_:)`` is asked. The reads are counted
+    /// anew when the own zone says something else: it may have been emptied,
+    /// and earlier reads that named the photo say nothing about that.
+    func notePicturesAhead() {
+        var ahead: [SyncRecordKey: PictureAhead] = [:]
         for key in state.allBaseKeys() where key.type == .previewAsset {
-            guard let picture = state.base(for: key),
-                  let photo = picture.string("mediaID").map({ SyncRecordKey(.mediaItem, $0) }),
-                  !keys.contains(photo), !state.hasBase(for: photo) else { continue }
-            if let found = picturesAhead[key], found.picture == picture {
+            // By name first: a picture is only read when its photo is not there.
+            let photo = SyncRecordKey(.mediaItem, GuestZoneView.photo(ofPreview: key.id))
+            guard !state.hasBase(for: photo), let picture = state.base(for: key), picture.string("mediaID") == photo.id else { continue }
+            let there = ownZone?.version(photo)
+            if let found = picturesAhead[key], found.picture == picture, found.isNamed == (there != nil), found.tripID == there?.string("tripID") {
                 ahead[key] = found
             } else {
-                ahead[key] = (picture, reads)
+                ahead[key] = PictureAhead(
+                    picture: picture, isNamed: there != nil, tripID: there?.string("tripID"), reads: ownZone?.completedReads() ?? 0)
             }
-            guard !keys.contains(key), pending.pending(key)?.operation != .delete, isLeftBehind(key, photo: photo) else { continue }
-            localRecordDeleted(key)
         }
         picturesAhead = ahead
     }
@@ -424,14 +436,17 @@ extension SyncCoordinator {
     /// anything of it goes to others, so a read of that zone begun after the
     /// picture was here tells a late photo from one that is not to come. The
     /// first read to end since may have begun before; the second did not.
-    private func isLeftBehind(_ key: SyncRecordKey, photo: SyncRecordKey) -> Bool {
-        guard let view = local as? GuestZoneView, view.isSentByMe(key), let ownZone,
+    /// The caller knows that the photo is in nothing this zone may see.
+    func isLeftBehind(_ key: SyncRecordKey) -> Bool {
+        guard let view = local as? GuestZoneView, view.isSentByMe(key), let ownZone, !ownZone.isMissing(),
               let found = picturesAhead[key], found.picture == state.base(for: key),
+              let photo = found.picture.string("mediaID").map({ SyncRecordKey(.mediaItem, $0) }),
               ownZone.completedReads() >= found.reads + 2,
               !ownZone.knowsOnlyPart(), !ownZone.isUnread(photo), !ownZone.missesUnknownRecords() else { return false }
         // Gone from both, or in both at the same place, which this zone may
         // not see. Otherwise one of them has yet to follow the other.
         let there = ownZone.version(photo), here = view.library.record(for: photo)
-        return (there == nil) == (here == nil) && there?.string("tripID") == here?.string("tripID")
+        guard (there != nil) == found.isNamed, there?.string("tripID") == found.tripID else { return false }
+        return found.isNamed == (here != nil) && found.tripID == here?.string("tripID")
     }
 }
