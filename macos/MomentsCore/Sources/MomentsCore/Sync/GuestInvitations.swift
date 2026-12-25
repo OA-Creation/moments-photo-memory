@@ -2,7 +2,9 @@
 import Foundation
 
 /// What this device keeps in the account's folder about guest zones, beside
-/// the ledgers, which all of the person's devices have.
+/// the ledgers, which all of the person's devices have. It lies with the
+/// zones' sync state, which a restored backup leaves in place
+/// (``SyncStateStore/forgetProgressAfterRestore(root:restoredAt:rebuildingEmptyLibrary:fileManager:indexedCircleIDs:)``).
 public struct GuestZoneIndex: Codable, Equatable, Sendable {
     /// Zones this device began to make and whose link may never have gone
     /// out: to finish or to clear away after a restart.
@@ -11,20 +13,26 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
     public init() {}
 
     public static func fileURL(accountFolder: URL) -> URL {
-        accountFolder.appendingPathComponent("guest-zones.json")
+        accountFolder.appendingPathComponent("guests", isDirectory: true).appendingPathComponent("index.json")
     }
 
-    /// Throws when the file is there and cannot be read, so it is never
-    /// taken for empty and written over.
+    /// Throws when the file cannot be read now, so it is not taken for empty
+    /// and written over. A damaged one is put aside, or nobody could be
+    /// invited again; ``GuestInvitations/linkAgain(id:)`` finds what it knew.
     public static func load(accountFolder: URL) throws -> GuestZoneIndex {
         let url = fileURL(accountFolder: accountFolder)
         guard FileManager.default.fileExists(atPath: url.path) else { return GuestZoneIndex() }
-        return try JSONDecoder().decode(GuestZoneIndex.self, from: Data(contentsOf: url))
+        let data = try Data(contentsOf: url)
+        if let index = try? JSONDecoder().decode(GuestZoneIndex.self, from: data) { return index }
+        let aside = url.deletingLastPathComponent().appendingPathComponent("index-damaged-\(UUID().uuidString).json")
+        try FileManager.default.moveItem(at: url, to: aside)
+        return GuestZoneIndex()
     }
 
     public func save(accountFolder: URL) throws {
-        try FileManager.default.createDirectory(at: accountFolder, withIntermediateDirectories: true)
-        try JSONEncoder().encode(self).write(to: Self.fileURL(accountFolder: accountFolder), options: .atomic)
+        let url = Self.fileURL(accountFolder: accountFolder)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(self).write(to: url, options: .atomic)
     }
 }
 
@@ -107,11 +115,13 @@ public final class GuestInvitations {
         self.now = now
     }
 
-    /// Zones that are there to sync: open, and not half made by this device.
+    /// Zones of this account that are there to sync: open, and not half made
+    /// by this device. Not knowing which are half made hides nobody.
     public static func openZones(in account: Account) throws -> [String: GuestLedger?] {
-        let begun = try GuestZoneIndex.load(accountFolder: account.folder).begun
+        let begun: Set<String> = (try? GuestZoneIndex.load(accountFolder: account.folder).begun) ?? []
         return try account.ledgers.all().filter { (entry: (key: String, value: GuestLedger?)) -> Bool in
-            !begun.contains(entry.key) && entry.value?.closedAt == nil
+            let owner: String = entry.value?.ownerAccountID ?? account.accountID
+            return !begun.contains(entry.key) && entry.value?.closedAt == nil && owner == account.accountID
         }
     }
 
@@ -149,7 +159,7 @@ public final class GuestInvitations {
         do {
             // Offline it ends here, before there is a ledger.
             try await wait(account) { try await account.cloud.makeZone(id: id) }
-            var ledger = GuestLedger()
+            var ledger = GuestLedger(ownerAccountID: account.accountID)
             ledger.scope.record(tripIDs: tripIDs, shared: true, at: now())
             // Before anybody can join: the other devices never see a guest
             // zone of this account that nothing explains.
@@ -176,6 +186,12 @@ public final class GuestInvitations {
         let share = try await wait(account) { try await account.cloud.share(id: id) }
         // It may have been closed while iCloud was asked.
         let ledger = try open(id, in: account)
+        let seat = share.map { GuestSeat(participants: $0.participants, joinedAccountIDs: $0.joinedAccountIDs, ledger: ledger) }
+        if ledger.guestAccountID == nil, seat == nil || seat == .new {
+            // Half made and forgotten, or ended elsewhere: no link of it is out.
+            try kept { try note(begun: true, id, in: account) }
+            await clear(id, in: account)
+        }
         guard let share else { throw PeopleSharingProblem.changed }
         return SharingLink(person: .guest(id), url: try link(in: share, ledger: ledger))
     }
@@ -190,13 +206,16 @@ public final class GuestInvitations {
         account.ledgerChanged(id)
     }
 
-    /// After a start: a zone whose link may have gone out stays, and what is
-    /// left of any other goes. Without a connection it waits for the next time.
+    /// After a start and after each sync: a zone whose link may have gone out
+    /// stays, and what is left of any other goes. Without a connection it
+    /// waits for the next time.
     public func finishBegun() async {
         guard let account = account(), let index = try? GuestZoneIndex.load(accountFolder: account.folder) else { return }
         for id in index.begun.sorted() where busy.insert(id).inserted {
             defer { busy.remove(id) }
             do {
+                // Another step may have finished it while the last one was asked about.
+                guard try GuestZoneIndex.load(accountFolder: account.folder).begun.contains(id) else { continue }
                 let share = try await wait(account) { try await account.cloud.share(id: id) }
                 let ledgers = try account.ledgers.all()
                 if let row = ledgers[id] {
@@ -226,14 +245,19 @@ public final class GuestInvitations {
     /// Closes what was begun and deletes its zone. It stays noted until iCloud
     /// has confirmed, so nothing is forgotten offline.
     private func clear(_ id: String, in account: Account) async {
+        var isClosed = false
         do {
             if case .some(.some(var ledger)) = try account.ledgers.all()[id], ledger.closedAt == nil {
                 ledger.close(at: now())
                 try account.ledgers.save(ledger, id: id)
                 account.ledgerChanged(id)
             }
+            isClosed = true
+        } catch {}
+        do {
+            // Also when the ledger could not be closed: then nobody can join.
             try await wait(account) { try await account.cloud.deleteZone(id: id) }
-            try note(begun: false, id, in: account)
+            if isClosed { try note(begun: false, id, in: account) }
         } catch {}
     }
 
@@ -246,7 +270,8 @@ public final class GuestInvitations {
 
     private func open(_ id: String, in account: Account) throws -> GuestLedger {
         let ledgers = try kept { try account.ledgers.all() }
-        guard case .some(.some(let ledger)) = ledgers[id], ledger.closedAt == nil else { throw PeopleSharingProblem.changed }
+        guard case .some(.some(let ledger)) = ledgers[id], ledger.closedAt == nil,
+              ledger.ownerAccountID ?? account.accountID == account.accountID else { throw PeopleSharingProblem.changed }
         return ledger
     }
 

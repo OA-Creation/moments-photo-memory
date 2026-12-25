@@ -276,6 +276,21 @@ final class GuestInvitationsTests: XCTestCase {
         await expect(.notReady) { _ = try await sharing.makeLink(tripIDs: ["kyoto"]) }
         XCTAssertTrue(cloud.zones.isEmpty)
         XCTAssertEqual(try begun(), [])
+        // Full only once the ledger is there: the zone goes all the same.
+        ledgers.failsToSave = false
+        cloud.during = { [unowned self] in if $0 % 2 == 1 { ledgers.failsToSave = !ledgers.rows.isEmpty } }
+        cloud.requests = 0
+        cloud.failsFrom = 3
+        cloud.problem = .refused
+        let again = launch()
+        await expect(.refused) { _ = try await again.makeLink(tripIDs: ["kyoto"]) }
+        XCTAssertEqual(try begun().count, 1, "Its ledger is still open, so it stays noted")
+        cloud.during = nil
+        cloud.failsFrom = nil
+        ledgers.failsToSave = false
+        await again.finishBegun()
+        XCTAssertTrue(cloud.zones.isEmpty)
+        XCTAssertEqual(ledgers.open, [])
     }
 
     func testWhatCannotBeReadIsNotTakenForNothing() async throws {
@@ -284,12 +299,56 @@ final class GuestInvitationsTests: XCTestCase {
         XCTAssertEqual(try sharing.people(), [SharedPerson(id: .guest("unreadable"), state: .joined)])
 
         let account = folder.appendingPathComponent("_owner")
-        try FileManager.default.createDirectory(at: account, withIntermediateDirectories: true)
         let index = GuestZoneIndex.fileURL(accountFolder: account)
+        try FileManager.default.createDirectory(at: index.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("broken".utf8).write(to: index)
-        await expect(.notReady) { _ = try await sharing.makeLink(tripIDs: ["kyoto"]) }
-        XCTAssertEqual(try String(contentsOf: index, encoding: .utf8), "broken")
-        XCTAssertEqual(cloud.requests, 0)
+        XCTAssertEqual(try launch().people().count, 1, "Nobody with access is hidden")
+        _ = try await sharing.makeLink(tripIDs: ["kyoto"])
+        XCTAssertEqual(try sharing.people().count, 2)
+        let kept = try FileManager.default.contentsOfDirectory(atPath: index.deletingLastPathComponent().path)
+            .filter { $0.hasPrefix("index-damaged-") }
+        XCTAssertEqual(kept.count, 1)
+    }
+
+    /// The note of a half-made zone is lost: it shows as waiting until its link is asked for.
+    func testAHalfMadeZoneNobodyNotedIsClearedWhenAskedFor() async throws {
+        for hasShare in [false, true] {
+            let sharing = launch(), id = GuestZone.newID()
+            ledgers.rows[id] = GuestLedger()
+            if hasShare { cloud.zones[id] = .init(share: GuestShare(participants: [Cloud.person("owner", isOwner: true, accepted: true)])) }
+            XCTAssertEqual(try sharing.people().map(\.id), [.guest(id)])
+            await expect(.changed) { _ = try await sharing.linkAgain(id: id) }
+            XCTAssertEqual(try sharing.people(), [])
+            XCTAssertTrue(cloud.zones.isEmpty)
+            XCTAssertEqual(try begun(), [])
+        }
+    }
+
+    func testARestoredBackupKeepsTheNoteOfAHalfMadeZone() async throws {
+        cloud.failsFrom = 3
+        await expect(.offline) { _ = try await self.launch().makeLink(tripIDs: ["kyoto"]) }
+        // The backup is from when the ledger was still open.
+        let id = try XCTUnwrap(ledgers.rows.keys.first)
+        ledgers.rows[id] = GuestLedger()
+        let account = folder.appendingPathComponent("account-one")
+        try FileManager.default.moveItem(at: folder.appendingPathComponent("_owner"), to: account)
+        try SyncStateStore.forgetProgressAfterRestore(root: folder, restoredAt: clock)
+        try FileManager.default.moveItem(at: account, to: folder.appendingPathComponent("_owner"))
+
+        cloud.failsFrom = nil
+        let sharing = launch()
+        XCTAssertEqual(try sharing.people(), [])
+        await sharing.finishBegun()
+        XCTAssertTrue(cloud.zones.isEmpty)
+        XCTAssertEqual(ledgers.open, [])
+    }
+
+    func testAnotherAccountsPeopleAreNotListed() async throws {
+        let sharing = launch()
+        let id = try await id(sharing.makeLink(tripIDs: ["kyoto"]))
+        accountID = "_someone"
+        XCTAssertEqual(try sharing.people(), [])
+        XCTAssertThrowsError(try sharing.setTrip("oslo", shared: true, id: id))
     }
 
     func testAZoneAnotherDeviceClosedMeanwhileGivesNoLink() async throws {

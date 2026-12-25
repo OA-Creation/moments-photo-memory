@@ -464,6 +464,9 @@ final class SharingController {
     /// freshly rebuilt engine on the same sync directory.
     @ObservationIgnored private var accountChangeTeardownTask: Task<Void, Never>?
     @ObservationIgnored private var memoryPressureTask: Task<Void, Never>?
+    /// The account last loaded. When its role could not be read (offline), the
+    /// pages still show and change whom its own zones are for.
+    @ObservationIgnored private var loadedAccount: (id: String, folder: URL)?
     @ObservationIgnored private lazy var guestSharing: GuestSharingManager = GuestSharingManager(
         controller: self,
         account: { [weak self] in self?.guestAccount() },
@@ -1133,6 +1136,7 @@ final class SharingController {
             boundAccountID = accountID
         }
         let folder = SyncStateStore.accountFolder(root: root, accountID: accountID)
+        loadedAccount = (accountID, folder)
         do {
             let store = try SyncStateStore(folder: folder)
             sharesInAnotherAccount = SyncStateStore.sharesInAnotherAccount(root: root, accountID: accountID)
@@ -1166,6 +1170,8 @@ final class SharingController {
             Task { await guestSharing.finishBegun() }
         } catch {
             handleLoadAccountFailure(error)
+            if phase == .signedOut { loadedAccount = nil }
+            guestSharing.reload()
         }
     }
 
@@ -1422,6 +1428,7 @@ final class SharingController {
     /// forgetting or resetting any files on disk: each account keeps its own
     /// sync folder so signing back in resumes where it left off.
     private func dropAccount() async {
+        loadedAccount = nil
         invalidateInboxVerification()
         let hadActiveAccount = accounts != nil || !activeEngines.isEmpty
         ownPreviewSyncTask?.cancel()
@@ -3003,7 +3010,11 @@ final class SharingController {
     }
 
     private func guestAccount() -> GuestInvitations.Account? {
-        guard !lockedForAccountSwitch, let modelContainer, let store = settingsStore, let accounts else { return nil }
+        guard !lockedForAccountSwitch, let modelContainer else { return nil }
+        let inUse: (id: String, folder: URL)? = accounts.flatMap { (accounts: SyncAccountMap) -> (id: String, folder: URL)? in
+            settingsStore.map { (accounts.currentAccountID, $0.folder) }
+        }
+        guard let current = inUse ?? loadedAccount else { return nil }
         let guestCloud: any GuestZoneCloud
         #if DEBUG
         if let override = testGuestCloud { guestCloud = override }
@@ -3014,7 +3025,7 @@ final class SharingController {
         guestCloud = LiveGuestZoneCloud(container: cloud)
         #endif
         return GuestInvitations.Account(
-            accountID: accounts.currentAccountID, folder: store.folder,
+            accountID: current.id, folder: current.folder,
             cloud: guestCloud, ledgers: StoredGuestLedgers(container: modelContainer),
             register: { [weak self] (id: String) in await self?.registerGuestZone(id) },
             ledgerChanged: { [weak self] (id: String) in self?.guestLedgerChanged(id) }
@@ -3036,8 +3047,14 @@ final class SharingController {
             let ids: [String] = try GuestInvitations.openZones(in: account).keys.filter { (id: String) -> Bool in
                 GuestZone.id(fromZoneName: GuestZone.zoneName(for: id)) != nil
             }
-            return ids.sorted().map { (id: String) -> CloudSyncEngine.ZoneRegistration in
-                guestRegistration(id, folder: account.folder)
+            return ids.sorted().compactMap { (id: String) -> CloudSyncEngine.ZoneRegistration? in
+                let registration = guestRegistration(id, folder: account.folder)
+                // One person's folder must not keep the whole engine from starting.
+                do { _ = try SyncStateStore(folder: registration.stateFolder) } catch {
+                    MomentsLog.error(.sharing, "guest-folder-not-usable", error: error)
+                    return nil
+                }
+                return registration
             }
         } catch {
             MomentsLog.error(.sharing, "guest-zones-not-read", error: error)
@@ -4576,7 +4593,8 @@ final class SharingController {
                 self.lastSyncPassRan = ranAny
                 self.syncPassesEnded += 1
                 self.planUnfinishedWordsSync()
-                self.guestSharing.reload()
+                // A try that failed is cleared away once online again.
+                Task { [weak self] in await self?.guestSharing.finishBegun() }
                 if ranAny { WidgetSnapshotCoordinator.shared.requestRefresh() }
                 #if os(macOS)
                 ThumbnailCache.shared.retryMissingSyncedPreviews()
