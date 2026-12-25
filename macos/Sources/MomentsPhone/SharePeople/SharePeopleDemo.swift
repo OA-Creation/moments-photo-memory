@@ -11,6 +11,17 @@ enum SharePeopleDemo {
         return make(arguments[index + 1], chapterIDs: chapterIDs)
     }
 
+    /// Mode "invitationInSettings": a link is opened while Settings is up.
+    static func openLinkInSettings(in arguments: [String], session: PhoneSession, router: PhoneRouter) {
+        guard arguments.contains("invitationInSettings"), let sharing = session.demoPeopleSharing else { return }
+        Task { @MainActor in
+            while !router.isShowingSettings { try? await Task.sleep(for: .milliseconds(200)) }
+            // Long enough for the page to stand still.
+            try? await Task.sleep(for: .seconds(2))
+            sharing.invitation = OpenedInvitation(id: "opened", ownerAccountID: "_owner")
+        }
+    }
+
     static func make(_ mode: String, chapterIDs: [String]) -> FakePeopleSharing? {
         let since = Date(timeIntervalSince1970: 1_796_000_000)
         // Newest first, as on the Chapters page. Everybody sees the second
@@ -27,7 +38,7 @@ enum SharePeopleDemo {
             return FakePeopleSharing(people: [SharedPerson(
                 id: .host("mum"), state: .joined, isMine: false, accountID: "_mum", tripIDs: few, since: since, sync: .init()
             )])
-        case "empty":
+        case "empty", "invitationInSettings":
             return FakePeopleSharing()
         case "offline":
             // Somebody has joined, but not to every chapter.

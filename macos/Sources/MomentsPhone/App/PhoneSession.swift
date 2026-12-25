@@ -1894,6 +1894,9 @@ final class PhoneApp {
                 let session: PhoneSession = try await opener(launch)
                 if let self { session.unsentReplies.notices = self.replyNotices }
                 self?.state = .open(session)
+                #if DEBUG
+                if let self { SharePeopleDemo.openLinkInSettings(in: ProcessInfo.processInfo.arguments, session: session, router: self.router) }
+                #endif
                 if !launch.isUnitTestHost {
                     session.configureWidgetSnapshots()
                 }

@@ -194,6 +194,40 @@ extension ChapterShelf {
     }
 }
 
+extension SharedPerson {
+    /// Somebody is in, also while they are being stopped. A link that is being
+    /// withdrawn is `closing` too, and nobody ever came with it. With a ledger
+    /// that can't be read somebody may be in, so ask before ``ChapterShelf/shown(_:)``.
+    var hasJoined: Bool { state == .joined || (state == .closing && (accountID != nil || !isMine || !knowsTrips)) }
+}
+
+extension PhoneSettingsRule.Presentation {
+    /// The row on the Settings page that opens the list of people, with what
+    /// that list says: today's row knows only the person in today's share.
+    /// Whoever joined counts first, then links that wait, then who left.
+    /// `asShown` leaves out a number that is not right on this phone.
+    @MainActor
+    func counting(_ people: [SharedPerson], partnerName: String, asShown: (SharedPerson) -> SharedPerson = { $0 }) -> Self {
+        var row: Self = self
+        let joined: [SharedPerson] = people.filter(\.hasJoined)
+        let waiting: [SharedPerson] = people.filter { (person: SharedPerson) -> Bool in !person.hasJoined && person.state != .left }
+        let shown: [SharedPerson] = !joined.isEmpty ? joined : !waiting.isEmpty ? waiting : people
+        if shown.isEmpty {
+            row.partnerHeading = .noSharedChapters
+        } else if joined.isEmpty && !waiting.isEmpty {
+            row.partnerHeading = .invitationSent
+        } else {
+            let names: [String] = shown.map { (person: SharedPerson) -> String in PeopleSharingText.name(of: person, partnerName: partnerName) }
+            row.partnerHeading = .partner(name: PeopleSharingText.joined(names))
+        }
+        let isCounted: Bool = !(joined + waiting).isEmpty && shown.map(asShown).allSatisfy(\.knowsTrips)
+        let tripIDs: Set<String> = shown.reduce(into: Set<String>()) { (ids: inout Set<String>, person: SharedPerson) -> Void in ids.formUnion(person.tripIDs) }
+        row.partnerSubtitle = isCounted ? .sharedChapters(tripIDs.count) : .none
+        row.partnerBadge = !joined.isEmpty ? .joined : !waiting.isEmpty ? .waiting : .none
+        return row
+    }
+}
+
 extension ChapterCard {
     var sharePeopleLine: String { String(localized: "\(photoCount) photos") }
 }

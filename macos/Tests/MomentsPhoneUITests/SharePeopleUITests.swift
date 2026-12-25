@@ -79,7 +79,12 @@ final class SharePeopleUITests: PhoneUITestCase {
 
     func testSettingsListsEverybodyAndStoppingOneLeavesTheOthers() {
         open("people")
-        openSharingSettings()
+        expect("settings.open", "no settings button").tap()
+        let row: XCUIElement = expect("settings.partner", "Settings has no sharing row")
+        for words in ["小鹿", "对方", "共享 2 个篇章", "已加入"] {
+            XCTAssertTrue(row.label.contains(words), "the row does not say \(words) as the page behind it does: \(row.label)")
+        }
+        row.tap()
         expect("sharePeople.page", "Settings › Sharing does not list people")
         let withdraw: XCUIElement = expect("sharePeople.withdraw.guest.waiting", "the open link is missing")
         withdraw.tap()
@@ -103,6 +108,17 @@ final class SharePeopleUITests: PhoneUITestCase {
         expect("sharePeople.joinCard", "no card for the opened link")
         expect("sharePeople.join", "no button to join").tap()
         XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "sharePeople.join").firstMatch.waitForNonExistence(timeout: timeout))
+        openSharingSettings()
+        expect("sharePeople.person.host.opened", "the person who invited is not listed")
+    }
+
+    func testALinkOpenedWhileSettingsIsUpWaitsForItToClose() {
+        open("invitationInSettings")
+        XCTAssertNil(find("sharePeople.joinCard", timeout: 1), "the link is opened only once Settings is up")
+        expect("settings.open", "no settings button").tap()
+        expect("sharePeople.joinCard", "the card for the link never came")
+        XCTAssertNil(find("settings.close", timeout: 1), "Settings should have made way")
+        expect("sharePeople.join", "no button to join").tap()
         openSharingSettings()
         expect("sharePeople.person.host.opened", "the person who invited is not listed")
     }

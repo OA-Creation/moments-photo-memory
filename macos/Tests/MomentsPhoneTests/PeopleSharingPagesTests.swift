@@ -45,6 +45,48 @@ final class PeopleSharingPagesTests: XCTestCase {
         XCTAssertEqual(PeopleSharingText.waitingForLedger(sharing), "Sharing is paused until Moments can read who you share with. It continues by itself.")
     }
 
+    func testTheSettingsRowSaysWhatTheListOfPeopleSays() {
+        func row(_ people: [SharedPerson], sharing: SyncStatusFacts.Sharing = .none) -> PhoneSettingsRule.Presentation {
+            let facts = SyncStatusFacts(account: .signedIn, sharing: sharing, isOnline: true)
+            let today = PhoneSettingsRule.presentation(.init(facts: facts, sharedChapterCount: 3, partnerName: "Lu"))
+            return today.counting(people, partnerName: "Lu")
+        }
+        func says(_ row: PhoneSettingsRule.Presentation, _ heading: PhoneSettingsRule.PartnerHeading, _ subtitle: PhoneSettingsRule.PartnerSubtitle, _ badge: PhoneSettingsRule.PartnerBadge, line: UInt = #line) {
+            XCTAssertEqual(row.partnerHeading, heading, line: line)
+            XCTAssertEqual(row.partnerSubtitle, subtitle, line: line)
+            XCTAssertEqual(row.partnerBadge, badge, line: line)
+        }
+        let guest = person(.guest("a"), trips: ["b", "c"])
+        let waiting = person(.guest("w"), .waiting, trips: ["d"])
+        // Nobody in today's share, but others are there.
+        says(row([guest]), .partner(name: "Partner"), .sharedChapters(2), .joined)
+        says(row([waiting]), .invitationSent, .sharedChapters(1), .waiting)
+        // A chapter two people have counts once; an open link is not a person.
+        says(row([person(.first, trips: ["a", "b"]), guest, waiting], sharing: .joined), .partner(name: "Lu and Partner"), .sharedChapters(3), .joined)
+        // They left: no invitation is out, whatever today's share says.
+        says(row([person(.first, .left, trips: ["a"])], sharing: .invited), .partner(name: "Lu"), .none, .none)
+        says(row([]), .noSharedChapters, .none, .none)
+        // Being withdrawn, nobody came; being stopped, they are still there.
+        var closing = person(.guest("c"), .closing, trips: ["d"])
+        says(row([closing]), .invitationSent, .sharedChapters(1), .waiting)
+        // Their chapter is not on this phone: no number, but still nobody came.
+        let notHere = PhoneSettingsRule.presentation(.init(facts: SyncStatusFacts(account: .signedIn, isOnline: true), sharedChapterCount: 0))
+            .counting([closing], partnerName: "Lu") { (person: SharedPerson) -> SharedPerson in
+                var person = person
+                person.knowsTrips = false
+                return person
+            }
+        says(notHere, .invitationSent, .none, .waiting)
+        // Their ledger can't be read: somebody may be in.
+        closing.knowsTrips = false
+        says(row([closing]), .partner(name: "Partner"), .none, .joined)
+        closing.knowsTrips = true
+        closing.accountID = "_c"
+        says(row([closing, waiting]), .partner(name: "Partner"), .sharedChapters(1), .joined)
+        let unknown = SharedPerson(id: .guest("u"), state: .joined, knowsTrips: false)
+        says(row([guest, unknown]), .partner(name: "Partner"), .none, .joined)
+    }
+
     func testOnlyTodaysPartnerHasTheTypedName() {
         XCTAssertEqual(PeopleSharingText.name(of: person(.first), partnerName: "Lu"), "Lu")
         XCTAssertEqual(PeopleSharingText.name(of: person(.guest("a")), partnerName: "Lu"), "Partner")

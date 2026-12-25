@@ -234,6 +234,21 @@ struct SettingsPage: View {
         shelf.cards.filter(\.isShared).count
     }
 
+    /// Everybody on the page behind the sharing row while it has a row for each
+    /// person; nil while it is today's page, and while a share is being joined.
+    private var listedPeople: [SharedPerson]? {
+        guard status.facts.account == .signedIn, status.facts.sharing != .joining,
+              let peopleSharing, PeopleSharingText.showsPeople(peopleSharing) else { return nil }
+        return peopleSharing.people
+    }
+
+    /// The partner's face stands only for the partner.
+    private var rowFace: Image? {
+        guard let listedPeople else { return effectivePartnerFace }
+        let isPartnerThere: Bool = listedPeople.contains { (person: SharedPerson) -> Bool in person.hasJoined && PartnerShare.isPartner(person) }
+        return isPartnerThere ? effectivePartnerFace : nil
+    }
+
     private var effectivePartnerFace: Image? {
         partnerFace ?? people?.partnerAvatarImage()
     }
@@ -277,7 +292,7 @@ struct SettingsPage: View {
     }
 
     var body: some View {
-        let model: PhoneSettingsRule.Presentation = presentation
+        let model: PhoneSettingsRule.Presentation = listedPeople.map { presentation.counting($0, partnerName: partnerName, asShown: shelf.shown) } ?? presentation
         PhoneNavigationSheet(path: $path) {
             List {
                 sharingSection(model)
@@ -571,7 +586,7 @@ struct SettingsPage: View {
     }
 
     private var partnerAvatar: some View {
-        let face = effectivePartnerFace
+        let face = rowFace
         return PhoneAvatar(face: face, size: .row)
             .overlay {
                 if face == nil {
