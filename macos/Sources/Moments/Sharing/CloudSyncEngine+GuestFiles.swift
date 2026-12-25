@@ -57,12 +57,8 @@ extension CloudSyncEngine {
         guard let guest = slot.guest else { return }
         guestPictures.wanted[slot.zoneID] = nil
         guest.changedPictures.formUnion(photosWithPreview(in: slot))
-        do {
-            try guest.made?.removeAll()
-            try guest.pictures?.removeAll()
-        } catch {
-            noteLocalFailure(error)
-        }
+        do { try guest.pictures?.removeAll() } catch { noteLocalFailure(error) }
+        do { try guest.made?.removeAll() } catch { noteLocalFailure(error) }
         announceGuestPictures(of: [slot])
     }
 

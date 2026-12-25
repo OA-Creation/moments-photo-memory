@@ -402,6 +402,39 @@ final class GuestZoneFileEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// Pictures are ready while the library cannot be saved: what the zone's
+    /// state says on disk stays behind the library, so that after a crash a
+    /// record that never got saved is not taken for one deleted here.
+    func testPicturesDoNotWriteStateAheadOfTheLibrary() async throws {
+        try share([])
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        let engine = try await start(fake)
+        await passes(engine)
+        try addPhoto("mine")
+        try setShared(true, at: 30)
+        await engine.refreshGuestSlots()
+        let ready = try picture(8)
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        await engine.setOwnPreviewFetch { (_: String) async -> Data? in
+            for await _ in gate { break }
+            return ready
+        }
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
+        await engine.testSetInjectSaveError { NSError(domain: "SyntheticSave", code: 8) }
+        let theirs = try photoRecord("theirs", of: guest, in: guestZone)
+        fake.seedRecord(theirs)
+        await engine.testApplyFetched(modifications: [theirs])
+        open.yield(())
+        await engine.waitForGuestPictures()
+        XCTAssertEqual(waiting.count, 1, "The picture was kept")
+        let key = SyncRecordKey(.mediaItem, "theirs")
+        XCTAssertFalse(try SyncStateStore(folder: registration.stateFolder).hasBase(for: key))
+        await engine.testSetInjectSaveError(nil)
+        await passes(engine)
+        XCTAssertTrue(try SyncStateStore(folder: registration.stateFolder).hasBase(for: key))
+        await engine.stop()
+    }
+
     /// The files that wait for the guest's zone.
     private var waiting: [String] {
         (try? FileManager.default.contentsOfDirectory(atPath: previews.madeFolder.appending(path: guestID).path)) ?? []

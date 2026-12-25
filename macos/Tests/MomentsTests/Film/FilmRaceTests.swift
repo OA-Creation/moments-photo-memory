@@ -613,6 +613,31 @@ final class FilmRaceTests: XCTestCase {
         XCTAssertEqual(newAccount, .unavailable)
     }
 
+    /// The invited person may share a chapter with one more person too.
+    func testTheInvitedPersonsFilmStaysOutOnceAGuestWasInTheChapter() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let previous = SharingController.current
+        let controller = SharingController()
+        SharingController.current = controller
+        defer { SharingController.current = previous }
+        controller.testConfigureAccountSwitchState(
+            container: container, accountID: "participant", settingsStore: try SyncStateStore(folder: root),
+            settings: .init(partnerAccountID: "owner", role: .participant, zoneOwnerName: "owner"))
+        controller.testSetSyncedSharedTripIDs(["a", "b"])
+        let authorize = try XCTUnwrap(SharingController.filmAuthorization())
+        let before = await authorize("a")
+        XCTAssertEqual(before, .shared)
+        var ledger = GuestLedger()
+        ledger.scope.record(tripID: "a", shared: true, at: Date(timeIntervalSince1970: 11))
+        try CrossDeviceSyncKeys.saveGuestLedger(ledger, id: "0f8fad5b-d9cb-469f-a165-70867728950e", in: container.mainContext)
+        try container.mainContext.save()
+        let withGuest = await authorize("a"), other = await authorize("b")
+        XCTAssertEqual(withGuest, .own)
+        XCTAssertEqual(other, .shared)
+    }
+
     func testUnsharedBeforeRenderReturnsKeepsOnlyPrivateCopy() async throws {
         try await changeScopeWhileRendering(shareOnReturn: false)
     }

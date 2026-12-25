@@ -9,6 +9,9 @@ struct GuestPictureWork {
     /// Per zone, the photos that lack a picture there and may have one.
     var wanted: [CKRecordZone.ID: Set<String>] = [:]
     var task: Task<Void, Never>?
+    /// Zones of somebody else that got pictures in this run. What may be in
+    /// such a zone is worked out only by a pass, so one more is asked for.
+    var owePass: Set<CKRecordZone.ID> = []
     /// Brings a preview from the own zone, for a photo whose original is not
     /// on this device. The zone is written by this person's devices only.
     var fetchFromOwnZone: (@Sendable (String) async -> Data?)?
@@ -98,7 +101,11 @@ extension CloudSyncEngine {
 
     private func guestPicturesDone() {
         // A cancelled run must not end the one after it.
-        if !Task.isCancelled { guestPictures.task = nil }
+        guard !Task.isCancelled else { return }
+        guestPictures.task = nil
+        for slot in slots where guestPictures.owePass.contains(slot.zoneID) { slot.guest?.owesScope = true }
+        guestPictures.owePass.removeAll()
+        scheduleOwnZoneRead()
     }
 
     /// The one place that writes into ``MadePictures``. Everything may have
@@ -124,12 +131,10 @@ extension CloudSyncEngine {
             for photo in written {
                 slot.coordinator.localRecordChanged(SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: photo)))
             }
-            do {
-                try slot.coordinator.flush()
-                slot.troubles.savedHere(applied: false)
-            } catch {
-                noteLocalFailure(error)
-            }
+            if scope == .sharedDatabase { guestPictures.owePass.insert(slot.zoneID) }
+            // The library first: what a zone's state says on disk must never
+            // be ahead of it, or a record not saved here looks deleted.
+            _ = saveLocal()
             publish(slot: slot)
             mirrorPendingIntoEngine(for: slot)
         }
@@ -140,6 +145,7 @@ extension CloudSyncEngine {
         guestPictures.task?.cancel()
         guestPictures.task = nil
         guestPictures.wanted.removeAll()
+        guestPictures.owePass.removeAll()
     }
 
     /// True when it waited. What was made is then ready to be sent.
