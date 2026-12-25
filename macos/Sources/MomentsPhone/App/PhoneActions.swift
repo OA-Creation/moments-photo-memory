@@ -2213,15 +2213,18 @@ final class PhoneActions {
             if stage == .pause {
                 return pauseRecentWriting(trimmed, for: matchingItem.id, cloudID: validCloud)
             }
-            if stage == .takenBack, takeBackRecentWriting(for: matchingItem, before: trimmed) {
+            if stage == .takenBack {
+                // The remark goes; a version that came from elsewhere stays.
+                discardWritingForDailyQuickSend(for: matchingItem.id)
                 if let validCloud {
                     clearPendingRecentDraft(forCloudID: validCloud)
                 }
-                return .heldInLibrary
+                let isInMemory: Bool = trimmed.isEmpty
+                    || matchingItem.ownMemory.map { Self.memory($0, hasHad: trimmed) } == true
+                // Words from before that never joined the photo wait on this iPhone.
+                return isInMemory ? .heldInLibrary : .savedLocalOnly
             }
-            if stage == .takenBack {
-                // Words from before that never joined the photo: a draft again, below.
-            } else if !trimmed.isEmpty {
+            if !trimmed.isEmpty {
                 guard finishWriting(trimmed, for: matchingItem.id) else { return .savedLocalOnly }
                 if let validCloud {
                     clearPendingRecentDraft(forCloudID: validCloud)
@@ -2277,17 +2280,6 @@ final class PhoneActions {
         return .heldInLibrary
     }
 
-    /// Takes a daily-only remark off the photo again. False if `before` never
-    /// was the photo's memory. A version that came from elsewhere stays.
-    private func takeBackRecentWriting(for item: MediaItem, before: String) -> Bool {
-        let atStart: String? = writingSessions[item.id]?.initialBaseline?.text
-        discardWritingForDailyQuickSend(for: item.id)
-        let had: [String] = [atStart, item.ownMemory?.text].compactMap { (text: String?) -> String? in
-            text?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return before.isEmpty || had.contains(before)
-    }
-
     /// The box was left empty. A memory it did not show stays as it was.
     private func emptyRecentWriting(for item: MediaItem, openedWith: String) -> Bool {
         let before: String?
@@ -2312,12 +2304,16 @@ final class PhoneActions {
             return kept
         }
         let words: String = kept.trimmingCharacters(in: .whitespacesAndNewlines)
-        // A draft that joined a memory is its text, its end, or an earlier version.
-        let reachedIt: Bool = words.isEmpty || own.text.hasSuffix("\n\n\(words)")
-            || ([own.text] + own.revisions.map(\.text)).contains { (text: String) -> Bool in
-                text.trimmingCharacters(in: .whitespacesAndNewlines) == words
-            }
-        return reachedIt ? own.text : kept
+        return words.isEmpty || Self.memory(own, hasHad: words) ? own.text : kept
+    }
+
+    /// Whether `words` joined `memory` at some time: they are, or end, its text
+    /// or one of its earlier versions.
+    private static func memory(_ memory: Memory, hasHad words: String) -> Bool {
+        ([memory.text] + memory.revisions.map(\.text)).contains { (version: String) -> Bool in
+            let text: String = version.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text == words || text.hasSuffix("\n\n\(words)")
+        }
     }
 
     func isInLibrary(localIdentifier: String) -> Bool {

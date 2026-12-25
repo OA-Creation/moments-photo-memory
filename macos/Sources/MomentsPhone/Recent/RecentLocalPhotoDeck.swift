@@ -124,6 +124,18 @@ final class PhoneRecentPhotoDeck {
         )
     }
 
+    /// Looks up a cloud identifier that is not known yet, so `initialDraft` can
+    /// find a memory written on another device. False if nothing new was found.
+    func findCloudIdentifier(for photo: RecentLocalPhoto) async -> Bool {
+        guard cloudIdentifier(for: photo) == nil else { return false }
+        let localID: String = photo.localAssetID ?? photo.id
+        guard let found = await photosController.cloudIdentifier(forLocalIdentifier: localID), !found.isEmpty else {
+            return false
+        }
+        foundCloudIDByPhotoID[photo.id] = found
+        return true
+    }
+
     /// Persists a local photo draft synchronously to both `dayMemoryStore` and
     /// `PhoneActions` whenever `cloudIdentifier` is cached in `photosController`,
     /// eliminating any async window during fast paging, clearing, autosaving,

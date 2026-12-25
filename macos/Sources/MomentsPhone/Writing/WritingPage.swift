@@ -2559,6 +2559,7 @@ struct WritingPage: View {
         localDraftText = initial
         localDraftBaseline = initial
         localUnsentWords = nil
+        Task { await showWordsFoundLater() }
         unsentWordsRecipients = nil
         hasSavedDraftInSitting = false
         draftHasUnsavedEdits = false
@@ -2678,6 +2679,19 @@ struct WritingPage: View {
                 isEditorFocused = true
             }
         }
+    }
+
+    /// A Recent photo in no chapter may still have a memory in the library.
+    /// Its words fill the box when they are found, unless someone typed first.
+    private func showWordsFoundLater() async {
+        guard let localDeck, let deckPhoto = activeDeckPhoto,
+              await localDeck.findCloudIdentifier(for: deckPhoto),
+              activePhotoID == deckPhoto.id, isLocalOnlyPhoto,
+              localSittingPhotoID == nil, localUnsentWords == nil,
+              !draftHasUnsavedEdits, localDraftText == localDraftBaseline else { return }
+        let words: String = localDeck.initialDraft(for: deckPhoto, actions: actions)
+        localDraftText = words
+        localDraftBaseline = words
     }
 
     private func scheduleLocalAutosave(for deckPhoto: RecentLocalPhoto) {

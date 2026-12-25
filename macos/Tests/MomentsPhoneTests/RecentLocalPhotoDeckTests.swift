@@ -414,6 +414,12 @@ final class RecentLocalPhotoDeckTests: XCTestCase {
         deck.saveDraft("By the river", for: photo, stage: .takenBack, openedWith: "By the river")
         XCTAssertEqual(item.ownMemory?.text, "By the river, from the Mac")
         XCTAssertEqual(session.actions.memoryFinishedCount[item.id] ?? 0, 0)
+
+        // The newer version came after the box was opened, before the first pause.
+        deck.saveDraft("Only for the circle", for: photo, stage: .pause, openedWith: "By the river")
+        deck.saveDraft("By the river", for: photo, stage: .takenBack, openedWith: "By the river")
+        XCTAssertEqual(item.ownMemory?.text, "By the river, from the Mac")
+        XCTAssertEqual(session.actions.recentLocalPhotoDraft(forCloudIdentifier: "cloud-paused-1"), "", "the old words would be merged back")
     }
 
     /// The app died before the lookup ended: the newer words are only on this
@@ -433,10 +439,33 @@ final class RecentLocalPhotoDeckTests: XCTestCase {
         item.ownMemory?.text = "Morning fog\n\nBy the river"
         XCTAssertEqual(deck.initialDraft(for: photo, actions: session.actions), "Morning fog\n\nBy the river")
 
+        // The merged memory was edited since: the joined draft must not hide it.
+        let own: Memory = try XCTUnwrap(item.ownMemory)
+        session.container.mainContext.insert(MemoryRevision(
+            text: own.text, editedBy: MomentsAccount.localID, baseRevision: own.revision, reason: "edit", memory: own
+        ))
+        own.text = "Clear skies"
+        try session.container.mainContext.save()
+        XCTAssertEqual(deck.initialDraft(for: photo, actions: session.actions), "Clear skies")
+
         // Known by its local identifier: saved at once, without the lookup.
         deck.saveDraft("At dusk", for: photo, stage: .pause)
         XCTAssertEqual(item.ownMemory?.text, "At dusk")
         XCTAssertEqual(store.localPhotoMemory(for: photo.id), "")
+    }
+
+    /// A library photo in no chapter, imported on the Mac: the iPhone knows it
+    /// only by its cloud identifier. Its memory must not look lost.
+    func testTheBoxFindsAMemoryOnceTheCloudIdentifierIsKnown() async throws {
+        let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters, startsStore: true)
+        await waitForShelf(session)
+        let (deck, photo, _) = try await makePausedDeck(session, storedWords: "By the river")
+        XCTAssertEqual(deck.initialDraft(for: photo, actions: session.actions), "")
+        let found: Bool = await deck.findCloudIdentifier(for: photo)
+        XCTAssertTrue(found)
+        XCTAssertEqual(deck.initialDraft(for: photo, actions: session.actions), "By the river")
+        let foundAgain: Bool = await deck.findCloudIdentifier(for: photo)
+        XCTAssertFalse(foundAgain)
     }
 
     /// Photo D0028 of the demo library, seen from Recent before its cloud
