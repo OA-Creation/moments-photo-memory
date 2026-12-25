@@ -13,6 +13,7 @@ final class GuestMembersTests: XCTestCase {
     private var changed: [String] = []
     private var firstPerson: (accountID: String, tripIDs: Set<String>)?
     private var firstFails = false
+    private var beforeAnswer: (() -> Void)?
     private var clock = Date(timeIntervalSince1970: 1_770_000_000)
     private let host = GuestZoneIndex.Host(zoneOwnerName: "_host", accountID: "_host", since: Date(timeIntervalSince1970: 1))
 
@@ -24,11 +25,13 @@ final class GuestMembersTests: XCTestCase {
             GuestInvitations.Account(
                 accountID: accountID, folder: folder.appendingPathComponent(accountID), cloud: cloud, ledgers: ledgers,
                 register: { _ in }, ledgerChanged: { self.changed.append($0) },
-                addToFirst: { account, tripIDs in
-                    guard self.firstPerson?.accountID == account else { return false }
+                isFirst: { account in
+                    self.beforeAnswer?()
+                    return self.firstPerson?.accountID == account
+                },
+                addToFirst: { tripIDs in
                     if self.firstFails { throw PeopleSharingProblem.notReady }
                     self.firstPerson?.tripIDs.formUnion(tripIDs)
-                    return true
                 })
         }, now: { [unowned self] in
             clock += 1
@@ -166,6 +169,41 @@ final class GuestMembersTests: XCTestCase {
         XCTAssertEqual(try sharing.people().map(\.tripIDs), [["kyoto", "oslo"]])
     }
 
+    /// The owner changes the new zone's chapters while iCloud is asked.
+    func testChaptersChangedMeanwhileCountAsTheyAreNow() async throws {
+        for isFirst in [true, false] {
+            let sharing = launch()
+            var old: String?
+            if isFirst { firstPerson = ("_guest", []) } else {
+                firstPerson = nil
+                old = try await invite(sharing, ["kyoto"])
+                cloud.open(try XCTUnwrap(old), as: "_guest")
+                await sharing.readSeats()
+            }
+            let new = try await invite(sharing, ["oslo", "bergen"])
+            cloud.open(new, as: "_guest")
+            var isDone = false
+            let change: () -> Void = {
+                guard !isDone else { return }
+                isDone = true
+                try? sharing.setTrip("bergen", shared: false, id: new)
+                try? sharing.setTrip("lima", shared: true, id: new)
+            }
+            if isFirst { beforeAnswer = change } else {
+                cloud.requests = 0
+                cloud.during = { number in if number == 2 { change() } }
+            }
+            await sharing.readSeats()
+            beforeAnswer = nil
+            cloud.during = nil
+            XCTAssertTrue(isDone)
+            if let old { XCTAssertEqual(try ledger(old).sharedTripIDs, ["kyoto", "oslo", "lima"]) } else {
+                XCTAssertEqual(firstPerson?.tripIDs, ["oslo", "lima"])
+            }
+            XCTAssertNil(cloud.zones[new])
+        }
+    }
+
     /// Their old zone no longer has them, so the new one is theirs.
     func testSomeoneWhoLeftAndJoinsAnewKeepsTheNewZone() async throws {
         let sharing = launch()
@@ -261,13 +299,30 @@ final class GuestMembersTests: XCTestCase {
         let gone = await sharing.hostEnded(id: id)
         XCTAssertEqual(gone, true)
         XCTAssertEqual(try sharing.people(), [])
-        XCTAssertEqual(try index().everyHost(accountFolder: account), ["_host"])
+        XCTAssertEqual(try index().everyHost, ["_host"])
 
         // The index is damaged: the zone's own folder still names its owner.
         let state = try SyncStateStore(folder: GuestZone.engineFolder(accountFolder: account, id: id, owned: false))
         try state.saveSettings(.init(zoneName: GuestZone.zoneName(for: id), role: .participant, zoneOwnerName: "_host"))
-        try Data("broken".utf8).write(to: GuestZoneIndex.fileURL(accountFolder: account))
-        XCTAssertEqual(try index().everyHost(accountFolder: account), ["_host"])
+        for isDamaged in [true, false] {
+            let file = GuestZoneIndex.fileURL(accountFolder: account)
+            if isDamaged { try Data("broken".utf8).write(to: file) } else { try? FileManager.default.removeItem(at: file) }
+            XCTAssertEqual(try index().everyHost, ["_host"])
+            // Joined until iCloud says otherwise, so its chapters are waited for.
+            XCTAssertEqual(try index().hosts[id]?.endedAt, nil)
+            XCTAssertEqual(try sharing.people().map(\.id), [.host(id)])
+            let settled = await sharing.hostEnded(id: id)
+            XCTAssertEqual(settled, true)
+            XCTAssertNotNil(try index().hosts[id]?.endedAt)
+        }
+
+        // Records, and nothing says whose: not taken for nobody's.
+        let nameless = GuestZone.newID()
+        let other = try SyncStateStore(folder: GuestZone.engineFolder(accountFolder: account, id: nameless, owned: false))
+        XCTAssertEqual(try index().nameless, [])
+        other.setBase(SyncRecord(type: .trip, id: "theirs"), recordName: "Trip-theirs", systemFields: nil)
+        try other.flushBases()
+        XCTAssertEqual(try index().nameless, [nameless])
     }
 
     // MARK: Both

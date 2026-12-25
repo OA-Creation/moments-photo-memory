@@ -207,6 +207,9 @@ final class GuestSharingManager: PeopleSharing {
 
     /// Told by the engines and not settled yet, for lack of a connection say.
     @ObservationIgnored private var changedShares = Set<String>()
+    /// The engines tell of a changed share once. After a start, and when they
+    /// were made anew, it may have been missed, so every share is read.
+    @ObservationIgnored private var readsEveryShare = true
     @ObservationIgnored private var endedZones = Set<SharedPerson.ID>()
     /// Zones the engines took for gone though they are there: tried once more.
     @ObservationIgnored private var triedAgain = Set<SharedPerson.ID>()
@@ -261,11 +264,16 @@ final class GuestSharingManager: PeopleSharing {
         if zones[person]?.sync != sync { zones[person, default: Zone()].sync = sync }
     }
 
-    func enginesChanged() { zones = [:] }
+    func enginesChanged() {
+        zones = [:]
+        readsEveryShare = true
+    }
 
     /// The account is gone: nothing said about its zones holds for the next.
     func forgetZones() {
         zones = [:]
+        dismissInvitation()
+        readsEveryShare = true
         changedShares = []
         endedZones = []
         triedAgain = []
@@ -301,8 +309,12 @@ final class GuestSharingManager: PeopleSharing {
         reload()
         await invitations.finishBegun()
         guard let controller, !guests.isEmpty || controller.mayHaveMorePeople else { return reload() }
-        let changed = changedShares
+        var changed = changedShares
         changedShares = []
+        if readsEveryShare {
+            readsEveryShare = false
+            for case .guest(let id) in guests.map(\.id) { changed.insert(id) }
+        }
         changedShares.formUnion(await invitations.readSeats(changed: changed))
         var restarts = false
         for person in endedZones {
@@ -389,6 +401,7 @@ final class GuestSharingManager: PeopleSharing {
         guard self.invitation == invitation, let link = openedLink else { throw PeopleSharingProblem.changed }
         // Their zone waits for this person's own zone, so without it nothing would come.
         guard controller.canShareWithMorePeople else { throw PeopleSharingProblem.notReady }
+        guard !controller.isThisPerson(invitation.ownerAccountID) else { throw PeopleSharingProblem.changed }
         let host = GuestZoneIndex.Host(zoneOwnerName: link.invitation.zoneOwnerName, accountID: invitation.ownerAccountID, since: .now)
         try await invitations.join(id: invitation.id, host: host) {
             do { try await controller.acceptGuestShare(link.metadata) } catch { throw PeopleSharingProblem(error) }
