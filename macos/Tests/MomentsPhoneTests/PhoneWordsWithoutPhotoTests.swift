@@ -260,6 +260,31 @@ final class PhoneWordsWithoutPhotoTests: XCTestCase {
         XCTAssertNil(box.sending(shown: nil, isTypedUnderRecent: false, isOpen: isOpen))
     }
 
+    /// In Recent the keyboard drops when the photo leaves. The person did not
+    /// leave the box: written again and sent, the first remark goes too.
+    func testABoxThatLostItsPhotoStaysOpen() throws {
+        let item: MediaItem = try XCTUnwrap(
+            context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == "D0028" })).first
+        )
+        let actions: PhoneActions = session.actions
+        let isOpen: (String) -> Bool = { actions.isWriting(photoID: $0) }
+        var box = BoxSittings()
+        actions.updateDraft("Only for a circle", for: "D0028")
+        box.typed(on: "D0028")
+        XCTAssertTrue(actions.saveDraft(for: "D0028"))
+        XCTAssertFalse(box.lostItsPhoto(isLocalOnly: false, isTypedUnderRecent: false, isOpen: isOpen))
+        try photoLeaves(item)
+        XCTAssertTrue(box.lostItsPhoto(isLocalOnly: true, isTypedUnderRecent: false, isOpen: isOpen))
+        XCTAssertFalse(box.lostItsPhoto(isLocalOnly: true, isTypedUnderRecent: true, isOpen: isOpen))
+
+        XCTAssertEqual(box.sending(shown: nil, isTypedUnderRecent: false, isOpen: isOpen), "D0028", "sheet still open")
+        box.reopenedWithoutPhoto()
+        XCTAssertNil(box.sending(shown: nil, isTypedUnderRecent: false, isOpen: isOpen), "only what the field shows")
+        for id in box.photoIDs { actions.discardWritingForDailyQuickSend(for: id) }
+        XCTAssertFalse(try everyWord().contains { $0.contains("Only for a circle") })
+        XCTAssertFalse(box.lostItsPhoto(isLocalOnly: true, isTypedUnderRecent: false, isOpen: isOpen))
+    }
+
     /// The owner takes their photo out of the share: this person's words stay
     /// without it (`SyncModelApplier.delete`).
     private func photoLeaves(_ item: MediaItem) throws {

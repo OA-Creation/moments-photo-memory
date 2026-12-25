@@ -344,6 +344,8 @@ struct WritingPage: View {
     /// field keeps its words.
     @State private var localSittingPhotoID: String?
     @State private var boxSittings = BoxSittings()
+    /// The page photo last shown from the library (`showRecentWordsIfPhotoLeft`).
+    @State private var libraryShownPhotoID: String?
     /// Unsent daily words given back to a photo not in the library yet, and
     /// what the box held before.
     @State private var localUnsentWords: (draftIDs: Set<String>, given: String, previous: String)?
@@ -908,6 +910,7 @@ struct WritingPage: View {
                 lockedPagingScope = WritingPagingScope.resolve(tab: router.tab, path: router.rootPath)
             }
             configureIfNeeded(photo: activeLibraryPhoto, deckPhoto: activeDeckPhoto)
+            showRecentWordsIfPhotoLeft()
             syncZoomSessionState()
         }
         .onChange(of: photoID) { (_: String, updated: String) in
@@ -919,6 +922,7 @@ struct WritingPage: View {
         }
         .onChange(of: activeLibraryPhoto?.id) {
             configureIfNeeded(photo: activeLibraryPhoto, deckPhoto: activeDeckPhoto)
+            showRecentWordsIfPhotoLeft()
             syncZoomSessionState()
         }
         .onChange(of: isEditorFocused) { (wasFocused: Bool, focused: Bool) in
@@ -2691,7 +2695,9 @@ struct WritingPage: View {
         zoomSession?.isZoomed = false
         zoomSession?.isEditorFocused = false
         configuredPhotoID = nil
+        libraryShownPhotoID = nil
         configureIfNeeded(photo: activeLibraryPhoto, deckPhoto: activeDeckPhoto)
+        showRecentWordsIfPhotoLeft()
         syncZoomSessionState()
     }
 
@@ -2733,8 +2739,12 @@ struct WritingPage: View {
         isPhotoZoomed = false
         quickSendErrorMessage = nil
         zoomResetToken += 1
-        finishOtherSittings()
-        boxSittings.begin(on: isLocalOnlyPhoto ? nil : ownWritingTargetID)
+        if boxLostItsPhoto {
+            boxSittings.reopenedWithoutPhoto()
+        } else {
+            finishOtherSittings()
+            boxSittings.begin(on: isLocalOnlyPhoto ? nil : ownWritingTargetID)
+        }
         if !isLocalOnlyPhoto {
             actions.beginWriting(for: ownWritingTargetID)
         }
@@ -2839,6 +2849,34 @@ struct WritingPage: View {
         activeLibraryPhotoID ?? activePhotoID
     }
 
+    private var boxLostItsPhoto: Bool {
+        boxSittings.lostItsPhoto(
+            isLocalOnly: isLocalOnlyPhoto,
+            isTypedUnderRecent: localSittingPhotoID != nil,
+            isOpen: { actions.isWriting(photoID: $0) }
+        )
+    }
+
+    /// A Recent photo's library copy left while the page is open: the Recent
+    /// field starts with this photo's own words, not those of a photo shown
+    /// earlier. Words of the open box stay with the box.
+    private func showRecentWordsIfPhotoLeft() {
+        guard isLocalOnlyPhoto, let localDeck, let deckPhoto = activeDeckPhoto else {
+            if activeLibraryPhoto != nil { libraryShownPhotoID = activePhotoID }
+            return
+        }
+        guard libraryShownPhotoID == activePhotoID, localSittingPhotoID == nil else { return }
+        libraryShownPhotoID = nil
+        localAutosaveTask?.cancel()
+        localAutosaveTask = nil
+        let words: String = localDeck.initialDraft(for: deckPhoto, actions: actions)
+        let isOpenBox: Bool = boxSittings.photoIDs.contains { actions.memoryText(for: $0) == words }
+        localDraftText = isOpenBox ? "" : words
+        localDraftBaseline = localDraftText
+        localUnsentWords = nil
+        draftHasUnsavedEdits = false
+    }
+
     /// The box was left: words typed in it before the page turned to another
     /// photo are finished too.
     private func finishOtherSittings() {
@@ -2848,7 +2886,9 @@ struct WritingPage: View {
     }
 
     private func commitWritingIfNeeded(settleToReading: Bool) {
-        defer { finishOtherSittings() }
+        // The photo left, not the person: leaving the page finishes the box.
+        let staysOpen: Bool = settleToReading && boxLostItsPhoto
+        defer { if !staysOpen { finishOtherSittings() } }
         pendingFocusOnTypingAppear = false
         if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
             if let words = untouchedLocalUnsentWords {
