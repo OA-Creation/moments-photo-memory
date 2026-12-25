@@ -163,7 +163,6 @@ private struct SharingLibrarySections: View {
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
     @State private var chosen: Set<String> = []
-    @State private var isInviting = false
     @State private var showingAddTrips = false
     @State private var pendingUnshareAfterSheet: Trip?
     @State private var tripToUnshare: Trip?
@@ -298,7 +297,7 @@ private struct SharingLibrarySections: View {
                         .foregroundStyle(Paper.muted)
                     Spacer()
                     inviteButton(title: String(localized: "Invite your partner…"))
-                        .disabled(chosenOwnTripIDs.isEmpty || isInviting)
+                        .disabled(chosenOwnTripIDs.isEmpty || sharing.isInviting)
                 }
             }
             authorNamesSection
@@ -326,10 +325,11 @@ private struct SharingLibrarySections: View {
                 if waiting {
                     HStack(spacing: 14) {
                         inviteButton(title: String(localized: "Send the invitation again…"))
+                            .disabled(sharing.isExiting || sharing.isInviting)
                         Button(String(localized: "Withdraw invitation"), role: .destructive) { confirmStop = true }
                             .buttonStyle(.link)
                             .foregroundStyle(Paper.accent)
-                            .disabled(sharing.isExiting)
+                            .disabled(sharing.isExiting || sharing.isInviting)
                     }
                 }
             }
@@ -370,7 +370,7 @@ private struct SharingLibrarySections: View {
                     Button(String(localized: "Stop sharing"), role: .destructive) { confirmStop = true }
                         .buttonStyle(.link)
                         .foregroundStyle(Paper.accent)
-                        .disabled(sharing.isExiting)
+                        .disabled(sharing.isExiting || sharing.isInviting)
                 }
             }
             authorNamesSection
@@ -929,9 +929,7 @@ private struct SharingLibrarySections: View {
 
     private func inviteButton(title: String) -> some View {
         Button(title) {
-            isInviting = true
             Task {
-                defer { isInviting = false }
                 // Sending the invitation again keeps the trips as they are now.
                 let trips = sharing.phase == .notShared ? chosenOwnTripIDs : sharing.sharedTripIDs
                 guard let link = await sharing.invitationLink(tripIDs: trips),

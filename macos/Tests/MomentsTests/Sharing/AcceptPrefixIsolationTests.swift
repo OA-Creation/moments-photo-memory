@@ -188,6 +188,36 @@ final class AcceptPrefixIsolationTests: XCTestCase {
         XCTAssertEqual(controller.testSettingsSnapshot, settings)
     }
 
+    /// Making a link waits for iCloud several times. If sharing ended or the
+    /// account changed meanwhile, the invitation must not start it again.
+    func testAnInvitationStopsWhenSharingChangedWhileItWaited() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let store = try SyncStateStore(folder: folder.appending(path: "invite-wait", directoryHint: .isDirectory))
+        let owner = SyncStateStore.Settings(scope: .selectedTrips(["trip-paris"]), role: .owner, zoneOwnerName: "acct-me")
+        let changes: [(accountID: String, settings: SyncStateStore.Settings)] = [
+            ("acct-me", SyncStateStore.Settings()),
+            ("acct-me", SyncStateStore.Settings(role: .participant, zoneOwnerName: "acct-her")),
+            ("acct-other", owner),
+        ]
+        for change in changes {
+            let controller = SharingController(phonePushOnly: false)
+            controller.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store, settings: owner)
+            let same = try await controller.whileSharingStaysAsItIs { "found" }
+            XCTAssertEqual(same, "found")
+            do {
+                _ = try await controller.whileSharingStaysAsItIs {
+                    controller.testConfigureAccountSwitchState(
+                        container: container, accountID: change.accountID, settingsStore: store, settings: change.settings
+                    )
+                }
+                XCTFail("went on with \(change)")
+            } catch {
+                XCTAssertTrue(error is CancellationError, "\(error)")
+            }
+        }
+    }
+
     // MARK: - Circle invitation isolation (moments-circle-*)
 
     func testCircleInvitationRefusedWithGentleMessageWhenFlagOffAndLeavesOwnerShareUntouched() async throws {
