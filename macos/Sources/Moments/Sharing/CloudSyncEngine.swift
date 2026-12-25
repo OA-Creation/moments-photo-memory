@@ -508,6 +508,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// (partner-sourced items or local items with a valid non-degraded preview
     /// on disk). Evicted incrementally on local MediaItem edits or preview writes.
     var verifiedPreviewReadyMediaIDs: Set<String> = []
+    var remadePictures: Set<String> = []
     private var previewPresenceToken: Int?
     private var previewOverflowMidReconcile = false
     private var sharedPreviewStreamTask: Task<Void, Never>?
@@ -1584,6 +1585,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var phase1SharedPlan: (sharedMediaIDs: Set<String>, missingSources: [SharedPreviewProducer.Source])?
         do {
             previewOverflowMidReconcile = false
+            dropOthersPicturesOfOwnPhotos()
             var records = try allRecords()
             refreshKnownGuests()
 
@@ -3631,6 +3633,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         explicitDeletions: Bool = true
     ) -> Bool {
         let (modifications, deletions, all) = admitted(modifications, deletions)
+        dropOthersPicturesOfOwnPhotos()
         assetWriteFailedInBatch = false
         batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
         batchPartnerMediaIDs.removeAll(keepingCapacity: true)

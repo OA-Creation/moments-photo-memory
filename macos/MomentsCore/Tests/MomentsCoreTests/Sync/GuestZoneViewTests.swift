@@ -223,6 +223,25 @@ final class GuestZoneViewTests: XCTestCase {
         XCTAssertEqual(library.record(for: city.key), city)
     }
 
+    /// Such a place goes for a photo of the owner's, not for one of the guest's
+    /// that was put there on this device.
+    func testAnOldPlaceGoesOnlyWithAPhotoOfOnesOwn() {
+        library.write(SyncFixtures.trip("t"))
+        library.write(SyncFixtures.place("for-mine", name: "Synthetic Town"))
+        library.write(SyncFixtures.place("for-theirs", name: "Synthetic Bay"))
+        library.write(SyncFixtures.media("mine", trip: "t", place: "for-mine"))
+        var theirs = SyncFixtures.media("theirs", trip: "t")
+        theirs["ownerAccountID"] = .string("x")
+        let guests = view()
+        guests.zoneVersion = { [theirs] in $0 == theirs.key ? theirs : nil }
+        theirs["placeID"] = .reference("for-theirs")
+        library.write(theirs)
+        let seen = guests.visible(Array(library.records.values))
+        let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(["t"]), records: seen)
+        XCTAssertTrue(keys.isSuperset(of: [SyncRecordKey(.place, "for-mine"), theirs.key]))
+        XCTAssertFalse(keys.contains(SyncRecordKey(.place, "for-theirs")))
+    }
+
     func testRitualsDailyAndOthersChaptersStayOut() {
         library.write(SyncFixtures.trip("t"))
         library.write(SyncRecord(type: .milestoneDate, id: "day"))

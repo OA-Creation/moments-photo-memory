@@ -65,6 +65,7 @@ extension CloudSyncEngine {
         case .wait:
             do {
                 _ = try guest.waiting.write(file.data, mediaID: photo)
+                dropReplacedPicture(of: photo, recordID: recordID, in: slot)
                 return .leave(file.ref)
             } catch {
                 assetWriteFailedInBatch = true
@@ -72,6 +73,21 @@ extension CloudSyncEngine {
                 return .leave(nil)
             }
         }
+    }
+
+    /// The photo is away and the zone has a newer picture of it. The older one
+    /// goes from the common folder: once the zone's record is the newer one,
+    /// nobody could tell any more whose the older one was.
+    private func dropReplacedPicture(of photo: String, recordID: String, in slot: ZoneSlot) {
+        let key = SyncRecordKey(.previewAsset, recordID)
+        guard let old = Self.fileRef(at: previews.url(mediaID: photo)) else { return }
+        func holds(_ zone: ZoneSlot) -> Bool {
+            guard case .asset(let held)? = zone.state.base(for: key)?.fields["preview"] else { return false }
+            return held.sha256 == old.ref.sha256
+        }
+        guard holds(slot), !slots.contains(where: { (other: ZoneSlot) -> Bool in other !== slot && holds(other) }) else { return }
+        previews.remove(mediaID: photo)
+        verifiedPreviewReadyMediaIDs.remove(photo)
     }
 
     private func guestVoice(at url: URL, recordID: String, of record: CKRecord, slot: ZoneSlot, guest: GuestSlot) -> IncomingFile {
@@ -122,39 +138,32 @@ extension CloudSyncEngine {
         return written
     }
 
-    /// The guest's photo left this device, but the zone still has it: its
-    /// picture is kept with the zone. In the common folder it would become
-    /// this person's own if they import the same file.
-    func setPicturesAside(of slot: ZoneSlot) {
-        guard let guest = slot.guest else { return }
-        for key in slot.state.allBaseKeys() where key.type == .previewAsset {
-            guard let photo = SwiftDataSyncStore.mediaID(previewID: key.id) else { continue }
-            let url: URL = previews.url(mediaID: photo)
-            guard case .wait = guest.local.previewAnswer(photo: photo), let file = Self.fileRef(at: url),
-                  isOnly(file.ref.sha256, of: slot, key) else { continue }
-            do {
-                let aside: URL = guest.waiting.url(mediaID: photo)
-                try FileManager.default.createDirectory(at: guest.waiting.folder, withIntermediateDirectories: true)
-                if FileManager.default.fileExists(atPath: aside.path) { try FileManager.default.removeItem(at: aside) }
-                try FileManager.default.moveItem(at: url, to: aside)
-                // Nothing is left to delete; the screens forget it too.
+    /// The picture of a photo of this person's is always made from their own
+    /// file. Another person's stays in the common folder when their photo
+    /// leaves, for its return; if this person imports the same file by then,
+    /// it goes, and the stream makes a new one. Asked before anything is worked
+    /// out to send, and before a batch changes what the zones hold.
+    func dropOthersPicturesOfOwnPhotos() {
+        guard slots.contains(where: { $0.guest != nil }) else { return }
+        for slot in slots where slot.guest != nil || slot === sharedSlot {
+            for key in slot.state.allBaseKeys() where key.type == .previewAsset {
+                guard let photo = SwiftDataSyncStore.mediaID(previewID: key.id), !SharedPreview.isOnDemandMediaKey(photo) else { continue }
+                let photoKey = SyncRecordKey(.mediaItem, photo)
+                let zones: SyncRecord? = slot.state.base(for: photoKey)
+                if let zones, accounts.role(of: zones.string("ownerAccountID")) == .me { continue }
+                guard let mine = store.record(for: photoKey), accounts.role(of: mine.string("ownerAccountID")) == .me else {
+                    remadePictures.remove(photo)
+                    continue
+                }
+                guard !remadePictures.contains(photo), let file = Self.fileRef(at: previews.url(mediaID: photo)),
+                      case .asset(let theirs)? = slot.state.base(for: key)?.fields["preview"], theirs.sha256 == file.ref.sha256 else { continue }
+                // Once: the new one may have the same bytes.
+                remadePictures.insert(photo)
                 previews.remove(mediaID: photo)
                 verifiedPreviewReadyMediaIDs.remove(photo)
-            } catch {
-                // Stays where it is until the next pass.
-                noteLocalFailure(error)
+                store.refreshPreviews(mediaIDs: [photo])
             }
         }
-    }
-
-    /// Whether the picture is the zone's and no other zone's. The partner's
-    /// picture of the same file also waits in the common folder for its photo.
-    private func isOnly(_ sha: String, of slot: ZoneSlot, _ key: SyncRecordKey) -> Bool {
-        func holds(_ other: ZoneSlot) -> Bool {
-            guard case .asset(let held)? = other.state.base(for: key)?.fields["preview"] else { return false }
-            return held.sha256 == sha
-        }
-        return holds(slot) && !slots.contains { (other: ZoneSlot) -> Bool in other !== slot && holds(other) }
     }
 
     // MARK: One preview stream for all zones

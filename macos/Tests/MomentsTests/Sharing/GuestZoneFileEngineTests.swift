@@ -264,7 +264,7 @@ final class GuestZoneFileEngineTests: XCTestCase {
         await engine.refreshGuestSlots()
         await passes(engine, 3)
         XCTAssertNil(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "same" }, in: ModelContext(container)))
-        XCTAssertNil(shown("same"))
+        XCTAssertEqual(shown("same"), theirs, "It waits for the photo's return")
 
         try setShared(true, at: 120)
         await engine.refreshGuestSlots()
@@ -282,21 +282,40 @@ final class GuestZoneFileEngineTests: XCTestCase {
         await engine.stop()
     }
 
-    /// The partner's picture of the same file is not the guest's to take
-    /// along: it waits for the partner's photo.
-    func testThePartnersPictureOfTheSameFileStays() async throws {
-        let (partners, theirs) = (try picture(2), try picture(3))
+    /// Two guests have the same file, with the very same picture. Taken back
+    /// from both, it is not this person's either.
+    func testTwoGuestsWithTheSamePicture() async throws {
+        let theirs = try picture(3)
+        let secondID = "7c9e6679-7425-40de-944b-e07fc1f90ae7", second = "_synthetic-second"
+        let secondZone = CKRecordZone.ID(zoneName: GuestZone.zoneName(for: secondID), ownerName: CKCurrentUserDefaultName)
         try share(["chapter"])
-        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [
-            try photoRecord("same", of: guest, in: guestZone), try previewRecord("same", theirs, in: guestZone)])
+        var other = GuestLedger()
+        other.join(accountID: second, at: t0)
+        other.scope.record(tripID: "chapter", shared: true, at: t0)
+        try CrossDeviceSyncKeys.saveGuestLedger(other, id: secondID, in: container.mainContext)
+        try container.mainContext.save()
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone, secondZone], initialRecords: [
+            try photoRecord("same", of: guest, in: guestZone), try previewRecord("same", theirs, in: guestZone),
+            try photoRecord("same", of: second, in: secondZone), try previewRecord("same", theirs, in: secondZone)])
         let engine = try await start(fake)
+        try await engine.registerGuestSlot(.init(
+            kind: .guest(id: secondID), zoneID: secondZone,
+            stateFolder: GuestZone.engineFolder(accountFolder: folder, id: secondID, owned: true), isOwner: true))
         await passes(engine)
         XCTAssertEqual(shown("same"), theirs)
-        _ = try previews.write(partners, mediaID: "same")
+
         try setShared(false, at: 60)
+        other.scope.record(tripID: "chapter", shared: false, at: t0.addingTimeInterval(60))
+        try CrossDeviceSyncKeys.saveGuestLedger(other, id: secondID, in: container.mainContext)
+        try container.mainContext.save()
         await engine.refreshGuestSlots()
         await passes(engine, 3)
-        XCTAssertEqual(shown("same"), partners)
+        try addPhoto("same", original: try picture(7))
+        await passes(engine)
+        XCTAssertNotNil(shown("same"))
+        XCTAssertNotEqual(shown("same"), theirs)
+        XCTAssertEqual(made.withLock { $0 }, ["same"], "Made anew, once")
+        XCTAssertEqual(previewed(fake, sharedZone), previewNames(["same"]))
         await engine.stop()
     }
 

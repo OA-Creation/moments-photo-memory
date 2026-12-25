@@ -199,7 +199,6 @@ extension CloudSyncEngine {
             guard let guest = slot.guest else { continue }
             noteReceivedTrips(slot)
             guest.missingPreviews = []
-            setPicturesAside(of: slot)
             if slot.isShut { guest.previewPhotos = [] }
             guard !slot.isShut, !slot.owesRead, slot.coordinator.zoneIsComplete, guest.knowsOthersTrips, !mayMissLedger, hasReadableLedger(guest) else {
                 guest.owesScope = true
@@ -230,7 +229,6 @@ extension CloudSyncEngine {
             // Always the whole library: what one record may show can change
             // with another one.
             sync.reconcileSharedSnapshot(seen, keys: keys, memoryChanges: nil)
-            setPicturesAside(of: slot)
             guest.owesScope = false
         }
     }
@@ -257,10 +255,8 @@ extension CloudSyncEngine {
         // that waits for its photo.
         let listed = Set(seen.lazy.filter { $0.type == .previewAsset }.map(\.key))
         for key in slot.state.allBaseKeys() where key.type == .previewAsset && !listed.contains(key) {
-            guard let photo = SwiftDataSyncStore.mediaID(previewID: key.id) else { continue }
-            let photoKey = SyncRecordKey(.mediaItem, photo)
-            let waits: Bool = !slot.state.hasBase(for: photoKey) && slot.guest?.isWaiting(photo) == true
-            guard keys.contains(photoKey) || waits, let held = slot.state.base(for: key) else { continue }
+            guard let photo = SwiftDataSyncStore.mediaID(previewID: key.id), keys.contains(SyncRecordKey(.mediaItem, photo)) || slot.guest?.isWaiting(photo) == true,
+                  let held = slot.state.base(for: key) else { continue }
             seen.append(held)
             keys.insert(key)
         }
