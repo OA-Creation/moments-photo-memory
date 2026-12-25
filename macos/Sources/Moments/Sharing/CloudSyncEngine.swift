@@ -6188,7 +6188,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot: ZoneSlot
     ) -> SyncAssetRef? {
         let kind = slot.kind
-        if let guest = slot.guest { return storeGuestAsset(at: url, type: type, recordID: recordID, of: record, slot: slot, guest: guest) }
+        if let guest = slot.guest, type != .voiceMemory || !takesVoice(recordID, of: record, slot: slot, guest: guest) {
+            return storeGuestAsset(at: url, type: type, recordID: recordID, of: record, slot: slot, guest: guest)
+        }
         if type == .previewAsset {
             let mediaID = SwiftDataSyncStore.mediaID(previewID: recordID)
                 ?? CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: kind.space)

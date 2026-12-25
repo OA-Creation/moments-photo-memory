@@ -147,6 +147,18 @@ final class GuestZoneFileEngineTests: XCTestCase {
                           file: try file("incoming-\(UUID().uuidString).jpg", data))
     }
 
+    private func voiceRecord(_ id: String, of account: String, on photo: String, hertz: Double,
+                             in zone: CKRecordZone.ID? = nil) throws -> CKRecord {
+        let url = folder.appending(path: "incoming-\(id)-\(Int(hertz)).m4a")
+        let data = try SyntheticAudioFixture.writeM4A(to: url, durationSeconds: 0.8, frequencyHz: hertz)
+        let sha = VoiceMemoryRules.sha256Hex(of: data)
+        return try record(.voiceMemory, id, in: zone ?? guestZone, [
+            "mediaID": .reference(photo), "authorAccountID": .string(account), "durationSeconds": .double(0.8),
+            "codecRaw": .string(VoiceMemoryRules.defaultCodecRaw), "byteCount": .int(data.count), "audioSHA256": .string(sha),
+            "waveformBins": .data(WaveformBins.silent), "createdAt": .date(t0),
+            "audio": .asset(SyncAssetRef(sha256: sha, byteCount: data.count, pixelWidth: 0, pixelHeight: 0))], file: url)
+    }
+
     private func shown(_ photo: String) -> Data? {
         common(photo) ?? ZonePictures.urlForScreensOnly(mediaID: photo, in: previews).flatMap { try? Data(contentsOf: $0) }
     }
@@ -516,6 +528,16 @@ final class GuestZoneFileEngineTests: XCTestCase {
         try addPhoto("one", original: try picture(5))
         try addPhoto("two", original: try picture(6))
         try addPhoto("private", chapter: "for-nobody", original: try picture(7))
+        // A new tag says who made it, one from before does not.
+        let context = container.mainContext
+        let one = try XCTUnwrap(SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "one" }, in: context))
+        let new = try Tag.lookupOrCreate(displayName: "sea", in: context), old = Tag(id: "old-tag", displayName: "harbour")
+        context.insert(old)
+        one.addTag(new, context: context)
+        context.insert(MediaTag(id: "one:old-tag", mediaID: "one", tagID: "old-tag", mediaItem: one, tag: old))
+        try context.save()
+        let tags: [(SyncRecordType, String)] = [
+            (.tag, new.id), (.tag, old.id), (.mediaTag, "one:" + new.id), (.mediaTag, "one:" + old.id)]
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
         let engine = try await start(fake, withGuest: false)
         await passes(engine, 8)
@@ -528,8 +550,136 @@ final class GuestZoneFileEngineTests: XCTestCase {
         for name in pictures.union(photos) {
             XCTAssertEqual(saves[CKRecord.ID(recordName: name, zoneID: sharedZone)], 1, name)
         }
+        let ownSaves = fake.recordSaveCounts(in: ownZone)
+        for (type, id) in tags {
+            let shared = CKRecord.ID(recordName: SyncRecordName.make(type: type, id: id), zoneID: sharedZone)
+            let own = CKRecord.ID(recordName: OwnZoneRecordName.make(type: type, wireID: id, key: ownKey), zoneID: ownZone)
+            XCTAssertEqual(saves[shared], 1, id)
+            XCTAssertEqual(ownSaves[own], 1, id)
+        }
+        XCTAssertEqual(try SyncModelCoding.find(Tag.self, #Predicate { $0.id == "old-tag" }, in: ModelContext(container))?.updatedBy, nil)
         XCTAssertFalse(FileManager.default.fileExists(atPath: previews.zonesFolder.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: previews.madeFolder.path))
         await engine.stop()
+    }
+
+    func testOnlyTheGuestsOwnVoiceIsKept() async throws {
+        try addPhoto("mine", preview: try picture(1))
+        let url = folder.appending(path: "own.m4a")
+        try SyntheticAudioFixture.writeM4A(to: url, durationSeconds: 0.8, frequencyHz: 440)
+        for (id, account) in [("my-voice", MomentsAccount.localID), ("partners-voice", partner)] {
+            let kept = try VoiceAudioStore.storeSyncedAudio(from: url, voiceID: id, bucket: .own, in: voices)
+            container.mainContext.insert(VoiceMemory(
+                id: id, mediaID: "mine", authorAccountID: account, durationSeconds: 0.8, byteCount: kept.byteCount,
+                audioSHA256: kept.sha256, createdAt: t0, updatedAt: t0))
+        }
+        try share(["chapter"])
+        let before = try Data(contentsOf: url)
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [
+            try voiceRecord("from-guest", of: guest, on: "mine", hertz: 520),
+            try voiceRecord("from-stranger", of: "_synthetic-stranger", on: "mine", hertz: 560),
+            try voiceRecord("my-voice", of: guest, on: "mine", hertz: 600),
+            try voiceRecord("partners-voice", of: guest, on: "mine", hertz: 640)])
+        let engine = try await start(fake)
+        await passes(engine)
+        XCTAssertNotNil(VoiceAudioStore.existingAudioFileURL(for: "from-guest", in: voices))
+        XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "from-stranger", in: voices))
+        for id in ["my-voice", "partners-voice"] {
+            let kept = try XCTUnwrap(VoiceAudioStore.existingAudioFileURL(for: id, in: voices))
+            XCTAssertEqual(try Data(contentsOf: kept.url), before, id)
+        }
+        let sent = Set(fake.records(in: sharedZone).map { (record: CKRecord) -> String in record.recordID.recordName })
+        XCTAssertFalse(sent.contains(SyncRecordName.make(type: .voiceMemory, id: "from-guest")))
+        await engine.stop()
+    }
+
+    /// The voice comes first and its photo later, with passes in between,
+    /// whoever of the two said it: record and file stay, here and in the zone.
+    func testAVoiceBeforeItsPhotoIsKept() async throws {
+        try share(["chapter"])
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        let engine = try await start(fake)
+        await passes(engine)
+        let ids = ["from-guest", "from-my-phone"]
+        for (id, account) in zip(ids, [guest, owner]) {
+            let record = try voiceRecord(id, of: account, on: "theirs", hertz: 520)
+            fake.seedRecord(record)
+            await engine.testApplyFetched(modifications: [record])
+            await passes(engine, 2)
+        }
+        let photo = try photoRecord("theirs", of: guest, in: guestZone)
+        fake.seedRecord(photo)
+        await engine.testApplyFetched(modifications: [photo])
+        await passes(engine, 2)
+        let rows = try ModelContext(container).fetch(FetchDescriptor<VoiceMemory>())
+        XCTAssertEqual(Set(rows.map(\.id)), Set(ids))
+        let held = Set(fake.records(in: guestZone).map { (record: CKRecord) -> String in record.recordID.recordName })
+        for id in ids {
+            XCTAssertNotNil(VoiceAudioStore.existingAudioFileURL(for: id, in: voices), id)
+            XCTAssertTrue(held.contains(SyncRecordName.make(type: .voiceMemory, id: id)), id)
+        }
+        await engine.stop()
+    }
+
+    /// In a zone of somebody else's, what it may hold is worked out only by a
+    /// pass: one more is asked for once a picture is made there.
+    func testAPictureForAHostsZoneAsksForOneMorePass() async throws {
+        let hostZone = CKRecordZone.ID(zoneName: GuestZone.zoneName(for: guestID), ownerName: "_synthetic-host")
+        let host = "_synthetic-host"
+        try addPhoto("mine", chapter: "hosts")
+        let fake = FakeCloudSyncBackend(initialZones: [hostZone], initialRecords: [
+            try record(.trip, "hosts", in: hostZone, ["name": .string("Hosts"), "updatedBy": .string(host)])])
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: .init(zoneName: SyncStateStore.defaultZoneName, ownerName: partner),
+                          stateFolder: folder.appending(path: "state/partners"))],
+            accounts: SyncAccountMap(currentAccountID: owner, partnerAccountID: partner),
+            previews: previews, deviceID: "dev-files")
+        await engine.testAttachFakeSyncBackend(fake)
+        let clock = self.clock
+        await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+        let board = GuestBoard(zones: [hostZone])
+        board.noteOwnZone(.readToItsEnd)
+        await engine.setGuestBoard(board)
+        await engine.start()
+        try await engine.registerGuestSlot(.init(
+            kind: .guest(id: guestID), zoneID: hostZone,
+            stateFolder: GuestZone.engineFolder(accountFolder: folder, id: guestID, owned: false)))
+        let ready = try picture(8)
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        await engine.setOwnPreviewFetch { (_: String) async -> Data? in
+            for await _ in gate { break }
+            return ready
+        }
+        for _ in 0..<6 {
+            clock.withLock { $0 = $0.addingTimeInterval(20) }
+            _ = await engine.reconcile(sharingScope: .selectedTrips([]), localChanges: .unknown)
+            _ = await engine.syncNow()
+        }
+        let before = await engine.testGuest(hostZone)
+        XCTAssertEqual(before?.owesScope, false)
+        XCTAssertNil(try held(fake, hostZone, "mine"))
+        open.yield(())
+        await engine.waitForGuestPictures()
+        let after = await engine.testGuest(hostZone)
+        XCTAssertEqual(after?.owesScope, true)
+        await passes(engine, 2)
+        XCTAssertEqual(try held(fake, hostZone, "mine"), SharedPreview.sha256(ready))
+        await engine.stop()
+    }
+
+    func testATagKnowsWhoMadeIt() throws {
+        let context = container.mainContext
+        let item = MediaItem(id: "photo", captureDate: t0, updatedAt: t0)
+        context.insert(item)
+        let tag = try Tag.lookupOrCreate(displayName: "sea", in: context)
+        XCTAssertEqual(tag.updatedBy, MomentsAccount.localID)
+        item.addTag(tag, context: context)
+        try context.save()
+        XCTAssertEqual(try context.fetch(FetchDescriptor<MediaTag>()).map(\.updatedBy), [MomentsAccount.localID])
+
+        let theirs = Tag(displayName: "harbour", updatedBy: partner)
+        context.insert(theirs)
+        XCTAssertEqual(try Tag.lookupOrCreate(displayName: "harbour", in: context).updatedBy, partner, "Using it does not make it")
     }
 }

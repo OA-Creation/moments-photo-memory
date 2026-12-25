@@ -168,12 +168,54 @@ final class GuestZoneJoinTests: XCTestCase {
         XCTAssertEqual(another.sharedZoneVersion?(photo)?.string("tripID"), "there")
     }
 
+    /// The guest's voice memory, and this person's from their own phone on the
+    /// guest's photo, come before the photo, with passes in between. They are
+    /// taken at once, stay in the zone, and nothing has to be asked for again.
+    func testAVoiceBeforeItsPhotoStays() throws {
+        let folder = F.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let accounts = SyncAccountMap(currentAccountID: F.ownerAccount, partnerAccountID: guest)
+        let library = InMemorySyncLocalStore([F.trip("t")]), state = try SyncStateStore(folder: folder)
+        let view = GuestZoneView(library: library, side: .owner, currentAccountID: F.ownerAccount, otherAccountID: guest)
+        view.zoneVersion = { [state] in state.base(for: $0) }
+        let zone = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, local: view)
+        zone.voiceMemoriesEnabled = { true }
+        let server = InMemorySyncServer(), driver = InMemorySyncDriver(coordinator: zone, server: server)
+        func pass() {
+            let seen = view.visible(Array(library.records.values))
+            zone.reconcileSharedSnapshot(seen, keys: SharingScopeResolver.includedKeys(scope: .selectedTrips(["t"]), records: seen), memoryChanges: nil)
+            driver.send()
+            driver.fetch()
+        }
+        func arrives(_ type: SyncRecordType, _ id: String, _ fields: [String: SyncValue]) {
+            var record = SyncRecord(type: type, id: id, fields: fields)
+            record["updatedAt"] = .date(F.at(1))
+            _ = server.save(record, recordName: SyncRecordName.make(type: type, id: id), systemFields: nil)
+            driver.fetch()
+        }
+        pass()
+        for author in [guest, F.ownerAccount] {
+            arrives(.voiceMemory, "voice-" + author, ["mediaID": .reference("p"), "authorAccountID": .string(author)])
+            pass()
+            pass()
+        }
+        let voices = Set([guest, F.ownerAccount].map { SyncRecordKey(.voiceMemory, "voice-" + $0) })
+        func here() -> Set<SyncRecordKey> { Set(library.records.keys.filter { $0.type == .voiceMemory }) }
+        XCTAssertEqual(here(), voices)
+        arrives(.mediaItem, "p", ["tripID": .reference("t"), "ownerAccountID": .string(guest), "updatedBy": .string(guest)])
+        pass()
+        pass()
+        XCTAssertNotNil(library.record(for: photo))
+        XCTAssertEqual(here(), voices)
+        XCTAssertEqual(server.records(of: .voiceMemory).count, 2)
+    }
+
     func testTheFlagStaysOffWhileAPartIsMissing() throws {
         XCTAssertTrue(!GuestSharingFlag.defaultEnabled || GuestSharingFlag.unfinished.isEmpty)
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "guest-sharing-flag-tests"))
         defer { defaults.removePersistentDomain(forName: "guest-sharing-flag-tests") }
         defaults.set(true, forKey: GuestSharingFlag.defaultsKey)
-        XCTAssertFalse(GuestSharingFlag.isEnabled(in: defaults, unfinished: [.makersOfTagsAndPlaces]))
+        XCTAssertFalse(GuestSharingFlag.isEnabled(in: defaults, unfinished: [.aiAndExports]))
         XCTAssertTrue(GuestSharingFlag.isEnabled(in: defaults, unfinished: []))
     }
 }
