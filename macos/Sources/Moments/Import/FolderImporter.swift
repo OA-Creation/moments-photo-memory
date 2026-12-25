@@ -422,7 +422,8 @@ struct FolderImporter {
                 name: place.name,
                 kind: place.kind,
                 latitude: place.latitude,
-                longitude: place.longitude
+                longitude: place.longitude,
+                updatedBy: MomentsAccount.localID
             )
             context.insert(model)
             placeModels[place.id] = model

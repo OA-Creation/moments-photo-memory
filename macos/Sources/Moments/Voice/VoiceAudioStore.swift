@@ -115,6 +115,7 @@ actor VoiceAudioStore {
     private var ownNameKey: Data?
     private var sharedBackend: (any VoiceAudioCloudBackend)?
     private var sharedZoneID: CKRecordZone.ID?
+    private var guestZones: [GuestVoiceZone] = []
     private var inFlightFetches: [String: Task<URL?, Never>] = [:]
     private var configGeneration: UInt64 = 0
 
@@ -125,14 +126,21 @@ actor VoiceAudioStore {
         self.rootFolder = voiceRoot; self.platform = platform; self.isEnabled = isEnabled
     }
 
+    /// The zone of one more person shared with, and the database it is in.
+    struct GuestVoiceZone: Sendable {
+        let backend: any VoiceAudioCloudBackend, zoneID: CKRecordZone.ID
+    }
+
     /// Configures live or test CloudKit backends for on-demand re-fetch of
-    /// evicted voice audio (`moments-own` and/or `moments-shared`).
+    /// evicted voice audio (`moments-own` and/or `moments-shared`, and the
+    /// zones of more people, which are asked last).
     func configure(
         ownBackend: (any VoiceAudioCloudBackend)? = nil,
         ownZoneID: CKRecordZone.ID? = nil,
         ownNameKey: Data? = nil,
         sharedBackend: (any VoiceAudioCloudBackend)? = nil,
         sharedZoneID: CKRecordZone.ID? = nil,
+        guestZones: [GuestVoiceZone] = [],
         isEnabled: (@Sendable () -> Bool)? = nil
     ) {
         configGeneration &+= 1
@@ -144,6 +152,7 @@ actor VoiceAudioStore {
         self.ownNameKey = ownNameKey
         self.sharedBackend = sharedBackend
         self.sharedZoneID = sharedZoneID
+        self.guestZones = guestZones
         if let isEnabled { self.isEnabled = isEnabled }
     }
 
@@ -229,9 +238,12 @@ actor VoiceAudioStore {
             let ownName = OwnZoneRecordName.make(type: .voiceMemory, wireID: trimmedID, key: ownNameKey)
             targets.append((ownBackend, CKRecord.ID(recordName: ownName, zoneID: ownZoneID)))
         }
+        let sharedName = SyncRecordName.make(type: .voiceMemory, id: trimmedID)
         if let sharedBackend, let sharedZoneID {
-            let sharedName = SyncRecordName.make(type: .voiceMemory, id: trimmedID)
             targets.append((sharedBackend, CKRecord.ID(recordName: sharedName, zoneID: sharedZoneID)))
+        }
+        for zone in guestZones {
+            targets.append((zone.backend, CKRecord.ID(recordName: sharedName, zoneID: zone.zoneID)))
         }
         guard !targets.isEmpty else { return nil }
         if let existing = inFlightFetches[trimmedID] {

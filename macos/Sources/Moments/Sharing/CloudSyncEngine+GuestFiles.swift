@@ -7,9 +7,10 @@ extension CloudSyncEngine {
     /// A file from the zone of one more person. It is never written outside
     /// that zone's own folder. What the zone holds is noted all the same.
     func storeGuestAsset(at url: URL, type: SyncRecordType, recordID: String, of record: CKRecord, slot: ZoneSlot, guest: GuestSlot) -> SyncAssetRef? {
-        // Whose voice file it is, is not asked yet.
-        guard type == .previewAsset, let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+        guard type == .previewAsset || type == .voiceMemory, let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
         let arrived = SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
+        // A voice the library does not take (``takesVoice(_:of:slot:guest:)``).
+        guard type == .previewAsset else { return arrived }
         let named: String? = CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: slot.space)
         guard let photo = SwiftDataSyncStore.mediaID(previewID: recordID), named == photo,
               !SharedPreview.isOnDemandMediaKey(photo) else { return arrived }
@@ -22,6 +23,19 @@ extension CloudSyncEngine {
             noteLocalFailure(error, applying: true)
             return nil
         }
+    }
+
+    /// Whether a voice memory's file may be written. Files are kept by the
+    /// voice memory's ID, whoever sent them, so the library is asked first: it
+    /// takes only words of the two people of this zone, never one under an ID
+    /// that somebody else's already has.
+    func takesVoice(_ recordID: String, of record: CKRecord, slot: ZoneSlot, guest: GuestSlot) -> Bool {
+        guard isVoiceMemoriesEnabled,
+              var incoming = CloudKitRecordCoding.syncRecord(from: record, expectedSpace: slot.space, storeAsset: { _, _, _ in nil })
+        else { return false }
+        incoming.id = recordID
+        incoming.fields[SyncSchema.idField] = nil
+        return guest.local.takes(guest.accounts.fromWire(incoming))
     }
 
     /// Shows the pictures of the photos that just came, and puts aside those
