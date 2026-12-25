@@ -119,7 +119,7 @@ public enum GuestSeat: Equatable, Sendable {
             self = .taken
         } else if ledger.guestAccountID != nil {
             self = .closed
-        } else if let sent = guests.first(where: { $0.isWaiting && $0.hasOneTimeLink }) {
+        } else if let sent = guests.first(where: { $0.isWaiting && $0.hasOneTimeLink && !$0.wasTaken }) {
             self = .waiting(participantID: sent.id)
         } else {
             self = guests.isEmpty ? .new : .closed

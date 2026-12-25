@@ -28,6 +28,18 @@ final class PeopleSharingTests: XCTestCase {
         } catch { XCTAssertEqual(error as? PeopleSharingProblem, .changed) }
     }
 
+    func testLeavingCanSendFirstAndSaysWhatCouldNotGo() async throws {
+        let sharing = FakePeopleSharing.example()
+        sharing.unsent = 2
+        do {
+            try await sharing.leave(.host("host"), sendingFirst: true)
+            XCTFail("two are left")
+        } catch { XCTAssertEqual(error as? PeopleSharingProblem, .unsent(2)) }
+        XCTAssertTrue(sharing.people.contains { $0.id == .host("host") })
+        try await sharing.leave(.host("host"))
+        XCTAssertFalse(sharing.people.contains { $0.id == .host("host") })
+    }
+
     func testWhoSeesAChapterLeavesOutWhoLeftAndWhoSharesWithMe() {
         let sharing = FakePeopleSharing.example()
         XCTAssertEqual(sharing.people(sharing: "example-trip-1").map(\.id), [.first, .guest("joined")])
