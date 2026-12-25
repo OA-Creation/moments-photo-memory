@@ -167,6 +167,31 @@ final class GuestSharingControllerTests: XCTestCase {
         await engine.stop()
     }
 
+    /// Nobody is in `moments-shared` any more, so iCloud is asked for the role
+    /// at each start. Without an answer, who has access still shows.
+    func testAnOfflineStartWithoutARoleStillListsPeople() async throws {
+        let id = GuestZone.newID()
+        var ledger = GuestLedger(ownerAccountID: "_synthetic-owner")
+        ledger.scope.record(tripID: "oslo", shared: true, at: t0)
+        ledger.join(accountID: "_synthetic-guest", at: t0)
+        try StoredGuestLedgers(container: container).save(ledger, id: id)
+
+        let root = folder.appending(path: "root")
+        let controller = SharingController(phonePushOnly: false)
+        controller.testGuestCloud = cloud
+        controller.testRoleDiscoverySnapshot = { _ in throw CKError(.networkUnavailable) }
+        controller.testConfigureLifecycleState(
+            container: container, settingsStore: try SyncStateStore(folder: root.appending(path: "before")),
+            settings: SyncStateStore.Settings(), phase: .checking)
+        await controller.testApplyAccountAnswer(.signedIn("_synthetic-owner"), root: root)
+
+        XCTAssertNil(controller.testCurrentAccountID)
+        let people = controller.peopleSharing
+        XCTAssertEqual(people.people.map(\.id), [.guest(id)])
+        try people.setTrip("oslo", shared: false, with: .guest(id))
+        XCTAssertEqual(CrossDeviceSyncKeys.loadGuestLedger(id: id, from: container)?.sharedTripIDs, [])
+    }
+
     /// It has no writer for these zones yet: the ledger goes to the own zone,
     /// and a Mac does the rest.
     func testTheIPhoneSendsOnlyTheLedger() async throws {
