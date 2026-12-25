@@ -175,7 +175,7 @@ Sharing/CloudSyncEngine+GuestZones.swift
 Sharing/CloudSyncEngine+Lab.swift
 Sharing/CloudSyncEngine+OwnZonePlace.swift
 Sharing/CloudSyncEngine+GuestFiles.swift
-Sharing/CloudSyncEngine+PreviewSends.swift
+Sharing/CloudSyncEngine+GuestPictures.swift
 Sharing/CloudSyncEngine+OwnerExitRetry.swift
 Sharing/CloudSyncEngine+RemovalWait.swift
 Sharing/CloudSyncEngine+SharedSlot.swift
@@ -210,6 +210,7 @@ Sharing/WidgetSnapshotCoordinator.swift
 Sharing/WidgetSnapshotWriter.swift
 Sharing/ZoneDirectRead.swift
 Sharing/ZonePictures.swift
+Sharing/MadePictures.swift
 
 # Stacks
 Stacks/PhotoStackAnalysis.swift

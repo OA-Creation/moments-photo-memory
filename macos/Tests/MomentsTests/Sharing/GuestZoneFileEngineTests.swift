@@ -72,6 +72,7 @@ final class GuestZoneFileEngineTests: XCTestCase {
             clock.withLock { $0 = $0.addingTimeInterval(20) }
             _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
             await engine.waitForSharedPreviewStream()
+            await engine.waitForGuestPictures()
             _ = await engine.syncNow()
         }
     }
@@ -312,15 +313,19 @@ final class GuestZoneFileEngineTests: XCTestCase {
     /// the guest's turns up, fetched or as the server's answer to the save.
     func testAWaitingPictureDoesNotReplaceTheGuests() async throws {
         let ids = (0..<8).map { "same-\($0)" }
-        for (index, id) in ids.enumerated() { try addPhoto(id, preview: try picture(index + 1)) }
-        try share(["chapter"])
+        try share([])
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
         let engine = try await start(fake)
-        _ = await engine.syncNow()
+        await passes(engine)
+        for (index, id) in ids.enumerated() { try addPhoto(id, preview: try picture(index + 1), original: try picture(index + 1)) }
+        try setShared(true, at: 30)
+        await engine.refreshGuestSlots()
         for _ in 0..<2 {
             clock.withLock { $0 = $0.addingTimeInterval(20) }
             _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
+            await engine.waitForGuestPictures()
         }
+        XCTAssertEqual(waiting.count, ids.count)
         var theirs: [String: Data] = [:]
         for (index, id) in ids.enumerated() {
             let data = try picture(10 - index) + Data([UInt8(index)])
@@ -337,8 +342,8 @@ final class GuestZoneFileEngineTests: XCTestCase {
         await engine.stop()
     }
 
-    /// The partner's picture does not fill in for one's own photo of the same
-    /// file, nor for the guest's, so it does not travel on to the guest.
+    /// The partner has the same files. What comes from them lies in the common
+    /// folder, as ever, and does not travel on to the guest.
     func testThePartnersPictureDoesNotGoToAGuest() async throws {
         let partners = try picture(4), theirs = try picture(3)
         try addPhoto("mine")
@@ -347,22 +352,95 @@ final class GuestZoneFileEngineTests: XCTestCase {
             try photoRecord("theirs", of: guest, in: guestZone), try previewRecord("theirs", theirs, in: guestZone)])
         let engine = try await start(fake)
         await passes(engine)
-        for photoFirst in [false, true] {
-            for id in ["mine", "theirs"] {
-                let photo = try photoRecord(id, of: partner, in: sharedZone), preview = try previewRecord(id, partners, in: sharedZone)
-                fake.seedRecord(photo)
-                fake.seedRecord(preview)
-                for record in photoFirst ? [photo, preview] : [preview, photo] {
-                    await engine.applyFetched(modifications: [record], deletions: [])
-                }
-                XCTAssertNil(common(id), "\(id) \(photoFirst)")
+        for id in ["mine", "theirs"] {
+            for record in [try previewRecord(id, partners, in: sharedZone), try photoRecord(id, of: partner, in: sharedZone)] {
+                fake.seedRecord(record)
+                await engine.applyFetched(modifications: [record], deletions: [])
             }
         }
         await passes(engine)
-        XCTAssertNil(shown("mine"))
-        XCTAssertEqual(shown("theirs"), theirs)
         XCTAssertNil(try held(fake, guestZone, "mine"))
+        XCTAssertEqual(try held(fake, guestZone, "theirs"), SharedPreview.sha256(theirs))
+        XCTAssertEqual(pictures.shown.data(mediaID: "theirs") ?? pictures.aside.data(mediaID: "theirs"), theirs)
         await engine.stop()
+    }
+
+    /// A guest gets the picture made from the original, else the one from the
+    /// own zone, and none where neither is certainly this person's.
+    func testAGuestGetsOnlyPicturesMadeForThem() async throws {
+        let common = try picture(9), fromOwnZone = try picture(8)
+        try addPhoto("original", preview: common, original: try picture(5))
+        try addPhoto("elsewhere", preview: common)
+        try addPhoto("nowhere", preview: common)
+        try addPhoto("partners", of: partner, preview: common)
+        try addPhoto("kept-daily", preview: common)
+        let daily = try XCTUnwrap(SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "kept-daily" }, in: container.mainContext))
+        daily.dailySourceJSON = "{}"
+        try container.mainContext.save()
+        try share(["chapter"])
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        let engine = try await start(fake)
+        let asked = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+        await engine.setOwnPreviewFetch { (id: String) async -> Data? in
+            asked.withLock { _ = $0.insert(id) }
+            return id == "nowhere" ? nil : fromOwnZone
+        }
+        await passes(engine)
+        XCTAssertEqual(previewed(fake, guestZone), previewNames(["original", "elsewhere"]))
+        XCTAssertNotEqual(try held(fake, guestZone, "original"), SharedPreview.sha256(common))
+        XCTAssertEqual(try held(fake, guestZone, "elsewhere"), SharedPreview.sha256(fromOwnZone))
+        XCTAssertEqual(asked.withLock { $0 }, ["elsewhere", "nowhere"])
+        for id in ["original", "elsewhere", "nowhere"] {
+            XCTAssertEqual(self.common(id), common, "Nothing here is replaced")
+            XCTAssertEqual(try held(fake, sharedZone, id), SharedPreview.sha256(common))
+        }
+        XCTAssertEqual(waiting, [], "The zone has them now")
+        let saves = fake.recordSaveCounts(in: guestZone)
+        for name in previewNames(["original", "elsewhere"]) {
+            XCTAssertEqual(saves[CKRecord.ID(recordName: name, zoneID: guestZone)], 1)
+        }
+        await engine.stop()
+    }
+
+    /// The files that wait for the guest's zone.
+    private var waiting: [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: previews.madeFolder.appending(path: guestID).path)) ?? []
+    }
+
+    /// A picture that was made and is not sent yet goes when its photo is not
+    /// to be shared any more, was deleted, or the zone is forgotten.
+    func testAMadePictureGoesWithItsReason() async throws {
+        try share([])
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        let engine = try await start(fake)
+        await passes(engine)
+        try addPhoto("deleted", original: try picture(5))
+        try addPhoto("kept", original: try picture(6))
+        try setShared(true, at: 30)
+        await engine.refreshGuestSlots()
+        func pass() async {
+            _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
+            await engine.waitForGuestPictures()
+        }
+        await pass()
+        await pass()
+        XCTAssertEqual(waiting.count, 2)
+        let item = try XCTUnwrap(SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "deleted" }, in: container.mainContext))
+        item.deletedAt = t0
+        try container.mainContext.save()
+        await pass()
+        XCTAssertEqual(waiting.count, 1)
+        try setShared(false, at: 60)
+        await engine.refreshGuestSlots()
+        await pass()
+        XCTAssertEqual(waiting, [])
+        try setShared(true, at: 120)
+        await engine.refreshGuestSlots()
+        await pass()
+        XCTAssertEqual(waiting.count, 1)
+        try await engine.stopAndForget()
+        XCTAssertEqual(waiting, [])
+        XCTAssertEqual(previewed(fake, guestZone), [])
     }
 
     /// Everything that sends, saves or exports asks the common lookup, which
@@ -418,24 +496,7 @@ final class GuestZoneFileEngineTests: XCTestCase {
             XCTAssertEqual(saves[CKRecord.ID(recordName: name, zoneID: sharedZone)], 1, name)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: previews.zonesFolder.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previews.madeFolder.path))
         await engine.stop()
-    }
-
-    /// A file already lies under the ID of a photo that is new here. The one
-    /// made from the original replaces it; without a readable original it goes.
-    func testAnImportNeverKeepsAPictureOfSomebodyElse() async throws {
-        let theirs = try picture(3), original = try file("original.jpg", try picture(7))
-        for id in ["readable", "unreadable"] { _ = try previews.write(theirs, mediaID: id) }
-        func source(_ id: String, _ path: String) -> SharedPreviewProducer.Source {
-            .init(mediaID: id, photosLocalIdentifier: nil, bookmark: Data((OriginalMediaBookmark.pathFallbackPrefix + path).utf8),
-                  pixelWidth: 640, pixelHeight: 480)
-        }
-        let replaced = await SharedPreviewProducer.replaceFilesOfOthers(under: [
-            source("readable", original.path), source("unreadable", original.path + ".gone"), source("new", original.path)], in: previews)
-        XCTAssertEqual(replaced, ["readable", "unreadable"])
-        XCTAssertNotNil(common("readable"))
-        XCTAssertNotEqual(common("readable"), theirs)
-        XCTAssertNil(common("unreadable"))
-        XCTAssertNil(common("new"), "Nothing is made that was not there")
     }
 }

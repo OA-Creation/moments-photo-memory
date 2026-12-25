@@ -45,7 +45,15 @@ DRAWERS = {
 FOLDER = re.compile(r"\bzonesFolder\b|\bZonePictures\(")
 KEEPERS = {
     "Moments/Sharing/CloudSyncEngine+GuestZones.swift",
-    "Moments/Sharing/CloudSyncEngine+PreviewSends.swift",
+    "Moments/Sharing/SharedPreview.swift",
+}
+
+# The pictures that are sent to one more person: written in one place.
+MADE = re.compile(r"\bmadeFolder\b|\bMadePictures\(|\bmade\.write\(")
+MAKERS = {
+    "Moments/Sharing/CloudSyncEngine+GuestPictures.swift",
+    "Moments/Sharing/CloudSyncEngine+GuestZones.swift",
+    "Moments/Sharing/MadePictures.swift",
     "Moments/Sharing/SharedPreview.swift",
 }
 
@@ -69,6 +77,11 @@ class ZonePictureCallersTests(unittest.TestCase):
 
     def test_only_the_engine_knows_the_folder(self):
         self.assertEqual(users(FOLDER), KEEPERS)
+
+    def test_one_place_writes_what_a_guest_gets(self):
+        self.assertEqual(users(MADE), MAKERS)
+        writers = {name for name in users(re.compile(r"\bmade\??\.write\("))}
+        self.assertEqual(writers, {"Moments/Sharing/CloudSyncEngine+GuestPictures.swift"})
 
 
 if __name__ == "__main__":

@@ -146,8 +146,6 @@ struct FolderImporter {
     /// chapter of the import its own; the import controller sets it while
     /// the switch is on.
     var sameTrip: SameTripImport.Setting?
-    /// Where the previews that are sent lie.
-    var previews: SharedPreviewFiles? = .standard
 
     static let defaultReadConcurrency = max(2, min(ProcessInfo.processInfo.activeProcessorCount, 8))
     static let parallelReadThreshold = 16
@@ -475,15 +473,6 @@ struct FolderImporter {
             if saveProgressThrottle.shouldEmit(completed: completed, total: fresh.count) {
                 progress(ImportProgress(phase: .saving, completed: completed, total: fresh.count, message: savingMessage))
             }
-        }
-        if let previews {
-            let sources: [SharedPreviewProducer.Source] = plan.media.map { (organized: OrganizedMedia) -> SharedPreviewProducer.Source in
-                let photo = organized.metadata
-                return SharedPreviewProducer.Source(
-                    mediaID: photo.id, photosLocalIdentifier: nil, bookmark: photo.bookmarkData,
-                    pixelWidth: photo.width ?? 0, pixelHeight: photo.height ?? 0)
-            }
-            await SharedPreviewProducer.replaceFilesOfOthers(under: sources, in: previews)
         }
         try context.save()
         if includingScreenshots {

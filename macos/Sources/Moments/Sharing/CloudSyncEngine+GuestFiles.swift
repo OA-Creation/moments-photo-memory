@@ -15,7 +15,7 @@ extension CloudSyncEngine {
               !SharedPreview.isOnDemandMediaKey(photo) else { return arrived }
         do {
             try guest.pictures?.write(data, mediaID: photo, isShown: guest.local.isOthersPhotoHere(photo))
-            batchWrittenPreviewMediaIDs.insert(photo)
+            guest.changedPictures.insert(photo)
             return arrived
         } catch {
             assetWriteFailedInBatch = true
@@ -32,6 +32,7 @@ extension CloudSyncEngine {
             guard let guest = slot.guest else { continue }
             settle(photos, of: guest) { guest.local.isOthersPhotoHere($0) }
         }
+        announceGuestPictures()
     }
 
     /// The same for all the zone holds, also for photos that left.
@@ -41,7 +42,7 @@ extension CloudSyncEngine {
         guard !held.isEmpty else { return }
         let theirs = Set(records.lazy.filter { $0.type == .mediaItem && guest.local.isOthersPhoto($0) }.map(\.id))
         settle(held, of: guest) { theirs.contains($0) }
-        announceWrittenPreviews()
+        announceGuestPictures()
     }
 
     private func photosWithPreview(in slot: ZoneSlot) -> Set<String> {
@@ -50,20 +51,26 @@ extension CloudSyncEngine {
         })
     }
 
-    /// The zone is forgotten, and its files with it. Before its state goes,
-    /// which knows what the files were.
+    /// The zone is forgotten, and its files with it, also those that wait to be
+    /// sent. Before its state goes, which knows what the files were.
     func removeGuestPictures(of slot: ZoneSlot) {
-        guard let pictures = slot.guest?.pictures else { return }
-        batchWrittenPreviewMediaIDs.formUnion(photosWithPreview(in: slot))
-        do { try pictures.removeAll() } catch { noteLocalFailure(error) }
-        announceWrittenPreviews()
+        guard let guest = slot.guest else { return }
+        guestPictures.wanted[slot.zoneID] = nil
+        guest.changedPictures.formUnion(photosWithPreview(in: slot))
+        do {
+            try guest.made?.removeAll()
+            try guest.pictures?.removeAll()
+        } catch {
+            noteLocalFailure(error)
+        }
+        announceGuestPictures(of: [slot])
     }
 
     private func settle(_ photos: Set<String>, of guest: GuestSlot, isShown: (String) -> Bool) {
         guard let pictures = guest.pictures else { return }
         for photo in photos {
             do {
-                if try pictures.settle(mediaID: photo, isShown: isShown(photo)) { batchWrittenPreviewMediaIDs.insert(photo) }
+                if try pictures.settle(mediaID: photo, isShown: isShown(photo)) { guest.changedPictures.insert(photo) }
             } catch {
                 // Tried again in the next pass.
                 noteLocalFailure(error)
@@ -71,18 +78,18 @@ extension CloudSyncEngine {
         }
     }
 
-    /// The store and the thumbnails look at the previews written since again.
-    func announceWrittenPreviews() {
-        guard !batchWrittenPreviewMediaIDs.isEmpty else { return }
-        let written = batchWrittenPreviewMediaIDs
-        batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
-        store.refreshPreviews(mediaIDs: written)
-        if previews.isStandardFolder {
-            let hasGuests = slots.contains { $0.guest != nil }
-            let shown = hasGuests ? written.union(written.map { ZonePictures.thumbnailID($0) }) : written
-            Task { @MainActor in
-                await ThumbnailCache.shared.invalidatePreviews(for: shown)
-            }
+    /// The thumbnails look at these pictures again. The store never knows of them.
+    func announceGuestPictures(of changed: [ZoneSlot]? = nil) {
+        var photos = Set<String>()
+        for slot in changed ?? slots {
+            guard let guest = slot.guest, !guest.changedPictures.isEmpty else { continue }
+            photos.formUnion(guest.changedPictures)
+            guest.changedPictures.removeAll()
+        }
+        guard !photos.isEmpty, previews.isStandardFolder else { return }
+        let shown = photos.union(photos.map { ZonePictures.thumbnailID($0) })
+        Task { @MainActor in
+            await ThumbnailCache.shared.invalidatePreviews(for: shown)
         }
     }
 

@@ -26,6 +26,9 @@ public final class GuestZoneView: SyncLocalStore {
     /// Removes the picture this zone brought for a photo. It is kept apart
     /// from the library's own previews, which this zone never touches.
     public var removePicture: (String) -> Void = { _ in }
+    /// The picture made on this device for a photo of one's own, for this
+    /// zone. Only such a one is sent; the library's previews never are.
+    public var madePicture: (String) -> SyncRecord? = { _ in nil }
     private var changing: (key: SyncRecordKey, old: SyncRecord?)?
     /// Names of places that stay out, from the last whole snapshot. A place
     /// note carries its place's name as text.
@@ -50,7 +53,8 @@ public final class GuestZoneView: SyncLocalStore {
     // MARK: Reading
 
     /// A whole snapshot as this zone sees it, for the scope and reconcile.
-    public func visible(_ records: [SyncRecord]) -> [SyncRecord] {
+    public func visible(_ library: [SyncRecord]) -> [SyncRecord] {
+        let records = withMadePictures(library)
         let byKey = Dictionary(records.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         hiddenPlaceNames = Self.placeNames(onlyHiddenIn: records) { allowed($0, lookup: { byKey[$0] }, depth: 0) == nil }
         return records.compactMap { shown($0) { byKey[$0] } }
@@ -59,7 +63,8 @@ public final class GuestZoneView: SyncLocalStore {
     /// For ``SyncCoordinator/finishCatchingUpAfterRestore(localRecords:sharedKeys:saveLibrary:)``:
     /// also what the other person made and the zone does not hold. They took
     /// it out since the backup, or it came from it and has to go.
-    public func visibleAfterRestore(_ records: [SyncRecord]) -> [SyncRecord] {
+    public func visibleAfterRestore(_ library: [SyncRecord]) -> [SyncRecord] {
+        let records = withMadePictures(library)
         let byKey = Dictionary(records.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         return records.compactMap { record in
             if let seen = shown(record, lookup: { byKey[$0] }) { return seen }
@@ -68,8 +73,17 @@ public final class GuestZoneView: SyncLocalStore {
         }
     }
 
+    private func withMadePictures(_ records: [SyncRecord]) -> [SyncRecord] {
+        records.filter { $0.type != .previewAsset } + records.compactMap { $0.type == .mediaItem ? madePicture($0.id) : nil }
+    }
+
     public func record(for key: SyncRecordKey) -> SyncRecord? {
-        library.record(for: key).flatMap { shown($0, lookup: library.record(for:)) }
+        if key.type == .previewAsset {
+            let photo = Self.photo(ofPreview: key.id)
+            guard library.record(for: SyncRecordKey(.mediaItem, photo)) != nil else { return nil }
+            return zone(key) ?? madePicture(photo).flatMap { shown($0, lookup: library.record(for:)) }
+        }
+        return library.record(for: key).flatMap { shown($0, lookup: library.record(for:)) }
     }
 
     public func zoneWillChange(_ key: SyncRecordKey, from old: SyncRecord?) { changing = (key, old) }
@@ -260,6 +274,10 @@ public final class GuestZoneView: SyncLocalStore {
         return library.applyCheckingPresence(taken)
     }
 
+    private static func photo(ofPreview id: String) -> String {
+        id.hasPrefix("preview:") ? String(id.dropFirst("preview:".count)) : id
+    }
+
     /// Whether a photo in the library is the other person's, so that the
     /// picture this zone brought may be shown for it.
     public func isOthersPhoto(_ photo: SyncRecord) -> Bool { maker(of: photo, lookup: library.record(for:)) == .other }
@@ -272,7 +290,7 @@ public final class GuestZoneView: SyncLocalStore {
     @discardableResult
     public func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey> {
         if key.type == .previewAsset {
-            removePicture(key.id.hasPrefix("preview:") ? String(key.id.dropFirst("preview:".count)) : key.id)
+            removePicture(Self.photo(ofPreview: key.id))
             return []
         }
         guard let mine = library.record(for: key) else { return [] }

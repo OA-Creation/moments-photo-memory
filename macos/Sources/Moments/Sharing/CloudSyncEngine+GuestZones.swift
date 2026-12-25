@@ -31,6 +31,12 @@ final class GuestSlot {
     var owesScope = true
     /// The pictures the zone brought; nil where the app keeps no previews.
     let pictures: ZonePictures?
+    /// The pictures made here for this zone, until it has them.
+    let made: MadePictures?
+    /// Photos whose picture from this zone changed: the screens look again.
+    var changedPictures: Set<String> { get { changes.photos } set { changes.photos = newValue } }
+    private let changes: Changes
+    private final class Changes { var photos = Set<String>() }
 
     /// Nil for any other kind of zone.
     init?(
@@ -51,8 +57,16 @@ final class GuestSlot {
         self.id = id
         self.registration = registration
         let pictures = store.previews.map { ZonePictures(zoneID: id, in: $0) }
-        view.removePicture = { pictures?.remove(mediaID: $0) }
+        let changes = Changes()
+        self.changes = changes
+        let made = store.previews.map { MadePictures(zoneID: id, in: $0) }
+        view.removePicture = { [changes] photo in
+            pictures?.remove(mediaID: photo)
+            changes.photos.insert(photo)
+        }
+        view.madePicture = { made?.record(of: $0) }
         self.pictures = pictures
+        self.made = made
         self.accounts = SyncAccountMap(currentAccountID: library.currentAccountID, partnerAccountID: other)
         self.local = view
         self.link = link

@@ -88,23 +88,15 @@ enum SharedPreviewProducer {
         return made
     }
 
-    /// For photos that are new here: a file already lying under one of their
-    /// IDs came with somebody else's photo of the same file. The picture made
-    /// from this person's original takes its place; only when none can be made
-    /// the file goes. Returns the photos that had one.
-    @discardableResult
-    static func replaceFilesOfOthers(under sources: [Source], in files: SharedPreviewFiles) async -> Set<String> {
-        var replaced = Set<String>()
-        for source in sources where FileManager.default.fileExists(atPath: files.url(mediaID: source.mediaID).path) {
-            replaced.insert(source.mediaID)
-            if let image = await loadImage(source),
-               isUsablePreview(pixelWidth: image.width, pixelHeight: image.height,
-                               originalWidth: source.pixelWidth, originalHeight: source.pixelHeight),
-               let rendered = SharedPreview.render(image),
-               (try? files.write(rendered.data, mediaID: source.mediaID)) != nil { continue }
-            files.remove(mediaID: source.mediaID)
-        }
-        return replaced
+    /// The preview of one photo from its original on this device, not written
+    /// anywhere; nil when the original cannot be read here.
+    static func render(_ source: Source) async -> Data? {
+        guard await sharedStreamingGate.acquire() else { return nil }
+        defer { sharedStreamingGate.release() }
+        guard !Task.isCancelled, let image = await loadImage(source),
+              isUsablePreview(pixelWidth: image.width, pixelHeight: image.height,
+                              originalWidth: source.pixelWidth, originalHeight: source.pixelHeight) else { return nil }
+        return SharedPreview.render(image)?.data
     }
 
     /// Process-wide concurrency gate shared across `CloudSyncEngine` and
