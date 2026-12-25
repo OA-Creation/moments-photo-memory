@@ -606,8 +606,10 @@ private struct SharingLibrarySections: View {
     private var authorNamesSection: some View {
         Section {
             LabeledContent(String(localized: "Your name")) {
-                // A title would stand beside the typed name, as part of it.
+                // A title would stand beside the typed name, as part of it;
+                // an empty one still takes room in a form, so it is hidden.
                 TextField("", text: $myName, prompt: Text(String(localized: "Me")))
+                    .labelsHidden()
                     .accessibilityLabel(String(localized: "Your name"))
                     .textFieldStyle(.paper)
                     .frame(width: 220)
@@ -615,6 +617,7 @@ private struct SharingLibrarySections: View {
             }
             LabeledContent(String(localized: "Your partner's name")) {
                 TextField("", text: $storedPartnerName, prompt: Text(String(localized: "Partner")))
+                    .labelsHidden()
                     .accessibilityLabel(String(localized: "Your partner's name"))
                     .textFieldStyle(.paper)
                     .frame(width: 220)
