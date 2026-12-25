@@ -149,8 +149,8 @@ struct SharePeoplePicker: View {
     @State private var ticked: Set<SharedPerson.ID> = []
     @State private var inPhotos: [PeopleStripEntry] = []
     @State private var relations = PersonRelations()
-    /// Nil until read: nobody's chapters are counted before.
-    @State private var existing: Set<String>?
+    /// Live, so that a chapter arriving meanwhile is not taken for a deleted one.
+    @Query private var trips: [Trip]
 
     var body: some View {
         let joined: [SharedPerson] = SharePeople.joined(sharing)
@@ -243,8 +243,8 @@ struct SharePeoplePicker: View {
     }
 
     private func countLine(_ person: SharedPerson) -> String {
-        guard let existing else { return "" }
-        return PeopleSharingText.line(for: SharePeople.counted(person, existing: existing, in: sharing), showsSync: false)
+        let counted: SharedPerson = SharePeople.counted(person, existing: Set(trips.map(\.id)), in: sharing)
+        return PeopleSharingText.line(for: counted, showsSync: false)
     }
 
     private func photoRow(_ entry: PeopleStripEntry, hasJoined: Bool) -> some View {
@@ -309,8 +309,6 @@ struct SharePeoplePicker: View {
     }
 
     private func findPeople() async {
-        let trips: [Trip] = (try? modelContext.fetch(FetchDescriptor<Trip>())) ?? []
-        existing = Set(trips.map(\.id))
         guard let store else { return }
         let people: [Person] = (try? modelContext.fetch(FetchDescriptor<Person>(sortBy: [SortDescriptor(\Person.name)]))) ?? []
         let found: [String: [PeopleStripEntry]] = await PeopleStrip.companions(in: ["chapter": photoIDs], store: store, people: people, limit: 12)
