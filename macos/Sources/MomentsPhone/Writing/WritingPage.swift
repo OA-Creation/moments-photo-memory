@@ -1777,6 +1777,7 @@ struct WritingPage: View {
                 guard newText != localDraftText else { return }
                 localDraftText = newText
                 draftHasUnsavedEdits = true
+                localDeck?.typingContinued(for: deckPhoto)
                 scheduleLocalAutosave(for: deckPhoto)
             }
         )
