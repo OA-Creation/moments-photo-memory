@@ -607,6 +607,88 @@ final class GuestSharingControllerTests: XCTestCase {
         await engine.stop()
     }
 
+    // MARK: What an ended share brought
+
+    /// In the library and its files; which records go, and every restart, is
+    /// in the package's `GuestClearingTests`.
+    func testWhatAnEndedZoneBroughtGoesAndOwnWordsWaitForThePhoto() throws {
+        let id = GuestZone.newID(), theirs = "_synthetic-host"
+        let previews = SharedPreviewFiles(folder: folder.appending(path: "previews"))
+        let voices: URL = folder.appending(path: "voices")
+        func file(_ voice: String) -> URL {
+            voices.appending(path: VoiceCachePolicy.StorageBucket.cache.folderName).appending(path: VoiceCachePolicy.fileName(for: voice))
+        }
+        try FileManager.default.createDirectory(at: file("v").deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: file("v"))
+
+        let context = ModelContext(container)
+        let trip = Trip(id: "t", name: "Kyoto", startDate: t0, endDate: t0)
+        func photo(_ id: String, source: String, owner: String?) throws -> MediaItem {
+            let photo = MediaItem(id: id, captureDate: t0, width: 8, height: 8, source: .file, tripID: "t", trip: trip, localDayKey: "2026-02-02")
+            photo.sourceRaw = source
+            photo.ownerAccountID = owner
+            context.insert(photo)
+            try FileManager.default.createDirectory(at: previews.folder, withIntermediateDirectories: true)
+            try Data([1]).write(to: previews.url(mediaID: id))
+            return photo
+        }
+        let gone = try photo("gone", source: SyncModelCoding.sharedSourceRaw, owner: theirs)
+        _ = try photo("both", source: MediaSource.file.rawValue, owner: theirs)
+        let own = Memory(id: "own", text: "own words", author: .me, authorAccountID: MomentsAccount.localID, mediaItem: gone)
+        context.insert(own)
+        context.insert(Memory(id: "theirs", text: "their words", author: .partner, authorAccountID: theirs, mediaItem: gone))
+        context.insert(MemoryRevision(id: "earlier", text: "earlier", editedBy: MomentsAccount.localID, baseRevision: 0, memory: own))
+        context.insert(Comment(id: "reply", memoryID: "theirs", text: "own reply", authorAccountID: MomentsAccount.localID))
+        context.insert(Favorite(mediaID: "gone", accountID: MomentsAccount.localID, isFavorite: true, mediaItem: gone))
+        context.insert(FaceScanRecord(id: "gone"))
+        try context.save()
+
+        let state = try SyncStateStore(folder: GuestZone.engineFolder(accountFolder: account, id: id, owned: false))
+        let held: [(SyncRecordType, String)] = [
+            (.trip, "t"), (.mediaItem, "gone"), (.mediaItem, "both"), (.memory, "own"), (.memory, "theirs"), (.voiceMemory, "v"),
+        ]
+        for (type, id) in held { state.setBase(SyncRecord(type: type, id: id), recordName: "\(type)-\(id)", systemFields: nil) }
+        try state.flushBases()
+        try saveHost(id, endedAt: t0)
+
+        let sharing = GuestInvitations(account: { [unowned self] in
+            GuestInvitations.Account(
+                accountID: "_synthetic-owner", folder: account, cloud: cloud, ledgers: NoLedgers(), register: { _ in }, ledgerChanged: { _ in })
+        })
+        func remove(_ zone: EndedHostZone) throws -> Set<SyncRecordKey> {
+            try zone.remove(from: container, previews: previews, voiceAudioRoot: voices, removeThumbnails: false)
+        }
+        // Ends after the library is saved and before anything was noted.
+        XCTAssertFalse(sharing.clearEnded { (zone: EndedHostZone) throws -> Set<SyncRecordKey> in
+            _ = try remove(zone)
+            try Data([1]).write(to: previews.url(mediaID: "gone"))
+            throw CocoaError(.fileWriteOutOfSpace)
+        })
+        XCTAssertTrue(sharing.clearEnded(remove: remove))
+
+        let after = ModelContext(container)
+        let photos = try after.fetch(FetchDescriptor<MediaItem>())
+        XCTAssertEqual(photos.map(\.id), ["both"], "Imported here too")
+        XCTAssertNil(photos.first?.ownerAccountID)
+        XCTAssertEqual(try after.fetch(FetchDescriptor<Trip>()).map(\.id), ["t"], "It is in this chapter")
+        let memories = try after.fetch(FetchDescriptor<Memory>())
+        XCTAssertEqual(memories.map(\.text), ["own words"])
+        XCTAssertEqual(memories.first?.mediaID, "gone", "On it again if it returns")
+        XCTAssertNil(memories.first?.mediaItem)
+        XCTAssertEqual(try after.fetch(FetchDescriptor<MemoryRevision>()).map(\.id), ["earlier"])
+        XCTAssertEqual(try after.fetch(FetchDescriptor<Comment>()).map(\.id), ["reply"])
+        XCTAssertEqual(try after.fetchCount(FetchDescriptor<Favorite>()), 0)
+        XCTAssertEqual(try after.fetchCount(FetchDescriptor<FaceScanRecord>()), 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previews.url(mediaID: "gone").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: previews.url(mediaID: "both").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file("v").path))
+    }
+
+    private struct NoLedgers: GuestLedgerStore {
+        func all() throws -> [String: GuestLedger?] { [:] }
+        func save(_ ledger: GuestLedger, id: String) throws {}
+    }
+
     func testWhatICloudSaysBecomesOneOfThePagesProblems() {
         XCTAssertEqual(PeopleSharingProblem(CKError(.networkFailure)), .offline)
         XCTAssertEqual(PeopleSharingProblem(CKError(.quotaExceeded)), .refused)

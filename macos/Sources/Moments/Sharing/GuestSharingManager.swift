@@ -269,6 +269,16 @@ final class GuestSharingManager: PeopleSharing {
         if zones[person]?.sync != sync { zones[person, default: Zone()].sync = sync }
     }
 
+    /// Between two pairs of engines: see ``GuestInvitations/clearEnded(remove:)``.
+    func clearEnded(in container: ModelContainer) {
+        invitations.clearEnded { (zone: EndedHostZone) throws -> Set<SyncRecordKey> in
+            do { return try zone.remove(from: container) } catch {
+                MomentsLog.error(.sharing, "ended-zone-not-cleared", error: error)
+                throw error
+            }
+        }
+    }
+
     func enginesChanged() {
         zones = [:]
         hasEveryOwnChapter = false
