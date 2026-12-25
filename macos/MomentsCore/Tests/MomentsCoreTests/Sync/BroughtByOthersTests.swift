@@ -41,7 +41,7 @@ final class BroughtByOthersTests: XCTestCase {
         var arrived = 0
         let library = Watching { [self] key in
             arrived += 1
-            if key.type != .place { XCTAssertTrue(isListed(key), "\(key)") }
+            XCTAssertTrue(isListed(key), "\(key)")
         }
         let view = guestView(library, BroughtByOthers(file: file), side: .guest)
         let rows = [F.trip("t"), theirs(F.media("p", trip: "t")), theirs(F.place("pin", name: " Their Cafe")), theirs(F.tag("g", name: "g")),
@@ -143,7 +143,9 @@ final class BroughtByOthersTests: XCTestCase {
             }
             var link = F.mediaTag(media: "p", tag: "g")
             link["updatedBy"] = .string(SyncAccountMap.localAlias)
-            let mine = [F.comment("c", memory: "w", text: "to them"), link]
+            let me = SyncValue.string(SyncAccountMap.localAlias)
+            let mine = [F.comment("c", memory: "w", text: "to them"), link,
+                        SyncRecord(type: .placeNote, id: "n", fields: ["placeKey": .string("their cafe"), "placeName": .string("Their Cafe"), "text": .string("x"), "authorAccountID": me])]
             for row in mine { library.write(row) }
             let zones: [(String, SyncLocalStore, ([SyncRecord]) -> [SyncRecord])] = [
                 { let view = partnerView(library, list); return ("partner", view, view.visible) }(),

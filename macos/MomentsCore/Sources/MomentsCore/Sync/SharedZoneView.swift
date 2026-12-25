@@ -31,6 +31,8 @@ public class SharedZoneView: SyncLocalStore {
     private var leaving = Set<SyncRecordKey>()
     /// Photos whose copy in the zone went since then.
     private var withdrawn = Set<String>()
+    /// From the last whole snapshot. A place note carries its place's name as text.
+    var placeNames: GuestZoneView.PlaceNames?
 
     init(library: SyncLocalStore, currentAccountID: String, otherAccountID: String?, isOthersTrip: @escaping (String) -> Bool, guests: KnownGuests, brought: BroughtByOthers, everything: @escaping () -> [SyncRecord]) {
         (self.library, self.currentAccountID, self.otherAccountID) = (library, currentAccountID, otherAccountID)
@@ -62,12 +64,13 @@ public class SharedZoneView: SyncLocalStore {
 
     func shownHere(_ record: SyncRecord) -> SyncRecord? { record }
 
-    func show(_ look: LibraryLook) -> [SyncRecord] {
+    func show(_ look: LibraryLook, isHidden: (SyncRecord) -> Bool) -> [SyncRecord] {
         let gone = leaving.filter { key in look.byKey[key].flatMap { photo(of: $0) { look.byKey[$0] } }.map { zone($0.key) != nil && !withdrawn.contains($0.id) } == true }
         for key in gone { library.applyDeletion(key) }
         (leaving, withdrawn) = ([], [])
         self.look = look
         defer { self.look = nil }
+        placeNames = GuestZoneView.placeNames(in: look.records, isHidden: isHidden)
         return look.records.compactMap { gone.contains($0.key) ? nil : shownHere($0) }
     }
 

@@ -51,28 +51,6 @@ final class SharedPeopleCaseTests: XCTestCase {
         }
     }
 
-    /// 1, 3 and 10. A place is no secret, and who named it is: a guest's pin
-    /// the owner named, and a name taken over in a merge, go with the owner's
-    /// own photo, and say nothing of the guest.
-    func testAPlaceOfAGuestGoesOnlyWithMyPhotoAndWithoutTheirName() throws {
-        let library = InMemorySyncLocalStore([F.trip("t"), F.media("p", trip: "t")]), list = BroughtByOthers()
-        let x = try Zone(library, list, guests: known, guest: guest), y = try Zone(library, list, guests: known, guest: "acct-y"), partner = try Zone(library, list, guests: known)
-        x.pass()
-        x.save(by(guest, F.place("manual-x", name: "Hideout"))); x.save(by(guest, F.media("theirs", trip: "t", place: "manual-x")))
-        for _ in 0..<2 { x.pass(); y.pass(); partner.pass() }
-        for zone in [y, partner] { XCTAssertEqual(zone.server.records(of: .place), [], "only the guest's photo is there") }
-        var photo = try XCTUnwrap(library.record(for: SyncRecordKey(.mediaItem, "p")))
-        photo["placeID"] = .reference("manual-x"); photo["updatedAt"] = .date(F.at(20)); photo["updatedBy"] = me
-        library.write(photo)
-        library.write(SyncRecord(type: .placeOverride, id: "manual-x:local-me", fields: ["placeID": .reference("manual-x"), "accountID": me, "nameOverride": .string("Hideout"), "updatedAt": .date(F.at(20)), "updatedBy": me]))
-        for _ in 0..<2 { x.pass(30); y.pass(30); partner.pass(30) }
-        for zone in [y, partner] {
-            XCTAssertEqual(zone.server.records(of: .place).map { $0.string("name") }, ["Hideout"])
-            XCTAssertFalse(zone.text().contains(guest))
-            XCTAssertFalse(zone.text().contains("theirs"))
-        }
-    }
-
     /// 2. A new device has read its own zone, and the guest's not yet.
     func testANewDeviceWaitsForTheGuestsZone() throws {
         var trip = F.trip("t")
@@ -203,22 +181,6 @@ final class SharedPeopleCaseTests: XCTestCase {
             for row in rows where row.string("authorAccountID") == F.partnerAccount { partner.save(row) }
             for _ in 0..<3 { partner.pass() }
             XCTAssertEqual(partner.server.records(of: .comment).count, 70, "moments-shared, guests: \(guests.accountIDs.count)")
-        }
-    }
-
-    /// 9. A name of one's own the partner already knows, that a guest gives a place too.
-    func testANameThePartnerKnowsStillGoesOnceAGuestUsesIt() throws {
-        for guests in [KnownGuests.none, known] {
-            let library = InMemorySyncLocalStore([F.trip("t"), F.place("own", name: "Spot 1"), F.media("p", trip: "t", place: "own"),
-                SyncRecord(type: .placeOverride, id: "own:local-me", fields: ["placeID": .reference("own"), "accountID": me, "nameOverride": .string("Paris"), "updatedAt": .date(F.at(1)), "updatedBy": me]),
-                SyncRecord(type: .photoNote, id: "s", fields: ["mediaID": .reference("p"), "text": .string("n"), "authorAccountID": me, "createdAt": .date(F.at(1)), "updatedAt": .date(F.at(1))])])
-            let list = BroughtByOthers(), partner = try Zone(library, list, guests: guests)
-            partner.pass()
-            XCTAssertTrue(partner.text().contains("nameOverride=s:Paris"))
-            library.write(by(guest, F.place("g", name: "Paris")))
-            library.write(SyncRecord(type: .placeNote, id: "n", fields: ["placeKey": .string("paris"), "placeName": .string("Paris"), "text": .string("mine"), "authorAccountID": me, "sourceNoteID": .reference("s"), "updatedAt": .date(F.at(9))]))
-            for _ in 0..<2 { partner.pass(20) }
-            XCTAssertEqual(partner.server.records(of: .placeNote).count, 1, "guests: \(guests.accountIDs.count)")
         }
     }
 
@@ -461,21 +423,6 @@ final class SharedPeopleCaseTests: XCTestCase {
         library.write(edited)
         for _ in 0..<2 { partner.pass(40) }
         XCTAssertEqual(partner.server.records(of: .memory).first?.string("text"), "edited")
-    }
-
-    /// Two apps have the same place, and each as named by the other: neither
-    /// sends it again.
-    func testTwoAppsDoNotSwapTheNamesOfAPlaceForever() throws {
-        let server = InMemorySyncServer()
-        let mine = InMemorySyncLocalStore([F.trip("t"), F.media("p", trip: "t", place: "here"), by(SyncAccountMap.localAlias, F.place("here", name: "Cafe"))])
-        let x = try Zone(mine, BroughtByOthers(), guests: known, guest: guest, server: server)
-        for _ in 0..<2 { x.pass() }
-        mine.write(by(guest, F.place("here", name: "Bar")))
-        x.pass(20)
-        let token = server.latestToken
-        for _ in 0..<3 { x.pass(30) }
-        XCTAssertEqual(server.latestToken, token)
-        XCTAssertEqual(server.records(of: .place).map { $0.string("name") }, ["Cafe"])
     }
 
     /// Two devices of this person don't agree whose copy of a file is here,

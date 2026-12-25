@@ -114,14 +114,21 @@ public final class BroughtByOthers: @unchecked Sendable {
     static let gone = "?gone"
 
     /// Whether one of these people was behind something that is gone.
-    func has(_ key: SyncRecordKey, by isTheirs: (String) -> Bool) -> Bool {
-        lock.withLock { !read() || makers[key.description]?.contains(where: isTheirs) == true }
+    func has(_ key: SyncRecordKey, by isTheirs: (String) -> Bool) -> Bool { has(key.description, by: isTheirs) }
+    func has(placeNamed name: String, by isTheirs: (String) -> Bool) -> Bool {
+        has(Self.key(ofPlaceNamed: name), by: isTheirs)
+    }
+
+    private func has(_ key: String, by isTheirs: (String) -> Bool) -> Bool {
+        lock.withLock { !read() || makers[key]?.contains(where: isTheirs) == true }
     }
 
     /// Whether something that is gone was this one person's.
     func wasOnly(_ key: SyncRecordKey, of account: String?) -> Bool {
         lock.withLock { read() && account != nil && makers[key.description] == Set([account].compactMap { $0 }) }
     }
+
+    private static func key(ofPlaceNamed name: String) -> String { "place name/" + name }
 
     /// Everybody but this person who is behind a record: who made it, and who
     /// is behind what it rests on, however far down.
@@ -132,8 +139,6 @@ public final class BroughtByOthers: @unchecked Sendable {
     private func find(_ record: SyncRecord, _ me: String, _ isOthersTrip: (String) -> Bool, _ isRead: Bool, _ lookup: (SyncRecordKey) -> SyncRecord?) -> Set<String> {
         var found = Set<String>(), next = [record], seen = Set([record.key])
         while let record = next.popLast() {
-            // Whoever named a place, it is no secret among the people one shares with.
-            if record.type == .place { continue }
             var noted = makers[record.key.description]
             let maker = record.maker, rests = GuestZoneView.restsOn(record)
             if noted == [Self.gone], let photo = rests.lazy.filter({ $0.type == .mediaItem }).compactMap(lookup).first, photo.maker.map({ $0 == me || $0 == SyncAccountMap.localAlias }) ?? true { noted = nil }
@@ -143,7 +148,7 @@ public final class BroughtByOthers: @unchecked Sendable {
             case .mediaItem: continue
             case .trip: found.formUnion(noted ?? (isOthersTrip(record.id) ? [Self.aHost] : []))
             // Whoever names one last has it.
-            case .tag: if maker == nil { found.formUnion(noted ?? [Self.unknown]) }
+            case .place, .tag: if maker == nil { found.formUnion(noted ?? [Self.unknown]) }
             case .mediaTag, .userGroupItem: found.formUnion(noted ?? (maker == nil ? [Self.unknown] : []))
             default: found.formUnion(noted ?? [])
             }
@@ -173,7 +178,8 @@ public final class BroughtByOthers: @unchecked Sendable {
         add(people.flatMap { key, people -> [(String, Set<String>)] in
             let people = people.subtracting([Self.unknown, Self.aHost])
             guard !people.isEmpty, !Self.unlisted.contains(key.type) else { return [] }
-            return [(key.description, people)]
+            let name = key.type == .place ? byKey[key]?.string("name").map(SharingScopeResolver.placeNoteKey) : nil
+            return [(key.description, people)] + (name.map { [(Self.key(ofPlaceNamed: $0), people)] } ?? [])
         })
         return LibraryLook(records: records, byKey: byKey, people: people)
     }
@@ -184,8 +190,8 @@ public final class BroughtByOthers: @unchecked Sendable {
         add(keys.filter { !Self.unlisted.contains($0.type) }.sorted().map { ($0.description, [account]) })
     }
 
-    /// Nothing rests on these, or they are no secret.
-    private static let unlisted: Set<SyncRecordType> = [.place, .previewAsset, .dailyMoment, .dailyReply, .dailyReaction, .circleMeta]
+    /// Nothing rests on these, and they are nobody's words.
+    private static let unlisted: Set<SyncRecordType> = [.previewAsset, .dailyMoment, .dailyReply, .dailyReaction, .circleMeta]
 
     // MARK: Two people's copies of one file
 

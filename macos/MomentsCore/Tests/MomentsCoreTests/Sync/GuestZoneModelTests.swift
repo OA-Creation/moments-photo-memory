@@ -88,9 +88,7 @@ final class GuestZoneModelTests: XCTestCase {
                 let strangers = guestIDs.filter { $0 != guestIDs[index] }
                 for type in SyncRecordType.allCases {
                     for record in servers[index].records(of: type) {
-                        // What a place is called is no secret, who named it is.
-                        let fields = record.fields.filter { !(record.type == .place && $0.key == "name") }
-                        let text = record.id + fields.values.map(\.canonicalText).joined(separator: " ")
+                        let text = record.id + record.fields.values.map(\.canonicalText).joined(separator: " ")
                         for stranger in strangers where text.contains(stranger) {
                             XCTFail("seed \(seed), step \(step): zone \(index) holds \(record.key) of \(stranger)")
                         }
