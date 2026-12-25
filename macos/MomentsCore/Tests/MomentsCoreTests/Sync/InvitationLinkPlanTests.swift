@@ -41,10 +41,43 @@ final class InvitationLinkPlanTests: XCTestCase {
         check([owner, byLink, joined, byAddress], link: .share, ended: ["guest", "by-email"])
     }
 
+    /// As iCloud reported it in the sharing lab on 2026-12-25: whoever left
+    /// reads as waiting again, with the same link.
     func testSomeoneWhoLeftCannotComeBackByTheOldLink() {
-        let left = Participant(id: "left", isOwner: false, hasAccepted: false, isWaiting: false, hasOneTimeLink: true)
-        check([owner, left], link: .new, ended: ["left"])
-        check([owner, left, byLink], link: .sentBefore(participantID: "guest"), ended: ["left"])
-        check([owner, left, joined], link: .share, ended: ["left"])
+        for isWaiting in [true, false] {
+            let left = Participant(
+                id: "left", isOwner: false, hasAccepted: false, isWaiting: isWaiting, hasOneTimeLink: true, wasTaken: true
+            )
+            check([owner, left], link: .new, ended: ["left"])
+            check([owner, left, byLink], link: .sentBefore(participantID: "guest"), ended: ["left"])
+            check([owner, left, joined], link: .share, ended: ["left"])
+        }
+    }
+
+    func testWhoLeftIsToldFromWhoHasNotJoinedYet() {
+        func read(_ participants: [Participant], before: [String]) -> InvitationLinkPlan.Joined {
+            InvitationLinkPlan.Joined(before: before, participants: participants)
+        }
+        var left = joined
+        left.hasAccepted = false
+        left.isWaiting = true
+        // Opened or not, a link nobody joined with stays.
+        var opening = byLink
+        opening.wasTaken = true
+        XCTAssertEqual(read([owner, byLink], before: []).left, [])
+        XCTAssertEqual(read([owner, opening], before: []).left, [])
+
+        XCTAssertEqual(read([owner, joined], before: []).ids, ["partner"])
+        XCTAssertEqual(read([owner, joined], before: ["partner"]).left, [])
+        XCTAssertEqual(read([owner, left], before: ["partner"]).left, ["partner"])
+        // Until taking them out worked, it is tried again.
+        XCTAssertEqual(read([owner, left], before: ["partner"]).ids, ["partner"])
+        XCTAssertEqual(read([owner, byLink], before: ["partner"]).ids, [])
+        // Neither accepted nor waiting says nothing about leaving.
+        var unclear = joined
+        unclear.hasAccepted = false
+        XCTAssertEqual(read([owner, unclear], before: ["partner"]).left, [])
+        XCTAssertEqual(read([owner, unclear], before: ["partner"]).ids, ["partner"])
+        XCTAssertEqual(read([owner, opening, left], before: ["partner"]).left, ["partner"])
     }
 }

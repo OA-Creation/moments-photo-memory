@@ -94,6 +94,8 @@ protocol TestFakeCloudSyncBackend: AnyObject, Sendable {
 actor CloudSyncEngine: CKSyncEngineDelegate {
     struct Status: Equatable, Sendable {
         var pendingCount = 0
+        /// Queued words whose writing box is still open.
+        var beingWrittenCount = 0
         var removalsSince: Date?
         var lastSync: Date?
         /// What the Sharing page says went wrong, in the app's own words;
@@ -383,6 +385,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
 
+            coordinator.unfinishedWords = .shared
             self.kind = kind
             self.zoneID = registration.zoneID
             self.stateFolder = registration.stateFolder
@@ -6509,12 +6512,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     func publish(slot: ZoneSlot) {
-        slot.status.pendingCount = slot.coordinator.pending.count
+        notePending(slot)
         noteRemovals(slot)
-        slot.status.pendingMemoryIDs = Set(
-            slot.coordinator.pending.keys(for: .save).filter { $0.type == .memory }.map(\.id)
-        )
-        slot.status.pendingCommentIDs = pendingIDs(.comment, in: slot)
         slot.status.trouble = slot.troubles.shown
         slot.status.lastErrorCode = errorCodeShown(for: slot)
         slot.status.lastErrorMessage = errorMessageShown(for: slot)

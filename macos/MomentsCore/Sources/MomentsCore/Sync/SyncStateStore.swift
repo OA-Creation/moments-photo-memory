@@ -64,6 +64,10 @@ public final class SyncStateStore {
         /// from an earlier one. Nil until the owner's Mac has read the share
         /// (settings saved before this was kept).
         public var sharingSince: Date?
+        /// On the owner's devices: the share's participants who have joined,
+        /// so that one who leaves is known from one who has not joined yet.
+        /// Nil in settings saved before this was kept.
+        public var joinedParticipantIDs: [String]?
 
         public init(
             scope: SharingScope = .selectedTrips([]),
@@ -71,7 +75,8 @@ public final class SyncStateStore {
             zoneName: String = SyncStateStore.defaultZoneName,
             role: Role? = nil,
             zoneOwnerName: String? = nil,
-            sharingSince: Date? = nil
+            sharingSince: Date? = nil,
+            joinedParticipantIDs: [String]? = nil
         ) {
             self.scope = scope
             self.partnerAccountID = partnerAccountID
@@ -79,6 +84,7 @@ public final class SyncStateStore {
             self.role = role
             self.zoneOwnerName = zoneOwnerName
             self.sharingSince = sharingSince
+            self.joinedParticipantIDs = joinedParticipantIDs
         }
     }
 
@@ -262,6 +268,7 @@ public final class SyncStateStore {
     private static let takenOutFileName = "taken-out.json"
     private static let deletedHereFileName = "deleted-here.json"
     private static let zonePendingDeletionFileName = "zone-pending-deletion.json"
+    private static let readOnceFileName = "read-once"
     private static let heldBackFileName = "held-back.json"
     private static let authorizedZoneRemovalsFileName = "authorized-zone-removals.json"
     private static let firstSavesFileName = "first-saves.json"
@@ -312,7 +319,7 @@ public final class SyncStateStore {
             // Unreadable settings count as no sharing, as the app reads them.
             let settings = (try? Data(contentsOf: folder.appendingPathComponent(settingsFileName)))
                 .flatMap { try? decoder.decode(Settings.self, from: $0) }
-            var keptFolders: Set<String> = [settingsFileName]
+            var keptFolders: Set<String> = [settingsFileName, BroughtByOthers.fileName]
             var engines: [URL] = []
             if let sharedEngine = settings?.role.map({ engineFolder(accountFolder: folder, role: $0) }) {
                 engines.append(sharedEngine)
@@ -365,7 +372,7 @@ public final class SyncStateStore {
         "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
         // A pending zone deletion is durable user intent, not a cursor.
         takenOutFileName, deletedHereFileName, heldBackFileName, authorizedZoneRemovalsFileName,
-        firstSavesFileName
+        firstSavesFileName, readOnceFileName
     ]
 
     /// Removes stale progress in an engine's folder but keeps the unfinished restore
@@ -636,6 +643,13 @@ public final class SyncStateStore {
         let data = try Self.encoder.encode(queue)
         try writeAtomically(data, to: folder.appendingPathComponent("pending.json"))
         bytesWrittenToPending += data.count
+    }
+
+    /// Whether this zone was read to its end once since this library began.
+    /// Set it after the flush that follows such a fetch.
+    public var wasReadToItsEnd: Bool { FileManager.default.fileExists(atPath: folder.appendingPathComponent(Self.readOnceFileName).path) }
+    public func noteReadToItsEnd() throws {
+        if !wasReadToItsEnd { try writeAtomically(Data(), to: folder.appendingPathComponent(Self.readOnceFileName)) }
     }
 
     /// Keys dropped by this zone while another zone on this device still holds

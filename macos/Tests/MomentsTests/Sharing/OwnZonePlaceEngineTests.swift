@@ -133,6 +133,35 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// Words still being written wait for their box, in both zones. They do not
+    /// count as not sent yet, and no pass is asked for on their account.
+    func testWordsBeingWrittenWaitForTheirBoxAndCountAsNothingStuck() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await settledEngine(fake)
+        let box = "engine test"
+        defer { UnfinishedWords.shared.left(box) }
+        UnfinishedWords.shared.willSave([SyncRecordKey(.memory, "words")], in: box)
+        try write("unfin", at: 60)
+        for _ in 0..<3 { await pass(engine) }
+        XCTAssertEqual(sharedWords(fake), ["first"])
+        let ownTexts: [String] = fake.records(in: ownZone).compactMap { $0["text"] as? String }
+        XCTAssertFalse(ownTexts.contains("unfin"))
+        let status = await engine.status(for: .shared)
+        XCTAssertEqual(status.pendingCount, 0)
+        XCTAssertEqual(status.beingWrittenCount, 1)
+        XCTAssertTrue(status.pendingMemoryIDs.isEmpty)
+        let waiting = await engine.awaitsOwnZoneRead
+        let timer = await engine.testOwnZoneReadIsScheduled()
+        XCTAssertFalse(waiting)
+        XCTAssertFalse(timer)
+
+        try write("unfinished no more", at: 70)
+        UnfinishedWords.shared.left(box)
+        for _ in 0..<3 { await pass(engine) }
+        XCTAssertEqual(sharedWords(fake), ["unfinished no more"])
+        await engine.stop()
+    }
+
     /// While the own zone cannot be read nothing goes out, the timer asks for
     /// another pass each time, and the words go once it can.
     func testAZoneThatCannotBeReadHoldsWordsAndKeepsAsking() async throws {

@@ -42,7 +42,7 @@ extension CloudSyncEngine {
     var awaitsOwnZoneRead: Bool {
         // The own zone's engine reads for the shared zone in the other one.
         if let board = ownZoneRead.board, sharedSlot == nil { return board.shareAwaitsRead }
-        guard let shared = sharedSlot?.coordinator, !shared.pending.isEmpty else { return false }
+        guard let shared = sharedSlot?.coordinator, shared.hasChangesToSend() else { return false }
         return shared.ownZoneUnreadInPass?() == true
     }
 
@@ -55,7 +55,7 @@ extension CloudSyncEngine {
     func attachToPlaceBoard() {
         guard let board = ownZoneRead.board else { return }
         for slot in slots { board.attach(slot.coordinator) }
-        if let shared = sharedSlot?.coordinator { board.noteShare(waits: !shared.pending.isEmpty) }
+        if let shared = sharedSlot?.coordinator { board.noteShare(waits: shared.hasChangesToSend()) }
     }
 
     /// The invited person's iPhone never makes the own zone, so it asks whether
@@ -202,10 +202,10 @@ extension CloudSyncEngine {
     /// seconds would not end. Only an empty queue does, or a send of which
     /// iCloud took something: one it refused whole, being busy say, does not.
     func scheduleOwnZoneRead() {
-        if let shared = sharedSlot?.coordinator { ownZoneRead.board?.noteShare(waits: !shared.pending.isEmpty) }
+        if let shared = sharedSlot?.coordinator { ownZoneRead.board?.noteShare(waits: shared.hasChangesToSend()) }
         // Of two engines, the one with the shared zone asks for the next pass.
         guard awaitsOwnZoneRead, !forgotten, ownZoneRead.board == nil || sharedSlot != nil else {
-            let nothingLeft = sharedSlot?.coordinator.pending.isEmpty != false
+            let nothingLeft = sharedSlot?.coordinator.hasChangesToSend() != true
             cancelOwnZoneRead(startingOver: nothingLeft || forgotten)
             return
         }
