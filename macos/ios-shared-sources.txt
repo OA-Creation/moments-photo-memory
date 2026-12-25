@@ -121,6 +121,7 @@ Library/ReplicaRecords.swift
 Library/ReplicaSnapshotFile.swift
 Library/ThumbnailCache.swift
 Library/UserGroupRules.swift
+Library/WritingBox.swift
 
 # Map
 Map/MapPhotoFacts+Models.swift

@@ -91,6 +91,7 @@ targets:
       - path: Sources/Moments/Library/ReplicaSnapshotFile.swift
       - path: Sources/Moments/Library/ThumbnailCache.swift
       - path: Sources/Moments/Library/UserGroupRules.swift
+      - path: Sources/Moments/Library/WritingBox.swift
       - path: Sources/Moments/Map/MapPhotoFacts+Models.swift
       - path: Sources/Moments/Map/MapPhotoSource.swift
       - path: Sources/Moments/Memories/TimeCapsuleDraft.swift

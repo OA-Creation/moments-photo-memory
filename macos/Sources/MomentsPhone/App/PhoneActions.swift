@@ -276,6 +276,13 @@ final class PhoneActions {
     @ObservationIgnored private let notes: PhotoNoteService
     @ObservationIgnored private let autosaveDelay: Duration
     @ObservationIgnored private let commentDraftsDefaults: UserDefaults?
+    /// Daily-only words the disk did not let us take back out yet. The next
+    /// save of this context does, and dropping the box lets sync go on.
+    @ObservationIgnored private var boxesToTakeBack: [WritingBox] = []
+    /// Changes the disk refused. They are in the context, so the next save
+    /// writes them, and sync must hear of them then: a deletion nobody reports
+    /// never leaves the phone.
+    @ObservationIgnored private var refusedChanges: (saved: Set<SyncRecordKey>, deleted: Set<SyncRecordKey>) = ([], [])
     @ObservationIgnored private let onLocalSave: (Set<SyncRecordKey>, Set<SyncRecordKey>) -> Void
     /// The person kept or cleared words given back by `giveBackUnsentWords`,
     /// so the unsent daily drafts holding them can go.
@@ -400,16 +407,38 @@ final class PhoneActions {
     /// Injectable PhotoKit local-presence checker for tests.
     @ObservationIgnored var checkLocalPhotoPresence: (@Sendable (String) async -> Bool)?
 
+    /// What a sitting's autosaves changed in the library, so it can be undone.
+    private struct Autosaves {
+        /// What they last wrote in each memory, and what the memory said
+        /// before; nil for a memory the sitting made itself.
+        var written: [String: (text: String, before: LibraryMemorySnapshot?)] = [:]
+        /// The earlier versions they kept.
+        var revisionIDs: [String] = []
+
+        /// Words that are not this sitting's own last autosave came from
+        /// elsewhere, so they are what undoing puts back.
+        mutating func noteWritten(_ text: String, in memoryID: String, over stored: LibraryMemorySnapshot?) {
+            if let mine = written[memoryID], mine.text == stored?.text {
+                written[memoryID]?.text = text
+            } else {
+                written[memoryID] = (text, stored)
+            }
+        }
+    }
+
     private struct WritingSession {
         /// The memory's snapshot before this sitting started; never overwritten
         /// by intermediate autosaves so daily quick-send can roll back cleanly.
-        let initialBaseline: LibraryMemorySnapshot?
+        var initialBaseline: LibraryMemorySnapshot?
         var baseline: LibraryMemorySnapshot?
-        /// What this sitting's autosaves last wrote in each memory, and what
-        /// the memory said before; nil for a memory the sitting made itself.
-        var written: [String: (text: String, before: LibraryMemorySnapshot?)] = [:]
-        /// The memory a pause with an empty box left in place.
-        var clearedMemory: LibraryMemorySnapshot?
+        /// What the autosaves changed since the words last counted as finished:
+        /// no other device has it yet.
+        var unsent = Autosaves()
+        /// The same for each earlier stretch of this sitting, oldest first:
+        /// other devices may have those words.
+        var letGo: [Autosaves] = []
+        /// An autosave wrote over words from elsewhere that the draft hid.
+        var wroteOverUnseenWords = false
         /// The memory's words when this sitting began, so `PhotoNoteService`
         /// receives only the newly added words when the person finishes.
         var textAtStart: String
@@ -421,23 +450,19 @@ final class PhoneActions {
         /// SwiftData during a typing pause; used on an unchanged leave so a
         /// concurrent remote sync update is never overwritten by `textAtStart`.
         var didPersistIntermediateDraft = false
-        /// Revision IDs inserted by intermediate autosaves during this sitting,
-        /// deleted if the sitting is discarded for a daily-only quick send.
-        var intermediateRevisionIDs: [String] = []
         /// Suppresses intermediate autosaves/background commits while answering a sealed blind box.
         var deferAutosave = false
         /// Unsent daily drafts whose words were given back to this sitting.
         var unsentDraftIDs: Set<String> = []
         var saveTask: Task<Void, Never>?
+        /// Keeps this sitting's autosaves on this device until it ends.
+        let box: WritingBox
 
-        /// Words that are not this sitting's own last autosave came from
-        /// elsewhere, so they are what a daily-only send puts back.
-        mutating func noteWritten(_ text: String, in memoryID: String, over stored: LibraryMemorySnapshot?) {
-            if let mine = written[memoryID], mine.text == stored?.text {
-                written[memoryID]?.text = text
-            } else {
-                written[memoryID] = (text, stored)
-            }
+        /// The words so far counted as finished, and typing goes on.
+        mutating func beginNextStretch() {
+            guard !unsent.written.isEmpty else { return }
+            letGo.append(unsent)
+            unsent = Autosaves()
         }
     }
 
@@ -508,6 +533,7 @@ final class PhoneActions {
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
                     guard let self else { return }
+                    if isOwnContext { self.reportRefusedChanges() }
                     self.contextSaveGeneration &+= 1
                     if touchesActivity { self.activitySaveGeneration &+= 1 }
                     if touchesCapsules { self.capsuleRevision &+= 1 }
@@ -875,7 +901,8 @@ final class PhoneActions {
             textAtStart: initial,
             wasEdited: existingDraft != nil,
             keptPreviousText: false,
-            saveTask: nil
+            saveTask: nil,
+            box: WritingBox()
         )
     }
 
@@ -891,64 +918,106 @@ final class PhoneActions {
         }
         session.saveTask?.cancel()
         memoryDrafts.removeValue(forKey: photoID)
-        _ = takeBackAutosaves(of: session, for: photoID)
+        _ = takeBack(session.letGo + [session.unsent], from: photoID)
+        letGo(session.box)
     }
 
-    /// Leaves the photo's memories as if this sitting had typed nothing. Words
-    /// that came from elsewhere since the last autosave stay.
-    private func takeBackAutosaves(of session: WritingSession, for photoID: String) -> Bool {
-        guard !session.written.isEmpty, let item = liveItem(id: photoID) else { return true }
-        let revisionIDs = Set(session.intermediateRevisionIDs)
+    /// The person left this box. Words may go only once the library has what
+    /// it should: when the disk refused that, they wait for the next save.
+    private func letGo(_ box: WritingBox) {
+        if hasRefusedChanges, !saveNonMediaLocally() {
+            // Named again: the words may have counted as finished before.
+            box.willSave(refusedChanges.saved.union(refusedChanges.deleted))
+            box.holdUntilDropped()
+            boxesToTakeBack.append(box)
+        } else {
+            box.left()
+        }
+    }
+
+    private var hasRefusedChanges: Bool { !refusedChanges.saved.isEmpty || !refusedChanges.deleted.isEmpty }
+
+    /// Saves the context and tells sync, now or once a save succeeds.
+    private func saveAndReport(_ saved: Set<SyncRecordKey>, _ deleted: Set<SyncRecordKey>) -> Bool {
+        guard saveNonMediaLocally() else {
+            refusedChanges.saved = refusedChanges.saved.union(saved).subtracting(deleted)
+            refusedChanges.deleted = refusedChanges.deleted.union(deleted).subtracting(saved)
+            return false
+        }
+        if !saved.isEmpty || !deleted.isEmpty { onLocalSave(saved, deleted) }
+        return true
+    }
+
+    /// A save of this context succeeded, with all that was refused before.
+    private func reportRefusedChanges() {
+        if hasRefusedChanges {
+            let changes = refusedChanges
+            refusedChanges = ([], [])
+            onLocalSave(changes.saved, changes.deleted)
+        }
+        boxesToTakeBack.removeAll()
+    }
+
+    /// Leaves the photo's memories as if these autosaves had never been, the
+    /// newest stretch first. Words that came from elsewhere since stay.
+    private func takeBack(_ stretches: [Autosaves], from photoID: String) -> Bool {
+        guard let item = liveItem(id: photoID) else { return true }
         var savedKeys = Set<SyncRecordKey>()
         var deletedKeys = Set<SyncRecordKey>()
-        for memory in item.memories where AuthorNames.isLocal(memory.authorAccountID) {
-            let mine = session.written[memory.id]
-            let holdsMyWords: Bool = mine?.text == memory.text
-            if let mine, holdsMyWords, mine.before == nil {
-                deletedKeys.insert(SyncRecordKey(.memory, memory.id))
-                for revision in memory.revisions {
-                    deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
+        for autosaves in stretches.reversed() where !autosaves.written.isEmpty {
+            let revisionIDs = Set(autosaves.revisionIDs)
+            for memory in item.memories where AuthorNames.isLocal(memory.authorAccountID) {
+                let mine = autosaves.written[memory.id]
+                let holdsMyWords: Bool = mine?.text == memory.text
+                if let mine, holdsMyWords, mine.before == nil {
+                    deletedKeys.insert(SyncRecordKey(.memory, memory.id))
+                    for revision in memory.revisions {
+                        deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
+                    }
+                    item.memories.removeAll { $0.id == memory.id }
+                    context.delete(memory)
+                    continue
                 }
-                item.memories.removeAll { $0.id == memory.id }
-                context.delete(memory)
-                continue
-            }
-            let added: [MemoryRevision] = memory.revisions.filter { revisionIDs.contains($0.id) }
-            memory.revisions.removeAll { revisionIDs.contains($0.id) }
-            for revision in added {
-                deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
-                context.delete(revision)
-            }
-            if let before = mine?.before, holdsMyWords {
-                memory.text = before.text
-                // Taking a remark back is a change too: with the old time, the
-                // Mac would take it for an older copy and keep the remark.
-                memory.updatedAt = .now
-                memory.revision = before.revision
-                savedKeys.insert(SyncRecordKey(.memory, memory.id))
+                let added: [MemoryRevision] = memory.revisions.filter { revisionIDs.contains($0.id) }
+                memory.revisions.removeAll { revisionIDs.contains($0.id) }
+                for revision in added {
+                    deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
+                    context.delete(revision)
+                }
+                if let before = mine?.before, holdsMyWords {
+                    memory.text = before.text
+                    // Taking a remark back is a change too: with the old time, the
+                    // Mac would take it for an older copy and keep the remark.
+                    memory.updatedAt = .now
+                    memory.revision = before.revision
+                    savedKeys.insert(SyncRecordKey(.memory, memory.id))
+                }
             }
         }
+        savedKeys.subtract(deletedKeys)
         guard !savedKeys.isEmpty || !deletedKeys.isEmpty else { return true }
-        guard saveNonMediaLocally() else { return false }
-        onLocalSave(savedKeys, deletedKeys)
-        return true
+        return saveAndReport(savedKeys, deletedKeys)
     }
 
     /// A pause with an empty box. Clearing it is often the start of a
-    /// daily-only remark, so a memory from before the sitting is deleted only
-    /// when the box is left; the sitting's own words go now.
+    /// daily-only remark, and a deletion cannot wait in sync. So a memory that
+    /// other devices may have is deleted only when the box is left, and says
+    /// until then what it said there; words only this phone has go now.
     private func pauseWithEmptyBox(for photoID: String) -> Bool {
         guard var session = writingSessions[photoID] else { return true }
-        guard takeBackAutosaves(of: session, for: photoID) else { return false }
-        let left: LibraryMemorySnapshot? = liveItem(id: photoID)?.ownMemory.map(LibraryMemorySnapshot.init(memory:))
-        session.written = [:]
-        session.intermediateRevisionIDs = []
-        session.didPersistIntermediateDraft = false
+        // Newer words from elsewhere that the draft hid: the baseline stays
+        // the old one, so leaving the box does not delete them unseen.
+        let isSeen: Bool = liveItem(id: photoID)?.ownMemory.map { (memory: Memory) -> Bool in
+            WritingBox.isUnchanged(memory, since: session.baseline)
+        } ?? true
+        let isSaved: Bool = takeBack([session.unsent], from: photoID)
+        // The change is in the context either way.
+        session.unsent = Autosaves()
+        session.didPersistIntermediateDraft = !session.letGo.isEmpty
         session.keptPreviousText = false
-        session.baseline = left
-        if session.clearedMemory == nil { session.clearedMemory = left }
+        if isSeen { session.baseline = liveItem(id: photoID)?.ownMemory.map(LibraryMemorySnapshot.init(memory:)) }
         writingSessions[photoID] = session
-        return true
+        return isSaved
     }
 
     /// Puts the words of daily sends that never went out back into the open
@@ -980,8 +1049,21 @@ final class PhoneActions {
             beginWriting(for: photoID)
         }
         writingSessions[photoID]?.deferAutosave = deferAutosave
+        if memoryDrafts[photoID] == nil, let session = writingSessions[photoID] {
+            // Without a draft the box shows what the library holds, perhaps
+            // newer words from elsewhere: the sitting begins with those.
+            let stored: LibraryMemorySnapshot? = liveItem(id: photoID)?.ownMemory.map(LibraryMemorySnapshot.init(memory:))
+            if stored?.text != session.baseline?.text {
+                writingSessions[photoID]?.initialBaseline = stored
+                writingSessions[photoID]?.baseline = stored
+                writingSessions[photoID]?.textAtStart = stored?.text ?? ""
+            }
+        }
         let current: String = memoryDrafts[photoID] ?? writingSessions[photoID]?.textAtStart ?? ""
         guard current != text else { return }
+        if writingSessions[photoID]?.box.typed(stored: liveItem(id: photoID)?.ownMemory?.text) == true {
+            writingSessions[photoID]?.beginNextStretch()
+        }
         memoryDrafts[photoID] = text
         writingSessions[photoID]?.wasEdited = true
         if deferAutosave { writingSessions[photoID]?.saveTask?.cancel(); writingSessions[photoID]?.saveTask = nil } else { scheduleDraftSave(for: photoID) }
@@ -991,7 +1073,8 @@ final class PhoneActions {
     /// without ending the sitting or running AI organizing yet. Used on
     /// autosave pauses and when the user switches away from the screen so
     /// nothing is lost. Skips writing and status bumps when trimmed text
-    /// matches what is already stored.
+    /// matches what is already stored. The words stay on this device until the
+    /// sitting ends.
     @discardableResult
     func saveDraft(for photoID: String) -> Bool {
         writingSessions[photoID]?.saveTask?.cancel()
@@ -1003,10 +1086,11 @@ final class PhoneActions {
             return true
         }
         if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return pauseWithEmptyBox(for: photoID) }
-        writingSessions[photoID]?.clearedMemory = nil
         let result: DraftPersistResult = persistDraft(for: photoID, clearDraftOnSuccess: false)
+        // Also after a save the disk refused: the words are in the context, and
+        // the next save would write them.
+        if result != .noChange { writingSessions[photoID]?.didPersistIntermediateDraft = true }
         if result == .saved {
-            writingSessions[photoID]?.didPersistIntermediateDraft = true
             if !session.unsentDraftIDs.isEmpty { onUnsentWordsSettled(session.unsentDraftIDs) }
             draftSavedCount[photoID, default: 0] += 1
         }
@@ -1015,10 +1099,12 @@ final class PhoneActions {
 
     /// Synchronously flushes every edited sitting to SwiftData so drafts inside
     /// the 1.2 s debounce window survive app suspension or termination. Unedited
-    /// and whitespace-only sittings are skipped with zero writes.
+    /// and whitespace-only sittings are skipped with zero writes. Away from the
+    /// app the words count as finished; typing on holds them back again.
     func flushAllDrafts() {
         for photoID in Array(writingSessions.keys) {
-            _ = saveDraft(for: photoID)
+            guard saveDraft(for: photoID), !hasRefusedChanges else { continue }
+            writingSessions[photoID]?.box.left()
         }
     }
 
@@ -1105,12 +1191,22 @@ final class PhoneActions {
             return true
         }
         defer {
+            if writingSessions[photoID] == nil { letGo(session.box) }
             if writingSessions[photoID] == nil, session.wasEdited, !session.unsentDraftIDs.isEmpty {
                 onUnsentWordsSettled(session.unsentDraftIDs)
             }
         }
         let before: String = session.textAtStart
         let text: String = memoryDrafts[photoID] ?? before
+        if session.wroteOverUnseenWords, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // The person never saw those words, so an emptied box gives them
+            // back instead of deleting them.
+            guard takeBack(session.letGo + [session.unsent], from: photoID) else { return false }
+            memoryDrafts.removeValue(forKey: photoID)
+            writingSessions.removeValue(forKey: photoID)
+            pendingSealedPhotoIDs.remove(photoID)
+            return true
+        }
         let outcome: WritingLeaveOutcome = WritingLeaveOutcome.resolve(from: before, to: text)
         switch outcome.commitAction {
         case .unchanged:
@@ -1129,19 +1225,11 @@ final class PhoneActions {
             pendingSealedPhotoIDs.remove(photoID)
             return true
         case .cleared:
-            // A newer version came after the box was cleared: the person has
-            // not seen those words, so leaving does not delete them.
-            if let cleared = session.clearedMemory, let own = liveItem(id: photoID)?.ownMemory,
-               own.id != cleared.id || own.text != cleared.text {
-                memoryDrafts.removeValue(forKey: photoID)
-                writingSessions.removeValue(forKey: photoID)
-                pendingSealedPhotoIDs.remove(photoID)
-                return true
-            }
             guard persistDraft(for: photoID, clearDraftOnSuccess: true) != .failed else {
                 return false
             }
             writingSessions.removeValue(forKey: photoID)
+            guard savedOwnMemoryText(for: photoID) == nil else { return true }
             memoryFinishedCount[photoID, default: 0] += 1
             if let item = liveItem(id: photoID) {
                 notes.organize("", for: item, context: context)
@@ -1225,6 +1313,10 @@ final class PhoneActions {
                 writingSessions[photoID] = session
             }
         }
+        if let stored, decision != .noChange, stored.text != session.baseline?.text,
+           !newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            session.wroteOverUnseenWords = true
+        }
         switch decision {
         case .noChange:
             if context.hasChanges, !context.saveOrReport() { return .failed }
@@ -1242,6 +1334,11 @@ final class PhoneActions {
                     return .noChange
                 }
                 if trimmed.isEmpty {
+                    // Newer words from elsewhere stay: the person never saw them.
+                    guard WritingBox.isUnchanged(memory, since: session.baseline) else {
+                        if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
+                        return .noChange
+                    }
                     deletedKeys.insert(SyncRecordKey(.memory, memory.id))
                     for revision in memory.revisions {
                         deletedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
@@ -1256,8 +1353,8 @@ final class PhoneActions {
                         memory: memory
                     )
                     context.insert(revision)
-                    session.noteWritten(newText, in: memory.id, over: stored)
-                    session.intermediateRevisionIDs.append(revision.id)
+                    session.unsent.noteWritten(newText, in: memory.id, over: stored)
+                    session.unsent.revisionIDs.append(revision.id)
                     memory.text = newText
                     memory.updatedAt = .now
                     memory.updatedBy = MomentsAccount.localID
@@ -1280,7 +1377,7 @@ final class PhoneActions {
                     sealedUntilBothWritten: pendingSeal
                 )
                 context.insert(created)
-                session.noteWritten(newText, in: created.id, over: nil)
+                session.unsent.noteWritten(newText, in: created.id, over: nil)
                 savedMemory = created
                 savedKeys.insert(SyncRecordKey(.memory, created.id))
             }
@@ -1311,7 +1408,7 @@ final class PhoneActions {
                     memory: memory
                 )
                 context.insert(revision)
-                session.intermediateRevisionIDs.append(revision.id)
+                session.unsent.revisionIDs.append(revision.id)
                 savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
                 session.keptPreviousText = true
             }
@@ -1324,10 +1421,10 @@ final class PhoneActions {
                     memory: memory
                 )
                 context.insert(revision)
-                session.intermediateRevisionIDs.append(revision.id)
+                session.unsent.revisionIDs.append(revision.id)
                 savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
             }
-            session.noteWritten(newText, in: memory.id, over: stored)
+            session.unsent.noteWritten(newText, in: memory.id, over: stored)
             memory.text = newText
             memory.updatedAt = .now
             memory.updatedBy = MomentsAccount.localID
@@ -1345,7 +1442,7 @@ final class PhoneActions {
                 sealedUntilBothWritten: pendingSeal
             )
             context.insert(newMemory)
-            session.noteWritten(newText, in: newMemory.id, over: nil)
+            session.unsent.noteWritten(newText, in: newMemory.id, over: nil)
             savedMemory = newMemory
             savedKeys.insert(SyncRecordKey(.memory, newMemory.id))
         }
@@ -1353,11 +1450,9 @@ final class PhoneActions {
         // The change is in the context either way, so it is the new baseline;
         // on save failure the draft stays in `memoryDrafts` so nothing is lost.
         session.baseline = savedMemory.map(LibraryMemorySnapshot.init(memory:))
-        guard saveNonMediaLocally() else { return .failed }
+        if !clearDraftOnSuccess { session.box.willSave(savedKeys) }
+        guard saveAndReport(savedKeys, deletedKeys) else { return .failed }
         if savedMemory != nil { pendingSealedPhotoIDs.remove(photoID) }
-        if !savedKeys.isEmpty || !deletedKeys.isEmpty {
-            onLocalSave(savedKeys, deletedKeys)
-        }
         if clearDraftOnSuccess { memoryDrafts.removeValue(forKey: photoID) }
         return .saved
     }

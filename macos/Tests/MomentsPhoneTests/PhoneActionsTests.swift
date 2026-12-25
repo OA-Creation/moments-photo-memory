@@ -415,6 +415,7 @@ final class PhoneActionsTests: XCTestCase {
         session.actions.updateDraft("", for: photoID)
         XCTAssertTrue(session.actions.saveDraft(for: photoID))
         XCTAssertEqual(try ownMemory(for: photoID, in: session)?.text, "Harbor walk (Mac v3)", "a pause with an empty box must not delete the memory")
+        XCTAssertEqual(session.actions.memoryText(for: photoID), "", "the box stays empty")
 
         let finishedBeforeC: Int = session.actions.memoryFinishedCount[photoID] ?? 0
         session.actions.updateDraft("Harbor walk (Mac v3)", for: photoID)
