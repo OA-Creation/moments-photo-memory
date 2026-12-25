@@ -247,6 +247,30 @@ final class CloudKitRecordCodingTests: XCTestCase {
         }
     }
 
+    /// Whom words rest on is written in the own zone alone, encrypted, and a
+    /// save that does not know it leaves the server's alone.
+    func testWhomWordsRestOnGoesInTheOwnZoneAlone() throws {
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let mark = SyncValue.string(#"{"on":["acct-one"]}"#), field = SyncSchema.restsOnField
+        for type in [SyncRecordType.memory, .collectionMemory, .place] {
+            var record = fullRecord(type, id: "marked")
+            record.fields[field] = mark
+            let own = try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: record, space: .own, recordName: "n", zoneID: ownZoneID, systemFields: nil, assetFile: { _ in nil }))
+            let isMarked = type != .place
+            XCTAssertEqual(own.encryptedValues[field] as? String, isMarked ? #"{"on":["acct-one"]}"# : nil, "\(type)")
+            XCTAssertNil(own[field])
+            let back = CloudKitRecordCoding.syncRecord(from: own, expectedSpace: .own, storeAsset: { _, _, _ in nil })
+            XCTAssertEqual(back?.fields[field], isMarked ? mark : nil, "\(type)")
+            let shared = try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: record, space: .shared, recordName: "n", zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil }))
+            XCTAssertFalse(shared.allKeys().contains(field))
+            XCTAssertFalse(shared.encryptedValues.allKeys().contains(field))
+            record.fields[field] = nil
+            let without = try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: record, space: .own, recordName: "n", zoneID: ownZoneID, systemFields: nil, assetFile: { _ in nil }))
+            XCTAssertFalse(without.encryptedValues.changedKeys().contains(field), "not named, not even as empty")
+        }
+    }
+
     func testOwnPreviewsSpaceEncryptsMetadataAndKeepsAssetAsCKAsset() throws {
         let previewsZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownPreviewsZoneName, ownerName: CKCurrentUserDefaultName)
         let key = Data(repeating: 0xCD, count: 32)

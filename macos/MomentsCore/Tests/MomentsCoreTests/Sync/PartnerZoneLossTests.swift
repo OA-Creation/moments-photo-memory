@@ -38,6 +38,7 @@ final class PartnerZoneLossTests: XCTestCase {
         // differs between the two runs. (With two such places, a move from one to
         // the other is no move for the partner, so a place the partner chose
         // at the same time would win.)
+        let list = BroughtByOthers()
         var guests = KnownGuests.none, token = 0, isShut = false
         var owner: InMemorySyncDriver?
         var view: PartnerZoneView?
@@ -66,7 +67,7 @@ final class PartnerZoneLossTests: XCTestCase {
         }
         func open() throws {
             let state = try SyncStateStore(folder: folder), seen = PartnerZoneView(
-                library: library, currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount, guests: guests, isOthersTrip: { $0 == "h" })
+                library: library, currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount, guests: guests, isOthersTrip: { $0 == "h" }, brought: list)
             seen.zoneVersion = { state.base(for: $0) }
             view = seen
             owner = InMemorySyncDriver(coordinator: SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, local: withGuest ? seen : library),
@@ -121,11 +122,16 @@ final class PartnerZoneLossTests: XCTestCase {
             func some(_ type: SyncRecordType, _ isWanted: (SyncRecord) -> Bool = { _ in true }) -> SyncRecord? {
                 me.records.values.filter { $0.type == type && $0.id != "guests" && isWanted($0) && !isLeftover($0, in: me.records) }.sorted { $0.key < $1.key }.randomElement(using: &random)
             }
+            // The app notes what this person's words are on as it saves them.
+            func write(_ row: SyncRecord) {
+                me.write(row)
+                if isOwner { list.wrote(row, me: F.ownerAccount, isOthersTrip: { $0 == "h" }, lookup: library.record(for:)) }
+            }
             func edit(_ row: SyncRecord?, _ field: String, _ value: SyncValue) {
                 guard var row else { return }
                 row[field] = value
                 row["updatedAt"] = .date(F.at(clock))
-                me.write(row)
+                write(row)
             }
             func isMine(_ row: SyncRecord) -> Bool { row.string("ownerAccountID") ?? SyncAccountMap.localAlias == SyncAccountMap.localAlias && row.string("authorAccountID") ?? SyncAccountMap.localAlias == SyncAccountMap.localAlias }
             switch Int.random(in: 0..<16, using: &random) {
@@ -134,20 +140,20 @@ final class PartnerZoneLossTests: XCTestCase {
                 // not see it. On the partner's photos the zone decides, so it
                 // is not kept there against theirs.
                 let photo = some(.mediaItem), place = ["pin", "other", "p\(step)"].randomElement(using: &random)!
-                if place == "p\(step)" { me.write(F.place(place, name: "name of \(place)")) }
+                if place == "p\(step)" { write(F.place(place, name: "name of \(place)")) }
                 edit(photo, "placeID", .reference(place == "pin" && !(isOwner && photo.map(isMine) != false) ? "other" : place))
             case 2, 3: edit(some(.mediaItem), "width", .int(step))
             case 4:
                 if let words = some(.memory, isMine) {
-                    me.write(SyncRecord(type: .memoryRevision, id: "v\(step)", fields: [
+                    write(SyncRecord(type: .memoryRevision, id: "v\(step)", fields: [
                         "memoryID": .reference(words.id), "text": words["text"] ?? .string(""), "editedBy": .string(SyncAccountMap.localAlias),
                         "editedAt": .date(F.at(clock)), "baseRevision": .int(1), "reason": .string("edit")]))
                     edit(words, "text", .string("edit \(step)"))
                 }
             case 5, 6:
-                if let photo = some(.mediaItem) { me.write(F.memory("m\(step)", media: photo.id, text: "words \(step)", at: clock)) }
+                if let photo = some(.mediaItem) { write(F.memory("m\(step)", media: photo.id, text: "words \(step)", at: clock)) }
             case 7:
-                if let memory = some(.memory) { me.write(F.comment("c\(step)", memory: memory.id, parent: nil, text: "reply \(step)", at: clock)) }
+                if let memory = some(.memory) { write(F.comment("c\(step)", memory: memory.id, parent: nil, text: "reply \(step)", at: clock)) }
             case 8:
                 // Not a photo at the guest's place: an edit of the partner's may
                 // bring it back, and the zone never had that place.
@@ -159,7 +165,7 @@ final class PartnerZoneLossTests: XCTestCase {
                 if !isOwner, let trip = some(.trip) {
                     var photo = F.media("theirs\(Int.random(in: 0..<3, using: &random))", trip: trip.id, place: "other")
                     photo["updatedAt"] = .date(F.at(clock))
-                    if me.record(for: photo.key) == nil { me.write(photo) }
+                    if me.record(for: photo.key) == nil { write(photo) }
                 }
             case 10:
                 // The app starts, and the ledgers are not read yet.
@@ -197,9 +203,12 @@ final class PartnerZoneLossTests: XCTestCase {
                 // Words about a place under a name of the owner's own, made
                 // from a note that is gone, and about the chapter.
                 if isOwner {
+                    // The note is there while they are written, and gone at once.
+                    write(SyncRecord(type: .photoNote, id: "gone", fields: ["text": .string("note"), "authorAccountID": .string(SyncAccountMap.localAlias), "updatedAt": .date(F.at(clock))]))
+                    defer { library.remove(SyncRecordKey(.photoNote, "gone")) }
                     let about: [String: SyncValue] = ["text": .string("about \(step)"), "authorAccountID": .string(SyncAccountMap.localAlias), "sourceNoteID": .reference("gone"), "updatedAt": .date(F.at(clock))]
-                    me.write(SyncRecord(type: .collectionMemory, id: "day", fields: about.merging(["scopeRaw": .string("trip"), "scopeKey": .string("t"), "createdAt": .date(F.at(1))]) { $1 }))
-                    me.write(SyncRecord(type: .placeNote, id: "pin", fields: about.merging(["placeKey": .string("our place"), "placeName": .string("Our place")]) { $1 }))
+                    write(SyncRecord(type: .collectionMemory, id: "day", fields: about.merging(["scopeRaw": .string("trip"), "scopeKey": .string("t"), "createdAt": .date(F.at(1))]) { $1 }))
+                    write(SyncRecord(type: .placeNote, id: "pin", fields: about.merging(["placeKey": .string("our place"), "placeName": .string("Our place")]) { $1 }))
                 } else {
                     // The partner takes a place off a photo of theirs. On the
                     // owner's a place that was held back stays, so there the runs part.

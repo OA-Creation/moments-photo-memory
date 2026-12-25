@@ -53,9 +53,12 @@ public final class GuestZoneView: SharedZoneView {
             guard record.type == .place, zone == nil else { return zone }
         }
         if !mayLieHere(record) || isOnPrivateCopy(record) { return nil }
-        guard isOnlyOurs(record) else { return zone }
+        guard isOnlyOurs(record), !isOnAbsentOwnCopy(record) else { return zone }
         // An answer to words nobody knows any more goes nowhere new.
         if zone == nil, Self.restsOn(record).contains(where: { $0.type == record.type && here($0) == nil }) { return nil }
+        // A place only the other's photos are at is in no own zone, so this
+        // person's devices may each have named it: the last name stays.
+        if record.type == .place, let zone, let held = zone.stamp, let mine = record.stamp, held > mine { return zone }
         return cleaned(record)
     }
 
@@ -126,7 +129,7 @@ public final class GuestZoneView: SharedZoneView {
         guard record.type != .mediaItem, let photo = photo(of: record, here), isMe(photo.maker),
               let zones = zone(photo.key), !isMe(zones.maker),
               // Their tag on it says nothing about whose copy it was put on.
-              [.mediaTag, .userGroupItem].contains(record.type) || people(behind: record).isEmpty else { return false }
+              [.mediaTag, .userGroupItem].contains(record.type) || everybody(behind: record).isEmpty else { return false }
         guard let trip = photo.string("tripID") else { return true }
         return sharedTrips.map { !$0.contains(trip) } ?? (zone(SyncRecordKey(.trip, trip)) == nil)
     }
@@ -136,6 +139,13 @@ public final class GuestZoneView: SharedZoneView {
     public override func isWithdrawn(_ key: SyncRecordKey) -> Bool {
         guard zone(key) != nil, let mine = library.record(for: key), maker(of: mine) == .me else { return false }
         return isOnPrivateCopy(mine)
+    }
+
+    /// A host's zone holds what this person wrote on their own photo there.
+    /// The photo may be on its way here, or deleted on this device alone.
+    public override func isOnMissingPhoto(_ held: SyncRecord) -> Bool {
+        guard side == .guest, held.type != .mediaItem, held.anchorKeys(includingTrip: false).contains(where: { [.mediaItem, .memory, .comment, .photoNote].contains($0.type) }) else { return false }
+        return photo(of: held) { self.library.record(for: $0) ?? ($0.type == .mediaItem ? nil : self.zone($0)) } == nil
     }
 
     /// What a record is about. The chapter it is in or points at is not that.
@@ -178,12 +188,12 @@ public final class GuestZoneView: SharedZoneView {
         // not this person's.
         let incoming = naming(otherAccountID, in: incoming)
         if isSecondCopy(incoming) { return true }
-        noteWhoseCopy(incoming)
         // Not taken, the zone's version is known all the same: what is deleted
         // or withdrawn here has to leave the zone, also while it is held back.
         guard isTaken(incoming) else { return library.record(for: incoming.key) != nil }
         // Before the library has it. Whatever else has the photo here, in this
         // zone the words are on this person's or the other's.
+        noteArrival(incoming)
         if comesThroughHere(incoming) { brought.note([incoming.key], by: otherAccountID) }
         return library.applyCheckingPresence(incoming)
     }
@@ -196,7 +206,11 @@ public final class GuestZoneView: SharedZoneView {
             // The preview's file stays when its row is gone; the app removes it.
             return key.type == .previewAsset ? library.applyDeletion(key) : []
         }
+        // This person's words on nothing but their own come and go with the own zone.
+        if WordMark.isMarked(key.type), maker(of: mine) == .me, everybody(behind: mine).isEmpty { return [] }
         guard !staysWithAnotherCopy(mine), comesThroughHere(mine) else { return [] }
+        // One person can be this one's host and guest: it stays while their other zone has it.
+        if mine.type != .mediaItem, brought.isInOtherZone(of: otherAccountID, key, than: self) { return [] }
         let gone = library.applyDeletion(key)
         // Also this person's words that went along: others may rest on them.
         brought.note(gone, by: otherAccountID)
@@ -211,7 +225,7 @@ public final class GuestZoneView: SharedZoneView {
         // An edit of this person's words by the other is not theirs to make.
         if maker == .me, !isMe(incoming.editor) { return false }
         if let existing = library.record(for: incoming.key) {
-            return self.maker(of: existing) == maker && comesThroughHere(existing) && (maker == .other || isOnlyOurs(existing))
+            return self.maker(of: existing) == maker && comesThroughHere(existing) && (maker == .other || isOnlyOurs(existing) && !isOnPrivateCopy(existing) && !isOnAbsentOwnCopy(existing))
         }
         // A version kept from a conflict is new and replaces nothing. A tag of
         // one's own may be used only on the other person's photo.

@@ -345,17 +345,19 @@ final class SharedPeopleCaseTests: XCTestCase {
 
     /// A device begun anew gets words from `moments-shared` whose photo the
     /// partner took back since. The next person to bring that file does not
-    /// get them; with this person's own copy they are what they always were.
-    func testWordsWithoutTheirPhotoWaitForMyOwnCopy() throws {
-        for isMine in [false, true] {
+    /// get them. Nor does it go by this person's own copy, until the own zone
+    /// says that they were written on it.
+    func testWordsWithoutTheirPhotoWaitForTheirMark() throws {
+        for (isMine, isMarked) in [(false, false), (true, false), (true, true)] {
             let library = InMemorySyncLocalStore([F.trip("t")]), list = BroughtByOthers()
             let x = try Zone(library, list, guests: known, guest: guest), partner = try Zone(library, list, guests: known)
             partner.save(by(F.ownerAccount, F.memory("m", media: "f", text: "mine", at: 1)))
             partner.pass()
             if isMine { library.write(F.media("f", trip: "t")) } else { x.save(by(guest, F.media("f", trip: "t"))) }
+            if isMarked { list.arrived(F.memory("m", media: "f", text: "mine", at: 1), mark: #"{"on":[]}"#, fromOwnZone: true) }
             for _ in 0..<2 { x.pass() }
             XCTAssertNotNil(library.record(for: SyncRecordKey(.memory, "m")))
-            XCTAssertEqual(x.server.records(of: .memory).count, isMine ? 1 : 0)
+            XCTAssertEqual(x.server.records(of: .memory).count, isMarked ? 1 : 0)
         }
     }
 
@@ -365,9 +367,11 @@ final class SharedPeopleCaseTests: XCTestCase {
         let note = SyncRecord(type: .photoNote, id: "note", fields: ["mediaID": .reference("p"), "text": .string("n"), "authorAccountID": me, "createdAt": .date(F.at(1)), "updatedAt": .date(F.at(1))])
         let words = SyncRecord(type: .collectionMemory, id: "w", fields: ["scopeRaw": .string("trip"), "scopeKey": .string("t"), "text": .string("a good day"),
             "authorAccountID": me, "createdAt": .date(F.at(1)), "sourceNoteID": .reference("note"), "updatedAt": .date(F.at(1))])
-        let library = InMemorySyncLocalStore([F.trip("t"), note, words])
         for person in [nil, guest] {
-            let zone = try Zone(library, BroughtByOthers(), guests: known, guest: person)
+            let library = InMemorySyncLocalStore([F.trip("t"), F.media("p", trip: "private"), note, words]), list = BroughtByOthers()
+            _ = list.look(Array(library.records.values), me: F.ownerAccount)
+            library.remove(SyncRecordKey(.mediaItem, "p"))
+            let zone = try Zone(library, list, guests: known, guest: person)
             for _ in 0..<2 { zone.pass() }
             XCTAssertEqual(zone.server.records(of: .collectionMemory).count, 1, person ?? "the partner")
         }

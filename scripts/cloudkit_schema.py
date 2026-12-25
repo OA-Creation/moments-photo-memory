@@ -5,7 +5,8 @@ Two files:
 
 - macos/Config/CloudKitSchema.ckdb: the schema the code needs, generated
   from SyncSchema.swift (every library record type, the "mid" and "fmt"
-  fields every record carries, and the device list's record type).
+  fields every record carries, "restsOn" where the own zone has it, and
+  the device list's record type).
 - macos/Config/CloudKitSchema.deployed.ckdb: what the container's
   Production environment holds now. It changes only when the owner has
   agreed to a deploy and it is done (--mark-deployed).
@@ -36,6 +37,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SWIFT = ROOT / "macos/MomentsCore/Sources/MomentsCore/Sync/SyncSchema.swift"
 OWN_SCOPE = ROOT / "macos/MomentsCore/Sources/MomentsCore/Sync/OwnZoneScope.swift"
+WORD_MARK = ROOT / "macos/MomentsCore/Sources/MomentsCore/Sync/WordMark.swift"
 OWN_WIRE = ROOT / "macos/MomentsCore/Sources/MomentsCore/Sync/OwnZoneWire.swift"
 CKDB = ROOT / "macos/Config/CloudKitSchema.ckdb"
 DEPLOYED = ROOT / "macos/Config/CloudKitSchema.deployed.ckdb"
@@ -83,6 +85,13 @@ def record_spaces(scope_swift: str) -> dict[str, set[str]]:
     return spaces
 
 
+def marked_types(mark_swift: str) -> set[str]:
+    """The cases for which `WordMark.isMarked` in WordMark.swift is true."""
+    block = found(r'static func isMarked\(_ type: SyncRecordType\) -> Bool \{\s*switch type \{(.*?): return true',
+                  mark_swift, "WordMark.isMarked", re.S)
+    return set(re.findall(r'\.(\w+)', block))
+
+
 def own_prefix(wire_swift: str) -> str:
     return found(r'public static let ownPrefix = "(\w+)"', wire_swift, "SyncWireNames.ownPrefix")
 
@@ -99,6 +108,8 @@ def record_types(swift: str, scope_swift: str | None = None, wire_swift: str | N
     names = dict(re.findall(r'case (\w+) = "(\w+)"', swift))
     id_field = constant(swift, "idField")
     format_field = constant(swift, "formatField")
+    rests_on_field = constant(swift, "restsOnField")
+    marked = marked_types(WORD_MARK.read_text())
     prefix = own_prefix(wire_swift)
     spaces = record_spaces(scope_swift)
 
@@ -131,6 +142,9 @@ def record_types(swift: str, scope_swift: str | None = None, wire_swift: str | N
                 (id_field, encrypted_kind("STRING")),
                 (format_field, encrypted_kind("INT64")),
             ]
+            # Whom a person's own words rest on, never in a shared zone.
+            if "own" in spaces[case] and case in marked:
+                types[prefix + names[case]].append((rests_on_field, encrypted_kind("STRING")))
     return types
 
 

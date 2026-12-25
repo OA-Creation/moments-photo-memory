@@ -66,7 +66,7 @@ final class BroughtByOthersTests: XCTestCase {
         let list = BroughtByOthers(file: file)
         XCTAssertTrue(list.isReadable)
         note(list, "two")
-        for id in ["one"] { XCTAssertTrue(isListed(SyncRecordKey(.comment, id)), id) }
+        for id in ["one", "two"] { XCTAssertTrue(isListed(SyncRecordKey(.comment, id)), id) }
         let whole = try Data(contentsOf: file)
         try FileManager.default.removeItem(at: file)
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
@@ -129,8 +129,8 @@ final class BroughtByOthersTests: XCTestCase {
         let answer = SyncRecordKey(.comment, "answer")
         XCTAssertNil(partnerView(library, BroughtByOthers(file: file)).record(for: answer))
         XCTAssertNil(guestView(library, BroughtByOthers(file: file), other: "acct-other").record(for: answer))
-        // Given up: a device that never knew the guest's thing sends the person's own words about it.
-        XCTAssertNotNil(partnerView(library, BroughtByOthers()).record(for: answer))
+        // Nor does a device that never knew the guest's thing send the person's own words about it.
+        XCTAssertNil(partnerView(library, BroughtByOthers()).record(for: answer))
     }
 
     /// Two guests: what one brought and took back stays out of the other's

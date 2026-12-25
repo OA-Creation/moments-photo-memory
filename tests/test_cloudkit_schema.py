@@ -67,6 +67,14 @@ class CloudKitSchemaTests(unittest.TestCase):
                 else:
                     self.assertTrue(kind.startswith("ENCRYPTED "), f"{name}.{field} was {kind}")
 
+    def test_whom_words_rest_on_is_in_the_own_zone_alone(self):
+        types = MODULE.record_types(MODULE.SWIFT.read_text())
+        having = {name for name, fields in types.items() if "restsOn" in dict(fields)}
+        self.assertEqual(having, {"Own" + name for name in (
+            "Memory", "MemoryRevision", "MediaTag", "Favorite", "PlaceOverride", "UserGroupItem", "PhotoNote", "PlaceNote",
+            "CollectionMemory", "Comment", "MemoryStamp", "TimeCapsule", "VoiceMemory")})
+        self.assertTrue(all(dict(types[name])["restsOn"] == "ENCRYPTED STRING" for name in having))
+
     def test_own_only_record_type_never_emits_plaintext_shared_type(self):
         real_types = MODULE.parse(MODULE.CKDB.read_text())
         for own_only in ("Person", "PeopleGroup", "KnownPlaceBook", "FaceObservation"):

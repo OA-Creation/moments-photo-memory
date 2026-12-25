@@ -35,6 +35,18 @@ public protocol SyncLocalStore: AnyObject {
     /// it is on a photo of the other person's that stays there.
     func isWithdrawn(_ key: SyncRecordKey) -> Bool
 
+    /// What the library has, also where a zone may not see it.
+    func stored(_ key: SyncRecordKey) -> SyncRecord?
+
+    /// Whether words here that changed later than the zone's first copy of
+    /// them are an edit of it.
+    var keepsLaterWords: Bool { get }
+
+    /// Whether what the zone has is on a photo that is not here. That is no
+    /// reason to take it out of somebody else's zone: only a photo that is
+    /// here says that it is not shared there.
+    func isOnMissingPhoto(_ held: SyncRecord) -> Bool
+
     /// Whether the library has it, also where a zone may not see it.
     func isHere(_ key: SyncRecordKey) -> Bool
 
@@ -64,6 +76,9 @@ public extension SyncLocalStore {
     func zoneDidChange() {}
     func shown(_ row: SyncRecord) -> SyncRecord? { row }
     func isWithdrawn(_ key: SyncRecordKey) -> Bool { false }
+    var keepsLaterWords: Bool { false }
+    func stored(_ key: SyncRecordKey) -> SyncRecord? { record(for: key) }
+    func isOnMissingPhoto(_ held: SyncRecord) -> Bool { false }
     func isHere(_ key: SyncRecordKey) -> Bool { record(for: key) != nil }
     func settlesCopies(of key: SyncRecordKey) -> Bool { false }
     func runs(on state: SyncStateStore) {}
@@ -187,6 +202,19 @@ public final class SyncCoordinator {
     /// (``keepsPrivatePlace(_:against:)``, ``waitsForOwnZone(_:deleting:)``). Nil
     /// without one: the shared zone is then all there is to go by.
     public var ownZone: OwnZoneView?
+    /// For the own zone: whom this person's words rest on (``WordMark``). It
+    /// goes with them there, and is noted as they come.
+    public var marks: BroughtByOthers?
+    /// Whether the transport has to read the whole own zone once, apart from
+    /// its token, and hand each record to ``noteMark(_:)``. A read that stops
+    /// partway begins again. ``wholeOwnZoneWasRead()`` ends it.
+    public var needsMarks: Bool { space == .own && marks?.isOwnZoneRead == false }
+    public func noteMark(_ serverRecord: SyncRecord) {
+        guard space == .own, let marks, serverRecord.type.spaces.contains(space), formats?.admits(serverRecord) ?? true else { return }
+        marks.arrived(accounts.fromWire(decodeID(serverRecord)), mark: serverRecord.string(SyncSchema.restsOnField), fromOwnZone: true)
+    }
+    public func wholeOwnZoneWasRead() { if space == .own { marks?.ownZoneWasRead() } }
+
     /// Whether the transport has yet to read the own zone in its current pass.
     /// Until it has, no save of this person's photos, or of what hangs off
     /// them, goes into the shared zone. Removals do not wait for this.
@@ -614,6 +642,8 @@ public final class SyncCoordinator {
         pendingDirty = true
         pendingMustFlushImmediately = true
     }
+
+    private func owesMark(_ record: SyncRecord) -> Bool { space == .own && marks?.isOwed(record) == true }
 
     private func enqueuePendingDelete(_ key: SyncRecordKey) {
         pending.enqueueDelete(key)
@@ -1411,12 +1441,12 @@ public final class SyncCoordinator {
         // Words before the photo they are on.
         for key in heldBackKeys.sorted(by: { $0.type.uploadRank > $1.type.uploadRank }) where !isIgnored(key) && (otherZonesHold?(key) != true || local.settlesCopies(of: key)) {
             // What was saved when the words were held (``holdUntilRead(_:_:)``).
-            let rescued = unsyncedAuthoredTextRevisions(for: key, base: nil).compactMap { local.record(for: $0.key) }
+            let rescued = unsyncedAuthoredTextRevisions(for: key, base: nil, isHeld: true).compactMap { local.stored($0.key) }
             guard let left = local.settle(key) else { continue }
             heldBackKeys.remove(key)
             heldBackDirty = true
             noteTakenOutByTheZone(left.subtracting(rescued.map(\.key)))
-            for revision in rescued where local.record(for: revision.key) == nil { local.apply(revision) }
+            for revision in rescued where local.stored(revision.key) == nil { local.apply(revision) }
         }
     }
 
@@ -2036,11 +2066,11 @@ public final class SyncCoordinator {
             guard pending.pending(record.key) == nil, !setAsideKeys.contains(record.key) else { continue }
             if scaleEnabled {
                 if let baseDigest = state.baseComparableDigest(for: record.key),
-                   baseDigest == Self.comparableDigest(record) {
+                   baseDigest == Self.comparableDigest(record), !owesMark(record) {
                     continue
                 }
             } else if let base = state.base(for: record.key),
-                      Self.comparable(record).digest == Self.comparable(base).digest {
+                      Self.comparable(record).digest == Self.comparable(base).digest, !owesMark(record) {
                 continue
             }
             // Keep the resolved row for membership. Only the current author
@@ -2426,6 +2456,8 @@ public final class SyncCoordinator {
                 guard let base = state.base(for: key), accounts.canEdit(base) else { continue }
                 if local.isWithdrawn(key) {
                     // Goes, though it is on a photo of the other person's there.
+                } else if local.isOnMissingPhoto(base) {
+                    continue
                 } else if hangsOffOwnPhoto(base) {
                     if onlyItsTripIsMissingHere(base) { continue }
                 } else {
@@ -3245,6 +3277,7 @@ public final class SyncCoordinator {
                 var named = wire
                 named.fields[SyncSchema.idField] = .string(wire.id)
                 if let format { named = SyncFormat.stamped(named, format: format) }
+                if space == .own, let mark = marks?.wire(for: record) { named.fields[SyncSchema.restsOnField] = .string(mark) }
                 let entry = state.baseEntry(for: change.key)
                 if isPhoneMode, markInFlight { sending.append((change, record)) }
                 batch.append(.save(
@@ -3385,6 +3418,7 @@ public final class SyncCoordinator {
         // Re-selection alone cannot retire the old version. Only a newer
         // send establishes fresh system fields, even for identical content.
         let accepted = accounts.fromWire(decodeID(serverRecord))
+        if space == .own { marks?.wasSent(accepted.key, mark: serverRecord.string(SyncSchema.restsOnField)) }
         _ = settleWithdrawnDelete(change.key)
         if accepted.key == change.key { removedWrites[change.key] = nil }
         if firstSaves[change.key]?.sequence == change.sequence { firstSaves.removeValue(forKey: change.key) }
@@ -3458,6 +3492,7 @@ public final class SyncCoordinator {
         // The server's copy is in a format this build cannot read: nothing
         // is merged, and the change stays queued for the updated build.
         if let formats, !formats.admits(serverRecord) { return nil }
+        noteMark(serverRecord)
         if savesInFlight[change.key]?.sequence == change.sequence {
             savesInFlight.removeValue(forKey: change.key)
         }
@@ -3730,6 +3765,7 @@ public final class SyncCoordinator {
         // A format this build cannot read is never applied; the registry
         // remembers it, and the updated build fetches it again.
         if let formats, !formats.admits(serverRecord) { return nil }
+        noteMark(serverRecord)
         let server = accounts.fromWire(decodeID(serverRecord))
         let key = server.key
         // After a restore nothing says what the zone had: what it has now does.
@@ -3895,7 +3931,9 @@ public final class SyncCoordinator {
         // phone's rule holds them back), so a zone's first copy of them can
         // be older than what is here. Where a photo is, the own zone says:
         // what is here may be the shared zone's copy from before a move.
-        if isPhoneMode, !(space == .own && key.type == .mediaItem), base == nil, !catchingUp, localEdit == nil, pending.pending(key) == nil,
+        // Beside guests' zones too: words on a guest's photo are not in the
+        // own zone until this person has that photo themselves.
+        if isPhoneMode || (marks != nil || local.keepsLaterWords) && key.type.spec.fields.contains(where: \.isAuthoredText), !(space == .own && key.type == .mediaItem), base == nil, !catchingUp, localEdit == nil, pending.pending(key) == nil,
            let mine = local.record(for: key), accounts.canEdit(mine), Self.changedLater(mine, than: server) {
             localEdit = mine
         }
@@ -4039,8 +4077,8 @@ public final class SyncCoordinator {
     /// `PlaceNote`, `PhotoNote`, `Comment`) that differs from the last synced
     /// server version so a colliding remote deletion never silently destroys
     /// newly written text.
-    private func unsyncedAuthoredTextRevisions(for key: SyncRecordKey, base: SyncRecord?) -> [SyncRecord] {
-        guard let mine = local.record(for: key), accounts.canEdit(mine) else { return [] }
+    private func unsyncedAuthoredTextRevisions(for key: SyncRecordKey, base: SyncRecord?, isHeld: Bool = false) -> [SyncRecord] {
+        guard let mine = isHeld ? local.stored(key) : local.record(for: key), accounts.canEdit(mine) else { return [] }
         var revisions: [SyncRecord] = []
         for field in mine.type.spec.fields where field.isAuthoredText {
             guard let text = mine.fields[field.name]?.stringValue,
