@@ -21,7 +21,8 @@ public struct InvitationLinkPlan: Equatable, Sendable {
     }
 
     public var link: Link
-    /// Other participants who have not joined, to take out of the share.
+    /// Everyone else who is not in, to take out of the share: invited and
+    /// not joined, or joined and left, whose old link might work again.
     public var ended: [String]
 
     /// One participant of the share, as CloudKit reports it.
@@ -45,16 +46,16 @@ public struct InvitationLinkPlan: Equatable, Sendable {
 
     public init(for participants: [Participant]) {
         let guests = participants.filter { !$0.isOwner }
-        let waiting = guests.filter(\.isWaiting)
+        let out = guests.filter { !$0.hasAccepted }
         if guests.contains(where: \.hasAccepted) {
             link = .share
-            ended = waiting.map(\.id)
-        } else if let sent = waiting.first(where: \.hasOneTimeLink) {
+            ended = out.map(\.id)
+        } else if let sent = out.first(where: { $0.isWaiting && $0.hasOneTimeLink }) {
             link = .sentBefore(participantID: sent.id)
-            ended = waiting.map(\.id).filter { $0 != sent.id }
+            ended = out.map(\.id).filter { $0 != sent.id }
         } else {
             link = .new
-            ended = waiting.map(\.id)
+            ended = out.map(\.id)
         }
     }
 }

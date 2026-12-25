@@ -47,6 +47,7 @@ class FakeCloud:
         self.invited = None
         self.one_time = None  # the one-time link handed out
         self.links = 0
+        self.claimed = False  # someone joined with it
         self.accepted = False
         self.zone = False
         self.now = 0.0        # moved on by the sleeps of a test that asks
@@ -339,7 +340,8 @@ class FakeApp(threading.Thread):
         if op in ('plainLink', 'inviteByLink'):
             with c.lock:
                 c.zone = True
-                if op == 'inviteByLink' and (c.one_time is None or 'new-link-each-time' in self.faults):
+                if op == 'inviteByLink' and (c.one_time is None or c.claimed or 'new-link-each-time' in self.faults):
+                    c.claimed = False
                     c.links += 1
                     if 'keeps-old-invitation' not in self.faults:
                         c.invited = None
@@ -357,7 +359,7 @@ class FakeApp(threading.Thread):
             with c.lock:
                 if args['url'] != c.one_time and 'any-link-opens' not in self.faults:
                     raise RuntimeError(self.NOT_INVITED)
-                c.accepted = True
+                c.accepted = c.claimed = True
             self.phase = 'sharedPartner'
             return self.status()
         if op == 'accept':
@@ -811,7 +813,7 @@ class ScenarioTests(unittest.TestCase):
     def test_the_invitation_link_flow_passes(self):
         report = self.invite_link_scenario(*self.start()).run()
         self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
-        self.assertEqual(len(report.steps), 11)
+        self.assertEqual(len(report.steps), 12)
 
     def test_the_invitation_link_flow_catches_faults(self):
         for faults, step_name, expected in (
@@ -829,6 +831,14 @@ class ScenarioTests(unittest.TestCase):
                 step = next(s for s in report.steps if s.status == 'failed')
                 self.assertEqual(step.name, step_name)
                 self.assertIn(expected, step.detail)
+
+    def test_a_link_icloud_does_not_know_yet_is_opened_again(self):
+        owner, partner = self.start()
+        early = '<CKError 0x1: "Participant May Need Verification" (33/8013)>'
+        # The first two answers are for the plain link, which stays refused.
+        self.apps[1].fail_next['accept'] = [early] * 2
+        report = self.invite_link_scenario(owner, partner).run()
+        self.assertTrue(report.passed, [(s.name, s.detail) for s in report.steps])
 
     def test_a_lost_connection_or_an_app_not_ready_is_not_taken_for_a_refused_link(self):
         for errors, expected in (([self.LOST] * 3, 'Network Failure'), (['Sharing is not ready yet.'], 'not ready')):

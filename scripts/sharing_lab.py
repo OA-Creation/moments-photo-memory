@@ -1382,10 +1382,25 @@ class InviteLinkScenario(Scenario):
             ("accept", "Partner opens it, never named by the owner / 没填过账号的对方打开并加入", self.step_accept),
             ("joined", "Owner sees the partner joined / 看到「已加入」", self.step_joined),
             ("arrived", "Shared trip arrives with previews / 共享旅程和预览图到达", self.step_arrived),
+            ("left", "She leaves: a new link works, the old one no longer / 对方退出后：新链接能用，旧链接失效",
+             self.step_left),
             ("removed", "Owner stops sharing: she is out and the link is dead / 停止共享后，对方被移出，链接失效",
              self.step_removed),
             ("new-link", "Sharing again gives a new link that works / 重新共享得到能用的新链接", self.step_new_link),
         ]
+
+    def send_retrying(self, device: Device, op: str, **args: str) -> dict:
+        """Also opens a link again when iCloud says 33, "may need
+        verification": for a while after inviting it says so of a good link
+        too, so only a 33 that stays is a refusal."""
+        for _ in range(4):
+            try:
+                return super().send_retrying(device, op, **args)
+            except LabError as error:
+                if op != "accept" or not re.search(r'<CKError [^:>]*: "[^"]*" \(33/', str(error)):
+                    raise
+                self.sleep(5)
+        return super().send_retrying(device, op, **args)
 
     def refused(self, link: str, what: str) -> str:
         """Opens `link` on the partner's Mac, which iCloud must refuse. Any
@@ -1432,6 +1447,20 @@ class InviteLinkScenario(Scenario):
             raise LabError(f"owner: opening his own link went from phase {before} to {result.get('phase')} "
                            f"(shared trips {result.get('sharedTrips')})")
         return f"stayed {before}"
+
+    def step_left(self) -> str:
+        old = self.url
+        assert old
+        self.send_retrying(self.partner, "leave")
+        self.wait_phase(self.partner, {"notShared"})
+        self.wait_phase(self.owner, {"invited"}, sync_both=True)
+        self.url = self.make_link()
+        if self.url == old:
+            raise LabError("owner: the link she had used was handed out again")
+        detail = self.refused(old, "the link she had used before leaving")
+        self.step_accept()
+        self.step_joined()
+        return f"old link refused: {detail}"
 
     def step_removed(self) -> str:
         assert self.url

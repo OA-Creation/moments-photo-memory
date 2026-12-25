@@ -311,8 +311,9 @@ there, try two accounts in one region before reading it as a bug in Moments.
    Making the link again gives the same one, so an earlier message keeps working.
 3. The owner opens his own link first: he stays the owner, nothing changes, and the link is not used up.
 4. She opens it and joins, he sees it, and the shared trip arrives.
-5. He stops sharing: she is out, and the link is refused.
-6. Sharing again gives a different link, which works.
+5. She leaves, and he makes a new link: it works, and the one she had used is refused.
+6. He stops sharing: she is out, and the link is refused.
+7. Sharing again gives a different link, which works.
 
 The link needs the entitlement `com.apple.developer.icloud-extended-share-access` with `InProcessOneTimeLinks` in the build.
 A third account opening a link already used is not run (the lab has two accounts), nor is opening it from a chat app.

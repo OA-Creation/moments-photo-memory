@@ -41,8 +41,10 @@ final class InvitationLinkPlanTests: XCTestCase {
         check([owner, byLink, joined, byAddress], link: .share, ended: ["guest", "by-email"])
     }
 
-    func testSomeoneWhoLeftNeitherCountsNorIsTouched() {
+    func testSomeoneWhoLeftCannotComeBackByTheOldLink() {
         let left = Participant(id: "left", isOwner: false, hasAccepted: false, isWaiting: false, hasOneTimeLink: true)
-        check([owner, left], link: .new, ended: [])
+        check([owner, left], link: .new, ended: ["left"])
+        check([owner, left, byLink], link: .sentBefore(participantID: "guest"), ended: ["left"])
+        check([owner, left, joined], link: .share, ended: ["left"])
     }
 }
