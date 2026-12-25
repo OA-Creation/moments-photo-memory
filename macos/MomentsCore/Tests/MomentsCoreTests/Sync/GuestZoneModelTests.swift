@@ -42,7 +42,7 @@ final class GuestZoneModelTests: XCTestCase {
     }
 
     func testNoZoneEverHoldsAnythingOfAThirdPerson() throws {
-        for seed in 1...12 { try run(seed: UInt64(seed)) }
+        for seed in 1...16 { try run(seed: UInt64(seed)) }
         XCTAssertGreaterThan(arrived, 40, "the runs share next to nothing")
     }
 
