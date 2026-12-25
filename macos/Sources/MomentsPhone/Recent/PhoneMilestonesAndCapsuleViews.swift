@@ -19,8 +19,6 @@ struct PhonePlannedMilestoneReminder: Equatable, Hashable, Sendable {
 
 protocol PhoneMilestoneNotificationScheduling: Sendable {
     func requestAuthorization() async -> Bool
-    /// Whether iOS lets Moments send notifications now; never asks.
-    func isAuthorized() async -> Bool
     func clearMilestoneReminders(prefix: String) async
     func scheduleMilestoneReminders(_ reminders: [PhonePlannedMilestoneReminder], prefix: String, body: String) async
 }
@@ -34,13 +32,7 @@ struct PhoneSystemMilestoneNotificationScheduler: PhoneMilestoneNotificationSche
         false
         #endif
     }
-    /// UI tests: iOS answers as if notifications had been refused.
-    private var isRefusedInTest: Bool { ProcessInfo.processInfo.arguments.contains("-MomentsPhoneUITestNotificationsRefused") }
-    func isAuthorized() async -> Bool {
-        guard !isTestEnv else { return !isRefusedInTest }
-        return await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .authorized
-    }
-    func requestAuthorization() async -> Bool { isTestEnv ? !isRefusedInTest : ((try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false) }
+    func requestAuthorization() async -> Bool { isTestEnv ? true : ((try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false) }
     func clearMilestoneReminders(prefix: String) async {
         guard !isTestEnv else { return }
         let center = UNUserNotificationCenter.current()
@@ -430,9 +422,6 @@ struct PhoneImportantDaysSheet: View {
     @Environment(\.dismiss) private var dismiss; @Environment(\.locale) private var locale; @Environment(\.calendar) private var calendar
     @State private var editingStart = false; @State private var startDateDraft = Date.now; @State private var showingAddForm = false
     @State private var newTitle = ""; @State private var newKind: MilestoneDate.Kind = .anniversary; @State private var newDate = Date.now
-    @Environment(\.scenePhase) private var scenePhase; @Environment(\.openURL) private var openURL
-    /// The switch was turned on, but iOS does not let Moments send notifications.
-    @State private var remindersRefused = false
     @State private var newRepeatsYearly = true; @State private var newNote = ""; @State private var remindersEnabled = PhoneCoupleRitualsStore.remindersEnabled()
 
     private var togetherStart: PhoneMilestoneItem? { PhoneCoupleRitualsStore.togetherStart(in: milestones) }
@@ -552,47 +541,20 @@ struct PhoneImportantDaysSheet: View {
     private var remindersSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Quiet reminders", tableName: "Recent").font(.footnote.weight(.medium)).foregroundStyle(Paper.muted)
-            VStack(alignment: .leading, spacing: 10) {
-                reminderSwitch
-                if remindersRefused { remindersRefusedLine }
-            }.padding(.horizontal, 16).padding(.vertical, 12).phoneGroup()
-        }.onChange(of: scenePhase) { _, phase in
-            // Back from Settings with notifications allowed: finish what the switch was turned on for.
-            guard phase == .active, remindersRefused else { return }
-            Task { @MainActor in
-                if await PhoneSystemMilestoneNotificationScheduler.shared.isAuthorized() { remindersEnabled = true }
-            }
-        }
-    }
-
-    private var remindersRefusedLine: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            PaperStatus(.problem, String(localized: "Notifications are off for Moments.", table: "Recent")).font(.footnote)
-                .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("milestones.reminder.refused")
-            PhoneActionButton("Allow in Settings", kind: .plain, size: .small) {
-                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
-            }.accessibilityIdentifier("milestones.reminder.openSettings")
-        }
-    }
-
-    private var reminderSwitch: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Gentle reminder the day before", tableName: "Recent").font(.body).foregroundStyle(Paper.ink)
-                Text("Off by default · Stays on this iPhone only", tableName: "Recent").font(.caption).foregroundStyle(Paper.muted)
-            }
-            Spacer(minLength: 8)
-            Toggle("", isOn: $remindersEnabled).labelsHidden().accessibilityLabel(String(localized: "Gentle reminder the day before", table: "Recent")).accessibilityIdentifier("milestones.reminder.toggle")
-                .onChange(of: remindersEnabled) { _, next in
-                    Task { @MainActor in
-                        let eff = await PhoneCoupleRitualsStore.applyRemindersToggle(next, milestones: store.loadMilestones(), calendar: calendar)
-                        if next {
-                            remindersRefused = !eff
-                            if !eff { AccessibilityNotification.Announcement(String(localized: "Notifications are off for Moments.", table: "Recent")).post() }
-                        }
-                        if remindersEnabled != eff { remindersEnabled = eff }
-                    }
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Gentle reminder the day before", tableName: "Recent").font(.body).foregroundStyle(Paper.ink)
+                    Text("Off by default · Stays on this iPhone only", tableName: "Recent").font(.caption).foregroundStyle(Paper.muted)
                 }
+                Spacer(minLength: 8)
+                Toggle("", isOn: $remindersEnabled).labelsHidden().accessibilityLabel(String(localized: "Gentle reminder the day before", table: "Recent")).accessibilityIdentifier("milestones.reminder.toggle")
+                    .onChange(of: remindersEnabled) { _, next in
+                        Task { @MainActor in
+                            let eff = await PhoneCoupleRitualsStore.applyRemindersToggle(next, milestones: store.loadMilestones(), calendar: calendar)
+                            if remindersEnabled != eff { remindersEnabled = eff }
+                        }
+                    }
+            }.padding(.horizontal, 16).padding(.vertical, 12).phoneGroup()
         }
     }
 }
