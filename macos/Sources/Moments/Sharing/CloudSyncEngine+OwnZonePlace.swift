@@ -20,7 +20,7 @@ extension CloudSyncEngine.ZoneSlot {
     /// its token. After an incremental read that began with drops another
     /// read had left unsettled: its token may lie past the rest of them.
     var readsTheWholeZone: Bool {
-        listsForDrops || (formats.map { $0.needsDeviceList || $0.needsRefetch } ?? false)
+        (listsForDrops && coordinator.hasUnsettledDrops) || (formats.map { $0.needsDeviceList || $0.needsRefetch } ?? false)
     }
 
     /// Whether a listing that lacks `missing` known records is not trusted to
