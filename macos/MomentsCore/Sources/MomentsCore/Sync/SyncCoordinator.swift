@@ -1001,6 +1001,9 @@ public final class SyncCoordinator {
             }
             interruptedLandings.remove(key)
             setTheirCopy(copy, for: key)
+            // It waited as a private photo: sent now, it would only bring
+            // theirs back where this person deleted the file by hand.
+            deferred.remove(key)
             if copy.isGone {
                 // Taken out since: the picture goes with it, and this person's
                 // words stay, as when it had been theirs here all along.

@@ -567,6 +567,7 @@ final class ReshareOwnWordsTests: XCTestCase {
             XCTAssertNil(mine[1].local.record(for: SyncRecordKey(.photoNote, "n")), "\(order)")
             XCTAssertNotNil(mine[1].local.record(for: SyncRecordKey(.collectionMemory, "day")), "\(order)")
             XCTAssertTrue(sharedZone.records(of: .collectionMemory).isEmpty, "\(order)")
+            XCTAssertNil(mine[0].photoOwner, "deleted by hand there: \(order)")
         }
     }
 
