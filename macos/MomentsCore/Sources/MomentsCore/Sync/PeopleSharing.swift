@@ -104,6 +104,8 @@ public enum PeopleSharingProblem: Error, Equatable, Sendable {
     case changed
     /// Not signed in, still starting, or this step already runs.
     case notReady
+    /// Sending first, before leaving, left this many changes unsent.
+    case unsent(Int)
     /// The feature is off, or this step is not built yet.
     case unavailable
 }
@@ -142,12 +144,16 @@ public protocol PeopleSharing: AnyObject {
     func stop(with person: SharedPerson.ID) async throws
     /// How many of this person's changes iCloud has not taken: ask before leaving.
     func unsentChanges(for person: SharedPerson.ID) async -> Int
-    func leave(_ person: SharedPerson.ID) async throws
+    /// `sendingFirst`: what waits goes out before; when some of it cannot,
+    /// the person stays and this throws ``PeopleSharingProblem/unsent(_:)``.
+    func leave(_ person: SharedPerson.ID, sendingFirst: Bool) async throws
     /// A new link for somebody who left, with the chapters they had.
     func newLink(for person: SharedPerson.ID) async throws -> SharingLink
 }
 
 public extension PeopleSharing {
+    func leave(_ person: SharedPerson.ID) async throws { try await leave(person, sendingFirst: false) }
+
     /// Who can see a chapter, or will once they open their link.
     func people(sharing tripID: String) -> [SharedPerson] {
         people.filter { (person: SharedPerson) -> Bool in
@@ -166,6 +172,7 @@ public final class FakePeopleSharing: PeopleSharing {
     public var invitation: OpenedInvitation?
     /// Every call that needs iCloud throws this while it is set.
     @ObservationIgnored public var problem: PeopleSharingProblem?
+    /// Changes that never go out, however often they are tried.
     @ObservationIgnored public var unsent = 0
     @ObservationIgnored private var made = 0
 
@@ -232,9 +239,10 @@ public final class FakePeopleSharing: PeopleSharing {
         people.remove(at: index)
     }
     public func unsentChanges(for person: SharedPerson.ID) async -> Int { unsent }
-    public func leave(_ person: SharedPerson.ID) async throws {
+    public func leave(_ person: SharedPerson.ID, sendingFirst: Bool) async throws {
         let index = try index(of: person, in: .joined)
         guard !people[index].isMine else { throw PeopleSharingProblem.changed }
+        if sendingFirst, unsent > 0 { throw PeopleSharingProblem.unsent(unsent) }
         people.remove(at: index)
     }
     public func newLink(for person: SharedPerson.ID) async throws -> SharingLink {

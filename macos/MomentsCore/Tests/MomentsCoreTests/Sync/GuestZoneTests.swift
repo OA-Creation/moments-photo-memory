@@ -19,6 +19,10 @@ final class GuestZoneTests: XCTestCase {
         var ledger = GuestLedger()
         XCTAssertEqual(GuestSeat(participants: [owner], joinedAccountIDs: [], ledger: ledger), .new)
         XCTAssertEqual(GuestSeat(participants: [owner, waiting], joinedAccountIDs: [], ledger: ledger), .waiting(participantID: "guest"))
+        // This device never heard who joined and left; iCloud names them.
+        var used = waiting
+        used.wasTaken = true
+        XCTAssertEqual(GuestSeat(participants: [owner, used], joinedAccountIDs: [], ledger: ledger), .closed)
         XCTAssertTrue(ledger.join(accountID: "a", at: SyncFixtures.t0))
         XCTAssertFalse(ledger.join(accountID: "b", at: SyncFixtures.t0))
         XCTAssertEqual(GuestSeat(participants: [owner, joined], joinedAccountIDs: ["a"], ledger: ledger), .taken)
