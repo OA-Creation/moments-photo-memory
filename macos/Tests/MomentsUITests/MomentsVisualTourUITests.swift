@@ -1952,6 +1952,7 @@ final class MomentsVisualTourUITests: XCTestCase {
             missing("02", "我的音乐", "没有打开放映")
             missing("03", "移除前确认", "没有打开放映")
             missing("04", "这首歌没能导入", "没有打开放映")
+            missing("05", "正在导入", "没有打开放映")
             return finish()
         }
         let window: XCUIElement = app.windows.matching(identifier: "slideshow.window").firstMatch
@@ -1983,10 +1984,17 @@ final class MomentsVisualTourUITests: XCTestCase {
         }
         if openMenuItem(music, identifier: "slideshow.music.import", title: "Import Music…") {
             settle(0.8)
-            shot("04", "这首歌没能导入", base: base)
-            escape()
+            shot("05", "正在导入", base: base)
+            if app.sheets.firstMatch.waitForExistence(timeout: timeout) {
+                settle(0.8)
+                shot("04", "这首歌没能导入", base: base)
+                escape()
+            } else {
+                missing("04", "这首歌没能导入", "没有出提示")
+            }
         } else {
             missing("04", "这首歌没能导入", "菜单里没有「导入音乐」")
+            missing("05", "正在导入", "菜单里没有「导入音乐」")
         }
         finish()
     }

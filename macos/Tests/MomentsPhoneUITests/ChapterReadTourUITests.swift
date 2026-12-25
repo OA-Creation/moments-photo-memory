@@ -113,6 +113,7 @@ final class ChapterReadTourUITests: PhoneTourCase {
             missing("11", "放映：我的音乐", "没有打开放映")
             missing("12", "放映：移除前确认", "没有打开放映")
             missing("13", "放映：这首歌没能导入", "没有打开放映")
+            missing("14", "放映：正在导入", "没有打开放映")
             return
         }
         music.tap()
@@ -132,9 +133,16 @@ final class ChapterReadTourUITests: PhoneTourCase {
         music.tap()
         if let item = find("slideshow.music.import", timeout: 5) {
             item.tap()
-            shot("13", "放映：这首歌没能导入")
+            settle(0.8)
+            shot("14", "放映：正在导入")
+            if app.alerts.firstMatch.waitForExistence(timeout: 10) {
+                shot("13", "放映：这首歌没能导入")
+            } else {
+                missing("13", "放映：这首歌没能导入", "没有出提示")
+            }
         } else {
             missing("13", "放映：这首歌没能导入", "菜单里没有「导入音乐」")
+            missing("14", "放映：正在导入", "菜单里没有「导入音乐」")
         }
     }
 

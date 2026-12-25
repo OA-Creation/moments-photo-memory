@@ -37,7 +37,13 @@ final class SlideshowOwnMusic {
         guard !isImporting, player.songs != nil else { return }
         #if DEBUG
         if let error = Self.failureForUITests {
-            failure = Failure(songName: "Evening Breeze", error: error)
+            // Long enough for the tour to take a picture of "Importing…".
+            isImporting = true
+            Task {
+                try? await Task.sleep(for: .seconds(5))
+                isImporting = false
+                failure = Failure(songName: "Evening Breeze", error: error)
+            }
             return
         }
         #endif
