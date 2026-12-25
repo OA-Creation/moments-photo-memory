@@ -392,6 +392,8 @@ final class SharingController {
     /// `cachedPartnerOthersTrips` invalidates without an async hop race.
     @ObservationIgnored private let partnerTripsEpoch = OSAllocatedUnfairLock<UInt64>(initialState: 0)
     private var saveObserver: NSObjectProtocol?
+    private var writingObserver: NSObjectProtocol?
+    private var unfinishedWordsSync: Task<Void, Never>?
     private var activationObserver: NSObjectProtocol?
     private var accountObserver: NSObjectProtocol?
     /// Whether the Mac's connection is watched (``observeNetwork()``).
@@ -3104,8 +3106,12 @@ final class SharingController {
                 await self.verifyInboxShare(forLeaveFlush: true)
                 // She asked to send now: also past a full iCloud's wait.
                 await self.sharedEngine?.tryNow()
+                // Also what a writing box left open elsewhere keeps back. Words
+                // typed from here on are held again, and count as unsent.
+                UnfinishedWords.shared.leaveAll()
                 await self.syncAndWait()
-                return await self.sharedEngine?.status(for: .shared).pendingCount ?? self.sync.pendingCount
+                let status = await self.sharedEngine?.status(for: .shared) ?? self.sync
+                return status.pendingCount + status.beingWrittenCount
             },
             reach: { () async -> ShareExit.Reach in
                 // One small read says whether iCloud can be reached. A share
@@ -3171,7 +3177,8 @@ final class SharingController {
         }
         reconcilesInFlight -= 1
         await reconcilesFinished()
-        return await shareEngine.status(for: .shared).pendingCount
+        let status = await shareEngine.status(for: .shared)
+        return status.pendingCount + status.beingWrittenCount
     }
 
     /// Explicit local saves and hand deletions from the iPhone's action layer
@@ -4044,6 +4051,9 @@ final class SharingController {
     /// together.
     private func observeSaves() {
         guard saveObserver == nil, let modelContainer else { return }
+        writingObserver = NotificationCenter.default.addObserver(forName: UnfinishedWords.released, object: nil, queue: nil) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.scheduleSync(after: 2) }
+        }
         let clock = ownerScopeClock
         saveObserver = NotificationCenter.default.addObserver(forName: ModelContext.didSave, object: nil, queue: nil) { [weak self, weak modelContainer] note in
             // Notifications are process-wide. Only the bound library has
@@ -4070,6 +4080,19 @@ final class SharingController {
                 if closed { clock.withLock { $0.undelivered -= 1 } }
                 self?.scheduleSync(after: 2)
             }
+        }
+    }
+
+    /// Words kept back by a box nobody types in or leaves go once it counts as
+    /// finished. Planned anew after every pass, and each autosave brings one.
+    private func planUnfinishedWordsSync() {
+        unfinishedWordsSync?.cancel()
+        unfinishedWordsSync = nil
+        guard let due = UnfinishedWords.shared.nextIdleRelease() else { return }
+        unfinishedWordsSync = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow) + 1))
+            guard !Task.isCancelled else { return }
+            self?.scheduleSync()
         }
     }
 
@@ -4374,6 +4397,7 @@ final class SharingController {
                 let ownDeletionsAfter = await capturedPrivate?.ownZoneDeletionCount ?? 0
                 self.lastSyncPassRan = ranAny
                 self.syncPassesEnded += 1
+                self.planUnfinishedWordsSync()
                 if ranAny { WidgetSnapshotCoordinator.shared.requestRefresh() }
                 #if os(macOS)
                 ThumbnailCache.shared.retryMissingSyncedPreviews()
