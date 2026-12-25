@@ -242,7 +242,9 @@ class FakeApp(threading.Thread):
             for tid, t in sorted(self.trips.items())
         ]
         result['memories'] = [{'id': mid, 'photo': m['photo'], 'text': m['text'], 'mine': m['by'] == self.role}
-                              for mid, m in sorted(self.memories.items())]
+                              for mid, m in sorted(self.memories.items())
+                              if 'unshare-loses-words' not in self.faults or m['by'] == self.role
+                              or any(m['photo'].startswith(tid + '-') for tid in self.shared)]
         return result
 
     def perform(self, op, args):
@@ -1359,6 +1361,13 @@ class ScenarioTests(unittest.TestCase):
     def test_a_leave_that_does_not_name_the_unsent_change_fails_that_step(self):
         self.exit_step_fails('offline-leave', 'Leave would not ask about the memory written offline',
                              partner_faults={'no-unsent-prompt'})
+
+    def test_an_unshare_that_costs_the_owner_the_partners_words_fails_that_step(self):
+        owner, partner = self.start(owner_faults={'unshare-loses-words'})
+        report = self.scenario(owner, partner).run()
+        step = next(s for s in report.steps if s.name == 'unshare')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn('what the partner wrote', step.detail)
 
     def test_an_unshare_that_costs_the_owner_the_trip_fails_that_step(self):
         owner, partner = self.start(owner_faults={'own-removal-echo'})

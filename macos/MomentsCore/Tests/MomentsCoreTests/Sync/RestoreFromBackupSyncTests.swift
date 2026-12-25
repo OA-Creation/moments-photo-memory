@@ -802,7 +802,7 @@ final class RestoreFromBackupSyncTests: XCTestCase {
 
         try ownerSyncs(owner.device)
         XCTAssertEqual(photo(owner.device, "m2")?["tripID"], .reference("his-private"), "his photo stays private")
-        XCTAssertNil(owner.device.text(of: "her-on-m2"))
+        XCTAssertEqual(owner.device.text(of: "her-on-m2"), "her words on a photo he hides later", "with what she wrote on it")
     }
 
     /// After his backup she takes his tag off one of his photos and one of
@@ -1006,6 +1006,38 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         }
         XCTAssertEqual(mac.text(of: "his-first"), "his first words")
         XCTAssertTrue(mac.coordinator.pending.isEmpty)
+    }
+
+    /// He takes a photo out of the share and puts it back: what she wrote on
+    /// it is only on his Mac now. Restoring a backup, twice, keeps it, whether
+    /// it was made before or after.
+    func testARestoreKeepsHerWordsThatStayedWhenThePhotoLeft() throws {
+        for backUpFirst in [true, false] {
+            let (owner, partner) = try shareThenBackUp()
+            partner.device.local.deletesAlongAsTheAppDoes = true
+            try shareMade(at: 5, root: owner.root)
+            write(partner.device, "her-late", on: "m1", "her words", at: 25)
+            try partnerSyncs(partner.device)
+            try ownerSyncs(owner.device)
+            var backup: [SyncRecordKey: SyncRecord] = owner.device.local.records
+            owner.device.local.write(SyncFixtures.trip("t2", name: "A trip of his"))
+            for (trip, time) in [("t2", 60.0), ("t1", 90.0)] {
+                try move(owner.device, "m1", to: trip, at: time)
+                for _ in 0..<2 { try ownerSyncs(owner.device); try partnerSyncs(partner.device) }
+            }
+            XCTAssertNil(partner.device.text(of: "her-late"), "her Mac no longer has it")
+            XCTAssertFalse(zoneHas(.memory, "her-late"))
+            XCTAssertEqual(owner.device.text(of: "her-late"), "her words")
+            if !backUpFirst { backup = owner.device.local.records }
+            var mac = owner.device
+            for _ in 0..<2 {
+                mac = try restored(mac, root: owner.root, backup: backup, role: .owner)
+                try ownerSyncs(mac)
+                try ownerSyncs(mac)
+                XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore)
+                XCTAssertEqual(mac.text(of: "her-late"), "her words")
+            }
+        }
     }
 
     /// After his backup she deletes a chapter of hers and two tags, with
@@ -2257,8 +2289,8 @@ final class RestoreFromBackupSyncTests: XCTestCase {
 
     /// The same on her Mac: while it catches up after her restore, she
     /// deletes her words on his photo; he takes the photo out of the share
-    /// and puts it back. Her words stay deleted, and leave the zone and his
-    /// Mac; his words on the photo, which left her Mac with it, come back.
+    /// and puts it back. Her words stay deleted, and leave the zone; his
+    /// words on the photo, which left her Mac with it, come back.
     func testHerWordsDeletedBeforeHisPhotoLeftAndCameBackStayDeleted() throws {
         let (owner, partner) = try shareThenBackUp()
         let backup: [SyncRecordKey: SyncRecord] = partner.device.local.records
@@ -2301,7 +2333,9 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         XCTAssertEqual(mac.text(of: "his-first"), "his first words", "with his words")
         XCTAssertNil(mac.text(of: "her-before"), "her words she deleted stay off her Mac")
         XCTAssertFalse(zoneHas(.memory, "her-before"), "and leave the zone")
-        XCTAssertNil(owner.device.text(of: "her-before"), "and his Mac")
+        // Her deletion came after his photo was out and back in: his Mac cannot
+        // tell it from her Mac clearing up after the photo, and keeps them.
+        XCTAssertNotNil(owner.device.text(of: "her-before"))
         XCTAssertTrue(mac.coordinator.pending.isEmpty)
     }
 

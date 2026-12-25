@@ -1133,7 +1133,7 @@ final class TwoPersonSyncTests: XCTestCase {
         XCTAssertEqual(server.recordCount, 0)
         XCTAssertEqual(Array(partner.local.records.keys), [SyncRecordKey(.memory, "her-mem")], "of the trip, only her own words stay on her Mac")
         XCTAssertEqual(owner.text(of: "mem1"), "his words")
-        XCTAssertNil(owner.text(of: "her-mem"), "her words leave his Mac with the share")
+        XCTAssertEqual(owner.text(of: "her-mem"), "her words", "what she wrote on his photo stays, as the app says")
         XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.trip, "t1")))
     }
 

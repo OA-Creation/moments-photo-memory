@@ -731,7 +731,7 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         partnerCatchesUp()
 
         XCTAssertEqual(partner.text(of: "her-words"), "now for both of us", "her words on that file stay hers")
-        XCTAssertNil(owner.text(of: "her-words"))
+        XCTAssertEqual(owner.text(of: "her-words"), "now for both of us", "and stay on his photo, as the app says")
         XCTAssertEqual(server.recordCount, 0)
     }
 

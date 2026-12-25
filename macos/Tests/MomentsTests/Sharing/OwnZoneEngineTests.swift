@@ -455,6 +455,56 @@ final class OwnZoneEngineTests: XCTestCase {
         XCTAssertTrue(tripsAfterOwnDrop.isEmpty, "when the last holding zone drops it via OwnTrip deletion, it leaves locally")
     }
 
+    /// His photo left the shared zone and the partner's Mac took the partner's
+    /// words out after it. The fetch lists the words first; they stay on it.
+    @MainActor
+    func testWhatThePartnerWroteOnHisPhotoStaysWhenThePhotoLeavesTheShare() async throws {
+        let modelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(modelContainer)
+        let key = Data(repeating: 0x98, count: 32)
+        let sharedZoneID = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName)
+        let ownZoneID = CKRecordZone.ID(zoneName: SyncStateStore.ownZoneName, ownerName: CKCurrentUserDefaultName)
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: modelContainer,
+            scope: .privateDatabase,
+            zones: [
+                CloudSyncEngine.ZoneRegistration(space: .shared, zoneID: sharedZoneID, stateFolder: folder.appending(path: "words-shared", directoryHint: .isDirectory)),
+                CloudSyncEngine.ZoneRegistration(space: .own, zoneID: ownZoneID, stateFolder: folder.appending(path: "words-own", directoryHint: .isDirectory), recordNameKey: key)
+            ],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "words-previews", directoryHint: .isDirectory))
+        )
+        let photo = SyncRecord(type: .mediaItem, id: "m-his", fields: [
+            SyncSchema.idField: .string("m-his"), "ownerAccountID": .string("_synthetic-owner"),
+            "kindRaw": .string(MediaKind.photo.rawValue), "width": .int(100), "height": .int(100), "updatedAt": .date(t0)
+        ])
+        func words(_ id: String, _ type: SyncRecordType, on parent: String, _ field: String) -> SyncRecord {
+            SyncRecord(type: type, id: id, fields: [
+                SyncSchema.idField: .string(id), field: .reference(parent), "authorAccountID": .string("_synthetic-partner"),
+                "text": .string("partner's words"), "createdAt": .date(t0), "updatedAt": .date(t0)
+            ])
+        }
+        let shared: [SyncRecord] = [photo, words("w", .memory, on: "m-his", "mediaID"), words("r", .comment, on: "w", "memoryID")]
+        var arriving: [CKRecord] = []
+        for record in shared {
+            let name = SyncRecordName.make(type: record.type, id: record.id)
+            arriving.append(try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: record, space: .shared, recordName: name, zoneID: sharedZoneID, systemFields: nil, assetFile: { _ in nil })))
+        }
+        let ownName = OwnZoneRecordName.make(type: .mediaItem, wireID: "m-his", key: key)
+        arriving.append(try XCTUnwrap(CloudKitRecordCoding.ckRecord(from: photo, space: .own, recordName: ownName, zoneID: ownZoneID, systemFields: nil, assetFile: { _ in nil })))
+        await engine.testApplyFetched(modifications: arriving)
+        XCTAssertEqual(try modelContainer.mainContext.fetch(FetchDescriptor<Memory>()).map(\.id), ["w"])
+
+        let gone: [(id: CKRecord.ID, type: CKRecord.RecordType)] = shared.reversed().map { record in
+            (id: CKRecord.ID(recordName: SyncRecordName.make(type: record.type, id: record.id), zoneID: sharedZoneID), type: record.type.rawValue)
+        }
+        await engine.testApplyFetched(modifications: [], deletions: gone)
+        let context = ModelContext(modelContainer)
+        XCTAssertEqual(try context.fetch(FetchDescriptor<MediaItem>()).map(\.id), ["m-his"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Memory>()).map(\.text), ["partner's words"])
+        XCTAssertEqual(try context.fetch(FetchDescriptor<Comment>()).map(\.id), ["r"])
+    }
+
     @MainActor
     func testOwnZoneEngineInjectsPersonAvatarFilesForRoundTripAndBlocksSharedLeakage() async throws {
         let macContainer = try MomentsPersistence.makeContainer(inMemory: true)
