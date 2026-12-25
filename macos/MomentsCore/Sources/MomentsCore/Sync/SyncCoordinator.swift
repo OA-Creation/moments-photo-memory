@@ -1771,7 +1771,7 @@ public final class SyncCoordinator {
     /// On the partner's devices: own text whose photo of the owner's (or
     /// memory on it, or trip a note is about) left the share. It stays in the
     /// zone too, so every deletion of such text there is one made by hand,
-    /// and is applied on every device. What hangs off this person's own photo
+    /// and is applied on all of this person's devices. What hangs off this person's own photo
     /// here still leaves, and so do notes about a day or a place.
     private func lostTheirPhoto(_ base: SyncRecord) -> Bool {
         let texts: Set<SyncRecordType> = [.memory, .memoryRevision, .photoNote, .comment, .voiceMemory, .collectionMemory]
@@ -1785,11 +1785,23 @@ public final class SyncCoordinator {
             }
             let up = current.anchorKeys(includingTrip: false)
             guard !up.isEmpty else { return false }
-            guard let next = up.lazy.compactMap({ self.state.base(for: $0) ?? self.local.record(for: $0) }).first else { return true }
+            guard let next = up.lazy.compactMap({ self.state.base(for: $0) ?? self.local.record(for: $0) }).first else {
+                return !up.contains(where: ownGone.contains)
+            }
             if next.type == .mediaItem { return accounts.role(of: next.fields["ownerAccountID"]?.stringValue) != .me }
             current = next
         }
         return false
+    }
+
+    /// This person's own photos and texts that left the zone since launch.
+    /// What still hangs off one (written offline on another device, or an
+    /// earlier wording) did not lose the other person's photo: it leaves too.
+    private var ownGone = Set<SyncRecordKey>()
+
+    private func noteOwnGone(_ key: SyncRecordKey) {
+        guard space == .shared, database == .sharedDatabase, let base = state.base(for: key), accounts.canEdit(base) else { return }
+        if key.type == .mediaItem ? !isOthersPhoto(key) : isOwnWriting(base) { ownGone.insert(key) }
     }
 
     /// On the partner's Mac: own text now in the zone without its photo.
@@ -3421,6 +3433,7 @@ public final class SyncCoordinator {
             removalWriter?.recordRemovedPhoto(change.key)
         }
         markPendingSent(change, allowThrottle: false)
+        noteOwnGone(change.key)
         state.removeBase(change.key)
         forgetRemovalLink(change.key)
     }
@@ -3971,6 +3984,7 @@ public final class SyncCoordinator {
         if finishExit(key) || settleOwnDeletion(key) { return }
         firstSaves.removeValue(forKey: key)
         guard state.hasBase(for: key) else { return }
+        noteOwnGone(key)
         forgetRemovalLink(key)
         let base = state.base(for: key)
         if let base, key.type == .mediaItem, database == .privateDatabase, isOnOthersPhoto(base) { sameFileAsTheirs.insert(key) }

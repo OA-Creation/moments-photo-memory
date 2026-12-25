@@ -218,7 +218,9 @@ final class OwnWordsOnTheirPhotosTests: XCTestCase {
         XCTAssertFalse(mac.has(.memory, "w"))
     }
 
-    /// Deleted by hand on a device that had not heard of the unshare.
+    /// Deleted by hand on a device that had not heard of the unshare: gone on
+    /// all her devices. His may keep it, as they can't tell this from a Mac
+    /// up to 1.2.0 (``SyncCoordinator`` `wentWithWhatItIsAbout`).
     func testWhatSheDeletesMeanwhileStaysDeleted() throws {
         for (deviceIsPhone, unshareFirst) in [(false, false), (false, true), (true, false), (true, true)] {
             setUp()
@@ -236,6 +238,30 @@ final class OwnWordsOnTheirPhotosTests: XCTestCase {
             expect([Self.onHisPhoto[0]], on: [first, other], false, "phone: \(deviceIsPhone), unshared first: \(unshareFirst)")
             XCTAssertFalse(inZone(.memory, "w"))
         }
+    }
+
+    /// Written offline on her own photo, or left over from a reply, after she
+    /// deleted that photo or reply: it leaves the zone too.
+    func testWhatHangsOffWhatSheDeletedLeavesTheZone() throws {
+        let zone = InMemorySyncServer()
+        let mac = try device(.mac, isOwner: true, Self.library + [F.memory("hism", media: "m1", text: "his words")])
+        let first = try hers(.mac, zone: zone), second = try hers(.mac, zone: zone), phone = try hers(.phone, zone: zone)
+        sync(mac, first, second, phone)
+        let left: [SyncRecord] = [F.memory("late", media: "h", text: "written offline"), R.revision("e2", of: "r", by: SyncAccountMap.localAlias)]
+        first.macEdit(F.media("h", trip: "t1"))
+        first.macEdit(Self.onHisPhoto[1])
+        first.macEdit(left[1])
+        sync(first, mac, second, phone)
+        XCTAssertTrue(inZone(.memoryRevision, "e2"))
+        first.local.applyDeletion(SyncRecordKey(.mediaItem, "h"))
+        first.local.remove(SyncRecordKey(.comment, "r"))
+        sync(first, mac, second)
+        // The phone sends before it fetches.
+        phone.phoneWrite(left[0])
+        for link in phone.links { link.driver.send() }
+        XCTAssertTrue(inZone(.memory, "late"))
+        sync(phone, first, second, mac)
+        for row in left { XCTAssertFalse(inZone(row.type, row.id), "\(row.key)") }
     }
 
     /// Her own photo with her words on it: they go together, when she deletes

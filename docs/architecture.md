@@ -402,7 +402,7 @@ Change one only with the owner's answer.
 - **One's own zone holds one's own library, never the other person's (owner, 2026-12-03).** Each person's own zone (in their own iCloud private database, used only by their own devices) is filled by `OwnZoneScope.swift`: whatever rests on a photo goes where the photo goes.
   The other person's photos and everything on them, one's own words on them included, never enter it, so when the other person takes a photo out of the share it leaves every device, and a new device never gets it back.
   What the owner of the share wrote on that photo stays in the library of each of the owner's devices that had it, without the photo and unseen, and in the shared zone, and is on the photo again when it returns (`SyncCoordinator.leaveInTheZone`).
-  The partner's words on the owner's photos stay in the same way, on the partner's devices and in the shared zone, so a deletion there of words that lost their photo was made by hand (`SyncCoordinator.lostTheirPhoto`).
+  The partner's words on the owner's photos stay in the same way, on the partner's devices and in the shared zone, so the partner's other devices follow a deletion there of words that lost their photo as one made by hand (`SyncCoordinator.lostTheirPhoto`).
   If the photo is deleted for good, they stay unseen until the zone goes.
   Two readings are built but wait for the owner's word: what the other person wrote on one's own photo stays out of one's own zone too, and travels only through the shared zone (design note 3.2); and a trip of the other person's that holds one's own photo stays out, while the photo goes in (3.5).
   The own-zone design note (2026-12-06, in the project files) goes through it record type by record type.
