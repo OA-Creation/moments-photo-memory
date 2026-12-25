@@ -215,6 +215,7 @@ final class SharingController {
     /// Unit-test hooks to drive `discoverRole` and observe `rebuildEngines` headlessly.
     @ObservationIgnored var testRoleDiscoverySnapshot: (@MainActor (String) async throws -> ShareRoleDiscovery.Snapshot)?
     @ObservationIgnored var testOnRebuildEngines: (@MainActor (URL) async throws -> Void)?
+    @ObservationIgnored var testNewGuestZonesNoted = 0
     /// Unit-test hook to drive `refreshOwnerShare()` headlessly without live CloudKit.
     @ObservationIgnored var testFetchOwnerShareOverride: (@MainActor (CKRecordZone.ID) async throws -> CKShare?)?
     /// Unit-test hook to stand in for the share a first invitation makes in iCloud.
@@ -3345,13 +3346,26 @@ final class SharingController {
             return
         }
         guard let engine = privateEngine else { return }
+        var hasNew = false
         for registration in guestRegistrations() {
             do {
-                if try await engine.registerGuestSlot(registration) { scheduleSync(after: 0) }
+                if try await engine.registerGuestSlot(registration) { hasNew = true }
             } catch {
                 MomentsLog.error(.sharing, "guest-slot-not-registered", error: error)
             }
         }
+        guard hasNew else { return }
+        await noteNewGuestZone(in: engine)
+        scheduleSync(after: 0)
+    }
+
+    /// A running engine took up one more zone: voices are fetched from it too.
+    private func noteNewGuestZone(in engine: CloudSyncEngine) async {
+        guard privateEngine === engine else { return }
+        #if DEBUG
+        testNewGuestZonesNoted += 1
+        #endif
+        if let cloud { await syncOnDemandMediaStoreConfiguration(cloud: cloud) }
     }
 
     private func resumeGuestMatch() {
@@ -3438,8 +3452,7 @@ final class SharingController {
         // Engines being built anew find the zone by its ledger.
         guard ownZoneKey != nil, let engine = privateEngine, let folder = settingsStore?.folder else { return }
         do {
-            let isNew: Bool = try await engine.registerGuestSlot(guestRegistration(id, folder: folder))
-            if isNew, let cloud, privateEngine === engine { await syncOnDemandMediaStoreConfiguration(cloud: cloud) }
+            if try await engine.registerGuestSlot(guestRegistration(id, folder: folder)) { await noteNewGuestZone(in: engine) }
         } catch {
             MomentsLog.error(.sharing, "guest-slot-not-registered", error: error)
         }

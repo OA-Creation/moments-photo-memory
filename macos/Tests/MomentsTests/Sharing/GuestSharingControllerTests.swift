@@ -271,6 +271,26 @@ final class GuestSharingControllerTests: XCTestCase {
         await engine.stop()
     }
 
+    /// The voice store hears of a zone that running engines take up, made here
+    /// or, when its ledger arrives, on another device.
+    func testAZoneTakenUpWhileRunningIsNoted() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        _ = try await controller.peopleSharing.makeLink(tripIDs: ["oslo"])
+        XCTAssertEqual(controller.testNewGuestZonesNoted, 1)
+
+        _ = controller.testPrepareGuestBoard(folder: account)
+        controller.testOnRebuildEngines = { _ in XCTFail("The engines stay") }
+        let id = GuestZone.newID()
+        cloud.zones[id] = GuestShare(participants: [])
+        try StoredGuestLedgers(container: container).save(GuestLedger(ownerAccountID: "_synthetic-owner"), id: id)
+        await controller.testSettleGuests()
+        let zones = await engine.registeredZoneIDs
+        XCTAssertTrue(zones.contains(LiveGuestZoneCloud.zoneID(id)))
+        XCTAssertEqual(controller.testNewGuestZonesNoted, 2)
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
     /// With the flag off and nobody else there, both apps run as before.
     func testWithNobodyElseNothingIsRegistered() async throws {
         for isPhone: Bool in [false, true] {
