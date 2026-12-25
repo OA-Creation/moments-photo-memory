@@ -21,6 +21,7 @@
   - `macos/Sources/Moments/Resources/Recent.xcstrings`（表名 `Recent`：最近页与动态相关）
   - `macos/Sources/Moments/Resources/Review.xcstrings`（表名 `Review`：回顾与审阅相关）
   - `macos/Sources/Moments/Resources/Settings.xcstrings`（表名 `Settings`：设置项相关）
+  - `macos/Sources/Moments/Resources/Sharing.xcstrings`（表名 `Sharing`：选人共享的页面，Mac 和 iPhone 共用）
   - `macos/Sources/Moments/Resources/Voice.xcstrings`（表名 `Voice`：语音回忆录音、波形回放与转写相关）
   - 其余存量表：`macos/Sources/Moments/Resources/Localizable.xcstrings`（存量共用键，复用时不搬家）、`macos/Sources/Moments/Resources/PhotosLocalizable.xcstrings`（从「照片」App 导入的那几句）、`macos/Sources/Moments/Resources/InfoPlist.xcstrings`（App 名和照片权限说明）。
 - 纯数字、符号、只给开发看的字，在字串表里标 `shouldTranslate: false`。
