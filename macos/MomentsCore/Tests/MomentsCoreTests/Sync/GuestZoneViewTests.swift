@@ -198,4 +198,41 @@ final class GuestZoneViewTests: XCTestCase {
         XCTAssertEqual(view().visible(Array(library.records.values)).map(\.id), ["t"])
         XCTAssertEqual(view(foreign: ["t"]).visible(Array(library.records.values)), [])
     }
+
+    /// The owner's note about a place carries the name another guest gave it.
+    func testAPlaceNoteDoesNotCarryAnothersNameForThePlace() {
+        var pin = SyncFixtures.place("pin", name: "Cafe of Y")
+        pin["updatedBy"] = .string("y")
+        library.write(pin)
+        library.write(SyncFixtures.trip("t"))
+        library.write(SyncFixtures.media("p", trip: "t", place: "pin"))
+        library.write(SyncRecord(type: .photoNote, id: "source", fields: ["mediaID": .reference("p"), "text": .string("mine"), "authorAccountID": .string(SyncAccountMap.localAlias)]))
+        let note = SyncRecord(type: .placeNote, id: "n", fields: [
+            "placeKey": .string("cafe of y"), "placeName": .string("Cafe of Y"), "text": .string("mine"),
+            "sourceNoteID": .reference("source"), "authorAccountID": .string(SyncAccountMap.localAlias)
+        ])
+        library.write(note)
+        let zone = view()
+        XCTAssertNil(zone.record(for: note.key), "before any snapshot it waits")
+        XCTAssertEqual(Set(zone.visible(Array(library.records.values)).map(\.id)), ["t", "p", "source"])
+        // The owner's own place of that name: the name is theirs too.
+        var own = SyncFixtures.place("own", name: "cafe of Y")
+        own["updatedBy"] = .string(SyncAccountMap.localAlias)
+        library.write(own)
+        XCTAssertTrue(zone.visible(Array(library.records.values)).contains { $0.key == note.key })
+    }
+
+    /// While the zone's version changes, the view goes by the one before.
+    func testAnAnswerIsStillHereWhileTheZoneLosesIt() {
+        library.write(SyncFixtures.media("p", trip: "t"))
+        library.write(SyncFixtures.memory("m", media: "p", text: "mine"))
+        let answer = SyncFixtures.comment("c", memory: "m", parent: "gone", text: "mine")
+        library.write(answer)
+        let zone = view()
+        XCTAssertNil(zone.record(for: answer.key))
+        zone.zoneWillChange(answer.key, from: answer)
+        XCTAssertNotNil(zone.record(for: answer.key))
+        zone.zoneDidChange()
+        XCTAssertNil(zone.record(for: answer.key))
+    }
 }

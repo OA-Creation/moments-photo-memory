@@ -23,6 +23,10 @@ public final class GuestZoneView: SyncLocalStore {
     private let isSurelyOwn: (SyncRecordKey) -> Bool
     /// The zone's version of a record, as this device last saw it.
     public var zoneVersion: (SyncRecordKey) -> SyncRecord? = { _ in nil }
+    private var changing: (key: SyncRecordKey, old: SyncRecord?)?
+    /// Names of places that stay out, from the last whole snapshot. A place
+    /// note carries its place's name as text.
+    private var hiddenPlaceNames: Set<String>?
 
     public init(
         library: SyncLocalStore,
@@ -45,11 +49,20 @@ public final class GuestZoneView: SyncLocalStore {
     /// A whole snapshot as this zone sees it, for the scope and reconcile.
     public func visible(_ records: [SyncRecord]) -> [SyncRecord] {
         let byKey = Dictionary(records.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        hiddenPlaceNames = Self.placeNames(onlyHiddenIn: records) { allowed($0, lookup: { byKey[$0] }, depth: 0) == nil }
         return records.compactMap { shown($0) { byKey[$0] } }
     }
 
     public func record(for key: SyncRecordKey) -> SyncRecord? {
         library.record(for: key).flatMap { shown($0, lookup: library.record(for:)) }
+    }
+
+    public func zoneWillChange(_ key: SyncRecordKey, from old: SyncRecord?) { changing = (key, old) }
+    public func zoneDidChange() { changing = nil }
+
+    private func zone(_ key: SyncRecordKey) -> SyncRecord? {
+        if let changing, changing.key == key { return changing.old }
+        return zoneVersion(key)
     }
 
     public func livePhotos(ids: [String]) -> [SyncRecord] {
@@ -63,7 +76,7 @@ public final class GuestZoneView: SyncLocalStore {
     /// is no difference to send and the two sides never overwrite each other
     /// in turns.
     private func shown(_ record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?) -> SyncRecord? {
-        let zone = zoneVersion(record.key)
+        let zone = zone(record.key)
         if maker(of: record, inZone: true, lookup: lookup) != .me || zone.map({ maker(of: $0, inZone: true, lookup: lookup) != .me }) == true { return zone }
         return allowed(record, lookup: lookup, depth: 0)
     }
@@ -87,7 +100,7 @@ public final class GuestZoneView: SyncLocalStore {
         case .previewAsset:
             // The same file in two libraries: each has a preview of its own.
             let photo = record.string("mediaID").map { SyncRecordKey(.mediaItem, $0) }
-            guard let photo = photo.flatMap({ inZone ? zoneVersion($0) ?? lookup($0) : lookup($0) }) else { return .unknown }
+            guard let photo = photo.flatMap({ inZone ? zone($0) ?? lookup($0) : lookup($0) }) else { return .unknown }
             return who(photo.string("ownerAccountID"))
         case .place, .tag, .mediaTag, .userGroupItem:
             if record.editor == nil { return isSurelyOwn(record.key) ? .me : .unknown }
@@ -128,14 +141,13 @@ public final class GuestZoneView: SyncLocalStore {
 
         // What hangs off something hidden is hidden: a reply to words the
         // guest can't see would tell that someone else wrote them.
-        var rests = record.anchorKeys(includingTrip: false)
-        for (field, type) in [("parentCommentID", SyncRecordType.comment), ("tagID", .tag), ("groupID", .userGroup), ("sourceNoteID", .photoNote)] {
-            if let id = record.string(field) { rests.append(SyncRecordKey(type, id)) }
-        }
+        let rests = Self.restsOn(record)
         // An answer to words that are gone: nobody can say any more whose they
         // were. It stays where it already is, and goes nowhere new.
         if record.type == .comment, isMe(record.string("authorAccountID")), let parent = record.string("parentCommentID"),
-           lookup(SyncRecordKey(.comment, parent)) == nil, zoneVersion(record.key) == nil { return nil }
+           lookup(SyncRecordKey(.comment, parent)) == nil, zone(record.key) == nil { return nil }
+        if record.type == .placeNote, isMe(record.string("authorAccountID")), zone(record.key) == nil,
+           Self.names(hiddenPlaceNames, record) { return nil }
         for key in rests {
             if let anchor = lookup(key), allowed(anchor, lookup: lookup, depth: depth + 1) == nil { return nil }
         }
@@ -150,7 +162,11 @@ public final class GuestZoneView: SyncLocalStore {
                 copy.fields[field] = nil
             }
         }
-        if record.type == .trip { copy.set("splitOverrideDayKeys", cover(record.string("splitOverrideDayKeys"), lookup: lookup, depth: depth)) }
+        if record.type == .trip {
+            copy.set("splitOverrideDayKeys", Self.cover(record.string("splitOverrideDayKeys")) { id in
+                lookup(SyncRecordKey(.mediaItem, id)).map { allowed($0, lookup: lookup, depth: depth + 1) != nil } ?? false
+            })
+        }
         // The owner's own chapter or photo that somebody else edited
         // goes out as the owner's.
         for field in record.type.spec.accountFields {
@@ -163,16 +179,39 @@ public final class GuestZoneView: SyncLocalStore {
         return naming(SyncAccountMap.localAlias, in: copy)
     }
 
+    /// What a record hangs off, its trip and place aside.
+    static func restsOn(_ record: SyncRecord) -> [SyncRecordKey] {
+        var rests = record.anchorKeys(includingTrip: false)
+        for (field, type) in [("parentCommentID", SyncRecordType.comment), ("tagID", .tag), ("groupID", .userGroup), ("sourceNoteID", .photoNote)] {
+            if let id = record.string(field) { rests.append(SyncRecordKey(type, id)) }
+        }
+        return rests
+    }
+
+    /// Names that only places which stay out have.
+    static func placeNames(onlyHiddenIn records: [SyncRecord], isHidden: (SyncRecord) -> Bool) -> Set<String> {
+        var hidden = Set<String>(), open = Set<String>()
+        for place in records where place.type == .place {
+            guard let name = place.string("name").map(SharingScopeResolver.placeNoteKey) else { continue }
+            if isHidden(place) { hidden.insert(name) } else { open.insert(name) }
+        }
+        return hidden.subtracting(open)
+    }
+
+    /// Whether a place note carries one of these names, or may do so because
+    /// no snapshot was seen yet.
+    static func names(_ hidden: Set<String>?, _ note: SyncRecord) -> Bool {
+        guard let hidden else { return true }
+        return ["placeKey", "placeName"].compactMap(note.string).map(SharingScopeResolver.placeNoteKey).contains(where: hidden.contains)
+    }
+
     /// A chapter's cover choice names photos (`CrossDeviceCoverSync` in the
     /// app): only those this zone may see stay in it.
-    private func cover(_ raw: String?, lookup: (SyncRecordKey) -> SyncRecord?, depth: Int) -> String? {
+    static func cover(_ raw: String?, mayName: (String) -> Bool) -> String? {
         guard let raw, let marker = raw.range(of: "#moments.cover=", options: .backwards) else { return raw }
         let days = raw[..<marker.lowerBound].trimmingCharacters(in: .newlines)
         let plain = days.isEmpty ? nil : days
         guard var choice = (try? JSONSerialization.jsonObject(with: Data(raw[marker.upperBound...].utf8))) as? [String: Any] else { return plain }
-        func mayName(_ id: String) -> Bool {
-            lookup(SyncRecordKey(.mediaItem, id)).map { allowed($0, lookup: lookup, depth: depth + 1) != nil } ?? false
-        }
         let focus = choice["focus"] as? [String: Any] ?? [:]
         if (choice["coverID"] as? String).map(mayName) != false, focus.keys.allSatisfy(mayName) { return raw }
         if let id = choice["coverID"] as? String, !mayName(id) { choice["coverID"] = nil }

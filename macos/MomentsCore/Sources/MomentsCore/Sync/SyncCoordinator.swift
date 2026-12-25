@@ -23,10 +23,18 @@ public protocol SyncLocalStore: AnyObject {
     /// Insert or update from the server and report whether the record is now
     /// present locally. Defaults to calling ``apply(_:)`` then ``record(for:)``.
     func applyCheckingPresence(_ incoming: SyncRecord) -> Bool
+    /// The coordinator takes in one change of the zone, and will note the
+    /// zone's new version before the library follows. A store that shows
+    /// records by what the zone has goes on by `old` until
+    /// ``zoneDidChange()``: else an edit made elsewhere looks like one made here.
+    func zoneWillChange(_ key: SyncRecordKey, from old: SyncRecord?)
+    func zoneDidChange()
 }
 
 public extension SyncLocalStore {
     func livePhotos(ids: [String]) -> [SyncRecord] { [] }
+    func zoneWillChange(_ key: SyncRecordKey, from old: SyncRecord?) {}
+    func zoneDidChange() {}
 
     func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
         apply(incoming)
@@ -144,6 +152,15 @@ public final class SyncCoordinator {
     /// For the own zone: the shared zone's version of `key` as this device
     /// last saw it. It says where a photo was before the own zone had it.
     public var sharedZoneVersion: ((SyncRecordKey) -> SyncRecord?)?
+    /// Whether this zone stands still: nothing is sent, nothing is taken in
+    /// and the library is not touched. What was changed here goes out after
+    /// the first whole reconcile that follows. The transport does not fetch
+    /// either and keeps its place in the zone, so that nothing is lost.
+    public var isWaiting: (() -> Bool)?
+    /// A change arrived all the same. It was not taken in: the zone has to be
+    /// read again from where the last read ended.
+    public private(set) var missedWhileWaiting = false
+    private var standsStill: Bool { isWaiting?() == true }
     /// For the own zone, while guest zones exist: whether a chapter is shared
     /// through one of them. The settings know `moments-shared` alone, so a
     /// chapter shared with a guest only would count as private.
@@ -757,6 +774,7 @@ public final class SyncCoordinator {
     /// pass that failed, or asked iCloud nothing, says nothing about the moves
     /// made on other devices.
     public func noteCompletedRead() {
+        missedWhileWaiting = false
         completedReads += 1
         knowsOnlyPart = false
         if space == .own { placeBoard?.noteCompletedRead() }
@@ -1157,6 +1175,7 @@ public final class SyncCoordinator {
     }
 
     public func unresolvedExitReads() -> [ExitRead] {
+        if standsStill { return [] }
         let exits: [ExitRead] = exitedSaves.compactMap { key, write in
             guard needsExitRead(key, write) else { return nil }
             let name = makeRecordName(type: key.type, wireID: accounts.wireID(key.id, type: key.type))
@@ -1173,7 +1192,11 @@ public final class SyncCoordinator {
     /// Only a current point read can bypass the held-snapshot filter.
     /// Pass nil solely for confirmed absence. Failures leave the exit durable.
     public func verifiedExit(_ read: ExitRead, record: SyncRecord?, systemFields: Data?, recordChangeTag: String? = nil) {
+        // The read is asked for again.
+        if standsStill { return }
         let key = read.key
+        local.zoneWillChange(key, from: state.base(for: key))
+        defer { local.zoneDidChange() }
         if let change = pending.pending(key), change.sequence == read.sequence, needsRemovalRead(change) {
             verifiedRemoval(read, record: record, systemFields: systemFields, recordChangeTag: recordChangeTag)
             return
@@ -1335,6 +1358,7 @@ public final class SyncCoordinator {
     /// from the local store; otherwise it stays locally and is held back from
     /// being re-uploaded to this zone.
     public func settleDroppedAfterFetch(wasDeleted: (SyncRecord) -> Bool) {
+        if standsStill { return }
         let keys = droppedDuringFetch
         droppedDuringFetch.removeAll()
         for key in keys where !isIgnored(key) {
@@ -1358,6 +1382,7 @@ public final class SyncCoordinator {
     /// records (for example couple rituals while their feature flag is off)
     /// keep their holds until the flag is back on.
     public func releaseHolds(outside scope: Set<SyncRecordKey>) {
+        if standsStill { return }
         let updated = heldBackKeys.filter { (key: SyncRecordKey) -> Bool in
             isIgnored(key) || (scope.contains(key) && local.record(for: key) != nil)
         }
@@ -1381,6 +1406,11 @@ public final class SyncCoordinator {
     private func consider(_ record: SyncRecord, authorizingWith live: SyncRecord? = nil) {
         guard record.type.spaces.contains(space), !heldBackKeys.contains(record.key), !isIgnored(record.key) else { return }
         guard holdLocalSave?(record.key) != true, accounts.canEdit(live ?? record), pushOnly?(record) ?? true else { return }
+        if standsStill {
+            // The Mac's next reconcile finds the change; the phone has none.
+            if isPhoneMode { enqueuePendingSave(record.key) }
+            return
+        }
         guard !waitsForCatchUp(record.key) else { return }
         guard let record = keepingOwnersChoices(record) else { return }
         guard !isOnPartnersPrivatePhoto(record), joinSharedSet(record) else {
@@ -1399,6 +1429,7 @@ public final class SyncCoordinator {
     /// back: take the snapshot again then.
     @discardableResult
     public func putBackMoves(in records: [SyncRecord]) -> Bool {
+        if standsStill { return false }
         if scaleEnabled && !state.hasNonLocalMedia { return false }
         var putBack = false
         for record in bucketed(records.filter { $0.type == .mediaItem }, key: \.key) {
@@ -1915,6 +1946,7 @@ public final class SyncCoordinator {
     /// saves settle (and at launch), so it needs no per-edit hooks and also
     /// catches edits made while sync was off. Records are in local spelling.
     public func reconcile(localRecords: [SyncRecord]) {
+        if standsStill { return }
         reconcile(localRecords: localRecords, unchanged: nil, previouslyDeferred: [])
     }
 
@@ -2057,6 +2089,7 @@ public final class SyncCoordinator {
     /// resolver never placed (for example a note about a place name the
     /// owner's Mac does not know) are left alone.
     public func updateSharedKeys(_ keys: Set<SyncRecordKey>, wholeLibrary: Bool = false) {
+        if standsStill { return }
         resolvedLinks = nil
         witnesses.removeAll()
         keyOnlyScope = ownerShare && !wholeLibrary
@@ -2086,6 +2119,11 @@ public final class SyncCoordinator {
         _ snapshot: [SyncRecord], keys: Set<SyncRecordKey>, memoryChanges: Set<SyncRecordKey>?,
         wholeLibrary: Bool = false, didResolveScope: () -> Void = {}
     ) {
+        if standsStill {
+            // The next pass compares every row, also if it is told of a few.
+            comparedRows = [:]
+            return
+        }
         resolvedLinks = nil
         witnesses.removeAll()
         keyOnlyScope = false
@@ -2685,7 +2723,7 @@ public final class SyncCoordinator {
         sharedKeys keys: Set<SyncRecordKey>,
         saveLibrary: () throws -> Void = {}
     ) throws -> Bool {
-        guard state.isCatchingUpAfterRestore, zoneIsComplete else { return false }
+        guard state.isCatchingUpAfterRestore, zoneIsComplete, !standsStill else { return false }
         // Changes from the zone the library could not save yet go first:
         // the server versions saved below would otherwise be ahead of
         // them, and a relaunch would read them as deleted or changed here.
@@ -2993,7 +3031,7 @@ public final class SyncCoordinator {
     /// Selected owner saves require live ancestry even for registration.
     /// No path needs wire encoding here.
     public func pendingRecordNames(limit: Int = 500, now: Date = Date(), deletesOnly: Bool = false) -> [PendingRecordRegistration] {
-        guard !state.isRebuildingEmptyLibrary else { return [] }
+        guard !state.isRebuildingEmptyLibrary, !standsStill else { return [] }
         if let formats, formats.writeFormat(now: now) == nil { return [] }
         _ = discardIgnoredPending()
         var queued = sendableChanges(limit: limit, now: now, deletesOnly: deletesOnly)
@@ -3033,7 +3071,7 @@ public final class SyncCoordinator {
         markInFlight: Bool = true,
         deletesOnly: Bool = false
     ) -> [SyncOutgoing] {
-        guard !state.isRebuildingEmptyLibrary else { return [] }
+        guard !state.isRebuildingEmptyLibrary, !standsStill else { return [] }
         removalWriter?.refreshRemovals(force: false)
         // Persist a server-learned boundary before a retry can be handed back
         // to the transport and mistaken for first-upload ownership evidence.
@@ -3357,10 +3395,15 @@ public final class SyncCoordinator {
         // The server's copy is in a format this build cannot read: nothing
         // is merged, and the change stays queued for the updated build.
         if let formats, !formats.admits(serverRecord) { return nil }
+        // An answer to a save from before the wait: sent again after it, the
+        // save meets the same conflict.
+        if standsStill { return nil }
         if savesInFlight[change.key]?.sequence == change.sequence {
             savesInFlight.removeValue(forKey: change.key)
         }
         let server = accounts.fromWire(decodeID(serverRecord))
+        local.zoneWillChange(change.key, from: state.base(for: change.key))
+        defer { local.zoneDidChange() }
         // Only while no common version says who moved it.
         let sent = state.hasBase(for: change.key) ? nil : firstSaves[change.key]
         if firstSaves[change.key]?.sequence == change.sequence { firstSaves.removeValue(forKey: change.key) }
@@ -3480,6 +3523,10 @@ public final class SyncCoordinator {
     /// device had unsynced authored text edits on the record, preserve those
     /// words locally as a `MemoryRevision` so offline writing is never lost.
     public func saveFailedBecauseRecordIsGone(_ change: SyncPendingChange) {
+        // Sent again after the wait, the save fails the same way.
+        if standsStill { return }
+        local.zoneWillChange(change.key, from: state.base(for: change.key))
+        defer { local.zoneDidChange() }
         // An excluded first upload is already absent. Keep the private row.
         if let removed = removedWrites[change.key], change.sequence <= removed.write.sequence { return }
         if finishExit(change.key) { return }
@@ -3620,12 +3667,15 @@ public final class SyncCoordinator {
     /// person's other device).
     @discardableResult
     public func fetched(_ serverRecord: SyncRecord, recordName: String, systemFields: Data?, recordChangeTag: String? = nil) -> SyncMergeResult? {
+        if standsStill { missedWhileWaiting = true; return nil }
         guard serverRecord.type.spaces.contains(space) else { return nil }
         // A format this build cannot read is never applied; the registry
         // remembers it, and the updated build fetches it again.
         if let formats, !formats.admits(serverRecord) { return nil }
         let server = accounts.fromWire(decodeID(serverRecord))
         let key = server.key
+        local.zoneWillChange(key, from: state.base(for: key))
+        defer { local.zoneDidChange() }
         if let removed = removedWrites[key],
            removed.write.matches(anchor: anchorKeys(of: server).first, digest: Self.comparableDigest(SyncSchema.sanitized(server))) {
             // An identical replacement can land without an acknowledgement.
@@ -3864,7 +3914,10 @@ public final class SyncCoordinator {
     public func fetchedDeletion(type: SyncRecordType, recordName: String) {
         guard type.spaces.contains(space) else { return }
         if type == .mediaItem { removalWriter?.forgetPartnerPhoto(recordName: recordName) }
+        if standsStill { missedWhileWaiting = true; return }
         guard let key = localKey(type: type, recordName: recordName), !isIgnored(key) else { return }
+        local.zoneWillChange(key, from: state.base(for: key))
+        defer { local.zoneDidChange() }
         if finishExit(key) || settleOwnDeletion(key) { return }
         firstSaves.removeValue(forKey: key)
         guard state.hasBase(for: key) else { return }
