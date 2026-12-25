@@ -40,6 +40,9 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
         /// Chapters it brought, kept when the zone's folder is cleared: they
         /// stay its owner's while they are in the library (``keepChapters(accountFolder:)``).
         public var tripIDs: Set<String>?
+        /// Since when nothing it brought is in the library any more
+        /// (``GuestInvitations/clearEnded(remove:)``).
+        public var clearedAt: Date?
 
         public init(zoneOwnerName: String, accountID: String? = nil, since: Date? = nil, endedAt: Date? = nil) {
             self.zoneOwnerName = zoneOwnerName

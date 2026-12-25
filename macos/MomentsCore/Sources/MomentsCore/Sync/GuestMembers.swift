@@ -117,6 +117,7 @@ extension GuestInvitations {
         // An ID is used once. The same one from somebody else is made up.
         if let known = index.hosts[id], known.zoneOwnerName != host.zoneOwnerName { throw PeopleSharingProblem.refused }
         do { try await wait(account, for: accept) } catch { throw Self.problem(error) }
+        try kept { try startAnew(id, in: account) }
         var joined = host
         joined.endedAt = nil
         joined.tripIDs = (try? GuestZoneIndex.load(accountFolder: account.folder))?.hosts[id]?.tripIDs
@@ -156,7 +157,9 @@ extension GuestInvitations {
         for (id, host) in joined where !busy.contains("from-" + id) {
             guard GuestZone.id(fromZoneName: GuestZone.zoneName(for: id)) != nil else { continue }
             if let known = index.hosts[id], known.zoneOwnerName != host.zoneOwnerName || known.endedAt == nil { continue }
-            let tripIDs: Set<String>? = index.hosts[id]?.tripIDs
+            // Until its folder is gone it stays ended.
+            guard (try? startAnew(id, in: account)) != nil else { continue }
+            let tripIDs: Set<String>? = try kept { try GuestZoneIndex.load(accountFolder: account.folder) }.hosts[id]?.tripIDs
             index.hosts[id] = host
             index.hosts[id]?.tripIDs = tripIDs
         }

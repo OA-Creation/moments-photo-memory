@@ -922,6 +922,20 @@ public final class SyncStateStore {
         return keys
     }
 
+    /// The same from disk, where the next engine starts. Throws when a part
+    /// can't be read: ``allBaseKeys()`` leaves that part out without a word.
+    func everyBaseKey() throws -> Set<SyncRecordKey> {
+        let bases = folder.appendingPathComponent("bases", isDirectory: true)
+        guard fileManager.fileExists(atPath: bases.path) else { return [] }
+        let files = Set(try fileManager.contentsOfDirectory(atPath: bases.path))
+        var keys = Set<SyncRecordKey>()
+        for index in 0..<Self.shardCount where files.contains(Self.shardFileName(index)) {
+            let entries = try Self.decoder.decode([String: BaseEntry].self, from: readDataStrict(at: shardURL(index)))
+            keys.formUnion(entries.values.map(\.record.key))
+        }
+        return keys
+    }
+
     /// Drops all non-dirty base and name shards from memory (e.g. on memory pressure).
     /// Dirty shards stay pinned until ``flushBases()`` persists them.
     public func evictCleanShards() {
