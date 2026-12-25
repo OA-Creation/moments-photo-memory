@@ -60,17 +60,9 @@ extension CloudSyncEngine.ZoneSlot {
         return isShut || owesRead || guest.owesScope || !guest.knowsOthersTrips
     }
 
-    /// `moments-shared` stands still as a whole, sending and fetching, while
-    /// it is not known who else this person shares with, or which chapters
-    /// came from others: nothing is guessed about an account. The one place
-    /// that says so. Never without a ledger, a board or the flag.
-    var waitsForLedgers: Bool {
-        guard let partnerView else { return false }
-        return partnerView.guests.waitsFor != nil || !guestLink.knowsOthersTrips
-    }
-
-    /// The same, and until what came meanwhile was read.
-    var waitsForGuests: Bool { guest == nil && (waitsForLedgers || owesRead) }
+    /// `moments-shared` was opened anew, or closes: nothing of it goes out
+    /// before the library was compared, the zone read, and both compared again.
+    var waitsForGuests: Bool { guest == nil && (closes || owesReconcile || owesRead || owesCompare) }
 
     /// The library as `moments-shared` may see it on a Mac; a guest zone has
     /// its own, and the iPhone's writer does not know guests yet.
@@ -99,15 +91,18 @@ extension CloudSyncEngine {
     private static func knownGuests(
         _ ledgers: [(id: String, ledger: GuestLedger?)], board: GuestBoard?, ownZone: KnownGuests.OwnZone
     ) -> KnownGuests {
-        guard !ledgers.isEmpty || board != nil || GuestSharingFlag.isEnabled() else { return .none }
-        return KnownGuests(ledgers: ledgers.map(\.ledger), hosts: board?.hosts ?? [], ownZone: ownZone)
+        let isInUse = board != nil || GuestSharingFlag.isEnabled()
+        guard !ledgers.isEmpty || isInUse else { return .none }
+        return KnownGuests(ledgers: ledgers.map(\.ledger), hosts: board?.hosts ?? [], ownZone: ownZone, isFlagOn: isInUse)
     }
 
     func setGuestBoard(_ board: GuestBoard) {
         guestBoard = board
         linkGuestBoard()
         refreshKnownGuests()
-        for slot in slots where slot.partnerView.map({ $0.guests != .none }) == true { slot.owesRead = true }
+        for slot in slots where slot.partnerView.map({ $0.guests != .none }) == true {
+            slot.startOver()
+        }
     }
 
     /// Every slot, also one added later, asks the same board.
@@ -166,10 +161,10 @@ extension CloudSyncEngine {
             guestBoard?.noteOwnZone(answer)
         }
         let known = Self.knownGuests(ledgers, board: guestBoard, ownZone: answer)
-        for slot in slots {
-            guard let view = slot.partnerView, view.guests != known else { continue }
-            view.guests = known
-        }
+        let waits = known.waitsFor != nil || guestBoard.map { $0.othersTrips == nil } == true
+        settleSharedSlot(waits: waits)
+        // What a pass began is settled with the people known so far.
+        if !waits { sharedSlot?.partnerView?.guests = known }
         guard let own else { return }
         let received = guestBoard?.othersTrips ?? []
         if ledgers.isEmpty, received.isEmpty {
