@@ -3438,7 +3438,8 @@ final class SharingController {
         // Engines being built anew find the zone by its ledger.
         guard ownZoneKey != nil, let engine = privateEngine, let folder = settingsStore?.folder else { return }
         do {
-            try await engine.registerGuestSlot(guestRegistration(id, folder: folder))
+            let isNew: Bool = try await engine.registerGuestSlot(guestRegistration(id, folder: folder))
+            if isNew, let cloud, privateEngine === engine { await syncOnDemandMediaStoreConfiguration(cloud: cloud) }
         } catch {
             MomentsLog.error(.sharing, "guest-slot-not-registered", error: error)
         }
@@ -4632,9 +4633,26 @@ final class SharingController {
             ownNameKey: ownZoneKey,
             sharedBackend: sharedDatabase.map { CloudKitVoiceAudioBackend(database: $0) },
             sharedZoneID: sharedZoneID,
+            guestZones: guestVoiceZones(
+                own: CloudKitVoiceAudioBackend(database: cloud.privateCloudDatabase),
+                shared: CloudKitVoiceAudioBackend(database: cloud.sharedCloudDatabase)),
             isEnabled: makeVoiceMemoriesEnabledProvider()
         )
         NotificationCenter.default.post(name: .momentsSharedZoneBackendUpdated, object: nil)
+    }
+
+    /// The same zones the engines run. One that closed since is asked in vain.
+    private func guestVoiceZones(
+        own: any VoiceAudioCloudBackend, shared: any VoiceAudioCloudBackend
+    ) -> [VoiceAudioStore.GuestVoiceZone] {
+        guard ownZoneKey != nil, let folder = settingsStore?.folder else { return [] }
+        let mine: [VoiceAudioStore.GuestVoiceZone] = guestRegistrations().map { (zone: CloudSyncEngine.ZoneRegistration) in
+            VoiceAudioStore.GuestVoiceZone(backend: own, zoneID: zone.zoneID)
+        }
+        let theirs: [VoiceAudioStore.GuestVoiceZone] = hostRegistrations(folder: folder).map { (zone: CloudSyncEngine.ZoneRegistration) in
+            VoiceAudioStore.GuestVoiceZone(backend: shared, zoneID: zone.zoneID)
+        }
+        return mine + theirs
     }
 
     /// Any save in the app that touches a synced kind of record schedules
@@ -5602,6 +5620,9 @@ extension SharingController {
     }
     func testGuestRegistrationsForThePhone(folder: URL) -> [Bool] {
         (guestRegistrations() + hostRegistrations(folder: folder)).map(\.phonePushOnly)
+    }
+    func testGuestVoiceZones(own: any VoiceAudioCloudBackend, shared: any VoiceAudioCloudBackend) -> [VoiceAudioStore.GuestVoiceZone] {
+        guestVoiceZones(own: own, shared: shared)
     }
     func testEndPass() { sync.lastSync = Date() }
     func testWirePartnerSharedHandlers() async {

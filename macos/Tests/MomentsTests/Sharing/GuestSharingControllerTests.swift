@@ -63,6 +63,10 @@ final class GuestSharingControllerTests: XCTestCase {
         }
     }
 
+    private final class VoiceSource: VoiceAudioCloudBackend {
+        func fetchVoiceAudioRecord(with id: CKRecord.ID, desiredKeys: [CKRecord.FieldKey]) async throws -> CKRecord? { nil }
+    }
+
     private let t0 = Date(timeIntervalSince1970: 1_770_000_000)
     private let ownKey = Data(repeating: 0x55, count: 32)
     private let cloud = Cloud()
@@ -302,6 +306,11 @@ final class GuestSharingControllerTests: XCTestCase {
             XCTAssertEqual(found.own, [LiveGuestZoneCloud.zoneID(guestID)])
             XCTAssertEqual(found.hosts, [CKRecordZone.ID(zoneName: GuestZone.zoneName(for: hostID), ownerName: "_synthetic-host")])
             XCTAssertEqual(controller.testGuestRegistrationsForThePhone(folder: account), [isPhone, isPhone])
+            // A voice is asked for again where each zone lies.
+            let own = VoiceSource(), shared = VoiceSource()
+            let voices = controller.testGuestVoiceZones(own: own, shared: shared)
+            XCTAssertEqual(voices.map(\.zoneID), found.own + found.hosts)
+            XCTAssertEqual(voices.map { (zone: VoiceAudioStore.GuestVoiceZone) -> Bool in (zone.backend as? VoiceSource) === own }, [true, false])
             XCTAssertEqual(controller.testPrepareGuestBoard(folder: account)?.hosts, ["_synthetic-host"])
             await controller.testSettleGuests()
             XCTAssertEqual(Set(controller.peopleSharing.people.map(\.id)), [.first, .guest(guestID), .host(hostID)])
