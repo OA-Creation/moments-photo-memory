@@ -48,6 +48,7 @@ final class AVFoundationSlideshowAudioBackend: SlideshowAudioBackend {
         #if os(iOS)
         if SlideshowMusicCatalog.iOSFollowsSilentSwitch {
             let session = AVAudioSession.sharedInstance()
+            AudioSessionOrder.shared.waitForEarlier()
             try session.setCategory(.ambient, mode: .default, options: [])
             try session.setActive(true)
         }
