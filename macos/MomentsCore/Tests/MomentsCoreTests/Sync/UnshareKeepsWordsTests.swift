@@ -54,7 +54,13 @@ final class UnshareKeepsWordsTests: XCTestCase {
     }
 
     private func sync(_ devices: ModelDevice..., times: Int = 3) {
-        for _ in 0..<times { for device in devices { device.kind == .mac ? device.macSync() : device.phoneSync() } }
+        for _ in 0..<times {
+            for device in devices {
+                device.kind == .mac ? device.macSync() : device.phoneSync()
+                // As the app does after each fetch.
+                device.shared.coordinator.settleDroppedAfterFetch { _ in false }
+            }
+        }
     }
 
     private func missing(on device: ModelDevice) -> [String] {
@@ -221,7 +227,10 @@ final class UnshareKeepsWordsTests: XCTestCase {
         sync(hisMac, herMac, phone, times: 4)
         for device in [hisMac, phone] {
             XCTAssertFalse(device.has(.mediaItem, "m1"))
-            XCTAssertFalse(device.has(.memory, "w"))
+            // The app takes the rest off the device it is deleted on.
+            if device.kind == .phone {
+                XCTAssertEqual(Self.onHisSide.filter { $0.type != .collectionMemory && device.local.record(for: $0) != nil }, [])
+            }
         }
     }
 
@@ -240,6 +249,58 @@ final class UnshareKeepsWordsTests: XCTestCase {
         sync(herMac, hisMac)
         XCTAssertTrue(hisMac.has(.mediaItem, "both"))
         XCTAssertFalse(hisMac.has(.memory, "on-hers"))
+    }
+
+    /// The same file is his too, in a trip he does not share: the zone's photo
+    /// is hers, and her words on it go when she deletes them or takes it out.
+    func testOnHerPhotoWhoseFileHeKeepsPrivateSheDecides() throws {
+        for takesPhotoOut in [false, true] {
+            setUp()
+            let hisMac = try his(.mac, Self.hisLibrary + [F.trip("private"), F.media("both", trip: "private")]), herMac = try her(.mac)
+            sync(hisMac, herMac)
+            herMac.macEdit(F.trip("home"))
+            herMac.macEdit(F.media("both", trip: "t1"))
+            herMac.macEdit(F.memory("on-hers", media: "both", text: "her words"))
+            sync(herMac, hisMac)
+            XCTAssertTrue(hisMac.has(.memory, "on-hers"))
+            if takesPhotoOut { herMac.macEdit(F.media("both", trip: "home")) } else { herMac.local.remove(SyncRecordKey(.memory, "on-hers")) }
+            sync(herMac, hisMac)
+            XCTAssertFalse(hisMac.has(.memory, "on-hers"))
+            XCTAssertEqual(hisMac.local.record(for: SyncRecordKey(.mediaItem, "both"))?.string("tripID"), "private")
+        }
+    }
+
+    /// The app is started again between the photo's deletion and the words'.
+    func testWhosePhotoItWasOutlivesARelaunch() throws {
+        for hersInZone in [false, true] {
+            let folder = F.temporaryFolder()
+            let library = InMemorySyncLocalStore(hersInZone ? [] : [F.media("p", trip: "t1")])
+            func launch() throws -> SyncCoordinator {
+                SyncCoordinator(accounts: SyncAccountMap(currentAccountID: F.ownerAccount, partnerAccountID: Self.hers),
+                                state: try SyncStateStore(folder: folder), database: .privateDatabase, local: library)
+            }
+            let from = SyncAccountMap(currentAccountID: hersInZone ? Self.hers : F.ownerAccount, partnerAccountID: nil)
+            let herMap = SyncAccountMap(currentAccountID: Self.hers, partnerAccountID: F.ownerAccount)
+            let photo = SyncRecordName.make(type: .mediaItem, id: "p"), words = SyncRecordName.make(type: .memory, id: "w")
+            var mac = try launch()
+            mac.fetched(from.toWire(F.media("p", trip: "t1")), recordName: photo, systemFields: nil)
+            mac.fetched(herMap.toWire(F.memory("w", media: "p", text: "her words")), recordName: words, systemFields: nil)
+            XCTAssertNotNil(library.record(for: SyncRecordKey(.memory, "w")))
+            // He has the same file.
+            library.ownImports = hersInZone ? ["p"] : []
+            if hersInZone {
+                mac.fetchedDeletion(type: .mediaItem, recordName: photo)
+            } else {
+                mac.otherZonesHold = { $0 == SyncRecordKey(.mediaItem, "p") }
+                mac.fetchedDeletion(type: .mediaItem, recordName: photo)
+                mac.settleDroppedAfterFetch { _ in false }
+            }
+            try mac.flush(force: true)
+            mac = try launch()
+            mac.fetchedDeletion(type: .memory, recordName: words)
+            XCTAssertNotNil(library.record(for: SyncRecordKey(.mediaItem, "p")))
+            XCTAssertEqual(library.record(for: SyncRecordKey(.memory, "w")) == nil, hersInZone)
+        }
     }
 
     // MARK: Shared again

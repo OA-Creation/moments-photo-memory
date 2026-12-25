@@ -263,6 +263,8 @@ public final class SyncStateStore {
     private static let deletedHereFileName = "deleted-here.json"
     private static let zonePendingDeletionFileName = "zone-pending-deletion.json"
     private static let heldBackFileName = "held-back.json"
+    private static let keptWordsFileName = "kept-words.json"
+    private static let sameFileFileName = "same-file-as-theirs.json"
     private static let authorizedZoneRemovalsFileName = "authorized-zone-removals.json"
     private static let firstSavesFileName = "first-saves.json"
 
@@ -365,7 +367,7 @@ public final class SyncStateStore {
         "direct-read-private.expired", "direct-read-shared.expired", restoredCopiesFileName, restoredKeysFileName,
         // A pending zone deletion is durable user intent, not a cursor.
         takenOutFileName, deletedHereFileName, heldBackFileName, authorizedZoneRemovalsFileName,
-        firstSavesFileName
+        firstSavesFileName, sameFileFileName
     ]
 
     /// Removes stale progress in an engine's folder but keeps the unfinished restore
@@ -379,7 +381,8 @@ public final class SyncStateStore {
         let mark = (try? Data(contentsOf: markURL)).flatMap { try? decoder.decode(RestoreMark.self, from: $0) }
         if mark?.forgotten == true { return }
         let items = try fileManager.contentsOfDirectory(atPath: folder.path).filter {
-            $0 != restoredFileName && (mark?.rebuildingEmptyLibrary == false || progressFiles.contains($0))
+            // No cursor: what a restore must not let go of.
+            $0 != restoredFileName && $0 != keptWordsFileName && (mark?.rebuildingEmptyLibrary == false || progressFiles.contains($0))
         }.sorted()
         let engineStates = items.filter { $0.hasPrefix("engine-") }
         for item in engineStates + items.filter({ !$0.hasPrefix("engine-") }) {
@@ -650,6 +653,19 @@ public final class SyncStateStore {
         } else {
             try save(keys.sorted(), to: Self.heldBackFileName)
         }
+    }
+
+    /// Keys of the partner's words that stay on the owner's devices though the
+    /// zone no longer has them. Survives a restore from a backup.
+    func loadKeptWords() -> Set<SyncRecordKey> { load([SyncRecordKey].self, from: Self.keptWordsFileName).map(Set.init) ?? [] }
+    func saveKeptWords(_ keys: Set<SyncRecordKey>) throws { try saveKeys(keys, to: Self.keptWordsFileName) }
+
+    /// Keys of the partner's photos that this person has here as their own.
+    func loadSameFileAsTheirs() -> Set<SyncRecordKey> { load([SyncRecordKey].self, from: Self.sameFileFileName).map(Set.init) ?? [] }
+    func saveSameFileAsTheirs(_ keys: Set<SyncRecordKey>) throws { try saveKeys(keys, to: Self.sameFileFileName) }
+
+    private func saveKeys(_ keys: Set<SyncRecordKey>, to file: String) throws {
+        if keys.isEmpty { try removeIfPresent(folder.appendingPathComponent(file)) } else { try save(keys.sorted(), to: file) }
     }
 
     /// Keys explicitly authorized for removal from the owner's `moments-shared` zone.

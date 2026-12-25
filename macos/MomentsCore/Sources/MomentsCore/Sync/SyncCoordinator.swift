@@ -530,6 +530,10 @@ public final class SyncCoordinator {
             self.writtenFirstSaves = state.loadFirstSaves()
             // A server version means the answer, or a fetch, already came.
             self.firstSaves = writtenFirstSaves.filter { !state.hasBase(for: $0.key) }
+            self.keptWords = state.loadKeptWords()
+            self.savedKeptWords = keptWords
+            self.sameFileAsTheirs = state.loadSameFileAsTheirs()
+            self.savedSameFileAsTheirs = sameFileAsTheirs
         }
         // After a restore the owner's Mac, too, knows the zone only once it
         // has fetched it again.
@@ -875,9 +879,16 @@ public final class SyncCoordinator {
     /// the last known version stays the old one, so another read finds them.
     private var untakenLateChanges = Set<SyncRecordKey>()
 
-    /// The other person's photos their Mac took out of the zone in this
-    /// session (this person may have the same file and keep it).
-    private var photosTheyTookOut = Set<SyncRecordKey>()
+    /// On the owner's devices: the partner's words that stay here although
+    /// they left the zone, or will (``wentWithWhatItIsAbout(_:)``). On disk,
+    /// and kept by a restore: this may be the only copy there is.
+    private var keptWords = Set<SyncRecordKey>()
+    /// Photos the zone has, or had, as the partner's while this person has the
+    /// same file here as their own. What the partner wrote there goes by the
+    /// partner's photo.
+    private var sameFileAsTheirs = Set<SyncRecordKey>()
+    private var savedKeptWords = Set<SyncRecordKey>()
+    private var savedSameFileAsTheirs = Set<SyncRecordKey>()
 
     /// Photos on their way out of the share on which something was written on
     /// this phone since. Not saved: after a restart
@@ -1326,6 +1337,7 @@ public final class SyncCoordinator {
     /// from the local store; otherwise it stays locally and is held back from
     /// being re-uploaded to this zone.
     public func settleDroppedAfterFetch(wasDeleted: (SyncRecord) -> Bool) {
+        letGoOfWordsOnWhatWasDeleted()
         let keys = droppedDuringFetch
         droppedDuringFetch.removeAll()
         for key in keys where !isIgnored(key) {
@@ -2260,7 +2272,7 @@ public final class SyncCoordinator {
         // Shared again before the partner's Mac took their words out of the
         // zone: that deletion may still come, and must not count as one made
         // by hand now that the photo is there again.
-        for key in diff.upload where state.base(for: key).map(wentWithWhatItIsAbout) == true { state.removeBase(key) }
+        for key in diff.upload where state.base(for: key).map(wentWithWhatItIsAbout) == true { keptWords.insert(key) }
         if database == .privateDatabase {
             let sharedTrips = Set(keys.filter { $0.type == .trip }.map(\.id))
             // A trip shared again, or a delete undone, before the other
@@ -2829,6 +2841,9 @@ public final class SyncCoordinator {
     private func takenBackByThem(_ record: SyncRecord, sharingSince: Date?) -> Bool {
         guard isPartners(writer(of: record)) else { return false }
         if database == .sharedDatabase { return true }
+        // Kept when their photo left the share: their Mac may not have it any
+        // more, also when the trip is shared again.
+        if keptWords.contains(record.key) { return false }
         // Her Mac stamped it, the server stamped the share: `<` only (see
         // ``changedLater(_:than:)``).
         if let sharingSince, let stamp = record.stamp, !(stamp < sharingSince) { return true }
@@ -3304,6 +3319,7 @@ public final class SyncCoordinator {
         if let sent = exitedSaves[change.key], let current = state.base(for: change.key),
            !sent.matches(anchor: anchorKeys(of: current).first,
                          digest: Self.comparableDigest(SyncSchema.sanitized(current))) { return }
+        noteWhosePhoto(accepted)
         state.setBase(accepted, recordName: recordName, systemFields: systemFields, recordChangeTag: recordChangeTag)
         if accepted.key == change.key { _ = settleExit(accepted) }
     }
@@ -3633,6 +3649,9 @@ public final class SyncCoordinator {
         removalWriter?.noteRemovalInput(key, record: server)
         removalWriter?.recordServerLearned(server)
         if isIgnored(key) { return nil }
+        // In the zone (again): from here on its deletion is one made by hand.
+        keptWords.remove(key)
+        noteWhosePhoto(server)
         if heldBackKeys.remove(key) != nil { heldBackDirty = true }
         noteUnsettledPlace(server)
         // An earlier read by name did not see this move.
@@ -3672,6 +3691,7 @@ public final class SyncCoordinator {
             return nil
         }
         if landsOnOwnUnsharedPhoto(server) {
+            if database == .privateDatabase { sameFileAsTheirs.insert(key) }
             removalWriter?.recordPartnerPhoto(server, recordName: recordName)
             return nil
         }
@@ -3867,10 +3887,10 @@ public final class SyncCoordinator {
         guard state.hasBase(for: key) else { return }
         forgetRemovalLink(key)
         let base = state.base(for: key)
-        if let base, key.type == .mediaItem {
-            if isOnOthersPhoto(base) { photosTheyTookOut.insert(key) } else { photosTheyTookOut.remove(key) }
-        }
-        if let base, wentWithWhatItIsAbout(base) {
+        if let base, key.type == .mediaItem, database == .privateDatabase, isOnOthersPhoto(base) { sameFileAsTheirs.insert(key) }
+        defer { if sameFileAsTheirs.contains(key), local.record(for: key) == nil { sameFileAsTheirs.remove(key) } }
+        if let base, wentWithWhatItIsAbout(base) || (keptWords.contains(key) && local.record(for: key) != nil) {
+            keptWords.insert(key)
             state.removeBase(key)
             sharedKeys?.remove(key)
             return
@@ -3930,12 +3950,31 @@ public final class SyncCoordinator {
             guard let next = up.first(where: { state.hasBase(for: $0) || local.record(for: $0) != nil }), next.type != .place else { return false }
             if !state.hasBase(for: next) || pending.pending(next)?.operation == .delete {
                 // Their own photo, which they took out: their words go too.
-                return local.record(for: next) != nil && !photosTheyTookOut.contains(next)
+                return local.record(for: next) != nil && !sameFileAsTheirs.contains(next)
             }
             guard next.type != .mediaItem, next.type != .trip, let parent = state.base(for: next) else { return false }
             current = parent
         }
         return false
+    }
+
+    /// The own zone may tell only later that the photo or memory was deleted,
+    /// not taken out of the share: what the partner wrote there goes too.
+    private func letGoOfWordsOnWhatWasDeleted() {
+        guard !state.isCatchingUpAfterRestore else { return }
+        for key in keptWords where !state.hasBase(for: key) {
+            guard let words = local.record(for: key) else { continue }
+            let up = words.anchorKeys(includingTrip: false)
+            guard !up.isEmpty, up.allSatisfy({ local.record(for: $0) == nil }) else { continue }
+            local.applyDeletion(key)
+            keptWords.remove(key)
+        }
+    }
+
+    /// The zone has this photo as this person's own.
+    private func noteWhosePhoto(_ server: SyncRecord) {
+        guard sameFileAsTheirs.contains(server.key), accounts.role(of: server.fields["ownerAccountID"]?.stringValue) == .me else { return }
+        sameFileAsTheirs.remove(server.key)
     }
 
     /// A fetch may list its deletions in any order. Photos and trips go first,
@@ -4019,6 +4058,16 @@ public final class SyncCoordinator {
         if removalLinksDirty {
             try state.savePhoneRemovalLinks(removalLinks)
             removalLinksDirty = false
+        }
+        // Before the server versions: without one, nothing else says why
+        // these are here.
+        if keptWords != savedKeptWords {
+            try state.saveKeptWords(keptWords)
+            savedKeptWords = keptWords
+        }
+        if sameFileAsTheirs != savedSameFileAsTheirs {
+            try state.saveSameFileAsTheirs(sameFileAsTheirs)
+            savedSameFileAsTheirs = sameFileAsTheirs
         }
         try state.flushBases()
         if authorizedZoneRemovalsDirty {

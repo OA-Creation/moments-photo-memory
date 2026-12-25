@@ -242,7 +242,9 @@ class FakeApp(threading.Thread):
             for tid, t in sorted(self.trips.items())
         ]
         result['memories'] = [{'id': mid, 'photo': m['photo'], 'text': m['text'], 'mine': m['by'] == self.role}
-                              for mid, m in sorted(self.memories.items())]
+                              for mid, m in sorted(self.memories.items())
+                              if 'unshare-loses-words' not in self.faults or m['by'] == self.role
+                              or any(m['photo'].startswith(tid + '-') for tid in self.shared)]
         return result
 
     def perform(self, op, args):
@@ -326,9 +328,6 @@ class FakeApp(threading.Thread):
                 # His own deletion comes back with a later read of the zone,
                 # which the app makes at most every 15 s.
                 c.echo = (args['trip'], c.now)
-            if op == 'unshareTrip' and 'unshare-loses-words' in self.faults:
-                self.memories = {mid: m for mid, m in self.memories.items()
-                                 if m['by'] == self.role or not m['photo'].startswith(args['trip'] + '-')}
             return self.status()
         if op == 'invite':
             # The owner's sync engine starts here and fetches once.

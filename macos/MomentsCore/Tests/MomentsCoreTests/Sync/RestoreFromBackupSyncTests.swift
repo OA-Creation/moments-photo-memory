@@ -1008,6 +1008,38 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         XCTAssertTrue(mac.coordinator.pending.isEmpty)
     }
 
+    /// He takes a photo out of the share and puts it back: what she wrote on
+    /// it is only on his Mac now. Restoring a backup, twice, keeps it, whether
+    /// it was made before or after.
+    func testARestoreKeepsHerWordsThatStayedWhenThePhotoLeft() throws {
+        for backUpFirst in [true, false] {
+            let (owner, partner) = try shareThenBackUp()
+            partner.device.local.deletesAlongAsTheAppDoes = true
+            try shareMade(at: 5, root: owner.root)
+            write(partner.device, "her-late", on: "m1", "her words", at: 25)
+            try partnerSyncs(partner.device)
+            try ownerSyncs(owner.device)
+            var backup: [SyncRecordKey: SyncRecord] = owner.device.local.records
+            owner.device.local.write(SyncFixtures.trip("t2", name: "A trip of his"))
+            for (trip, time) in [("t2", 60.0), ("t1", 90.0)] {
+                try move(owner.device, "m1", to: trip, at: time)
+                for _ in 0..<2 { try ownerSyncs(owner.device); try partnerSyncs(partner.device) }
+            }
+            XCTAssertNil(partner.device.text(of: "her-late"), "her Mac no longer has it")
+            XCTAssertFalse(zoneHas(.memory, "her-late"))
+            XCTAssertEqual(owner.device.text(of: "her-late"), "her words")
+            if !backUpFirst { backup = owner.device.local.records }
+            var mac = owner.device
+            for _ in 0..<2 {
+                mac = try restored(mac, root: owner.root, backup: backup, role: .owner)
+                try ownerSyncs(mac)
+                try ownerSyncs(mac)
+                XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore)
+                XCTAssertEqual(mac.text(of: "her-late"), "her words")
+            }
+        }
+    }
+
     /// After his backup she deletes a chapter of hers and two tags, with
     /// what held them on shared photos, and his chapter too; she takes a
     /// third tag off its photo but keeps the tag, and his Mac does not sync
