@@ -1109,6 +1109,8 @@ struct SettingsPage: View {
                 Text(title)
                     .font(.body)
                     .foregroundStyle(isEnabled ? Paper.ink : Paper.muted)
+                    // A button centres the lines of its label.
+                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
