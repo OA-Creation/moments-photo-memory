@@ -7,13 +7,22 @@ extension CloudSyncEngine {
     /// ``verifyOwnerExits()`` reads what is about to leave the share. The
     /// partner's phone takes nothing out by scope, so it reads nothing.
     static func readsRemovals(_ kind: ZoneSlotKind, _ scope: SyncDatabaseScope, isPhone: Bool) -> Bool {
-        kind == .partnerShared && (scope == .privateDatabase || !isPhone)
+        if case .guest = kind { return true }
+        return kind == .partnerShared && (scope == .privateDatabase || !isPhone)
     }
 
     /// Unlike incremental pages, this read also finds a replacement whose
     /// fetch token advanced before the owner changed the selection.
     func verifyOwnerExits() async {
-        guard let slot = sharedSlot, slot.coordinator.readsBeforeRemoving,
+        if let sharedSlot { await verifyOwnerExits(in: sharedSlot) }
+        for slot in slots {
+            guard let guest = slot.guest, !slot.isShut, !guest.owesRead else { continue }
+            await verifyOwnerExits(in: slot)
+        }
+    }
+
+    private func verifyOwnerExits(in slot: ZoneSlot) async {
+        guard slotsByZoneID[slot.zoneID] === slot, slot.coordinator.readsBeforeRemoving,
               !slot.coordinator.unresolvedExitReads().isEmpty else { return }
         guard canRunDirectRead, slot.formats?.needsUpdate != true, !slot.state.isZonePendingDeletion,
               slot.directReadGate.isReady(now: directReadNow()),
@@ -92,12 +101,12 @@ extension CloudSyncEngine {
             if stopRetrying { break }
         }
         if stopRetrying {
-            cancelOwnerExitRetry(resetBackoff: false)
+            if slot.guest == nil { cancelOwnerExitRetry(resetBackoff: false) }
             return
         }
         // Count an attempted pass once, including missing or rejected results.
         // Scheduling resets the backoff when the unresolved keys change or disappear.
-        if !reads.isEmpty { ownerExitRetryFailures += 1 }
+        if !reads.isEmpty, slot.guest == nil { ownerExitRetryFailures += 1 }
         scheduleOwnerExitRetry(for: slot)
     }
 
@@ -127,7 +136,7 @@ extension CloudSyncEngine {
             if ckError.code == .requestRateLimited || ckError.code == .zoneBusy || retryAfter != nil {
                 let wait = max(15, retryAfter ?? 30)
                 slot.directReadGate.wait(wait, now: directReadNow())
-                ownerExitRetryAfter = max(ownerExitRetryAfter ?? .distantPast, directReadNow().addingTimeInterval(wait))
+                if slot.guest == nil { ownerExitRetryAfter = max(ownerExitRetryAfter ?? .distantPast, directReadNow().addingTimeInterval(wait)) }
             }
             // Removals wait for these reads, so offline goes on trying: nothing
             // else starts them again once the Mac is back online.
@@ -138,7 +147,8 @@ extension CloudSyncEngine {
     }
 
     func scheduleOwnerExitRetry(for slot: ZoneSlot) {
-        guard slot.coordinator.readsBeforeRemoving, !forgotten else { return }
+        // The next pass over a guest zone reads again (``ZoneSlot/guestIsBehind``).
+        guard slot.guest == nil, slot.coordinator.readsBeforeRemoving, !forgotten else { return }
         let unresolved = slot.coordinator.unresolvedExitReads()
         guard !unresolved.isEmpty else {
             cancelOwnerExitRetry(resetBackoff: true)

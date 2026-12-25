@@ -329,6 +329,14 @@ public final class SyncStateStore {
                 engines.append(ownEngine)
                 keptFolders.insert(ownEngine.lastPathComponent)
             }
+            // Both sides of every zone shared with one more person.
+            let guests = folder.appendingPathComponent("guests", isDirectory: true)
+            if fileManager.fileExists(atPath: guests.path) {
+                keptFolders.insert("guests")
+                engines += try fileManager.contentsOfDirectory(atPath: guests.path).sorted()
+                    .filter { $0.hasPrefix("with-") || $0.hasPrefix("from-") }
+                    .map { guests.appendingPathComponent($0 + "/engine", isDirectory: true) }
+            }
             if rebuildingEmptyLibrary {
                 // A circle may have an index entry but no engine yet. Conversely,
                 // even an unindexed engine must not retain a stale database cursor.
@@ -384,8 +392,12 @@ public final class SyncStateStore {
         guard fileManager.fileExists(atPath: markURL.path) else { return }
         let mark = (try? Data(contentsOf: markURL)).flatMap { try? decoder.decode(RestoreMark.self, from: $0) }
         if mark?.forgotten == true { return }
-        let items = try fileManager.contentsOfDirectory(atPath: folder.path).filter {
-            $0 != restoredFileName && (mark?.rebuildingEmptyLibrary == false || progressFiles.contains($0))
+        let isGuests: Bool = folder.pathComponents.suffix(3).first == "guests"
+        let items = try fileManager.contentsOfDirectory(atPath: folder.path).filter { (item: String) -> Bool in
+            // Stopping with one person is what the user asked for, not progress:
+            // forgotten, the zone would be shared again.
+            if isGuests, item == zonePendingDeletionFileName { return false }
+            return item != restoredFileName && (mark?.rebuildingEmptyLibrary == false || progressFiles.contains(item))
         }.sorted()
         let engineStates = items.filter { $0.hasPrefix("engine-") }
         for item in engineStates + items.filter({ !$0.hasPrefix("engine-") }) {

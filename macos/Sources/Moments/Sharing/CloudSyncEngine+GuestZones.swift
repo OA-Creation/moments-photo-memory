@@ -19,7 +19,8 @@ final class GuestSlot {
     /// The two people of this zone. The library keeps today's pair.
     let accounts: SyncAccountMap
     /// The library as this zone may see it.
-    let local: any SyncLocalStore
+    let local: GuestZoneView
+    let link: GuestBoardLink
     /// On the owner's devices: who joined and what they are shown.
     fileprivate(set) var ledger: GuestLedger?
     /// The own zone was read first, so what this zone brings may be applied.
@@ -28,11 +29,14 @@ final class GuestSlot {
     /// Something of the zone may not be applied yet: from launch, as what an
     /// earlier launch left out is not noted, until a direct read reaches the end.
     var owesRead = true
+    /// What the zone may hold has to be worked out before anything is sent:
+    /// from launch, and again when the ledger changed.
+    var owesScope = true
 
     /// Nil for any other kind of zone.
     init?(
         _ registration: CloudSyncEngine.ZoneRegistration, _ kind: ZoneSlotKind, _ scope: SyncDatabaseScope,
-        _ library: SyncAccountMap, _ store: SwiftDataSyncStore, _ state: SyncStateStore
+        _ library: SyncAccountMap, _ store: SwiftDataSyncStore, _ state: SyncStateStore, _ link: GuestBoardLink
     ) throws {
         guard case .guest(let id) = kind else { return nil }
         let isOwner: Bool = scope == .privateDatabase
@@ -41,16 +45,21 @@ final class GuestSlot {
         let other: String? = isOwner ? ledger?.guestAccountID : registration.zoneID.ownerName
         let view = GuestZoneView(
             library: store, side: isOwner ? .owner : .guest,
-            currentAccountID: library.currentAccountID, otherAccountID: other
+            currentAccountID: library.currentAccountID, otherAccountID: other,
+            isOthersTrip: { [link] in isOwner && link.isOthersTrip($0) }
         )
         view.zoneVersion = { [state] key in state.base(for: key) }
         self.id = id
         self.registration = registration
         self.accounts = SyncAccountMap(currentAccountID: library.currentAccountID, partnerAccountID: other)
         self.local = view
+        self.link = link
         self.ledger = ledger
         try saveSettings(to: state)
     }
+
+    /// Only the owner's side hides chapters of other people.
+    var knowsOthersTrips: Bool { registration.zoneID.ownerName != CKCurrentUserDefaultName || link.knowsOthersTrips }
 
     /// Whom the zone is shared with now; nil while nobody joined and after it closed.
     var otherAccountID: String? { ledger?.closedAt == nil ? accounts.partnerAccountID : nil }
@@ -83,10 +92,6 @@ extension CloudSyncEngine.ZoneSlot {
     /// no read of the zone counts as whole, for the format and device list either.
     var leavesOut: Bool { guest != nil && isShut }
 
-    /// Nothing leaves through a guest zone yet: what may go into one is not
-    /// worked out so far.
-    var holdsSends: Bool { formats?.needsUpdate == true || guest != nil }
-
     /// The controller makes a guest zone, with its share. Made again here it
     /// would have none, and one guest is all a zone ever gets.
     var neverMakesZone: Bool { recoveringCircle || guest != nil }
@@ -101,18 +106,20 @@ extension CloudSyncEngine.ZoneSlot {
         return guest.otherAccountID != nil && !didEndShare && !state.isZonePendingDeletion
     }
 
-    /// A guest zone with something in it not read here.
-    var guestOwesRead: Bool {
-        guest?.owesRead == true && isInUse && formats?.needsUpdate != true
-    }
-
     var hasSharedChanges: Bool {
         space == .shared && (guest == nil || !holdsSends) && coordinator.hasChangesToSend()
     }
 
+    /// Whether a guest zone needs one more pass before it can send: to be
+    /// read, to have its scope worked out, or to read what it takes out.
+    var guestIsBehind: Bool {
+        guard let guest, isInUse, formats?.needsUpdate != true else { return false }
+        return guest.owesRead || guest.owesScope || !coordinator.unresolvedExitReads().isEmpty
+    }
+
     /// Whether this zone needs a pass that reads the own zone first.
     var awaitsRead: Bool {
-        guestOwesRead || (hasSharedChanges && coordinator.ownZoneUnreadInPass?() == true)
+        guestIsBehind || (hasSharedChanges && coordinator.ownZoneUnreadInPass?() == true)
     }
 }
 
@@ -157,6 +164,7 @@ extension CloudSyncEngine {
     /// A zone whose guest became known, or that closed, starts anew: nothing
     /// it held back was applied, so it is read whole.
     func refreshGuestSlots() {
+        refreshKnownGuests()
         guard scope == .privateDatabase else { return }
         for slot in slots {
             guard let guest = slot.guest,
@@ -168,6 +176,7 @@ extension CloudSyncEngine {
             do {
                 if isSamePerson, (ledger.closedAt == nil) == (guest.ledger?.closedAt == nil) {
                     guest.ledger = ledger
+                    guest.owesScope = true
                     try guest.saveSettings(to: slot.state)
                 } else {
                     slot.didEndShare = true
@@ -187,6 +196,8 @@ extension CloudSyncEngine {
     /// known, and on the owner's devices it already says who the guest is, so
     /// their other devices learn it before anything of the guest's.
     func openGuestZones() {
+        // One that is unread may say that a zone closed.
+        guard !mayMissLedger else { return }
         let own = slots.first { $0.kind == .own }
         for slot in slots {
             guard let guest = slot.guest, !guest.isOpen, let other = guest.otherAccountID,

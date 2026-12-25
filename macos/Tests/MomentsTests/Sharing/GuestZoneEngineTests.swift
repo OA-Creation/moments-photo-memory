@@ -6,7 +6,7 @@ import XCTest
 @testable import Moments
 
 /// The app's engine with the zone of one more person: when it may be read,
-/// that nothing goes into it yet, how it ends, and that `moments-shared` and
+/// what goes into it and when, how it ends, and that `moments-shared` and
 /// the own zone never notice it. What it may show is in the package's tests.
 @MainActor
 final class GuestZoneEngineTests: XCTestCase {
@@ -250,21 +250,134 @@ final class GuestZoneEngineTests: XCTestCase {
         await engine.stop()
     }
 
-    /// Nothing at all goes into a guest zone yet, not even this device's name.
-    func testNothingIsSentToAGuestZoneYet() async throws {
+    private func name(_ type: SyncRecordType, _ id: String) -> String { SyncRecordName.make(type: type, id: id) }
+
+    private func addPhoto(_ id: String, chapter: String, owner: String? = nil) throws {
+        let context = container.mainContext
+        let trip = try SyncModelCoding.find(Trip.self, #Predicate { $0.id == chapter }, in: context) ?? {
+            let made = Trip(id: chapter, name: chapter, updatedAt: t0)
+            context.insert(made)
+            return made
+        }()
+        let item = MediaItem(id: id, captureDate: t0, width: 100, height: 100, trip: trip, updatedAt: t0)
+        item.ownerAccountID = owner
+        context.insert(item)
+        try context.save()
+    }
+
+    /// One chapter shared with today's partner and with a guest: each gets
+    /// this person's things, and nothing of the other's.
+    func testNobodySeesWhatAnotherPersonMade() async throws {
         let theirs = try photo(of: "_synthetic-guest")
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [theirs])
+        try addPhoto("partner-photo", chapter: "chapter", owner: "_synthetic-partner")
+        container.mainContext.insert(Memory(
+            id: "partner-words", text: "theirs", authorAccountID: "_synthetic-partner", createdAt: t0, updatedAt: t0, mediaID: "photo"))
+        container.mainContext.insert(Memory(
+            id: "on-guest", text: "mine", authorAccountID: MomentsAccount.localID, createdAt: t0, updatedAt: t0, mediaID: "guest-photo"))
+        try container.mainContext.save()
         try save {
             $0.join(accountID: "_synthetic-guest", at: t0)
             $0.scope.record(tripID: "chapter", shared: true, at: t0)
         }
         let engine = try await start(fake)
         try await engine.registerGuestSlot(registration)
-        await passes(engine, 6)
-        XCTAssertTrue(try hasPhoto(), "The zone was open all the same")
-        XCTAssertEqual(names(fake, guestZone), [theirs.recordID.recordName])
-        XCTAssertFalse(fake.pendingRecordSaves.contains { $0.zoneID == guestZone })
+        await passes(engine, 8)
+        XCTAssertTrue(try hasPhoto())
+
+        let guest = names(fake, guestZone)
+        XCTAssertTrue(guest.isSuperset(of: [name(.trip, "chapter"), name(.mediaItem, "photo"), name(.memory, "words"), name(.memory, "on-guest")]))
+        XCTAssertFalse(guest.contains(name(.mediaItem, "partner-photo")))
+        XCTAssertFalse(guest.contains(name(.memory, "partner-words")))
+        let partner = names(fake, sharedZone)
+        XCTAssertTrue(partner.isSuperset(of: [name(.trip, "chapter"), name(.mediaItem, "photo"), name(.memory, "words")]))
+        XCTAssertFalse(partner.contains(name(.mediaItem, "guest-photo")))
+        XCTAssertFalse(partner.contains(name(.memory, "on-guest")), "It would tell that somebody else is there")
+        for record in fake.records(in: guestZone) + fake.records(in: sharedZone) {
+            let other = record.recordID.zoneID == guestZone ? "_synthetic-partner" : "_synthetic-guest"
+            XCTAssertFalse(record.allKeys().contains { record[$0] as? String == other }, record.recordID.recordName)
+        }
+        XCTAssertFalse(names(fake, ownZone).contains(OwnZoneRecordName.make(type: .mediaItem, wireID: "guest-photo", key: ownKey)))
         XCTAssertEqual(fake.zoneSaveCount(for: guestZone), 0)
+        await engine.stop()
+    }
+
+    /// The guest gets the chapters chosen for them, whatever the partner has;
+    /// one taken back leaves the zone and stays here.
+    func testAGuestGetsOnlyTheirChapters() async throws {
+        try addPhoto("other-photo", chapter: "other")
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        try save {
+            $0.join(accountID: "_synthetic-guest", at: t0)
+            $0.scope.record(tripID: "other", shared: true, at: t0)
+        }
+        let engine = try await start(fake)
+        try await engine.registerGuestSlot(registration)
+        await passes(engine, 6)
+        XCTAssertTrue(names(fake, guestZone).contains(name(.mediaItem, "other-photo")))
+        XCTAssertFalse(names(fake, guestZone).contains(name(.mediaItem, "photo")))
+        XCTAssertFalse(names(fake, sharedZone).contains(name(.mediaItem, "other-photo")))
+
+        try save {
+            $0.scope.record(tripID: "other", shared: false, at: t0.addingTimeInterval(60))
+            $0.scope.record(tripID: "chapter", shared: true, at: t0.addingTimeInterval(60))
+        }
+        await engine.refreshGuestSlots()
+        await passes(engine, 6)
+        XCTAssertTrue(names(fake, guestZone).contains(name(.mediaItem, "photo")))
+        XCTAssertFalse(names(fake, guestZone).contains(name(.mediaItem, "other-photo")))
+        XCTAssertTrue(try hasPhoto("other-photo"))
+        await engine.stop()
+    }
+
+    /// Until the ledger with the guest is in the own zone, and until the scope
+    /// was worked out from the ledger as it is now, nothing goes out.
+    func testNothingIsSentBeforeTheScopeIsKnown() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        try save { $0.scope.record(tripID: "chapter", shared: true, at: t0) }
+        let engine = try await start(fake)
+        try await engine.registerGuestSlot(registration)
+        await passes(engine)
+        XCTAssertEqual(names(fake, guestZone), [], "Nobody joined")
+
+        try save { $0.join(accountID: "_synthetic-guest", at: t0) }
+        await engine.refreshGuestSlots()
+        await passes(engine, 6)
+        XCTAssertTrue(names(fake, guestZone).contains(name(.mediaItem, "photo")))
+
+        try addPhoto("late", chapter: "chapter")
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
+        try save { $0.scope.record(tripID: "chapter", shared: false, at: t0.addingTimeInterval(60)) }
+        await engine.refreshGuestSlots()
+        clock.withLock { $0 = $0.addingTimeInterval(20) }
+        _ = await engine.syncNow()
+        XCTAssertFalse(names(fake, guestZone).contains(name(.mediaItem, "late")), "Queued for a chapter that was taken back since")
+        await engine.stop()
+    }
+
+    /// Chapters of someone whose guest this person is stay out of the own zone
+    /// and of every zone of this person's, and nothing goes there before they
+    /// are known.
+    func testAnotherPersonsChaptersAreNotPassedOn() async throws {
+        let theirZone = CKRecordZone.ID(zoneName: GuestZone.zoneName(for: guestID), ownerName: "_synthetic-host")
+        let board = GuestBoard(zones: [theirZone])
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        try save {
+            $0.join(accountID: "_synthetic-guest", at: t0)
+            $0.scope.record(tripID: "chapter", shared: true, at: t0)
+        }
+        let engine = try await start(fake)
+        await engine.setGuestBoard(board)
+        try await engine.registerGuestSlot(registration)
+        await passes(engine, 6)
+        let trip = OwnZoneRecordName.make(type: .trip, wireID: "chapter", key: ownKey)
+        XCTAssertFalse(names(fake, ownZone).contains(trip))
+        XCTAssertEqual(names(fake, guestZone), [])
+
+        board.note(["chapter"], from: theirZone)
+        await passes(engine, 6)
+        XCTAssertFalse(names(fake, ownZone).contains(trip))
+        XCTAssertFalse(names(fake, guestZone).contains(name(.trip, "chapter")))
         await engine.stop()
     }
 

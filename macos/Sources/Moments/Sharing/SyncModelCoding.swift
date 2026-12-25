@@ -1052,6 +1052,15 @@ enum CrossDeviceSyncKeys {
         return row.flatMap { decodeGuestLedger($0) }
     }
 
+    /// Of every guest zone there ever was, nil for one that cannot be read.
+    /// When none can, that is one unreadable ledger, never an empty list.
+    static func allGuestLedgers(from container: ModelContainer) -> [(id: String, ledger: GuestLedger?)] {
+        let prefix = guestLedgerPrefix
+        let descriptor = FetchDescriptor<LocalDecision>(predicate: #Predicate { $0.key.starts(with: prefix) })
+        guard let rows = try? ModelContext(container).fetch(descriptor) else { return [("", nil)] }
+        return rows.map { (String($0.key.dropFirst(prefix.count)), decodeGuestLedger($0)) }
+    }
+
     static func decodeGuestLedger(_ row: LocalDecision) -> GuestLedger? {
         SyncMerger.decodeGuestLedger(LibraryDecisions.decode(row.value) as? String)
     }

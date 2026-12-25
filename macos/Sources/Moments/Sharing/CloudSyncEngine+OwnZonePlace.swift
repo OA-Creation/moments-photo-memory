@@ -59,6 +59,7 @@ extension CloudSyncEngine {
     }
 
     func attachToPlaceBoard() {
+        linkGuestBoard()
         guard let board = ownZoneRead.board else { return }
         for slot in slots {
             // Next to `moments-shared` in one engine, the own zone asks it there.
@@ -70,7 +71,7 @@ extension CloudSyncEngine {
     /// One flag for all zones other people read in the engine without the own zone.
     private func noteShareOnBoard() {
         guard let board = ownZoneRead.board, !hasOwnZone, slots.contains(where: { $0.space == .shared }) else { return }
-        board.noteShare(waits: slots.contains { $0.hasSharedChanges || $0.guestOwesRead })
+        board.noteShare(waits: slots.contains { $0.hasSharedChanges || $0.guestIsBehind })
     }
 
     /// The invited person's iPhone never makes the own zone, so it asks whether
@@ -100,12 +101,14 @@ extension CloudSyncEngine {
     /// Whether what the own zone says decides what is shared. Without a shared
     /// zone here, it will once there is one: a miss is remembered until then.
     private var ownZoneDecides: Bool {
-        sharedSlot.map { $0.coordinator.ownZone != nil } ?? OwnZonePlaceFlag.isEnabled()
+        if slots.contains(where: { $0.guest != nil }) || GuestSharingFlag.isEnabled() { return true }
+        return sharedSlot.map { $0.coordinator.ownZone != nil } ?? OwnZonePlaceFlag.isEnabled()
     }
 
     /// A read reached the end of the zone. Not one that may have missed the
     /// choice of what is shared (`unread` nil), or a record for a newer app.
     func noteZoneRead(_ slot: ZoneSlot, unread: Set<SyncRecordKey>?) {
+        if slot.kind == .own, mayMissLedger { for slot in slots { slot.guest?.owesScope = true } }
         guard let unread, slot.formats?.needsUpdate != true else { return }
         slot.coordinator.unreadPhotos = unread
         slot.coordinator.noteCompletedRead()
@@ -125,6 +128,16 @@ extension CloudSyncEngine {
         let file = Self.missedRecordsFile(of: slot)
         guard ownZoneDecides, slot.kind == .own, FileManager.default.fileExists(atPath: file.path) else { return [] }
         return try? JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: file))
+    }
+
+    /// Whether a record the own zone could not hand over may be a guest's
+    /// ledger. Its name says nothing, so only one known as something else is not.
+    var mayMissLedger: Bool {
+        guard let own = slots.first(where: { $0.kind == .own }) else { return false }
+        guard let missed = missedRecords(of: own) else { return true }
+        guard !missed.isEmpty else { return false }
+        let known = own.state.allBaseKeys().filter { $0.type != .peopleGroup }.compactMap { own.state.baseRecordName(for: $0) }
+        return !missed.isSubset(of: known)
     }
 
     func setMissedRecords(_ names: Set<String>?, of slot: ZoneSlot) throws {

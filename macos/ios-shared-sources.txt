@@ -170,6 +170,7 @@ Recent/DailyReplyDraft.swift
 # Sharing
 Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift
+Sharing/CloudSyncEngine+GuestSends.swift
 Sharing/CloudSyncEngine+GuestZones.swift
 Sharing/CloudSyncEngine+Lab.swift
 Sharing/CloudSyncEngine+OwnZonePlace.swift
@@ -178,6 +179,7 @@ Sharing/CloudSyncEngine+RemovalWait.swift
 Sharing/CloudSyncEngine+Rules.swift
 Sharing/CloudSyncEngine+SendRecord.swift
 Sharing/CloudSyncEngine+Words.swift
+Sharing/CloudSyncEngine+ZoneScopes.swift
 Sharing/CloudSyncEngine.swift
 Sharing/CloudSyncZoneRegistration.swift
 Sharing/DailyCirclesFlag.swift
