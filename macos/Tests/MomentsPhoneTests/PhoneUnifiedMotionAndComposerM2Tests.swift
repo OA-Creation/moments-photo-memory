@@ -997,6 +997,14 @@ final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
         }
     }
 
+    /// The shrunken bar's button was missing from the accessibility tree on a
+    /// real iPhone, so the bar stays open for VoiceOver and Switch Control.
+    func testTabBarShrinksOnlyWithoutVoiceOverAndSwitchControl() {
+        XCTAssertTrue(PhoneTabBarShrinking.shrinks(voiceOver: false, switchControl: false, arguments: []))
+        XCTAssertFalse(PhoneTabBarShrinking.shrinks(voiceOver: true, switchControl: false, arguments: []))
+        XCTAssertFalse(PhoneTabBarShrinking.shrinks(voiceOver: false, switchControl: true, arguments: []))
+    }
+
     /// Drives a REAL live SwiftUI `TabView` + `.phoneTabBar()` (`.tabBarMinimizeBehavior(.onScrollDown)`)
     /// inside a live `UIWindow` on the iOS Simulator to verify:
     /// 1. Genuine mid-shrink direction reversal (`down -> immediate up` while UIKit's ~350ms shrink

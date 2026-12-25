@@ -257,7 +257,7 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 | 小标 | `PhoneGlassChip` | 玻璃胶囊，32 高：照片上的篇章名、「还没写的」；卡片上的「共享中」用 `.small`（26 高）。前面可以放头像；可点按跳转的胶囊（如「最近」里的篇章芯片）传 `isInteractive: true` 启用系统玻璃按压形变 |
 | 缩略图加载与失败重试 | `PhoneTileLoadingView`、`PhoneTileRetryButton` | iPhone 缩略图使用柔和呼吸占位（时刻网格用 `MotionTiming.breath` 0.9 秒，卡片占位 `PhoneTileLoadingView` 用 1.15 秒，开启「减弱动态效果」时保持静止）；iCloud 拉图失败时叠加 `PhoneTileRetryButton`，可见按钮保持紧凑，隐形点击热区扩展至 44×44 点（`PhoneMetrics.control`） |
 | 照片上的面板 | `phoneGlassPanel()` | 写回忆、读回忆时压在全屏照片上的玻璃，圆角 34；`solid: true` 更实，长字好读 |
-| 底栏 | `phoneTabBar()` | 系统的玻璃底栏，选中的是强调色；往下滚时收起，往上滚时回来。在页面上横滑切到相邻的标签，快滑和慢滑一样（maple 2026-12-13）：快滑时起手读不到的距离和速度用允许起手那一刻看到的补上（`PhoneNativeTabSwipeStart`），手指在系统开始切页动画之前就抬起时，松手等动画开始后再交给它（`PhoneTabSwipeInteraction`） |
+| 底栏 | `phoneTabBar()` | 系统的玻璃底栏，选中的是强调色；往下滚时收起，往上滚时回来；开着旁白或切换控制时一直不收起（`PhoneTabBarShrinking`）。在页面上横滑切到相邻的标签，快滑和慢滑一样（maple 2026-12-13）：快滑时起手读不到的距离和速度用允许起手那一刻看到的补上（`PhoneNativeTabSwipeStart`），手指在系统开始切页动画之前就抬起时，松手等动画开始后再交给它（`PhoneTabSwipeInteraction`） |
 | 卡片、列表 | `phoneCard()` | 比底色亮一档、圆角 26、柔和阴影，不描边；夜里阴影深一些，再加一圈很淡的亮边 |
 | 提示卡 | `PhoneNotice` | 强调色图标和一句话、灰色说明、回答按钮（`PhoneActionButton` 的 `.small`），磨砂玻璃、圆角 26 |
 | 弹出面板（含可推出子页） | `PhoneNavigationSheet`、`PhoneSheetPage` | 全端 iPhone 弹窗统一使用系统原生 `NavigationStack` 弹窗壳（单页弹窗可省略 `path`）：系统行内标题栏、返回键、关闭键（`Button(role: .close)`）及滚动边缘液态玻璃羽化。每一页用 `PhoneSheetPage` 排（能滚，左右边距对齐 `PhoneMetrics.screenInset`，底为系统玻璃上铺 0.75 的 `Paper.raised`；占满屏的面板如设置加 `.phoneSheetFillsScreen()` 改为实心 `Paper.raised` 与 well 组底）。里面成组的行用 `phoneGroup()`；开关自动用 `.phoneSwitch`。简单的重命名确认用系统原生 `.alert` 带输入框 |
