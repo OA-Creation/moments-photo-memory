@@ -318,7 +318,7 @@ public final class SyncStateStore {
             // Unreadable settings count as no sharing, as the app reads them.
             let settings = (try? Data(contentsOf: folder.appendingPathComponent(settingsFileName)))
                 .flatMap { try? decoder.decode(Settings.self, from: $0) }
-            var keptFolders: Set<String> = [settingsFileName]
+            var keptFolders: Set<String> = [settingsFileName, BroughtByOthers.fileName]
             var engines: [URL] = []
             if let sharedEngine = settings?.role.map({ engineFolder(accountFolder: folder, role: $0) }) {
                 engines.append(sharedEngine)

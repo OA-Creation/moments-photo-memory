@@ -7,7 +7,12 @@ final class GuestZoneModelTests: XCTestCase {
     private let ownerID = "acct-owner"
     private let guestIDs = ["acct-xena", "acct-yuri", "acct-zoe"]
 
-    private var arrived = 0
+    private var arrived = 0, versions = 0
+
+    /// A favorite's ID holds its person's account.
+    private func accountsKey(_ row: SyncRecord, me: String) -> SyncRecordKey {
+        SyncRecordKey(row.type, row.id.replacingOccurrences(of: me, with: SyncAccountMap.localAlias))
+    }
 
     private final class Side {
         let library: InMemorySyncLocalStore
@@ -18,10 +23,10 @@ final class GuestZoneModelTests: XCTestCase {
         var trips: Set<String> = []
         private let isOwner: Bool
 
-        init(library: InMemorySyncLocalStore, side: GuestZoneView.Side, me: String, other: String, server: InMemorySyncServer) throws {
+        init(library: InMemorySyncLocalStore, side: GuestZoneView.Side, me: String, other: String, server: InMemorySyncServer, brought: BroughtByOthers = BroughtByOthers()) throws {
             self.library = library
             isOwner = side == .owner
-            let view = GuestZoneView(library: library, side: side, currentAccountID: me, otherAccountID: other)
+            let view = GuestZoneView(library: library, side: side, currentAccountID: me, otherAccountID: other, brought: brought)
             self.view = view
             coordinator = SyncCoordinator(
                 accounts: SyncAccountMap(currentAccountID: me, partnerAccountID: other),
@@ -44,8 +49,9 @@ final class GuestZoneModelTests: XCTestCase {
     }
 
     func testNoZoneEverHoldsAnythingOfAThirdPerson() throws {
-        for seed in 1...16 { try run(seed: UInt64(seed)) }
+        for seed in 1...20 { try run(seed: UInt64(seed)) }
         XCTAssertGreaterThan(arrived, 40, "the runs share next to nothing")
+        XCTAssertGreaterThan(versions, 10, "hardly an earlier version arrives")
     }
 
     private func place(_ id: String, by name: String, at seconds: Double) -> SyncRecord {
@@ -59,7 +65,8 @@ final class GuestZoneModelTests: XCTestCase {
         var random = GuestRunGenerator(seed: seed)
         let library = InMemorySyncLocalStore()
         let servers = guestIDs.map { _ in InMemorySyncServer() }
-        let owners = try guestIDs.indices.map { try Side(library: library, side: .owner, me: ownerID, other: guestIDs[$0], server: servers[$0]) }
+        let list = BroughtByOthers()
+        let owners = try guestIDs.indices.map { try Side(library: library, side: .owner, me: ownerID, other: guestIDs[$0], server: servers[$0], brought: list) }
         let guests = try guestIDs.indices.map { try Side(library: InMemorySyncLocalStore(), side: .guest, me: guestIDs[$0], other: ownerID, server: servers[$0]) }
         var clock = 0.0
         for trip in 0..<3 {
@@ -99,7 +106,17 @@ final class GuestZoneModelTests: XCTestCase {
             let memories = me.records.values.filter { $0.type == .memory }.sorted { $0.key < $1.key }
             let comments = me.records.values.filter { $0.type == .comment }.sorted { $0.key < $1.key }
             let id = "s\(step)"
-            switch Int.random(in: 0..<14, using: &random) {
+            switch Int.random(in: 0..<15, using: &random) {
+            case 13:
+                // Words change and keep their earlier version.
+                if var mine = memories.filter({ $0.string("authorAccountID") == SyncAccountMap.localAlias }).randomElement(using: &random), let text = mine.string("text") {
+                    me.write(SyncRecord(type: .memoryRevision, id: id, fields: [
+                        "memoryID": .reference(mine.id), "text": .string(text), "editedBy": .string(SyncAccountMap.localAlias),
+                        "editedAt": .date(SyncFixtures.at(clock)), "baseRevision": .int(1), "reason": .string("edit")]))
+                    mine["text"] = .string("later words of \(name)")
+                    mine["updatedAt"] = .date(SyncFixtures.at(clock))
+                    me.write(mine)
+                }
             case 0:
                 if let photo = photos.randomElement(using: &random) { me.write(SyncFixtures.memory(id, media: photo.id, text: "words of \(name)", at: clock)) }
             case 1, 2:
@@ -227,6 +244,31 @@ final class GuestZoneModelTests: XCTestCase {
             for word in servers[index].records(of: .memory) + servers[index].records(of: .comment)
                 where word.anchorKeys().allSatisfy(held.contains) {
                 XCTAssertNotNil(library.record(for: word.key), "seed \(seed): \(word.key)")
+            }
+            // A new device of either person's reads the zone from the start,
+            // in the order of the last changes, and gets all of it that comes
+            // this way: a photo often comes after what is on it.
+            for side in [GuestZoneView.Side.owner, .guest] {
+                let store = InMemorySyncLocalStore(library.records.values.filter { side == .owner && $0.type == .trip })
+                let ids = side == .owner ? (ownerID, guestIDs[index]) : (guestIDs[index], ownerID)
+                let device = try Side(library: store, side: side, me: ids.0, other: ids.1, server: servers[index])
+                let zone = Dictionary(uniqueKeysWithValues: SyncRecordType.allCases.flatMap { servers[index].records(of: $0) }.map { ($0.key, $0) })
+                // Words whose photo is gone are tidied up, as today.
+                func isWhole(_ row: SyncRecord) -> Bool {
+                    let rests = GuestZoneView.restsOn(row)
+                    return rests.isEmpty || rests.contains { zone[$0].map(isWhole) ?? false }
+                }
+                // One's own things come through one's own zone, but not words on the other's.
+                func comesHere(_ row: SyncRecord) -> Bool {
+                    if row.type == .trip { return side == .guest }
+                    return row.maker == ids.1 || row.anchorKeys(includingTrip: false).contains { zone[$0].map(comesHere) ?? false }
+                }
+                for _ in 0..<2 { device.pass(scope: owners[index].trips, at: SyncFixtures.at(clock + 3_000)) }
+                for row in zone.values where isWhole(row) && comesHere(row) {
+                    let key = accountsKey(row, me: ids.0)
+                    XCTAssertNotNil(store.record(for: key), "seed \(seed): \(key) never reaches a new device of \(side)")
+                    if row.type == .memoryRevision { versions += 1 }
+                }
             }
             XCTAssertTrue(owners[index].trips.isSubset(of: Set(trips.map(\.id))), "seed \(seed)")
         }

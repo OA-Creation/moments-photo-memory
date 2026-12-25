@@ -27,6 +27,7 @@ public final class GuestZoneView: SyncLocalStore {
     /// From the last whole snapshot. A place note carries its place's name as text.
     private var placeNames: PlaceNames?
     private var sharedTrips: Set<String>?
+    private let brought: BroughtByOthers
 
     public init(
         library: SyncLocalStore,
@@ -34,7 +35,8 @@ public final class GuestZoneView: SyncLocalStore {
         currentAccountID: String,
         otherAccountID: String?,
         isOthersTrip: @escaping (String) -> Bool = { _ in false },
-        isSurelyOwn: @escaping (SyncRecordKey) -> Bool = { _ in false }
+        isSurelyOwn: @escaping (SyncRecordKey) -> Bool = { _ in false },
+        brought: BroughtByOthers = BroughtByOthers()
     ) {
         self.library = library
         self.side = side
@@ -42,6 +44,7 @@ public final class GuestZoneView: SyncLocalStore {
         self.otherAccountID = otherAccountID
         self.isOthersTrip = isOthersTrip
         self.isSurelyOwn = isSurelyOwn
+        self.brought = brought
     }
 
     // MARK: Reading
@@ -53,6 +56,7 @@ public final class GuestZoneView: SyncLocalStore {
     public func visible(_ records: [SyncRecord], sharedTrips: Set<String>? = nil) -> [SyncRecord] {
         self.sharedTrips = sharedTrips
         let byKey = Dictionary(records.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        brought.note(records, me: currentAccountID) { byKey[$0] }
         placeNames = Self.placeNames(in: records) { allowed($0, lookup: { byKey[$0] }, depth: 0) == nil }
         return records.compactMap { shown($0) { byKey[$0] } }
     }
@@ -110,20 +114,7 @@ public final class GuestZoneView: SyncLocalStore {
             if record.editor == nil { return isSurelyOwn(record.key) ? .me : .unknown }
             return who(record.editor)
         default:
-            return who(authorField(of: record.type).flatMap { record.string($0) })
-        }
-    }
-
-    private func authorField(of type: SyncRecordType) -> String? {
-        switch type.spec.ownership {
-        case .authored(let field), .perAccount(let field): return field
-        case .appendOnly: return type.spec.editorField
-        case .shared:
-            switch type {
-            case .mediaItem, .userGroup: return "ownerAccountID"
-            case .place, .tag, .mediaTag, .userGroupItem: return type.spec.editorField
-            default: return nil
-            }
+            return who(record.maker)
         }
     }
 
@@ -146,12 +137,13 @@ public final class GuestZoneView: SyncLocalStore {
         // What hangs off something hidden is hidden: a reply to words the
         // guest can't see would tell that someone else wrote them.
         let rests = Self.restsOn(record)
-        // Words about something that is gone: nobody can say any more whose it
-        // was. They stay where they already are, and go nowhere new.
-        if isMe(record.string("authorAccountID")), zone(record.key) == nil, rests.contains(where: { lookup($0) == nil }) { return nil }
-        if record.type == .placeNote, isMe(record.string("authorAccountID")), zone(record.key) == nil,
-           Self.namesHiddenPlace(record, placeNames) { return nil }
         let isMine = maker(of: record, lookup: lookup) == .me
+        if isMine, zone(record.key) == nil {
+            // About something of a third person's that is gone. An answer to
+            // words nobody knows any more goes nowhere new either.
+            if rests.contains(where: { lookup($0) == nil && (brought.has($0) { !belongs($0) } || $0.type == record.type) }) { return nil }
+            if record.type == .placeNote, Self.namesHiddenPlace(record, placeNames, { brought.has(placeNamed: $0) { !belongs($0) } }) { return nil }
+        }
         for key in rests {
             guard let anchor = lookup(key) else { continue }
             if isMine, isPrivateCopy(anchor, lookup: lookup) { return nil }
@@ -227,16 +219,15 @@ public final class GuestZoneView: SyncLocalStore {
             guard let name = place.string("name").map(SharingScopeResolver.placeNoteKey) else { continue }
             if isHidden(place) { names.hidden.insert(name) } else { names.open.insert(name) }
         }
-        names.hidden.subtract(names.open)
         return names
     }
 
-    /// Whether a place note names a place that stays out, or that is gone, or
+    /// Whether a place note names a place that stays out, or that did, or
     /// may do so because no snapshot was seen yet.
-    static func namesHiddenPlace(_ note: SyncRecord, _ names: PlaceNames?) -> Bool {
+    static func namesHiddenPlace(_ note: SyncRecord, _ names: PlaceNames?, _ wasHidden: (String) -> Bool) -> Bool {
         guard let names else { return true }
-        let own = ["placeKey", "placeName"].map { note.string($0).map(SharingScopeResolver.placeNoteKey) }
-        return own.contains { $0.map(names.hidden.contains) ?? false } || !(own[0].map(names.open.contains) ?? true)
+        return ["placeKey", "placeName"].compactMap { note.string($0).map(SharingScopeResolver.placeNoteKey) }
+            .contains { !names.open.contains($0) && (names.hidden.contains($0) || wasHidden($0)) }
     }
 
     /// A chapter's cover choice names photos (`CrossDeviceCoverSync` in the
@@ -256,7 +247,7 @@ public final class GuestZoneView: SyncLocalStore {
 
     private func naming(_ account: String?, in record: SyncRecord) -> SyncRecord {
         var copy = record
-        for field in [authorField(of: record.type), record.type.spec.editorField].compactMap({ $0 }) where copy.string(field) == nil {
+        for field in [SyncRecord.makerField(of: record.type), record.type.spec.editorField].compactMap({ $0 }) where copy.string(field) == nil {
             copy.set(field, account)
         }
         return copy
@@ -265,12 +256,21 @@ public final class GuestZoneView: SyncLocalStore {
     // MARK: Changes from the zone
 
     public func apply(_ record: SyncRecord) {
-        if let taken = taken(record) { library.apply(taken) }
+        guard let taken = taken(record) else { return }
+        note(taken)
+        library.apply(taken)
     }
 
     public func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
         guard let taken = taken(incoming) else { return record(for: incoming.key) != nil }
+        note(taken)
         return library.applyCheckingPresence(taken)
+    }
+
+    /// Before the library has it.
+    private func note(_ taken: SyncRecord) {
+        brought.note([taken], me: currentAccountID, lookup: library.record(for:))
+        if side == .guest, taken.type == .trip { brought.note([taken.key], by: otherAccountID) }
     }
 
     /// The zone takes out only what comes through it. A photo's preview may
@@ -281,7 +281,11 @@ public final class GuestZoneView: SyncLocalStore {
             // The preview's file stays when its row is gone; the app removes it.
             return key.type == .previewAsset ? library.applyDeletion(key) : []
         }
-        return comesThroughHere(mine) ? library.applyDeletion(key) : []
+        guard comesThroughHere(mine) else { return [] }
+        let gone = library.applyDeletion(key)
+        // Also this person's words that went along: others may rest on them.
+        brought.note(gone, by: otherAccountID)
+        return gone
     }
 
     /// The record as the library takes it, or nil to leave the library as it is.

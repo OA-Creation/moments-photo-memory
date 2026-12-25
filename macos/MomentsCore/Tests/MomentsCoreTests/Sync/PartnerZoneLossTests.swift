@@ -128,14 +128,22 @@ final class PartnerZoneLossTests: XCTestCase {
                 me.write(row)
             }
             func isMine(_ row: SyncRecord) -> Bool { row.string("ownerAccountID") ?? SyncAccountMap.localAlias == SyncAccountMap.localAlias && row.string("authorAccountID") ?? SyncAccountMap.localAlias == SyncAccountMap.localAlias }
-            switch Int.random(in: 0..<15, using: &random) {
+            switch Int.random(in: 0..<16, using: &random) {
             case 0, 1:
-                // The partner cannot choose the place the guest named: they do not see it.
+                // The partner cannot choose the place the guest named: they do
+                // not see it. On the partner's photos the zone decides, so it
+                // is not kept there against theirs.
                 let photo = some(.mediaItem), place = ["pin", "other", "p\(step)"].randomElement(using: &random)!
                 if place == "p\(step)" { me.write(F.place(place, name: "name of \(place)")) }
-                edit(photo, "placeID", .reference(place == "pin" && !isOwner ? "other" : place))
+                edit(photo, "placeID", .reference(place == "pin" && !(isOwner && photo.map(isMine) != false) ? "other" : place))
             case 2, 3: edit(some(.mediaItem), "width", .int(step))
-            case 4: edit(some(.memory, isMine), "text", .string("edit \(step)"))
+            case 4:
+                if let words = some(.memory, isMine) {
+                    me.write(SyncRecord(type: .memoryRevision, id: "v\(step)", fields: [
+                        "memoryID": .reference(words.id), "text": words["text"] ?? .string(""), "editedBy": .string(SyncAccountMap.localAlias),
+                        "editedAt": .date(F.at(clock)), "baseRevision": .int(1), "reason": .string("edit")]))
+                    edit(words, "text", .string("edit \(step)"))
+                }
             case 5, 6:
                 if let photo = some(.mediaItem) { me.write(F.memory("m\(step)", media: photo.id, text: "words \(step)", at: clock)) }
             case 7:
@@ -184,6 +192,20 @@ final class PartnerZoneLossTests: XCTestCase {
                     isShut = true
                     try note()
                     if !withGuest { try open() }
+                }
+            case 14:
+                // Words about a place under a name of the owner's own, made
+                // from a note that is gone, and about the chapter.
+                if isOwner {
+                    let about: [String: SyncValue] = ["text": .string("about \(step)"), "authorAccountID": .string(SyncAccountMap.localAlias), "sourceNoteID": .reference("gone"), "updatedAt": .date(F.at(clock))]
+                    me.write(SyncRecord(type: .collectionMemory, id: "day", fields: about.merging(["scopeRaw": .string("trip"), "scopeKey": .string("t"), "createdAt": .date(F.at(1))]) { $1 }))
+                    me.write(SyncRecord(type: .placeNote, id: "pin", fields: about.merging(["placeKey": .string("our place"), "placeName": .string("Our place")]) { $1 }))
+                } else {
+                    // The partner takes a place off a photo of theirs. On the
+                    // owner's a place that was held back stays, so there the runs part.
+                    var photo = some(.mediaItem, isMine)
+                    photo?["placeID"] = nil
+                    edit(photo, "width", .int(step))
                 }
             default:
                 isShut = false
