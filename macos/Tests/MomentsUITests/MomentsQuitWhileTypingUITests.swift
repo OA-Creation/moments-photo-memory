@@ -2,8 +2,8 @@ import XCTest
 
 /// Command-Q while words are still in a field: they are there at the next
 /// launch. Fields that save at different moments: a chapter's line and a
-/// chapter's name (on leaving the field), a photo's memory, a reply in Daily
-/// and an unsealed letter (after a pause). A throwaway on-disk library with
+/// chapter's name (on leaving the field), a photo's memory, a reply in Daily,
+/// a comment and an unsealed letter (after a pause). A throwaway on-disk library with
 /// synthetic photos.
 final class MomentsQuitWhileTypingUITests: XCTestCase {
     private let timeout: TimeInterval = 20
@@ -86,6 +86,30 @@ final class MomentsQuitWhileTypingUITests: XCTestCase {
         XCTAssertEqual(kept.value as? String, "Synthetic half a rep", "The reply's last words were lost on quitting")
     }
 
+    func testQuittingKeepsAnUnsentCommentUntilItIsSent() throws {
+        try launch(["-MomentsUITestStressCount", "12"])
+        element("sidebar.library").click()
+        let memory = first("library.memory.")
+        XCTAssertTrue(memory.waitForExistence(timeout: timeout), "No memory line under a photo")
+        let photoID = String(memory.identifier.dropFirst("library.memory.".count))
+        element("library.memory.\(photoID)").click()
+        element("library.memory.\(photoID)").typeText("Synthetic memory")
+        element("library.memory.\(photoID)").typeKey(.return, modifierFlags: [])
+        openComment(onPhoto: photoID).typeText("Synthetic half a com")
+        quit()
+
+        try launch()
+        let kept = openComment(onPhoto: photoID)
+        XCTAssertEqual(kept.value as? String, "Synthetic half a com", "The comment's last words were lost on quitting")
+        kept.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(first("library.comment.reply.").waitForExistence(timeout: timeout), "Return did not send the comment")
+        quit()
+
+        try launch()
+        XCTAssertEqual(openComment(onPhoto: photoID).value as? String ?? "", "", "A sent comment waits in the field again")
+        XCTAssertTrue(first("library.comment.reply.").exists, "The sent comment is gone")
+    }
+
     func testQuittingKeepsAnUnsealedLetter() throws {
         try launch(["-MomentsUITestStressCount", "12", "-MomentsCoupleRituals", "YES"])
         openNewLetter()
@@ -104,6 +128,24 @@ final class MomentsQuitWhileTypingUITests: XCTestCase {
         try launch(["-MomentsCoupleRituals", "YES"])
         openNewLetter()
         XCTAssertEqual(element("capsule.seal.text").value as? String, "Synthetic unsealed words", "The letter's last words were lost on quitting")
+    }
+
+    /// Opens the photo and its empty or waiting comment field.
+    private func openComment(onPhoto id: String) -> XCUIElement {
+        element("sidebar.library").click()
+        element("library.photo.\(id)").doubleClick()
+        let writeBack = first("library.comment.new.")
+        XCTAssertTrue(writeBack.waitForExistence(timeout: timeout), "No Write back under the photo's memory")
+        // The info column scrolls when the button lies below its end.
+        let viewer = element("viewer"), date = app.buttons["viewer.date"]
+        if writeBack.frame.maxY > viewer.frame.maxY - 12, date.exists {
+            date.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).scroll(byDeltaX: 0, deltaY: -300)
+        }
+        writeBack.click()
+        let field = first("library.comment.field.")
+        XCTAssertTrue(field.waitForExistence(timeout: timeout), "Write back opened no field")
+        field.click()
+        return field
     }
 
     private func openNewLetter() {
