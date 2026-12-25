@@ -7,19 +7,34 @@ public struct KnownGuests: Equatable, Sendable {
     /// ever was. What they made may stay in the library for good, so nobody
     /// is taken off when a zone closes.
     public private(set) var accountIDs: Set<String>
-    /// Whether the own zone was read to its end and every ledger in it could
-    /// be read. Until then an account this device does not know may be a
-    /// guest's.
-    public private(set) var isComplete: Bool
+    /// What this device still has to know. Until then an account it does not
+    /// know may be a guest's, and what that account made waits.
+    public private(set) var waitsFor: Wait?
+
+    public enum Wait: Equatable, Sendable {
+        /// Ends with the first pass that reads the own zone, or that hears
+        /// from iCloud that there is none.
+        case ownZone
+        /// A ledger that cannot be read hides who its guest is. Ends when the
+        /// row can be read again (an update, or another device's copy). This
+        /// may last, so the app has to say it: never wait in silence.
+        case unreadableLedger
+    }
+
+    /// How the own zone answered since the app started.
+    public enum OwnZone: Sendable { case notRead, readToItsEnd, doesNotExist }
+
+    public var isComplete: Bool { waitsFor == nil }
 
     /// Nobody, and sure of it: `moments-shared` goes on as before.
-    public static let none = KnownGuests(ledgers: [], isComplete: true)
+    public static let none = KnownGuests(ledgers: [], ownZone: .doesNotExist)
 
-    /// `ledgers` are those of all guest zones, the closed ones too; `hosts`
-    /// the owners of the zones this person is, or was, a guest in.
-    public init(ledgers: [GuestLedger], hosts: Set<String> = [], isComplete: Bool) {
-        accountIDs = ledgers.reduce(into: hosts) { $0.formUnion($1.everyoneEverIn) }
-        self.isComplete = isComplete
+    /// `ledgers` are the rows of all guest zones, the closed ones too, nil for
+    /// one that cannot be read; `hosts` the owners of the zones this person
+    /// is, or was, a guest in.
+    public init(ledgers: [GuestLedger?], hosts: Set<String> = [], ownZone: OwnZone) {
+        accountIDs = ledgers.reduce(into: hosts) { $0.formUnion($1?.everyoneEverIn ?? []) }
+        waitsFor = ledgers.contains { $0 == nil } ? .unreadableLedger : ownZone == .notRead ? .ownZone : nil
     }
 }
 
@@ -93,8 +108,8 @@ public final class PartnerZoneView: SyncLocalStore {
         if record.type == .trip, isOthersTrip(record.id) { return true }
         if record.type == .mediaItem, let trip = record.string("tripID"), isOthersTrip(trip) { return true }
         if record.type == .collectionMemory, record.string("scopeRaw") == "trip", let trip = record.string("scopeKey"), isOthersTrip(trip) { return true }
-        // An answer to words that are gone, which may have been a guest's.
-        if record.type == .comment, !guests.accountIDs.isEmpty, let parent = record.string("parentCommentID"),
+        // An answer to words that are gone: they may have been a guest's.
+        if record.type == .comment, let parent = record.string("parentCommentID"),
            lookup(SyncRecordKey(.comment, parent)) == nil, zoneVersion(record.key) == nil { return true }
         return GuestZoneView.restsOn(record).contains { key in
             lookup(key).map { isHidden($0, lookup: lookup, depth: depth + 1) } ?? false

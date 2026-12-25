@@ -147,7 +147,7 @@ public final class GuestZoneView: SyncLocalStore {
                 copy.fields[field] = nil
             }
         }
-        if record.type == .trip { 
+        if record.type == .trip {
             copy.set("splitOverrideDayKeys", Self.cover(record.string("splitOverrideDayKeys")) { id in
                 lookup(SyncRecordKey(.mediaItem, id)).map { allowed($0, lookup: lookup, depth: depth + 1) != nil } ?? false
             })

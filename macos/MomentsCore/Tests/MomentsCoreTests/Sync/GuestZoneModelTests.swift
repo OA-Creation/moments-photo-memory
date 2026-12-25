@@ -224,7 +224,7 @@ final class GuestZoneModelTests: XCTestCase {
     }
 }
 
-private struct SeededGenerator: RandomNumberGenerator {
+struct SeededGenerator: RandomNumberGenerator {
     var state: UInt64
     /// Not a multiple of the step below: the runs would then share one stream.
     init(seed: UInt64) { state = (seed &* 0xD134_2543_DE82_EF95) ^ (seed << 29) }
