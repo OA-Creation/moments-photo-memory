@@ -296,7 +296,7 @@ screens from here together with the shared app files listed in
 | `macos/MomentsCore/Sources/MomentsCore/Postcards` | Where everything sits on a postcard |
 | `macos/MomentsCore/Sources/MomentsCore/Scheduling` | The main thread's turn budget and slice sizes; how often a photo scan that failed is tried again; the lane Vision's requests run on |
 | `macos/MomentsCore/Sources/MomentsCore/Search` | How search folds and compares words, the search index, the index of everything written |
-| `macos/MomentsCore/Sources/MomentsCore/Sharing` | On-device trip share suggestion policy (`SmartShareSuggestionPolicy.swift`) |
+| `macos/MomentsCore/Sources/MomentsCore/Sharing` | On-device trip share suggestion policy (`SmartShareSuggestionPolicy.swift`); the picture and name a person chose for the people they share with, and who may receive them (`ChosenPerson.swift`); which of one's own people somebody who joined is (`JoinedPersonMatch.swift`); nothing calls the last two yet |
 | `macos/MomentsCore/Sources/MomentsCore/SharingLab` | The mailbox the sharing lab and the app talk through |
 | `macos/MomentsCore/Sources/MomentsCore/Stacks` | Which photos form a burst |
 | `macos/MomentsCore/Sources/MomentsCore/Sync` | The sync model: record schema, records, merge rules, the coordinator, the pending queue, engine state, what is shared, joining the partner's photos, what each person's own zone holds and how it is spelled in CloudKit, the order of leaving or ending a share, which notifications can be answered in place (`NotificationReply`) and the small files that keep those words until they are in the library (`NotificationReplyInbox`), an in-memory server for tests |
