@@ -1576,19 +1576,22 @@ final class SharingController {
 
     /// The same, for a page that says itself why there is no link.
     func firstPersonLink(tripIDs: Set<String>) async throws -> URL {
-        guard let url = try await makeFirstLink(tripIDs, onlyIfUnlinked: false) else { throw PeopleSharingProblem.changed }
+        guard let url = try await makeFirstLink(tripIDs, onlyIfOwn: false) else { throw PeopleSharingProblem.changed }
         return url
     }
 
-    /// The share can be there and its link fail. The next link is for that
-    /// place, but only with the same chapters, and while iCloud shows that no
-    /// device changed the share since: then nobody can hold a link to it. Nil otherwise.
-    func firstLinkAfterFailure(tripIDs: Set<String>) async throws -> URL? {
-        guard unlinkedShare != nil, settings.role == .owner, phase == .invited, sharedTripIDs == tripIDs else { return nil }
-        return try await makeFirstLink(tripIDs, onlyIfUnlinked: true)
+    /// A link for somebody new, into `moments-shared` if that is free. Nil,
+    /// and nothing changed, when it may be somebody else's: only a share this
+    /// device made is taken. When its link failed, it is tried again for the
+    /// same chapters while iCloud shows that nobody changed the share since,
+    /// so that nobody can hold a link to it.
+    func linkForNewFirstPerson(tripIDs: Set<String>) async throws -> URL? {
+        let mayTryAgain: Bool = unlinkedShare != nil && settings.role == .owner && phase == .invited && sharedTripIDs == tripIDs
+        guard mayInviteFirstPerson || mayTryAgain else { return nil }
+        return try await makeFirstLink(tripIDs, onlyIfOwn: true)
     }
 
-    private func makeFirstLink(_ tripIDs: Set<String>, onlyIfUnlinked: Bool) async throws -> URL? {
+    private func makeFirstLink(_ tripIDs: Set<String>, onlyIfOwn: Bool) async throws -> URL? {
         guard !isInviting, !isExiting, joining != .inProgress else { throw PeopleSharingProblem.notReady }
         isInviting = true
         defer {
@@ -1600,14 +1603,15 @@ final class SharingController {
         lastErrorCode = nil
         let account = accounts?.currentAccountID
         do {
-            let share = try await makeShare(tripIDs: tripIDs)
+            guard let share = try await makeShare(tripIDs: tripIDs, onlyIfNew: onlyIfOwn) else { return nil }
             // `makeShare` ends with a wait for the engines.
             guard settings.role == .owner, accounts?.currentAccountID == account,
                   !isExiting, joining != .inProgress
             else { throw CancellationError() }
-            if onlyIfUnlinked {
+            if onlyIfOwn {
                 let plan = InvitationLinkPlan(for: planParticipants(of: share))
-                guard unlinkedShare == UnlinkedShare(changeTag: share.recordChangeTag), plan.link == .new else {
+                guard unlinkedShare == UnlinkedShare(changeTag: share.recordChangeTag), plan.link == .new,
+                      sharedTripIDs == tripIDs else {
                     unlinkedShare = nil
                     return nil
                 }
@@ -1639,6 +1643,13 @@ final class SharingController {
     /// becomes the shared set; sending the invitation again reuses the share
     /// and leaves the shared trips as they are.
     func makeShare(tripIDs: Set<String>) async throws -> CKShare {
+        guard let share = try await makeShare(tripIDs: tripIDs, onlyIfNew: false) else { throw SharingError.notReady }
+        return share
+    }
+
+    /// `onlyIfNew`: a share found in iCloud that this device did not know is
+    /// left alone, as another device may have made it for somebody. Nil then.
+    private func makeShare(tripIDs: Set<String>, onlyIfNew: Bool) async throws -> CKShare? {
         guard settings.role != .participant else { throw SharingError.notReady }
         guard let accounts, let store = settingsStore else { throw SharingError.notReady }
         let share: CKShare
@@ -1653,7 +1664,9 @@ final class SharingController {
             }
             share = current
         } else {
-            share = try await whileSharingStaysAsItIs { try await self.savedShare() }
+            let saved = try await whileSharingStaysAsItIs { try await self.savedShare() }
+            if onlyIfNew, !saved.isNew { return nil }
+            share = saved.share
         }
         if settings.role != .owner {
             unlinkedShare = UnlinkedShare(changeTag: share.recordChangeTag)
@@ -1696,20 +1709,23 @@ final class SharingController {
     }
 
     /// The zone-wide share in iCloud, made if there is none yet.
-    private func savedShare() async throws -> CKShare {
+    private func savedShare() async throws -> (share: CKShare, isNew: Bool) {
         #if DEBUG
-        if let testSavedShareOverride { return try await testSavedShareOverride() }
+        if let testSavedShareOverride {
+            let share = try await testSavedShareOverride()
+            return (share, InvitationLinkPlan(for: planParticipants(of: share)).link == .new)
+        }
         #endif
         guard let cloud else { throw SharingError.notReady }
         let database = cloud.privateCloudDatabase
         let zone = CKRecordZone(zoneName: Self.zoneName)
         let zones = try await database.modifyRecordZones(saving: [zone], deleting: [])
         if case .failure(let error)? = zones.saveResults[zone.zoneID] { throw error }
-        if let existing = try await existingShare(in: database, zoneID: zone.zoneID) { return existing }
+        if let existing = try await existingShare(in: database, zoneID: zone.zoneID) { return (existing, false) }
         let created = CKShare(recordZoneID: zone.zoneID)
         created[CKShare.SystemFieldKey.title] = String(localized: "Our memories") as NSString
         created.publicPermission = .none
-        return try await saveShare(created, in: cloud)
+        return (try await saveShare(created, in: cloud), true)
     }
 
     /// The zone-wide share, or nil when there is none yet. Other errors
@@ -2706,6 +2722,7 @@ final class SharingController {
         case .partnerShared:
             // With more people a first link asks as well. Not one who is in already.
             if effectiveGuestSharingEnabled, !isConfirmed, metadata?.participantStatus != .accepted {
+                dismissJoinFailure()
                 return keepInvitation(invitation, metadata, id: invitation.zoneName)
             }
             return await acceptPartnerShare(
@@ -3622,10 +3639,11 @@ final class SharingController {
         if case .failed? = joining { joining = nil }
     }
 
-    /// Opens the same invitation again after joining failed.
+    /// Opens the same invitation again after joining failed; with more
+    /// people that asks again, as it may have been put aside meanwhile.
     func retryJoining() async {
         guard let lastInvitation else { return }
-        _ = await accept(IncomingInvitation(lastInvitation), metadata: lastInvitation, isConfirmed: true)
+        await accept(lastInvitation)
     }
 
     /// Leaves the other person's share. What this person wrote and sent
