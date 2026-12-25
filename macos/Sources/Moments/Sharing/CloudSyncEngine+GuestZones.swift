@@ -31,7 +31,11 @@ final class GuestSlot {
     var owesScope = true
 
     /// The guest left: nothing new goes to them while the zone is read once more.
-    fileprivate(set) var isHeld = false
+    var isHeld: Bool { hold != nil }
+    /// Tells one time of holding from the next, and which one a listing of the
+    /// whole zone began in.
+    fileprivate(set) var hold: UUID?
+    var listedHold: UUID?
 
     /// Nil for any other kind of zone.
     init?(
@@ -162,16 +166,21 @@ extension CloudSyncEngine {
     }
 
     func holdGuestZone(zoneID: CKRecordZone.ID, _ isHeld: Bool) {
-        guard let guest = slotsByZoneID[zoneID]?.guest, guest.isHeld != isHeld else { return }
-        guest.isHeld = isHeld
+        guard let slot = slotsByZoneID[zoneID], let guest = slot.guest else { return }
+        guard isHeld else {
+            (guest.hold, guest.listedHold) = (nil, nil)
+            return
+        }
+        guest.hold = guest.hold ?? UUID()
+        // Without it the next direct read lists the whole zone. Only that says
+        // that nothing is missing: other reads move past what did not come.
+        if guest.listedHold != guest.hold { slot.directReadToken.remove() }
     }
 
-    /// Changes with each read of the zone to its end; nil while something in
-    /// it may be missing here.
-    func lastWholeRead(zoneID: CKRecordZone.ID) -> String? {
-        guard let slot = slotsByZoneID[zoneID], slot.guest != nil, !slot.isShut, !slot.owesRead, !slot.zoneFetchFailed,
-              slot.coordinator.zoneIsComplete, slot.successfulReads > 0, !libraryOwesASave else { return nil }
-        return "\(slot.instanceID)-\(slot.successfulReads)"
+    /// Whether everything in the zone was read since it was held, and is saved.
+    func wasReadWhileHeld(zoneID: CKRecordZone.ID) -> Bool {
+        guard let slot = slotsByZoneID[zoneID], let guest = slot.guest, let hold = guest.hold else { return false }
+        return guest.listedHold == hold && !slot.isShut && !slot.owesRead && slot.coordinator.zoneIsComplete && !libraryOwesASave
     }
 
     func setGuestZoneHandler(_ handler: (@Sendable (CKRecordZone.ID, GuestZoneEvent) -> Void)?) {

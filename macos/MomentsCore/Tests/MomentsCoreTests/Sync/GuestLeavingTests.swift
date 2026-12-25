@@ -12,7 +12,9 @@ final class GuestLeavingTests: XCTestCase {
     private var accountID = "_owner"
     /// What the engine was told, in order.
     private var steps: [String] = []
-    private var read: String?
+    private var isRead = false
+    private var firstPerson: (accountID: String, scope: OwnerSharingScopeLedger)?
+    private var firstSince = Date(timeIntervalSince1970: 1)
     private var clock = Date(timeIntervalSince1970: 1_770_000_000)
 
     override func setUp() async throws { folder = SyncFixtures.temporaryFolder() }
@@ -27,8 +29,11 @@ final class GuestLeavingTests: XCTestCase {
                 register: { self.steps.append("sync \($0)") }, ledgerChanged: { _ in })
             account.stopSyncing = { self.steps.append("stop \($0)") }
             account.holdSends = { id, isHeld in self.steps.append("\(isHeld ? "hold" : "send") \(id)") }
-            account.lastWholeRead = { _ in self.read }
-            account.readAgain = { self.steps.append("read") }
+            account.wasReadWhileHeld = { _ in self.isRead }
+            account.readAgain = { self.steps.append("read \($0)") }
+            account.first = { self.firstPerson.map { ($0.accountID, self.firstSince) } }
+            account.isFirst = { self.firstPerson?.accountID == $0 }
+            account.addToFirst = { self.firstPerson?.scope.join($0) }
             return account
         }, now: { [unowned self] in
             clock += 1
@@ -66,21 +71,19 @@ final class GuestLeavingTests: XCTestCase {
         let sharing = launch()
         let id = try await invite(sharing, ["kyoto"], opened: "_guest")
         leaves(id)
-        (steps, read) = ([], "1")
+        steps = []
         var again = await sharing.readSeats(changed: [id])
         XCTAssertEqual(again, [id])
-        XCTAssertEqual(steps, ["hold \(id)", "read"])
+        XCTAssertEqual(steps, ["hold \(id)", "read 0"])
         XCTAssertEqual(try sharing.people().map(\.state), [.left])
         XCTAssertThrowsError(try sharing.setTrip("oslo", shared: true, id: id), "Nothing new for them")
 
-        // The read broke off, or none came since.
-        for reads in ["1", nil] {
-            read = reads
-            again = await sharing.readSeats(changed: [id])
-            XCTAssertEqual(again, [id])
-            XCTAssertNotNil(cloud.zones[id])
-        }
-        read = "2"
+        // The read broke off: once more, a little later.
+        again = await sharing.readSeats(changed: [id])
+        XCTAssertEqual(again, [id])
+        XCTAssertNotNil(cloud.zones[id])
+        XCTAssertEqual(steps.last, "read 1")
+        isRead = true
         again = await sharing.readSeats(changed: [id])
         XCTAssertEqual(again, [])
         XCTAssertNil(cloud.zones[id])
@@ -90,6 +93,23 @@ final class GuestLeavingTests: XCTestCase {
         XCTAssertEqual(person.accountID, "_guest")
         XCTAssertEqual(person.tripIDs, ["kyoto"], "For the next link")
         await expect(.changed) { try await next.stop(id: id) }
+    }
+
+    /// It was noted as ending, and the ledger could not be saved.
+    func testWhoLeftStaysListedWhenTheDiskWasFull() async throws {
+        let id = try await invite(launch(), ["kyoto"], opened: "_guest")
+        leaves(id)
+        (isRead, ledgers.failsToSave) = (true, true)
+        await launch().readSeats(changed: [id])
+        XCTAssertNotNil(cloud.zones[id])
+        ledgers.failsToSave = false
+        let next = launch()
+        await next.finishBegun()
+        XCTAssertNotNil(cloud.zones[id])
+        await next.readSeats()
+        XCTAssertNil(cloud.zones[id])
+        XCTAssertEqual(try next.people().map(\.state), [.left])
+        XCTAssertNotNil(try ledger(id).leftAt)
     }
 
     func testANewLinkIsANewZoneWithTheSameChapters() async throws {
@@ -175,7 +195,81 @@ final class GuestLeavingTests: XCTestCase {
         mine.record(tripID: "c", shared: false, at: Date(timeIntervalSince1970: 9))
         theirs.record(tripIDs: ["a", "c", "d"], shared: true, at: Date(timeIntervalSince1970: 2))
         theirs.record(tripID: "a", shared: false, at: Date(timeIntervalSince1970: 3))
-        XCTAssertEqual(mine.changes(joining: theirs), ["a": false, "d": true])
+        mine.join(theirs)
+        XCTAssertEqual(mine.sharedTripIDs, ["b", "d"])
+        XCTAssertEqual(mine.entries["d"]?.updatedAt, Date(timeIntervalSince1970: 2), "With its own date")
+        XCTAssertEqual(mine.shareEpoch, 7)
+    }
+
+    /// A chapter taken back in the link that ends says no also to what
+    /// another device shared before that.
+    func testATakenBackChapterIsJoinedWhereNobodyKnewIt() async throws {
+        let sharing = launch()
+        let first = try await invite(sharing, ["oslo"], opened: "_guest")
+        let second = try await invite(sharing, ["kyoto"])
+        try sharing.setTrip("kyoto", shared: false, id: second)
+        cloud.open(second, as: "_guest")
+        await sharing.readSeats()
+        var elsewhere = try ledger(first)
+        elsewhere.scope.entries["kyoto"] = .init(shared: true, updatedAt: Date(timeIntervalSince1970: 1_770_000_001))
+        try ledgers.save(elsewhere, id: first)
+        XCTAssertEqual(try ledger(first).sharedTripIDs, ["oslo"])
+    }
+
+    /// Another device still had the zone that ended open, and decided there.
+    func testWhatWasDecidedInTheEndedZoneCountsWhereTheyAreNow() async throws {
+        let sharing = launch()
+        let first = try await invite(sharing, ["oslo"], opened: "_guest")
+        let second = try await invite(sharing, ["kyoto"])
+        cloud.open(second, as: "_guest")
+        await launch().readSeats()
+        XCTAssertEqual(try ledger(first).sharedTripIDs, ["kyoto", "oslo"])
+        XCTAssertEqual(try ledger(second).movedTo, first)
+        var late = GuestLedger(ownerAccountID: "_owner")
+        late.scope.record(tripID: "kyoto", shared: false, at: clock)
+        late.scope.record(tripID: "lima", shared: true, at: clock)
+        try ledgers.save(late, id: second)
+        await sharing.readSeats()
+        XCTAssertEqual(try ledger(first).sharedTripIDs, ["lima", "oslo"])
+
+        // Somebody else, or a new share: what was said for this one is not for it.
+        for (guest, since) in [("_other", 1.0), ("_guest", 1_900_000_000), ("_guest", 1)] {
+            (firstPerson, firstSince) = ((guest, .init()), Date(timeIntervalSince1970: since))
+            var moved = GuestLedger(ownerAccountID: "_owner")
+            moved.scope.record(tripID: "rome", shared: true, at: clock)
+            moved.join(accountID: "_guest", at: clock)
+            moved.move(to: GuestLedger.first)
+            moved.close(at: clock)
+            ledgers.rows = ["moved": moved]
+            await sharing.readSeats()
+            XCTAssertEqual(firstPerson?.scope.sharedTripIDs, guest == "_guest" && since == 1 ? ["rome"] : [])
+        }
+    }
+
+    /// They opened the link of `moments-shared` after their own.
+    func testWhoJoinsTheFirstShareLaterIsOnlyThere() async throws {
+        let sharing = launch()
+        let id = try await invite(sharing, ["kyoto"], opened: "_guest")
+        firstPerson = ("_guest", .init())
+        await sharing.readSeats()
+        XCTAssertNil(cloud.zones[id])
+        XCTAssertEqual(firstPerson?.scope.sharedTripIDs, ["kyoto"])
+        XCTAssertEqual(try sharing.people(), [])
+    }
+
+    func testAfterAnotherSignInNothingIsJoined() async throws {
+        let sharing = launch()
+        let first = try await invite(sharing, ["oslo"], opened: "_guest")
+        let second = try await invite(sharing, ["kyoto"], opened: "_guest2")
+        var known = try ledger(second)
+        known = GuestLedger(scope: known.scope, ownerAccountID: "_owner", madeAt: known.madeAt)
+        known.join(accountID: "_guest", at: clock)
+        ledgers.rows[second] = known
+        let old = try XCTUnwrap(sharing.account())
+        accountID = "_new"
+        await sharing.joinDoubles(here: [first, second], in: old)
+        XCTAssertEqual(Set(cloud.zones.keys), [first, second])
+        XCTAssertNil(try ledger(second).closedAt)
     }
 
     func testTheLedgerRemembersWhoLeftOnEveryDevice() throws {

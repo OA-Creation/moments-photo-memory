@@ -27,8 +27,8 @@ final class GuestEndingsTests: XCTestCase {
                 register: { self.steps.append("sync \($0)") }, ledgerChanged: { _ in })
             account.stopSyncing = { self.steps.append("stop \($0)") }
             account.holdSends = { id, isHeld in self.steps.append("\(isHeld ? "hold" : "send") \(id)") }
-            account.lastWholeRead = { _ in self.read }
-            account.readAgain = { self.steps.append("read") }
+            account.wasReadWhileHeld = { _ in self.read != nil }
+            account.readAgain = { _ in self.steps.append("read") }
             return account
         }, now: { [unowned self] in
             clock += 1

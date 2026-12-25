@@ -15,7 +15,7 @@ extension GuestInvitations {
         var left = Set<String>()
         var here = Set<String>()
         for (id, row) in zones.sorted(by: { $0.key < $1.key }) {
-            guard let ledger = row, ledger.guestAccountID == nil || changed.contains(id) else { continue }
+            guard let ledger = row, ledger.guestAccountID == nil || leaving[id] != nil || changed.contains(id) else { continue }
             guard busy.insert(id).inserted else {
                 left.insert(id)
                 continue
@@ -28,6 +28,7 @@ extension GuestInvitations {
             }
         }
         await joinDoubles(here: here, in: account)
+        takeLateDecisions(in: account)
         return left.intersection(changed)
     }
 
@@ -47,10 +48,9 @@ extension GuestInvitations {
             guard ledger.guestAccountID == nil else { return true }
             // One person has one zone, and `moments-shared` comes first.
             if try await wait(account, for: { try await account.isFirst(guest) }) {
-                try account.addToFirst(try open(id, in: account).scope)
                 ledger = try open(id, in: account)
                 ledger.join(accountID: guest, at: now())
-                try await end(id, ledger, in: account)
+                try await move(id, ledger, into: GuestLedger.first, in: account)
                 return false
             }
             // It may have been changed while iCloud was asked about the others.

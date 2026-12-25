@@ -50,6 +50,9 @@ public struct GuestLedger: Codable, Equatable, Sendable {
     public private(set) var leftAt: Date?
     /// They were sent a new link, so the zone they left is no longer shown.
     public private(set) var renewedAt: Date?
+    /// The zone this person keeps, when they opened two links: its ID, or
+    /// ``first``. What another device decided here before it knew counts there.
+    public private(set) var movedTo: String?
     /// Others who got in through the same link, by the devices that saw them.
     /// The zone was never theirs, but something of theirs may be here.
     /// Nil without one: a ledger written without the field reads the same.
@@ -94,6 +97,11 @@ public struct GuestLedger: Codable, Equatable, Sendable {
         close(at: date)
     }
 
+    /// `moments-shared`, which is no guest zone.
+    static let first = "first"
+
+    mutating func move(to zone: String) { movedTo = movedTo ?? zone }
+
     mutating func renew(at date: Date) { renewedAt = renewedAt ?? date }
 
     /// Nothing is shared through a closed zone.
@@ -116,6 +124,7 @@ public struct GuestLedger: Codable, Equatable, Sendable {
         merged.closedAt = closed.compactMap { $0 }.min()
         merged.leftAt = [a.leftAt, b.leftAt].compactMap { $0 }.min()
         merged.renewedAt = [a.renewedAt, b.renewedAt].compactMap { $0 }.min()
+        merged.movedTo = [a.movedTo, b.movedTo].compactMap { $0 }.min()
         let others = a.everyoneEverIn.union(b.everyoneEverIn).filter { $0 != merged.guestAccountID }.sorted()
         merged.strangers = others.isEmpty ? nil : others
         return merged

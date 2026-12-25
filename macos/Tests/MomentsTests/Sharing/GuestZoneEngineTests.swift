@@ -204,6 +204,40 @@ final class GuestZoneEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// The guest left. Only a listing that began afterwards and brought every
+    /// record says that their last words are here.
+    func testAHeldZoneCountsAsReadOnlyAfterANewListing() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [try photo(of: "_synthetic-guest")])
+        try shareWithGuest()
+        let engine = try await start(fake)
+        try await engine.registerGuestSlot(registration)
+        let zone = guestZone
+        let fails = OSAllocatedUnfairLock(initialState: true)
+        fake.pointReadHook.withLock {
+            $0 = { if fails.withLock({ $0 }) { throw CKError(.networkUnavailable) } }
+        }
+        await engine.holdGuestZone(zoneID: zone, true)
+        await passes(engine)
+        var wasRead: Bool = await engine.wasReadWhileHeld(zoneID: zone)
+        XCTAssertFalse(wasRead, "The photo did not come")
+        fails.withLock { $0 = false }
+        await engine.holdGuestZone(zoneID: zone, true)
+        await passes(engine)
+        wasRead = await engine.wasReadWhileHeld(zoneID: zone)
+        XCTAssertTrue(wasRead)
+        XCTAssertTrue(try hasPhoto())
+
+        // Back, and gone again: what was read before says nothing.
+        await engine.holdGuestZone(zoneID: zone, false)
+        await engine.holdGuestZone(zoneID: zone, true)
+        wasRead = await engine.wasReadWhileHeld(zoneID: zone)
+        XCTAssertFalse(wasRead)
+        await passes(engine)
+        wasRead = await engine.wasReadWhileHeld(zoneID: zone)
+        XCTAssertTrue(wasRead)
+        await engine.stop()
+    }
+
     /// An invitation nobody answered, or a zone that is over, must not make
     /// the app think it does not know yet what others can see.
     func testOnlyAZoneSomebodyIsInHasToBeRead() async throws {

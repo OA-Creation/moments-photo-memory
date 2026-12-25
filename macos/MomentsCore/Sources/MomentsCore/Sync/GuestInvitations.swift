@@ -211,15 +211,18 @@ public final class GuestInvitations {
         public var stopSyncing: @MainActor (String) async -> Void = { _ in }
         /// Sends nothing more to this zone, or does again: its guest is out.
         public var holdSends: @MainActor (_ id: String, _ isHeld: Bool) async -> Void = { _, _ in }
-        /// Tells one read of the zone to its end from the next; nil while
-        /// something in it may be missing here.
-        public var lastWholeRead: @MainActor (String) async -> String? = { _ in nil }
-        /// Reads the zones once more, soon.
-        public var readAgain: @MainActor () -> Void = {}
+        /// Whether a read of the zone that began after sends were held reached
+        /// the end, and nothing in it is missing here.
+        public var wasReadWhileHeld: @MainActor (String) async -> Bool = { _ in false }
+        /// Reads the zones once more: at once, later each time it did not help.
+        public var readAgain: @MainActor (_ tries: Int) -> Void = { _ in }
+        /// Who is in `moments-shared` for all that is known here, and since
+        /// when it is shared.
+        public var first: @MainActor () -> (accountID: String, since: Date)? = { nil }
         /// Whether iCloud has this account in this person's `moments-shared` now.
         public var isFirst: @MainActor (String) async throws -> Bool
-        /// Joins what was decided for another link of theirs into it
-        /// (``OwnerSharingScopeLedger/changes(joining:)``); returns once that is on disk.
+        /// Joins what was decided for another link of theirs into it, each
+        /// decision with its date; returns once that is on disk.
         public var addToFirst: @MainActor (OwnerSharingScopeLedger) throws -> Void
 
         public init(
@@ -246,9 +249,9 @@ public final class GuestInvitations {
     /// Zones of this account in iCloud that no ledger tells of. They are only
     /// listed: never deleted here, and nothing is sent to them.
     var unexplained: (accountID: String, people: [SharedPerson])?
-    /// Zones whose guest iCloud no longer has in, with the last whole read
-    /// when that was found.
-    var leaving: [String: String?] = [:]
+    /// Zones whose guest iCloud no longer has in, and how often their last
+    /// words were asked for.
+    var leaving: [String: Int] = [:]
 
     public init(account: @escaping @MainActor () -> Account?, now: @escaping @MainActor () -> Date = { .now }) {
         self.account = account
@@ -393,6 +396,12 @@ public final class GuestInvitations {
                     switch seat {
                     case .waiting, .taken: mayBeUsed = true
                     case .new, .closed, nil: break
+                    }
+                    // Its guest left, and that was not on disk yet.
+                    if ledger.closedAt == nil, ledger.guestAccountID != nil, let share, share.joinedAccountIDs.isEmpty,
+                       !share.participants.contains(where: { !$0.isOwner && $0.hasAccepted }) {
+                        leaving[id] = leaving[id] ?? 0
+                        mayBeUsed = true
                     }
                     // Who got in is never forgotten, also when the zone goes at once.
                     if seat == .closed, let joined = share?.joinedAccountIDs, !joined.isSubset(of: ledger.everyoneEverIn) {

@@ -407,6 +407,8 @@ final class SharingController {
     /// made from. Nil while there is nobody but the person in `moments-shared`.
     @ObservationIgnored private var guestBoard: GuestBoard?
     @ObservationIgnored private var guestPlan: GuestPlan?
+    /// The next try to read a zone somebody left.
+    @ObservationIgnored private var guestReread: Task<Void, Never>?
     @ObservationIgnored private var guestMatch: Task<Void, Never>?
     /// Today's share was just made, and its engines are being.
     @ObservationIgnored private var isMakingShareEngines = false
@@ -1862,7 +1864,7 @@ final class SharingController {
     }
 
     @discardableResult
-    func recordOwnerSharingScope(tripIDs: Set<String>, shared: Bool, now: Date = .now, replaceEpoch: Bool = false) -> Bool {
+    func recordOwnerSharingScope(tripIDs: Set<String>, shared: Bool, now: Date = .now, replaceEpoch: Bool = false, joining other: OwnerSharingScopeLedger? = nil) -> Bool {
         guard settings.role == .owner, let container = modelContainer else { return false }
         let ctx = ModelContext(container)
         let existing = CrossDeviceSyncKeys.loadOwnerSharingScope(in: ctx)
@@ -1880,6 +1882,14 @@ final class SharingController {
             ledger = OwnerSharingScopeLedger(shareEpoch: effectiveEpoch)
         }
         ledger.record(tripIDs: tripIDs, shared: shared, at: now)
+        if let other {
+            // Chapters from before the ledger count as shared since the share was made.
+            for tripID in other.entries.keys where ledger.entries[tripID] == nil && sharedTripIDs.contains(tripID) {
+                ledger.record(tripID: tripID, shared: true, at: settings.sharingSince ?? .distantPast)
+            }
+            ledger.join(other)
+            if ledger == existing { return true }
+        }
         do {
             guard try CrossDeviceSyncKeys.saveOwnerSharingScope(ledger, in: ctx, updatedAt: now),
                   ctx.saveOrReport() else { return false }
@@ -3160,10 +3170,15 @@ final class SharingController {
         account.holdSends = { [weak self] (id: String, isHeld: Bool) in
             await self?.privateEngine?.holdGuestZone(zoneID: LiveGuestZoneCloud.zoneID(id), isHeld)
         }
-        account.lastWholeRead = { [weak self] (id: String) async -> String? in
-            await self?.privateEngine?.lastWholeRead(zoneID: LiveGuestZoneCloud.zoneID(id))
+        account.wasReadWhileHeld = { [weak self] (id: String) async -> Bool in
+            await self?.privateEngine?.wasReadWhileHeld(zoneID: LiveGuestZoneCloud.zoneID(id)) ?? false
         }
-        account.readAgain = { [weak self] in self?.scheduleSync(after: 0, readZone: true) }
+        account.readAgain = { [weak self] (tries: Int) in self?.readGuestZonesAgain(tries: tries) }
+        account.first = { [weak self] () -> (accountID: String, since: Date)? in
+            guard let first = self?.firstPerson, first.isMine, first.state == .joined,
+                  let account = first.accountID, let since = first.since else { return nil }
+            return (account, since)
+        }
         return account
     }
 
@@ -3185,16 +3200,37 @@ final class SharingController {
     }
 
     private func shareWithFirstPerson(_ scope: OwnerSharingScopeLedger) throws {
-        guard let first = firstPerson, first.isMine, first.state != .closing else { throw PeopleSharingProblem.changed }
-        // Chapters from before the ledger count as shared since the share was made.
-        var mine = OwnerSharingScopeLedger()
-        mine.record(tripIDs: sharedTripIDs, shared: true, at: settings.sharingSince ?? .distantPast)
-        if let container = modelContainer, let known = CrossDeviceSyncKeys.loadOwnerSharingScope(in: ModelContext(container)) {
-            mine.entries.merge(known.entries) { (_, noted: OwnerSharingScopeLedger.Entry) -> OwnerSharingScopeLedger.Entry in noted }
+        guard let first = firstPerson, first.isMine, first.state != .closing, let store = settingsStore else {
+            throw PeopleSharingProblem.changed
         }
-        for (tripID, shared) in mine.changes(joining: scope).sorted(by: { $0.key < $1.key }) {
-            guard sharedTripIDs.contains(tripID) != shared else { continue }
-            guard setTripIfKept(tripID, shared: shared) else { throw PeopleSharingProblem.notReady }
+        guard recordOwnerSharingScope(tripIDs: [], shared: true, joining: scope), let container = modelContainer,
+              let ledger = CrossDeviceSyncKeys.loadOwnerSharingScope(in: ModelContext(container)) else {
+            throw PeopleSharingProblem.notReady
+        }
+        let changed: [String] = scope.entries.keys.sorted().filter { (tripID: String) -> Bool in
+            ledger.sharedTripIDs.contains(tripID) != sharedTripIDs.contains(tripID)
+        }
+        guard !changed.isEmpty else { return }
+        for tripID in changed {
+            let isShared: Bool = ledger.sharedTripIDs.contains(tripID)
+            settings.scope = isShared ? settings.scope.adding(tripID: tripID) : settings.scope.removing(tripID: tripID)
+            if phonePushOnly {
+                if isShared { pendingPhoneShareTrips.insert(tripID) } else { pendingPhoneShareTrips.remove(tripID) }
+            }
+        }
+        if case .selectedTrips(let ids) = settings.scope { sharedTripIDs = ids }
+        try? store.saveSettings(settings)
+        scheduleSync(after: 0)
+    }
+
+    /// One at a time, and never in the way of a sync that is due sooner.
+    private func readGuestZonesAgain(tries: Int) {
+        guard guestReread == nil else { return }
+        let seconds: Double = tries == 0 ? 0 : min(60 * pow(2, Double(min(tries, 6) - 1)), 1800)
+        guestReread = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            self?.guestReread = nil
+            self?.scheduleSync(after: 0, readZone: true)
         }
     }
 
