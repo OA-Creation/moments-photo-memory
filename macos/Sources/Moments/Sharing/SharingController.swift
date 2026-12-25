@@ -4363,6 +4363,10 @@ final class SharingController {
             return
         }
 
+        // Another step may have made engines while these were stopping; then
+        // the next time. The iPhone has no writer for these zones yet.
+        if !phonePushOnly, privateEngine == nil, sharedEngine == nil { guestSharing.clearEnded(in: modelContainer) }
+
         // Before the engines: `moments-shared` must know who else there is.
         prepareGuestBoard(folder: folder)
 
