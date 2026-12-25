@@ -211,6 +211,7 @@ Stacks/PhotoStackModel.swift
 # Timeline
 Timeline/ChapterCoverLooks.swift
 Timeline/ChapterCoverPicking.swift
+Timeline/ChapterJudgeWords.swift
 Timeline/ChapterJudging.swift
 Timeline/ChapterShelf.swift
 Timeline/Chapters.swift

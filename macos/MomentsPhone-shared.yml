@@ -161,6 +161,7 @@ targets:
       - path: Sources/Moments/Stacks/PhotoStackModel.swift
       - path: Sources/Moments/Timeline/ChapterCoverLooks.swift
       - path: Sources/Moments/Timeline/ChapterCoverPicking.swift
+      - path: Sources/Moments/Timeline/ChapterJudgeWords.swift
       - path: Sources/Moments/Timeline/ChapterJudging.swift
       - path: Sources/Moments/Timeline/ChapterShelf.swift
       - path: Sources/Moments/Timeline/Chapters.swift
