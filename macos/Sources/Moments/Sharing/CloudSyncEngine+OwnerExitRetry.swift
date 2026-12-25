@@ -14,7 +14,7 @@ extension CloudSyncEngine {
     /// Unlike incremental pages, this read also finds a replacement whose
     /// fetch token advanced before the owner changed the selection.
     func verifyOwnerExits() async {
-        if let sharedSlot { await verifyOwnerExits(in: sharedSlot) }
+        if let sharedSlot, !sharedSlot.waitsForGuests { await verifyOwnerExits(in: sharedSlot) }
         for slot in slots {
             guard slot.guest != nil, !slot.isShut, !slot.owesRead else { continue }
             await verifyOwnerExits(in: slot)

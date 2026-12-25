@@ -375,7 +375,7 @@ final class GuestZoneEngineTests: XCTestCase {
         }
         let left = try SyncModelCoding.find(Memory.self, #Predicate { $0.id == "words" }, in: ModelContext(container))
         XCTAssertNil(left)
-        await passes(engine)
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
         let pending = await engine.testPendingKeys(for: guestZone)
         XCTAssertFalse(pending.saves.contains(SyncRecordKey(.memory, "words")))
         await engine.stop()
@@ -400,6 +400,39 @@ final class GuestZoneEngineTests: XCTestCase {
         board.note([], from: theirZone)
         await passes(engine, 6)
         XCTAssertTrue(names(fake, sharedZone).contains(name(.mediaItem, "photo")))
+        await engine.stop()
+    }
+
+    /// The invited person's Mac on its first launch: CloudKit's engine brings
+    /// the partner's zone while it has to wait, and never again.
+    func testAFirstLaunchReadsWhatCameWhileItWaited() async throws {
+        let zone = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_synthetic-partner")
+        let record = SyncRecord(type: .mediaItem, id: "partner-photo", fields: [
+            SyncSchema.idField: .string("partner-photo"), "tripID": .reference("theirs"), "kindRaw": .string("photo"),
+            "width": .int(100), "height": .int(100), "ownerAccountID": .string("_synthetic-partner"),
+            "captureDate": .date(t0), "updatedAt": .date(t0), "updatedBy": .string("_synthetic-partner")])
+        let theirs = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: record, space: .shared, recordName: name(.mediaItem, "partner-photo"),
+            zoneID: zone, systemFields: nil, assetFile: { _ in nil }))
+        let fake = FakeCloudSyncBackend(initialZones: [zone], initialRecords: [theirs])
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: zone, stateFolder: folder.appending(path: "first/shared"))],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")), deviceID: "dev-guests")
+        await engine.testAttachFakeSyncBackend(fake)
+        let clock = self.clock
+        await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
+        let board = GuestBoard()
+        await engine.setGuestBoard(board)
+        await engine.start()
+        let all = await engine.applyFetched(modifications: [theirs], deletions: [])
+        XCTAssertFalse(all)
+        await passes(engine, 2)
+        XCTAssertFalse(try hasPhoto("partner-photo"), "The own zone was not read yet")
+        board.noteOwnZone(.readToItsEnd)
+        await passes(engine)
+        XCTAssertTrue(try hasPhoto("partner-photo"))
         await engine.stop()
     }
 

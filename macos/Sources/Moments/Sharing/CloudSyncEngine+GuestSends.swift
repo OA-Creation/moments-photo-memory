@@ -158,7 +158,9 @@ extension CloudSyncEngine {
     func refreshKnownGuests() {
         let ledgers = CrossDeviceSyncKeys.allGuestLedgers(from: store.context.container)
         let own = slots.first { $0.kind == .own }?.coordinator
-        var answer = guestBoard?.ownZoneAnswer ?? .notRead
+        // An engine without the own zone and without a board has no guest zone
+        // next to it, so nothing of someone unknown can be in the library.
+        var answer = guestBoard?.ownZoneAnswer ?? .readToItsEnd
         if let own {
             answer = own.completedReads > 0 && !mayMissLedger ? .readToItsEnd : .notRead
             guestBoard?.noteOwnZone(answer)

@@ -4131,7 +4131,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             || needsParticipantProbe(slot)
             || startedFromSavedState
             || slot.zoneSavedByEngine
-            || (scope == .sharedDatabase && slot.space == .circle)
+            || (scope == .sharedDatabase && (slot.space == .circle || slot.owesRead))
             || canCreatePhoneOwnZoneOnDemand(for: slot)
             || mayLackOwnZone(slot)
     }
