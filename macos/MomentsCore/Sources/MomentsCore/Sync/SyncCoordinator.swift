@@ -782,7 +782,7 @@ public final class SyncCoordinator {
     /// own zone holds the photo where it is here: its answer is where moves
     /// made on two devices meet, before anyone else sees the words.
     private func waitsForOwnZone(_ key: SyncRecordKey, deleting: Bool) -> Bool {
-        if deleting, takeBackWriter?.holdsTakeBack(key) == true { return true }
+        if let takeBackWriter, deleting ? takeBackWriter.holdsTakeBack(key) : takeBackWriter.holdsNote(key) { return true }
         guard let ownZone, space == .shared, !deleting || !unsettledPlaces.isEmpty, let photoKey = ownPhotoKey(of: key), !ownZone.isMissing() else { return false }
         if let reads = unsettledPlaces[photoKey], ownZone.completedReads() <= reads { return true }
         if deleting {

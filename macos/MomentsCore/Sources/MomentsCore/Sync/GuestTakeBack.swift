@@ -143,7 +143,7 @@ extension PhoneSyncWriter {
         }
         let index: ZonePhotoIndex = coordinator.zonePhotoIndex()
         for note in notes {
-            guard let photos = photosKeeping(note, index), !photos.isEmpty || queued.contains(note.key) else { continue }
+            guard let photos = photosKeeping(note, index)?.filter(coordinator.isInZone), !photos.isEmpty || queued.contains(note.key) else { continue }
             if photos.isSubset(of: going) {
                 leave(note.key, with: photos)
             } else if queued.contains(note.key), photos.allSatisfy({ privatePhotos[$0] != nil }) {
@@ -155,7 +155,7 @@ extension PhoneSyncWriter {
             let parents: [SyncRecordKey] = [SyncRecordKey(.placeNote, id), SyncRecordKey(.collectionMemory, id)]
             // Its note may have gone first: the library still has that.
             let note: SyncRecord? = parents.lazy.compactMap { self.coordinator.state.base(for: $0) ?? self.coordinator.local.record(for: $0) }.first
-            let photos: Set<SyncRecordKey> = note.flatMap { photosKeeping($0, index) } ?? []
+            let photos: Set<SyncRecordKey> = note.flatMap { photosKeeping($0, index) }?.filter(coordinator.isInZone) ?? []
             if parents.contains(where: found.leaving.contains)
                 || (!parents.contains(where: coordinator.isInZone) && !photos.isEmpty && photos.isSubset(of: going)) {
                 leave(revision.key, with: photos)
@@ -166,7 +166,8 @@ extension PhoneSyncWriter {
         }
     }
 
-    /// The photos in the zone that a note is there for. Nil for one that is
+    /// The photos in the zone that a note is there for, and the photo it was
+    /// written about, there or not. Nil for one that is
     /// there for something else, a chapter say.
     private func photosKeeping(_ note: SyncRecord, _ index: ZonePhotoIndex) -> Set<SyncRecordKey>? {
         let source: [SyncRecordKey] = note.string("sourceNoteID")
@@ -186,20 +187,42 @@ extension PhoneSyncWriter {
         }
     }
 
+    /// The note about a day or a place that `record` is, or is an earlier version of.
+    private func noteAboutPhotos(_ record: SyncRecord) -> SyncRecord? {
+        switch record.type {
+        case .collectionMemory, .placeNote: return record
+        case .placeOverride: return record.string("mediaID") == nil ? record : nil
+        case .memoryRevision:
+            guard let id = record.string("memoryID") else { return nil }
+            return coordinator.local.record(for: SyncRecordKey(.placeNote, id)) ?? coordinator.local.record(for: SyncRecordKey(.collectionMemory, id))
+        default: return nil
+        }
+    }
+
     /// Whether a note is about a day or a place of which the zone has no photo,
-    /// and gets none in this pass. The place itself stays in the zone, so it
-    /// does not say that its notes are shared.
-    func lacksItsPhotos(_ note: SyncRecord, in zone: any SyncZoneCopy) -> Bool {
-        guard takesBackOwnPhotos, note.type == .collectionMemory || note.type == .placeNote
-                || (note.type == .placeOverride && note.string("mediaID") == nil),
+    /// and is about to get none. The place itself stays in the zone, so it does
+    /// not say that its notes are shared.
+    func lacksItsPhotos(_ record: SyncRecord, in zone: any SyncZoneCopy) -> Bool {
+        guard takesBackOwnPhotos, let note = noteAboutPhotos(record),
               let there = photosKeeping(note, zone.zonePhotoIndex()) else { return false }
-        if there.contains(where: { zone.isInZone($0) || zone.isQueuedToSave($0) }) { return false }
-        let photos: [SyncRecord] = zone.queuedSaveRecords().filter { $0.type == .mediaItem }
+        // One made private again may still be queued.
+        func goesUp(_ photo: SyncRecordKey) -> Bool { zone.isQueuedToSave(photo) && !isPrivateHere(photo) }
+        if there.contains(where: { zone.isInZone($0) || goesUp($0) }) { return false }
+        let photos: [SyncRecord] = zone.queuedSaveRecords().filter { $0.type == .mediaItem && goesUp($0.key) }
         guard !photos.isEmpty else { return true }
         func place(_ key: SyncRecordKey) -> SyncRecord? { zone.localRecord(for: key) ?? zone.zoneRecord(for: key) }
         let ids: Set<String> = photos.reduce(into: []) { $0.formUnion(PhoneWriteRule.placeChain(startingAt: $1.string("placeID"), lookup: place)) }
         let places: [SyncRecord] = ids.compactMap { place(SyncRecordKey(.place, $0)) }
-        return photosKeeping(note, ZonePhotoIndex(photos: photos, places: places))?.contains(where: zone.isQueuedToSave) != true
+        return photosKeeping(note, ZonePhotoIndex(photos: photos, places: places))?.contains(where: goesUp) != true
+    }
+
+    /// Asked as a note leaves: it waits until the photo that brings it is in
+    /// the zone. That one may wait itself, and be made private meanwhile.
+    func holdsNote(_ key: SyncRecordKey) -> Bool {
+        guard takesBackOwnPhotos, [.collectionMemory, .placeNote, .placeOverride, .memoryRevision].contains(key.type),
+              let note = coordinator.local.record(for: key).flatMap(noteAboutPhotos),
+              let photos = photosKeeping(note, coordinator.zonePhotoIndex()) else { return false }
+        return !photos.contains(where: coordinator.isInZone) && !lacksItsPhotos(note, in: coordinator)
     }
 
     // MARK: What the own zone says

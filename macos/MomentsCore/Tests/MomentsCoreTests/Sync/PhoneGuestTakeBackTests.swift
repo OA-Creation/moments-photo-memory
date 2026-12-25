@@ -450,12 +450,7 @@ final class PhoneGuestTakeBackTests: XCTestCase {
         for run in 0..<4 {
             let isClosed = run & 1 != 0, isDroppedByTheHost = run & 2 != 0
             let scene = try scene()
-            var place = SyncRecord(type: .placeNote, id: "place", fields: [
-                "placeKey": .string(SharingScopeResolver.placeNoteKey("our place")), "placeName": .string("our place"), "text": .string("there"),
-                "authorAccountID": .string(SyncAccountMap.localAlias), "updatedAt": .date(F.at(1))])
-            var name = SyncRecord(type: .placeOverride, id: "name", fields: [
-                "placeID": .reference("spot"), "accountID": .string(SyncAccountMap.localAlias), "nameOverride": .string("there"),
-                "updatedAt": .date(F.at(1)), "updatedBy": .string(SyncAccountMap.localAlias)])
+            var place = placeNote("there"), name = placeName("there")
             scene.library.write(place)
             scene.library.write(name)
             for _ in 0..<3 { scene.phone.pass() }
@@ -501,6 +496,90 @@ final class PhoneGuestTakeBackTests: XCTestCase {
             XCTAssertEqual(scene.server.records(of: .collectionMemory).first { $0.id == "day" }?.string("text"), "secret", "\(run)")
             XCTAssertEqual(scene.server.records(of: .placeNote).first?.string("text"), "secret", "\(run)")
             XCTAssertEqual(scene.server.records(of: .placeOverride).first?.string("nameOverride"), "secret", "\(run)")
+        }
+    }
+
+    private func placeNote(_ text: String, source: String? = nil, at seconds: Double = 1) -> SyncRecord {
+        var note = SyncRecord(type: .placeNote, id: "place", fields: [
+            "placeKey": .string(SharingScopeResolver.placeNoteKey("our place")), "placeName": .string("our place"), "text": .string(text),
+            "authorAccountID": .string(SyncAccountMap.localAlias), "updatedAt": .date(F.at(seconds))])
+        if let source { note.setReference("sourceNoteID", source) }
+        return note
+    }
+
+    private func placeName(_ text: String, at seconds: Double = 1) -> SyncRecord {
+        SyncRecord(type: .placeOverride, id: "name", fields: [
+            "placeID": .reference("spot"), "accountID": .string(SyncAccountMap.localAlias), "nameOverride": .string(text),
+            "updatedAt": .date(F.at(seconds)), "updatedBy": .string(SyncAccountMap.localAlias)])
+    }
+
+    /// A place note taken from the note on another photo leaves with the last
+    /// photo of the place in the zone, whether that other one was ever there.
+    func testAPlaceNoteFromAnotherPhotoGoesToo() throws {
+        for wasShared in [false, true] {
+            let scene = try scene()
+            var other = media("other", trip: wasShared ? "chapter" : "private", day: "2026-03-03", place: "spot")
+            other = by(SyncAccountMap.localAlias, other)
+            scene.library.write(other)
+            scene.library.write(SyncRecord(type: .photoNote, id: "source", fields: [
+                "mediaID": .reference("other"), "authorAccountID": .string(SyncAccountMap.localAlias), "text": .string("there"),
+                "createdAt": .date(F.at(1)), "updatedAt": .date(F.at(1))]))
+            scene.library.write(placeNote("there", source: "source"))
+            scene.library.write(SyncRecord(type: .memoryRevision, id: "earlier", fields: [
+                "memoryID": .reference("place"), "text": .string("before"), "editedBy": .string(SyncAccountMap.localAlias), "editedAt": .date(F.at(1))]))
+            for _ in 0..<4 { scene.phone.pass() }
+            let both: Set<String> = ["PlaceNote/place", "MemoryRevision/earlier"]
+            XCTAssertEqual(held(scene.server).contains("MediaItem/other"), wasShared)
+            if wasShared {
+                other.setReference("tripID", "private")
+                other.set("updatedAt", F.at(50))
+                scene.library.write(other)
+                for _ in 0..<5 { scene.phone.pass() }
+                XCTAssertFalse(held(scene.server).contains("MediaItem/other"))
+            }
+            XCTAssertTrue(held(scene.server).isSuperset(of: both), "\(wasShared): \(held(scene.server).sorted())")
+            move(scene.library, to: "private")
+            for _ in 0..<5 { scene.phone.pass() }
+            XCTAssertTrue(held(scene.server).isDisjoint(with: both.union(["MediaItem/mine"])), "\(wasShared): \(held(scene.server).sorted())")
+        }
+    }
+
+    /// The place is still in the zone from a photo taken back. Another photo
+    /// of it is shared and made private again before it could go: what is
+    /// written about the place meanwhile stays here, and goes with a photo.
+    func testAPlaceNoteWaitsForItsPhoto() throws {
+        for isMadePrivateFirst in [false, true] {
+            let scene = try scene()
+            move(scene.library, to: "private")
+            for _ in 0..<5 { scene.phone.pass() }
+            XCTAssertFalse(isThere(scene))
+            XCTAssertTrue(held(scene.server).contains("Place/spot"))
+            scene.own.isRead = false
+            move(scene.library, to: "chapter")
+            scene.phone.pass()
+            XCTAssertEqual(scene.phone.coordinator.pending.pending(photo)?.operation, .save)
+            func write() {
+                let earlier = SyncRecord(type: .memoryRevision, id: "earlier", fields: [
+                    "memoryID": .reference("place"), "text": .string("before"), "editedBy": .string(SyncAccountMap.localAlias), "editedAt": .date(F.at(1))])
+                for row in [placeNote("secret", at: 200), placeName("secret", at: 200), note("day", day: "2026-02-02"), earlier] {
+                    scene.library.write(row)
+                    scene.phone.writer?.saved([row.key], deleted: [])
+                }
+            }
+            if !isMadePrivateFirst { write() }
+            for _ in 0..<2 { scene.phone.pass() }
+            move(scene.library, to: "private")
+            if isMadePrivateFirst { write() }
+            let notes: Set<String> = ["PlaceNote/place", "PlaceOverride/name", "CollectionMemory/day", "MediaItem/mine", "MemoryRevision/earlier"]
+            for isRead in [false, false, true, true, true] {
+                scene.own.isRead = isRead
+                scene.phone.pass()
+                XCTAssertTrue(held(scene.server).isDisjoint(with: notes), "\(isMadePrivateFirst): \(held(scene.server).sorted())")
+            }
+            XCTAssertTrue(scene.phone.coordinator.pending.isEmpty)
+            move(scene.library, to: "chapter")
+            for _ in 0..<4 { scene.phone.pass() }
+            XCTAssertTrue(held(scene.server).isSuperset(of: notes), "\(isMadePrivateFirst): \(held(scene.server).sorted())")
         }
     }
 
