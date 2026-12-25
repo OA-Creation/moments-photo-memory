@@ -36,13 +36,16 @@ final class PartnerZoneViewTests: XCTestCase {
         XCTAssertEqual(view(library, known).record(for: photo), library.record(for: photo))
     }
 
-    /// The owner's end of `moments-shared`, with chapter "t" shared.
+    /// The owner's end of `moments-shared`, with chapter "t" shared and "h" a
+    /// chapter of someone whose guest the owner is. While the ledgers are not
+    /// read no coordinator runs.
     private final class Owner {
         let library: InMemorySyncLocalStore, folder = SyncFixtures.temporaryFolder()
         let server = InMemorySyncServer()
         var trips: Set<String> = ["t"]
         private(set) var view: PartnerZoneView!
-        private(set) var driver: InMemorySyncDriver!
+        private(set) var driver: InMemorySyncDriver?
+        private var token = 0
 
         init(_ rows: [SyncRecord], _ guests: KnownGuests) throws {
             library = InMemorySyncLocalStore(rows)
@@ -53,21 +56,28 @@ final class PartnerZoneViewTests: XCTestCase {
         deinit { try? FileManager.default.removeItem(at: folder) }
 
         func start(_ guests: KnownGuests) throws {
+            token = driver?.token ?? token
             try driver?.coordinator.flush(force: true)
+            driver = nil
             let state = try SyncStateStore(folder: folder)
-            view = PartnerZoneView(library: library, currentAccountID: SyncFixtures.ownerAccount, partnerAccountID: SyncFixtures.partnerAccount, guests: guests)
+            view = PartnerZoneView(library: library, currentAccountID: SyncFixtures.ownerAccount, partnerAccountID: SyncFixtures.partnerAccount, guests: guests) { $0 == "h" }
             view.zoneVersion = { state.base(for: $0) }
+            guard guests.waitsFor == nil else { return }
             let accounts = SyncAccountMap(currentAccountID: SyncFixtures.ownerAccount, partnerAccountID: SyncFixtures.partnerAccount)
             let coordinator = SyncCoordinator(accounts: accounts, state: state, database: .privateDatabase, local: view)
-            coordinator.isWaiting = { [view] in view?.guests.waitsFor != nil }
-            driver = InMemorySyncDriver(coordinator: coordinator, server: server, token: driver?.token ?? 0)
+            driver = InMemorySyncDriver(coordinator: coordinator, server: server, token: token)
+            reconcile()
+        }
+
+        func reconcile() {
+            let seen = view.visible(library.records.values.sorted { $0.key < $1.key })
+            driver?.coordinator.reconcileSharedSnapshot(seen, keys: SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: seen), memoryChanges: nil)
         }
 
         func pass() {
-            driver.fetch()
-            let seen = view.visible(library.records.values.sorted { $0.key < $1.key })
-            driver.coordinator.reconcileSharedSnapshot(seen, keys: SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: seen), memoryChanges: nil)
-            driver.send()
+            driver?.fetch()
+            reconcile()
+            driver?.send()
         }
 
         /// The partner saves a row, or takes it out.
@@ -85,91 +95,130 @@ final class PartnerZoneViewTests: XCTestCase {
         }
     }
 
-    /// What was changed on either side goes through once the ledgers are
-    /// read, in one launch or the next; until then nothing moves.
-    func testNothingIsLostWhileTheZoneWaits() throws {
+    /// What was changed on either side while the zone was shut goes through
+    /// once it opens, in one launch or the next; until then nothing moves. A
+    /// photo deleted here stays deleted though the partner changed it.
+    func testNothingIsLostWhileTheZoneIsShut() throws {
         let unread = KnownGuests(ledgers: [], ownZone: .notRead, isFlagOn: true), unreadable = KnownGuests(ledgers: [nil], ownZone: .readToItsEnd, isFlagOn: true)
-        for (waiting, restarts) in [(unread, false), (unread, true), (unreadable, false), (unreadable, true)] {
+        for waiting in [unread, unreadable] {
             let owner = try Owner([F.trip("t"), F.media("p", trip: "t"), F.media("gone", trip: "t"), F.media("theirs", trip: "t")].map {
                 $0.id == "theirs" ? owned($0, "ownerAccountID", by: F.partnerAccount) : $0
             }, .none)
             owner.pass()
-            if restarts { try owner.start(waiting) } else { owner.view.guests = waiting }
+            try owner.start(waiting)
             owner.library.write(F.memory("mine", media: "p", text: "mine", at: 3))
             owner.library.remove(SyncRecordKey(.mediaItem, "gone"))
-            owner.driver.coordinator.localRecordDeleted(SyncRecordKey(.mediaItem, "gone"))
             owner.save(owned(F.memory("yours", media: "p", text: "yours", at: 4), "authorAccountID", by: F.partnerAccount))
+            var changed = F.media("gone", trip: "t")
+            changed["width"] = .int(5)
+            changed["updatedAt"] = .date(F.at(6))
+            owner.save(changed)
             owner.delete(SyncRecordKey(.mediaItem, "theirs"))
             let token = owner.server.latestToken, library = owner.library.records
             for _ in 0..<2 {
                 owner.pass()
                 XCTAssertEqual(owner.server.latestToken, token)
                 XCTAssertEqual(owner.library.records, library)
-                if restarts { try owner.start(waiting) }
+                try owner.start(waiting)
             }
-            if restarts { try owner.start(known) } else { owner.view.guests = known }
+            try owner.start(known)
             for _ in 0..<2 { owner.pass() }
             XCTAssertEqual(Set(owner.server.records(of: .memory).map(\.id)), ["mine", "yours"])
             XCTAssertEqual(owner.server.records(of: .mediaItem).map(\.id), ["p"])
             XCTAssertNotNil(owner.library.record(for: SyncRecordKey(.memory, "yours")))
-            XCTAssertNil(owner.library.record(for: SyncRecordKey(.mediaItem, "theirs")))
+            XCTAssertEqual(owner.library.records.keys.filter { $0.type == .mediaItem }.map(\.id), ["p"])
         }
     }
 
-    /// A transport that delivers all the same is refused, and can tell.
-    func testAChangeThatComesInWhileWaitingIsAskedForAgain() throws {
-        let owner = try Owner([F.trip("t")], KnownGuests(ledgers: [nil], ownZone: .readToItsEnd, isFlagOn: true)), coordinator = owner.driver.coordinator
-        XCTAssertNil(coordinator.fetched(F.media("p", trip: "t"), recordName: "MediaItem-p", systemFields: nil))
-        XCTAssertNil(owner.library.record(for: photo))
-        XCTAssertFalse(coordinator.state.hasBase(for: photo))
-        XCTAssertTrue(coordinator.missedWhileWaiting)
-        coordinator.noteCompletedRead()
-        XCTAssertFalse(coordinator.missedWhileWaiting)
+    /// The ledger turns unreadable after a fetch: the pass is settled before
+    /// the zone shuts, and what the partner took out does not come back.
+    func testWhatAFetchBroughtIsSettledBeforeTheZoneShuts() throws {
+        let tag = SyncRecordKey(.mediaTag, "p:g")
+        let owner = try Owner([F.trip("t"), F.media("p", trip: "t"), F.tag("g", name: "g"), F.mediaTag(media: "p", tag: "g")], known)
+        func hold() { owner.driver?.coordinator.otherZonesHold = { _ in true } }
+        func settle() { owner.driver?.coordinator.settleDroppedAfterFetch { $0.type == .mediaTag } }
+        owner.pass()
+        hold()
+        owner.delete(tag)
+        owner.driver?.fetch()
+        settle()
+        try owner.start(KnownGuests(ledgers: [nil], ownZone: .readToItsEnd, isFlagOn: true))
+        try owner.start(known)
+        hold()
+        owner.pass()
+        settle()
+        XCTAssertEqual(owner.server.records(of: .mediaTag), [])
+        XCTAssertNil(owner.library.record(for: tag))
     }
 
-    /// The phone has no reconcile that would find the change after the wait.
-    func testThePhoneKeepsAChangeMadeDuringTheWaitQueued() throws {
-        let owner = try Owner([F.trip("t"), F.media("p", trip: "t")], KnownGuests(ledgers: [nil], ownZone: .readToItsEnd, isFlagOn: true)), coordinator = owner.driver.coordinator
-        coordinator.isPhoneMode = true
-        let words = F.memory("m", media: "p", text: "mine", at: 1)
-        owner.library.write(words)
-        coordinator.localRecordChanged(words.key)
-        XCTAssertEqual(coordinator.outgoingBatch().count, 0)
-        owner.view.guests = known
-        XCTAssertEqual(coordinator.outgoingBatch().count, 1)
-    }
-
-    /// Before the ledgers are read the guest's copy of a file the partner
-    /// has too looks like the partner's photo, moved out of the share here.
-    /// No pass over the library puts it back, or takes it for the partner's.
-    func testAPassDuringTheWaitLeavesTheLibraryAlone() throws {
-        let theirs = owned(F.media("p", trip: "t"), "ownerAccountID", by: F.partnerAccount)
-        let owner = try Owner([F.trip("t"), F.trip("s"), owned(F.media("p", trip: "s"), "ownerAccountID", by: guest)], known)
-        owner.save(theirs)
-        owner.trips = ["t", "s"]
-        for _ in 0..<2 { owner.pass() }
-        try owner.start(KnownGuests(ledgers: [], ownZone: .notRead, isFlagOn: true))
-        let coordinator = owner.driver.coordinator, library = owner.library.records, rows = Array(library.values)
-        // With both chapters shared, with one, and with none.
-        for trips in [["t", "s"], ["t"], []] {
-            owner.trips = Set(trips)
+    /// The person's own photo moves into another's chapter: it leaves this
+    /// zone, as into a private one, and what the partner did to it before
+    /// that takes neither the move nor an edit back.
+    func testAPhotoMovedIntoAnothersChapterLeavesAndStays() throws {
+        for hasGuests in [false, true] {
+            let words = F.memory("m", media: "p", text: "mine", at: 1)
+            let owner = try Owner([F.trip("t"), F.trip("h"), F.media("p", trip: "t"), words], hasGuests ? known : .none)
             owner.pass()
+            var mine = try XCTUnwrap(owner.library.record(for: photo)), theirs = try XCTUnwrap(owner.server.records(of: .mediaItem).first)
+            mine["tripID"] = .reference("h")
+            mine["height"] = .int(77)
+            mine["updatedAt"] = .date(F.at(5))
+            owner.library.write(mine)
+            theirs["width"] = .int(5)
+            theirs["updatedAt"] = .date(F.at(6))
+            owner.save(theirs)
+            for _ in 0..<3 { owner.pass() }
+            XCTAssertEqual(owner.server.records(of: .mediaItem), [])
+            XCTAssertEqual(owner.server.records(of: .memory), [])
+            XCTAssertEqual(owner.library.record(for: photo)?.string("tripID"), "h")
+            XCTAssertEqual(owner.library.record(for: photo)?.fields["height"], .int(77))
+            XCTAssertEqual(owner.library.record(for: words.key), words)
         }
-        coordinator.updateSharedKeys(Set(library.keys))
-        coordinator.reconcile(localRecords: rows)
-        coordinator.localRecordChanged(photo)
-        XCTAssertFalse(coordinator.putBackMoves(in: rows))
-        // Answers to what was sent before the wait.
-        let change = SyncPendingChange(key: photo, operation: .save, sequence: 1)
-        XCTAssertNil(coordinator.saveConflicted(change, serverRecord: theirs, recordName: "MediaItem-p", systemFields: nil))
-        coordinator.saveFailedBecauseRecordIsGone(change)
-        XCTAssertEqual(owner.library.records, library)
-        XCTAssertTrue(coordinator.state.hasBase(for: photo))
-        owner.view.guests = known
-        owner.trips = ["t", "s"]
-        for _ in 0..<2 { owner.pass() }
-        XCTAssertEqual(owner.library.records, library)
-        XCTAssertEqual(owner.server.records(of: .mediaItem).map { $0.string("tripID") }, ["t"])
+    }
+
+    /// The guest's copy of a file is here, and the owner wrote on the
+    /// partner's copy on another device. When that copy leaves the share, by
+    /// either hand, the words stay with the photo that stays.
+    func testTheOwnersWordsStayWithTheGuestsCopyOfAFile() throws {
+        for isUnshared in [true, false] {
+            let owner = try Owner([F.trip("t"), F.trip("s"), owned(F.media("p", trip: "s"), "ownerAccountID", by: guest)], known)
+            var words = owned(F.memory("m", media: "p", text: "mine", at: 1), "authorAccountID", by: F.ownerAccount)
+            words["updatedBy"] = .string(F.ownerAccount)
+            owner.save(owned(F.media("p", trip: "t"), "ownerAccountID", by: F.partnerAccount))
+            owner.save(words)
+            for _ in 0..<2 { owner.pass() }
+            words["text"] = .string("edited there")
+            words["updatedAt"] = .date(F.at(4))
+            owner.save(words)
+            owner.pass()
+            XCTAssertEqual(owner.library.record(for: words.key)?.string("text"), "edited there")
+            if isUnshared { owner.trips = [] } else { owner.delete(photo) }
+            for _ in 0..<3 { owner.pass() }
+            XCTAssertEqual(owner.library.record(for: photo)?.string("ownerAccountID"), guest)
+            XCTAssertEqual(owner.library.record(for: words.key)?.string("text"), "edited there")
+        }
+    }
+
+    /// A guest takes a photo back. The owner's words that came from it, and a
+    /// cover choice, stay here as before.
+    func testWhatWasAboutAGuestsPhotoStaysHereOnceItIsGone() throws {
+        let me = SyncValue.string(SyncAccountMap.localAlias)
+        var trip = F.trip("t")
+        trip["splitOverrideDayKeys"] = .string(#"#moments.cover={"coverID":"guestphoto"}"#)
+        let about: [String: SyncValue] = ["text": .string("about the guest"), "authorAccountID": me]
+        func words(_ type: SyncRecordType, _ fields: [String: SyncValue]) -> SyncRecord { SyncRecord(type: type, id: "w", fields: about.merging(fields) { $1 }) }
+        let owner = try Owner([
+            trip, F.media("p", trip: "t", place: "cafe"), F.place("cafe", name: "Cafe"), owned(F.media("guestphoto", trip: "t"), "ownerAccountID", by: guest),
+            words(.photoNote, ["mediaID": .reference("guestphoto")]),
+            words(.placeNote, ["placeKey": .string("cafe"), "placeName": .string("Cafe"), "sourceNoteID": .reference("w")]),
+            words(.collectionMemory, ["scopeRaw": .string("day"), "scopeKey": .string("2023-11-14"), "sourceNoteID": .reference("w")])
+        ], known)
+        for isGone in [false, true] {
+            if isGone { owner.library.applyDeletion(SyncRecordKey(.mediaItem, "guestphoto")) }
+            for _ in 0..<2 { owner.pass() }
+            XCTAssertEqual(owner.server.records(of: .mediaItem).map(\.id), ["p"])
+            XCTAssertFalse(owner.holds("guest"))
+        }
     }
 
     /// What was shared before the update stays as it is, at every launch,
@@ -186,7 +235,7 @@ final class PartnerZoneViewTests: XCTestCase {
             for _ in 0..<3 {
                 try owner.start(KnownGuests(ledgers: ledgers, ownZone: .notRead, isFlagOn: true))
                 owner.pass()
-                owner.view.guests = KnownGuests(ledgers: ledgers, ownZone: .readToItsEnd, isFlagOn: true)
+                try owner.start(KnownGuests(ledgers: ledgers, ownZone: .readToItsEnd, isFlagOn: true))
                 owner.pass()
             }
             XCTAssertEqual(owner.server.latestToken, before, maker)
@@ -228,10 +277,10 @@ final class PartnerZoneViewTests: XCTestCase {
         owner.pass()
         XCTAssertEqual(owner.server.records(of: .comment).count, 1)
         try owner.start(known)
-        owner.driver.coordinator.otherZonesHold = { _ in true }
+        owner.driver?.coordinator.otherZonesHold = { _ in true }
         owner.pass()
         owner.delete(answer.key)
-        owner.driver.fetch()
+        owner.driver?.fetch()
         XCTAssertEqual(owner.library.record(for: answer.key), answer)
     }
 
@@ -246,7 +295,7 @@ final class PartnerZoneViewTests: XCTestCase {
         owner.save(theirs)
         owner.pass()
         XCTAssertEqual(owner.library.record(for: photo)?.string("placeID"), "pin")
-        XCTAssertEqual(owner.library.record(for: photo)?.fields["width"], .int(7))
+        XCTAssertEqual(owner.library.record(for: photo)?["width"], SyncValue.int(7))
         theirs["placeID"] = .reference("chosen")
         theirs["updatedAt"] = .date(F.at(6))
         owner.save(theirs)
@@ -269,15 +318,29 @@ final class PartnerZoneViewTests: XCTestCase {
             mine["width"] = .int(7)
             mine["updatedAt"] = .date(F.at(6))
             owner.library.write(mine)
-            owner.driver.coordinator.localRecordChanged(photo)
+            owner.driver?.coordinator.localRecordChanged(photo)
             owner.save(theirs)
-            if conflicts { owner.driver.send() }
+            if conflicts { owner.driver?.send() }
             for _ in 0..<2 { owner.pass() }
             for photo in [owner.server.records(of: .mediaItem).first, owner.library.record(for: photo)] {
                 XCTAssertEqual(photo?.string("placeID"), "chosen")
                 XCTAssertEqual(photo?.fields["width"], .int(7))
             }
         }
+    }
+
+    /// The zone never had a guest's place, so it says nothing about the one a
+    /// restored photo has: the partner's edit must not take that off.
+    func testARestoredPhotoKeepsItsPlaceWhenTheZoneHadNone() {
+        let named = owned(F.place("guests", name: "a guest's name"), "updatedBy", by: guest)
+        let library = InMemorySyncLocalStore([F.trip("t"), F.place("own", name: "own"), named, F.media("p", trip: "t", place: "own")]), view = view(library, known)
+        var edited = F.media("p", trip: "t", place: "own")
+        edited["placeID"] = nil
+        view.zoneVersion = { [edited] in $0 == edited.key ? edited : nil }
+        edited["width"] = .int(7)
+        XCTAssertTrue(view.applyCheckingPresence(edited))
+        XCTAssertEqual(library.record(for: photo)?.string("placeID"), "own")
+        XCTAssertEqual(library.record(for: photo)?["width"], SyncValue.int(7))
     }
 
     /// A cover choice that names a guest's photo: each side keeps its own, and
@@ -321,6 +384,7 @@ final class PartnerZoneViewTests: XCTestCase {
         owner.pass()
         XCTAssertEqual(owner.server.records(of: .placeNote).count, 1)
     }
+
     /// Also what somebody made who got in through another's link.
     func testAThirdPersonsPhotoStaysOut() {
         var ledger = GuestLedger.joined(guest)

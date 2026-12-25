@@ -16,9 +16,11 @@ final class GuestZoneModelTests: XCTestCase {
         let driver: InMemorySyncDriver
         let folder = SyncFixtures.temporaryFolder()
         var trips: Set<String> = []
+        private let isOwner: Bool
 
         init(library: InMemorySyncLocalStore, side: GuestZoneView.Side, me: String, other: String, server: InMemorySyncServer) throws {
             self.library = library
+            isOwner = side == .owner
             let view = GuestZoneView(library: library, side: side, currentAccountID: me, otherAccountID: other)
             self.view = view
             coordinator = SyncCoordinator(
@@ -32,7 +34,7 @@ final class GuestZoneModelTests: XCTestCase {
 
         func pass(scope: Set<String>, at now: Date) {
             driver.fetch()
-            let snapshot = view.visible(library.records.values.sorted { $0.key < $1.key })
+            let snapshot = view.visible(library.records.values.sorted { $0.key < $1.key }, sharedTrips: isOwner ? scope : nil)
             let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(scope), records: snapshot, coupleRitualsEnabled: true, voiceMemoriesEnabled: true)
             coordinator.reconcileSharedSnapshot(snapshot, keys: keys, memoryChanges: nil)
             driver.send(now: now)
@@ -209,6 +211,13 @@ final class GuestZoneModelTests: XCTestCase {
                 && photos.contains(word.string("mediaID") ?? "") {
                 XCTAssertEqual(guests[index].library.record(for: word.key)?.string("text"), word.string("text"), "seed \(seed): \(word.key)")
                 arrived += 1
+            }
+            // And nothing on their photos of other chapters, though the guest
+            // has the same file in the zone.
+            for word in servers[index].records(of: .memory) + servers[index].records(of: .favorite) + servers[index].records(of: .mediaTag) {
+                guard let own = library.record(for: word.key), own.string("mediaID").map({ library.record(for: SyncRecordKey(.mediaItem, $0)) })??.string("ownerAccountID") == nil,
+                      own.string("authorAccountID") ?? own.string("accountID") ?? own.editor == SyncAccountMap.localAlias else { continue }
+                XCTAssertTrue(photos.contains(own.string("mediaID") ?? ""), "seed \(seed): \(word.key) is about a private photo")
             }
             // The owner has every word in the zone, except on a photo that was
             // taken out, also when it came back: what others hung on it may

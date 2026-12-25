@@ -221,7 +221,6 @@ public final class InMemorySyncDriver {
     public func send(now: Date = Date()) -> [SyncMergeResult] {
         var merges: [SyncMergeResult] = []
         var rounds = 0
-        if coordinator.isWaiting?() == true { return merges }
         defer {
             // Nothing is left to send: nothing waits for space.
             if coordinator.pending.isEmpty { storageHold.saved() }
@@ -311,7 +310,6 @@ public final class InMemorySyncDriver {
     public func fetch(limit: Int? = nil) -> [SyncMergeResult] {
         lastArrivals = []
         var merges: [SyncMergeResult] = []
-        if coordinator.isWaiting?() == true { return merges }
         let formats: SyncDeviceRegistry? = coordinator.formats
         if let formats, token > 0, formats.needsRefetch || formats.needsDeviceList {
             guard let entries = server.deviceEntries(since: 0) else { return [] }

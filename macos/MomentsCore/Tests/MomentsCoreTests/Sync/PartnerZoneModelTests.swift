@@ -4,10 +4,14 @@ import XCTest
 /// An owner with today's partner in `moments-shared` and two guests in zones
 /// of their own, all in one library. People join, leave and are stopped, and
 /// the owner's app starts again, at times before it has read who the guests
-/// are. Nothing of a guest may ever reach the partner.
+/// are: `moments-shared` is then shut. The owner is a guest elsewhere too, and
+/// puts photos into that chapter. Nothing of a guest, or of that chapter, may
+/// ever reach the partner.
 final class PartnerZoneModelTests: XCTestCase {
     private typealias F = SyncFixtures
     private static let guestIDs = ["acct-xena", "acct-yuri"]
+
+    private static let hostsTrip = "acct-hosts-trip"
 
     private enum Filter { case off, on }
 
@@ -18,7 +22,9 @@ final class PartnerZoneModelTests: XCTestCase {
         /// Wraps the library for a coordinator, given the zone's versions.
         let wrap: (@escaping (SyncRecordKey) -> SyncRecord?) -> SyncLocalStore
         let database: SyncDatabaseScope
-        private(set) var driver: InMemorySyncDriver!
+        /// Nil while the zone is shut.
+        private(set) var driver: InMemorySyncDriver?
+        private(set) var token = 0
 
         init(_ library: InMemorySyncLocalStore, me: String, other: String, server: InMemorySyncServer, owner: Bool,
              wrap: @escaping (@escaping (SyncRecordKey) -> SyncRecord?) -> SyncLocalStore) throws {
@@ -31,24 +37,32 @@ final class PartnerZoneModelTests: XCTestCase {
 
         /// The app starts, from what is on disk.
         func start() throws {
-            let token = driver?.token ?? 0
+            token = driver?.token ?? token
             try driver?.coordinator.flush(force: true)
+            driver = nil
             let state = try SyncStateStore(folder: folder)
-            let coordinator = SyncCoordinator(accounts: SyncAccountMap(currentAccountID: me, partnerAccountID: other), state: state,
-                                              database: database, local: wrap { state.base(for: $0) })
-            if let view = coordinator.local as? PartnerZoneView { coordinator.isWaiting = { view.guests.waitsFor != nil } }
+            let local = wrap { state.base(for: $0) }
+            if let view = local as? PartnerZoneView, view.guests.waitsFor != nil { return }
+            let coordinator = SyncCoordinator(accounts: SyncAccountMap(currentAccountID: me, partnerAccountID: other), state: state, database: database, local: local)
             driver = InMemorySyncDriver(coordinator: coordinator, server: server, token: token)
         }
 
         func pass(trips: Set<String>?, at now: Date) {
+            guard let driver else { return }
+            reconcile(trips)
             driver.fetch()
+            reconcile(trips)
+            driver.send(now: now)
+        }
+
+        private func reconcile(_ trips: Set<String>?) {
+            guard let driver else { return }
             let all = library.records.values.sorted { $0.key < $1.key }
             let local = driver.coordinator.local
             let seen = (local as? PartnerZoneView)?.visible(all) ?? (local as? GuestZoneView)?.visible(all) ?? all
             let trips = trips ?? Set(all.filter { $0.type == .trip }.map(\.id))
             let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(trips), records: seen, voiceMemoriesEnabled: true)
             driver.coordinator.reconcileSharedSnapshot(seen, keys: keys, memoryChanges: nil)
-            driver.send(now: now)
         }
     }
 
@@ -65,10 +79,13 @@ final class PartnerZoneModelTests: XCTestCase {
             library.write(F.trip("trip\(trip)"))
             for photo in 0..<2 { library.write(F.media("p\(trip)\(photo)", trip: "trip\(trip)")) }
         }
+        // The deletions bring along what the app deletes with a photo.
+        library.deletesAlongAsTheAppDoes = true
+        if joining { library.write(F.trip(Self.hostsTrip)) }
         let shared = InMemorySyncServer(), servers = Self.guestIDs.map { _ in InMemorySyncServer() }
         let owner = try End(library, me: F.ownerAccount, other: F.partnerAccount, server: shared, owner: true) { version in
             guard filter == .on else { return library }
-            let view = PartnerZoneView(library: library, currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount, guests: known)
+            let view = PartnerZoneView(library: library, currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount, guests: known) { $0 == Self.hostsTrip }
             view.zoneVersion = version
             return view
         }
@@ -78,7 +95,7 @@ final class PartnerZoneModelTests: XCTestCase {
             let store = owner ? library : InMemorySyncLocalStore()
             let me = owner ? F.ownerAccount : Self.guestIDs[index], other = owner ? Self.guestIDs[index] : F.ownerAccount
             return try End(store, me: me, other: other, server: servers[index], owner: owner) { version in
-                let view = GuestZoneView(library: store, side: owner ? .owner : .guest, currentAccountID: me, otherAccountID: other)
+                let view = GuestZoneView(library: store, side: owner ? .owner : .guest, currentAccountID: me, otherAccountID: other) { $0 == Self.hostsTrip }
                 view.zoneVersion = version
                 return view
             }
@@ -88,9 +105,9 @@ final class PartnerZoneModelTests: XCTestCase {
         var trips: Set<String> = ["trip0", "trip1"], guestTrips: [Set<String>] = [["trip0"], ["trip0", "trip1"]]
         func isOpen(_ index: Int) -> Bool { ledgers[index].guestAccountID != nil && ledgers[index].closedAt == nil }
         /// The app learns from the ledgers it has read who the guests are.
-        func tell(_ guests: KnownGuests) {
+        func tell(_ guests: KnownGuests) throws {
             known = guests
-            (owner.driver.coordinator.local as? PartnerZoneView)?.guests = guests
+            if let running = owner.driver { (running.coordinator.local as? PartnerZoneView)?.guests = guests } else { try owner.start() }
         }
         /// Whose thing a row is, or rests on.
         func isGuests(_ row: SyncRecord?) -> Bool {
@@ -120,7 +137,7 @@ final class PartnerZoneModelTests: XCTestCase {
             }
             // The partner sees nothing of a guest's, only their own copy.
             func whose(_ rows: SyncRecord?...) -> String { me !== partnerLibrary && rows.contains(where: isGuests) ? "acct-" : "us" }
-            switch Int.random(in: 0..<13, using: &random) {
+            switch Int.random(in: 0..<(joining ? 16 : 13), using: &random) {
             case 0, 1:
                 // Words name their subject, so that they show where they went.
                 if let photo = some(.mediaItem) {
@@ -170,7 +187,7 @@ final class PartnerZoneModelTests: XCTestCase {
                 } else if step > 70, Int.random(in: 0..<3, using: &random) == 0 {
                     ledgers[who].close(at: now)
                 }
-                tell(KnownGuests(ledgers: ledgers, ownZone: known.waitsFor == nil ? .readToItsEnd : .notRead, isFlagOn: true))
+                try tell(KnownGuests(ledgers: ledgers, ownZone: known.waitsFor == nil ? .readToItsEnd : .notRead, isFlagOn: true))
             case 9:
                 // The app starts; the ledgers come in some time after it.
                 if joining { known = KnownGuests(ledgers: [], ownZone: .notRead, isFlagOn: true) }
@@ -180,8 +197,29 @@ final class PartnerZoneModelTests: XCTestCase {
                 if let trip = some(.trip), me.record(for: SyncRecordKey(.mediaItem, "same")) == nil { me.write(F.media("same", trip: trip.id)) }
             case 10:
                 shared.isReachable.toggle()
+            case 13:
+                // A guest takes a photo back, and not a file the partner has too.
+                let mine = guests[who].library.records.values.filter { $0.type == .mediaItem && $0.string("ownerAccountID") == nil && $0.id != "same" }
+                if let photo = mine.sorted(by: { $0.key < $1.key }).randomElement(using: &random) { guests[who].library.applyDeletion(photo.key) }
+            case 14:
+                // Words the owner copies from a photo to its place and its day.
+                if me === library, let photo = some(.mediaItem) {
+                    let about: [String: SyncValue] = ["text": .string("the owner about \(whose(photo))"), "authorAccountID": .string(SyncAccountMap.localAlias), "updatedAt": .date(now)]
+                    for (type, fields) in [(.photoNote, ["mediaID": .reference(photo.id)]),
+                                           (.placeNote, ["placeKey": .string("place of the owner"), "sourceNoteID": .reference(id)]),
+                                           (.collectionMemory, ["scopeRaw": .string("day"), "scopeKey": .string("2023-11-14"), "sourceNoteID": .reference(id)])] as [(SyncRecordType, [String: SyncValue])] {
+                        me.write(SyncRecord(type: type, id: id, fields: about.merging(fields) { $1 }))
+                    }
+                }
+            case 15:
+                // The owner's own photo, into the chapter of their host.
+                if step % 3 == 0, var photo = library.records.values.filter({ $0.type == .mediaItem && $0.string("ownerAccountID") == nil }).sorted(by: { $0.key < $1.key }).randomElement(using: &random) {
+                    photo.setReference("tripID", Self.hostsTrip)
+                    photo.set("updatedAt", now)
+                    library.write(photo)
+                }
             default:
-                if joining { tell(KnownGuests(ledgers: ledgers, ownZone: .readToItsEnd, isFlagOn: true)) }
+                if joining { try tell(KnownGuests(ledgers: ledgers, ownZone: .readToItsEnd, isFlagOn: true)) }
             }
             if Bool.random(using: &random) { owner.pass(trips: trips, at: now) }
             if Int.random(in: 0..<3, using: &random) == 0 { partner.pass(trips: nil, at: now) }
@@ -193,7 +231,7 @@ final class PartnerZoneModelTests: XCTestCase {
         }
 
         shared.isReachable = true
-        if joining { tell(KnownGuests(ledgers: ledgers, ownZone: .readToItsEnd, isFlagOn: true)) }
+        if joining { try tell(KnownGuests(ledgers: ledgers, ownZone: .readToItsEnd, isFlagOn: true)) }
         for round in 0..<4 {
             owner.pass(trips: trips, at: F.at(1_000))
             partner.pass(trips: nil, at: F.at(1_000))
