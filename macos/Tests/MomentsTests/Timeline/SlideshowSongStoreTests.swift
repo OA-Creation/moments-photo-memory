@@ -55,6 +55,33 @@ final class SlideshowSongStoreTests: XCTestCase {
         XCTAssertEqual(filesInFolder().count, 2)
     }
 
+    func testALinkedOrLockedFileGivesACopyOfItsOwn() async throws {
+        let store = makeStore()
+        let linked = try file("linked.mp3", "linked")
+        let link = root.appendingPathComponent("link.mp3")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: linked)
+        let first = try await store.importSong(from: link)
+        try FileManager.default.removeItem(at: linked)
+        XCTAssertEqual(try Data(contentsOf: store.fileURL(for: first)), Data("linked".utf8))
+
+        let locked = try file("locked.mp3", "locked")
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: locked.path) }
+        let second = try await store.importSong(from: locked)
+        XCTAssertTrue(store.remove(second.id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL(for: second).path))
+    }
+
+    func testMusicWhoseCopyVanishedCanBeImportedAgain() async throws {
+        let store = makeStore()
+        let source = try file("a.mp3", "a")
+        let first = try await store.importSong(from: source)
+        try FileManager.default.removeItem(at: store.fileURL(for: first))
+        let again = try await store.importSong(from: source)
+        XCTAssertEqual(store.songs, [again])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.fileURL(for: again).path))
+    }
+
     func testAFileThatCannotBePlayedLeavesNothingBehind() async throws {
         let store = SlideshowSongStore(folder: folder)
         do {

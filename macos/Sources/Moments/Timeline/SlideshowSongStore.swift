@@ -73,13 +73,13 @@ final class SlideshowSongStore {
 
         let hash = try await Self.copy(source, to: incoming)
         try Task.checkCancellation()
-        if let known = songs.first(where: { $0.sha256 == hash }) { return known }
+        if let known = knownSong(hash) { return known }
         let inspected: Inspected? = await inspect(incoming)
         // First, or a cancelled check would read as a file that cannot be played.
         try Task.checkCancellation()
         guard let found = inspected else { throw SlideshowSongImportError.notPlayable }
         // Another import of the same file may have ended during the check.
-        if let known = songs.first(where: { $0.sha256 == hash }) { return known }
+        if let known = knownSong(hash) { return known }
 
         let title = SlideshowSong.title(metadata: found.title, originalFileName: source.lastPathComponent)
         let song = SlideshowSong(id: id, title: title, fileName: fileName, duration: found.duration, sha256: hash, addedAt: .now)
@@ -91,8 +91,14 @@ final class SlideshowSongStore {
             try? FileManager.default.removeItem(at: kept)
             throw SlideshowSongImportError.notCopied
         }
-        songs = SlideshowSong.inMenuOrder(songs + [song])
+        // A listed song with this music got here only because its file vanished.
+        songs = SlideshowSong.inMenuOrder(songs.filter { $0.sha256 != hash } + [song])
         return song
+    }
+
+    /// A listed song with this music, if its file is really there.
+    private func knownSong(_ hash: String) -> SlideshowSong? {
+        songs.first { $0.sha256 == hash && FileManager.default.fileExists(atPath: fileURL(for: $0).path) }
     }
 
     /// False when the name is empty or cannot be saved; the old name stays.
@@ -174,7 +180,10 @@ final class SlideshowSongStore {
         coordinator.coordinate(readingItemAt: source, options: .withoutChanges, error: &coordinationError) { readable in
             copied = Result {
                 try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try FileManager.default.copyItem(at: readable, to: destination)
+                // The music itself, not a link to it.
+                try FileManager.default.copyItem(at: readable.resolvingSymlinksInPath(), to: destination)
+                // A copy of a file locked in Finder is locked too, and could not be renamed or removed.
+                try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: destination.path)
             }
         }
         if let coordinationError, coordinationError.domain == NSCocoaErrorDomain, coordinationError.code == NSUserCancelledError {
