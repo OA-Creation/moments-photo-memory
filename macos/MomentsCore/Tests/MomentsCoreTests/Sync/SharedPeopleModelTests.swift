@@ -20,16 +20,20 @@ final class SharedPeopleModelTests: XCTestCase {
             let device: World.Device = Int.random(in: 0..<5, using: &random) < 3 ? world.mine.randomElement(using: &random)! : world.device(of: World.others.randomElement(using: &random)!)
             let isMine = device.account == World.me, alias = World.alias
             func some(_ type: SyncRecordType, _ wanted: (SyncRecord) -> Bool = { _ in true }) -> SyncRecord? { device.all(type).filter(wanted).randomElement(using: &random) }
+            func somePhoto() -> SyncRecord? { (seed % 2 == 0 ? some(.mediaItem) { $0.id.hasPrefix("f") } : nil) ?? some(.mediaItem) }
             func isOwn(_ row: SyncRecord) -> Bool { (row.string("ownerAccountID") ?? row.string("authorAccountID") ?? alias) == alias }
             let person = (World.guests + [World.host]).randomElement(using: &random)!
             var did = ""
-            let choice = Int.random(in: 0..<26, using: &random)
-            if isAlone, World.guests.contains(device.account) || device.account == World.host || choice == 19 { continue }
+            // Every other day is mostly about one file that several people have.
+            let choice = seed % 2 == 0 && Int.random(in: 0..<4, using: &random) > 0
+                ? [0, 0, 4, 4, 5, 8, 8, 10, 10, 11, 15, 18, 19, 21, 22, 25, 26, 27, 28, 29].randomElement(using: &random)! : Int.random(in: 0..<30, using: &random)
+            if isAlone, World.guests.contains(device.account) || device.account == World.host || [19, 27, 29].contains(choice) { continue }
             switch choice {
             case 0, 1:
-                if let photo = some(.mediaItem) {
-                    world.write(F.memory(id, media: photo.id, text: world.text("words", by: device), at: world.clock), on: device)
-                    if isMine { world.remember(SyncRecordKey(.memory, id), on: photo.id) }
+                if let photo = somePhoto() {
+                    let words = F.memory(id, media: photo.id, text: world.text("words", by: device), at: world.clock)
+                    world.write(words, on: device)
+                    if isMine { world.remember(SyncRecordKey(.memory, id), on: photo.id); world.type(words, on: device) }
                     did = "words \(id) on \(photo.id)"
                 }
             case 2, 3:
@@ -43,11 +47,11 @@ final class SharedPeopleModelTests: XCTestCase {
                     let version = SyncRecord(type: .memoryRevision, id: id, fields: ["memoryID": .reference(words.id), "text": words["text"]!, "editedBy": .string(alias), "editedAt": .date(now), "baseRevision": .int(1), "reason": .string("edit")])
                     world.write(version, on: device)
                     words["text"] = .string(world.text("edited", by: device)); words["updatedAt"] = .date(now)
-                    device.library.write(words)
+                    if isMine { world.type(words, on: device) } else { device.library.write(words) }
                     did = "edit \(words.key)"
                 }
             case 5:
-                if let words = some([.memory, .comment, .photoNote].randomElement(using: &random)!, isOwn) { world.delete(words.key, on: device); did = "delete \(words.key)" }
+                if let words = some([.memory, .comment, .photoNote].randomElement(using: &random)!, isOwn) { world.deleteWords(words.key, on: device); did = "delete \(words.key)" }
             case 6:
                 if let photo = some(.mediaItem) {
                     world.write(F.favorite(media: photo.id, on: true, at: world.clock), on: device)
@@ -94,11 +98,12 @@ final class SharedPeopleModelTests: XCTestCase {
             case 14:
                 if isMine, let photo = some(.mediaItem, { $0.string("tripID") == "t0" }) { world.chooseCover(photo.id, trip: "t0", on: device); did = "cover \(photo.id)" }
             case 15:
-                if isMine, var photo = some(.mediaItem, isOwn) {
+                if isMine, var photo = (seed % 2 == 0 ? some(.mediaItem) { isOwn($0) && $0.id.hasPrefix("f") } : nil) ?? some(.mediaItem, isOwn) {
                     photo["tripID"] = .reference(["t0", "t1", "private", "h"].randomElement(using: &random)!)
                     guard device.library.record(for: SyncRecordKey(.trip, photo.string("tripID")!)) != nil else { break }
                     photo["updatedAt"] = .date(now); photo["updatedBy"] = .string(alias)
                     device.library.write(photo)
+                    world.moved.insert(photo.id)
                     did = "\(photo.id) to \(photo.string("tripID")!)"
                 }
             case 16:
@@ -118,6 +123,7 @@ final class SharedPeopleModelTests: XCTestCase {
                 if isMine {
                     let who = World.others[Int.random(in: 0..<3, using: &random)], trip = ["t0", "t1"].randomElement(using: &random)!
                     if !world.scope[who]!.contains(trip) { world.sharedAgain.insert(who) }
+                    world.moved.insert(trip)
                     world.scope[who]!.formSymmetricDifference([trip])
                     did = "\(who) now has \(world.scope[who]!.sorted())"
                 }
@@ -141,6 +147,10 @@ final class SharedPeopleModelTests: XCTestCase {
                 if Int.random(in: 0..<3, using: &random) == 0 { try world.reset(1); did = "device 2 from nothing" }
             case 24:
                 if isMine, let photo = some(.mediaItem, isOwn), Bool.random(using: &random) { world.delete(photo.key, on: device); did = "deletes my \(photo.id)" }
+            case 26: if isMine { did = try world.backUpOrRestore(device) ? "restores the backup" : "makes a backup" }
+            case 27: if isMine { did = try world.breakOrMendList(device) ? "list can't be read" : "list as before" }
+            case 28: if isMine { try world.pass(device, closesBeforeLook: true); did = "closed after reading" }
+            case 29: if isMine { device.isOff.toggle(); did = "guests switched \(device.isOff ? "off" : "on")" }
             default: try world.quit(device); did = "relaunch"
             }
             if !did.isEmpty { world.log.append("\(step) \(isMine ? "me\(device === world.mine[0] ? 1 : 2)" : device.account): \(did)") }
