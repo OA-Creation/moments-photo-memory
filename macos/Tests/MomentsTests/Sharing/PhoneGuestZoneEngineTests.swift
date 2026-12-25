@@ -403,4 +403,49 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
         XCTAssertNotNil(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "guest-photo" }, in: ModelContext(container)))
         await again.stop()
     }
+
+    /// The engine was stopped while previews were on their way: another one
+    /// may have the zone's folder by then, so the old one writes nothing.
+    func testAStoppedEngineWritesNothingOnceThePreviewsAreHere() async throws {
+        for stops: Bool in [false, true] {
+            container = try library()
+            try? FileManager.default.removeItem(at: folder)
+            let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+            let previews = SharedPreviewFiles(folder: folder.appending(path: "previews"))
+            try guestJoins()
+            let engine = try await start(fake)
+            try await engine.registerGuestSlot(registration)
+            await passes(engine, 8)
+
+            // Not told to the engine yet: only a whole pass would find it.
+            try addPhoto("late", chapter: "chapter")
+            let state = registration.stateFolder
+            let generation = await engine.engineGeneration
+            let isDone = await engine.phoneFillGuestZone(guestZone, generation: generation) { (mediaID: String) async -> URL? in
+                if stops { await engine.stop() }
+                return try? previews.write(Data("synthetic".utf8), mediaID: mediaID)
+            }
+            XCTAssertEqual(isDone, !stops)
+            let queued = try SyncStateStore(folder: state).loadPending().keys(for: .save)
+            XCTAssertEqual(queued.contains(SyncRecordKey(.mediaItem, "late")), !stops)
+            guard stops else {
+                await engine.stop()
+                continue
+            }
+
+            // Stopped before it began: nothing is asked for.
+            let tooLate = await engine.phoneFillGuestZone(guestZone, generation: generation) { (_: String) async -> URL? in
+                XCTFail("Not by a stopped engine")
+                return nil
+            }
+            XCTAssertFalse(tooLate)
+
+            // Leaving failed and the same engine goes on: what came is sent.
+            await engine.start()
+            await passes(engine, 6)
+            XCTAssertTrue(names(fake, guestZone).contains(name(.mediaItem, "late")))
+            XCTAssertTrue(names(fake, guestZone).contains(name(.previewAsset, SharedPreview.recordID(mediaID: "late"))))
+            await engine.stop()
+        }
+    }
 }

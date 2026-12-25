@@ -3485,29 +3485,33 @@ final class SharingController {
         guard guestFills.task == nil, !guestFills.waiting.isEmpty, NetworkStatus.shared.isOnline,
               let engine = privateEngine, let transport = ownPreviewTransport else { return }
         guestFills.task = Task { [weak self] in
-            await self?.fillGuestZones(of: engine, with: transport)
+            let needsPass: Bool = await self?.fillGuestZones(of: engine, with: transport) ?? false
             self?.guestFills.task = nil
+            if needsPass { self?.scheduleSync(after: 0) }
         }
     }
 
-    private func fillGuestZones(of engine: CloudSyncEngine, with transport: OwnPreviewTransport) async {
+    /// True when a pass has something to do: to send, or to ask again at its end.
+    private func fillGuestZones(of engine: CloudSyncEngine, with transport: OwnPreviewTransport) async -> Bool {
         let account: String? = accounts?.currentAccountID
         let registered: Set<CKRecordZone.ID> = await engine.registeredZoneIDs
         var wasAsked = false
         for id in guestFills.waiting.sorted() where registered.contains(LiveGuestZoneCloud.zoneID(id)) {
-            guard privateEngine === engine else { return }
+            // Read first: a stop after the check below is noticed by it.
+            let generation: UInt64 = await engine.engineGeneration
+            guard privateEngine === engine else { return true }
             guestFills.waiting.remove(id)
-            await engine.phoneFillGuestZone(LiveGuestZoneCloud.zoneID(id)) { (mediaID: String) async -> URL? in
-                await transport.fetchPreview(mediaID: mediaID)
-            }
+            let isDone: Bool = await engine.phoneFillGuestZone(
+                LiveGuestZoneCloud.zoneID(id), generation: generation
+            ) { (mediaID: String) async -> URL? in await transport.fetchPreview(mediaID: mediaID) }
             wasAsked = true
-            guard privateEngine === engine else {
-                // Made anew meanwhile: the new one is asked.
+            guard isDone else {
+                // The engine was stopped: the one in use then is asked.
                 if account != nil, accounts?.currentAccountID == account { guestFills.waiting.insert(id) }
-                return
+                return true
             }
         }
-        if wasAsked { scheduleSync(after: 0) }
+        return wasAsked
     }
 
     private var hasCircleCloudTransport: Bool {

@@ -219,6 +219,7 @@ final class GuestSharingControllerTests: XCTestCase {
     /// Previews in iCloud: how often each was asked for.
     private final class Previews: OwnPreviewCloudBackend, @unchecked Sendable {
         private let asked = OSAllocatedUnfairLock(initialState: [String: Int]())
+        let whenAsked = OSAllocatedUnfairLock<(@Sendable () async -> Void)?>(initialState: nil)
         var counts: [String: Int] { asked.withLock { $0 } }
         func ensureZone(_ zoneID: CKRecordZone.ID) async throws {}
         func listPresentRecordNames(in zoneID: CKRecordZone.ID) async throws -> Set<String> { [] }
@@ -227,6 +228,7 @@ final class GuestSharingControllerTests: XCTestCase {
         ) async throws -> (saved: Set<CKRecord.ID>, deleted: Set<CKRecord.ID>) { ([], []) }
         func fetchRecord(with id: CKRecord.ID) async throws -> CKRecord? {
             asked.withLock { $0[id.recordName, default: 0] += 1 }
+            await whenAsked.withLock { $0 }?()
             throw CKError(.networkFailure)
         }
     }
@@ -361,6 +363,27 @@ final class GuestSharingControllerTests: XCTestCase {
             await controller.testWaitForGuestFills()
             return previews.counts[lisbon] == 1
         }
+        await controller.testWaitForPendingSync()
+        await controller.testWaitForGuestFills()
+
+        // The engine was stopped meanwhile and goes on: asked again.
+        try people.setTrip("lisbon", shared: false, with: link.person)
+        await engine.refreshGuestSlots()
+        try await Task.sleep(for: .milliseconds(100))
+        let before = previews.counts[lisbon] ?? 0
+        previews.whenAsked.withLock { (hook: inout (@Sendable () async -> Void)?) in
+            hook = {
+                previews.whenAsked.withLock { $0 = nil }
+                await engine.stop()
+            }
+        }
+        try people.setTrip("lisbon", shared: true, with: link.person)
+        try await eventually("Asked for again") {
+            await controller.testWaitForGuestFills()
+            return (previews.counts[lisbon] ?? 0) >= before + 2 && controller.testGuestFillsWaiting.isEmpty
+        }
+        await controller.testWaitForPendingSync()
+
         let asked = previews.counts
         try people.setTrip("lisbon", shared: false, with: link.person)
         await controller.testWaitForPendingSync()

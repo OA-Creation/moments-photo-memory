@@ -99,9 +99,10 @@ extension CloudSyncEngine {
     }
 
     /// Fetches the previews of this person's photos in these chapters that
-    /// are not on this iPhone. False when the engine stopped meanwhile.
+    /// are not on this iPhone. False when the engine was forgotten meanwhile,
+    /// or, with a `generation`, stopped.
     func fetchMissingPreviews(
-        in tripIDs: Set<String>, _ records: [SyncRecord], with fetch: @escaping @Sendable (String) async -> URL?
+        in tripIDs: Set<String>, _ records: [SyncRecord], generation: UInt64? = nil, with fetch: @escaping @Sendable (String) async -> URL?
     ) async -> (goesOn: Bool, found: Bool) {
         let missing: [String] = records.compactMap { (photo: SyncRecord) -> String? in
             guard photo.type == .mediaItem, photo.fields["deletedAt"] == nil,
@@ -111,8 +112,9 @@ extension CloudSyncEngine {
             return photo.id
         }.sorted()
         var found = Set<String>()
+        var goesOn: Bool { !forgotten && generation ?? engineGeneration == engineGeneration }
         for start in stride(from: 0, to: missing.count, by: 4) {
-            guard !forgotten else { return (false, false) }
+            guard goesOn else { break }
             let slice = missing[start..<min(start + 4, missing.count)]
             let done: [String] = await withTaskGroup(of: String?.self) { group in
                 for id in slice {
@@ -127,20 +129,31 @@ extension CloudSyncEngine {
             }
             found.formUnion(done)
         }
-        guard !forgotten else { return (false, false) }
+        // Also when it ends early: the same engine may be started again.
         if !found.isEmpty { store.refreshPreviews(mediaIDs: found) }
-        return (true, !found.isEmpty)
+        return (goesOn, !found.isEmpty)
     }
 
     /// Fetches the previews one person's zone needs and this iPhone lacks,
-    /// then passes over that zone. Call it after chapters were added.
-    func phoneFillGuestZone(_ zoneID: CKRecordZone.ID, fetchMissingPreview: @escaping @Sendable (String) async -> URL?) async {
-        guard !forgotten, let slot = slotsByZoneID[zoneID], slot.phonePushOnly, let guest = slot.guest else { return }
+    /// then passes over that zone. Call it after chapters were added. Nobody
+    /// waits for it when the engine is stopped: another one may use the zone's
+    /// folder by the time the last preview is here. So nothing is written once
+    /// the engine is not at `generation` any more, which the caller read while
+    /// it was the one in use. False then: to be called again.
+    func phoneFillGuestZone(
+        _ zoneID: CKRecordZone.ID, generation: UInt64, fetchMissingPreview: @escaping @Sendable (String) async -> URL?
+    ) async -> Bool {
+        guard !forgotten, engineGeneration == generation else { return false }
+        guard let slot = slotsByZoneID[zoneID], slot.phonePushOnly, let guest = slot.guest else { return true }
         let trips: Set<String> = scope == .privateDatabase
             ? guest.ledger?.sharedTripIDs ?? [] : Set(slot.state.allBaseKeys().filter { $0.type == .trip }.map(\.id))
-        guard let records = try? allRecords(),
-              await fetchMissingPreviews(in: trips, records, with: fetchMissingPreview).found else { return }
-        slotsByZoneID[zoneID]?.owesPhonePass = true
-        settlePhoneZones()
+        guard let records = try? allRecords() else { return true }
+        let (goesOn, found) = await fetchMissingPreviews(in: trips, records, generation: generation, with: fetchMissingPreview)
+        // The slot may be a new one, if somebody joined meanwhile. Only noted
+        // in memory, for the same engine when it is started again.
+        if found { slotsByZoneID[zoneID]?.owesPhonePass = true }
+        guard goesOn else { return false }
+        if found { settlePhoneZones() }
+        return true
     }
 }
