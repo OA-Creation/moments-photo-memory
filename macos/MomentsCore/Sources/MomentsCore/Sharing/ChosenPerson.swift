@@ -121,7 +121,7 @@ public struct ChosenPerson: Equatable, Sendable {
     /// `ledger` is the owner's note about a guest zone; the guest has none.
     public static func receiver(zoneName: String, me: String, members: [Member], ledger: GuestLedger?) -> String? {
         let isGuestZone = GuestZone.id(fromZoneName: zoneName) != nil
-        let others = members.filter { $0.account != me }
+        let others: [Member] = members.filter { $0.account != me }
         guard isGuestZone || zoneName == SyncStateStore.defaultZoneName,
               isAccount(me), let mine = members.first(where: { $0.account == me }), mine.hasJoined,
               others.count == 1, others[0].hasJoined, others[0].isOwner != mine.isOwner,
@@ -146,19 +146,23 @@ public struct ChosenPerson: Equatable, Sendable {
             guard bytes[at] == 0xFF else { return nil }
             let marker = bytes[at + 1]
             if marker == 0xFF { at += 1; continue }
-            if marker == 0xD9 { return hasScan ? Data(out + [0xFF, 0xD9]) : nil }
+            if marker == 0xD9 {
+                out.append(contentsOf: [0xFF, 0xD9])
+                return hasScan ? Data(out) : nil
+            }
             guard at + 3 < bytes.count else { return nil }
-            let end = at + 2 + Int(bytes[at + 2]) << 8 + Int(bytes[at + 3])
+            let length: Int = Int(bytes[at + 2]) * 256 + Int(bytes[at + 3])
+            let end: Int = at + 2 + length
             guard end >= at + 4, end <= bytes.count else { return nil }
-            let segment = bytes[at..<end]
+            let segment: [UInt8] = Array(bytes[at..<end])
             at = end
             switch marker {
             case 0xE0...0xEF, 0xFE: continue
             case 0xC4, 0xDB, 0xDD: out += segment
             case 0xC0, 0xC1, 0xC2:
-                let head = Array(segment)
-                guard !hasSize, head.count >= 10, head[4] == 8, [1, 3].contains(head[9]) else { return nil }
-                let height = Int(head[5]) << 8 + Int(head[6]), width = Int(head[7]) << 8 + Int(head[8])
+                guard !hasSize, segment.count >= 10, segment[4] == 8, segment[9] == 1 || segment[9] == 3 else { return nil }
+                let height: Int = Int(segment[5]) * 256 + Int(segment[6])
+                let width: Int = Int(segment[7]) * 256 + Int(segment[8])
                 guard (1...maxPixels).contains(width), (1...maxPixels).contains(height) else { return nil }
                 hasSize = true
                 out += segment
@@ -168,7 +172,12 @@ public struct ChosenPerson: Equatable, Sendable {
                 out += segment
                 // The picture's own data runs to the next real marker.
                 let start = at
-                while at + 1 < bytes.count, bytes[at] != 0xFF || bytes[at + 1] == 0 || (0xD0...0xD7).contains(bytes[at + 1]) { at += 1 }
+                while at + 1 < bytes.count {
+                    let next: UInt8 = bytes[at + 1]
+                    let isData: Bool = bytes[at] != 0xFF || next == 0 || (next >= 0xD0 && next <= 0xD7)
+                    guard isData else { break }
+                    at += 1
+                }
                 out += bytes[start..<at]
             default: return nil
             }

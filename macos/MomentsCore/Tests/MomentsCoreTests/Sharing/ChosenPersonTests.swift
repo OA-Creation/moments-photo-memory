@@ -65,7 +65,9 @@ final class ChosenPersonTests: XCTestCase {
         XCTAssertNil(read(try payload { $0["name"] = 7 }))
         XCTAssertNil(read(Data("not JSON".utf8)))
         XCTAssertNil(read(Data()))
-        XCTAssertNil(read(try payload { _ in } + Data(repeating: 0x20, count: ChosenPerson.maxPayloadBytes)))
+        var padded = try payload { _ in }
+        padded.append(Data(repeating: 0x20, count: ChosenPerson.maxPayloadBytes))
+        XCTAssertNil(read(padded))
         for name in ["", "  ", "\u{2060}", "a\nb", "a\u{202E}b", String(repeating: "a", count: 81), "a" + String(repeating: "\u{301}", count: 300)] {
             XCTAssertNil(read(try payload { $0["name"] = name }))
             XCTAssertNil(ChosenPerson(account: friend, name: name, picture: nil, changedAt: SyncFixtures.t0))
@@ -79,8 +81,10 @@ final class ChosenPersonTests: XCTestCase {
         func arrives(_ picture: Data) throws -> Bool { try read(payload { $0["picture"] = picture.base64EncodedString() }) != nil }
         XCTAssertTrue(try arrives(bare))
         XCTAssertFalse(try arrives(drawn), "metadata")
-        XCTAssertFalse(try arrives(bare + Data([1, 2, 3])), "something after the end")
-        XCTAssertFalse(try arrives(bare.dropLast(2)), "cut off")
+        var longer = bare
+        longer.append(contentsOf: [1, 2, 3])
+        XCTAssertFalse(try arrives(longer), "something after the end")
+        XCTAssertFalse(try arrives(Data(bare[0..<(bare.count - 2)])), "cut off")
         XCTAssertFalse(try arrives(Data([0x89, 0x50, 0x4E, 0x47])), "a PNG")
         XCTAssertFalse(try arrives(Data()))
 
@@ -96,7 +100,9 @@ final class ChosenPersonTests: XCTestCase {
         XCTAssertTrue(try arrives(edge), "256 x 256")
 
         let end = bare.count - 2
-        let large = bare.prefix(end) + Data(repeating: 1, count: ChosenPerson.maxPictureBytes) + bare.suffix(2)
+        var large = Data(bare[0..<end])
+        large.append(Data(repeating: 1, count: ChosenPerson.maxPictureBytes))
+        large.append(contentsOf: [0xFF, 0xD9])
         XCTAssertNil(ChosenPerson(account: friend, name: "小林", picture: large, changedAt: SyncFixtures.t0))
     }
 

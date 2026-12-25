@@ -40,8 +40,9 @@ public struct JoinedPersonMatches: Codable, Equatable, Sendable {
     /// it, also when this device's clock is behind the last choice's.
     public mutating func choose(_ personID: String?, for account: String, at date: Date) {
         guard !account.isEmpty, personID != "" else { return }
-        let last = choices[account].flatMap { $0.byHand ? $0 : nil }
-        set(personID, byHand: true, at: Self.time(date, after: [last].compactMap { $0 }), for: account)
+        var earlier: [Choice] = []
+        if let last = choices[account], last.byHand { earlier.append(last) }
+        set(personID, byHand: true, at: Self.time(date, after: earlier), for: account)
     }
 
     /// Notes an automatic match, later than what it replaces. False, and
@@ -49,8 +50,10 @@ public struct JoinedPersonMatches: Codable, Equatable, Sendable {
     @discardableResult
     public mutating func note(_ personID: String, for account: String, at date: Date) -> Bool {
         guard !account.isEmpty, !personID.isEmpty, choices[account]?.byHand != true else { return false }
-        let replaced = choices.filter { $0.key == account || (!$0.value.byHand && $0.value.personID == personID) }.values
-        set(personID, byHand: false, at: Self.time(date, after: Array(replaced)), for: account)
+        let replaced: [String: Choice] = choices.filter { (entry: (key: String, value: Choice)) -> Bool in
+            entry.key == account || (!entry.value.byHand && entry.value.personID == personID)
+        }
+        set(personID, byHand: false, at: Self.time(date, after: Array(replaced.values)), for: account)
         return true
     }
 
@@ -95,7 +98,7 @@ public struct JoinedPersonMatches: Codable, Equatable, Sendable {
     /// they meet.
     public static func merge(_ a: JoinedPersonMatches, _ b: JoinedPersonMatches) -> JoinedPersonMatches {
         var merged = a
-        merged.choices.merge(b.choices) { one, two in
+        merged.choices.merge(b.choices) { (one: Choice, two: Choice) -> Choice in
             var winner = two.wins(over: one) ? two : one
             if one.ends == two.ends { winner.wasAsked = one.wasAsked || two.wasAsked }
             return winner
@@ -170,33 +173,38 @@ public enum JoinedPersonAnswer: Equatable, Sendable {
     ) {
         let limits = PersonBindingMatchThresholds.strict
         // Whoever is marked so; only without a mark, whoever is called so.
-        let marked = people.filter { $0.relation?.role == .partner }
-        let sweethearts = (marked.isEmpty ? people.filter { $0.role == .partner } : marked).map(\.id)
+        let marked: [JoinedPersonCandidate] = people.filter { $0.relation?.role == .partner }
+        let called: [JoinedPersonCandidate] = people.filter { $0.role == .partner }
+        let sweethearts: [String] = marked.isEmpty ? called.map(\.id) : marked.map(\.id)
         let isPartner = account == partnerAccount
-        var free = people.filter { !$0.isHidden && $0.role != .me }
+        var free: [JoinedPersonCandidate] = people.filter { !$0.isHidden && $0.role != .me }
         if let settled = matches.standing(account) {
             // An automatic match ends when its person was hidden or became
             // 「我」, and the partner's when somebody else was marked. One this
             // device does not know yet may still arrive.
             let person = settled.personID
-            let isOver = people.contains { $0.id == person } && !free.contains { $0.id == person }
-                || isPartner && sweethearts.count == 1 && sweethearts[0] != person
-            if settled.byHand || !isOver {
+            let isHere: Bool = people.contains { $0.id == person }
+            let isFree: Bool = free.contains { $0.id == person }
+            let isMarkedElsewhere: Bool = isPartner && sweethearts.count == 1 && sweethearts[0] != person
+            if settled.byHand || !((isHere && !isFree) || isMarkedElsewhere) {
                 self = .known(personID: person)
                 return
             }
         }
 
-        var taken = Set(matches.choices.keys.filter { $0 != account }.compactMap(matches.personID(for:)))
-        if partnerAccount != nil, !isPartner, partnerAccount.flatMap({ matches.choices[$0] })?.byHand != true {
+        var taken = Set<String>(), takenByHand = Set<String>()
+        for (other, choice) in matches.choices where other != account {
+            if let person = matches.personID(for: other) { taken.insert(person) }
+            if choice.byHand, let person = choice.personID { takenByHand.insert(person) }
+        }
+        if let partnerAccount, !isPartner, matches.choices[partnerAccount]?.byHand != true {
             taken.formUnion(sweethearts)
         } else if isPartner {
             // Another account that was matched to them by itself gives way.
-            let byHand = matches.choices.filter { $0.key != account && $0.value.byHand }.compactMap(\.value.personID)
-            taken.subtract(Set(sweethearts).subtracting(byHand))
+            taken.subtract(Set<String>(sweethearts).subtracting(takenByHand))
         }
         free.removeAll { taken.contains($0.id) }
-        let freeIDs = Set(free.map(\.id))
+        let freeIDs = Set<String>(free.map(\.id))
 
         if isPartner, sweethearts.count == 1, freeIDs.contains(sweethearts[0]) {
             self = .matched(personID: sweethearts[0], because: .partner)
@@ -211,10 +219,13 @@ public enum JoinedPersonAnswer: Equatable, Sendable {
 
         func folded(_ name: String) -> String { SearchFolding.fold(name.trimmingCharacters(in: .whitespacesAndNewlines)) }
         let wanted = folded(chosenName ?? "")
-        let named = wanted.isEmpty ? [] : people.filter { folded($0.name) == wanted }.map(\.id)
+        let sameName: [JoinedPersonCandidate] = people.filter { !wanted.isEmpty && folded($0.name) == wanted }
+        let named: [String] = sameName.map(\.id)
         // Someone without a name can be asked about, not matched by itself.
-        let matchable = !mayMatch ? [] : Set(free.filter { !folded($0.name).isEmpty }.map(\.id))
-        let ranked = face.map { Self.ranked($0, prototypes) } ?? []
+        let withName: [JoinedPersonCandidate] = free.filter { mayMatch && !folded($0.name).isEmpty }
+        let matchable = Set<String>(withName.map(\.id))
+        var ranked: [(id: String, distance: Double)] = []
+        if let face { ranked = Self.ranked(face, prototypes) }
 
         if let face, let seen = BoundPersonMatcherRules.matchFace(face, against: prototypes, thresholds: limits)?.personID {
             if matchable.contains(seen), named.isEmpty || named.contains(seen) {
@@ -224,8 +235,10 @@ public enum JoinedPersonAnswer: Equatable, Sendable {
         } else if named.count == 1, matchable.contains(named[0]) {
             // A picture that looks like others, just not clearly like one of
             // them, points away from the name as well.
-            let isClear = face.map { BoundPersonMatcherRules.isEligibleFace(quality: $0.quality, yaw: $0.yaw, thresholds: limits) } ?? false
-            let near = isClear ? ranked.filter { $0.distance <= limits.maximumCosineDistance }.map(\.id) : []
+            var near: [String] = []
+            if let face, BoundPersonMatcherRules.isEligibleFace(quality: face.quality, yaw: face.yaw, thresholds: limits) {
+                for one in ranked where one.distance <= limits.maximumCosineDistance { near.append(one.id) }
+            }
             if near.isEmpty || near.contains(named[0]) {
                 self = .matched(personID: named[0], because: .name)
                 return
@@ -236,19 +249,27 @@ public enum JoinedPersonAnswer: Equatable, Sendable {
             self = .unanswered
             return
         }
-        let similar = ranked.map(\.id).filter(freeIDs.contains)
-        var listed = Set<String>()
-        let order = (similar.prefix(1) + named + similar + free.map(\.id)).filter { freeIDs.contains($0) && listed.insert($0).inserted }
-        self = .ask(people: Array(order.prefix(3)), mostSimilar: similar.first)
+        let similar: [String] = ranked.map { $0.id }.filter { freeIDs.contains($0) }
+        var order: [String] = []
+        if let nearest = similar.first { order.append(nearest) }
+        order.append(contentsOf: named)
+        order.append(contentsOf: similar)
+        order.append(contentsOf: free.map(\.id))
+        var asked: [String] = []
+        for id in order where asked.count < 3 && freeIDs.contains(id) && !asked.contains(id) { asked.append(id) }
+        self = .ask(people: asked, mostSimilar: similar.first)
     }
 
     private static func ranked(_ face: FaceMatchObservation, _ prototypes: [BoundPersonPrototype]) -> [(id: String, distance: Double)] {
         guard let mine = FaceGroupingMath.unitVectors([face.embedding]).first else { return [] }
-        return prototypes.compactMap { (prototype: BoundPersonPrototype) -> (id: String, distance: Double)? in
+        let found: [(id: String, distance: Double)] = prototypes.compactMap { (prototype: BoundPersonPrototype) -> (id: String, distance: Double)? in
             guard prototype.centroid.count == mine.count,
                   let other = FaceGroupingMath.unitVectors([prototype.centroid]).first else { return nil }
             let distance = FaceGroupingMath.cosineDistance(mine, other)
             return distance.isFinite ? (prototype.personID, distance) : nil
-        }.sorted { $0.distance != $1.distance ? $0.distance < $1.distance : $0.id < $1.id }
+        }
+        return found.sorted { (a: (id: String, distance: Double), b: (id: String, distance: Double)) -> Bool in
+            a.distance != b.distance ? a.distance < b.distance : a.id < b.id
+        }
     }
 }

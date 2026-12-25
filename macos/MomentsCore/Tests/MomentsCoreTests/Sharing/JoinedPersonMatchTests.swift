@@ -11,7 +11,10 @@ final class JoinedPersonMatchTests: XCTestCase {
 
     /// Each person looks along one axis of their own.
     private func vector(_ weights: [String: Float]) -> [Float] {
-        ["lin", "anna", "max", "jo", "me", "hidden", "nameless", "sweet"].map { weights[$0] ?? 0 } + [0.01]
+        let axes: [String] = ["lin", "anna", "max", "jo", "me", "hidden", "nameless", "sweet"]
+        var vector: [Float] = axes.map { (axis: String) -> Float in weights[axis] ?? 0 }
+        vector.append(0.01)
+        return vector
     }
     private func face(_ weights: [String: Float], quality: Double = 0.9) -> FaceMatchObservation {
         FaceMatchObservation(quality: quality, embedding: vector(weights))
@@ -21,10 +24,13 @@ final class JoinedPersonMatchTests: XCTestCase {
         account: String = "new", partner: String? = nil, link: String? = nil, name: String? = nil, face: FaceMatchObservation? = nil,
         extra: [Candidate] = [], matches: JoinedPersonMatches = JoinedPersonMatches()
     ) -> JoinedPersonAnswer {
-        let all = people + extra
+        let all: [Candidate] = people + extra
+        let prototypes: [BoundPersonPrototype] = all.map { (one: Candidate) -> BoundPersonPrototype in
+            BoundPersonPrototype(personID: one.id, centroid: vector([one.id: 1]), sampleCount: 5, source: .confirmedPhotos)
+        }
         return JoinedPersonAnswer(
             account: account, partnerAccount: partner, linkSentFrom: link, chosenName: name, face: face, people: all,
-            prototypes: all.map { BoundPersonPrototype(personID: $0.id, centroid: vector([$0.id: 1]), sampleCount: 5, source: .confirmedPhotos) },
+            prototypes: prototypes,
             matches: matches
         )
     }
@@ -184,8 +190,11 @@ final class JoinedPersonMatchTests: XCTestCase {
         hand.choose("anna", for: "new", at: SyncFixtures.at(1))
         automatic.note("max", for: "new", at: SyncFixtures.at(500))
         later.note("jo", for: "new", at: SyncFixtures.at(900))
-        for order in [[hand, automatic, later], [automatic, hand, later], [later, automatic, hand], [automatic, later, hand]] {
-            XCTAssertEqual(order.reduce(JoinedPersonMatches(), JoinedPersonMatches.merge).personID(for: "new"), "anna")
+        let orders: [[JoinedPersonMatches]] = [[hand, automatic, later], [automatic, hand, later], [later, automatic, hand], [automatic, later, hand]]
+        for order in orders {
+            var merged = JoinedPersonMatches()
+            for one in order { merged = JoinedPersonMatches.merge(merged, one) }
+            XCTAssertEqual(merged.personID(for: "new"), "anna")
         }
         XCTAssertFalse(hand.note("max", for: "new", at: SyncFixtures.at(900)))
         XCTAssertEqual(hand.personID(for: "new"), "anna")
@@ -232,9 +241,14 @@ final class JoinedPersonMatchTests: XCTestCase {
         hand.choose("anna", for: "new", at: SyncFixtures.at(1))
         automatic.note("max", for: "new", at: SyncFixtures.at(500))
         automatic.note("lin", for: "other", at: SyncFixtures.at(500))
-        for base in [nil, row(start, at: 0), row(hand, at: 1), row(automatic, at: 1)] {
-            for (first, second) in [(1.0, 9.0), (9.0, 1.0)] {
-                for (local, server) in [(row(hand, at: first), row(automatic, at: second)), (row(automatic, at: first), row(hand, at: second))] {
+        let bases: [SyncRecord?] = [nil, row(start, at: 0), row(hand, at: 1), row(automatic, at: 1)]
+        let times: [(Double, Double)] = [(1, 9), (9, 1)]
+        for base in bases {
+            for (first, second) in times {
+                let sides: [(SyncRecord, SyncRecord)] = [
+                    (row(hand, at: first), row(automatic, at: second)), (row(automatic, at: first), row(hand, at: second)),
+                ]
+                for (local, server) in sides {
                     let merged = SyncMerger.merge(base: base, local: local, server: server).merged
                     let matches = try XCTUnwrap(JoinedPersonMatches(encoded: merged.string("memberPersonIDs")))
                     XCTAssertEqual(matches.personID(for: "new"), "anna", "base \(base?.string("memberPersonIDs") ?? "none")")
@@ -264,11 +278,18 @@ final class JoinedPersonMatchTests: XCTestCase {
                 default: devices[device] = .merge(devices[device], devices[Int.random(in: 0..<3, using: &random)])
                 }
             }
-            let ends = [[0, 1, 2], [2, 1, 0], [1, 2, 0, 1]].map { $0.reduce(JoinedPersonMatches()) { .merge($0, devices[$1]) } }
+            let orders: [[Int]] = [[0, 1, 2], [2, 1, 0], [1, 2, 0, 1]]
+            let ends: [JoinedPersonMatches] = orders.map { (order: [Int]) -> JoinedPersonMatches in
+                var merged = JoinedPersonMatches()
+                for device in order { merged = JoinedPersonMatches.merge(merged, devices[device]) }
+                return merged
+            }
             XCTAssertEqual(ends[0], ends[1], "run \(run)")
             XCTAssertEqual(ends[0], ends[2], "run \(run)")
             // Where sharing never ended, a choice by hand is still there.
-            XCTAssertEqual(Set(ends[0].choices.filter { $0.value.byHand }.keys).subtracting(ended), byHand.subtracting(ended), "run \(run)")
+            var kept = Set<String>()
+            for (account, choice) in ends[0].choices where choice.byHand && !ended.contains(account) { kept.insert(account) }
+            XCTAssertEqual(kept, byHand.subtracting(ended), "run \(run)")
             XCTAssertEqual(JoinedPersonMatches(encoded: ends[0].encoded()), ends[0])
         }
         XCTAssertNil(JoinedPersonMatches(encoded: "{"))
