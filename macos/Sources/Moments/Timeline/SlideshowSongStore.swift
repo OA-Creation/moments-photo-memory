@@ -28,7 +28,12 @@ final class SlideshowSongStore {
     /// One store for the app: opening it clears what a broken-off import left.
     /// Not before the library is open: on the iPhone another account's songs
     /// are moved aside then (`PhoneLibrary.apply`).
-    static let shared = SlideshowSongStore()
+    static let shared: SlideshowSongStore = {
+        #if DEBUG
+        if TestDataIsolationGuard.isTestProcess { return makeForTests() }
+        #endif
+        return SlideshowSongStore()
+    }()
 
     nonisolated static let folderName = "SlideshowSongs"
     nonisolated private static let incomingPrefix = "incoming-"
@@ -113,6 +118,45 @@ final class SlideshowSongStore {
         songs.removeAll { $0.id == id }
         return true
     }
+
+    #if DEBUG
+    /// UI tests: an empty folder, or three made-up silent songs with
+    /// `-MomentsUITestSlideshowSongs`.
+    private static func makeForTests() -> SlideshowSongStore {
+        let folder = defaultFolder()
+        TestDataIsolationGuard.assertSafeFileURL(folder, purpose: "SlideshowSongStore.makeForTests")
+        try? FileManager.default.removeItem(at: folder)
+        let store = SlideshowSongStore(folder: folder)
+        guard ProcessInfo.processInfo.arguments.contains("-MomentsUITestSlideshowSongs") else { return store }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let made: [(title: String, duration: TimeInterval)] = [("Evening Breeze", 222), ("Afternoon by the Sea", 255), ("First Dance", 178)]
+        for (index, entry) in made.enumerated() {
+            let song = SlideshowSong(
+                id: "test-song-\(index)", title: entry.title, fileName: "test-song-\(index).wav", duration: entry.duration,
+                sha256: "test-\(index)", addedAt: Date(timeIntervalSince1970: TimeInterval(index))
+            )
+            try? silentSound().write(to: store.fileURL(for: song))
+            try? store.write(song)
+        }
+        store.songs = readSongs(in: folder)
+        return store
+    }
+
+    /// One second of silence as a WAV file (8 kHz, 8 bit, mono).
+    private static func silentSound() -> Data {
+        func number(_ value: UInt32, bytes: Int) -> Data { Data((0..<bytes).map { UInt8(truncatingIfNeeded: value >> (8 * UInt32($0))) }) }
+        let samples = Data(repeating: 128, count: 8_000)
+        var data = Data("RIFF".utf8)
+        data.append(number(UInt32(36 + samples.count), bytes: 4))
+        data.append(Data("WAVEfmt ".utf8))
+        let format: [(value: UInt32, bytes: Int)] = [(16, 4), (1, 2), (1, 2), (8_000, 4), (8_000, 4), (1, 2), (8, 2)]
+        for field in format { data.append(number(field.value, bytes: field.bytes)) }
+        data.append(Data("data".utf8))
+        data.append(number(UInt32(samples.count), bytes: 4))
+        data.append(samples)
+        return data
+    }
+    #endif
 
     // MARK: - Files
 

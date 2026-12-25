@@ -172,6 +172,7 @@ targets:
       - path: Sources/Moments/Timeline/SlideshowAudioPlayer.swift
       - path: Sources/Moments/Timeline/SlideshowOwnMusic.swift
       - path: Sources/Moments/Timeline/SlideshowPileView.swift
+      - path: Sources/Moments/Timeline/SlideshowSongRows.swift
       - path: Sources/Moments/Timeline/SlideshowSongStore.swift
       - path: Sources/Moments/Timeline/TimelineGrouping.swift
       - path: Sources/Moments/Timeline/TimelineModels.swift

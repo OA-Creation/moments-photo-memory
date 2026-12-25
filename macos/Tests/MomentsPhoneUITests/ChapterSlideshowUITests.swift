@@ -92,6 +92,45 @@ final class ChapterSlideshowUITests: PhoneUITestCase {
     }
 
     /// Prints are drawn off a pile: quick swipes both ways end on the right one.
+    func testOwnMusicIsPickedRenamedAndRemoved() {
+        launch(open: "chapter/journeyB", language: "en", more: ["-MomentsUITestSlideshowSongs"])
+        expect("chapter.slideshow", "the Slideshow button did not appear").tap()
+        expect("slideshow.playPause", "play/pause button did not appear").tap()
+        let music = expect("slideshow.music", "music menu button did not appear")
+
+        func choose(_ title: String, from button: XCUIElement) {
+            button.tap()
+            let item = app.buttons[title].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: timeout), "Missing menu item \(title)")
+            item.tap()
+            settle(0.4)
+        }
+        choose("Evening Breeze", from: music)
+        XCTAssertEqual(music.value as? String, "Evening Breeze")
+        choose("Manage My Music…", from: music)
+
+        let titles = app.buttons.matching(identifier: "slideshow.songs.title")
+        XCTAssertTrue(titles.firstMatch.waitForExistence(timeout: timeout), "The list of songs did not open")
+        XCTAssertEqual(titles.count, 3)
+        let menus = app.buttons.matching(identifier: "slideshow.songs.menu")
+        choose("Rename", from: menus.firstMatch)
+        let field = expect("slideshow.songs.field", "Rename did not open the name field")
+        field.typeText(" 2")
+        // Straight on to the next song: the first name is kept, the second field stays.
+        choose("Rename", from: menus.element(boundBy: 1))
+        XCTAssertTrue(app.buttons["Evening Breeze 2"].firstMatch.waitForExistence(timeout: timeout), "The first name was not kept")
+        settle(0.5)
+        expect("slideshow.songs.field", "the second rename ended by itself").typeText(" 3\n")
+        XCTAssertTrue(titles.element(boundBy: 2).waitForExistence(timeout: timeout), "Return did not end the rename")
+
+        choose("Remove", from: menus.firstMatch)
+        XCTAssertTrue(app.staticTexts["Only the copy in Moments is removed. Your own file stays."].waitForExistence(timeout: timeout), "Removing did not ask first")
+        app.buttons["Remove"].firstMatch.tap()
+        XCTAssertTrue(titles.element(boundBy: 2).waitForNonExistence(timeout: timeout), "The song was not removed")
+        expect("slideshow.songs.done", "no Done button").tap()
+        XCTAssertTrue(music.waitForExistence(timeout: timeout))
+    }
+
     func testQuickSwipesBothWaysEndOnTheRightPrint() {
         for reduceMotion in [false, true] {
             launch(open: "chapter/journeyB", more: reduceMotion ? ["-MomentsUITestReduceMotion"] : [])

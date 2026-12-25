@@ -2937,6 +2937,50 @@
         }
       }
     },
+    "Import Music…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Musik importieren …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Import Music…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入音乐…"
+          }
+        }
+      }
+    },
+    "Importing…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird importiert …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Importing…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在导入…"
+          }
+        }
+      }
+    },
     "Include" : {
       "localizations" : {
         "de" : {
@@ -3043,6 +3087,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "iPhone 版 PDF 最多收录 %1$lld 张照片（其余 %2$lld 张仍保留在资料库中），如需完整版可在 Mac 上导出。"
+          }
+        }
+      }
+    },
+    "Kept on this iPhone. Never shared with your partner." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bleibt auf diesem iPhone und wird nie mit deinem Partner geteilt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kept on this iPhone. Never shared with your partner."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存在这台 iPhone 上，不会分享给对方。"
+          }
+        }
+      }
+    },
+    "Kept on this Mac. Never shared with your partner." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bleibt auf diesem Mac und wird nie mit deinem Partner geteilt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kept on this Mac. Never shared with your partner."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存在这台 Mac 上，不会分享给对方。"
           }
         }
       }
@@ -3429,6 +3517,28 @@
         }
       }
     },
+    "Manage My Music…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Meine Musik verwalten …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Manage My Music…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "管理我的音乐…"
+          }
+        }
+      }
+    },
     "Matched by on-device face recognition only. Nothing syncs with your partner until you confirm." : {
       "localizations" : {
         "de" : {
@@ -3711,6 +3821,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已静音"
+          }
+        }
+      }
+    },
+    "My Music" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Meine Musik"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "My Music"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我的音乐"
           }
         }
       }
@@ -4063,6 +4195,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "有一段没画好，别的都在。"
+          }
+        }
+      }
+    },
+    "Only the copy in Moments is removed. Your own file stays." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur die Kopie in Moments wird entfernt. Deine eigene Datei bleibt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only the copy in Moments is removed. Your own file stays."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只从 Moments 里移除，你的原文件还在。"
           }
         }
       }
@@ -5065,6 +5219,28 @@
         }
       }
     },
+    "Song name" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Name des Songs"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Song name"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "歌名"
+          }
+        }
+      }
+    },
     "STAMP" : {
       "localizations" : {
         "de" : {
@@ -5857,6 +6033,28 @@
         }
       }
     },
+    "This song couldn’t be imported" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Song konnte nicht importiert werden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This song couldn’t be imported"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这首歌没能导入"
+          }
+        }
+      }
+    },
     "Three automatic collections" : {
       "localizations" : {
         "de" : {
@@ -6257,6 +6455,72 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "「%@」里有你们俩，要一起共享吗？"
+          }
+        }
+      }
+    },
+    "“%@” couldn’t be copied. Check that there is enough free space and try again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ konnte nicht kopiert werden. Prüf, ob genug Speicherplatz frei ist, und versuch es noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” couldn’t be copied. Check that there is enough free space and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」没能复制过来。看看存储空间够不够，再试一次。"
+          }
+        }
+      }
+    },
+    "“%@” hasn’t been downloaded from iCloud yet. Connect to the internet and try again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ ist noch nicht aus iCloud geladen. Stell eine Internetverbindung her und versuch es noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” hasn’t been downloaded from iCloud yet. Connect to the internet and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」还没从 iCloud 下载下来。连上网，再试一次。"
+          }
+        }
+      }
+    },
+    "“%@” may be copy-protected or damaged. Songs from an Apple Music subscription can’t be imported; your own music files, such as MP3 or M4A, can." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ ist vielleicht kopiergeschützt oder beschädigt. Songs aus einem Apple-Music-Abo lassen sich nicht importieren, eigene Musikdateien wie MP3 oder M4A schon."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” may be copy-protected or damaged. Songs from an Apple Music subscription can’t be imported; your own music files, such as MP3 or M4A, can."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」可能有版权保护，或者文件坏了。Apple Music 订阅里的歌不能导入；自己的 MP3、M4A 等音乐文件可以。"
           }
         }
       }
