@@ -35,6 +35,38 @@ final class SharePeopleTests: XCTestCase {
         XCTAssertFalse(SharePeople.isShared("a", by: off))
     }
 
+    func testTheBannerSkipsChaptersSomebodySees() {
+        let sharing = FakePeopleSharing(people: [guest("j", .joined, trips: ["a"]), guest("w", .waiting, trips: ["b"]), guest("l", .left, trips: ["c"])])
+        XCTAssertEqual(SharePeople.sharedTripIDs(by: sharing), ["a", "b"])
+        XCTAssertEqual(SharePeople.sharedTripIDs(by: nil), [])
+    }
+
+    func testTheButtonAsksOnlyWhenThereIsSomebodyToChoose() {
+        let off = FakePeopleSharing(people: [guest("l", .left)])
+        off.canInvite = false
+        XCTAssertFalse(SharePeople.asks(off, phase: .notShared), "an empty picker would open")
+        off.people.append(guest("j", .joined))
+        XCTAssertTrue(SharePeople.asks(off, phase: .notShared), "nobody could be ticked or taken off")
+        let on = FakePeopleSharing()
+        XCTAssertTrue(SharePeople.asks(on, phase: .notShared))
+        XCTAssertFalse(SharePeople.asks(on, phase: .signedOut), "today's button says to sign in")
+        XCTAssertFalse(SharePeople.asks(on, phase: .unavailable))
+    }
+
+    func testNeitherOneselfNorThePartnerWhoIsInIsOffered() {
+        func entry(_ id: String?, _ name: String?) -> PeopleStripEntry {
+            PeopleStripEntry(id: id ?? "group", personID: id, clusterID: nil, name: name, cover: nil, mediaIDs: ["m"])
+        }
+        let relations = PersonRelations(["me": .kind(.me), "love": .kind(.partner)])
+        let found: [PeopleStripEntry] = [entry("me", "Synthetic Me"), entry("love", "Synthetic Kai"), entry("friend", "Synthetic Lea"), entry(nil, nil)]
+        let sharing = FakePeopleSharing(people: [partner()])
+        XCTAssertEqual(SharePeople.offered(found, relations: relations, by: sharing).map(\.personID), ["friend"])
+        sharing.people = []
+        XCTAssertEqual(SharePeople.offered(found, relations: relations, by: sharing).map(\.personID), ["love", "friend"])
+        sharing.canInvite = false
+        XCTAssertEqual(SharePeople.offered(found, relations: relations, by: sharing).count, 0)
+    }
+
     func testOnlyJoinedOthersWhoSeeTheChapterAreNamed() {
         let sharing = FakePeopleSharing(people: [
             partner(), guest("j", .joined), guest("w", .waiting), guest("x", .joined, trips: ["b"]),

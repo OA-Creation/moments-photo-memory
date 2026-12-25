@@ -32,8 +32,8 @@ struct SharingSettingsSections: View {
     @ViewBuilder
     private var phaseSections: some View {
         switch sharing.phase {
-        case .unavailable where PeopleSharingText.showsPeople(peopleSharing):
-            // Only UI tests: a copy without iCloud has nobody in the list.
+        case .unavailable where SharePeople.isExample && PeopleSharingText.showsPeople(peopleSharing):
+            // Only UI tests: their copy has no iCloud, and made-up people.
             SharingLibrarySections()
         case .unavailable:
             Section(String(localized: "Sharing")) {

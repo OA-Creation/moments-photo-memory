@@ -15,10 +15,44 @@ enum SharePeople {
         }
     }
 
+    /// Whether a chapter's Share button asks with whom. Not when there would be
+    /// nobody to choose and no link to make, nor before iCloud is ready while
+    /// nobody has joined: today's button says what is missing then.
+    static func asks(_ people: (any PeopleSharing)?, phase: SharingController.Phase?) -> Bool {
+        guard let people, PeopleSharingText.showsPeople(people) else { return false }
+        if !joined(people).isEmpty { return true }
+        guard people.canInvite else { return false }
+        if isExample { return true }
+        switch phase {
+        case .notShared, .invited, .shared: return true
+        default: return false
+        }
+    }
+
+    /// The people in a chapter's photos who can be sent a link: named, not
+    /// oneself, and not the partner while today's share is with them.
+    static func offered(_ found: [PeopleStripEntry], relations: PersonRelations, by sharing: any PeopleSharing) -> [PeopleStripEntry] {
+        guard sharing.canInvite else { return [] }
+        var offered: [PeopleStripEntry] = []
+        for var entry in found {
+            guard let personID = entry.personID, entry.name != nil else { continue }
+            entry.relation = relations.relation(of: personID)
+            if PeopleSharingText.isOffered(entry.relation, people: sharing.people) { offered.append(entry) }
+        }
+        return offered
+    }
+
+    /// The chapters somebody sees, or will once they open their link.
+    static func sharedTripIDs(by sharing: (any PeopleSharing)?) -> Set<String> {
+        guard let sharing, PeopleSharingText.showsPeople(sharing) else { return [] }
+        return sharing.people.reduce(into: Set<String>()) { (ids: inout Set<String>, person: SharedPerson) -> Void in
+            if person.isMine && person.state != .left { ids.formUnion(person.tripIDs) }
+        }
+    }
+
     /// Whether anybody sees this chapter, for its button and its badge.
     static func isShared(_ tripID: String, by sharing: (any PeopleSharing)?) -> Bool {
-        guard let sharing, PeopleSharingText.showsPeople(sharing) else { return false }
-        return !sharing.people(sharing: tripID).isEmpty
+        sharedTripIDs(by: sharing).contains(tripID)
     }
 
     /// The names of the others who joined and go on seeing a chapter `person` loses.
@@ -44,17 +78,26 @@ extension EnvironmentValues {
 }
 
 extension SharePeople {
-    /// What the app hands its windows. `SharingController.peopleSharing` takes
-    /// this place once it exists; until then only UI tests have anybody to show.
-    static let source: (any PeopleSharing)? = {
+    /// What the app hands its windows.
+    static func source(_ sharing: SharingController) -> any PeopleSharing {
         #if DEBUG
-        return example(UserDefaults.standard.string(forKey: "MomentsUITestSharePeople"))
-        #else
-        return nil
+        if let testExample { return testExample }
         #endif
-    }()
+        return sharing.peopleSharing
+    }
+
+    /// Made-up people, in a copy that has no iCloud.
+    static var isExample: Bool {
+        #if DEBUG
+        return testExample != nil
+        #else
+        return false
+        #endif
+    }
 
     #if DEBUG
+    private static let testExample: FakePeopleSharing? = example(UserDefaults.standard.string(forKey: "MomentsUITestSharePeople"))
+
     /// UI tests (`-MomentsUITestSharePeople people`): made-up people around the
     /// demo chapters. Nothing talks to iCloud.
     static func example(_ state: String?) -> FakePeopleSharing? {

@@ -21,6 +21,7 @@ struct SharePeopleRows: View {
         if sharing.canInvite {
             Button(String(localized: "Send a link to someone else…", table: "Sharing")) {
                 steps.forgetProblem()
+                steps.link = nil
                 isChoosing = true
             }
             .buttonStyle(.link)
@@ -65,7 +66,8 @@ private struct SharePeopleSettingsRow: View {
                         // panel opens from the page behind it.
                         let page: NSView? = anchor.view?.window?.contentView
                         await steps.run(.newLink(person.id), with: sharing)
-                        SharePeopleLinkPanel.show(from: anchor.view?.window == nil ? page : anchor.view, steps: steps)
+                        let isOpen: Bool = page?.window?.isVisible == true
+                        SharePeopleLinkPanel.show(from: anchor.view?.window == nil ? (isOpen ? page : NSApp.mainWindow?.contentView) : anchor.view, steps: steps)
                     }
                 }
             case .joined, .closing:
@@ -128,9 +130,14 @@ struct SharePeoplePersonSheet: View {
                     .foregroundStyle(Paper.muted)
                 chapterList
                 if person.isMine {
-                    Button(String(localized: "Add chapters…")) { isAdding = true }
+                    Button(String(localized: "Add chapters…")) {
+                        // The next page says nothing about a stop that failed.
+                        steps.forgetProblem()
+                        isAdding = true
+                    }
                         .buttonStyle(.link)
                         .foregroundStyle(Paper.accent)
+                        .disabled(steps.isBusy)
                         .accessibilityIdentifier("sharing.person.add")
                 }
                 SharePeopleProblemLine(steps: steps)
@@ -147,8 +154,11 @@ struct SharePeoplePersonSheet: View {
             Button(String(localized: "Done")) { dismiss() }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
+                .disabled(steps.isBusy)
         }
         .frame(width: 460)
+        // Open until iCloud answers: whether they still see it is said here.
+        .interactiveDismissDisabled(steps.isBusy)
         .sheet(isPresented: $isAdding) {
             SharePeopleChaptersSheet(trips: ownTrips.filter { !person.tripIDs.contains($0.id) }, button: String(localized: "Share"), steps: steps) { (chosen: Set<String>) in
                 for tripID in chosen { try? sharing.setTrip(tripID, shared: true, with: person.id) }
@@ -165,12 +175,18 @@ struct SharePeoplePersonSheet: View {
             Text(stop.message)
         }
         .confirmationDialog(leaveTitle, isPresented: $isAskingToLeave, titleVisibility: .visible) {
+            if unsent > 0 {
+                Button(String(localized: "Sync first, then leave")) { finish(.leave(person.id, sendingFirst: true)) }
+                    .keyboardShortcut(.defaultAction)
+            }
             Button(unsent > 0 ? String(localized: "Leave anyway (these \(unsent) won't be sent)") : String(localized: "Leave"), role: .destructive) {
-                finish(.leave(person.id))
+                finish(.leave(person.id, sendingFirst: false))
             }
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: {
-            if unsent == 0 {
+            if unsent > 0 {
+                Text(String(localized: "Sync first, then leave, so your partner gets the last things you wrote. Without a connection, you need to get online before you can leave."))
+            } else {
                 Text(String(localized: "The shared chapters disappear from this Mac. What you wrote has already been synced and stays with your partner. To join again, ask for a new invitation."))
             }
         }
@@ -278,15 +294,23 @@ struct SharePeopleChaptersSheet: View {
             if steps.isBusy { WaitingLine() }
             Button(String(localized: "Cancel")) { dismiss() }
                 .keyboardShortcut(.cancelAction)
+                .disabled(steps.isBusy)
             Button(steps.problem == nil ? button : String(localized: "Try Again")) {
-                Task { await share(chosen) }
+                Task { await share(chosenNow) }
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-            .disabled(chosen.isEmpty || steps.isBusy)
+            .disabled(chosenNow.isEmpty || steps.isBusy)
             .accessibilityIdentifier("sharing.people.chapters.done")
         }
         .frame(width: 460)
+        // The request can't be called back, so its link must find this page.
+        .interactiveDismissDisabled(steps.isBusy)
+    }
+
+    /// Without chapters that went away while the page was open.
+    private var chosenNow: Set<String> {
+        SharingChapterSelectionPresentation.chosenOwnIDs(ownTripIDs: trips.map(\.id), chosen: chosen)
     }
 
     private func isChosen(_ id: String) -> Binding<Bool> {

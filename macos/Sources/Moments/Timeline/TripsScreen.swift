@@ -1047,6 +1047,7 @@ struct TripsScreen: View {
         hasher.combine(receivedTripIDs)
         hasher.combine(sharing?.canOfferSharing ?? false)
         hasher.combine(sharing?.effectiveSharedTripIDs ?? [])
+        hasher.combine(SharePeople.sharedTripIDs(by: peopleSharing))
         return hasher.finalize()
     }
 
@@ -1055,7 +1056,7 @@ struct TripsScreen: View {
         let candidates = SmartShareSuggestionLoader.candidates(
             from: document.trips,
             knownTripIDs: Set(tripByID.keys),
-            sharedTripIDs: (sharing?.effectiveSharedTripIDs ?? []).union(receivedTripIDs),
+            sharedTripIDs: (sharing?.effectiveSharedTripIDs ?? []).union(receivedTripIDs).union(SharePeople.sharedTripIDs(by: peopleSharing)),
             isShared: { sharing?.isShared(tripID: $0) == true }
         )
         let available = SmartShareSuggestionStore.isSharingAvailable(canOfferSharing: sharing?.canOfferSharing ?? false)
@@ -1068,7 +1069,7 @@ struct TripsScreen: View {
     }
 
     private func shareSuggestedTrip(_ chapterID: String) {
-        if PeopleSharingText.showsPeople(peopleSharing) {
+        if SharePeople.asks(peopleSharing, phase: sharing?.phase) {
             // Nothing is shared before the person says with whom: the open
             // chapter's Share button asks.
             openChapter(chapterID)
@@ -4728,7 +4729,7 @@ private struct TripDetailView: View {
             ToolbarItem {
                 LibraryFilterToolbarButton()
             }
-            if let model, let peopleSharing, PeopleSharingText.showsPeople(peopleSharing) {
+            if let model, let peopleSharing, SharePeople.asks(peopleSharing, phase: sharing?.phase) {
                 if !SharingChapterSelectionPresentation.shareableTrips([model]).isEmpty {
                     ToolbarItem {
                         SharePeopleButton(sharing: peopleSharing, tripID: model.id, tripName: realTitleForExternalSharing, photoIDs: trip.itemIDSet)

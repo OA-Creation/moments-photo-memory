@@ -475,7 +475,7 @@ struct MomentsApp: App {
                     .environment(libraryStore)
                     .environment(photosImportController)
                     .environment(sharing)
-                    .environment(\.peopleSharing, SharePeople.source)
+                    .environment(\.peopleSharing, SharePeople.source(sharing))
                     .environment(viewerCommands)
                     .environment(libraryZoomCommands)
                     .environment(\.translationCoordinator, translationCoordinator)
@@ -572,7 +572,7 @@ struct MomentsApp: App {
                         PhotosImportSheet(controller: photosImportController)
                     }
                     .macUnsentReplySheet(MacNotificationReplies.shared.unsent)
-                    .modifier(SharePeopleJoinCard(sharing: SharePeople.source))
+                    .modifier(SharePeopleJoinCard(sharing: SharePeople.source(sharing)))
                     .modifier(StoreRecoveryAlert(backups: backups))
                     // Last, so the views beside the content (the people
                     // driver in the background, the import sheet) read the
@@ -853,7 +853,7 @@ struct MomentsApp: App {
             .environment(peopleController)
             .environment(photosImportController)
             .environment(sharing)
-            .environment(\.peopleSharing, SharePeople.source)
+            .environment(\.peopleSharing, SharePeople.source(sharing))
             .environment(backups)
             .environment(updates)
             .environment(\.translationCoordinator, translationCoordinator)

@@ -50,21 +50,32 @@ struct SharePeopleButton: View {
 
     /// `personID` is the 人物 whose row was pressed, nil for somebody else.
     private func sendLink(_ personID: String?) {
-        Task {
-            await steps.run(.link(tripIDs: [tripID], localPersonID: personID), with: sharing)
-            showPanel()
-        }
+        handOut { await steps.run(.link(tripIDs: [tripID], localPersonID: personID), with: sharing) }
     }
 
     private func tryAgain() {
-        Task {
-            await steps.tryAgain(with: sharing)
-            showPanel()
-        }
+        handOut { await steps.tryAgain(with: sharing) }
     }
 
-    private func showPanel() {
-        SharePeopleLinkPanel.show(from: pickerAnchor.view?.window == nil ? buttonAnchor.view : pickerAnchor.view, steps: steps)
+    /// Opens the system's sharing panel with the link that `make` gets.
+    private func handOut(_ make: @escaping () async -> Void) {
+        let before: Set<SharedPerson.ID> = Set(sharing.people.map { (person: SharedPerson) -> SharedPerson.ID in person.id })
+        Task {
+            await make()
+            guard let link = steps.link else { return }
+            if pickerAnchor.view?.window != nil {
+                SharePeopleLinkPanel.show(from: pickerAnchor.view, steps: steps)
+            } else if buttonAnchor.view?.window != nil {
+                SharePeopleLinkPanel.show(from: buttonAnchor.view, steps: steps)
+            } else {
+                // The chapter was left meanwhile. A panel over another chapter
+                // would look like that one's link, so this one is taken back:
+                // nobody has it. One handed out before stays. If iCloud
+                // refuses, it waits in Settings, where it can be withdrawn.
+                steps.link = nil
+                if !before.contains(link.person) { try? await sharing.withdraw(link.person) }
+            }
+        }
     }
 }
 
@@ -127,6 +138,7 @@ struct SharePeoplePicker: View {
     @Environment(\.modelContext) private var modelContext
     @State private var ticked: Set<SharedPerson.ID> = []
     @State private var inPhotos: [PeopleStripEntry] = []
+    @State private var relations = PersonRelations()
 
     var body: some View {
         let joined: [SharedPerson] = SharePeople.joined(sharing)
@@ -277,10 +289,7 @@ struct SharePeoplePicker: View {
 
     /// The named people in the chapter's photos who can be sent a link.
     private var shownInPhotos: [PeopleStripEntry] {
-        guard sharing.canInvite else { return [] }
-        return inPhotos.filter { (entry: PeopleStripEntry) -> Bool in
-            entry.personID != nil && entry.name != nil && PeopleSharingText.isOffered(entry.relation, people: sharing.people)
-        }
+        SharePeople.offered(inPhotos, relations: relations, by: sharing)
     }
 
     private func findPeople() async {
@@ -288,6 +297,7 @@ struct SharePeoplePicker: View {
         let people: [Person] = (try? modelContext.fetch(FetchDescriptor<Person>(sortBy: [SortDescriptor(\Person.name)]))) ?? []
         let found: [String: [PeopleStripEntry]] = await PeopleStrip.companions(in: ["chapter": photoIDs], store: store, people: people, limit: 12)
         guard !Task.isCancelled else { return }
+        relations = PeopleRelationStore.relations(LibraryDecisions.shared)
         inPhotos = found["chapter"] ?? []
     }
 }
