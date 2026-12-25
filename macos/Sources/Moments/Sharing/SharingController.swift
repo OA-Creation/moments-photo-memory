@@ -1590,7 +1590,7 @@ final class SharingController {
                 isOwner: participant.role == .owner,
                 hasAccepted: participant.acceptanceStatus == .accepted,
                 isWaiting: participant.acceptanceStatus == .pending,
-                hasOneTimeLink: share.oneTimeURL(for: participant.participantID) != nil
+                hasOneTimeLink: share.oneTimeLink(ofParticipant: participant.participantID) != nil
             )
         })
         for participant in share.participants where plan.ended.contains(participant.participantID) {
@@ -1612,7 +1612,7 @@ final class SharingController {
         // no link goes out while an ended invitation still works.
         let changed = plan.link == .new || !plan.ended.isEmpty
         let current = changed ? try await saveShare(share, in: cloud) : share
-        let link = guestID.map { current.oneTimeURL(for: $0) } ?? current.url
+        let link = guestID.map { current.oneTimeLink(ofParticipant: $0) } ?? current.url
         guard let link else { throw SharingError.notReady }
         return link
     }
@@ -4305,6 +4305,15 @@ final class SharingController {
             await pass.value
         }
         return true
+    }
+}
+
+private extension CKShare {
+    /// The link only this participant can use, or nil when they have none.
+    /// `oneTimeURL(for:)` needs macOS 26; this is the method below it, which
+    /// macOS 15 and iOS 18 have, under the name Swift gives a refined one.
+    func oneTimeLink(ofParticipant participantID: CKShare.Participant.ID) -> URL? {
+        __oneTimeURL(forParticipantID: participantID)
     }
 }
 
