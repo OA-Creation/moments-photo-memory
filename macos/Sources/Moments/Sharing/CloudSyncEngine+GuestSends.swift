@@ -188,6 +188,7 @@ extension CloudSyncEngine {
         for slot in slots {
             guard let guest = slot.guest else { continue }
             noteReceivedTrips(slot)
+            settleGuestPictures(in: slot, records: records)
             guard !slot.isShut, !slot.owesRead, slot.coordinator.zoneIsComplete, guest.knowsOthersTrips, !mayMissLedger, hasReadableLedger(guest) else {
                 guest.owesScope = true
                 continue

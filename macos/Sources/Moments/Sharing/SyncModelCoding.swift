@@ -1061,6 +1061,11 @@ enum CrossDeviceSyncKeys {
         return rows.map { (String($0.key.dropFirst(prefix.count)), decodeGuestLedger($0)) }
     }
 
+    /// Also while a ledger cannot be read, and after the sharing ended.
+    static func wasEverSharedWithAGuest(_ chapter: String, in container: ModelContainer) -> Bool {
+        allGuestLedgers(from: container).contains { $0.ledger.map { $0.scope.entries[chapter] != nil } ?? true }
+    }
+
     static func decodeGuestLedger(_ row: LocalDecision) -> GuestLedger? {
         SyncMerger.decodeGuestLedger(LibraryDecisions.decode(row.value) as? String)
     }

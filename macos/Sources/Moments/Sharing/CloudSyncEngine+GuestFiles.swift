@@ -1,0 +1,81 @@
+// high-risk: sharing: where the pictures of one more person's zone are written
+import CloudKit
+import Foundation
+import MomentsCore
+
+extension CloudSyncEngine {
+    /// A file from the zone of one more person. It is never written outside
+    /// that zone's own folder. What the zone holds is noted all the same.
+    func storeGuestAsset(at url: URL, type: SyncRecordType, recordID: String, of record: CKRecord, slot: ZoneSlot, guest: GuestSlot) -> SyncAssetRef? {
+        // Whose voice file it is, is not asked yet.
+        guard type == .previewAsset, let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+        let arrived = SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
+        let named: String? = CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: slot.space)
+        guard let photo = SwiftDataSyncStore.mediaID(previewID: recordID), named == photo,
+              !SharedPreview.isOnDemandMediaKey(photo) else { return arrived }
+        do {
+            try guest.pictures?.write(data, mediaID: photo, isShown: guest.local.isOthersPhotoHere(photo))
+            batchWrittenPreviewMediaIDs.insert(photo)
+            return arrived
+        } catch {
+            assetWriteFailedInBatch = true
+            noteLocalFailure(error, applying: true)
+            return nil
+        }
+    }
+
+    /// Shows the pictures of the photos that just came, and puts aside those
+    /// whose photo is somebody else's. Call once the photos are in the library.
+    func settleGuestPictures(of photos: Set<String>) {
+        guard !photos.isEmpty else { return }
+        for slot in slots {
+            guard let guest = slot.guest else { continue }
+            settle(photos, of: guest) { guest.local.isOthersPhotoHere($0) }
+        }
+    }
+
+    /// The same for all the zone holds, also for photos that left.
+    func settleGuestPictures(in slot: ZoneSlot, records: [SyncRecord]) {
+        guard let guest = slot.guest, guest.pictures != nil else { return }
+        let held = Set(slot.state.allBaseKeys().compactMap { (key: SyncRecordKey) -> String? in
+            key.type == .previewAsset ? SwiftDataSyncStore.mediaID(previewID: key.id) : nil
+        })
+        guard !held.isEmpty else { return }
+        let theirs = Set(records.lazy.filter { $0.type == .mediaItem && guest.local.isOthersPhoto($0) }.map(\.id))
+        settle(held, of: guest) { theirs.contains($0) }
+        announceWrittenPreviews()
+    }
+
+    private func settle(_ photos: Set<String>, of guest: GuestSlot, isShown: (String) -> Bool) {
+        guard let pictures = guest.pictures else { return }
+        for photo in photos {
+            do {
+                if try pictures.settle(mediaID: photo, isShown: isShown(photo)) { batchWrittenPreviewMediaIDs.insert(photo) }
+            } catch {
+                // Tried again in the next pass.
+                noteLocalFailure(error)
+            }
+        }
+    }
+
+    /// The store and the thumbnails look at the previews written since again.
+    func announceWrittenPreviews() {
+        guard !batchWrittenPreviewMediaIDs.isEmpty else { return }
+        let written = batchWrittenPreviewMediaIDs
+        batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
+        store.refreshPreviews(mediaIDs: written)
+        if previews.isStandardFolder {
+            Task { @MainActor in
+                await ThumbnailCache.shared.invalidatePreviews(for: written)
+            }
+        }
+    }
+
+    /// Films and moving pictures use the preview type under names of their
+    /// own. No app puts them into a guest zone, so nothing is taken from one.
+    func isFilmOrMotion(_ record: CKRecord) -> Bool {
+        guard slotsByZoneID[record.recordID.zoneID]?.guest != nil, record.recordType == SyncRecordType.previewAsset.rawValue else { return false }
+        let name: String? = CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: .shared)
+        return name.map { SharedPreview.isOnDemandMediaKey($0) } ?? false
+    }
+}

@@ -511,7 +511,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     var engineSending = false
     var reconciles = 0
     var libraryOwesASave = false
-    private var assetWriteFailedInBatch = false
+    var assetWriteFailedInBatch = false
     /// Set by `storeAsset` when an inbound `VoiceMemory` `CKAsset` fails
     /// SHA-256 / container / immutability verification so `applyFetched` and
     /// `saveConflicted` reject the entire record (0 row, 0 base, 0 arrival).
@@ -535,7 +535,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     #endif
     /// Preview media IDs written during the current `applyFetched` batch so
     /// thumbnail invalidation and store preview refreshes coalesce to one call per batch.
-    private var batchWrittenPreviewMediaIDs: Set<String> = []
+    var batchWrittenPreviewMediaIDs: Set<String> = []
     /// Partner photo/motion media IDs that arrived during the current
     /// `applyFetched` batch, forwarded to `PartnerPhotosAutoSaver` only AFTER
     /// `saveLocal()` commits SwiftData rows.
@@ -2721,6 +2721,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             latestSharedMediaIDs.removeAll(keepingCapacity: false)
             lastSentSharedPreviewSequence = sharedPreviewEnqueueSequence
         }
+        try slot.guest?.pictures?.removeAll()
         if let engine { removePendingChanges(for: slot.zoneID, from: engine) }
         #if DEBUG
         if let fakeBackend = testFakeSyncBackend {
@@ -3570,6 +3571,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                   type == .mediaItem || type == .trip || type == .memory || type == .mediaTag || type == .favorite || type == .placeOverride else { return nil }
             return CloudKitRecordCoding.syncRecord(from: ckRecord, expectedSpace: slot.space, storeAsset: { _, _, _ in nil })
         }
+        var arrivedPhotos = Set<String>()
         store.performRemoteBatch(records: batchLookupRecords) {
             for ckRecord in modifications {
                 guard let slot = slotsByZoneID[ckRecord.recordID.zoneID] else { continue }
@@ -3714,6 +3716,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 if record.type == .mediaItem {
                     verifiedPreviewReadyMediaIDs.remove(record.id)
+                    arrivedPhotos.insert(localKey.id)
                     if slot.kind == .partnerShared {
                         batchPartnerMediaIDs.insert(record.id)
                     }
@@ -3721,16 +3724,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 touchedZoneIDs.insert(slot.zoneID)
             }
         }
-        if !batchWrittenPreviewMediaIDs.isEmpty {
-            let writtenBatch = batchWrittenPreviewMediaIDs
-            batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
-            store.refreshPreviews(mediaIDs: writtenBatch)
-            if previews.isStandardFolder {
-                Task { @MainActor in
-                    await ThumbnailCache.shared.invalidatePreviews(for: writtenBatch)
-                }
-            }
-        }
+        settleGuestPictures(of: arrivedPhotos)
+        announceWrittenPreviews()
         var deletedVoiceIDs: [String] = []
         var unsharedPartnerTripIDs: Set<String> = []
         for deletion in deletions {
@@ -6181,8 +6176,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         slot: ZoneSlot
     ) -> SyncAssetRef? {
         let kind = slot.kind
-        // Whose file it is, is not asked yet.
-        if case .guest = kind { return nil }
+        if let guest = slot.guest { return storeGuestAsset(at: url, type: type, recordID: recordID, of: record, slot: slot, guest: guest) }
         if type == .previewAsset {
             let mediaID = SwiftDataSyncStore.mediaID(previewID: recordID)
                 ?? CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: kind.space)
@@ -6341,7 +6335,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    private func noteLocalFailure(
+    func noteLocalFailure(
         _ error: any Error,
         applying: Bool = false,
         slot targetSlot: ZoneSlot? = nil,

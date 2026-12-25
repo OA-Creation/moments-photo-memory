@@ -43,6 +43,25 @@ final class UnreadableFilesImportTests: XCTestCase {
         XCTAssertEqual(names, ["synthetic-mixed-1.jpg", "synthetic-mixed-2.jpg", "synthetic-mixed-3.jpg"])
     }
 
+    /// A picture of somebody else's photo of the same file lies here: the new
+    /// photo gets one of its own before it is in the library.
+    func testAnImportReplacesAPictureOfTheSameFile() async throws {
+        let folder: URL = try makeFolder(named: "synthetic-same", photos: 1, unreadable: 0)
+        let first: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        let id: String = try await Self.makeImporter().importFolder(folder, container: first).importedItemIDs[0]
+        let previews = SharedPreviewFiles(folder: folder.deletingLastPathComponent().appendingPathComponent("previews-\(UUID().uuidString)"))
+        addTeardownBlock { try? FileManager.default.removeItem(at: previews.folder) }
+        let theirs = Data("somebody else's".utf8)
+        _ = try previews.write(theirs, mediaID: id)
+
+        var importer: FolderImporter = Self.makeImporter()
+        importer.previews = previews
+        let second: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)
+        _ = try await importer.importFolder(folder, container: second)
+        XCTAssertNotNil(previews.data(mediaID: id))
+        XCTAssertNotEqual(previews.data(mediaID: id), theirs)
+    }
+
     func testAFolderOfOnlyUnreadableFilesBringsNothingIn() async throws {
         let folder: URL = try makeFolder(named: "synthetic-junk", photos: 0, unreadable: 5)
         let container: ModelContainer = try MomentsPersistence.makeContainer(inMemory: true)

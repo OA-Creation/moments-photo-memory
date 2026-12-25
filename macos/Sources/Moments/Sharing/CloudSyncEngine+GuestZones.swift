@@ -29,6 +29,8 @@ final class GuestSlot {
     /// What the zone may hold has to be worked out before anything is sent:
     /// from launch, and again when the ledger changed.
     var owesScope = true
+    /// The pictures the zone brought; nil where the app keeps no previews.
+    let pictures: ZonePictures?
 
     /// Nil for any other kind of zone.
     init?(
@@ -48,6 +50,9 @@ final class GuestSlot {
         view.zoneVersion = { [state] key in state.base(for: key) }
         self.id = id
         self.registration = registration
+        let pictures = store.previews.map { ZonePictures(zoneID: id, in: $0) }
+        view.removePicture = { pictures?.remove(mediaID: $0) }
+        self.pictures = pictures
         self.accounts = SyncAccountMap(currentAccountID: library.currentAccountID, partnerAccountID: other)
         self.local = view
         self.link = link
@@ -245,7 +250,9 @@ extension CloudSyncEngine {
             all = false
             return false
         }
-        let kept = modifications.filter { (record: CKRecord) -> Bool in passes(record.recordID.zoneID, record.recordType) }
+        let kept = modifications.filter { (record: CKRecord) -> Bool in
+            passes(record.recordID.zoneID, record.recordType) && !isFilmOrMotion(record)
+        }
         let gone = deletions.filter { (deletion: (id: CKRecord.ID, type: CKRecord.RecordType)) -> Bool in
             passes(deletion.id.zoneID, deletion.type)
         }

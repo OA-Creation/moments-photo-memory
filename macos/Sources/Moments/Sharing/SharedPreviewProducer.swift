@@ -88,6 +88,25 @@ enum SharedPreviewProducer {
         return made
     }
 
+    /// For photos that are new here: a file already lying under one of their
+    /// IDs came with somebody else's photo of the same file. The picture made
+    /// from this person's original takes its place; only when none can be made
+    /// the file goes. Returns the photos that had one.
+    @discardableResult
+    static func replaceFilesOfOthers(under sources: [Source], in files: SharedPreviewFiles) async -> Set<String> {
+        var replaced = Set<String>()
+        for source in sources where FileManager.default.fileExists(atPath: files.url(mediaID: source.mediaID).path) {
+            replaced.insert(source.mediaID)
+            if let image = await loadImage(source),
+               isUsablePreview(pixelWidth: image.width, pixelHeight: image.height,
+                               originalWidth: source.pixelWidth, originalHeight: source.pixelHeight),
+               let rendered = SharedPreview.render(image),
+               (try? files.write(rendered.data, mediaID: source.mediaID)) != nil { continue }
+            files.remove(mediaID: source.mediaID)
+        }
+        return replaced
+    }
+
     /// Process-wide concurrency gate shared across `CloudSyncEngine` and
     /// `OwnPreviewTransport` so overlapping preview streams never exceed 4
     /// concurrent decode/render workers machine-wide.

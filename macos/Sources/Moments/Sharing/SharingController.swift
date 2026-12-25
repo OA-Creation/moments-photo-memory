@@ -1937,7 +1937,11 @@ final class SharingController {
             guard controller.filmScope.includes(original) else { return .own }
             switch (controller.phase, live.role) {
             case (.shared(isOwner: true), .owner), (.invited, .owner):
-                return live.scope.contains(tripID: chapter) ? .shared : .own
+                // A film shows all of a chapter, also what one more person put
+                // in, and that never goes to today's partner.
+                guard live.scope.contains(tripID: chapter), let container = controller.modelContainer,
+                      !CrossDeviceSyncKeys.wasEverSharedWithAGuest(chapter, in: container) else { return .own }
+                return .shared
             case (.shared(isOwner: false), .participant):
                 guard controller.filmMembershipReady else { return .pending }
                 return controller.syncedSharedTripIDs.contains(chapter) ? .shared : .own

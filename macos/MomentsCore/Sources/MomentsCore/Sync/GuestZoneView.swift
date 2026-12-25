@@ -23,6 +23,9 @@ public final class GuestZoneView: SyncLocalStore {
     private let isSurelyOwn: (SyncRecordKey) -> Bool
     /// The zone's version of a record, as this device last saw it.
     public var zoneVersion: (SyncRecordKey) -> SyncRecord? = { _ in nil }
+    /// Removes the picture this zone brought for a photo. It is kept apart
+    /// from the library's own previews, which this zone never touches.
+    public var removePicture: (String) -> Void = { _ in }
     private var changing: (key: SyncRecordKey, old: SyncRecord?)?
     /// Names of places that stay out, from the last whole snapshot. A place
     /// note carries its place's name as text.
@@ -90,6 +93,9 @@ public final class GuestZoneView: SyncLocalStore {
     private func shown(_ record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?) -> SyncRecord? {
         let zone = zone(record.key)
         if maker(of: record, inZone: true, lookup: lookup) != .me || zone.map({ maker(of: $0, inZone: true, lookup: lookup) != .me }) == true { return zone }
+        // The first picture in the zone stays. Whose photo it belongs to may not
+        // be known yet, and one's own devices would replace each other's in turns.
+        if record.type == .previewAsset, let zone { return zone }
         return allowed(record, lookup: lookup, depth: 0)
     }
 
@@ -243,22 +249,33 @@ public final class GuestZoneView: SyncLocalStore {
     // MARK: Changes from the zone
 
     public func apply(_ record: SyncRecord) {
+        guard record.type != .previewAsset else { return }
         if let taken = taken(record) { library.apply(taken) }
     }
 
     public func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
+        // A preview is only a file, kept apart. What the zone holds stays known.
+        if incoming.type == .previewAsset { return true }
         guard let taken = taken(incoming) else { return record(for: incoming.key) != nil }
         return library.applyCheckingPresence(taken)
     }
 
-    /// The zone takes out only what comes through it. A photo's preview may
-    /// outlive the photo by a moment and still goes.
+    /// Whether a photo in the library is the other person's, so that the
+    /// picture this zone brought may be shown for it.
+    public func isOthersPhoto(_ photo: SyncRecord) -> Bool { maker(of: photo, lookup: library.record(for:)) == .other }
+
+    public func isOthersPhotoHere(_ id: String) -> Bool {
+        library.record(for: SyncRecordKey(.mediaItem, id)).map { isOthersPhoto($0) } ?? false
+    }
+
+    /// The zone takes out only what comes through it.
     @discardableResult
     public func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey> {
-        guard let mine = library.record(for: key) else {
-            // The preview's file stays when its row is gone; the app removes it.
-            return key.type == .previewAsset ? library.applyDeletion(key) : []
+        if key.type == .previewAsset {
+            removePicture(key.id.hasPrefix("preview:") ? String(key.id.dropFirst("preview:".count)) : key.id)
+            return []
         }
+        guard let mine = library.record(for: key) else { return [] }
         return comesThroughHere(mine) ? library.applyDeletion(key) : []
     }
 
@@ -296,7 +313,7 @@ public final class GuestZoneView: SyncLocalStore {
         switch maker(of: record, lookup: library.record(for:)) {
         case .other: return true
         case .stranger: return false
-        case .unknown: return record.type == .previewAsset
+        case .unknown: return false
         case .me: break
         }
         var rests = record.anchorKeys(includingTrip: false)
