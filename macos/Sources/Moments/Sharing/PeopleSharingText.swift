@@ -248,12 +248,15 @@ final class PeopleSharingSteps {
     }
 
     private func makeLink(_ tripIDs: Set<String>, _ localPersonID: String?, _ sharing: any PeopleSharing) async throws -> SharingLink {
-        guard let localPersonID else { return try await sharing.makeLink(tripIDs: tripIDs) }
-        let key = LinksMade.Key(localPersonID: localPersonID, tripIDs: tripIDs)
-        let earlier: SharedPerson? = sharing.people.first { (person: SharedPerson) -> Bool in person.id == links.made[key] }
-        if let earlier, earlier.state == .waiting { return try await sharing.linkAgain(for: earlier.id) }
+        let key: LinksMade.Key? = localPersonID.map { (id: String) -> LinksMade.Key in LinksMade.Key(localPersonID: id, tripIDs: tripIDs) }
+        if let key, let earlier = links.made[key],
+           sharing.people.contains(where: { (person: SharedPerson) -> Bool in person.id == earlier && person.state == .waiting }) {
+            return try await sharing.linkAgain(for: earlier)
+        }
         let link: SharingLink = try await sharing.makeLink(tripIDs: tripIDs)
-        links.made[key] = link.person
+        // `.first` is used again after a withdrawn link: it is for this face now.
+        links.made = links.made.filter { (_: LinksMade.Key, person: SharedPerson.ID) -> Bool in person != link.person }
+        if let key { links.made[key] = link.person }
         return link
     }
 }
