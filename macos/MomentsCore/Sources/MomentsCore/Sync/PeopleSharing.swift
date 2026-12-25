@@ -87,9 +87,11 @@ public struct SharingLink: Equatable, Sendable {
 
 /// A link this person opened. Nothing is joined before they say so.
 public struct OpenedInvitation: Identifiable, Equatable, Sendable {
-    /// The zone's ID (``GuestZone``).
+    /// The zone's ID (``GuestZone``), or the name of today's share.
     public let id: String
     public let ownerAccountID: String?
+    /// The link leads into the other person's `moments-shared`.
+    public var isFirst: Bool { id == SyncStateStore.defaultZoneName }
 
     public init(id: String, ownerAccountID: String?) {
         self.id = id
@@ -124,6 +126,10 @@ public protocol PeopleSharing: AnyObject {
     /// Whether `people` is everyone. False until it was read once, and while
     /// it can't be: nobody in the list then does not mean nobody.
     var isListRead: Bool { get }
+    /// Every chapter of this person's own devices has reached this one. One in
+    /// ``SharedPerson/tripIDs`` that the library lacks was deleted then; it
+    /// stays in the choice, as it may come back. False while that isn't known.
+    var hasEveryOwnChapter: Bool { get }
     /// Whether new people can be invited. Off, the list and stopping still work.
     var canInvite: Bool { get }
     /// The link this person opened and has not answered.
@@ -175,6 +181,11 @@ public extension PeopleSharing {
     }
 }
 
+@MainActor
+extension PeopleSharing {
+    public var hasEveryOwnChapter: Bool { false }
+}
+
 #if DEBUG
 /// For previews and tests: does what the real one does, in memory.
 @MainActor
@@ -182,6 +193,7 @@ public extension PeopleSharing {
 public final class FakePeopleSharing: PeopleSharing {
     public var people: [SharedPerson]
     public var isListRead = true
+    public var hasEveryOwnChapter = true
     public var canInvite = true
     public var invitation: OpenedInvitation?
     /// Every call that needs iCloud throws this while it is set.
