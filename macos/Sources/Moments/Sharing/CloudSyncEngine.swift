@@ -4719,7 +4719,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 slot.announcesArrivals = true
             }
         }
-        if formatsComplete, !libraryOwesASave {
+        if formatsComplete, !slot.leavesOut, !libraryOwesASave {
             slot.ownZoneMissingRemotely = false
             removePendingZoneSaves(for: slot.zoneID)
             if slot.formats != nil {

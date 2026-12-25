@@ -183,6 +183,7 @@ final class GuestZoneEngineTests: XCTestCase {
         XCTAssertFalse(page, "The token must not move past what was left out")
         var guest = await engine.testGuest(zone)
         XCTAssertEqual(guest?.owesRead, true)
+        XCTAssertEqual(guest?.needsDeviceList, true, "Nor does the device list count as read")
 
         fake.pointReadHook.withLock { $0 = nil }
         try await engine.setZonePendingDeletion(false, zoneID: zone)
@@ -190,6 +191,7 @@ final class GuestZoneEngineTests: XCTestCase {
         XCTAssertTrue(try hasPhoto())
         guest = await engine.testGuest(zone)
         XCTAssertEqual(guest?.owesRead, false)
+        XCTAssertEqual(guest?.needsDeviceList, false)
         await engine.stop()
     }
 

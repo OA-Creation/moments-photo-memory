@@ -79,6 +79,10 @@ extension CloudSyncEngine.ZoneSlot {
         return !guest.isOpen || didEndShare || state.isZonePendingDeletion
     }
 
+    /// What comes now is left out (``CloudSyncEngine/admitted(_:_:)``), so
+    /// no read of the zone counts as whole, for the format and device list either.
+    var leavesOut: Bool { guest != nil && isShut }
+
     /// Nothing leaves through a guest zone yet: what may go into one is not
     /// worked out so far.
     var holdsSends: Bool { formats?.needsUpdate == true || guest != nil }
@@ -238,9 +242,9 @@ extension CloudSyncEngine {
     }
 
     #if DEBUG
-    func testGuest(_ zoneID: CKRecordZone.ID) -> (isShut: Bool, owesRead: Bool, guest: String?)? {
+    func testGuest(_ zoneID: CKRecordZone.ID) -> (isShut: Bool, owesRead: Bool, guest: String?, needsDeviceList: Bool)? {
         guard let slot = slotsByZoneID[zoneID], let guest = slot.guest else { return nil }
-        return (slot.isShut, guest.owesRead, guest.otherAccountID)
+        return (slot.isShut, guest.owesRead, guest.otherAccountID, slot.formats?.needsDeviceList == true)
     }
     #endif
 }
