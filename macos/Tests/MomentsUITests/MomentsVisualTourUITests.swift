@@ -1164,29 +1164,54 @@ final class MomentsVisualTourUITests: XCTestCase {
         finish()
     }
 
+    /// Starts over with the stand-in's scene and opens the film page.
+    private func opensDrawnFilm(_ scene: String, shows identifier: String) -> Bool {
+        begin("09g", "画篇章动画", arguments: ["-MomentsDrawnFilm", "YES", "-MomentsDrawnFilmStandIn", scene])
+        find("sidebar.trips")?.click()
+        find("trips.card.journeyA", timeout: 20)?.click()
+        find("drawnFilm.button", timeout: 10)?.click()
+        guard find(identifier, timeout: 10) != nil else { return false }
+        settle(0.6)
+        return true
+    }
+
     /// Films drawn with the person's own AI, on the stand-in: the page before
     /// it starts, while it is drawn, done, and the states that need an answer.
     func test09gDrawnFilm() {
-        let stops: [(id: String, title: String, scene: String, shows: String)] = [
-            ("01", "画动画：开始前说明", "fresh", "drawnFilm.start"),
-            ("02", "画动画：先连一次 AI", "first", "drawnFilm.settings"),
-            ("03", "画动画：边画边看", "drawing", "drawnFilm.stop"),
-            ("04", "画动画：画好了", "done", "drawnFilm.save"),
-            ("05", "画动画：没有网络", "stopped-offline", "drawnFilm.resume"),
-            ("06", "画动画：额度用完", "stopped-outOfCredit", "drawnFilm.settings"),
-            ("07", "画动画：有一段没画好", "broken", "drawnFilm.part.s04"),
-        ]
-        for stop in stops {
-            begin("09g", "画篇章动画", arguments: ["-MomentsDrawnFilm", "YES", "-MomentsDrawnFilmStandIn", stop.scene])
-            find("sidebar.trips")?.click()
-            find("trips.card.journeyA", timeout: 20)?.click()
-            find("drawnFilm.button", timeout: 10)?.click()
-            if find(stop.shows, timeout: 10) != nil {
-                settle(0.6)
-                shot(stop.id, stop.title)
-            } else {
-                missing(stop.id, stop.title, "这个状态没有出现（\(stop.scene)）")
-            }
+        if opensDrawnFilm("fresh", shows: "drawnFilm.start") {
+            shot("01", "画动画：开始前说明")
+        } else {
+            missing("01", "画动画：开始前说明", "这个状态没有出现（fresh）")
+        }
+        if opensDrawnFilm("first", shows: "drawnFilm.settings") {
+            shot("02", "画动画：先连一次 AI")
+        } else {
+            missing("02", "画动画：先连一次 AI", "这个状态没有出现（first）")
+        }
+        if opensDrawnFilm("drawing", shows: "drawnFilm.stop") {
+            shot("03", "画动画：边画边看")
+        } else {
+            missing("03", "画动画：边画边看", "这个状态没有出现（drawing）")
+        }
+        if opensDrawnFilm("done", shows: "drawnFilm.save") {
+            shot("04", "画动画：画好了")
+        } else {
+            missing("04", "画动画：画好了", "这个状态没有出现（done）")
+        }
+        if opensDrawnFilm("stopped-offline", shows: "drawnFilm.resume") {
+            shot("05", "画动画：没有网络")
+        } else {
+            missing("05", "画动画：没有网络", "这个状态没有出现（stopped-offline）")
+        }
+        if opensDrawnFilm("stopped-outOfCredit", shows: "drawnFilm.settings") {
+            shot("06", "画动画：额度用完")
+        } else {
+            missing("06", "画动画：额度用完", "这个状态没有出现（stopped-outOfCredit）")
+        }
+        if opensDrawnFilm("broken", shows: "drawnFilm.part.s04") {
+            shot("07", "画动画：有一段没画好")
+        } else {
+            missing("07", "画动画：有一段没画好", "这个状态没有出现（broken）")
         }
         finish()
     }

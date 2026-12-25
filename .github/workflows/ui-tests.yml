@@ -477,13 +477,13 @@ jobs:
       - name: Print scroll reports
         if: always()
         run: |
-          cat "$RUNNER_TEMP"/scroll/scroll-report-*.txt 2>/dev/null || echo "no scroll report"
+          cat "$RUNNER_TEMP"/scroll/*/scroll-report-*.txt 2>/dev/null || echo "no scroll report"
       - name: Print marquee report
         if: always()
-        run: cat "$RUNNER_TEMP"/marquee/marquee-report-*.txt 2>/dev/null || echo "no marquee report"
+        run: cat "$RUNNER_TEMP"/marquee/*/marquee-report-*.txt 2>/dev/null || echo "no marquee report"
       - name: Print resize report
         if: always()
-        run: cat "$RUNNER_TEMP"/resize/resize-report.txt 2>/dev/null || echo "no resize report"
+        run: cat "$RUNNER_TEMP"/resize/*/resize-report.txt 2>/dev/null || echo "no resize report"
       - name: Print flash report
         if: always()
         run: |

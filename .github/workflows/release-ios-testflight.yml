@@ -338,6 +338,11 @@ jobs:
                   print(f"MOMENTS_{target}_PROFILE={identifier}", file=output)
           PY
 
+      # Before the build: without this the partner could not join by a link.
+      - name: Check that the profile allows one-time invitation links
+        if: env.SIGN_IOS == 'true'
+        run: python3 scripts/release_entitlements.py profile macos/Config/MomentsPhone.entitlements "$RUNNER_TEMP/ios-signing/PHONE.mobileprovision"
+
       - name: Archive and export iPhone app
         if: env.SIGN_IOS == 'true'
         env:
@@ -621,6 +626,27 @@ jobs:
             echo "SIGNED_CONTAINER_ENV=${signed_container_env:-Production}"
             echo "SIGNED_APS_ENV=$signed_aps_env"
           } >> "$GITHUB_ENV"
+
+      - name: Check that the signed app may make one-time invitation links
+        if: env.SIGN_IOS == 'true'
+        run: python3 scripts/release_entitlements.py signed macos/Config/MomentsPhone.entitlements "$RELEASE_OUT/entitlements.plist"
+
+      # Crash reports of this build can only be read with its own symbols.
+      - name: Check that the debug symbols are there
+        if: env.SIGN_IOS == 'true'
+        run: python3 scripts/release_symbols.py "$RELEASE_OUT/MomentsPhone.xcarchive" "$RELEASE_OUT/MomentsPhone.xcarchive/Products/Applications/MomentsPhone.app"
+
+      # They show nothing that this public repository does not. GitHub deletes
+      # them with the other artifacts; .claude/rules/releases.md says who copies them.
+      # Each attempt has a name of its own: a later one builds anew, and must not
+      # replace the symbols of a build that is already out.
+      - name: Keep the debug symbols
+        if: env.SIGN_IOS == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MomentsPhone-${{ needs.validate.outputs.version }}-${{ steps.meta.outputs.build }}-symbols-${{ github.run_attempt }}
+          path: ${{ env.RELEASE_OUT }}/MomentsPhone.xcarchive/dSYMs
+          if-no-files-found: error
 
       - name: Install temporary App Store Connect API key
         if: env.UPLOAD_TESTFLIGHT == 'true'

@@ -9,8 +9,8 @@ struct AlbumPageEditor: View {
     let page: AlbumPageInfo
     /// Photos of the page's section that are not in the book.
     let spares: [String]
-    /// Whether anything is written about the photos on it.
-    let hasWords: Bool
+    /// The photos on it with words the book may print.
+    let written: Set<String>
     @Binding var edits: AnnualAlbumEdits
     let close: () -> Void
 
@@ -58,7 +58,7 @@ struct AlbumPageEditor: View {
                 }
             }
         }
-        if hasWords {
+        if !written.isEmpty {
             HStack(spacing: 10) {
                 Text(String(localized: "No words on this page", table: "Review")).font(.callout).foregroundStyle(Paper.ink)
                 Spacer(minLength: 8)
@@ -83,8 +83,14 @@ struct AlbumPageEditor: View {
     @ViewBuilder
     private func candidates(for shown: String) -> some View {
         header(String(localized: "Swap with…", table: "Review"), button: String(localized: "Back", table: "Review"), id: "recapPDF.swapBack") { swapping = nil }
-        Text(String(localized: "Photos from \(book.headings[page.sectionID] ?? "") that are not in the book. Only this one changes.", table: "Review"))
-            .font(.callout).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 6) {
+            Text(String(localized: "Photos from \(book.headings[page.sectionID] ?? "") that are not in the book. Only this one changes.", table: "Review"))
+            if edits.swapTakesWords(of: shown, written: written) {
+                Text(String(localized: "The old photo’s words leave this page too. They stay in Moments.", table: "Review"))
+                    .accessibilityIdentifier("recapPDF.swapWords")
+            }
+        }
+        .font(.callout).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
         LazyVGrid(columns: Self.columns, alignment: .leading, spacing: 10) {
             ForEach(page.choices(for: shown, spares: spares), id: \.self) { id in
                 photo(id, id: "recapPDF.candidate") {

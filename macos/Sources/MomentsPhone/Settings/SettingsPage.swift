@@ -881,7 +881,7 @@ struct SettingsPage: View {
         } header: {
             sectionHeader("Organize with AI")
         } footer: {
-            sectionFooter("Organizing a memory sends only the words you write, dates and place names, never photos. Drawing a chapter's film also sends scaled-down photos, the words you both wrote and who is in the photos; the page says so before “Start Drawing”. Your words are never changed.")
+            sectionFooter("Organizing a memory sends only the words you write, dates and place names, never photos. Drawing a chapter's film also sends scaled-down photos, the words you and your partner wrote, the chapter name either of you chose and who is in the photos; the page says so before “Start Drawing”. Your words are never changed.", tableName: "Settings")
         }
     }
 
@@ -1140,7 +1140,7 @@ struct SettingsPage: View {
                     PaperStatus(
                         .done,
                         String(
-                            localized: "Uses your configured AI service automatically for partner memories and replies.",
+                            localized: "Uses your configured AI service automatically for your partner's memories, replies and chapter names.",
                             table: "Translation"
                         )
                     )
@@ -1370,8 +1370,8 @@ struct SettingsPage: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func sectionFooter(_ textKey: LocalizedStringKey) -> some View {
-        Text(textKey)
+    private func sectionFooter(_ textKey: LocalizedStringKey, tableName: String? = nil) -> some View {
+        Text(textKey, tableName: tableName)
             .font(.footnote)
             .foregroundStyle(Paper.muted)
             .fixedSize(horizontal: false, vertical: true)
