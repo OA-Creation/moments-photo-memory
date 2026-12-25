@@ -634,6 +634,16 @@ extension SyncCoordinator: SyncZoneCopy {
     }
 }
 
+/// The library as one zone may see it. The coordinator reads single records
+/// through it; ``PhoneSyncWriter`` puts every snapshot it is given through
+/// ``visible(_:)``, so none of its passes can go around the view.
+protocol FilteredLocalStore: SyncLocalStore {
+    func visible(_ records: [SyncRecord]) -> [SyncRecord]
+}
+
+extension GuestZoneView: FilteredLocalStore {}
+extension PartnerZoneView: FilteredLocalStore {}
+
 /// How the iPhone app syncs one zone under ``PhoneWriteRule``: the only
 /// calls it makes about what to send. Making one installs the rule on the
 /// coordinator, so an edit the coordinator meets on its own (a fetch
@@ -726,6 +736,47 @@ public final class PhoneSyncWriter {
         )
     }
 
+    /// The writer for the zone of one person shared with. `ledger` is what the
+    /// owner chose for that person, read anew each time; on the guest's phone
+    /// there is none. The daily stream and the couple's rituals never go there.
+    public convenience init(
+        guestZone coordinator: SyncCoordinator,
+        ledger: @escaping () -> GuestLedger?,
+        voiceMemoriesEnabled: @escaping () -> Bool = { false }
+    ) {
+        let isOwner: Bool = coordinator.database == .privateDatabase
+        let policy = PhoneWriteRule.LibraryWritePolicy.stage3(
+            isOwner: { isOwner }, ownerSharedTripIDs: { ledger()?.sharedTripIDs ?? [] }
+        )
+        self.init(
+            coordinator: coordinator, zone: .shared, coupleRitualsEnabled: { false },
+            voiceMemoriesEnabled: voiceMemoriesEnabled, libraryWritePolicy: policy
+        )
+        // Which references can go is known only once the zone was read.
+        coordinator.zoneIsComplete = false
+        guard isOwner else { return }
+        ownerRemovalScope = {
+            guard let scope = ledger()?.scope else { return RemovalScope() }
+            let stopped: [String] = scope.entries.compactMap { $0.value.shared ? nil : $0.key }
+            return RemovalScope(epoch: scope.shareEpoch, ids: Set(stopped))
+        }
+    }
+
+    private func seen(_ records: [SyncRecord]) -> [SyncRecord] {
+        (coordinator.local as? FilteredLocalStore)?.visible(records) ?? records
+    }
+
+    /// One whole pass over a zone that was read to its end, once this person
+    /// shares with several people. It takes the whole library, previews
+    /// included: what is no longer shared leaves, and
+    /// what may be there and is not goes up. Only the ledger says that
+    /// something leaves, never a record that is missing here.
+    public func settleWholeZone(localRecords: [SyncRecord]) {
+        refreshRemovals()
+        catchUp(localRecords: localRecords)
+        shareTrips(rule.libraryWritePolicy.ownerSharedTripIDs, localRecords: localRecords, keepingNewer: true)
+    }
+
     /// What this person's own actions saved since the last pass: records
     /// written or changed, and records deleted, as the save notifications
     /// list them. Never pass what sync applied (a deletion from the zone
@@ -779,6 +830,7 @@ public final class PhoneSyncWriter {
     /// or an older store) is resolved as a conflict: the zone's words win on
     /// the phone and the phone's words are kept as an earlier version.
     public func catchUp(localRecords: [SyncRecord]) {
+        let localRecords = seen(localRecords)
         let placeCandidates: Set<SyncRecordKey> = rule.libraryWritePolicy.isEnabled ? Set(localRecords.compactMap { record -> SyncRecordKey? in
             guard record.type == .mediaItem || record.type == .trip, coordinator.pending.pending(record.key) == nil else { return nil }
             if let base = coordinator.state.base(for: record.key),
@@ -814,7 +866,7 @@ public final class PhoneSyncWriter {
     /// must not take them into the share.
     public func noteWordsWrittenBefore(localRecords: [SyncRecord]) {
         guard !coordinator.authorizedZoneRemovals.isEmpty else { return }
-        for record in localRecords where record.type.spaces.contains(coordinator.space)
+        for record in seen(localRecords) where record.type.spaces.contains(coordinator.space)
             && rule.isOwnWords(record) && !coordinator.isInZone(record.key) {
             coordinator.notePrivateWords(record)
         }
@@ -822,16 +874,17 @@ public final class PhoneSyncWriter {
 
     /// Owner-only explicit push of chosen trips and their `SharingScopeResolver`
     /// subgraph into `moments-shared`. Caller must include `tripIDs` in
-    /// `libraryWritePolicy.ownerSharedTripIDs` beforehand.
+    /// `libraryWritePolicy.ownerSharedTripIDs` beforehand. `keepingNewer`, for
+    /// a pass that repeats: an older copy here never replaces the zone's.
     @discardableResult
-    public func shareTrips(_ tripIDs: Set<String>, localRecords: [SyncRecord]) -> Set<SyncRecordKey> {
+    public func shareTrips(_ tripIDs: Set<String>, localRecords: [SyncRecord], keepingNewer: Bool = false) -> Set<SyncRecordKey> {
         guard case .shared = rule.zone, rule.libraryWritePolicy.isEnabled, rule.libraryWritePolicy.isOwner,
               coordinator.database == .privateDatabase, coordinator.space == .shared else { return [] }
         let targetTrips = tripIDs.intersection(rule.libraryWritePolicy.ownerSharedTripIDs)
         guard !targetTrips.isEmpty else { return [] }
         let restoring = !removedTrips.isDisjoint(with: targetTrips)
         if ownerRemovalScope == nil { removedTrips.subtract(targetTrips) }
-        let eligible = localRecords.filter {
+        let eligible = seen(localRecords).filter {
             if $0.type == .mediaItem { return rule.isOwnMediaItem($0) }
             if $0.type == .previewAsset { return rule.hasValidPreviewAsset($0) }
             return true
@@ -839,9 +892,13 @@ public final class PhoneSyncWriter {
         let byKey = Dictionary(eligible.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         let subgraph = SharingScopeResolver.includedKeys(scope: .selectedTrips(targetTrips), records: eligible, sharedDailyMomentIDs: [], coupleRitualsEnabled: rule.coupleRitualsEnabled, voiceMemoriesEnabled: rule.voiceMemoriesEnabled)
             .filter { $0.type != .milestoneDate && $0.type != .wishlistPlace && !($0.type == .timeCapsule && byKey[$0]?.fields["mediaID"] == nil) }
+        if keepingNewer, !coordinator.heldBackKeys.isEmpty {
+            coordinator.releaseHolds(outside: coordinator.heldBackKeys.subtracting(subgraph))
+        }
         var queued = Set<SyncRecordKey>()
         inPass(allowedLibraryKeys: subgraph) {
             for key in subgraph.sorted(by: PhoneWriteRule.wordsFirst) {
+                if keepingNewer, let base = coordinator.state.base(for: key), let mine = byKey[key], Self.isOlder(mine, than: base) { continue }
                 if coordinator.pending.pending(key)?.operation != .delete, let base = coordinator.state.base(for: key), let localRec = coordinator.local.record(for: key),
                    SyncCoordinator.comparable(localRec).digest == SyncCoordinator.comparable(base).digest { continue }
                 coordinator.localRecordChanged(key)

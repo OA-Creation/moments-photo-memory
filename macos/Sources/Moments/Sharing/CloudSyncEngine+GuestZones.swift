@@ -133,8 +133,7 @@ extension CloudSyncEngine {
         guard !forgotten else { return false }
         let kind = try registration.resolveKind()
         let isOwned: Bool = registration.zoneID.ownerName == CKCurrentUserDefaultName
-        // The iPhone has no writer for these zones yet.
-        guard case .guest = kind, !registration.phonePushOnly, isOwned == (scope == .privateDatabase) else {
+        guard case .guest = kind, isOwned == (scope == .privateDatabase) else {
             throw CloudSyncEngineError.notAGuestZone
         }
         if slotsByZoneID[registration.zoneID] != nil { return false }
@@ -168,6 +167,7 @@ extension CloudSyncEngine {
     func refreshGuestSlots() {
         refreshKnownGuests()
         guard scope == .privateDatabase else { return }
+        sendGuestLedgersFromPhone()
         for slot in slots {
             guard let guest = slot.guest,
                   let ledger = CrossDeviceSyncKeys.loadGuestLedger(id: guest.id, from: store.context.container),
@@ -208,13 +208,17 @@ extension CloudSyncEngine {
         let own = slots.first { $0.kind == .own }
         for slot in slots {
             guard let guest = slot.guest, !guest.isOpen, let other = guest.otherAccountID,
-                  let reads = slot.coordinator.ownZone?.completedReads(), reads > 0 else { continue }
+                  let ownZone = slot.coordinator.ownZone, ownZone.completedReads() > 0 || ownZone.isMissing() else { continue }
             if scope == .privateDatabase {
                 let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: GuestZone.decisionKey(for: guest.id)))
                 let sent = SyncMerger.decodeGuestLedger(own?.state.base(for: key)?.string("memberPersonIDs"))
                 guard sent?.guestAccountID == other else { continue }
             }
             guest.isOpen = true
+            // Words written before the app was closed, on a photo that is on
+            // its way out: the first fetch may bring a move of it.
+            if let writer = slot.phoneWriter, !slot.coordinator.authorizedZoneRemovals.isEmpty,
+               let records = try? store.allRecordsWithoutPreviews() { writer.noteWordsWrittenBefore(localRecords: records) }
         }
     }
 

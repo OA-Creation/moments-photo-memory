@@ -72,13 +72,12 @@ extension CloudSyncEngine.ZoneSlot {
     /// The same, and until what came meanwhile was read.
     var waitsForGuests: Bool { guest == nil && (waitsForLedgers || owesRead) }
 
-    /// The library as `moments-shared` may see it on a Mac; a guest zone has
-    /// its own, and the iPhone's writer does not know guests yet.
+    /// The library as `moments-shared` may see it; a guest zone has its own.
     static func partnerView(
         _ kind: ZoneSlotKind, _ accounts: SyncAccountMap, _ store: SwiftDataSyncStore, _ state: SyncStateStore,
-        _ link: GuestBoardLink, isPhone: Bool
+        _ link: GuestBoardLink
     ) -> PartnerZoneView? {
-        guard kind == .partnerShared, !isPhone else { return nil }
+        guard kind == .partnerShared else { return nil }
         let view = PartnerZoneView(
             library: store, currentAccountID: accounts.currentAccountID, partnerAccountID: accounts.partnerAccountID,
             guests: CloudSyncEngine.knownGuests(in: store.context.container, board: nil, ownZone: .notRead),
@@ -162,13 +161,15 @@ extension CloudSyncEngine {
         // next to it, so nothing of someone unknown can be in the library.
         var answer = guestBoard?.ownZoneAnswer ?? .readToItsEnd
         if let own {
-            answer = own.completedReads > 0 && !mayMissLedger ? .readToItsEnd : .notRead
+            answer = own.completedReads > 0 && !mayMissLedger ? .readToItsEnd : ownZoneRead.isMissing ? .doesNotExist : .notRead
             guestBoard?.noteOwnZone(answer)
         }
         let known = Self.knownGuests(ledgers, board: guestBoard, ownZone: answer)
         for slot in slots {
             guard let view = slot.partnerView, view.guests != known else { continue }
             view.guests = known
+            // The iPhone compares the whole zone again: other records show.
+            if slot.phoneWriter != nil { slot.owesPhonePass = true }
         }
         guard let own else { return }
         let received = guestBoard?.othersTrips ?? []
