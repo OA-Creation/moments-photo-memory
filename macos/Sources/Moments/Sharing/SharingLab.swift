@@ -277,6 +277,24 @@ final class SharingLabRemote {
             var result = status()
             result["url"] = .string(url.absoluteString)
             return result
+        case "inviteByLink", "plainLink":
+            // The link the Invite button hands to any app, and the one that
+            // 1.2.0 handed out, which nobody was added for.
+            try requireDevelopment()
+            let list = try command.argument("trips")
+            let trips = Set(list.split(separator: ",").map { (part: Substring) -> String in String(part) })
+            var link: URL?
+            if command.op == "plainLink" {
+                link = try await sharing.labPlainLink(tripIDs: trips)
+            } else {
+                link = await sharing.invitationLink(tripIDs: trips)
+            }
+            guard let link else {
+                throw SharingLabError.refused("no link: \(sharing.lastErrorCode ?? sharing.lastError ?? "no error")")
+            }
+            var result = status()
+            result["url"] = .string(link.absoluteString)
+            return result
         case "accept":
             try requireDevelopment()
             let link = try command.argument("url")

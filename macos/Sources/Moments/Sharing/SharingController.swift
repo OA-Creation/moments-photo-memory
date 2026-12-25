@@ -1506,13 +1506,15 @@ final class SharingController {
 
     // MARK: Owner
 
-    /// The share for the system sharing panel (Messages, Mail, copy link),
-    /// or nil with `lastError` set.
-    func shareForInvitation(tripIDs: Set<String>) async -> CKShare? {
+    /// The link to send the partner, by any app, or nil with `lastError` set.
+    /// The first person to open it joins and it lets nobody else in
+    /// (`InvitationLinkPlan`); the system panel's own link only works for an
+    /// address typed into the panel, which a chat app never asks for.
+    func invitationLink(tripIDs: Set<String>) async -> URL? {
         do {
             lastError = nil
             lastErrorCode = nil
-            return try await makeShare(tripIDs: tripIDs)
+            return try await oneTimeLink(for: makeShare(tripIDs: tripIDs))
         } catch {
             noteFailure(error)
             return nil
@@ -1580,16 +1582,44 @@ final class SharingController {
         }
     }
 
-    /// The item the system sharing panel needs to invite the partner.
-    func invitationItem(for share: CKShare) -> NSItemProvider? {
-        guard let cloud else { return nil }
-        let provider = NSItemProvider()
-        let options = CKAllowedSharingOptions(
-            allowedParticipantPermissionOptions: .readWrite,
-            allowedParticipantAccessOptions: .specifiedRecipientsOnly
-        )
-        provider.registerCKShare(share, container: cloud, allowedSharingOptions: options)
-        return provider
+    private func oneTimeLink(for share: CKShare) async throws -> URL {
+        guard let cloud else { throw SharingError.notReady }
+        let participants = share.participants.map { (participant: CKShare.Participant) -> InvitationLinkPlan.Participant in
+            InvitationLinkPlan.Participant(
+                id: participant.participantID,
+                isOwner: participant.role == .owner,
+                hasAccepted: participant.acceptanceStatus == .accepted,
+                waitsWithOneTimeLink: participant.acceptanceStatus == .pending
+                    && share.oneTimeURL(for: participant.participantID) != nil
+            )
+        }
+        let link: URL?
+        switch InvitationLinkPlan.plan(for: participants) {
+        case .shareLink:
+            link = share.url
+        case .sendAgain(let participantID):
+            link = share.oneTimeURL(for: participantID)
+        case .makeOneTimeLink:
+            let guest = CKShare.Participant.oneTimeURLParticipant()
+            guest.permission = .readWrite
+            share.addParticipant(guest)
+            // The link exists only once iCloud has saved the participant.
+            link = try await saveShare(share, in: cloud).oneTimeURL(for: guest.participantID)
+        }
+        guard let link else { throw SharingError.notReady }
+        return link
+    }
+
+    private func saveShare(_ share: CKShare, in cloud: CKContainer) async throws -> CKShare {
+        let saved = try await cloud.privateCloudDatabase.modifyRecords(saving: [share], deleting: [])
+        switch saved.saveResults[share.recordID] {
+        case .success(let record)?:
+            return record as? CKShare ?? share
+        case .failure(let error)?:
+            throw error
+        case nil:
+            throw SharingError.notReady
+        }
     }
 
     func activeShare() async -> CKShare? {
@@ -2394,6 +2424,9 @@ final class SharingController {
         case acceptedPartnerShare
         /// `moments-shared`: couple share acceptance failed (see `joining` / `lastError`).
         case failedPartnerShare
+        /// `moments-shared`: the owner opened the link they made themselves
+        /// (it is an ordinary link now); nothing changes and it still works.
+        case ownInvitation
         /// `moments-circle-*` while ``DailyCirclesFlag/isEnabled`` is off:
         /// refused before touching CloudKit or existing couple share state.
         case refusedCircleFlagOff(circleID: String)
@@ -2409,9 +2442,10 @@ final class SharingController {
     /// name prefix so only `moments-shared` enters the couple-share path, while
     /// `moments-circle-*` and any other prefix can never overwrite an existing
     /// couple share.
-    func accept(_ metadata: CKShare.Metadata) async {
-        guard let cloud else { return }
-        _ = await routeAndAccept(
+    @discardableResult
+    func accept(_ metadata: CKShare.Metadata) async -> AcceptRouteOutcome? {
+        guard let cloud else { return nil }
+        return await routeAndAccept(
             IncomingInvitation(metadata),
             metadata: metadata,
             dailyCirclesEnabled: effectiveDailyCirclesEnabled,
@@ -2485,6 +2519,13 @@ final class SharingController {
         accountCheckQueue.pause()
         defer { resumeAccountChecks() }
         await runningAccountCheck?.value
+        if metadata?.participantRole == .owner
+            || invitation.zoneOwnerName == CKCurrentUserDefaultName
+            || (invitation.ownerAccountID != nil && invitation.ownerAccountID == accounts?.currentAccountID) {
+            MomentsLog.notice(.sharing, "accept-own-invitation")
+            joining = nil
+            return .ownInvitation
+        }
         if let metadata {
             lastInvitation = metadata
         }
@@ -4300,6 +4341,13 @@ extension SharingController {
         return try await labAddParticipant(account: account, to: share, in: cloud)
     }
 
+    /// The share's own link with nobody added: what a chat app got from the
+    /// system panel up to 1.2.0. iCloud must refuse whoever opens it.
+    func labPlainLink(tripIDs: Set<String>) async throws -> URL {
+        guard let url = try await makeShare(tripIDs: tripIDs).url else { throw SharingError.notReady }
+        return url
+    }
+
     /// Adds a member to an owned daily circle's zone-wide `CKShare` in the
     /// sharing lab without touching `moments-shared` or couple-share settings.
     func labInviteCircle(circleID: String, account: String) async throws -> URL {
@@ -4338,15 +4386,7 @@ extension SharingController {
             }
             participant.permission = .readWrite
             share.addParticipant(participant)
-            let saved = try await cloud.privateCloudDatabase.modifyRecords(saving: [share], deleting: [])
-            switch saved.saveResults[share.recordID] {
-            case .success(let record)?:
-                if let savedShare = record as? CKShare { share = savedShare }
-            case .failure(let error)?:
-                throw error
-            case nil:
-                throw SharingError.notReady
-            }
+            share = try await saveShare(share, in: cloud)
         }
         guard let url = share.url else { throw SharingError.notReady }
         return url

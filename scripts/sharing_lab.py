@@ -538,8 +538,8 @@ class Scenario:
 
     # Running
 
-    def run(self) -> Report:
-        steps: list[tuple[str, str, Callable[[], str]]] = [
+    def steps(self) -> list[tuple[str, str, Callable[[], str]]]:
+        return [
             ("ready", "Both apps signed in, development environment / 两边已登录、开发环境", self.step_ready),
             ("clean", "Leftovers from earlier runs removed / 清掉上次留下的", self.step_clean),
             ("seed", "Synthetic trips on both Macs / 两边放入虚拟旅程", self.step_seed),
@@ -575,8 +575,10 @@ class Scenario:
             ("all-sent", "After sharing ended, everything still waiting is sent / 停止共享后，两边排队的改动都发完",
              self.step_all_sent),
         ]
+
+    def run(self) -> Report:
         failed = False
-        for name, title, action in steps:
+        for name, title, action in self.steps():
             step = Step(name=name, title=title)
             self.report.steps.append(step)
             if failed:
@@ -1356,6 +1358,88 @@ OWN_ZONE_MAC_TRIPS = [
     {"id": "lab-own-private", "name": "Lab Own Private", "photos": 3, "index": 0},
     {"id": "lab-own-shared", "name": "Lab Own Shared", "photos": 2, "index": 1},
 ]
+
+
+class InviteLinkScenario(Scenario):
+    """The link the Invite button hands to any app (`invite-link`): it works
+    for an account the owner never named, only once, and not after sharing
+    ended; the plain link that 1.2.0 handed out does not work."""
+
+    name = "invite-link"
+
+    def steps(self) -> list[tuple[str, str, Callable[[], str]]]:
+        return [
+            ("ready", "Both apps signed in, development environment / 两边已登录、开发环境", self.step_ready),
+            ("clean", "Leftovers from earlier runs removed / 清掉上次留下的", self.step_clean),
+            ("seed", "Synthetic trips on both Macs / 两边放入虚拟旅程", self.step_seed),
+            ("plain-link", "The plain link, nobody added, is refused / 没加收件人的旧链接打不开", self.step_plain_link),
+            ("one-time-link", "Owner makes a link; sending again gives the same one / 生成链接，再发一次还是同一个",
+             self.step_one_time_link),
+            ("own-link", "Owner opens it first: nothing changes / 自己先点开，什么都不变", self.step_own_link),
+            ("accept", "Partner opens it, never named by the owner / 没填过账号的对方打开并加入", self.step_accept),
+            ("joined", "Owner sees the partner joined / 看到「已加入」", self.step_joined),
+            ("arrived", "Shared trip arrives with previews / 共享旅程和预览图到达", self.step_arrived),
+            ("removed", "Owner stops sharing: she is out and the link is dead / 停止共享后，对方被移出，链接失效",
+             self.step_removed),
+            ("new-link", "Sharing again gives a new link that works / 重新共享得到能用的新链接", self.step_new_link),
+        ]
+
+    def refused(self, link: str, what: str) -> str:
+        """Opens `link` on the partner's Mac, which iCloud must refuse. The
+        network failing proves nothing, so that is tried again."""
+        try:
+            self.send_retrying(self.partner, "accept", url=link)
+        except LabError as error:
+            if PASSING_CKERROR.search(str(error)) or "no answer" in str(error) or "no longer running" in str(error):
+                raise
+            phase = self.partner.send("ping").get("phase")
+            if phase != "notShared":
+                raise LabError(f"partner: phase {phase} after {what} was refused") from error
+            return str(error)
+        raise LabError(f"partner: {what} let her in")
+
+    def make_link(self) -> str:
+        result = self.send_retrying(self.owner, "inviteByLink", trips="lab-trip-1")
+        if not result.get("url"):
+            raise LabError("owner: the invitation gave no link")
+        return result["url"]
+
+    def step_plain_link(self) -> str:
+        plain = self.send_retrying(self.owner, "plainLink", trips="lab-trip-1").get("url")
+        if not plain:
+            raise LabError("owner: the share has no link")
+        return f"refused: {self.refused(plain, 'the plain link')}"
+
+    def step_one_time_link(self) -> str:
+        self.url = self.make_link()
+        if self.make_link() != self.url:
+            raise LabError("owner: sending the invitation again gave another link")
+        return "same link twice"
+
+    def step_own_link(self) -> str:
+        assert self.url
+        before = self.owner.send("ping").get("phase")
+        result = self.send_retrying(self.owner, "accept", url=self.url)
+        if result.get("phase") != before or result.get("sharedTrips") != ["lab-trip-1"]:
+            raise LabError(f"owner: opening his own link went from phase {before} to {result.get('phase')} "
+                           f"(shared trips {result.get('sharedTrips')})")
+        return f"stayed {before}"
+
+    def step_removed(self) -> str:
+        assert self.url
+        result = self.send_retrying(self.owner, "stopSharing")
+        if result.get("phase") != "notShared":
+            raise LabError(f"owner: phase {result.get('phase')} after stopping (error {result.get('lastError')})")
+        self.wait_phase(self.partner, {"notShared"}, sync_both=True)
+        return f"refused: {self.refused(self.url, 'the link of a share that ended')}"
+
+    def step_new_link(self) -> str:
+        link = self.make_link()
+        if link == self.url:
+            raise LabError("owner: sharing again gave the old link")
+        self.url = link
+        self.step_accept()
+        return self.step_joined()
 
 
 class OwnZoneMacIPhoneScenario:
@@ -3380,10 +3464,11 @@ def run_scenario(lab, args, *, launch: bool, poll: float = 0.25, step_poll: floa
                                       switch_owner=None if owner_mac is not None else switch_owner,
                                       wait_timeout=args.wait, poll=step_poll)
     else:
-        scenario = Scenario(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
-                            push_wait=args.push_wait, reopen=reopen,
-                            # `scenario` runs against the apps already listening.
-                            start_empty=start_empty if launch else None)
+        kind = InviteLinkScenario if selected_scenario == InviteLinkScenario.name else Scenario
+        scenario = kind(devices["owner"], devices["partner"], account, wait_timeout=args.wait, poll=step_poll,
+                        push_wait=args.push_wait, reopen=reopen,
+                        # `scenario` runs against the apps already listening.
+                        start_empty=start_empty if launch else None)
     report = scenario.report
     setup = Step(name="setup", title=SETUP_TITLE)
     report.steps.append(setup)
@@ -3443,7 +3528,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--keep-running", action="store_true", help="leave both apps running afterwards")
         p.add_argument("--scenario",
                        choices=("two-person", OwnZoneMacIPhoneScenario.name, CoupleRitualsScenario.name,
-                                DailyCircleScenario.name, VoiceMemoriesScenario.name, PhoneShareScenario.name),
+                                DailyCircleScenario.name, VoiceMemoriesScenario.name, PhoneShareScenario.name,
+                                InviteLinkScenario.name),
                        default="two-person",
                        help="which lab scenario to run (default: two-person)")
         p.add_argument("--iphone-mailbox", default=None,

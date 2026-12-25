@@ -284,6 +284,7 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
                             "lacks production CloudKit"),
             "push": ({"aps-environment": "development"}, "lacks production push"),
             "weather": ({"com.apple.developer.weatherkit": False}, "lacks WeatherKit"),
+            "one-time-links": ({"com.apple.developer.icloud-extended-share-access": []}, "lacks iCloud extended share access"),
             "journal": ({"com.apple.developer.journal.allow": []}, "lacks Journaling Suggestions"),
             "keychain": ({"keychain-access-groups": []}, "lacks the app keychain group"),
         }
@@ -316,6 +317,7 @@ class ReleaseIOSTestFlightWorkflowTests(unittest.TestCase):
                            "aps-environment": "production", "com.apple.developer.icloud-services": ["CloudKit"],
                            "com.apple.developer.icloud-container-identifiers": ["iCloud." + app],
                            "com.apple.developer.icloud-container-environment": ["Production"],
+                           "com.apple.developer.icloud-extended-share-access": ["InProcessOneTimeLinks"],
                            "com.apple.developer.weatherkit": True, "com.apple.developer.journal.allow": ["suggestions"],
                            "keychain-access-groups": [team + ".*"]}
                     profile = dict(ExpirationDate=datetime.datetime(2099, 1, 1), TeamIdentifier=[team], Platform=["iOS"],

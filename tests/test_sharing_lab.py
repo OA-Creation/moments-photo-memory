@@ -45,6 +45,8 @@ class FakeCloud:
         self.trip_tags = {}   # id -> int change tag
         self.memories = {}    # id -> {"photo", "text", "by"}
         self.invited = None
+        self.one_time = None  # the one-time link handed out
+        self.links = 0
         self.accepted = False
         self.zone = False
         self.now = 0.0        # moved on by the sleeps of a test that asks
@@ -332,6 +334,28 @@ class FakeApp(threading.Thread):
             result = self.status()
             result['url'] = 'https://www.icloud.com/share/fake'
             return result
+        if op in ('plainLink', 'inviteByLink'):
+            with c.lock:
+                c.zone = True
+                if op == 'inviteByLink' and (c.one_time is None or 'new-link-each-time' in self.faults):
+                    c.links += 1
+                    c.one_time = f'https://www.icloud.com/share/one-time-{c.links}'
+            self.shared |= set(args['trips'].split(','))
+            self.phase = 'invited'
+            result = self.status()
+            result['url'] = c.one_time if op == 'inviteByLink' else 'https://www.icloud.com/share/plain'
+            return result
+        if op == 'accept' and self.role == 'owner':
+            if 'joins-own-share' in self.faults:
+                self.phase = 'sharedPartner'
+            return self.status()
+        if op == 'accept' and ('/one-time-' in args['url'] or args['url'].endswith('/plain')):
+            with c.lock:
+                if args['url'] != c.one_time and 'any-link-opens' not in self.faults:
+                    raise RuntimeError('refused: not invited')
+                c.accepted = True
+            self.phase = 'sharedPartner'
+            return self.status()
         if op == 'accept':
             if 'refuse-accept-quoting-the-account' in self.faults:
                 # Apple's errors may quote the address, in any case.
@@ -495,6 +519,8 @@ class FakeApp(threading.Thread):
                 return self.status()
             with c.lock:
                 c.zone, c.invited, c.accepted = False, None, False
+                if 'link-outlives-the-share' not in self.faults:
+                    c.one_time = None
                 c.trips.clear()
                 c.trip_extra.clear()
                 c.trip_tags.clear()
@@ -529,6 +555,9 @@ class FakeApp(threading.Thread):
         if self.sharing_off or self.stalled:
             return
         if self.offline and 'offline-leaks' not in self.faults:
+            return
+        if self.phase == 'sharedPartner' and not c.zone:
+            self.phase = 'notShared'
             return
         held = set(self.held)
         if self.held:
@@ -770,6 +799,39 @@ class ScenarioTests(unittest.TestCase):
         # Every change came by "push": nothing else was reopened.
         self.assertEqual(report.notes, [])
         self.assertEqual(len(self.apps), 4)
+
+    def invite_link_scenario(self, owner, partner):
+        return lab.InviteLinkScenario(owner, partner, 'partner@example.invalid', run_id='test', poll=0.01,
+                                      wait_timeout=2, sleep=lambda _: time.sleep(0.01))
+
+    def test_the_invitation_link_flow_passes(self):
+        report = self.invite_link_scenario(*self.start()).run()
+        self.assertEqual([(s.name, s.detail) for s in report.steps if s.status != 'passed'], [])
+        self.assertEqual(len(report.steps), 11)
+
+    def test_the_invitation_link_flow_catches_faults(self):
+        for faults, step_name, expected in (
+            (((), ('any-link-opens',)), 'plain-link', 'the plain link let her in'),
+            ((('new-link-each-time',), ()), 'one-time-link', 'gave another link'),
+            ((('joins-own-share',), ()), 'own-link', 'opening his own link went from phase invited to sharedPartner'),
+            ((('link-outlives-the-share',), ()), 'removed', 'the link of a share that ended let her in'),
+        ):
+            with self.subTest(step=step_name):
+                for app in self.apps:  # the last case's, on the same mailboxes
+                    app.stopped.set()
+                    app.join(timeout=2)
+                report = self.invite_link_scenario(*self.start(*faults)).run()
+                step = next(s for s in report.steps if s.status == 'failed')
+                self.assertEqual(step.name, step_name)
+                self.assertIn(expected, step.detail)
+
+    def test_a_lost_connection_is_not_taken_for_a_refused_link(self):
+        owner, partner = self.start()
+        self.apps[1].fail_next['accept'] = [self.LOST] * 3
+        report = self.invite_link_scenario(owner, partner).run()
+        step = next(s for s in report.steps if s.name == 'plain-link')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn('Network Failure', step.detail)
 
     # CloudKit's words, as the app answers them (20261206-203604 and -211615).
     LOST = ('<CKError 0x7c2ece0fc0: "Network Failure" (4/NSURLErrorDomain:-1005); "The network connection '

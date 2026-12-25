@@ -361,6 +361,8 @@ jobs:
             || { echo "::error::Provisioning profile does not include App Group group.com.momentsphotomemory.Moments."; exit 1; }
           grep -q "<key>com.apple.developer.weatherkit</key>" "$profile_plist" \
             || { echo "::error::Provisioning profile does not include WeatherKit entitlement."; exit 1; }
+          grep -q "<key>com.apple.developer.icloud-extended-share-access</key>" "$profile_plist" \
+            || { echo "::error::Provisioning profile does not include iCloud extended share access (one-time invitation links)."; exit 1; }
 
           xcode_profiles="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
           legacy_profiles="$HOME/Library/MobileDevice/Provisioning Profiles"

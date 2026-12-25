@@ -322,6 +322,7 @@ jobs:
                           and "Production" in ent.get("com.apple.developer.icloud-container-environment", []),
                           "lacks production CloudKit")
                   require(ent.get("com.apple.developer.weatherkit") is True, "lacks WeatherKit")
+                  require(ent.get("com.apple.developer.icloud-extended-share-access"), "lacks iCloud extended share access")
                   require("suggestions" in ent.get("com.apple.developer.journal.allow", []), "lacks Journaling Suggestions")
                   require({team + ".*", team + "." + app}.intersection(ent.get("keychain-access-groups", [])),
                           "lacks the app keychain group")

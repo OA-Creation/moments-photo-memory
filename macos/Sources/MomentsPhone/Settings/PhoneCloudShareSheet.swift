@@ -3,34 +3,34 @@ import SwiftUI
 import UIKit
 
 /// Prepared CloudKit share invitation handed from `PhoneStatus` to the
-/// Settings › Sharing view. In production `itemProvider` carries the
-/// `NSItemProvider` registered with `registerCKShare` (Q1 A); in demo and UI
-/// tests `isSimulatedForTesting` triggers the test hook without opening the
-/// system share sheet.
+/// Settings › Sharing view. In production `link` is the one-time link that
+/// works from any app, a chat app included; in demo and UI tests
+/// `isSimulatedForTesting` triggers the test hook without opening the system
+/// share sheet.
 struct PhoneShareInvitationPayload: Identifiable {
     let id = UUID()
-    let itemProvider: NSItemProvider?
+    let link: URL?
     let tripIDs: Set<String>
     let isSimulatedForTesting: Bool
 
-    init(itemProvider: NSItemProvider?, tripIDs: Set<String>, isSimulatedForTesting: Bool = false) {
-        self.itemProvider = itemProvider
+    init(link: URL?, tripIDs: Set<String>, isSimulatedForTesting: Bool = false) {
+        self.link = link
         self.tripIDs = tripIDs
         self.isSimulatedForTesting = isSimulatedForTesting
     }
 }
 
 /// Native iOS system share sheet (`UIActivityViewController`) for a prepared
-/// `CKShare` `NSItemProvider` (Q1 A, matching Mac's `NSSharingServicePicker`).
+/// invitation link (Q1 A, matching Mac's `NSSharingServicePicker`).
 struct PhoneCloudShareSheet: UIViewControllerRepresentable {
-    let itemProvider: NSItemProvider
+    let link: URL
     var onComplete: @MainActor (Bool) -> Void = { _ in }
 
     static func makeActivityViewController(
-        itemProvider: NSItemProvider,
+        link: URL,
         onComplete: @escaping @MainActor (Bool) -> Void = { _ in }
     ) -> UIActivityViewController {
-        let controller = UIActivityViewController(activityItems: [itemProvider], applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: [link], applicationActivities: nil)
         controller.completionWithItemsHandler = { _, completed, _, _ in
             Task { @MainActor in onComplete(completed) }
         }
@@ -38,7 +38,7 @@ struct PhoneCloudShareSheet: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        Self.makeActivityViewController(itemProvider: itemProvider, onComplete: onComplete)
+        Self.makeActivityViewController(link: link, onComplete: onComplete)
     }
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}

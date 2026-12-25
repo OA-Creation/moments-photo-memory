@@ -249,17 +249,17 @@ final class PhoneStatus {
     func prepareShareInvitation(tripIDs: Set<String>) async {
         guard !isExiting else { return }
         unsharingTripIDs.subtract(tripIDs)
-        if let onPrepareShareInvitation { await onPrepareShareInvitation(tripIDs) } else { _ = await sharing?.shareForInvitation(tripIDs: tripIDs) }
+        if let onPrepareShareInvitation { await onPrepareShareInvitation(tripIDs) } else { _ = await sharing?.invitationLink(tripIDs: tripIDs) }
     }
     /// Prepares the invitation and keeps what it made on this object, so the
     /// share survives leaving the page mid-save and a second tap cannot start
-    /// a concurrent `shareForInvitation`.
+    /// a concurrent `invitationLink`.
     func startShareInvitation(tripIDs: Set<String>) async {
         guard let payload = await prepareShareInvitationPayload(tripIDs: tripIDs) else { return }
         if payload.isSimulatedForTesting {
             simulatedInvitationTripIDs = payload.tripIDs
             simulatedInvitationCount += 1
-        } else if payload.itemProvider != nil {
+        } else if payload.link != nil {
             pendingInvitation = payload
         }
     }
@@ -271,11 +271,10 @@ final class PhoneStatus {
         if let onPrepareShareInvitationItem { return await onPrepareShareInvitationItem(tripIDs) }
         if fixed != nil {
             await onPrepareShareInvitation?(tripIDs)
-            return PhoneShareInvitationPayload(itemProvider: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
+            return PhoneShareInvitationPayload(link: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
         }
-        guard let sharing, let share = await sharing.shareForInvitation(tripIDs: tripIDs),
-              let provider = sharing.invitationItem(for: share) else { return nil }
-        return PhoneShareInvitationPayload(itemProvider: provider, tripIDs: tripIDs, isSimulatedForTesting: false)
+        guard let sharing, let link = await sharing.invitationLink(tripIDs: tripIDs) else { return nil }
+        return PhoneShareInvitationPayload(link: link, tripIDs: tripIDs, isSimulatedForTesting: false)
     }
     func updateFixedSharing(
         facts: SyncStatusFacts? = nil, role: PhoneSharingManageModel.Role? = nil, partnerJoinedAt: Date?? = nil,
