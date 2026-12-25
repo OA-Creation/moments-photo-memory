@@ -60,6 +60,129 @@ final class PhoneUnfinishedWordsTests: XCTestCase {
         }
     }
 
+    /// A Recent draft written on another device, for a photo whose box may be open here.
+    private func draftArrives(_ text: String, for photoID: String) throws {
+        let cloudID = "cloud-\(UUID().uuidString)"
+        XCTAssertEqual(
+            session.actions.saveRecentLocalPhotoDraft(text, localIdentifier: "local-\(photoID)", cloudIdentifier: cloudID),
+            .savedSyncedDraft(cloudID: cloudID)
+        )
+        let descriptor = FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == photoID })
+        let item: MediaItem = try XCTUnwrap(session.container.mainContext.fetch(descriptor).first)
+        item.photosCloudIdentifier = cloudID
+        try session.container.mainContext.save()
+        XCTAssertEqual(session.actions.reconcilePendingRecentDrafts(), [photoID])
+    }
+
+    /// The half sentence kept as an earlier version waits for the box too.
+    func testARecentDraftThatArrivesMeanwhileDoesNotLetTheWordsGo() throws {
+        pause(with: "Half a sen", on: blank)
+        let own: Memory = try XCTUnwrap(memory(blank))
+        try draftArrives("From the other phone.", for: blank)
+
+        let version: MemoryRevision = try XCTUnwrap(own.revisions.first { $0.reason == "recent-draft-merge" })
+        XCTAssertEqual(version.text, "Half a sen")
+        XCTAssertTrue(isHeld(own))
+        XCTAssertTrue(UnfinishedWords.shared.holds(SyncRecordKey(.memoryRevision, version.id)))
+
+        XCTAssertTrue(session.actions.leaveWriting(for: blank))
+        XCTAssertFalse(UnfinishedWords.shared.holds(SyncRecordKey(.memoryRevision, version.id)))
+        XCTAssertTrue(([own.text] + own.revisions.map(\.text)).contains { $0.contains("From the other phone.") })
+    }
+
+    /// Sent only to Daily after such a draft arrived: no trace of the remark
+    /// stays in the chapter, and the draft and the earlier words do. Also with
+    /// one more pause after it, and after a moment in the background.
+    func testDailyOnlyWordsLeaveWithoutTheDraftThatArrivedMeanwhile() throws {
+        for photoID in [written, blank] {
+            for (index, goesOn) in ["", "pause", "background"].enumerated() {
+                let before: String? = try memory(photoID)?.text
+                let draft = "From the other phone, \(index)."
+                pause(with: "Only for a circle", on: photoID)
+                if goesOn == "background" {
+                    session.actions.flushAllDrafts()
+                    pause(with: "Only for a circle, still", on: photoID)
+                }
+                try draftArrives(draft, for: photoID)
+                if goesOn == "pause" { pause(with: "Only for a circle, really", on: photoID) }
+                session.actions.discardWritingForDailyQuickSend(for: photoID)
+
+                let own: Memory = try XCTUnwrap(memory(photoID))
+                XCTAssertEqual(own.text, before.map { $0 + "\n\n" + draft } ?? draft, "\(photoID) \(goesOn)")
+                XCTAssertFalse(own.revisions.contains { $0.text.contains("Only for a circle") }, "\(photoID) \(goesOn)")
+                XCTAssertFalse(isHeld(own))
+            }
+        }
+    }
+
+    /// After such a draft arrived the box is left empty, or as it was found:
+    /// what was typed is gone everywhere, and the unseen draft stays.
+    func testADraftThatArrivedOutlivesABoxLeftEmptyOrAsItWas() throws {
+        var number = 0
+        for photoID in [written, blank] {
+            for inBackground in [false, true] {
+                for pausesAtTheEnd in [false, true] {
+                    for isEmptied in [true, false] {
+                        number += 1
+                        let before: String? = try memory(photoID)?.text
+                        let draft = "From the other phone, number \(number)."
+                        pause(with: "Second thoughts", on: photoID)
+                        if inBackground {
+                            session.actions.flushAllDrafts()
+                            pause(with: "Second thoughts, still", on: photoID)
+                        }
+                        try draftArrives(draft, for: photoID)
+                        let last: String = isEmptied ? "" : before ?? ""
+                        session.actions.updateDraft(last, for: photoID)
+                        if pausesAtTheEnd { XCTAssertTrue(session.actions.saveDraft(for: photoID)) }
+                        XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+
+                        let own: Memory = try XCTUnwrap(memory(photoID))
+                        let what = "\(photoID) \(inBackground) \(pausesAtTheEnd) \(isEmptied)"
+                        XCTAssertEqual(own.text, before.map { $0 + "\n\n" + draft } ?? draft, what)
+                        XCTAssertFalse(own.revisions.contains { $0.text.contains("Second thoughts") }, what)
+                        XCTAssertFalse(isHeld(own))
+                    }
+                }
+            }
+        }
+    }
+
+    /// The open box said the draft's words already: sent only to Daily, the
+    /// box's words go and the draft stays.
+    func testADraftTheBoxHadAlreadyStaysWhenItsWordsAreTakenBack() throws {
+        for photoID in [written, blank] {
+            for (draft, typed) in [("Sunset", "Sunset"), ("Harbour", "Harbour at night")] {
+                let before: String? = try memory(photoID)?.text
+                pause(with: typed, on: photoID)
+                try draftArrives(draft, for: photoID)
+                session.actions.discardWritingForDailyQuickSend(for: photoID)
+                XCTAssertEqual(try memory(photoID)?.text, before.map { $0 + "\n\n" + draft } ?? draft)
+            }
+        }
+    }
+
+    /// The same draft, then the box's words are rewritten and the box is left:
+    /// an earlier version still has the draft's words.
+    func testADraftTheBoxHadAlreadyOutlivesARewrite() throws {
+        for photoID in [written, blank] {
+            for inBackground in [false, true] {
+                let draft = "Harbour \(inBackground)"
+                pause(with: draft + " at night", on: photoID)
+                if inBackground { session.actions.flushAllDrafts() }
+                try draftArrives(draft, for: photoID)
+                pause(with: "Dinner", on: photoID)
+                session.actions.updateDraft("Dinner, \(inBackground)", for: photoID)
+                XCTAssertTrue(session.actions.leaveWriting(for: photoID))
+
+                let own: Memory = try XCTUnwrap(memory(photoID))
+                XCTAssertEqual(own.text, "Dinner, \(inBackground)")
+                XCTAssertEqual(own.revisions.filter { $0.text.contains(draft) }.count, 1)
+                XCTAssertFalse(own.revisions.contains { $0.text == "Dinner" })
+            }
+        }
+    }
+
     /// Typed and taken back again: nothing is saved on leaving, but the
     /// pause before it still waits for that.
     func testLeavingWithoutAChangeLetsGoToo() throws {

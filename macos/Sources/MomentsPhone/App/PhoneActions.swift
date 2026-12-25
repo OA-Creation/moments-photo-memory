@@ -439,6 +439,54 @@ final class PhoneActions {
         }
     }
 
+    /// `text` with a Recent draft from elsewhere below it, unless it has it.
+    private static func joining(_ draft: String, to text: String) -> String {
+        let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return draft }
+        return trimmed.contains(draft) ? text : "\(trimmed)\n\n\(draft)"
+    }
+
+    /// A Recent draft from elsewhere joined `memory`, which said `old`. If
+    /// those were words of an open box, the box knows both that and the version
+    /// kept of them: undoing its autosaves takes its own words out of the
+    /// memory and out of the versions, and leaves the draft.
+    private func noteJoined(_ draft: String, to memory: Memory, over old: String, keeping versionID: String?, photoID: String) {
+        guard var session = writingSessions[photoID] else { return }
+        var stretches: [Autosaves] = session.letGo + [session.unsent]
+        var current: String = old
+        var keeper: Int?
+        for index in stretches.indices.reversed() where !stretches[index].written.isEmpty {
+            guard let mine = stretches[index].written[memory.id], mine.text == current else { break }
+            let before = LibraryMemorySnapshot(
+                id: memory.id,
+                text: Self.joining(draft, to: mine.before?.text ?? ""),
+                updatedAt: mine.before?.updatedAt ?? memory.updatedAt,
+                revision: (mine.before?.revision ?? 0) + 1,
+                author: memory.author,
+                authorAccountID: memory.authorAccountID
+            )
+            stretches[index].written[memory.id] = (Self.joining(draft, to: mine.text), before)
+            keeper = keeper ?? index
+            guard let earlier = mine.before?.text else { break }
+            current = earlier
+        }
+        guard let keeper else { return }
+        if let versionID {
+            stretches[keeper].revisionIDs.append(versionID)
+            UnfinishedWords.shared.willKeep(SyncRecordKey(.memoryRevision, versionID), of: SyncRecordKey(.memory, memory.id))
+        }
+        session.unsent = stretches.removeLast()
+        session.letGo = stretches
+        // The person has not seen the draft: a box left empty, or as it was
+        // found, must not take it along.
+        session.wroteOverUnseenWords = true
+        session.wasJoinedByDraft = true
+        // The box had the draft's words already, and now only the box has
+        // them: writing over them keeps one more version.
+        if memory.text == old { session.keptPreviousText = false }
+        writingSessions[photoID] = session
+    }
+
     private struct WritingSession {
         /// The memory's snapshot before this sitting started; never overwritten
         /// by intermediate autosaves so daily quick-send can roll back cleanly.
@@ -452,6 +500,8 @@ final class PhoneActions {
         var letGo: [Autosaves] = []
         /// An autosave wrote over words from elsewhere that the draft hid.
         var wroteOverUnseenWords = false
+        /// A Recent draft from elsewhere joined words this sitting had saved.
+        var wasJoinedByDraft = false
         /// The memory's words when this sitting began, so `PhotoNoteService`
         /// receives only the newly added words when the person finishes.
         var textAtStart: String
@@ -1211,7 +1261,8 @@ final class PhoneActions {
         }
         let before: String = session.textAtStart
         let text: String = memoryDrafts[photoID] ?? before
-        if session.wroteOverUnseenWords, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if session.wroteOverUnseenWords, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || session.wasJoinedByDraft && !WritingLeaveOutcome.resolve(from: before, to: text).shouldSave {
             // The person never saw those words, so an emptied box gives them
             // back instead of deleting them.
             guard takeBack(session.letGo + [session.unsent], from: photoID) else { return false }
@@ -2472,6 +2523,7 @@ final class PhoneActions {
             if let existing = item.ownMemory {
                 let existingTrimmed: String = existing.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if existingTrimmed.isEmpty {
+                    noteJoined(draftText, to: existing, over: existing.text, keeping: nil, photoID: item.id)
                     existing.text = draftText
                     existing.updatedAt = .now
                     existing.updatedBy = MomentsAccount.localID
@@ -2487,12 +2539,17 @@ final class PhoneActions {
                         memory: existing
                     )
                     context.insert(revision)
-                    existing.text = "\(existingTrimmed)\n\n\(draftText)"
+                    let old: String = existing.text
+                    existing.text = Self.joining(draftText, to: old)
+                    noteJoined(draftText, to: existing, over: old, keeping: revision.id, photoID: item.id)
                     existing.updatedAt = .now
                     existing.updatedBy = MomentsAccount.localID
                     existing.revision += 1
                     savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
                     savedKeys.insert(SyncRecordKey(.memory, existing.id))
+                } else {
+                    // In there already, perhaps only by the open box's words.
+                    noteJoined(draftText, to: existing, over: existing.text, keeping: nil, photoID: item.id)
                 }
             } else {
                 let created = Memory(
