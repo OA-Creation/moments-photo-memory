@@ -45,35 +45,42 @@ struct SharePeopleButton: View {
                 }
             )
         }
-        .modifier(SharePeopleUnshareQuestion(sharing: sharing, tripID: tripID, tripName: tripName, person: $losing))
+        .modifier(SharePeopleUnshareQuestion(sharing: sharing, tripID: tripID, tripName: tripName, person: $losing) { (question: PeopleSharingSteps.Step) -> Void in
+            // The picker says why it was not done.
+            Task { if await !steps.run(question, with: sharing) { isPicking = true } }
+        })
     }
 
     /// `personID` is the 人物 whose row was pressed, nil for somebody else.
     private func sendLink(_ personID: String?) {
-        handOut { await steps.run(.link(tripIDs: [tripID], localPersonID: personID), with: sharing) }
+        handOut(.link(tripIDs: [tripID], localPersonID: personID))
     }
 
     private func tryAgain() {
-        handOut { await steps.tryAgain(with: sharing) }
+        guard let failed = steps.failed else { return }
+        handOut(failed)
     }
 
-    /// Opens the system's sharing panel with the link that `make` gets.
-    private func handOut(_ make: @escaping () async -> Void) {
-        let before: Set<SharedPerson.ID> = Set(sharing.people.map { (person: SharedPerson) -> SharedPerson.ID in person.id })
+    /// Runs a step, and opens the system's sharing panel with the link it got.
+    private func handOut(_ step: PeopleSharingSteps.Step) {
         Task {
-            await make()
-            guard let link = steps.link else { return }
+            let isDone: Bool = await steps.run(step, with: sharing)
+            guard let link = steps.link else {
+                if isDone { isPicking = false }
+                return
+            }
             if pickerAnchor.view?.window != nil {
                 SharePeopleLinkPanel.show(from: pickerAnchor.view, steps: steps)
             } else if buttonAnchor.view?.window != nil {
                 SharePeopleLinkPanel.show(from: buttonAnchor.view, steps: steps)
             } else {
                 // The chapter was left meanwhile. A panel over another chapter
-                // would look like that one's link, so this one is taken back:
-                // nobody has it. One handed out before stays. If iCloud
-                // refuses, it waits in Settings, where it can be withdrawn.
+                // would look like that one's link. A link for a face is handed
+                // out again when its row is pressed again, perhaps already;
+                // one for somebody else would be lost, so it is taken back. If
+                // iCloud refuses, it waits in Settings to be withdrawn there.
                 steps.link = nil
-                if !before.contains(link.person) { try? await sharing.withdraw(link.person) }
+                if case .link(tripIDs: _, localPersonID: nil) = step { try? await sharing.withdraw(link.person) }
             }
         }
     }
@@ -94,6 +101,7 @@ struct SharePeopleUnshareQuestion: ViewModifier {
     let tripID: String
     let tripName: String
     @Binding var person: SharedPerson?
+    let takeBack: (PeopleSharingSteps.Step) -> Void
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
 
     func body(content: Content) -> some View {
@@ -108,9 +116,7 @@ struct SharePeopleUnshareQuestion: ViewModifier {
             question?.title ?? "", isPresented: isAsking, titleVisibility: .visible, presenting: person
         ) { (person: SharedPerson) in
             Button(question?.confirm ?? "", role: .destructive) {
-                // It throws only when they left or were stopped meanwhile, and
-                // the list shows that already.
-                try? sharing.setTrip(tripID, shared: false, with: person.id)
+                takeBack(.chapters([tripID], shared: false, with: [person.id]))
             }
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: { (_: SharedPerson) in
@@ -207,9 +213,11 @@ struct SharePeoplePicker: View {
         return Button {
             if sees {
                 takeBack(person)
-            } else if ticked.remove(person.id) == nil {
-                ticked.insert(person.id)
+                return
             }
+            // "Try Again" would still mean those who were ticked before.
+            steps.forgetProblem()
+            if ticked.remove(person.id) == nil { ticked.insert(person.id) }
         } label: {
             SharePeopleRow(name: name, detail: sees ? String(localized: "Can see it", table: "Sharing") : PeopleSharingText.line(for: person, showsSync: false)) {
                 SharePeopleFace(name: name)
@@ -275,16 +283,11 @@ struct SharePeoplePicker: View {
     }
 
     private func share(with chosen: [SharedPerson]) {
-        // Someone who left meanwhile is skipped: the list shows it, and the
-        // picker stays open with the rest done.
-        var missed = false
-        for person in chosen {
-            do {
-                try sharing.setTrip(tripID, shared: true, with: person.id)
-                ticked.remove(person.id)
-            } catch { missed = true }
+        let ids: Set<SharedPerson.ID> = Set(chosen.map { (person: SharedPerson) -> SharedPerson.ID in person.id })
+        Task {
+            // Not done for everybody: the picker stays, with the rest done.
+            if await steps.run(.chapters([tripID], shared: true, with: ids), with: sharing) { close() }
         }
-        if !missed { close() }
     }
 
     /// The named people in the chapter's photos who can be sent a link.

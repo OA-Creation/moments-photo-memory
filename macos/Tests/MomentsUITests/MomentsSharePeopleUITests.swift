@@ -95,6 +95,9 @@ final class MomentsSharePeopleUITests: XCTestCase {
 
         let withdraw = element(app, "sharing.people.guest.waiting.withdraw")
         withdraw.click()
+        let confirm = question(app).buttons["撤回邀请"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: timeout), "Withdrawing did not ask first")
+        confirm.click()
         XCTAssertTrue(gone(withdraw), "The withdrawn link is still listed")
 
         second.click()

@@ -44,6 +44,7 @@ private struct SharePeopleSettingsRow: View {
     let trips: [Trip]
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @State private var isOpen = false
+    @State private var isWithdrawing = false
     @State private var steps = PeopleSharingSteps()
     @State private var anchor = SharingPickerAnchor.Holder()
 
@@ -55,7 +56,7 @@ private struct SharePeopleSettingsRow: View {
                 SharePeopleRow(name: String(localized: "Waiting for the link to be opened", table: "Sharing"), detail: chapterNames) {
                     SharePeopleFace(name: "?")
                 } trailing: {
-                    link(String(localized: "Withdraw", table: "Sharing"), "withdraw") { await steps.run(.withdraw(person.id), with: sharing) }
+                    link(String(localized: "Withdraw", table: "Sharing"), "withdraw") { isWithdrawing = true }
                 }
             case .left:
                 SharePeopleRow(name: name, detail: PeopleSharingText.line(for: person)) {
@@ -85,10 +86,20 @@ private struct SharePeopleSettingsRow: View {
             SharePeopleProblemLine(steps: steps)
         }
         .background(SharingPickerAnchor(holder: anchor))
+        .confirmationDialog(withdrawal.title, isPresented: $isWithdrawing, titleVisibility: .visible) {
+            Button(withdrawal.confirm, role: .destructive) {
+                Task { await steps.run(.withdraw(person.id), with: sharing) }
+            }
+            Button(String(localized: "Cancel"), role: .cancel) {}
+        } message: {
+            Text(withdrawal.message)
+        }
         .sheet(isPresented: $isOpen) {
             SharePeoplePersonSheet(sharing: sharing, person: person, ownTrips: ownTrips, trips: trips)
         }
     }
+
+    private var withdrawal: PeopleSharingText.Question { PeopleSharingText.withdrawQuestion(line: chapterNames) }
 
     private var chapterNames: String {
         let names: [String] = trips.filter { (trip: Trip) -> Bool in person.tripIDs.contains(trip.id) }.map(\.effectiveName)
@@ -161,11 +172,12 @@ struct SharePeoplePersonSheet: View {
         .interactiveDismissDisabled(steps.isBusy)
         .sheet(isPresented: $isAdding) {
             SharePeopleChaptersSheet(trips: ownTrips.filter { !person.tripIDs.contains($0.id) }, button: String(localized: "Share"), steps: steps) { (chosen: Set<String>) in
-                for tripID in chosen { try? sharing.setTrip(tripID, shared: true, with: person.id) }
-                isAdding = false
+                if await steps.run(.chapters(chosen, shared: true, with: [person.id]), with: sharing) { isAdding = false }
             }
         }
-        .modifier(SharePeopleUnshareQuestion(sharing: sharing, tripID: losing?.id ?? "", tripName: losing?.effectiveName ?? "", person: losingPerson))
+        .modifier(SharePeopleUnshareQuestion(sharing: sharing, tripID: losing?.id ?? "", tripName: losing?.effectiveName ?? "", person: losingPerson) { (step: PeopleSharingSteps.Step) -> Void in
+            Task { await steps.run(step, with: sharing) }
+        })
         .confirmationDialog(stop.title, isPresented: $isAskingToStop, titleVisibility: .visible) {
             Button(stop.confirm, role: .destructive) {
                 finish(.stop(person.id))
