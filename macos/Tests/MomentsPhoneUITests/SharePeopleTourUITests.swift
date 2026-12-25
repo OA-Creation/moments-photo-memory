@@ -7,9 +7,11 @@ final class SharePeopleTourUITests: PhoneTourCase {
         begin("13", "选人共享", more: arguments("people"))
         openPicker(chapter: 2)
         find("sharePeople.person.first")?.tap()
+        reach("sharePeople.share")
         shot("01", "共享给谁", when: "sharePeople.share", else: "勾上一个人后没有共享按钮")
         relaunch(more: arguments("empty"))
         openPicker(chapter: 2)
+        reach("sharePeople.link.demo-person-sam")
         shot("02", "共享给谁 · 还没有人加入", when: "sharePeople.link.demo-person-sam", else: "没打开选人页")
         relaunch(more: arguments("invitation"))
         shot("04", "加入共享", when: "sharePeople.join", else: "没弹出加入的卡片")
@@ -26,10 +28,12 @@ final class SharePeopleTourUITests: PhoneTourCase {
         shot("09", "取消一个篇章")
         relaunch(more: arguments("offline"))
         openPicker(chapter: 2)
-        find("sharePeople.link.demo-person-sam")?.tap()
+        reach("sharePeople.link.demo-person-sam")?.tap()
+        reach("sharePeople.tryAgain")
         shot("11", "发链接 · 没联网", when: "sharePeople.tryAgain", else: "没有写没联网")
         relaunch(more: arguments("left"))
         openSettings()
+        reach("sharePeople.newLink.guest.mum")
         shot("12", "对方自己退出了", when: "sharePeople.newLink.guest.mum", else: "没有重新发链接")
         finish()
     }
@@ -37,6 +41,18 @@ final class SharePeopleTourUITests: PhoneTourCase {
     private func arguments(_ mode: String) -> [String] {
         ["-MomentsPhonePeopleSharingDemo", mode, "-MomentsPhoneSharingDemo", "ownerSharing", "-MomentsPhoneUITestPersonBindings",
          "-moments.people.partnerName", "小鹿"]
+    }
+
+    /// At the largest text size the end of a list lies below the screen, and
+    /// a row there does not exist yet.
+    @discardableResult
+    private func reach(_ identifier: String) -> XCUIElement? {
+        var element: XCUIElement? = find(identifier, timeout: 5)
+        for _ in 0..<6 where element?.isHittable != true {
+            app.swipeUp(velocity: .slow)
+            element = find(identifier, timeout: 1)
+        }
+        return element
     }
 
     private func openSettings() {

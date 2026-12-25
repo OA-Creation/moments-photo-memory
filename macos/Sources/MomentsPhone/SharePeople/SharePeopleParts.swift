@@ -9,10 +9,11 @@ extension EnvironmentValues {
 
 /// One row on the pages for sharing with chosen people: a face or a small
 /// photo, a name, a grey line, and what can be done on the right. At the
-/// largest text sizes what can be done goes under the name.
+/// largest text sizes words on the right go under the name; an icon stays.
 struct SharePeopleRow<Leading: View, Trailing: View>: View {
     let title: String
     let line: String?
+    var endsWithIcon = false
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -24,7 +25,7 @@ struct SharePeopleRow<Leading: View, Trailing: View>: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         Group {
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize.isAccessibilitySize && !endsWithIcon {
                 VStack(alignment: .leading, spacing: 8) { HStack(spacing: 12) { leading; words }; trailing }
             } else {
                 HStack(spacing: 12) { leading; words; Spacer(minLength: 8); trailing }
@@ -75,7 +76,8 @@ struct SharePeopleRowButton: View {
             WaitingIndicator()
         } else {
             Button(action: action) {
-                Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Paper.accent)
+                // German has a space before the dots: they must not wrap alone.
+                Text(title.replacingOccurrences(of: " …", with: "\u{00A0}…")).font(.subheadline.weight(.medium)).foregroundStyle(Paper.accent)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: PhoneMetrics.control)
                     .contentShape(Rectangle())

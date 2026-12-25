@@ -117,7 +117,8 @@ struct ShareWithSheet: View {
         return Button { toggle(person) } label: {
             SharePeopleRow(
                 title: name(person),
-                line: seesIt ? String(localized: "Can see it", table: "Sharing") : PeopleSharingText.line(for: shelf.shown(person), showsSync: false)
+                line: seesIt ? String(localized: "Can see it", table: "Sharing") : PeopleSharingText.line(for: shelf.shown(person), showsSync: false),
+                endsWithIcon: true
             ) {
                 SharePeopleFace(person: person)
             } trailing: {

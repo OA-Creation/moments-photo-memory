@@ -95,7 +95,7 @@ struct SharePeoplePage: View {
             }
         case .joined, .closing:
             Button { onOpen(person.id) } label: {
-                SharePeopleRow(title: name, line: PeopleSharingText.line(for: person)) {
+                SharePeopleRow(title: name, line: PeopleSharingText.line(for: person), endsWithIcon: true) {
                     SharePeopleFace(person: person)
                 } trailing: {
                     Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Paper.muted).accessibilityHidden(true)
