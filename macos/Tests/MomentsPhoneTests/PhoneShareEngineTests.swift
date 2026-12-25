@@ -1301,6 +1301,15 @@ final class PhoneShareEngineTests: XCTestCase {
     // MARK: 10. MF-3: phoneShareTrips releases heldBackKeys after Mac unshare while keeping other holds
 
     func testPhoneShareTripsReleasesHeldBackKeysAfterMacUnshareWhileKeepingOtherHolds() async throws {
+        try await shareAgainAfterMacUnshare(finishFetch: true)
+    }
+
+    /// The same when the fetch that brought the deletions has not ended.
+    func testPhoneShareTripsReleasesWhatAnUnfinishedFetchDropped() async throws {
+        try await shareAgainAfterMacUnshare(finishFetch: false)
+    }
+
+    private func shareAgainAfterMacUnshare(finishFetch: Bool) async throws {
         let accounts = SyncAccountMap(currentAccountID: ownerAccount, partnerAccountID: partnerAccount)
         let container = try makeInMemoryContainer()
         let previews = SharedPreviewFiles(folder: tempDir("mf3-previews"))
@@ -1347,7 +1356,7 @@ final class PhoneShareEngineTests: XCTestCase {
 
         // Mac unshares both t1 and t2: iPhone fetches deletions from .shared while .own holds them -> heldBackKeys populated.
         let sharedDeletions: [(id: CKRecord.ID, type: CKRecord.RecordType)] = sharedSeed.saves.map { ($0.recordID, $0.recordType) }
-        await engine.testApplyFetched(modifications: [], deletions: sharedDeletions)
+        await engine.testApplyFetched(modifications: [], deletions: sharedDeletions, finishFetch: finishFetch)
         XCTAssertEqual(Set(try ctx.fetch(FetchDescriptor<Trip>()).map(\.id)), ["t1", "t2"], "Cross-zone hold must preserve both trips locally")
 
         // Owner explicitly re-shares ONLY t1 from iPhone -> must release t1's holds and queue Trip/t1 + MediaItem/m1.

@@ -514,6 +514,37 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         await second.stop()
     }
 
+    /// Another device stopped sharing the trip; its "no longer shared" is not
+    /// here yet. This one read some of the deletions and quit: it sends none
+    /// of it back, and nothing leaves the library or the own zone.
+    func testATripReadAsGoneBeforeAQuitIsNotSentBack() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let first = try await settledEngine(fake)
+        let there = fake.records(in: sharedZone).filter { ["Trip", "MediaItem", "Memory"].contains($0.recordType) }
+        XCTAssertEqual(there.count, 3)
+        for record in there { fake.removeSeededRecord(record.recordID) }
+        let part = there.filter { $0.recordType != "Memory" }.map { (id: $0.recordID, type: $0.recordType) }
+        let durable = await first.testApplyFetched(modifications: [], deletions: part, finishFetch: false)
+        XCTAssertTrue(durable)
+        await first.stop()
+
+        let second = try await makeEngine(fake)
+        try write("written since", at: 60)
+        for _ in 0..<4 { await pass(second) }
+        let back = fake.records(in: sharedZone).map(\.recordType).filter { ["Trip", "MediaItem", "Memory"].contains($0) }
+        XCTAssertEqual(back, [])
+        let own = Set(fake.records(in: ownZone).map(\.recordType))
+        XCTAssertTrue(own.isSuperset(of: ["OwnTrip", "OwnMediaItem", "OwnMemory"]))
+        XCTAssertEqual(memory.text, "written since")
+
+        // Shared again by hand: all of it goes out, with the newer words.
+        _ = await second.reconcile(sharingScope: .selectedTrips([]), localChanges: saved)
+        saved = SyncLocalChanges()
+        for _ in 0..<4 { await pass(second) }
+        XCTAssertEqual(sharedWords(fake), ["written since"])
+        await second.stop()
+    }
+
     /// On the invited person's devices each zone has an engine of its own.
     /// The own zone's engine reads because the shared zone waits, and only
     /// then do the words go; when it cannot be read, a next pass is asked for.

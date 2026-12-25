@@ -1600,6 +1600,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 ownerSelection?(sharedRecords, keys)
                 sync.ownerScopeIsCurrent = ownerScopeIsCurrent
                 sync.releaseHolds(outside: keys)
+                try sync.holdWhatRestsOnDroppedTrips(in: keys) { scope in
+                    try sharedKeys(for: sharedSlot, sharingScope: scope, records: sharedRecords)
+                }
                 if isScaleEnabled {
                     store.reconcileSharedSnapshot(keys, records: sharedRecords, scope: sharingScope,
                                                   coordinator: sync)
@@ -1820,7 +1823,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
             let targetTrips = tripIDs.intersection(writer.rule.libraryWritePolicy.ownerSharedTripIDs)
-            if !targetTrips.isEmpty, !sharedSlot.coordinator.heldBackKeys.isEmpty {
+            if !targetTrips.isEmpty, !sharedSlot.coordinator.droppedKeys.isEmpty {
                 let eligible = records.filter {
                     if $0.type == .mediaItem { return $0.fields["deletedAt"] == nil && accounts.role(of: $0.fields["ownerAccountID"]?.stringValue) == .me }
                     if $0.type == .previewAsset { if case .asset(let ref)? = $0.fields["preview"] { return ref.byteCount > 0 }; return false }
@@ -1831,7 +1834,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     scope: .selectedTrips(targetTrips), records: eligible, sharedDailyMomentIDs: [],
                     coupleRitualsEnabled: isCoupleRitualsEnabled, voiceMemoriesEnabled: isVoiceMemoriesEnabled
                 ).filter { $0.type != .milestoneDate && $0.type != .wishlistPlace && !($0.type == .timeCapsule && byKey[$0]?.fields["mediaID"] == nil) }
-                sharedSlot.coordinator.releaseHolds(outside: sharedSlot.coordinator.heldBackKeys.subtracting(subgraph))
+                sharedSlot.coordinator.releaseHolds(outside: sharedSlot.coordinator.droppedKeys.subtracting(subgraph))
             }
             var queued = Set<SyncRecordKey>()
             store.withApplyCircleID(dailyCircleID(for: sharedSlot)) { queued = writer.shareTrips(tripIDs, localRecords: records) }
