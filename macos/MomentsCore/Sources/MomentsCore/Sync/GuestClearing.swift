@@ -138,6 +138,12 @@ public struct EndedHostZone: Sendable {
     public func photosWithoutRow(_ remaining: Set<String>) -> Set<String> { ids(.mediaItem, without: remaining) }
     public func voicesWithoutRow(_ remaining: Set<String>) -> Set<String> { ids(.voiceMemory, without: remaining) }
 
+    /// Photos another zone has a picture of, also of one whose photo did not
+    /// come yet: it would not bring that picture again.
+    public var photosPicturedElsewhere: Set<String> {
+        Set(heldElsewhere.filter { $0.type == .previewAsset }.map { GuestZoneView.photo(ofPreview: $0.id) })
+    }
+
     private func ids(_ type: SyncRecordType, without remaining: Set<String>) -> Set<String> {
         Set(keys.filter { $0.type == type && !heldElsewhere.contains($0) }.map(\.id)).subtracting(remaining)
     }

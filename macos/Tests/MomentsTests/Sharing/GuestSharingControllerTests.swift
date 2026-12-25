@@ -946,9 +946,11 @@ final class GuestSharingControllerTests: XCTestCase {
             let id = GuestZone.newID(), other = GuestZone.newID()
             let common = SharedPreviewFiles(folder: folder.appending(path: "previews"))
             let ended = ZonePictures(zoneID: id, in: common), neighbour = ZonePictures(zoneID: other, in: common)
+            let ownClosed = ZonePictures(zoneID: GuestZone.newID(), in: common)
             let waiting = SharedPreviewFiles(folder: common.madeFolder.appending(path: other))
-            for files in [ended.shown, neighbour.shown] { try write("photo", to: files) }
+            for files in [ended.shown, neighbour.shown, ownClosed.shown] { try write("photo", to: files) }
             try write("aside", to: ended.aside)
+            try write("guest's", to: ownClosed.shown)
             for files in [common, waiting] { try write("mine", to: files) }
 
             let context = ModelContext(container)
@@ -959,6 +961,13 @@ final class GuestSharingControllerTests: XCTestCase {
                 context.insert(item)
             }
             try context.save()
+            let thumbnails = folder.appending(path: "thumbnails")
+            try FileManager.default.createDirectory(at: thumbnails, withIntermediateDirectories: true)
+            func thumbnail(_ id: String) -> URL { thumbnails.appending(path: id + "-8x8.jpg") }
+            let drawn: [URL] = ["photo", "aside", "forgotten"].map { thumbnail(ZonePictures.thumbnailID($0)) }
+            for url in drawn + [thumbnail("mine")] { try Data([1]).write(to: url) }
+            // After the photos are saved: a new row drops what was drawn before it.
+            let cache = ThumbnailCache(directory: thumbnails, photos: nil)
             func state(_ id: String) throws -> SyncStateStore {
                 try SyncStateStore(folder: GuestZone.engineFolder(accountFolder: account, id: id, owned: false))
             }
@@ -966,6 +975,9 @@ final class GuestSharingControllerTests: XCTestCase {
                 let state = try state(zone)
                 for photo in zone == other ? ["photo", "near"] : ["photo", "aside"] {
                     state.setBase(SyncRecord(type: .mediaItem, id: photo), recordName: "MediaItem-\(photo)", systemFields: nil)
+                }
+                if zone == other {
+                    state.setBase(SyncRecord(type: .previewAsset, id: "preview:photo"), recordName: "PreviewAsset-photo", systemFields: nil)
                 }
                 try state.flushBases()
             }
@@ -980,7 +992,7 @@ final class GuestSharingControllerTests: XCTestCase {
             })
             func remove(_ zone: EndedHostZone) throws -> Set<SyncRecordKey> {
                 XCTAssertEqual(zone.id, id)
-                return try zone.remove(from: container, previews: common, voiceAudioRoot: nil, removeThumbnails: false)
+                return try zone.remove(from: container, previews: common, voiceAudioRoot: nil, thumbnailCache: cache)
             }
             if isLeft {
                 cloud.problem = .offline
@@ -994,6 +1006,8 @@ final class GuestSharingControllerTests: XCTestCase {
             XCTAssertFalse(sharing.clearEnded(remove: remove), "The neighbour holds the photo")
             XCTAssertTrue(isThere("photo", in: ended.shown))
             XCTAssertFalse(isThere("aside", in: ended.aside), "Nobody else holds this one, so it does not wait")
+            XCTAssertTrue(isThere("photo", in: ownClosed.shown))
+            XCTAssertEqual(drawn.map { FileManager.default.fileExists(atPath: $0.path) }, [true, false, true])
             let beside = try state(other)
             beside.removeBase(SyncRecordKey(.mediaItem, "photo"))
             try beside.flushBases()
@@ -1005,7 +1019,11 @@ final class GuestSharingControllerTests: XCTestCase {
             })
             XCTAssertTrue(sharing.clearEnded(remove: remove))
             XCTAssertFalse(FileManager.default.fileExists(atPath: ended.shown.folder.path))
-            XCTAssertTrue(isThere("photo", in: neighbour.shown))
+            XCTAssertTrue(isThere("photo", in: neighbour.shown), "That zone still has a picture of it, and would not bring it again")
+            XCTAssertFalse(isThere("photo", in: ownClosed.shown), "The photo is gone, so nothing needs it")
+            XCTAssertTrue(isThere("guest's", in: ownClosed.shown))
+            XCTAssertEqual(drawn.map { FileManager.default.fileExists(atPath: $0.path) }, [false, false, false])
+            XCTAssertTrue(FileManager.default.fileExists(atPath: thumbnail("mine").path))
             XCTAssertTrue(isThere("mine", in: common))
             XCTAssertTrue(isThere("mine", in: waiting))
         }

@@ -1322,6 +1322,21 @@ final class ThumbnailCache {
         }
     }
 
+    /// Drops every thumbnail made from a picture of one more person's zone
+    /// (``ZonePictures/thumbnailID(_:)``), whether or not anybody still knows
+    /// its photo. Those still needed are made anew.
+    func removeZonePictureFiles() {
+        var ids = bestVariantByID.withLock { map in Set(map.keys.filter { $0.hasPrefix(ZonePictures.thumbnailPrefix) }) }
+        if let directory, let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) {
+            for name in names where name.hasPrefix(ZonePictures.thumbnailPrefix) {
+                // As a file name, which is the same for the file it names.
+                if let dash = name.lastIndex(of: "-") { ids.insert(String(name[..<dash])) }
+                Self.registerSizeSuffix(fromFileName: name, in: directory)
+            }
+        }
+        removeFiles(for: ids)
+    }
+
     /// Evicts stale disk thumbnails and bumps editions when a shared or own
     /// preview file is written or upgraded so every mounted tile reloads sharp pixels.
     func invalidatePreviews(for mediaIDs: Set<String>) async {

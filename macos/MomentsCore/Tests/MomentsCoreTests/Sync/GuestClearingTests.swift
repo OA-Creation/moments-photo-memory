@@ -131,6 +131,13 @@ final class GuestClearingTests: XCTestCase {
         XCTAssertEqual(left.records, [only.key], "A memory's versions go with it, so it stays for one that is held")
     }
 
+    func testAPictureAnotherZoneHasIsKnownWithoutItsPhoto() async {
+        let picture = row(.previewAsset, "preview:p", ["mediaID": "p"])
+        let ended = zone([picture], keys: [photo("p", trip: "t", by: "_host"), photo("q", trip: "t", by: "_host")])
+        XCTAssertEqual(ended.photosWithoutRow([]), ["p", "q"])
+        XCTAssertEqual(ended.photosPicturedElsewhere, ["p"])
+    }
+
     func testAfterAResetTheChaptersTell() async {
         let rows = [F.trip("t"), photo("p", trip: "t", by: "_host"), F.trip("own"), photo("q", trip: "own", by: "_host")]
         XCTAssertEqual(zone(keys: [], trips: ["t"]).leaving(rows, originals: []).records, [SyncRecordKey(.trip, "t"), SyncRecordKey(.mediaItem, "p")])
