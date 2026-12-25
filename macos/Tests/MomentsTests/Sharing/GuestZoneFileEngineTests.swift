@@ -282,6 +282,24 @@ final class GuestZoneFileEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// The partner's picture of the same file is not the guest's to take
+    /// along: it waits for the partner's photo.
+    func testThePartnersPictureOfTheSameFileStays() async throws {
+        let (partners, theirs) = (try picture(2), try picture(3))
+        try share(["chapter"])
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [
+            try photoRecord("same", of: guest, in: guestZone), try previewRecord("same", theirs, in: guestZone)])
+        let engine = try await start(fake)
+        await passes(engine)
+        XCTAssertEqual(shown("same"), theirs)
+        _ = try previews.write(partners, mediaID: "same")
+        try setShared(false, at: 60)
+        await engine.refreshGuestSlots()
+        await passes(engine, 3)
+        XCTAssertEqual(shown("same"), partners)
+        await engine.stop()
+    }
+
     private func setShared(_ shared: Bool, at seconds: TimeInterval) throws {
         var ledger = try XCTUnwrap(CrossDeviceSyncKeys.loadGuestLedger(id: guestID, from: container))
         ledger.scope.record(tripID: "chapter", shared: shared, at: t0.addingTimeInterval(seconds))

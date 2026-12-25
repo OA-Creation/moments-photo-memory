@@ -130,15 +130,31 @@ extension CloudSyncEngine {
         for key in slot.state.allBaseKeys() where key.type == .previewAsset {
             guard let photo = SwiftDataSyncStore.mediaID(previewID: key.id) else { continue }
             let url: URL = previews.url(mediaID: photo)
-            guard case .wait = guest.local.previewAnswer(photo: photo), SharedPreviewFiles.isNonEmptyFile(at: url) else { continue }
+            guard case .wait = guest.local.previewAnswer(photo: photo), let file = Self.fileRef(at: url),
+                  isOnly(file.ref.sha256, of: slot, key) else { continue }
             do {
-                _ = try guest.waiting.write(try Data(contentsOf: url), mediaID: photo)
+                let aside: URL = guest.waiting.url(mediaID: photo)
+                try FileManager.default.createDirectory(at: guest.waiting.folder, withIntermediateDirectories: true)
+                if FileManager.default.fileExists(atPath: aside.path) { try FileManager.default.removeItem(at: aside) }
+                try FileManager.default.moveItem(at: url, to: aside)
+                // Nothing is left to delete; the screens forget it too.
+                previews.remove(mediaID: photo)
+                verifiedPreviewReadyMediaIDs.remove(photo)
             } catch {
+                // Stays where it is until the next pass.
                 noteLocalFailure(error)
             }
-            previews.remove(mediaID: photo)
-            verifiedPreviewReadyMediaIDs.remove(photo)
         }
+    }
+
+    /// Whether the picture is the zone's and no other zone's. The partner's
+    /// picture of the same file also waits in the common folder for its photo.
+    private func isOnly(_ sha: String, of slot: ZoneSlot, _ key: SyncRecordKey) -> Bool {
+        func holds(_ other: ZoneSlot) -> Bool {
+            guard case .asset(let held)? = other.state.base(for: key)?.fields["preview"] else { return false }
+            return held.sha256 == sha
+        }
+        return holds(slot) && !slots.contains { (other: ZoneSlot) -> Bool in other !== slot && holds(other) }
     }
 
     // MARK: One preview stream for all zones
