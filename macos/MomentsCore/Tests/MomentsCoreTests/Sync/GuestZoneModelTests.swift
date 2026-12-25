@@ -25,6 +25,7 @@ final class GuestZoneModelTests: XCTestCase {
                 database: side == .owner ? .privateDatabase : .sharedDatabase, local: view
             )
             coordinator.pushOnly = { view.maySend($0) }
+            view.isInZone = { [weak coordinator] in coordinator?.isInZone($0) == true }
             driver = InMemorySyncDriver(coordinator: coordinator, server: server)
         }
 
@@ -86,12 +87,15 @@ final class GuestZoneModelTests: XCTestCase {
             case 1, 2:
                 if let memory = memories.randomElement(using: &random) {
                     let parent = comments.filter { $0.string("memoryID") == memory.id }.randomElement(using: &random)
-                    me.write(SyncFixtures.comment(id, memory: memory.id, parent: parent?.id, text: "reply of \(name)", at: clock))
+                    me.write(SyncFixtures.comment(id, memory: memory.id, parent: parent?.id, text: "reply of \(name) to \(parent?.string("text") ?? "nobody")", at: clock))
                 }
             case 3:
                 if let photo = photos.randomElement(using: &random) {
-                    me.write(SyncFixtures.tag("tag-" + id, name: "tag of \(name)"))
-                    me.write(SyncFixtures.mediaTag(media: photo.id, tag: "tag-" + id))
+                    // The app does not always note who made a tag.
+                    for var row in [SyncFixtures.tag("tag-" + id, name: "tag of \(name)"), SyncFixtures.mediaTag(media: photo.id, tag: "tag-" + id)] {
+                        if step % 2 == 0 { row["updatedBy"] = .string(SyncAccountMap.localAlias) }
+                        me.write(row)
+                    }
                     me.write(SyncFixtures.favorite(media: photo.id, on: true, at: clock))
                 }
             case 4:

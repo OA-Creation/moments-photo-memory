@@ -71,7 +71,12 @@ public struct GuestLedger: Codable, Equatable, Sendable {
             return left == right ? (x.guestAccountID ?? "") < (y.guestAccountID ?? "") : left < right
         }
         (merged.guestAccountID, merged.joinedAt) = (joined?.guestAccountID, joined?.joinedAt)
-        merged.closedAt = [a.closedAt, b.closedAt].compactMap { $0 }.min()
+        var closed = [a.closedAt, b.closedAt]
+        // Two people used the zone, each noted by another device.
+        if let one = a.guestAccountID, let two = b.guestAccountID, one != two {
+            closed.append([a.joinedAt, b.joinedAt].compactMap { $0 }.max())
+        }
+        merged.closedAt = closed.compactMap { $0 }.min()
         return merged
     }
 }
@@ -90,11 +95,16 @@ public enum GuestSeat: Equatable, Sendable {
 
     /// CloudKit may report a guest who left as waiting again, with the used
     /// link still on them, so what the ledger remembers comes first.
-    public init(participants: [InvitationLinkPlan.Participant], ledger: GuestLedger) {
+    /// `joinedAccountIDs` are the accounts of those who accepted. More than
+    /// one, or another than the ledger's, means a used link let someone in:
+    /// the zone is over.
+    public init(participants: [InvitationLinkPlan.Participant], joinedAccountIDs: Set<String>, ledger: GuestLedger) {
         let guests = participants.filter { !$0.isOwner }
-        if ledger.closedAt != nil {
+        let joined = guests.filter(\.hasAccepted)
+        let isSomeoneElse = ledger.guestAccountID.map { !joinedAccountIDs.isSubset(of: [$0]) } ?? false
+        if ledger.closedAt != nil || joined.count > 1 || joinedAccountIDs.count > 1 || isSomeoneElse {
             self = .closed
-        } else if guests.contains(where: \.hasAccepted) {
+        } else if !joined.isEmpty {
             self = .taken
         } else if ledger.guestAccountID != nil {
             self = .closed

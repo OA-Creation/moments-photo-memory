@@ -17,16 +17,19 @@ final class GuestZoneTests: XCTestCase {
 
     func testAZoneHasOneGuestForLife() {
         var ledger = GuestLedger()
-        XCTAssertEqual(GuestSeat(participants: [owner], ledger: ledger), .new)
-        XCTAssertEqual(GuestSeat(participants: [owner, waiting], ledger: ledger), .waiting(participantID: "guest"))
+        XCTAssertEqual(GuestSeat(participants: [owner], joinedAccountIDs: [], ledger: ledger), .new)
+        XCTAssertEqual(GuestSeat(participants: [owner, waiting], joinedAccountIDs: [], ledger: ledger), .waiting(participantID: "guest"))
         XCTAssertTrue(ledger.join(accountID: "a", at: SyncFixtures.t0))
         XCTAssertFalse(ledger.join(accountID: "b", at: SyncFixtures.t0))
-        XCTAssertEqual(GuestSeat(participants: [owner, joined], ledger: ledger), .taken)
+        XCTAssertEqual(GuestSeat(participants: [owner, joined], joinedAccountIDs: ["a"], ledger: ledger), .taken)
+        // Somebody else came in by a used link, or two people are in.
+        XCTAssertEqual(GuestSeat(participants: [owner, joined], joinedAccountIDs: ["b"], ledger: ledger), .closed)
+        XCTAssertEqual(GuestSeat(participants: [owner, joined, joined], joinedAccountIDs: ["a"], ledger: ledger), .closed)
         // Left: CloudKit shows them waiting again, with the used link.
-        XCTAssertEqual(GuestSeat(participants: [owner, waiting], ledger: ledger), .closed)
-        XCTAssertEqual(GuestSeat(participants: [owner], ledger: ledger), .closed)
+        XCTAssertEqual(GuestSeat(participants: [owner, waiting], joinedAccountIDs: [], ledger: ledger), .closed)
+        XCTAssertEqual(GuestSeat(participants: [owner], joinedAccountIDs: [], ledger: ledger), .closed)
         ledger.close(at: SyncFixtures.at(5))
-        XCTAssertEqual(GuestSeat(participants: [owner, joined], ledger: ledger), .closed)
+        XCTAssertEqual(GuestSeat(participants: [owner, joined], joinedAccountIDs: ["a"], ledger: ledger), .closed)
         XCTAssertFalse(ledger.join(accountID: "a", at: SyncFixtures.at(6)))
     }
 
@@ -37,6 +40,14 @@ final class GuestZoneTests: XCTestCase {
         phone.scope.record(tripID: "summer", shared: true, at: SyncFixtures.at(2))
         XCTAssertEqual(GuestLedger.merge(mac, phone), GuestLedger.merge(phone, mac))
         XCTAssertEqual(GuestLedger.merge(mac, phone).sharedTripIDs, ["kyoto", "summer"])
+
+        // Each device saw another person join: the zone is over.
+        var other = GuestLedger()
+        other.join(accountID: "b", at: SyncFixtures.at(4))
+        for merged in [GuestLedger.merge(mac, other), GuestLedger.merge(other, mac)] {
+            XCTAssertEqual(merged.guestAccountID, "a")
+            XCTAssertNotNil(merged.closedAt)
+        }
 
         // Through the own zone's merge, on both sides of a conflict.
         phone.close(at: SyncFixtures.at(3))
