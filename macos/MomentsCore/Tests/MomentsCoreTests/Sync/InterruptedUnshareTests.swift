@@ -92,10 +92,16 @@ final class InterruptedUnshareTests: XCTestCase {
         return Set(types.flatMap { sharedZone.records(of: $0) }.map(\.id))
     }
 
-    /// Both devices in step, then the first takes trip "a" out of the share.
-    private func unshared() throws -> (one: Mac, two: Mac) {
+    private func inStep(_ rows: [SyncRecord]) throws -> (one: Mac, two: Mac) {
+        sharedZone = InMemorySyncServer(); ownZone = InMemorySyncServer()
         let one = try Mac(rows, sharedZone, ownZone), two = try Mac(rows, sharedZone, ownZone)
         for _ in 0..<4 { one.sync(); two.sync() }
+        return (one, two)
+    }
+
+    /// Both devices in step, then the first takes trip "a" out of the share.
+    private func unshared() throws -> (one: Mac, two: Mac) {
+        let (one, two) = try inStep(rows)
         XCTAssertEqual(visible, gone.union(["b", "r", "o"]))
         try one.choose(["b"])
         one.sync(); one.sync()
@@ -105,13 +111,19 @@ final class InterruptedUnshareTests: XCTestCase {
 
     private func stop(_ mac: Mac, _ how: Stop) throws { if how == .quit { try mac.reopen() } }
 
+    private func stopped(_ how: Stop, after limit: Int = 3) throws -> (one: Mac, two: Mac) {
+        let macs = try unshared()
+        macs.two.sharedLink.fetch(limit: limit)
+        try stop(macs.two, how)
+        return macs
+    }
+
+    private func words(_ id: String) -> String? { sharedZone.records(of: .memory).first { $0.id == id }?.string("text") }
+
     func testADeviceStoppedPartwayDoesNotSendTheTripBack() throws {
         for how in Stop.allCases {
             for limit in 1...5 {
-                sharedZone = InMemorySyncServer(); ownZone = InMemorySyncServer()
-                let (_, two) = try unshared()
-                two.sharedLink.fetch(limit: limit)
-                try stop(two, how)
+                let (_, two) = try stopped(how, after: limit)
                 // Syncs again without the rest of the fetch, then with it.
                 two.fetchOwn(); two.pass(); two.send()
                 XCTAssertTrue(visible.isDisjoint(with: gone), "\(how), \(limit): \(visible)")
@@ -127,10 +139,7 @@ final class InterruptedUnshareTests: XCTestCase {
 
     func testWordsWrittenMeanwhileStayHereAndGoOutWhenItIsSharedAgain() throws {
         for how in Stop.allCases {
-            sharedZone = InMemorySyncServer(); ownZone = InMemorySyncServer()
-            let (one, two) = try unshared()
-            two.sharedLink.fetch(limit: 3)
-            try stop(two, how)
+            let (one, two) = try stopped(how)
             two.local.write(F.memory("m", media: "p", text: "changed", at: 50))
             two.local.write(F.memory("new", media: "p", text: "new", at: 50))
             two.fetchOwn(); two.pass(); two.send()
@@ -143,17 +152,14 @@ final class InterruptedUnshareTests: XCTestCase {
             try one.choose(["a", "b"]); try two.choose(["a", "b"])
             for _ in 0..<3 { one.sync(); two.sync() }
             XCTAssertEqual(visible, gone.union(["b", "r", "o", "new"]), "\(how)")
-            XCTAssertEqual(sharedZone.records(of: .memory).first { $0.id == "m" }?.string("text"), "changed")
+            XCTAssertEqual(words("m"), "changed")
         }
     }
 
     /// The other device shared it again before this one heard of either.
     func testSharedAgainElsewhereItComesBackHere() throws {
         for how in Stop.allCases {
-            sharedZone = InMemorySyncServer(); ownZone = InMemorySyncServer()
-            let (one, two) = try unshared()
-            two.sharedLink.fetch(limit: 3)
-            try stop(two, how)
+            let (one, two) = try stopped(how)
             try one.choose(["a", "b"])
             one.sync(); one.sync()
             for _ in 0..<3 { two.sync(); one.sync() }
@@ -161,17 +167,14 @@ final class InterruptedUnshareTests: XCTestCase {
             XCTAssertTrue(two.shared.droppedKeys.isEmpty)
             two.local.write(F.memory("m", media: "p", text: "later", at: 60))
             two.sync(); two.sync()
-            XCTAssertEqual(sharedZone.records(of: .memory).first { $0.id == "m" }?.string("text"), "later", "\(how)")
+            XCTAssertEqual(words("m"), "later", "\(how)")
         }
     }
 
     /// Turned off and on again here, by hand, before the fetch went on.
     func testSharedAgainByHandHereItGoesOut() throws {
         for how in Stop.allCases {
-            sharedZone = InMemorySyncServer(); ownZone = InMemorySyncServer()
-            let (_, two) = try unshared()
-            two.sharedLink.fetch(limit: 3)
-            try stop(two, how)
+            let (_, two) = try stopped(how)
             try two.choose(["b"]); two.pass()
             try two.choose(["a", "b"])
             for _ in 0..<4 { two.sync() }
@@ -183,10 +186,7 @@ final class InterruptedUnshareTests: XCTestCase {
     /// its place and words, and a note about the trip.
     func testWhatIsAddedMeanwhileWaitsWithItsTrip() throws {
         for how in Stop.allCases {
-            sharedZone = InMemorySyncServer(); ownZone = InMemorySyncServer()
-            let (one, two) = try unshared()
-            two.sharedLink.fetch(limit: 3)
-            try stop(two, how)
+            let (one, two) = try stopped(how)
             two.local.write(F.place("cafe", name: "Synthetic cafe"))
             two.local.write(F.media("late", trip: "a", place: "cafe"))
             two.local.write(F.memory("w", media: "late", text: "late words"))
@@ -208,7 +208,6 @@ final class InterruptedUnshareTests: XCTestCase {
     /// queued before the trip was seen leaving waits as well.
     func testWhatWasQueuedBeforeTheReadWaitsToo() throws {
         for limit in [3, nil] {
-            sharedZone = InMemorySyncServer(); ownZone = InMemorySyncServer()
             let (_, two) = try unshared()
             two.local.write(F.place("cafe", name: "Synthetic cafe"))
             two.local.write(F.media("late", trip: "a", place: "cafe"))
@@ -236,8 +235,7 @@ final class InterruptedUnshareTests: XCTestCase {
             let wire = accounts.toWire(theirs)
             _ = sharedZone.save(wire, recordName: SyncRecordName.make(type: .mediaItem, id: wire.id), systemFields: nil)
             for _ in 0..<4 { one.sync(); two.sync() }
-            func words() -> String? { sharedZone.records(of: .memory).first { $0.id == "mine" }?.string("text") }
-            XCTAssertEqual(words(), "before")
+            XCTAssertEqual(words("mine"), "before")
             try one.choose(["b"])
             one.sync(); one.sync()
             if let limit { two.sharedLink.fetch(limit: limit) } else { two.fetchShared() }
@@ -245,7 +243,7 @@ final class InterruptedUnshareTests: XCTestCase {
             two.local.write(F.memory("mine", media: "theirs", text: "after", at: 50))
             two.local.write(F.memory("fresh", media: "theirs", text: "after", at: 50))
             for _ in 0..<3 { two.pass(); two.fetchOwn(); two.send() }
-            XCTAssertNotEqual(words(), "after", "\(how)")
+            XCTAssertNotEqual(words("mine"), "after", "\(how)")
             XCTAssertFalse(visible.contains("fresh"), "\(how)")
             XCTAssertEqual(two.local.record(for: SyncRecordKey(.memory, "mine"))?.string("text"), "after")
         }
@@ -254,7 +252,6 @@ final class InterruptedUnshareTests: XCTestCase {
     /// The first word of the trip having gone is a refused save.
     func testAnEditAnsweredWithGoneIsNotSentAnew() throws {
         for how in Stop.allCases {
-            sharedZone = InMemorySyncServer(); ownZone = InMemorySyncServer()
             let (one, two) = try unshared()
             two.local.write(F.memory("m", media: "p", text: "changed", at: 50))
             two.fetchOwn(); two.pass(); two.fetchOwn(); two.send()
@@ -264,17 +261,14 @@ final class InterruptedUnshareTests: XCTestCase {
             try one.choose(["a", "b"])
             for _ in 0..<4 { one.sync(); two.sync() }
             XCTAssertEqual(visible, gone.union(["b", "r", "o"]), "\(how)")
-            XCTAssertEqual(sharedZone.records(of: .memory).first { $0.id == "m" }?.string("text"), "changed", "\(how)")
+            XCTAssertEqual(words("m"), "changed", "\(how)")
         }
     }
 
     /// One photo leaves a trip that stays shared: the rest is not held.
     func testOnePhotoTakenOutHoldsNothingElse() throws {
         for how in Stop.allCases {
-            sharedZone = InMemorySyncServer(); ownZone = InMemorySyncServer()
-            let more = rows + [F.trip("private")]
-            let one = try Mac(more, sharedZone, ownZone), two = try Mac(more, sharedZone, ownZone)
-            for _ in 0..<4 { one.sync(); two.sync() }
+            let (one, two) = try inStep(rows + [F.trip("private")])
             var moved = try XCTUnwrap(one.local.record(for: SyncRecordKey(.mediaItem, "p")))
             moved["tripID"] = .reference("private")
             moved["updatedAt"] = .date(F.at(20))
@@ -286,24 +280,19 @@ final class InterruptedUnshareTests: XCTestCase {
             two.local.write(F.memory("n", media: "q", text: "changed", at: 50))
             for _ in 0..<3 { two.sync() }
             XCTAssertEqual(visible, ["a", "b", "q", "n", "r", "o", "late"], "\(how)")
-            XCTAssertEqual(sharedZone.records(of: .memory).first { $0.id == "n" }?.string("text"), "changed")
+            XCTAssertEqual(words("n"), "changed")
         }
     }
-
-    // MARK: On disk
 
     private func file(_ name: String, of mac: Mac) -> URL { mac.root.appendingPathComponent("owner").appendingPathComponent(name) }
 
     func testADamagedListIsNotAnEmptyOne() throws {
         for (limit, name) in [(3, "dropped.json"), (nil, "held-back.json")] {
-            sharedZone = InMemorySyncServer(); ownZone = InMemorySyncServer()
             let (one, two) = try unshared()
             if let limit { two.sharedLink.fetch(limit: limit) } else { two.fetchShared() }
             try two.shared.flush(force: true)
             XCTAssertTrue(FileManager.default.fileExists(atPath: file(name, of: two).path))
-            try two.reopen {
-                try Data("not a list".utf8).write(to: self.file(name, of: two))
-            }
+            try two.reopen { try Data("not a list".utf8).write(to: self.file(name, of: two)) }
             two.local.write(F.memory("m", media: "p", text: "changed", at: 50))
             for _ in 0..<3 { two.sync() }
             XCTAssertEqual(visible, ["b", "r", "o"], name)
@@ -317,7 +306,7 @@ final class InterruptedUnshareTests: XCTestCase {
             try one.choose(["a", "b"]); try two.choose(["a", "b"])
             for _ in 0..<3 { one.sync(); two.sync() }
             XCTAssertEqual(visible, gone.union(["b", "r", "o", "s"]), name)
-            XCTAssertEqual(sharedZone.records(of: .memory).first { $0.id == "m" }?.string("text"), "changed")
+            XCTAssertEqual(words("m"), "changed")
         }
     }
 

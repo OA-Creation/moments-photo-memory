@@ -3039,7 +3039,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 finishInitialFetchIfNeeded(for: slot)
                 engineFetchedTheZone(for: slot)
-                fetchFinished(for: slot)
+                // Nor has the rest of a direct read's deletions come.
+                fetchFinished(for: slot, readTheZone: slot.engineReadTheZone)
                 if slot.kind == .partnerShared, slot.state.isConfirmingShareAfterRestore {
                     onConfirmShare?()
                 }
@@ -4039,8 +4040,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    private func fetchFinished(for slot: ZoneSlot, markFetchedSinceStart: Bool = true) {
-        settleDroppedRecords(for: slot)
+    private func fetchFinished(for slot: ZoneSlot, markFetchedSinceStart: Bool = true, readTheZone: Bool = true) {
+        if readTheZone { settleDroppedRecords(for: slot) }
         if context.hasChanges {
             if isScaleEnabled, slot.kind == .partnerShared {
                 owesPartnerTripsInvalidation = true

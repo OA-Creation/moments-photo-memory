@@ -523,9 +523,15 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         let there = fake.records(in: sharedZone).filter { ["Trip", "MediaItem", "Memory"].contains($0.recordType) }
         XCTAssertEqual(there.count, 3)
         for record in there { fake.removeSeededRecord(record.recordID) }
-        let part = there.filter { $0.recordType != "Memory" }.map { (id: $0.recordID, type: $0.recordType) }
-        let durable = await first.testApplyFetched(modifications: [], deletions: part, finishFetch: false)
-        XCTAssertTrue(durable)
+        for type in ["MediaItem", "Trip"] {
+            let part = there.filter { $0.recordType == type }.map { (id: $0.recordID, type: $0.recordType) }
+            let durable = await first.testApplyFetched(modifications: [], deletions: part, finishFetch: false)
+            XCTAssertTrue(durable)
+            // An engine fetch that read nothing is not the rest of it.
+            await first.testSimulateEngineFetchReadingNoZone()
+            let waits = await first.testCoordinator(for: .shared)?.hasUnsettledDrops
+            XCTAssertEqual(waits, true, type)
+        }
         await first.stop()
 
         let second = try await makeEngine(fake)
@@ -536,7 +542,6 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         let own = Set(fake.records(in: ownZone).map(\.recordType))
         XCTAssertTrue(own.isSuperset(of: ["OwnTrip", "OwnMediaItem", "OwnMemory"]))
         XCTAssertEqual(memory.text, "written since")
-
         // Shared again by hand: all of it goes out, with the newer words.
         _ = await second.reconcile(sharingScope: .selectedTrips([]), localChanges: saved)
         saved = SyncLocalChanges()
