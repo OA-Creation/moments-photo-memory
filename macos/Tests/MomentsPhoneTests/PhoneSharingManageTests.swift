@@ -533,6 +533,18 @@ final class PhoneSharingManageTests: XCTestCase {
         XCTAssertNil(status.offeredInvitation, "an old card must not come back with a new invitation")
     }
 
+    func testTheVeryFirstInvitationIsOfferedOnceTheStateSaysInvited() async throws {
+        let status = PhoneStatus(fixed: SyncStatusFacts(account: .signedIn, sharing: .none, isOnline: true))
+        let link: URL = try XCTUnwrap(URL(string: "https://example.invalid/share"))
+        status.onPrepareShareInvitationItem = { (tripIDs: Set<String>) in PhoneShareInvitationPayload(link: link, tripIDs: tripIDs) }
+        await status.startShareInvitation(tripIDs: ["t1"])
+        XCTAssertNil(status.offeredInvitation, "the state still says not shared")
+        XCTAssertNotNil(status.pendingInvitation?.card, "the made invitation waits for the state")
+        status.updateFixedSharing(facts: SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true), role: .owner)
+        status.dropEndedInvitation() // what the page does on every change of state
+        XCTAssertEqual(status.offeredInvitation?.link, link)
+    }
+
     func testInvitationCardIsTheSameInDarkMode() throws {
         let link: URL = try XCTUnwrap(URL(string: "https://example.invalid/share"))
         var pictures: [Data] = []
