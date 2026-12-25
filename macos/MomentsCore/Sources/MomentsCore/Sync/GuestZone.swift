@@ -50,9 +50,21 @@ public struct GuestLedger: Codable, Equatable, Sendable {
     /// The zone was never theirs, but something of theirs may be here.
     /// Nil without one: a ledger written without the field reads the same.
     private var strangers: [String]?
+    /// Whose zone it is: one library can have been used with two accounts.
+    public private(set) var ownerAccountID: String?
+    /// When a device began to make the zone. Its share follows in seconds, so
+    /// until ``isBeingMade(at:)`` ends another device leaves it alone.
+    public private(set) var madeAt: Date?
     public var scope: OwnerSharingScopeLedger
 
-    public init(scope: OwnerSharingScopeLedger = OwnerSharingScopeLedger()) { self.scope = scope }
+    public init(scope: OwnerSharingScopeLedger = OwnerSharingScopeLedger(), ownerAccountID: String? = nil, madeAt: Date? = nil) {
+        self.scope = scope
+        self.ownerAccountID = ownerAccountID
+        self.madeAt = madeAt
+    }
+
+    /// An hour is far more than its requests may take.
+    func isBeingMade(at date: Date) -> Bool { madeAt.map { abs(date.timeIntervalSince($0)) < 3600 } ?? false }
 
     /// Notes who joined. False for a second person: the zone is not theirs.
     @discardableResult
@@ -76,7 +88,9 @@ public struct GuestLedger: Codable, Equatable, Sendable {
     public var sharedTripIDs: Set<String> { closedAt == nil ? scope.sharedTripIDs : [] }
 
     public static func merge(_ a: GuestLedger, _ b: GuestLedger) -> GuestLedger {
-        var merged = GuestLedger(scope: .merge(a.scope, b.scope))
+        let owner: String? = [a.ownerAccountID, b.ownerAccountID].compactMap { $0 }.min()
+        let made: Date? = [a.madeAt, b.madeAt].compactMap { $0 }.min()
+        var merged = GuestLedger(scope: .merge(a.scope, b.scope), ownerAccountID: owner, madeAt: made)
         let joined = [a, b].filter { $0.guestAccountID != nil }.min { x, y in
             let (left, right) = (x.joinedAt ?? .distantPast, y.joinedAt ?? .distantPast)
             return left == right ? (x.guestAccountID ?? "") < (y.guestAccountID ?? "") : left < right
@@ -121,7 +135,7 @@ public enum GuestSeat: Equatable, Sendable {
             self = .taken
         } else if ledger.guestAccountID != nil {
             self = .closed
-        } else if let sent = guests.first(where: { $0.isWaiting && $0.hasOneTimeLink }) {
+        } else if let sent = guests.first(where: { $0.isWaiting && $0.hasOneTimeLink && !$0.wasTaken }) {
             self = .waiting(participantID: sent.id)
         } else {
             self = guests.isEmpty ? .new : .closed

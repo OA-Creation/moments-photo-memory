@@ -9,6 +9,8 @@ public enum ShareInvitationRoute: Equatable, Sendable {
     case partnerShared(zoneName: String)
     /// A friend or small-group daily circle (`moments-circle-<circleID>`).
     case circle(circleID: String, zoneName: String)
+    /// The zone somebody made for one guest (``GuestZone``).
+    case guest(id: String)
     /// An unrecognized or reserved zone name (such as `moments-own`) that
     /// `accept(_:)` must refuse.
     case unknown(zoneName: String)
@@ -88,6 +90,7 @@ public enum CircleZoneDiscovery {
         if let id = circleID(fromZoneName: zoneName) {
             return .circle(circleID: id, zoneName: zoneName)
         }
+        if let id = GuestZone.id(fromZoneName: zoneName) { return .guest(id: id) }
         return .unknown(zoneName: zoneName)
     }
 
