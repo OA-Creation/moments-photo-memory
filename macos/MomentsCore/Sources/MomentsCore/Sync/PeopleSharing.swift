@@ -149,14 +149,14 @@ public protocol PeopleSharing: AnyObject {
     /// Puts the opened link aside. It still works.
     func dismissInvitation()
 
-    // PR 4; until then these throw `unavailable`.
-
     /// Takes back a link nobody used.
     func withdraw(_ person: SharedPerson.ID) async throws
     /// Ends sharing with one person. Nobody else notices.
     func stop(with person: SharedPerson.ID) async throws
-    /// How many of this person's changes iCloud has not taken: ask before leaving.
-    func unsentChanges(for person: SharedPerson.ID) async -> Int
+    /// How many of this person's changes iCloud has not taken: ask before
+    /// leaving. May take a sync. Nil when it can't be told, so say so instead
+    /// of "nothing": their zone was not read, or needs a newer version of the app.
+    func unsentChanges(for person: SharedPerson.ID) async -> Int?
     /// `sendingFirst`: what waits goes out before; when some of it cannot,
     /// the person stays and this throws ``PeopleSharingProblem/unsent(_:)``.
     func leave(_ person: SharedPerson.ID, sendingFirst: Bool) async throws
@@ -264,7 +264,7 @@ public final class FakePeopleSharing: PeopleSharing {
         guard people[index].isMine else { throw PeopleSharingProblem.changed }
         people.remove(at: index)
     }
-    public func unsentChanges(for person: SharedPerson.ID) async -> Int { unsent }
+    public func unsentChanges(for person: SharedPerson.ID) async -> Int? { unsent }
     public func leave(_ person: SharedPerson.ID, sendingFirst: Bool) async throws {
         let index = try index(of: person, in: .joined)
         guard !people[index].isMine else { throw PeopleSharingProblem.changed }

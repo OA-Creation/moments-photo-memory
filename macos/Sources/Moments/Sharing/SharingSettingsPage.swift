@@ -11,6 +11,7 @@ import SwiftUI
 /// on the one settings page.
 struct SharingSettingsSections: View {
     @Environment(SharingController.self) private var sharing
+    @Environment(\.peopleSharing) private var peopleSharing
     /// Without a library there is nothing to share (and no store to query).
     var hasStore = true
 
@@ -31,6 +32,9 @@ struct SharingSettingsSections: View {
     @ViewBuilder
     private var phaseSections: some View {
         switch sharing.phase {
+        case .unavailable where SharePeople.isExample && PeopleSharingText.showsPeople(peopleSharing):
+            // Only UI tests: their copy has no iCloud, and made-up people.
+            SharingLibrarySections()
         case .unavailable:
             Section(String(localized: "Sharing")) {
                 SharingMessageRow(
@@ -157,6 +161,7 @@ private struct SharingMessageRow: View {
 /// The sections that list trips: invite, owner and partner.
 private struct SharingLibrarySections: View {
     @Environment(SharingController.self) private var sharing
+    @Environment(\.peopleSharing) private var peopleSharing
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query(sort: \Trip.startDate, order: .reverse) private var trips: [Trip]
@@ -185,6 +190,26 @@ private struct SharingLibrarySections: View {
     }
 
     var body: some View {
+        if let peopleSharing, PeopleSharingText.showsPeople(peopleSharing) {
+            if !peopleSharing.canInvite && (sharing.phase == .notShared || sharing.phase == .invited) && !SharePeople.isExample {
+                // No links for more people: the partner is invited as today,
+                // also while the link is made, which starts `invited`, and
+                // until it is opened, so that it finds its button and can be
+                // sent again.
+                Section(String(localized: "Recording together with")) {
+                    SharePeopleRows(sharing: peopleSharing, ownTrips: ownTrips, trips: trips, showsFirst: false)
+                }
+                partnerOnlyPage
+            } else {
+                peoplePage(peopleSharing)
+            }
+        } else {
+            partnerOnlyPage
+        }
+    }
+
+    @ViewBuilder
+    private var partnerOnlyPage: some View {
         switch sharing.phase {
         case .notShared:
             invitePage
@@ -257,6 +282,24 @@ private struct SharingLibrarySections: View {
     }
 
     // MARK: Pages
+
+    /// Everybody shared with, one row each; what is below is as it was.
+    private func peoplePage(_ people: any PeopleSharing) -> some View {
+        Group {
+            Section {
+                SharePeopleRows(sharing: people, ownTrips: ownTrips, trips: trips)
+            } header: {
+                withDialogs(Text(String(localized: "Recording together with")))
+            }
+            if sharing.phase != .notShared || SharingSyncStatusCombiner.showsOwnSyncSection(isOwnZoneActive: sharing.isOwnZoneActive, own: sharing.ownSync) {
+                syncSection(status: effectiveSyncStatus, includeShared: sharing.phase != .notShared, allowSyncNow: true)
+            }
+            partnerPhotosAutoSaveSection
+            authorNamesSection
+            cacheBudgetSection
+            errorSection
+        }
+    }
 
     private var invitePage: some View {
         Group {

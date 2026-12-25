@@ -55,6 +55,7 @@ struct PhoneRootView: View {
                 .environment(session.daily)
                 .environment(session.exportService)
                 .environment(session.shareInbox)
+                .environment(\.peopleSharing, session.peopleSharing)
                 .environment(\.recentPeople, session.people.recentPeople)
                 .environment(\.writingSupplementary) { (photoID: String) in
                     session.actions.writingSupplementary(for: photoID)
@@ -153,6 +154,10 @@ private struct PhoneSessionView: View {
                 .onChange(of: session.status.sharedTripIDs) { (_: Set<String>, _: Set<String>) in
                     session.syncSharedChapterIDs()
                 }
+                .onChange(of: session.status.chapterIDsWithMorePeople) { (_: Set<String>, _: Set<String>) in
+                    session.syncSharedChapterIDs()
+                    session.publishShareInboxContext()
+                }
                 .onChange(of: session.status.connection) { (_: PhoneStatus.Connection, _: PhoneStatus.Connection) in
                     session.refreshHeldShareBatches()
                 }
@@ -193,6 +198,13 @@ private struct PhoneSessionView: View {
                 coverIDs: request.coverIDs
             )
             .presentationDetents([.fraction(0.75), .large])
+        }
+        .sheet(item: openedInvitationBinding) { (invitation: OpenedInvitation) in
+            if let sharing = session.peopleSharing { JoinShareCard(invitation: invitation, sharing: sharing) }
+        }
+        // The card for an opened link comes up from here, so Settings makes way.
+        .onChange(of: session.peopleSharing?.invitation) { (_: OpenedInvitation?, opened: OpenedInvitation?) in
+            if opened != nil { router.isShowingSettings = false }
         }
         .unsentReplySheet(session) { momentsZoomPhotoRoute == nil }
         .onChange(of: storedPartnerName) { (_: String, _: String) in
@@ -307,6 +319,18 @@ private struct PhoneSessionView: View {
         Binding(
             get: { router.isShowingSettings && momentsZoomPhotoRoute == nil },
             set: { router.isShowingSettings = $0 }
+        )
+    }
+
+    /// The opened link, once nothing covers this page.
+    private var openedInvitationBinding: Binding<OpenedInvitation?> {
+        let isFree: Bool = !router.isShowingSettings && momentsZoomPhotoRoute == nil
+        return Binding(
+            get: { isFree ? session.peopleSharing?.invitation : nil },
+            // Swiped away; joining and the close button have answered already.
+            set: { (left: OpenedInvitation?) in
+                if left == nil, isFree { session.peopleSharing?.dismissInvitation() }
+            }
         )
     }
 
@@ -462,6 +486,7 @@ private struct PhoneSessionView: View {
                         .environment(session.people)
                         .environment(session.daily)
                         .environment(session.exportService)
+                        .environment(\.peopleSharing, session.peopleSharing)
                         .environment(\.recentPeople, session.people.recentPeople)
                         .environment(\.writingSupplementary) { (photoID: String) in
                             session.actions.writingSupplementary(for: photoID)

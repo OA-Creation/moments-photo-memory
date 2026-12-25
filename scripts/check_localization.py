@@ -59,6 +59,7 @@ NUMBER_KEYS = {
         ('MomentsPhone/Moments/MomentsCalendarView.swift', 'yearSummary.photoCount'): 1,
         ('MomentsPhone/Settings/PhoneShareChaptersPickerView.swift', 'card.photoCount'): 1,
         ('MomentsPhone/Settings/PhoneSharingManageView.swift', 'card.photoCount'): 1,
+        ('MomentsPhone/SharePeople/SharePeopleParts.swift', 'photoCount'): 1,
         ('MomentsShareExtension/ShareExtensionView.swift', 'shownCount'): 1,
     }),
     'All photos (%@)': (['Localizable'], {

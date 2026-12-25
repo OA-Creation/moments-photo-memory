@@ -6,6 +6,19 @@ import SwiftUI
 /// (``PhotoAudience``), from what this Mac knows.
 @MainActor
 enum MacPhotoAudience {
+    /// What the line says, counting everybody shared with: ``resolve`` answers
+    /// only while nobody but today's partner is concerned.
+    static func resolve(
+        photos: [MediaItem], sharing: SharingController?, sentPhotoIDs: Set<String>?, people: (any PeopleSharing)?
+    ) -> PhotoAudience? {
+        guard let people, let photo = photos.first else { return nil }
+        switch PeopleAudience.resolve(people, chapterID: photo.trip?.id ?? photo.tripID) {
+        case .partnerOnly: return resolve(photos: photos, sharing: sharing, sentPhotoIDs: sentPhotoIDs)
+        case .notKnown: return nil
+        case .morePeople: return .morePeople
+        }
+    }
+
     /// - Parameters:
     ///   - photos: the photo and its folded counterparts.
     ///   - sentPhotoIDs: what ``DailySentPhotos`` answered; nil while not known.
@@ -73,9 +86,14 @@ struct PhotoAudienceRow: View {
         Button { isShowingWhy = true } label: {
             HStack(spacing: 6) {
                 HStack(spacing: -6) {
-                    avatar(isOwn: true)
-                    if audience != .onlyMe {
-                        avatar(isOwn: false).opacity(audience == .afterJoining ? 0.42 : 1)
+                    if audience == .morePeople {
+                        // The mark on a shared chapter's card: two faces would say two people.
+                        Image(systemName: "person.2.fill").font(.caption2).foregroundStyle(LibraryPalette.muted)
+                    } else {
+                        avatar(isOwn: true)
+                        if audience != .onlyMe {
+                            avatar(isOwn: false).opacity(audience == .afterJoining ? 0.42 : 1)
+                        }
                     }
                 }
                 .accessibilityHidden(true)
@@ -130,9 +148,11 @@ struct PhotoAudienceRow: View {
             Text(verbatim: PhotoAudienceCopy.line(audience, partner: partner))
                 .font(.headline)
                 .foregroundStyle(Paper.ink)
-            Text(verbatim: PhotoAudienceCopy.explanation(audience, partner: partner, chapter: chapterName ?? ""))
-                .foregroundStyle(Paper.ink)
-                .fixedSize(horizontal: false, vertical: true)
+            if let why = PhotoAudienceCopy.explanation(audience, partner: partner, chapter: chapterName ?? "") {
+                Text(verbatim: why)
+                    .foregroundStyle(Paper.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let onOpenChapter, audience != .onlyMe {
                 Button(String(localized: "Open chapter", table: "MainWindow")) {
                     isShowingWhy = false

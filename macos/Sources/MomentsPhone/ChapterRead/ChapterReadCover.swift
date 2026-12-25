@@ -276,6 +276,8 @@ struct ChapterReadCover: View {
     var translationGlossary: TranslationGlossary = .empty
     let subtitle: String
     let isShared: Bool
+    /// Nobody but two people can have the chapter, so the mark may have two faces.
+    var isOnlyForTwo: Bool = true
     var hasFilm: Bool = false
     var isLoadingFilm: Bool = false
     var onWatchFilm: (() -> Void)? = nil
@@ -482,7 +484,10 @@ struct ChapterReadCover: View {
                     .accessibilityIdentifier("chapter.film.play")
                 }
             }
-            if isShared {
+            if isShared, !isOnlyForTwo {
+                PhoneGlassChip("Shared", symbol: "person.2", glass: .onPhoto)
+                    .accessibilityIdentifier("chapter.cover.shared")
+            } else if isShared {
                 sharedChip
             }
         }

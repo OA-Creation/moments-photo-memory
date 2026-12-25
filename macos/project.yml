@@ -69,6 +69,7 @@ targets:
       - path: Sources/Moments/Resources/Recent.xcstrings
       - path: Sources/Moments/Resources/Review.xcstrings
       - path: Sources/Moments/Resources/Settings.xcstrings
+      - path: Sources/Moments/Resources/Sharing.xcstrings
       - path: Sources/Moments/Resources/Translation.xcstrings
       - path: Sources/Moments/Resources/Voice.xcstrings
     settings:
@@ -165,6 +166,7 @@ targets:
       - path: Sources/Moments/Resources/Recent.xcstrings
       - path: Sources/Moments/Resources/Review.xcstrings
       - path: Sources/Moments/Resources/Settings.xcstrings
+      - path: Sources/Moments/Resources/Sharing.xcstrings
       - path: Sources/Moments/Resources/Translation.xcstrings
       - path: Sources/Moments/Resources/Voice.xcstrings
       - path: Sources/Moments/Resources/WorldOutline.bin

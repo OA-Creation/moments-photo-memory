@@ -57,7 +57,7 @@ extension CloudSyncEngine.ZoneSlot {
     var holdsSends: Bool {
         if formats?.needsUpdate == true { return true }
         guard let guest else { return waitsForGuests }
-        return isShut || owesRead || guest.owesScope || !guest.knowsOthersTrips
+        return isShut || owesRead || guest.isHeld || guest.owesScope || !guest.knowsOthersTrips
     }
 
     /// `moments-shared` was opened anew, or closes: nothing of it goes out

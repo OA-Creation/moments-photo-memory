@@ -48,6 +48,17 @@ final class PhoneSession {
 
     typealias AcceptShare = @MainActor (ShareInvitation, SharingController) async -> AcceptOutcome
 
+    /// The people shared with, for the pages with one row for each.
+    var peopleSharing: (any PeopleSharing)? {
+        #if DEBUG
+        if let demoPeopleSharing { return demoPeopleSharing }
+        #endif
+        return sharing?.peopleSharing
+    }
+    #if DEBUG
+    /// Made-up people for tests and the tour.
+    var demoPeopleSharing: FakePeopleSharing?
+    #endif
     private var library: PhoneLibrary?
     private var defaults: UserDefaults = .standard
     var shareInbox: ShareExtensionInbox?
@@ -290,7 +301,9 @@ final class PhoneSession {
         let store = PhoneDailyStore(
             container: container, shelf: shelf, previews: previews, defaults: defaults,
             sharingScope: { [weak sharing, weak shelf] in
-                if let sharing { return .selectedTrips(sharing.effectiveSharedTripIDs) }
+                if let sharing {
+                    return .selectedTrips(sharing.effectiveSharedTripIDs.union(sharing.peopleSharing.chapterIDsWithMorePeople))
+                }
                 return shelf?.sharedChapterIDs.map(SharingScope.selectedTrips) ?? .wholeLibrary
             },
             dailyCirclesEnabled: dailyCirclesEnabled,
@@ -776,6 +789,7 @@ final class PhoneSession {
     /// keep the "Shared" glass mark. Demo sessions (`sharing == nil`) keep
     /// `sharedChapterIDs == nil` so every demo chapter shows as shared.
     func syncSharedChapterIDs() {
+        shelf.chapterIDsWithMorePeople = status.chapterIDsWithMorePeople
         guard sharing != nil else { return }
         let sharedIDs = status.sharedTripIDs
         if shelf.sharedChapterIDs != sharedIDs {
@@ -1283,6 +1297,7 @@ final class PhoneSession {
                 }
             )
         }
+        session.demoPeopleSharing = SharePeopleDemo.requested(in: arguments, chapterIDs: demo?.chapterIDs ?? [])
         if let sharingDemoMode {
             Self.configureSharingDemo(mode: sharingDemoMode, session: session, chapterIDs: demo?.chapterIDs ?? [])
         }

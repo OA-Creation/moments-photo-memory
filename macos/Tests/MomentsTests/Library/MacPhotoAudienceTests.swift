@@ -88,4 +88,43 @@ final class MacPhotoAudienceTests: XCTestCase {
         sharing.testSetSharedZone(photoIDs: [], hasRead: true)
         XCTAssertNil(MacPhotoAudience.resolve(photos: [MediaItem(id: "mine")], sharing: sharing, sentPhotoIDs: []))
     }
+
+    /// With nobody else in the list the line is word for word what it was;
+    /// with somebody else, "you both" is not said of any photo.
+    func testTheLineCountsEverybodyWhoMayHaveThePhoto() throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let context = container.mainContext
+        let shared = Trip(id: "shared", name: "Synthetic lake"), own = Trip(id: "own", name: "Synthetic weekend")
+        context.insert(shared); context.insert(own)
+        let ours = MediaItem(id: "ours", trip: shared), mine = MediaItem(id: "mine", trip: own)
+        let theirs = MediaItem(id: "theirs", trip: shared)
+        for item in [ours, mine, theirs] { context.insert(item) }
+        theirs.ownerAccountID = "_first"
+        try context.save()
+        let sharing = try makeSharing(.shared(isOwner: false), in: container)
+        sharing.testSetSharedZone(photoIDs: ["ours", "theirs"], hasRead: true)
+        func line(_ item: MediaItem, _ people: FakePeopleSharing) -> String? {
+            MacPhotoAudience.resolve(photos: [item], sharing: sharing, sentPhotoIDs: [], people: people)
+                .map { (audience: PhotoAudience) -> String in PhotoAudienceCopy.line(audience, partner: "Lea") }
+        }
+        let first = SharedPerson(id: .first, state: .joined, tripIDs: ["shared"])
+        let alone = FakePeopleSharing(people: [first])
+        XCTAssertEqual(line(ours, alone), "You can both see this")
+        XCTAssertNil(line(mine, alone))
+
+        // They have another chapter, and may still have what was taken back.
+        let guest = SharedPerson(id: .guest("a"), state: .joined, tripIDs: ["own"])
+        let more = FakePeopleSharing(people: [first, guest])
+        XCTAssertEqual(line(ours, more), "Shared")
+        XCTAssertEqual(line(mine, more), "Shared")
+        XCTAssertEqual(line(theirs, more), "Shared")
+
+        // A guest's own photo: the partner, who has not joined yet, never gets it.
+        let waiting = SharedPerson(id: .first, state: .waiting, tripIDs: ["shared"])
+        let taker = SharedPerson(id: .guest("a"), state: .joined, tripIDs: ["shared"])
+        XCTAssertEqual(line(theirs, FakePeopleSharing(people: [waiting, taker])), "Shared", "not \"after joining\"")
+        alone.isListRead = false
+        XCTAssertNil(line(ours, alone), "no line that changes a moment later")
+        XCTAssertNil(PhotoAudienceCopy.explanation(.morePeople, partner: "Lea", chapter: "Synthetic lake"))
+    }
 }

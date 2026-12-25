@@ -29,9 +29,9 @@ final class GuestMembersTests: XCTestCase {
                     self.beforeAnswer?()
                     return self.firstPerson?.accountID == account
                 },
-                addToFirst: { tripIDs in
+                addToFirst: { scope in
                     if self.firstFails { throw PeopleSharingProblem.notReady }
-                    self.firstPerson?.tripIDs.formUnion(tripIDs)
+                    self.firstPerson?.tripIDs.formUnion(scope.sharedTripIDs)
                 })
         }, now: { [unowned self] in
             clock += 1
@@ -135,8 +135,8 @@ final class GuestMembersTests: XCTestCase {
         XCTAssertEqual(try index().begun, [])
     }
 
-    /// A guest who left is not a stranger: that is settled with the step "stop".
-    func testSomeoneWhoLeftKeepsTheZone() async throws {
+    /// Their last words may not be here yet (`GuestLeavingTests`).
+    func testSomeoneWhoLeftKeepsTheZoneUntilItWasRead() async throws {
         let sharing = launch()
         let id = try await invite(sharing, ["kyoto"])
         cloud.open(id, as: "_guest")
@@ -146,6 +146,7 @@ final class GuestMembersTests: XCTestCase {
         await sharing.readSeats(changed: [id])
         XCTAssertNil(try ledger(id).closedAt)
         XCTAssertNotNil(cloud.zones[id])
+        XCTAssertEqual(try sharing.people().map(\.state), [.left])
     }
 
     func testTheSamePersonTwiceHasOneZoneWithAllChapters() async throws {

@@ -27,10 +27,14 @@ struct ChapterCard: Identifiable, Equatable, Sendable {
     let partnerMemoryCount: Int
     /// Up to three photos for the stacked prints, first one on top.
     let coverPhotoIDs: [String]
-    /// Shown with the "Shared" mark.
+    /// Shared with today's partner, or by them.
     let isShared: Bool
+    /// Somebody else has it too, or only they do.
+    let isSharedWithMorePeople: Bool
+    /// Shown with the "Shared" mark.
+    var showsSharedMark: Bool { isShared || isSharedWithMorePeople }
 
-    init(chapter: TimelineTrip, isShared: Bool, coverPhotoIDsOverride: [String]? = nil, realName: String? = nil) {
+    init(chapter: TimelineTrip, isShared: Bool, isSharedWithMorePeople: Bool = false, coverPhotoIDsOverride: [String]? = nil, realName: String? = nil) {
         id = chapter.id
         name = chapter.name
         self.realName = realName ?? chapter.name
@@ -52,6 +56,7 @@ struct ChapterCard: Identifiable, Equatable, Sendable {
             coverPhotoIDs = chapter.covers.map(\.id)
         }
         self.isShared = isShared
+        self.isSharedWithMorePeople = isSharedWithMorePeople
     }
 }
 
@@ -522,6 +527,11 @@ final class ChapterShelf {
         didSet { if oldValue != sharedChapterIDs { reapplyPrivateChapterNames() } }
     }
 
+    /// The chapters somebody besides today's partner has.
+    var chapterIDsWithMorePeople: Set<String> = [] {
+        didSet { if oldValue != chapterIDsWithMorePeople { reapplyPrivateChapterNames() } }
+    }
+
     /// Partner-only private chapter alias bridge backed by `SharingController` (PS-6a).
     struct PrivateChapterNameBridge {
         var canSetAlias: @MainActor (String) -> Bool
@@ -893,6 +903,7 @@ final class ChapterShelf {
             return ChapterCard(
                 chapter: chapter,
                 isShared: sharedChapterIDs?.contains(card.id) ?? true,
+                isSharedWithMorePeople: chapterIDsWithMorePeople.contains(card.id),
                 coverPhotoIDsOverride: card.coverPhotoIDs,
                 realName: realName
             )
@@ -971,7 +982,7 @@ final class ChapterShelf {
             chapters[chapterID] = renamed
             cards = cards.map { card in
                 card.id == chapterID
-                    ? ChapterCard(chapter: renamed, isShared: card.isShared, coverPhotoIDsOverride: card.coverPhotoIDs, realName: renamed.name)
+                    ? ChapterCard(chapter: renamed, isShared: card.isShared, isSharedWithMorePeople: card.isSharedWithMorePeople, coverPhotoIDsOverride: card.coverPhotoIDs, realName: renamed.name)
                     : card
             }
             revision &+= 1
@@ -1103,7 +1114,7 @@ final class ChapterShelf {
             guard let chapter = chapters[card.id] else { return card }
             let covers = Self.resolvedCoverPhotoIDs(for: chapter, chosen: chosen, book: book, resolution: duplicateResolution)
             let realName = rawChapters[card.id]?.name ?? card.realName
-            return ChapterCard(chapter: chapter, isShared: card.isShared, coverPhotoIDsOverride: covers, realName: realName)
+            return ChapterCard(chapter: chapter, isShared: card.isShared, isSharedWithMorePeople: card.isSharedWithMorePeople, coverPhotoIDsOverride: covers, realName: realName)
         }
         decisionRevision &+= 1
         if titleChanged { revision &+= 1 }
@@ -1248,6 +1259,7 @@ final class ChapterShelf {
             return ChapterCard(
                 chapter: chapter,
                 isShared: sharedChapterIDs?.contains(chapter.id) ?? true,
+                isSharedWithMorePeople: chapterIDsWithMorePeople.contains(chapter.id),
                 coverPhotoIDsOverride: coverIDs,
                 realName: raw.name
             )
