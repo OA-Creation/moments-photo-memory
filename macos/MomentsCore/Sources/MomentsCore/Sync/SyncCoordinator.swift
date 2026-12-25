@@ -35,6 +35,10 @@ public protocol SyncLocalStore: AnyObject {
     /// it is on a photo of the other person's that stays there.
     func isWithdrawn(_ key: SyncRecordKey) -> Bool
 
+    /// Whether words here that changed later than the zone's first copy of
+    /// them are an edit of it.
+    var keepsLaterWords: Bool { get }
+
     /// Whether what the zone has is on a photo that is not here. That is no
     /// reason to take it out of somebody else's zone: only a photo that is
     /// here says that it is not shared there.
@@ -69,6 +73,7 @@ public extension SyncLocalStore {
     func zoneDidChange() {}
     func shown(_ row: SyncRecord) -> SyncRecord? { row }
     func isWithdrawn(_ key: SyncRecordKey) -> Bool { false }
+    var keepsLaterWords: Bool { false }
     func isOnMissingPhoto(_ held: SyncRecord) -> Bool { false }
     func isHere(_ key: SyncRecordKey) -> Bool { record(for: key) != nil }
     func settlesCopies(of key: SyncRecordKey) -> Bool { false }
@@ -3922,7 +3927,9 @@ public final class SyncCoordinator {
         // phone's rule holds them back), so a zone's first copy of them can
         // be older than what is here. Where a photo is, the own zone says:
         // what is here may be the shared zone's copy from before a move.
-        if isPhoneMode, !(space == .own && key.type == .mediaItem), base == nil, !catchingUp, localEdit == nil, pending.pending(key) == nil,
+        // Beside guests' zones too: words on a guest's photo are not in the
+        // own zone until this person has that photo themselves.
+        if isPhoneMode || (marks != nil || local.keepsLaterWords) && key.type.spec.fields.contains(where: \.isAuthoredText), !(space == .own && key.type == .mediaItem), base == nil, !catchingUp, localEdit == nil, pending.pending(key) == nil,
            let mine = local.record(for: key), accounts.canEdit(mine), Self.changedLater(mine, than: server) {
             localEdit = mine
         }

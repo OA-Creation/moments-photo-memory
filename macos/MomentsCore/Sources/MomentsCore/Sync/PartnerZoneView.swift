@@ -96,6 +96,8 @@ public final class PartnerZoneView: SharedZoneView {
     private var othersPlaces = Set<String>()
     private var hidesNothing: Bool { guests.accountIDs.isEmpty }
 
+    public override var keepsLaterWords: Bool { !hidesNothing }
+
     // MARK: Reading
 
     /// A whole snapshot as this zone sees it, for the scope and reconcile.

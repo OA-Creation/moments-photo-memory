@@ -192,7 +192,17 @@ public final class BroughtByOthers: @unchecked Sendable {
             // This person's own words: what the device they were written on said.
             if isMarked(record, me), !(isWriting && record.key == first.key) {
                 let people = marked(record)
+                // What it was written on may be in less doubt by now, or for this person.
+                if !isWriting, let mark = marks[record.key], !mark.over.isEmpty, reader?.zone(record.key) == nil {
+                    found.formUnion(mark.on)
+                    if !mark.isSure { found.insert(Self.doubt) }
+                    for key in mark.over where seen.insert(key).inserted { if let there = lookup(key) { next.append(there) } else { found.formUnion(known(gone: key) ?? [Self.doubt]) } }
+                    continue
+                }
                 if people.contains(Self.doubt), let reader, let there = reader.zone(record.key), isMarked(there, me), marks[record.key]?.isKnown(record, to: reader.person, whoHas: there) == true {
+                    found.formUnion(people.subtracting([Self.doubt]))
+                } else if isWriting, people.contains(Self.doubt) {
+                    openWords.insert(record.key)
                     found.formUnion(people.subtracting([Self.doubt]))
                 } else { found.formUnion(people) }
                 continue
@@ -213,11 +223,18 @@ public final class BroughtByOthers: @unchecked Sendable {
             for key in rests where seen.insert(key).inserted {
                 if let there = lookup(key) { next.append(there); continue }
                 if isOfSome { continue }
-                let known = makers[key.description] ?? marks[key].map { $0.on.union($0.isSure ? [] : [Self.doubt]) }
-                found.formUnion(known ?? (isWriting ? [Self.doubt] : isRead ? [] : [Self.aHost]))
+                found.formUnion(known(gone: key) ?? (isWriting ? [Self.doubt] : isRead ? [] : [Self.aHost]))
             }
         }
         return found
+    }
+
+    /// This person's own words in doubt that the last look for something being
+    /// written came to.
+    private var openWords = Set<SyncRecordKey>()
+
+    private func known(gone key: SyncRecordKey) -> Set<String>? {
+        marks[key].map { $0.on.union($0.isSure && $0.over.isEmpty && $0.unknownEdits.isEmpty ? [] : [Self.doubt]) } ?? makers[key.description]
     }
 
     private func host(of trip: SyncRecordKey) -> String? {
@@ -258,7 +275,10 @@ public final class BroughtByOthers: @unchecked Sendable {
 
     private func note(written record: SyncRecord, _ me: String, _ isOthersTrip: (String) -> Bool, _ lookup: (SyncRecordKey) -> SyncRecord?) {
         let known = marks[record.key]
+        if known != nil, WordMark.isWrittenOnce(record.type) { return }
+        openWords = []
         var mark = known ?? WordMark(), on = find(record, me, isOthersTrip, true, isWriting: true, lookup)
+        if WordMark.followsEdits(record.type) { if !openWords.isEmpty { on.insert(Self.doubt) } } else { mark.over.formUnion(openWords) }
         // Words that lost a conflict: of which edit, their date says.
         if record.type == .memoryRevision, SyncMerger.isConflictReason(record.string("reason")),
            let of = GuestZoneView.restsOn(record).first(where: { WordMark.followsEdits($0.type) && lookup($0) != nil }), marks[of]?.edits.contains(WordMark.edit(record)) != true { on.insert(Self.doubt) }
@@ -269,6 +289,22 @@ public final class BroughtByOthers: @unchecked Sendable {
             if !isKnown { if !mark.edits.contains(edit) { mark.unknownEdits.insert(edit) } } else if mark.unknownEdits.isEmpty { mark.edits.insert(edit) } else { mark.written.insert(edit) }
         } else if !isKnown { mark.isSure = false }
         set(mark, record.key)
+    }
+
+    /// What was in doubt only for what it rests on, once that is sure.
+    private func settle(_ byKey: [SyncRecordKey: SyncRecord], _ me: String) {
+        var isDone = false
+        while !isDone {
+            isDone = true
+            for (key, mark) in marks where !mark.over.isEmpty {
+                let people = mark.over.map { byKey[$0].map { marked($0) } ?? known(gone: $0) ?? [Self.doubt] }
+                guard people.allSatisfy({ !$0.contains(Self.doubt) }) else { continue }
+                var mark = mark
+                (mark.over, isDone) = ([], false)
+                for people in people { mark.on.formUnion(people) }
+                set(mark, key)
+            }
+        }
     }
 
     /// Something of this person's came from a zone, before the library has it.
@@ -368,6 +404,7 @@ public final class BroughtByOthers: @unchecked Sendable {
                 }
                 for record in written.sorted(by: { ($0.type.uploadRank, $0.key) < ($1.type.uploadRank, $1.key) }) { note(written: record, me, isOthersTrip) { byKey[$0] } }
             }
+            if isRead { settle(byKey, me) }
             return records.reduce(into: [SyncRecordKey: Set<String>]()) { people, record in
                 let found = find(record, me, isOthersTrip, isRead) { byKey[$0] }
                 if !found.isEmpty { people[record.key] = found }
@@ -404,6 +441,11 @@ public final class BroughtByOthers: @unchecked Sendable {
     /// Whether another person's zone has a copy of theirs, also one that is on its way out.
     func isElsewhere(_ photo: SyncRecordKey, than view: SharedZoneView) -> Bool {
         others(than: view).contains { $0.isOther($0.zone(photo)?.maker) }
+    }
+
+    /// Whether the same person's other zone has a record.
+    func isInOtherZone(of person: String?, _ key: SyncRecordKey, than view: SharedZoneView) -> Bool {
+        person != nil && others(than: view).contains { $0.otherAccountID == person && $0.zone(key) != nil }
     }
 
     /// The library has one row for a file. What other people's copies say is

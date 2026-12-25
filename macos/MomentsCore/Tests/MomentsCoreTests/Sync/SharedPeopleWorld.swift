@@ -262,6 +262,8 @@ final class SharedPeopleWorld {
 
     /// The list of makers can't be read from the next launch on, or can be again.
     func breakOrMendList(_ device: Device) throws -> Bool {
+        // It was launched once since it last ended.
+        if device.readableList == nil { device.list.lookAtLaunch(device.rows, me: device.account) }
         try quit(device)
         let file = device.folder.appendingPathComponent(BroughtByOthers.fileName)
         if let good = device.readableList {
@@ -774,7 +776,7 @@ final class SharedPeopleWorld {
             if !everEnded.contains(person) { for (index, device) in mine.enumerated() {
                 for photo in device.all(.mediaItem) where photo.string("ownerAccountID") == person && !shared.contains(where: { $0[photo.key]?.string("ownerAccountID") == person }) {
                     // After a restore the app lets go only of what is in a chapter that is shared.
-                    if broughtBack.contains(photo.key) || device.wasRestored, sharedAgain.contains(person) || scope[person]?.contains(photo.string("tripID") ?? "") != true { excused("their photo stays after a restore"); continue }
+                    if broughtBack.contains(photo.key) || device.wasRestored, device.wasReset || sharedAgain.contains(person) || scope[person]?.contains(photo.string("tripID") ?? "") != true { excused("their photo stays after a restore"); continue }
                     lost("\(name(index)) has \(photo.key) as the one of \(person), who took it back")
                 }
             } }
@@ -810,8 +812,9 @@ final class SharedPeopleWorld {
                     }
                     // Back with a restore on a file somebody else has too: nobody knows any more whose copy it is on.
                     if broughtBack.contains(row.key), copies[root.id]?.count ?? 0 > 1 { excused("back with a restore on a file of two people"); continue }
+                    // Words about their chapter were in their zone alone, that ended, and the device that wrote them is gone.
+                    if belongs, everEnded.contains(person), mine.contains(where: \.wasReset), people(row.key).contains(person), root.type == .collectionMemory { excused("not in the new zone: the device that wrote it was set up anew"); continue }
                     if belongs, isInDoubt(row.key) { excused("never sent: written while the list could not be read"); continue }
-                    if belongs { log.append("DBG \(row.key) \(mine.map { $0.list.wire(for: row) ?? "doubt" })") }
                     if belongs { lost("\(name(index)): \(person) never got \(row.key), \(text(row))\(old(row.key, person))") }
                 }
             }
@@ -820,6 +823,8 @@ final class SharedPeopleWorld {
         for (key, fact) in facts where fact.maker == Self.me && authored.contains(key.type) && !deletedByMe.contains(key) && !people(key).isEmpty {
             for (index, device) in mine.enumerated() where device.had.contains(key) && device.library.record(for: key) == nil && !restoredAway.contains(key) {
                 guard let photo = photo(of: key), !device.gone.contains(photo) else { continue }
+                // They went with that photo on the other device, and it was in the zone again before this one read.
+                if let copy = fact.copyOf, copy != Self.me, mine.contains(where: { $0.gone.contains(photo) }) { excused("words gone with their photo on the other device"); continue }
                 // Nothing can bring them again.
                 if device.restoredAway.contains(key), !zones.values.contains(where: { !$0.isEnded && serverRows($0)[key] != nil }) { excused("words gone with a restore"); continue }
                 lost("\(name(index)) lost my \(key)\(old(key, ""))")

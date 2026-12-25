@@ -69,7 +69,7 @@ public class SharedZoneView: SyncLocalStore {
     }
 
     /// The same without asking what this zone has already.
-    private func everybody(behind record: SyncRecord) -> Set<String> {
+    func everybody(behind record: SyncRecord) -> Set<String> {
         if let look { return look.people[record.key] ?? [] }
         return brought.people(behind: record, me: currentAccountID, isOthersTrip: isOthersTrip, lookup: library.record(for:))
     }
@@ -97,6 +97,7 @@ public class SharedZoneView: SyncLocalStore {
     public func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey> { library.applyDeletion(key) }
     public func holdsSaves() -> Bool { false }
     public func isWithdrawn(_ key: SyncRecordKey) -> Bool { false }
+    public var keepsLaterWords: Bool { true }
     public func isOnMissingPhoto(_ held: SyncRecord) -> Bool { false }
     public func isHere(_ key: SyncRecordKey) -> Bool { record(for: key) != nil }
 
@@ -161,6 +162,13 @@ public class SharedZoneView: SyncLocalStore {
         guard let next = brought.otherCopies(of: row.id, than: self).first else { return false }
         library.apply(next)
         return true
+    }
+
+    /// This person's words on their own copy of a file that is here as another
+    /// person's. Whom that copy is shared with, only a device that has it knows.
+    func isOnAbsentOwnCopy(_ row: SyncRecord) -> Bool {
+        guard WordMark.isMarked(row.type), WordMark.isWrittenOnce(row.type), isMe(row.maker), everybody(behind: row).isEmpty, let photo = photo(of: row, here) else { return false }
+        return !isMe(photo.maker)
     }
 
     /// This person's words on the other's copy.
