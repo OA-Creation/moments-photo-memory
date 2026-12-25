@@ -65,7 +65,7 @@ extension EndedHostZone {
         let photoIDs: Set<String> = removedPhotos.union(photosWithoutRow(photoRows))
         let voiceIDs: Set<String> = removedVoices.union(voicesWithoutRow(voiceRows))
         for id in photoIDs { previews?.remove(mediaID: id) }
-        if let previews { ZonePictures.remove(photoIDs.subtracting(photosPicturedElsewhere), in: previews) }
+        if let previews { ZonePictures.remove(photoIDs, zoneIDs: closedOwnZones.union([id]), in: previews) }
         if let voiceAudioRoot, !voiceIDs.isEmpty {
             VoiceAudioStore.removeAudioFiles(voiceIDs: Array(voiceIDs), bucket: nil, in: voiceAudioRoot)
         }

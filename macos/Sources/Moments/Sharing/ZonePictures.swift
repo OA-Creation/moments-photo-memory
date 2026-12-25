@@ -43,12 +43,11 @@ struct ZonePictures {
         try ZonePictures(zoneID: zoneID, in: common).removeAll()
     }
 
-    /// Pictures of photos that left the library and that no zone holds any
-    /// more, whichever zone brought them: also one's own closed zone, whose
-    /// folder stays for the photos that stay.
-    static func remove(_ photos: Set<String>, in common: SharedPreviewFiles) {
-        guard !photos.isEmpty, let zones = try? FileManager.default.contentsOfDirectory(atPath: common.zonesFolder.path) else { return }
-        for zone in zones {
+    /// Pictures of photos that left the library, from zones that are over but
+    /// whose folder stays for the photos that stay. Not from one that runs: it
+    /// may still have a picture whose photo did not come yet.
+    static func remove(_ photos: Set<String>, zoneIDs: Set<String>, in common: SharedPreviewFiles) {
+        for zone in zoneIDs {
             let pictures = ZonePictures(zoneID: zone, in: common)
             for photo in photos { pictures.remove(mediaID: photo) }
         }

@@ -285,7 +285,7 @@ public final class GuestZoneView: SyncLocalStore {
         return library.applyCheckingPresence(taken)
     }
 
-    static func photo(ofPreview id: String) -> String {
+    private static func photo(ofPreview id: String) -> String {
         id.hasPrefix("preview:") ? String(id.dropFirst("preview:".count)) : id
     }
 

@@ -17,6 +17,9 @@ public struct EndedHostZone: Sendable {
     var heldElsewhere: Set<SyncRecordKey>
     /// Everyone whose guest this person is or was.
     var hosts: Set<String>
+    /// This person's own guest zones that are closed. What a guest brought
+    /// there stays, and its pictures with it, until the photo goes.
+    public var closedOwnZones = Set<String>()
 
     /// `mineAgain`: photos this person imported too, which the other person's
     /// zone had made the other person's.
@@ -138,12 +141,6 @@ public struct EndedHostZone: Sendable {
     public func photosWithoutRow(_ remaining: Set<String>) -> Set<String> { ids(.mediaItem, without: remaining) }
     public func voicesWithoutRow(_ remaining: Set<String>) -> Set<String> { ids(.voiceMemory, without: remaining) }
 
-    /// Photos another zone has a picture of, also of one whose photo did not
-    /// come yet: it would not bring that picture again.
-    public var photosPicturedElsewhere: Set<String> {
-        Set(heldElsewhere.filter { $0.type == .previewAsset }.map { GuestZoneView.photo(ofPreview: $0.id) })
-    }
-
     private func ids(_ type: SyncRecordType, without remaining: Set<String>) -> Set<String> {
         Set(keys.filter { $0.type == type && !heldElsewhere.contains($0) }.map(\.id)).subtracting(remaining)
     }
@@ -252,11 +249,14 @@ extension GuestInvitations {
             GuestZone.engineFolder(accountFolder: account.folder, id: id, owned: false).resolvingSymlinksInPath().path
         }
         // One's own zones that no engine reads: closed ones, and links nobody used.
-        var closed = Set<String>(), read = Set<String>()
+        var closed = Set<String>(), closedIDs = Set<String>(), read = Set<String>()
         let own: [String: GuestLedger?] = try account.ledgers.all()
         for (id, ledger) in own {
             let path = GuestZone.engineFolder(accountFolder: account.folder, id: id, owned: true).resolvingSymlinksInPath().path
-            if ledger?.closedAt != nil { closed.insert(path) }
+            if ledger?.closedAt != nil {
+                closed.insert(path)
+                closedIDs.insert(id)
+            }
             if ledger == nil || ledger?.guestAccountID != nil { read.insert(path) }
         }
         let here = path(id)
@@ -286,7 +286,8 @@ extension GuestInvitations {
         guard inUse.isSubset(of: known) else { throw PeopleSharingProblem.notReady }
         // Nobody can say what came from here. Not called cleared: a backup may have brought it back.
         if keys.isEmpty, host.tripIDs?.isEmpty != false { throw PeopleSharingProblem.notReady }
-        return EndedHostZone(id: id, keys: keys, tripIDs: host.tripIDs ?? [], heldElsewhere: held, hosts: index.everyHost)
+        return EndedHostZone(
+            id: id, keys: keys, tripIDs: host.tripIDs ?? [], heldElsewhere: held, hosts: index.everyHost, closedOwnZones: closedIDs)
     }
 
     /// Every folder of the account that says what some zone holds.

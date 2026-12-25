@@ -946,7 +946,12 @@ final class GuestSharingControllerTests: XCTestCase {
             let id = GuestZone.newID(), other = GuestZone.newID()
             let common = SharedPreviewFiles(folder: folder.appending(path: "previews"))
             let ended = ZonePictures(zoneID: id, in: common), neighbour = ZonePictures(zoneID: other, in: common)
-            let ownClosed = ZonePictures(zoneID: GuestZone.newID(), in: common)
+            let closedID = GuestZone.newID()
+            let ownClosed = ZonePictures(zoneID: closedID, in: common)
+            var closed = GuestLedger(ownerAccountID: "_synthetic-owner")
+            XCTAssertTrue(closed.join(accountID: "_synthetic-host", at: t0))
+            closed.close(at: t0)
+            let ledgers = NoLedgers(rows: [closedID: closed])
             let waiting = SharedPreviewFiles(folder: common.madeFolder.appending(path: other))
             for files in [ended.shown, neighbour.shown, ownClosed.shown] { try write("photo", to: files) }
             try write("aside", to: ended.aside)
@@ -988,7 +993,7 @@ final class GuestSharingControllerTests: XCTestCase {
             cloud.joined = index.hosts
             let sharing = GuestInvitations(account: { [unowned self] in
                 GuestInvitations.Account(
-                    accountID: "_synthetic-owner", folder: account, cloud: cloud, ledgers: NoLedgers(), register: { _ in }, ledgerChanged: { _ in })
+                    accountID: "_synthetic-owner", folder: account, cloud: cloud, ledgers: ledgers, register: { _ in }, ledgerChanged: { _ in })
             })
             func remove(_ zone: EndedHostZone) throws -> Set<SyncRecordKey> {
                 XCTAssertEqual(zone.id, id)
@@ -1058,7 +1063,8 @@ final class GuestSharingControllerTests: XCTestCase {
     }
 
     private struct NoLedgers: GuestLedgerStore {
-        func all() throws -> [String: GuestLedger?] { [:] }
+        var rows: [String: GuestLedger?] = [:]
+        func all() throws -> [String: GuestLedger?] { rows }
         func save(_ ledger: GuestLedger, id: String) throws {}
     }
 
