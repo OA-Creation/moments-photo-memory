@@ -73,11 +73,17 @@ final class PeopleSharingPagesTests: XCTestCase {
         await steps.run(step, with: sharing)
         XCTAssertEqual(steps.link, link)
         XCTAssertEqual(sharing.people.count, 1)
+        // That link does not have other chapters.
+        await steps.run(.link(tripIDs: ["b"], localPersonID: "zhe"), with: sharing)
+        XCTAssertNotEqual(steps.link, link)
+        XCTAssertEqual(sharing.people.count, 2)
+        await steps.run(step, with: sharing)
+        XCTAssertEqual(steps.link, link)
         // Once somebody used it, the next one needs a link of their own.
         if let link { sharing.opened(link.person, accountID: "_a") }
         await steps.run(step, with: sharing)
         XCTAssertNotEqual(steps.link, link)
-        XCTAssertEqual(sharing.people.count, 2)
+        XCTAssertEqual(sharing.people.count, 3)
     }
 
     func testOfflineKeepsTheStepAndTryingAgainDoesIt() async {
@@ -98,6 +104,17 @@ final class PeopleSharingPagesTests: XCTestCase {
         await steps.run(.stop(.guest("a")), with: sharing)
         XCTAssertEqual(steps.problem, "You need to be online to stop sharing")
         XCTAssertEqual(sharing.people.count, 2)
+    }
+
+    func testLeavingCanSendFirstAndSaysWhatStayed() async {
+        let sharing = FakePeopleSharing(people: [SharedPerson(id: .host("a"), state: .joined, isMine: false)])
+        sharing.unsent = 2
+        let steps = PeopleSharingSteps()
+        await steps.run(.leave(.host("a"), sendingFirst: true), with: sharing)
+        XCTAssertEqual(steps.problem, "2 changes haven't been sent yet")
+        XCTAssertEqual(sharing.people.count, 1)
+        await steps.run(.leave(.host("a"), sendingFirst: false), with: sharing)
+        XCTAssertTrue(sharing.people.isEmpty)
     }
 
     func testAChangeMeanwhileSaysNothing() async {

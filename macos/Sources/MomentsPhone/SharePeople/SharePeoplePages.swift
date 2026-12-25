@@ -152,7 +152,10 @@ struct SharePersonPage: View {
             }
         }
         .confirmationDialog(leaveTitle, isPresented: $confirmLeave, titleVisibility: .visible) {
-            Button(leaveConfirm, role: .destructive) { run(.leave(personID)) }
+            if unsent > 0 {
+                Button(String(localized: "Sync first, then leave")) { run(.leave(personID, sendingFirst: true)) }
+            }
+            Button(leaveConfirm, role: .destructive) { run(.leave(personID, sendingFirst: false)) }
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: {
             if unsent > 0 {
