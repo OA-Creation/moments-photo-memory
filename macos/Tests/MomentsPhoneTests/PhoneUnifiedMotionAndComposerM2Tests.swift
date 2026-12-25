@@ -30,6 +30,22 @@ final class PhoneUnifiedMotionAndComposerM2Tests: XCTestCase {
 
     // MARK: 1→6 line floating capsule & fixed-viewport invariance
 
+    /// The typing box is as tall as its content, and stops at the cap. (That it
+    /// stays open while it grows is `testTypingBoxStaysOpenByItselfAtLargeTextSizes`.)
+    func testCappedHeightLayoutHugsItsContentUpToTheCap() {
+        func height(ofContent content: CGFloat) -> CGFloat {
+            let box = CappedHeightLayout(maxHeight: 200) {
+                ScrollView(.vertical) { Color.clear.frame(height: content) }
+            }
+            let host = UIHostingController(rootView: box)
+            host.safeAreaRegions = []
+            return host.sizeThatFits(in: CGSize(width: 300, height: 800)).height
+        }
+        XCTAssertEqual(height(ofContent: 120), 120, accuracy: 0.5)
+        XCTAssertEqual(height(ofContent: 200), 200, accuracy: 0.5)
+        XCTAssertEqual(height(ofContent: 460), 200, accuracy: 0.5)
+    }
+
     func testFixedViewportAndClaudeComposerMetricsStayInvariantAcrossModes() {
         let screen = CGSize(width: 393, height: 852)
         let viewport = WritingComposerMetrics.mediaViewportDimensions(
