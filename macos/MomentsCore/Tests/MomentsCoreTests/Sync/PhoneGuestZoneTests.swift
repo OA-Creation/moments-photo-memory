@@ -33,8 +33,8 @@ final class PhoneGuestZoneTests: XCTestCase {
         return Phone(coordinator: coordinator, writer: writer, driver: InMemorySyncDriver(coordinator: coordinator, server: server), own: own)
     }
 
-    private func pass(_ phone: Phone, _ library: InMemorySyncLocalStore, sends: Bool = true, readsOwnZone: Bool = true) {
-        if readsOwnZone { phone.own.count += 1 }
+    private func pass(_ phone: Phone, _ library: InMemorySyncLocalStore, sends: Bool = true) {
+        phone.own.count += 1
         phone.driver.fetch()
         phone.coordinator.settleDroppedAfterFetch { _ in false }
         phone.coordinator.zoneIsComplete = true
@@ -157,8 +157,37 @@ final class PhoneGuestZoneTests: XCTestCase {
         }
     }
 
-    /// The owner's Mac stopped the chapter, and this phone has not heard so:
-    /// it does not put back what the Mac took out. Shared again, it does.
+    /// This phone's removal never arrived and was taken back; a save settled
+    /// that. What the Mac removes later is not this phone's to put back.
+    func testAnAnsweredRemovalGivesNoRightToPutBack() throws {
+        let folder = F.temporaryFolder(), server = InMemorySyncServer(), library = library()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var chosen = ledger(["shared"])
+        let phone = try phone(library, server, folder: folder, ledger: { chosen })
+        for _ in 0..<2 { pass(phone, library) }
+        let before = held(server)
+        chosen.scope.record(tripID: "shared", shared: false, at: F.at(100))
+        pass(phone, library, sends: false)
+        for read in phone.coordinator.unresolvedExitReads() {
+            let there = server.read(read.recordName)
+            phone.coordinator.verifiedExit(read, record: there?.record, systemFields: there?.fields)
+        }
+        phone.coordinator.librarySaved()
+        XCTAssertEqual(phone.coordinator.outgoingBatch(now: F.at(200)).count, before.count, "sent, and lost on the way")
+        chosen.scope.record(tripID: "shared", shared: true, at: F.at(300))
+        for _ in 0..<2 { pass(phone, library) }
+        XCTAssertEqual(held(server), before)
+        for type in SyncRecordType.allCases {
+            for record in server.records(of: type) { XCTAssertTrue(server.delete(type, recordName: SyncRecordName.make(type: type, id: record.id))) }
+        }
+        for _ in 0..<4 { pass(phone, library) }
+        XCTAssertEqual(held(server), [])
+    }
+
+    /// iCloud is full: the owner's Mac stopped the chapter, its removals went
+    /// through and its ledger waits. However often this phone reads the old
+    /// ledger, it does not put back what the Mac took out, nor an edit made
+    /// here meanwhile. Shared again after that, it does.
     func testAnOldLedgerPutsNothingBack() throws {
         let folder = F.temporaryFolder(), server = InMemorySyncServer(), library = library()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -167,14 +196,27 @@ final class PhoneGuestZoneTests: XCTestCase {
             "createdAt": .date(F.at(3)), "updatedAt": .date(F.at(3)), "updatedBy": .string(SyncAccountMap.localAlias)
         ]))
         var chosen = ledger(["shared"])
-        let phone = try phone(library, server, folder: folder, ledger: { chosen })
+        var phone = try phone(library, server, folder: folder, ledger: { chosen })
         for _ in 0..<2 { pass(phone, library) }
         XCTAssertTrue(held(server).contains("CollectionMemory/about"))
         for type in SyncRecordType.allCases {
             for record in server.records(of: type) { XCTAssertTrue(server.delete(type, recordName: SyncRecordName.make(type: type, id: record.id))) }
         }
-        for _ in 0..<3 { pass(phone, library, readsOwnZone: false) }
+        // One edit was queued before the phone heard of the removals.
+        for (type, id) in [(SyncRecordType.mediaItem, "photo"), (.memory, "words"), (.trip, "shared")] {
+            var edited = try XCTUnwrap(library.record(for: SyncRecordKey(type, id)))
+            edited.set("updatedAt", F.at(550))
+            library.write(edited)
+            phone.writer.saved([edited.key], deleted: [])
+        }
+        phone.driver.send(now: F.at(560))
+        XCTAssertEqual(held(server), [], "a refused save")
+        for _ in 0..<5 { pass(phone, library) }
         XCTAssertEqual(held(server), [])
+        try phone.coordinator.flush()
+        phone = try self.phone(library, server, folder: folder, ledger: { chosen })
+        for _ in 0..<5 { pass(phone, library) }
+        XCTAssertEqual(held(server), [], "after a restart")
         chosen.scope.record(tripID: "shared", shared: false, at: F.at(600))
         pass(phone, library)
         XCTAssertEqual(held(server), [])

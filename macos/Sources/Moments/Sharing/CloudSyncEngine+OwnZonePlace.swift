@@ -99,7 +99,6 @@ extension CloudSyncEngine {
     /// so what waited for it is told before the pass sends.
     func registerWhatTheReadLetGo() {
         catchUpOwnZoneOnPhone()
-        for slot in slots where slot.settlesAsWhole && !slot.coordinator.heldBackKeys.isEmpty { slot.owesPhonePass = true }
         settlePhoneZones()
         for slot in slots where slot.space == .shared {
             guard slot.coordinator.ownZone != nil, !slot.coordinator.pending.isEmpty, !slot.awaitsRead else { continue }

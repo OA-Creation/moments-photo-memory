@@ -3184,6 +3184,12 @@ public final class SyncCoordinator {
             }
         }
         if batch.contains(where: { if case .delete = $0 { return true }; return false }) {
+            if markInFlight {
+                removalWriter?.recordSentRemovals(batch.compactMap { (item: SyncOutgoing) -> SyncRecordKey? in
+                    if case .delete(_, _, let change) = item { return change.key }
+                    return nil
+                })
+            }
             // The cleanup intent must reach disk before a deletion can reach
             // CloudKit, even when this callback is the first observed flush.
             do { try removalWriter?.flushRemovalEvidence() } catch {
@@ -3287,6 +3293,7 @@ public final class SyncCoordinator {
         // send establishes fresh system fields, even for identical content.
         let accepted = accounts.fromWire(decodeID(serverRecord))
         _ = settleWithdrawnDelete(change.key)
+        removalWriter?.recordAnswered(change.key)
         if accepted.key == change.key { removedWrites[change.key] = nil }
         if firstSaves[change.key]?.sequence == change.sequence { firstSaves.removeValue(forKey: change.key) }
         if let sent = savesInFlight[change.key], sent.sequence == change.sequence {
@@ -3325,6 +3332,7 @@ public final class SyncCoordinator {
         }
         savesInFlight.removeValue(forKey: change.key)
         removalWriter?.recordConfirmedRemoval(change.key)
+        removalWriter?.recordAnswered(change.key)
         if authorizedZoneRemovals.contains(change.key) {
             removalWriter?.recordRemovedPhoto(change.key)
         }
@@ -3499,7 +3507,10 @@ public final class SyncCoordinator {
         let base = state.base(for: change.key)
         let rescuedEdits = unsyncedAuthoredTextRevisions(for: change.key, base: base)
         savesInFlight.removeValue(forKey: change.key)
-        if let ownZone, ownZone.version(change.key) != nil, let photo = ownPhoto(of: change.key) {
+        // On the owner's phone, a guest zone waits for the ledger instead: the
+        // own zone may still have an older one, however often it is read.
+        if removalWriter?.takesOutLeftPhotos != true,
+           let ownZone, ownZone.version(change.key) != nil, let photo = ownPhoto(of: change.key) {
             // Another of this person's devices took it out of the share, not
             // out of their library. Their own zone says whether it is still
             // shared: the save waits for that, and the next scope drops it

@@ -741,6 +741,9 @@ public final class SyncStateStore {
         var cleanupIntents: [SyncRecordKey: UInt64]? = nil
         var partnerPhotos: [String: PartnerPhoto] = [:]
         var removedPhotos: [String: String] = [:]
+        /// Removals from a guest zone that were sent and not answered yet.
+        /// Only what is gone because of one of these does this phone put back.
+        var sentRemovals: Set<SyncRecordKey>? = nil
     }
 
     func loadPhoneRemovalEvidence() -> PhoneRemovalEvidence {
@@ -749,7 +752,7 @@ public final class SyncStateStore {
 
     func savePhoneRemovalEvidence(_ evidence: PhoneRemovalEvidence) throws {
         let name = "phone-removal-evidence.json"
-        if evidence.uploads.isEmpty && evidence.partnerPhotos.isEmpty && evidence.removedPhotos.isEmpty && evidence.cleanupIntents?.isEmpty != false {
+        if evidence.uploads.isEmpty && evidence.partnerPhotos.isEmpty && evidence.removedPhotos.isEmpty && evidence.cleanupIntents?.isEmpty != false && evidence.sentRemovals == nil {
             try removeIfPresent(folder.appendingPathComponent(name))
         } else {
             try save(evidence, to: name)
