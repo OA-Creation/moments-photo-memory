@@ -67,6 +67,23 @@ final class SlideshowSongStoreTests: XCTestCase {
         XCTAssertEqual(filesInFolder(), [])
     }
 
+    func testACancelledImportIsNotReportedAsABadFile() async throws {
+        let store = SlideshowSongStore(folder: folder, inspect: { _ in
+            try? await Task.sleep(for: .seconds(60))
+            return nil
+        })
+        let source = try file("one.mp3", "1")
+        let running = Task { try await store.importSong(from: source) }
+        running.cancel()
+        do {
+            _ = try await running.value
+            XCTFail("a cancelled import went through")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertEqual(filesInFolder(), [])
+    }
+
     func testAMissingFileFails() async throws {
         let store = makeStore()
         do {
