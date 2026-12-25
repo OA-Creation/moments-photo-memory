@@ -181,7 +181,70 @@ final class PhoneWordsWithoutPhotoTests: XCTestCase {
         XCTAssertFalse(try everyWord().contains("Only for the circle"))
     }
 
+    /// The disk refuses the last save, or the system photo is gone by then:
+    /// the draft does not stay behind, and nothing is held for ever.
+    func testABoxLeftInTroubleLeavesNoHalfASentence() throws {
+        save("Half a sen", .pause)
+        let item: MediaItem = try photoArrives()
+        SaveProblems.guard.injectFailure = { _ in NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError) }
+        XCTAssertEqual(save("Half a sentence, whole.", .finished), .savedLocalOnly)
+        SaveProblems.guard.injectFailure = nil
+        XCTAssertTrue(context.saveOrReport())
+        XCTAssertEqual(item.ownMemory?.text, "Half a sentence, whole.")
+        XCTAssertEqual(try draftKeys(), [])
+        XCTAssertFalse(UnfinishedWords.shared.holds(SyncRecordKey(.memory, try XCTUnwrap(item.ownMemory).id)))
+
+        try openSession()
+        save("Only for the circle", .pause)
+        let keys: [SyncRecordKey] = try draftKeys()
+        session.actions.saveRecentLocalPhotoDraft("", localIdentifier: localID, cloudIdentifier: nil, stage: .takenBack)
+        XCTAssertEqual(try draftKeys(), [])
+        XCTAssertFalse(keys.contains { UnfinishedWords.shared.holds($0) })
+    }
+
+    /// Erased after the photo came: the words wait nowhere for a relaunch.
+    func testErasedWordsDoNotWaitForThePhoto() throws {
+        save("Second thoughts", .pause)
+        let item: MediaItem = try photoArrives()
+        save("", .pause)
+        XCTAssertFalse(try everyWord().contains("Second thoughts"))
+        save("", .finished)
+        XCTAssertNil(item.ownMemory)
+    }
+
+    /// Words from the person's other iPhone replaced the draft meanwhile.
+    func testADraftFromAnotherDeviceJoinsWhenTheBoxIsLeft() throws {
+        save("Half a sen", .pause)
+        let item: MediaItem = try photoArrives()
+        for row in try context.fetch(FetchDescriptor<LocalDecision>()) where row.key == RecentSyncKeys.draftKey(forCloudID: cloudID) {
+            row.value = try XCTUnwrap(LibraryDecisions.encode("From the other phone"))
+        }
+        try context.save()
+        save("Half a sentence, whole.", .finished)
+        XCTAssertEqual(item.ownMemory?.text, "Half a sentence, whole.\n\nFrom the other phone")
+        XCTAssertEqual(try draftKeys(), [])
+    }
+
     // MARK: Not in the library any more
+
+    /// The page now shows the person's own copy, or the Recent photo: a send
+    /// still ends the sitting where the words were typed.
+    func testASendEndsTheSittingItBeganIn() throws {
+        let item: MediaItem = try XCTUnwrap(
+            context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == "D0028" })).first
+        )
+        session.actions.updateDraft("Only for a circle", for: "D0028")
+        XCTAssertTrue(session.actions.saveDraft(for: "D0028"))
+        try photoLeaves(item)
+        for shown in ["D0031", nil] {
+            XCTAssertEqual(session.actions.sittingPhotoID(begunOn: "D0028", shown: shown), "D0028")
+        }
+        XCTAssertEqual(session.actions.memoryText(for: "D0028"), "Only for a circle")
+        session.actions.discardWritingForDailyQuickSend(for: "D0028")
+        XCTAssertEqual(try words(on: "D0028").count, 0)
+        XCTAssertEqual(session.actions.sittingPhotoID(begunOn: "D0028", shown: "D0031"), "D0031")
+        XCTAssertNil(session.actions.sittingPhotoID(begunOn: "D0028", shown: nil))
+    }
 
     /// The owner takes their photo out of the share: this person's words stay
     /// without it (`SyncModelApplier.delete`).

@@ -292,10 +292,10 @@ final class PhoneActions {
     /// Daily-only words the disk did not let us take back out yet. The next
     /// save of this context does, and dropping the box lets sync go on.
     @ObservationIgnored private var boxesToTakeBack: [WritingBox] = []
-    /// The open box of each `Recent` photo that is not in the library, by its
-    /// cloud identifier: until it is left, its draft neither leaves this phone
-    /// nor becomes the photo's memory.
-    @ObservationIgnored private var recentDraftBoxes: [String: WritingBox] = [:]
+    /// The open box of each `Recent` photo that was not in the library when it
+    /// paused, by local identifier, and the draft it saved last: until it is
+    /// left, that neither leaves this phone nor becomes the photo's memory.
+    @ObservationIgnored private var recentDraftBoxes: [String: (box: WritingBox, cloudID: String, text: String)] = [:]
     /// Changes the disk refused. They are in the context, so the next save
     /// writes them, and sync must hear of them then: a deletion nobody reports
     /// never leaves the phone.
@@ -694,6 +694,15 @@ final class PhoneActions {
     /// True while a writing sitting is open for `photoID`.
     func isWriting(photoID: String) -> Bool {
         writingSessions[photoID] != nil
+    }
+
+    /// The library photo whose sitting a send ends: the one it began on, while
+    /// that is open, whatever the page would write to now. When the owner stops
+    /// sharing that photo, the page turns to the person's own copy, or to the
+    /// Recent photo (nil).
+    func sittingPhotoID(begunOn begun: String?, shown: String?) -> String? {
+        if let begun, isWriting(photoID: begun) { return begun }
+        return shown
     }
 
     func isNewMemorySitting(for photoID: String) -> Bool {
@@ -2376,7 +2385,8 @@ final class PhoneActions {
     ) -> RecentDraftSaveOutcome {
         let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedCloud: String? = cloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let validCloud: String? = (cleanedCloud?.isEmpty == false) ? cleanedCloud : nil
+        // The box knows it still when the system photo is gone.
+        let validCloud: String? = (cleanedCloud?.isEmpty == false) ? cleanedCloud : recentDraftBoxes[localIdentifier]?.cloudID
 
         let libraryItem: MediaItem? = findLiveMediaItem(localIdentifier: localIdentifier, cloudIdentifier: validCloud)
         if stage == .takenBack {
@@ -2391,7 +2401,7 @@ final class PhoneActions {
             let isInMemory: Bool = trimmed.isEmpty || own.contains { Self.memory($0, hasHad: trimmed) }
             // A pause wrote over words that were waiting for this photo: those
             // wait again, and join it if it is here now.
-            let hidWaitingWords: Bool = validCloud.map { recentDraftBoxes[$0] != nil } == true
+            let hidWaitingWords: Bool = recentDraftBoxes[localIdentifier] != nil
             let knowsPhoto: Bool = libraryItem != nil || sittingID != nil
             if knowsPhoto, isInMemory || !hidWaitingWords {
                 if let validCloud {
@@ -2405,13 +2415,20 @@ final class PhoneActions {
                 return pauseRecentWriting(trimmed, for: matchingItem.id, localIdentifier: localIdentifier, cloudID: validCloud)
             }
             if !trimmed.isEmpty {
-                guard finishWriting(trimmed, for: matchingItem.id) else { return .savedLocalOnly }
+                guard finishWriting(trimmed, for: matchingItem.id) else {
+                    // The words are in the context: the draft goes with the save that writes them.
+                    if let paused = recentDraftBoxes[localIdentifier] { clearPendingRecentDraft(forCloudID: paused.cloudID) }
+                    return .savedLocalOnly
+                }
                 if let validCloud {
                     clearPendingRecentDraft(forCloudID: validCloud)
                 }
                 return .attachedToMediaItem(mediaID: matchingItem.id)
             } else {
-                guard emptyRecentWriting(for: matchingItem, openedWith: openedWith) else { return .savedLocalOnly }
+                guard emptyRecentWriting(for: matchingItem, openedWith: openedWith) else {
+                    if let paused = recentDraftBoxes[localIdentifier] { clearPendingRecentDraft(forCloudID: paused.cloudID) }
+                    return .savedLocalOnly
+                }
                 if let validCloud {
                     clearPendingRecentDraft(forCloudID: validCloud)
                 }
@@ -2427,8 +2444,8 @@ final class PhoneActions {
         var savedKeys = Set<SyncRecordKey>()
         var deletedKeys = Set<SyncRecordKey>()
         if stage == .pause {
-            let box: WritingBox = recentDraftBoxes[validCloud] ?? WritingBox()
-            recentDraftBoxes[validCloud] = box
+            let box: WritingBox = recentDraftBoxes[localIdentifier]?.box ?? WritingBox()
+            recentDraftBoxes[localIdentifier] = (box, validCloud, trimmed)
             box.willSave([CrossDeviceSyncKeys.syncedDecisionRecordKey(forKey: key)])
             // No idle limit: once merged, a daily-only remark could not be told
             // from words meant for the photo. A phone left alone locks, which
@@ -2447,7 +2464,7 @@ final class PhoneActions {
 
         upsertLocalDecision(string: trimmed, forKey: key)
         upsertMirroredPhotoDraft(text: trimmed, forKey: key, savedKeys: &savedKeys, deletedKeys: &deletedKeys)
-        if stage == .pause { recentDraftBoxes[validCloud]?.willSave(savedKeys) }
+        if stage == .pause { recentDraftBoxes[localIdentifier]?.box.willSave(savedKeys) }
         guard saveAndReport(savedKeys, deletedKeys) else { return .savedLocalOnly }
         recentSyncRevision &+= 1
         if libraryItem != nil {
@@ -2460,7 +2477,9 @@ final class PhoneActions {
 
     /// The box of a photo not in the library was left: its draft may go.
     private func leaveRecentDraft(forCloudID cloudID: String) {
-        if let box = recentDraftBoxes.removeValue(forKey: cloudID) { letGo(box) }
+        guard let localID = recentDraftBoxes.first(where: { $0.value.cloudID == cloudID })?.key,
+              let paused = recentDraftBoxes.removeValue(forKey: localID) else { return }
+        letGo(paused.box)
     }
 
     /// The memories the open sitting has saved in.
@@ -2474,13 +2493,24 @@ final class PhoneActions {
     private func pauseRecentWriting(
         _ trimmed: String, for mediaID: String, localIdentifier: String, cloudID: String?
     ) -> RecentDraftSaveOutcome {
+        if trimmed.isEmpty, let paused = recentDraftBoxes[localIdentifier] {
+            // Erased words must not wait there; the box stays open.
+            let key: String = RecentSyncKeys.draftKey(forCloudID: paused.cloudID)
+            if fetchLocalDecisionString(forKey: key) == paused.text {
+                var deletedKeys = Set<SyncRecordKey>()
+                deleteLocalDecision(forKey: key)
+                deleteMirroredPhotoDraft(forKey: key, deletedKeys: &deletedKeys)
+                if saveAndReport([], deletedKeys) { recentSyncRevision &+= 1 }
+            }
+            recentDraftBoxes[localIdentifier]?.text = ""
+        }
         guard !trimmed.isEmpty || writingSessions[mediaID] != nil else { return .cleared }
         updateDraft(trimmed, for: mediaID)
         writingSessions[mediaID]?.recentLocalID = localIdentifier
         guard saveDraft(for: mediaID) else { return .savedLocalOnly }
         // A draft this box saved before the photo came waits for the box too:
         // taking a remark back puts the words from before it there.
-        if !trimmed.isEmpty, let cloudID, recentDraftBoxes[cloudID] == nil {
+        if !trimmed.isEmpty, let cloudID, recentDraftBoxes[localIdentifier] == nil {
             clearPendingRecentDraft(forCloudID: cloudID)
         }
         return .heldInLibrary
@@ -3125,6 +3155,13 @@ final class PhoneActions {
 
     private func clearPendingRecentDraft(forCloudID cloudID: String) {
         let key: String = RecentSyncKeys.draftKey(forCloudID: cloudID)
+        if let paused = recentDraftBoxes.first(where: { $0.value.cloudID == cloudID }),
+           let waiting = fetchLocalDecisionString(forKey: key), !waiting.isEmpty, waiting != paused.value.text {
+            // Written on another device while the box was open: it joins the photo.
+            leaveRecentDraft(forCloudID: cloudID)
+            reconcilePendingRecentDrafts(localToCloudID: [paused.key: cloudID])
+            return
+        }
         var deletedKeys = Set<SyncRecordKey>()
         deleteLocalDecision(forKey: key)
         deleteMirroredPhotoDraft(forKey: key, deletedKeys: &deletedKeys)

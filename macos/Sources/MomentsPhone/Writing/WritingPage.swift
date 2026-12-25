@@ -343,6 +343,8 @@ struct WritingPage: View {
     /// meanwhile; the page follows only once the box is left, so the open text
     /// field keeps its words.
     @State private var localSittingPhotoID: String?
+    /// The library photo the open sitting began on (`PhoneActions.sittingPhotoID`).
+    @State private var librarySittingPhotoID: String?
     /// Unsent daily words given back to a photo not in the library yet, and
     /// what the box held before.
     @State private var localUnsentWords: (draftIDs: Set<String>, given: String, previous: String)?
@@ -1808,6 +1810,7 @@ struct WritingPage: View {
             set: { (newText: String) in
                 guard newText != actions.memoryText(for: targetID) else { return }
                 draftHasUnsavedEdits = true
+                librarySittingPhotoID = targetID
                 actions.updateDraft(newText, for: targetID, deferAutosave: isCurrentlyAnsweringBlindBox)
             }
         )
@@ -2596,6 +2599,7 @@ struct WritingPage: View {
             )
             mode = initial
             if initial == .typing {
+                librarySittingPhotoID = writingTargetID
                 actions.beginWriting(for: writingTargetID)
                 giveBackUnsentWords()
                 hasSavedDraftInSitting = hasActiveDraft && (actions.draftSavedCount[writingTargetID] ?? 0) > 0
@@ -2666,6 +2670,7 @@ struct WritingPage: View {
             let previousWritingTargetID: String = ownWritingTargetID
             actions.leaveWriting(for: previousWritingTargetID)
         }
+        librarySittingPhotoID = nil
         photoBrightness = nil
         pendingFocusOnTypingAppear = false
         if consumeInitialWriteEntry, opensForWriting {
@@ -2729,6 +2734,7 @@ struct WritingPage: View {
         quickSendErrorMessage = nil
         zoomResetToken += 1
         if !isLocalOnlyPhoto {
+            librarySittingPhotoID = ownWritingTargetID
             actions.beginWriting(for: ownWritingTargetID)
         }
         giveBackUnsentWords()
@@ -3320,6 +3326,14 @@ struct WritingPage: View {
         quickSendState = state
     }
 
+    /// The library photo whose words are sent; nil for a Recent photo's own.
+    private var sendingPhotoID: String? {
+        actions.sittingPhotoID(
+            begunOn: localSittingPhotoID == nil ? librarySittingPhotoID : nil,
+            shown: isLocalOnlyPhoto ? nil : ownWritingTargetID
+        )
+    }
+
     private func triggerQuickSend() {
         let state = resolvedQuickSendState
         if state.showsCheckmark {
@@ -3335,7 +3349,8 @@ struct WritingPage: View {
         }
         guard let quickSend = daily?.quickSend else { return }
         quickSendErrorMessage = nil
-        let remark = isLocalOnlyPhoto ? localDraftText : actions.memoryText(for: ownWritingTargetID)
+        let writtenID: String? = sendingPhotoID
+        let remark = writtenID.map { actions.memoryText(for: $0) } ?? localDraftText
         let targets = state.fanOutTargets
         guard !targets.isEmpty else { isShowingRecipientPicker = true; return }
         let capturedID = activePhotoID
@@ -3361,13 +3376,13 @@ struct WritingPage: View {
             didSendDailyQuickSend = true
             // The new draft carries the words given back, edited or not.
             quickSend.discardUnsentWords(
-                draftIDs: isLocalOnlyPhoto ? localUnsentWords?.draftIDs ?? [] : actions.unsentDraftIDs(for: ownWritingTargetID)
+                draftIDs: writtenID.map { actions.unsentDraftIDs(for: $0) } ?? localUnsentWords?.draftIDs ?? []
             )
             let ownTextBefore: String = localUnsentWords?.previous ?? localDraftBaseline
             localUnsentWords = nil
             isDismissing = true
             isEditorFocused = false
-            if isLocalOnlyPhoto {
+            if writtenID == nil {
                 localAutosaveTask?.cancel()
                 localAutosaveTask = nil
                 // A pause in typing already saved the words with the photo.
@@ -3382,8 +3397,8 @@ struct WritingPage: View {
                 if let localDeck {
                     router.retainRecentLocalDeckForUndo(localDeck, draftID: item.id)
                 }
-            } else {
-                actions.discardWritingForDailyQuickSend(for: ownWritingTargetID)
+            } else if let writtenID {
+                actions.discardWritingForDailyQuickSend(for: writtenID)
             }
             sentPlaneTrigger += 1
             dismiss()
@@ -3474,7 +3489,7 @@ struct WritingPage: View {
     private func presentExternalShareCard() {
         guard let quickSend = daily?.quickSend,
               let image = currentDisplayUIImage(for: activePhotoID) else { return }
-        let remark = isLocalOnlyPhoto ? localDraftText : actions.memoryText(for: ownWritingTargetID)
+        let remark = sendingPhotoID.map { actions.memoryText(for: $0) } ?? localDraftText
         let content = DailyShareCardContent(
             remarkText: remark,
             placeName: activeLibraryPhoto?.placeHint,
