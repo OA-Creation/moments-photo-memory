@@ -109,6 +109,7 @@ final class MacChapterSlideshowModel {
     let endQuote: String?
     let endPreviewIDs: [String]
     let audioPlayer: SlideshowAudioPlayer
+    let ownMusic: SlideshowOwnMusic
 
     private let highlightsPlan: ChapterSlideshowPlan
     private let allPlan: ChapterSlideshowPlan
@@ -126,6 +127,7 @@ final class MacChapterSlideshowModel {
 
     @ObservationIgnored private var slideStartTime: Date
     @ObservationIgnored private var pausedElapsed: TimeInterval = 0
+    @ObservationIgnored private var waitsForOwnMusic = false
 
     var plan: ChapterSlideshowPlan { scope == .highlights ? highlightsPlan : allPlan }
     var highlightsCount: Int { highlightsPlan.slides.count }
@@ -150,7 +152,8 @@ final class MacChapterSlideshowModel {
         self.isTogether = isTogether; self.myName = myName; self.partnerName = partnerName
         self.policy = policy; self.entriesByID = entriesByID; self.memoryCount = memoryCount
         self.endQuote = endQuote; self.endPreviewIDs = endPreviewIDs
-        self.audioPlayer = audioPlayer ?? SlideshowAudioPlayer()
+        let player: SlideshowAudioPlayer = audioPlayer ?? .live()
+        self.audioPlayer = player; self.ownMusic = SlideshowOwnMusic(player: player)
         self.highlightsPlan = ChapterSlideshowPlan.build(from: candidates, scope: .highlights, reduceMotion: reduceMotion, policy: policy)
         self.allPlan = ChapterSlideshowPlan.build(from: candidates, scope: .all, reduceMotion: reduceMotion, policy: policy)
         self.scope = policy.defaultScope
@@ -220,7 +223,7 @@ final class MacChapterSlideshowModel {
         return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
 
-    func startAudio() { if !slides.isEmpty { audioPlayer.start() } }
+    func startAudio() { ownMusic.slideshowOpened(); if !slides.isEmpty { audioPlayer.start() } }
     func stopAudio() { audioPlayer.stop() }
     func stop(now: Date = .now) {
         if isPlaying { pausedElapsed = elapsedOnCurrentSlide(at: now) }
@@ -228,6 +231,7 @@ final class MacChapterSlideshowModel {
         isAirPlayPickerPresented = false
         isNativeFullScreen = false
         controlsVisible = true
+        ownMusic.slideshowClosed()
         audioPlayer.stop()
     }
     func noteActivity() { controlsVisible = true; idleTick &+= 1 }
@@ -242,6 +246,12 @@ final class MacChapterSlideshowModel {
         if !isKey { controlsVisible = true }
     }
     func selectTrack(_ track: SlideshowTrack) { audioPlayer.selectTrack(track); noteActivity() }
+    func selectSong(_ id: String) { audioPlayer.selectSong(id); noteActivity() }
+    /// The photos wait while the file window or the list of songs covers them.
+    func ownMusicCovers(_ covers: Bool, now: Date = .now) {
+        if covers, isPlaying { togglePlayPause(now: now); waitsForOwnMusic = true }
+        else if !covers, waitsForOwnMusic { waitsForOwnMusic = false; if !isPlaying, !isAtEnd { togglePlayPause(now: now) } }
+    }
     func toggleMute() { audioPlayer.toggleMute(); noteActivity() }
     func toggleLightsOut() { guard policy.macSupportsLightsOutToggle else { return }; lightsOut.toggle(); noteActivity() }
     func elapsedOnCurrentSlide(at now: Date) -> TimeInterval { isPlaying ? max(0, now.timeIntervalSince(slideStartTime)) : pausedElapsed }
@@ -391,6 +401,9 @@ struct MacChapterSlideshowView: View {
         .tint(palette.accent)
         .frame(minWidth: ChapterSlideshowMacPolicy.minimumWindowSize.width, minHeight: ChapterSlideshowMacPolicy.minimumWindowSize.height)
         .accessibilityElement(children: .contain).accessibilityIdentifier("slideshow.root")
+        .sheet(isPresented: Binding(get: { model.ownMusic.isManaging }, set: { model.ownMusic.isManaging = $0 })) { MacSlideshowSongsSheet(music: model.ownMusic) }
+        .slideshowMusicImport(model.ownMusic, inList: false)
+        .onChange(of: model.ownMusic.coversPhotos) { _, covers in model.ownMusicCovers(covers) }
         .onAppear { model.startAudio(); model.noteActivity() }
         .onDisappear { onCursorHiddenChanged(false); model.stop() }
         .onChange(of: model.shouldHideCursor) { _, hide in onCursorHiddenChanged(hide) }
@@ -601,11 +614,26 @@ struct MacChapterSlideshowView: View {
                 SlideshowTrack.musicTracks.map { track in
                     TrailingMenuItem.action(title: trackTitle(track), isSelected: !model.audioPlayer.isMuted && model.audioPlayer.selectedTrack == track, systemImage: "music.note", identifier: "slideshow.music.\(track.rawValue)") { model.selectTrack(track) }
                 }
+                if !model.ownMusic.songs.isEmpty {
+                    TrailingMenuItem.divider
+                    TrailingMenuItem.sectionHeader(String(localized: "My Music", table: "Review"))
+                    model.ownMusic.songs.map { song in
+                        TrailingMenuItem.action(title: song.title, isSelected: !model.audioPlayer.isMuted && model.audioPlayer.selected == .song(id: song.id), systemImage: "music.note", identifier: "slideshow.music.song.\(song.id)") { model.selectSong(song.id) }
+                    }
+                }
+                TrailingMenuItem.divider
+                TrailingMenuItem.action(title: String(localized: "Import Music…", table: "Review"), isEnabled: !model.ownMusic.isImporting, systemImage: "plus", identifier: "slideshow.music.import") { model.ownMusic.startImport() }
+                if !model.ownMusic.songs.isEmpty {
+                    TrailingMenuItem.action(title: String(localized: "Manage My Music…", table: "Review"), systemImage: "music.note.list", identifier: "slideshow.music.manage") { model.ownMusic.isManaging = true }
+                }
                 TrailingMenuItem.divider
                 TrailingMenuItem.action(title: String(localized: "Mute (visuals only)", table: "Review"), isSelected: model.audioPlayer.isMuted, systemImage: "speaker.slash", identifier: "slideshow.music.mute") { model.selectTrack(.none) }
             } label: {
-                HStack(spacing: 4) { Image(systemName: model.audioPlayer.isMuted ? "speaker.slash" : "music.note").inlineIcon(); Text(currentMusicTitle) }
-                    .font(.callout).foregroundStyle(palette.ink).padding(.horizontal, 10).padding(.vertical, 5).background(palette.well, in: Capsule())
+                HStack(spacing: 4) {
+                    if model.ownMusic.isImporting { SlideshowImportSpinner() } else { Image(systemName: model.audioPlayer.isMuted ? "speaker.slash" : "music.note").inlineIcon() }
+                    SlideshowSongTitleWidth(limit: 150) { Text(currentMusicTitle).lineLimit(1) }
+                }
+                .font(.callout).foregroundStyle(palette.ink).padding(.horizontal, 10).padding(.vertical, 5).background(palette.well, in: Capsule())
             }
 
             HStack(spacing: 4) {
@@ -700,7 +728,9 @@ struct MacChapterSlideshowView: View {
     }
 
     private var currentMusicTitle: String {
-        model.audioPlayer.isMuted || model.audioPlayer.selected.isSilent ? String(localized: "Muted", table: "Review") : trackTitle(model.audioPlayer.selectedTrack ?? SlideshowTrack.none)
+        if model.ownMusic.isImporting { return String(localized: "Importing…", table: "Review") }
+        if model.audioPlayer.isMuted || model.audioPlayer.selected.isSilent { return String(localized: "Muted", table: "Review") }
+        return model.audioPlayer.selectedSong?.title ?? trackTitle(model.audioPlayer.selectedTrack ?? SlideshowTrack.none)
     }
 
     private func trackTitle(_ track: SlideshowTrack) -> String {

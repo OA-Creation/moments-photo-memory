@@ -1941,6 +1941,64 @@ final class MomentsVisualTourUITests: XCTestCase {
         return asked.isEmpty ? "en" : asked
     }
 
+    /// The slideshow's own music: menu, list, removal, a song that cannot come in.
+    func test20SlideshowOwnMusic() {
+        begin("20", "篇章放映：自己的音乐", arguments: ["-MomentsUITestSharedChapter", "journeyA", "-MomentsUITestSlideshowSongs", "-MomentsUITestSlideshowMusicFails"])
+        find("sidebar.trips")?.click()
+        find("trips.card.journeyA", timeout: 20)?.click()
+        find("trips.slideshow")?.click()
+        guard let music = control("slideshow.music") else {
+            missing("01", "音乐菜单", "没有打开放映")
+            missing("02", "我的音乐", "没有打开放映")
+            missing("03", "移除前确认", "没有打开放映")
+            missing("04", "这首歌没能导入", "没有打开放映")
+            missing("05", "正在导入", "没有打开放映")
+            return finish()
+        }
+        let window: XCUIElement = app.windows.matching(identifier: "slideshow.window").firstMatch
+        let base: XCUIElement? = window.exists ? window : nil
+        control("slideshow.playPause")?.click()
+        music.click()
+        if app.menuItems["slideshow.music.import"].firstMatch.waitForExistence(timeout: timeout) {
+            settle(0.3)
+            shot("01", "音乐菜单", base: base)
+        } else {
+            missing("01", "音乐菜单", "点音乐没有出菜单")
+        }
+        escape()
+        if openMenuItem(music, identifier: "slideshow.music.manage", title: "Manage My Music…"), let menu = control("slideshow.songs.menu") {
+            settle(0.6)
+            shot("02", "我的音乐", base: base)
+            if openMenuItem(menu, identifier: "slideshow.songs.remove", title: "Remove") {
+                settle(0.8)
+                shot("03", "移除前确认", base: base)
+                escape()
+            } else {
+                missing("03", "移除前确认", "「···」里没有「移除」")
+            }
+            control("slideshow.songs.done", timeout: 3)?.click()
+            waitForNoSheet()
+        } else {
+            missing("02", "我的音乐", "菜单里没有「管理我的音乐」")
+            missing("03", "移除前确认", "菜单里没有「管理我的音乐」")
+        }
+        if openMenuItem(music, identifier: "slideshow.music.import", title: "Import Music…") {
+            settle(0.8)
+            shot("05", "正在导入", base: base)
+            if app.sheets.firstMatch.waitForExistence(timeout: timeout) {
+                settle(0.8)
+                shot("04", "这首歌没能导入", base: base)
+                escape()
+            } else {
+                missing("04", "这首歌没能导入", "没有出提示")
+            }
+        } else {
+            missing("04", "这首歌没能导入", "菜单里没有「导入音乐」")
+            missing("05", "正在导入", "菜单里没有「导入音乐」")
+        }
+        finish()
+    }
+
     private func begin(_ group: String, _ title: String, arguments: [String]) {
         self.group = group
         groupTitle = title
