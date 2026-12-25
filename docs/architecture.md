@@ -442,6 +442,7 @@ Change one only with the owner's answer.
   Their own zone has to say the same, in two complete reads after the phone found it so; as long as it can't be read, was read in part or misses records, the photo waits, and passes go on asking.
   A guest with only an iPhone has no own zone. Then the phone's library decides, once iCloud itself said in two passes that there is none; not during a restore, and not on a phone that ever knew one.
   What hangs off the photo goes as far as when a Mac does it: the guest's own words, voices and marks, the picture, and their own notes about a day or a place that only such photos kept there. The words of others stay, and so do places and tags.
+  The photo leaves last, after those notes and their earlier versions, because it alone still tells that they are private. An edit made meanwhile stays on the phone, and a note about a day or a place goes up only while the zone has, or gets, a photo of it.
   The removals are kept over a restart but wait for the own zone anew, and leave only in a pass that read it; a photo moved back before they left stays.
   When iCloud's answer to a removal is lost, its deletion fetched later is known as the phone's own: nothing leaves the library, and a photo moved back meanwhile goes up again.
   `moments-shared` works as above; on the iPhone it does not know guests yet (`GuestSharingFlag.unfinished`), so the flag stays off.

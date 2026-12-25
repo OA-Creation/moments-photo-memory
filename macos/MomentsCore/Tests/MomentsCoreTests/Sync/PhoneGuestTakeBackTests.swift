@@ -380,10 +380,14 @@ final class PhoneGuestTakeBackTests: XCTestCase {
                 let there = scene.server.read(read.recordName)
                 scene.phone.coordinator.verifiedExit(read, record: there?.record, systemFields: there?.fields)
             }
+            // The answer about the note comes, or the photo would not go.
             var gone = Set<String>()
-            for case .delete(let type, let name, let change) in scene.phone.coordinator.outgoingBatch(now: F.at(500)) {
-                scene.server.delete(type, recordName: name)
-                gone.insert(change.key.id)
+            for _ in 0..<2 {
+                for case .delete(let type, let name, let change) in scene.phone.coordinator.outgoingBatch(now: F.at(500)) {
+                    scene.server.delete(type, recordName: name)
+                    gone.insert(change.key.id)
+                    if change.key.id == "day" { scene.phone.coordinator.didDelete(change) }
+                }
             }
             XCTAssertTrue(gone.isSuperset(of: ["mine", "words", "reply"]), "\(run): \(gone)")
             try scene.phone.coordinator.flush(force: true)
@@ -436,6 +440,67 @@ final class PhoneGuestTakeBackTests: XCTestCase {
             XCTAssertTrue(held(scene.server).isDisjoint(with: both), "\(isClosed)")
             XCTAssertTrue(phone.coordinator.pending.isEmpty)
             XCTAssertNotNil(scene.library.record(for: SyncRecordKey(.memoryRevision, "earlier")))
+        }
+    }
+
+    /// A note that only the photo kept there is edited while it is on its way
+    /// out. The photo goes last; should the host's side drop it first, the edit
+    /// stays here all the same. Closed or not in between.
+    func testAnEditOfANoteOnItsWayOutStaysHere() throws {
+        for run in 0..<4 {
+            let isClosed = run & 1 != 0, isDroppedByTheHost = run & 2 != 0
+            let scene = try scene()
+            var place = SyncRecord(type: .placeNote, id: "place", fields: [
+                "placeKey": .string(SharingScopeResolver.placeNoteKey("our place")), "placeName": .string("our place"), "text": .string("there"),
+                "authorAccountID": .string(SyncAccountMap.localAlias), "updatedAt": .date(F.at(1))])
+            var name = SyncRecord(type: .placeOverride, id: "name", fields: [
+                "placeID": .reference("spot"), "accountID": .string(SyncAccountMap.localAlias), "nameOverride": .string("there"),
+                "updatedAt": .date(F.at(1)), "updatedBy": .string(SyncAccountMap.localAlias)])
+            scene.library.write(place)
+            scene.library.write(name)
+            for _ in 0..<3 { scene.phone.pass() }
+            let notes: Set<String> = ["CollectionMemory/day", "PlaceNote/place", "PlaceOverride/name"]
+            XCTAssertTrue(held(scene.server).isSuperset(of: notes), "\(held(scene.server).sorted())")
+            move(scene.library, to: "private")
+            for _ in 0..<3 { scene.phone.pass(sends: false) }
+            for read in scene.phone.coordinator.unresolvedExitReads() {
+                let there = scene.server.read(read.recordName)
+                scene.phone.coordinator.verifiedExit(read, record: there?.record, systemFields: there?.fields)
+            }
+            for case .delete(let type, let recordName, let change) in scene.phone.coordinator.outgoingBatch(now: F.at(500)) {
+                XCTAssertNotEqual(type, .mediaItem, "Before its notes")
+                if notes.contains("\(type.rawValue)/\(change.key.id)") { continue }
+                scene.server.delete(type, recordName: recordName)
+                scene.phone.coordinator.didDelete(change)
+            }
+            if isDroppedByTheHost {
+                scene.server.delete(.mediaItem, recordName: SyncRecordName.make(type: .mediaItem, id: "mine"))
+                scene.phone.driver.fetch()
+            }
+            try scene.phone.coordinator.flush(force: true)
+            let phone = isClosed ? try Device(scene.library, scene.server, scene.folder, scene.own, me: me, host: host) : scene.phone
+            var day = note("day", day: "2026-02-02")
+            for (field, value) in [("text", "secret")] { day.set(field, value); place.set(field, value) }
+            name.set("nameOverride", "secret")
+            for var row in [day, place, name] {
+                row.set("updatedAt", F.at(200))
+                scene.library.write(row)
+                phone.writer?.saved([row.key], deleted: [])
+            }
+            for _ in 0..<6 {
+                phone.pass()
+                let there: [SyncRecord] = [SyncRecordType.collectionMemory, .placeNote, .placeOverride].flatMap { scene.server.records(of: $0) }
+                XCTAssertFalse(there.contains { $0.string("text") == "secret" || $0.string("nameOverride") == "secret" }, "\(run)")
+            }
+            XCTAssertTrue(held(scene.server).isDisjoint(with: notes.union(["MediaItem/mine"])), "\(run): \(held(scene.server).sorted())")
+            XCTAssertEqual(scene.library.record(for: day.key)?.string("text"), "secret", "\(run)")
+            XCTAssertTrue(phone.coordinator.pending.isEmpty, "\(run)")
+            // Shared again, the edit goes up.
+            move(scene.library, to: "chapter")
+            for _ in 0..<4 { phone.pass() }
+            XCTAssertEqual(scene.server.records(of: .collectionMemory).first { $0.id == "day" }?.string("text"), "secret", "\(run)")
+            XCTAssertEqual(scene.server.records(of: .placeNote).first?.string("text"), "secret", "\(run)")
+            XCTAssertEqual(scene.server.records(of: .placeOverride).first?.string("nameOverride"), "secret", "\(run)")
         }
     }
 

@@ -701,6 +701,8 @@ public final class PhoneSyncWriter {
     var privatePhotos: [SyncRecordKey: PrivatePhoto] = [:]
     /// What the last pass found may leave. Not saved: asked anew after a restart.
     var confirmedTakeBacks = Set<SyncRecordKey>()
+    /// What has to be out of the zone before each photo goes.
+    var notesBeforePhotos: [SyncRecordKey: Set<SyncRecordKey>] = [:]
     /// Whether a photo waits only for the own zone to be read.
     public internal(set) var awaitsOwnZone = false
     private var removalEpoch: Int64 = 0
@@ -737,7 +739,11 @@ public final class PhoneSyncWriter {
         coordinator.pushOnly = { [unowned coordinator, weak self] (record: SyncRecord) -> Bool in
             if record.type == .previewAsset, let photo = record.string("mediaID"),
                self?.isPrivateHere(SyncRecordKey(.mediaItem, photo)) == true { return false }
-            return rule.maySend(record, in: self?.pass ?? coordinator)
+            // Edited on its way out of the host's zone: the pass that calls the
+            // removal off sends it, nothing before.
+            if self?.takesBackOwnPhotos == true, coordinator.authorizedZoneRemovals.contains(record.key) { return false }
+            let zoneCopy: any SyncZoneCopy = self?.pass ?? coordinator
+            return rule.maySend(record, in: zoneCopy) && self?.lacksItsPhotos(record, in: zoneCopy) != true
         }
         coordinator.pushOnlyDelete = { rule.mayDeleteLocally($0) }
         if case .shared = zone, libraryWritePolicy.isOwner, libraryWritePolicy.isEnabled,
