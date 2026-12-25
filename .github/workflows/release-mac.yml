@@ -45,6 +45,10 @@ on:
         description: 'Optional existing tag at this commit (e.g. v0.11.0) whose GitHub Release assets/notes should be created or updated'
         required: false
         default: ''
+      verify_profile:
+        description: 'Only check that the stored Developer ID profile allows what the app asks for (about a minute, builds nothing). Run it before a tag: the tag starts the iPhone release too, which does not wait for the Mac.'
+        type: boolean
+        default: false
 
 # Never cancel a release build already underway.
 concurrency:
@@ -58,7 +62,7 @@ permissions:
 
 jobs:
   unsigned:
-    if: github.event_name == 'workflow_dispatch' && !inputs.create_release && inputs.release_tag == ''
+    if: github.event_name == 'workflow_dispatch' && !inputs.create_release && inputs.release_tag == '' && !inputs.verify_profile
     name: Build unsigned Mac test app
     runs-on: xcode-27
     timeout-minutes: 60
@@ -431,6 +435,10 @@ jobs:
             echo "NOTARY_PROFILE=$notary_profile"
           } >> "$GITHUB_ENV"
 
+      # Before the build: without this the partner could not join by a link.
+      - name: Check that the profile allows one-time invitation links
+        run: python3 scripts/release_entitlements.py profile macos/Config/Moments.entitlements "$RUNNER_TEMP/moments-developer-id.provisionprofile"
+
       - name: Set up XcodeGen
         uses: ./.github/actions/setup-xcodegen
 
@@ -717,6 +725,9 @@ jobs:
             echo "SIGNED_APS_ENV=$signed_aps_env"
           } >> "$GITHUB_ENV"
 
+      - name: Check that the signed app may make one-time invitation links
+        run: python3 scripts/release_entitlements.py signed macos/Config/Moments.entitlements "$RELEASE_OUT/entitlements.plist"
+
       # Crash reports of this build can only be read with its own symbols.
       - name: Check that the debug symbols are there
         run: python3 scripts/release_symbols.py "$RELEASE_OUT/Moments.xcarchive" "$RELEASE_OUT/export/Moments.app"
@@ -957,3 +968,25 @@ jobs:
             rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/${WIDGET_PROFILE_UUID}.provisionprofile" \
                   "$HOME/Library/MobileDevice/Provisioning Profiles/${WIDGET_PROFILE_UUID}.provisionprofile"
           fi
+
+  # Before a tag, by hand. No Mac, nothing built, nothing published.
+  verify-profile:
+    if: github.event_name == 'workflow_dispatch' && !inputs.create_release && inputs.release_tag == '' && inputs.verify_profile
+    name: Check the stored Developer ID profile
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check that the profile allows one-time invitation links
+        env:
+          APPLE_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          profile="$(mktemp)"
+          trap 'rm -f "$profile"' EXIT
+          printf '%s' "$APPLE_PROVISIONING_PROFILE" | base64 -d > "$profile"
+          python3 scripts/release_entitlements.py profile macos/Config/Moments.entitlements "$profile"
