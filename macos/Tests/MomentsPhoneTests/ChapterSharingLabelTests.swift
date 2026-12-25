@@ -6,6 +6,16 @@ import XCTest
 /// one: another device can have shared it a moment ago. All data is synthetic.
 @MainActor
 final class ChapterSharingLabelTests: XCTestCase {
+    private var wasEnabled = false
+
+    /// On in the app, off in the unit-test host. The shelf is built from it.
+    override func setUp() async throws {
+        wasEnabled = PhotoReplica.isEnabled
+        PhotoReplica.isEnabled = true
+    }
+
+    override func tearDown() async throws { PhotoReplica.isEnabled = wasEnabled }
+
     private func option(shared: Bool, day: Date?) -> DailyPromotionChapterOption {
         DailyPromotionChapterOption(
             id: "chapter", name: "Winter Coast", startDate: day, endDate: day,
