@@ -13,6 +13,12 @@
 	<array>
 		<string>$(MOMENTS_ICLOUD_CONTAINER)</string>
 	</array>
+	<!-- Invitation links that the first person to open them claims
+	     (CKShare one-time links). Without it, iOS 26 and macOS 26 refuse them. -->
+	<key>com.apple.developer.icloud-extended-share-access</key>
+	<array>
+		<string>InProcessOneTimeLinks</string>
+	</array>
 	<!-- Development for the test app, Production for TestFlight and the
 	     App Store (scripts/release_ios.sh sets it). -->
 	<key>com.apple.developer.icloud-container-environment</key>

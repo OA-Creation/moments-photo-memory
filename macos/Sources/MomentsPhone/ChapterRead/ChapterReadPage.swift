@@ -722,6 +722,7 @@ struct ChapterReadPage: View {
                     return
                 }
                 let session = AVAudioSession.sharedInstance()
+                AudioSessionOrder.shared.waitForEarlier()
                 try? session.setCategory(.playback, mode: .moviePlayback)
                 try? session.setActive(true)
                 playingFilm = ChapterFilmPlaybackItem(url: url)

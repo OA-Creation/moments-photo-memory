@@ -270,15 +270,14 @@ final class PhoneSession {
         }
         status.onPrepareShareInvitation = { [weak self, weak sharing] tripIDs in
             guard let self, let sharing, !self.isRunningSharingExit else { return }
-            _ = await sharing.shareForInvitation(tripIDs: tripIDs)
+            _ = await sharing.invitationLink(tripIDs: tripIDs)
             self.syncSharedChapterIDs()
         }
         status.onPrepareShareInvitationItem = { [weak self, weak sharing] tripIDs in
             guard let self, let sharing, !self.isRunningSharingExit,
-                  let share = await sharing.shareForInvitation(tripIDs: tripIDs),
-                  let provider = sharing.invitationItem(for: share) else { return nil }
+                  let link = await sharing.invitationLink(tripIDs: tripIDs) else { return nil }
             self.syncSharedChapterIDs()
-            return PhoneShareInvitationPayload(itemProvider: provider, tripIDs: tripIDs, isSimulatedForTesting: false)
+            return PhoneShareInvitationPayload(link: link, tripIDs: tripIDs, isSimulatedForTesting: false)
         }
     }
 
@@ -938,18 +937,23 @@ final class PhoneSession {
         return true
     }
 
+    static func outcome(of route: SharingController.AcceptRouteOutcome?, sharing: SharingController) -> AcceptOutcome {
+        switch route {
+        case .ownInvitation?, .refusedWhileOwner?:
+            // Nothing to join or to wait for. Why a link was refused is told by
+            // `sharing.joining` alone, which ends with the own share.
+            return .unavailable
+        default:
+            if case .failed(let reason) = sharing.joining { return .failed(reason) }
+            return sharing.phase == .unavailable ? .unavailable : .accepted
+        }
+    }
+
     private static func acceptWithSharing(_ invitation: ShareInvitation, sharing: SharingController) async -> AcceptOutcome {
         switch invitation {
         case .cloudKit(let metadata):
             guard sharing.phase != .unavailable else { return .unavailable }
-            await sharing.accept(metadata)
-            if case .failed(let reason) = sharing.joining {
-                return .failed(reason)
-            }
-            if sharing.phase == .unavailable {
-                return .unavailable
-            }
-            return .accepted
+            return outcome(of: await sharing.accept(metadata), sharing: sharing)
         #if DEBUG
         case .synthetic:
             return .unavailable
@@ -1322,7 +1326,7 @@ final class PhoneSession {
         case "ownerSharing": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), allIDs)
         case "ownerPartialSharing": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), Set(chapterIDs.prefix(2)))
         case "ownerMixedChapters": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true), .owner, Date(timeIntervalSince1970: 1_778_000_000), Set(chapterIDs.prefix(1)))
-        case "invitedWaiting": (SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true), .owner, nil, Set(chapterIDs.prefix(2)))
+        case "invitedWaiting", "invitationCard": (SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true), .owner, nil, Set(chapterIDs.prefix(2)))
         case "partnerOfflineUnsent": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: false, unsent: 3), .partner, nil, allIDs)
         case "partnerUnsent": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true, unsent: 3), .partner, nil, allIDs)
         case "partnerClean": (SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true, unsent: 0), .partner, nil, allIDs)
@@ -1330,6 +1334,9 @@ final class PhoneSession {
         }
         guard let (facts, role, joinedAt, ids) = config else { return }
         status.updateFixedSharing(facts: facts, role: role, partnerJoinedAt: .some(joinedAt), sharedTripIDs: ids)
+        if mode == "invitationCard", let link = URL(string: "https://example.invalid/share/synthetic") {
+            status.pendingInvitation = PhoneShareInvitationPayload(link: link, tripIDs: ids, card: InvitationCard.picture(for: link))
+        }
         if mode == "notSharedJoining" { status.invitationState = .inProgress }
         session.shelf.sharedChapterIDs = ids
         status.onUnsentChanges = { [weak status] in status?.facts.unsent ?? 0 }
@@ -1369,7 +1376,7 @@ final class PhoneSession {
                 session.shelf.sharedChapterIDs = tripIDs
                 await session.shelf.refresh()
             }
-            return PhoneShareInvitationPayload(itemProvider: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
+            return PhoneShareInvitationPayload(link: nil, tripIDs: tripIDs, isSimulatedForTesting: true)
         }
     }
 

@@ -1125,15 +1125,16 @@ final class TwoPersonSyncTests: XCTestCase {
         XCTAssertTrue(owner.coordinator.pending.isEmpty, "recomputing an unchanged scope sends nothing")
 
         owner.coordinator.updateSharedKeys(sharedKeys(of: owner, trips: []))
-        XCTAssertFalse(owner.coordinator.pending.nextBatch().contains { $0.key.id == "her-mem" }, "only her Mac takes her words out")
+        XCTAssertFalse(owner.coordinator.pending.nextBatch().contains { $0.key.id == "her-mem" }, "her words are not his to take out")
         owner.driver.send()
         partnerCatchesUp()
         owner.driver.fetch()
 
-        XCTAssertEqual(server.recordCount, 0)
+        XCTAssertEqual(server.recordCount, 1)
+        XCTAssertNotNil(server.record(type: .memory, recordName: SyncRecordName.make(type: .memory, id: "her-mem")), "her words wait there for the photo")
         XCTAssertEqual(Array(partner.local.records.keys), [SyncRecordKey(.memory, "her-mem")], "of the trip, only her own words stay on her Mac")
         XCTAssertEqual(owner.text(of: "mem1"), "his words")
-        XCTAssertNil(owner.text(of: "her-mem"), "her words leave his Mac with the share")
+        XCTAssertEqual(owner.text(of: "her-mem"), "her words", "what she wrote on his photo stays, as the app says")
         XCTAssertNotNil(owner.local.record(for: SyncRecordKey(.trip, "t1")))
     }
 

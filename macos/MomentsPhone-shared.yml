@@ -91,6 +91,7 @@ targets:
       - path: Sources/Moments/Library/ReplicaSnapshotFile.swift
       - path: Sources/Moments/Library/ThumbnailCache.swift
       - path: Sources/Moments/Library/UserGroupRules.swift
+      - path: Sources/Moments/Library/WritingBox.swift
       - path: Sources/Moments/Map/MapPhotoFacts+Models.swift
       - path: Sources/Moments/Map/MapPhotoSource.swift
       - path: Sources/Moments/Memories/TimeCapsuleDraft.swift
@@ -125,6 +126,7 @@ targets:
       - path: Sources/Moments/Sharing/CircleSharingManager.swift
       - path: Sources/Moments/Sharing/CloudKitRecordCoding.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+Lab.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+OwnZonePlace.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnerExitRetry.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+RemovalWait.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+Rules.swift
@@ -136,6 +138,7 @@ targets:
       - path: Sources/Moments/Sharing/DailyPromotionService.swift
       - path: Sources/Moments/Sharing/DailySendQueue.swift
       - path: Sources/Moments/Sharing/DailySentPhotos.swift
+      - path: Sources/Moments/Sharing/InvitationCard.swift
       - path: Sources/Moments/Sharing/NotificationCategories.swift
       - path: Sources/Moments/Sharing/OnDemandCloudMediaStore.swift
       - path: Sources/Moments/Sharing/OwnPreviewTransport.swift
@@ -160,6 +163,7 @@ targets:
       - path: Sources/Moments/Stacks/PhotoStackModel.swift
       - path: Sources/Moments/Timeline/ChapterCoverLooks.swift
       - path: Sources/Moments/Timeline/ChapterCoverPicking.swift
+      - path: Sources/Moments/Timeline/ChapterJudgeWords.swift
       - path: Sources/Moments/Timeline/ChapterJudging.swift
       - path: Sources/Moments/Timeline/ChapterShelf.swift
       - path: Sources/Moments/Timeline/Chapters.swift
@@ -170,7 +174,10 @@ targets:
       - path: Sources/Moments/Timeline/PlacePhotoSource.swift
       - path: Sources/Moments/Timeline/SharedTripJoining.swift
       - path: Sources/Moments/Timeline/SlideshowAudioPlayer.swift
+      - path: Sources/Moments/Timeline/SlideshowOwnMusic.swift
       - path: Sources/Moments/Timeline/SlideshowPileView.swift
+      - path: Sources/Moments/Timeline/SlideshowSongRows.swift
+      - path: Sources/Moments/Timeline/SlideshowSongStore.swift
       - path: Sources/Moments/Timeline/TimelineGrouping.swift
       - path: Sources/Moments/Timeline/TimelineModels.swift
       - path: Sources/Moments/Timeline/TripAssignmentLocks.swift

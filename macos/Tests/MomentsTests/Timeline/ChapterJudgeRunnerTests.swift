@@ -28,6 +28,10 @@ final class ChapterJudgeRunnerTests: XCTestCase {
     private var engine: ChapterJudgeEngine = .cloud
     private var setupWorksAt: Date?
     private var clock = Date(timeIntervalSince1970: 1_800_000_000)
+    /// Whether every chapter is shared; nil while that is not known.
+    private var isShared: Bool? = false
+    /// What happens while a question waits for its turn.
+    private var inLine: (() -> Void)?
 
     private let answer = #"{"kind":"trip","confidence":"high","reason":"Synthetic: a few days away."}"#
 
@@ -73,7 +77,9 @@ final class ChapterJudgeRunnerTests: XCTestCase {
     private func runner(asksAgain: Bool, manyAtOnce: Bool = false) -> ChapterJudgeRunner {
         var tools = ChapterJudgeRunner.Tools()
         tools.engine = { [unowned self] in self.engine }
-        tools.answer = { [unowned self] (prompt: JudgePrompt, _: ChapterJudgeEngine) async throws -> String in
+        tools.answer = { [unowned self] (prompt: JudgePrompt, _: ChapterJudgeEngine, beforeSending: @escaping @MainActor @Sendable () async throws -> Void) async throws -> String in
+            self.inLine?()
+            try await beforeSending()
             self.calls += 1
             if let later = self.replyLater { return try await later(prompt) }
             return try self.reply(prompt)
@@ -86,6 +92,10 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         tools.asksAgain = { asksAgain }
         tools.setupWorksAt = { [unowned self] in self.setupWorksAt }
         tools.now = { [unowned self] in self.clock }
+        tools.sharing = { [unowned self] (_: ModelContext) -> (String) -> Bool? in
+            let shared: Bool? = self.isShared
+            return { (_: String) -> Bool? in shared }
+        }
         return ChapterJudgeRunner(tools: tools)
     }
 
@@ -522,7 +532,7 @@ final class ChapterJudgeRunnerTests: XCTestCase {
 
         // Again from a clean book, many at once, answers coming back in
         // another order than asked: the newest last.
-        defaults.removePersistentDomain(forName: suiteName)
+        defaults.removeObject(forKey: ChapterJudgeStore.key)
         calls = 0
         replyLater = { [unowned self] (prompt: JudgePrompt) async throws -> String in
             let photos = self.photoCount(in: prompt) ?? 0
@@ -650,6 +660,167 @@ final class ChapterJudgeRunnerTests: XCTestCase {
         for id in ids {
             XCTAssertEqual(book.verdict(for: id)?.source, .model)
         }
+    }
+
+    // MARK: The words written on a chapter
+
+    /// Writes on a chapter's first photo, as one of the two.
+    private func write(_ text: String, on trip: Trip, partner: Bool = false) throws {
+        let item: MediaItem = try XCTUnwrap(trip.orderedItems.first)
+        let context: ModelContext = try XCTUnwrap(trip.modelContext)
+        context.insert(Memory(text: text, author: partner ? .partner : .me,
+                              authorAccountID: partner ? "partner" : MomentsAccount.localID, mediaItem: item))
+        try context.save()
+    }
+
+    /// Answers every question with a trip, and keeps what was asked.
+    private func answerAll(_ asked: @escaping (String) -> Void) {
+        let answer: String = self.answer
+        reply = { (prompt: JudgePrompt) throws -> String in
+            asked(prompt.user)
+            return answer
+        }
+    }
+
+    func testThePartnersWordsGoOnlyFromASharedChapter() async throws {
+        for (shared, theirs) in [(true, true), (false, false), (nil, false)] as [(Bool?, Bool)] {
+            defaults.removeObject(forKey: ChapterJudgeStore.key)
+            isShared = shared
+            let trips = try chapters(1)
+            try write("A synthetic week off", on: trips[0])
+            try write("Synthetic partner line", on: trips[0], partner: true)
+            var sheet = ""
+            answerAll { sheet = $0 }
+            await pass(runner(asksAgain: true), trips)
+            XCTAssertTrue(sheet.contains("the person: \"A synthetic week off\""), "\(String(describing: shared))")
+            XCTAssertEqual(sheet.contains("Synthetic partner line"), theirs, "\(String(describing: shared))")
+        }
+    }
+
+    func testChangedWordsAskAgainOnceADayAndAFailureKeepsTheVerdict() async throws {
+        let trips = try chapters()
+        let id: String = trips[0].id
+        var sheets: [String] = []
+        answerAll { sheets.append($0) }
+        let runner = runner(asksAgain: true)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 2)
+
+        // Written after it was judged: asked again, that chapter alone. The
+        // model fails, and nothing about the chapter changes.
+        try write("Synthetic visit to the family", on: trips[0])
+        let answering = reply
+        reply = { (_: JudgePrompt) throws -> String in throw AIFailure.http(status: 500) }
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 3)
+        XCTAssertEqual(book.verdict(for: id)?.source, .model)
+        XCTAssertTrue(book.misses(among: trips.map(\.id)).isEmpty)
+
+        // The same day it is left alone; the next day it is asked once.
+        reply = answering
+        clock = clock.addingTimeInterval(3_600)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 3)
+        clock = clock.addingTimeInterval(ChapterJudgeBook.wordsPause)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 4)
+        XCTAssertTrue(sheets.last?.contains("Synthetic visit to the family") == true)
+        clock = clock.addingTimeInterval(ChapterJudgeBook.wordsPause * 2)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 4, "asked again though nothing changed")
+    }
+
+    func testALibraryFullOfWordsIsAskedAgainTenChaptersADay() async throws {
+        let trips = try chapters(12)
+        answerAll { _ in }
+        let runner = runner(asksAgain: true)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 12)
+        for trip in trips { try write("Synthetic words", on: trip) }
+        await pass(runner, trips)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 22)
+        clock = clock.addingTimeInterval(ChapterJudgeBook.wordsPause + 1)
+        await pass(runner, trips)
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 24)
+    }
+
+    /// At launch iCloud has not said yet what is shared: without the
+    /// partner's words the chapter would look changed each time.
+    func testNothingIsAskedForItsWordsWhileSharingIsNotKnown() async throws {
+        isShared = true
+        let trips = try chapters(1)
+        try write("Synthetic partner line", on: trips[0], partner: true)
+        answerAll { _ in }
+        let runner = runner(asksAgain: true)
+        await pass(runner, trips)
+        isShared = nil
+        await pass(runner, trips)
+        isShared = true
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 1)
+        isShared = false
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 2, "no longer shared: judged without the partner's words")
+    }
+
+    /// A question can wait in the service's line long after it was made ready.
+    func testWordsNoLongerSharedOrDeletedMeanwhileAreNotSent() async throws {
+        isShared = true
+        let trips = try chapters(1)
+        try write("Synthetic partner line", on: trips[0], partner: true)
+        var sheets: [String] = []
+        answerAll { sheets.append($0) }
+        let runner = runner(asksAgain: true)
+        inLine = { [unowned self] in self.isShared = false }
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 0)
+        XCTAssertNil(book.verdict(for: trips[0].id), "called off, it waits for the next pass")
+
+        isShared = true
+        let memory: Memory = try XCTUnwrap(trips[0].orderedItems.first?.memories.first)
+        inLine = {
+            memory.modelContext?.delete(memory)
+            try? trips[0].modelContext?.save()
+        }
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 0)
+
+        inLine = nil
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 1)
+        XCTAssertFalse(sheets[0].contains("Synthetic partner line"))
+        XCTAssertEqual(book.verdict(for: trips[0].id)?.source, .model)
+    }
+
+    func testWordsNeverTakeAChapterAwayOrOverruleThePerson() async throws {
+        let trips = try chapters(1)
+        let id: String = trips[0].id
+        answerAll { _ in }
+        let runner = runner(asksAgain: true)
+        await pass(runner, trips)
+        try write("Synthetic ordinary day", on: trips[0])
+        reply = { (_: JudgePrompt) throws -> String in #"{"kind":"daily","confidence":"high","reason":"Synthetic."}"# }
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 2)
+        XCTAssertTrue(book.removals(among: [id]).isEmpty)
+
+        // The person answers while the model is asked: their answer stays.
+        try write("Synthetic second line", on: trips[0])
+        clock = clock.addingTimeInterval(ChapterJudgeBook.wordsPause + 1)
+        let evidence: SegmentEvidence = try XCTUnwrap(ChapterJudgeEvidence.evidence(of: trips[0], places: KnownPlaceBook(), found: []))
+        let defaults: UserDefaults = self.defaults
+        let answer: String = self.answer
+        let now: Date = clock
+        reply = { (_: JudgePrompt) throws -> String in
+            ChapterJudgeStore.change(defaults: defaults) { $0.decide(.homeVisit, for: id, title: "Synthetic", evidence: evidence, now: now) }
+            return answer
+        }
+        await pass(runner, trips)
+        XCTAssertEqual(calls, 3)
+        XCTAssertEqual(book.verdict(for: id)?.kind, .homeVisit)
+        XCTAssertEqual(book.verdict(for: id)?.source, .person)
     }
 }
 

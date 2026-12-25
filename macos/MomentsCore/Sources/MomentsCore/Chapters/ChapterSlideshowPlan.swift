@@ -45,7 +45,7 @@ public enum SlideshowMusicCatalog {
     public static let repository = "OA-Creation/moments-photo-memory"
     public static let releaseTag = "slideshow-audio-v1"
     public static let cacheFolderName = "SlideshowAudio"
-    public static let defaultTrack: SlideshowTrack = .lightPiano
+    public static let defaultTrack: SlideshowTrack = .acousticGuitar
     public static let macPlaysByDefault = true
     public static let iOSFollowsSilentSwitch = true
     public static let defaultVolume: Float = 0.35

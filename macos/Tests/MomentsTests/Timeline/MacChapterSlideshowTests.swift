@@ -148,10 +148,10 @@ final class MacChapterSlideshowTests: XCTestCase {
     func testPlaybackPauseResumeAdvanceEndPageAndReplay() throws {
         let (candidates, entries) = makeCandidates(count: 2)
         let (player, backend) = makeSilentPlayer()
-        let guitar = try XCTUnwrap(player.cachedFileURL(for: .acousticGuitar))
+        let piano = try XCTUnwrap(player.cachedFileURL(for: .lightPiano))
         try FileManager.default.createDirectory(at: player.cacheDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: player.cacheDirectory) }
-        try Data([0]).write(to: guitar)
+        try Data([0]).write(to: piano)
         let t0 = Date(timeIntervalSince1970: 1_760_500_000)
         let model = MacChapterSlideshowModel(
             chapterTitle: "Short Trip",
@@ -180,14 +180,14 @@ final class MacChapterSlideshowTests: XCTestCase {
         XCTAssertFalse(model.canHideControls)
         XCTAssertEqual(model.elapsedOnCurrentSlide(at: tHalf.addingTimeInterval(10)), firstDwell / 2.0, accuracy: 0.01)
 
-        model.selectTrack(.acousticGuitar)
-        XCTAssertEqual(player.selectedTrack, .acousticGuitar)
+        model.selectTrack(.lightPiano)
+        XCTAssertEqual(player.selectedTrack, .lightPiano)
         XCTAssertEqual(backend.playCalls, 0)
 
         // Resume and advance past remaining dwell duration onto slide 1.
         let tResume = tHalf.addingTimeInterval(10)
         model.togglePlayPause(now: tResume)
-        XCTAssertEqual(player.state, .playing(.acousticGuitar))
+        XCTAssertEqual(player.state, .playing(.lightPiano))
         XCTAssertEqual(backend.playCalls, 1)
         XCTAssertTrue(model.isPlaying)
         model.advanceIfElapsed(at: tResume.addingTimeInterval(firstDwell / 2.0 + 0.1))
@@ -406,6 +406,32 @@ final class MacChapterSlideshowTests: XCTestCase {
         XCTAssertEqual(model.elapsedOnCurrentSlide(at: tStop.addingTimeInterval(30)), 2.0, accuracy: 0.01)
         model.advanceIfElapsed(at: tStop.addingTimeInterval(60))
         XCTAssertEqual(model.currentIndex, 0, "Stopped slideshow must never auto-advance")
+    }
+
+    func testSongDurations() {
+        XCTAssertEqual(SlideshowOwnMusic.durationText(222.4), "3:42")
+        XCTAssertEqual(SlideshowOwnMusic.durationText(3_725), "1:02:05")
+    }
+
+    func testPhotosWaitWhileTheSongListCoversThemAndOnlyThen() {
+        let (candidates, entries) = makeCandidates(count: 3)
+        let t0 = Date(timeIntervalSince1970: 1_760_600_000)
+        let model = MacChapterSlideshowModel(
+            chapterTitle: "Own music", dateSpan: nil, dayCount: 1, isTogether: false, myName: "Me", partnerName: "Partner",
+            candidates: candidates, entriesByID: entries, memoryCount: 0, endQuote: nil, endPreviewIDs: ["photo-0"],
+            reduceMotion: false, audioPlayer: makeSilentPlayer().0, now: t0
+        )
+        model.ownMusicCovers(true, now: t0.addingTimeInterval(1))
+        XCTAssertFalse(model.isPlaying)
+        model.ownMusicCovers(false, now: t0.addingTimeInterval(60))
+        XCTAssertTrue(model.isPlaying)
+        XCTAssertEqual(model.elapsedOnCurrentSlide(at: t0.addingTimeInterval(60)), 1, accuracy: 0.01)
+
+        // Paused by the person: closing the list does not start the photos.
+        model.togglePlayPause(now: t0.addingTimeInterval(61))
+        model.ownMusicCovers(true, now: t0.addingTimeInterval(62))
+        model.ownMusicCovers(false, now: t0.addingTimeInterval(63))
+        XCTAssertFalse(model.isPlaying)
     }
 
     func testKeyboardShortcutsIgnoreCommandOptionAndControlModifiers() {

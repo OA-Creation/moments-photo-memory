@@ -390,6 +390,27 @@ final class SyncModelCodingTests: XCTestCase {
         XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.memory, "mem1")), [], "gone already")
         XCTAssertEqual(receiver.applyDeletion(SyncRecordKey(.comment, "c1")), [SyncRecordKey(.comment, "c1")])
 
+        // The owner's own words on the partner's photo stay without it.
+        let mine: ModelContext = try makeContext()
+        try seedLibrary(mine)
+        let theirs: MediaItem = try XCTUnwrap(mine.fetch(FetchDescriptor<MediaItem>()).first { $0.id == "m1" })
+        theirs.sourceRaw = SyncModelCoding.sharedSourceRaw
+        theirs.ownerAccountID = partnerAccount
+        for memory in theirs.memories { memory.authorAccountID = MomentsAccount.localID }
+        try mine.save()
+        let keeper: SwiftDataSyncStore = store(mine, account: ownerAccount, partner: partnerAccount)
+        keeper.keepsOwnMemoriesWithoutPhoto = true
+        let photo: SyncRecord = try XCTUnwrap(keeper.record(for: SyncRecordKey(.mediaItem, "m1")))
+        XCTAssertEqual(keeper.applyDeletion(SyncRecordKey(.mediaItem, "m1")), [SyncRecordKey(.mediaItem, "m1")])
+        try keeper.save()
+        let kept: Memory = try XCTUnwrap(mine.fetch(FetchDescriptor<Memory>()).first)
+        XCTAssertNil(kept.mediaItem)
+        XCTAssertEqual(kept.mediaID, "m1")
+        XCTAssertEqual(kept.revisions.map(\.id), ["rev1"])
+        keeper.apply(photo)
+        try keeper.save()
+        XCTAssertEqual(kept.mediaItem?.id, "m1", "on the photo again when it returns")
+
         let other: ModelContext = try makeContext()
         try seedLibrary(other)
         let words: SwiftDataSyncStore = store(other, account: ownerAccount, partner: partnerAccount)

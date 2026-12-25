@@ -908,7 +908,11 @@ final class PhotoNoteService {
         for note in candidates {
             let mediaID = note.mediaID
             guard let item = try? context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == mediaID })).first else {
-                drop(note, context: context)
+                // The other person's photo that left the share: the memory is
+                // still here, and the note waits with it. Dropped, it would
+                // go from the zone and every other device as if by hand.
+                let memories = FetchDescriptor<Memory>(predicate: #Predicate { $0.mediaID == mediaID })
+                if (try? context.fetchCount(memories)) == 0 { drop(note, context: context) }
                 continue
             }
             guard item.deletedAt == nil else { continue }
