@@ -13,6 +13,8 @@ enum ZoneSlotKind: Hashable, Sendable {
     case ownPreviews
     case partnerShared
     case circle(id: String)
+    /// One zone per person shared with beyond `moments-shared` (``GuestZone``).
+    case guest(id: String)
 
     var space: SyncSpace {
         switch self {
@@ -20,7 +22,7 @@ enum ZoneSlotKind: Hashable, Sendable {
             return .own
         case .ownPreviews:
             return .ownPreviews
-        case .partnerShared:
+        case .partnerShared, .guest:
             return .shared
         case .circle:
             return .circle
@@ -33,7 +35,7 @@ enum ZoneSlotKind: Hashable, Sendable {
             return SyncModelCoding.coupleCircleID
         case .circle(let id):
             return id
-        case .own, .ownPreviews:
+        case .own, .ownPreviews, .guest:
             return nil
         }
     }
@@ -41,7 +43,7 @@ enum ZoneSlotKind: Hashable, Sendable {
     static func resolve(space: SyncSpace, zoneID: CKRecordZone.ID) throws -> ZoneSlotKind {
         switch space {
         case .shared:
-            return .partnerShared
+            return GuestZone.id(fromZoneName: zoneID.zoneName).map { .guest(id: $0) } ?? .partnerShared
         case .own:
             return .own
         case .ownPreviews:

@@ -27,6 +27,7 @@ extension CloudSyncEngine {
         case .ownPreviews: "ownPreviews"
         case .partnerShared: "shared"
         case .circle: "circle"
+        case .guest: "guest"
         }
     }
 

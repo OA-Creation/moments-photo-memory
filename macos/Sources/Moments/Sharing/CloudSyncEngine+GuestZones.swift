@@ -1,0 +1,237 @@
+// high-risk: sharing: registers, reads and stops the zone of one person shared with
+import CloudKit
+import Foundation
+import MomentsCore
+import SwiftData
+
+/// What an engine tells about one guest zone. Never about `moments-shared`.
+enum GuestZoneEvent: Equatable, Sendable {
+    /// iCloud brought or took the zone's share: who is in it may have changed.
+    case shareChanged
+    /// The zone is gone, or this person was taken out of it.
+    case ended
+}
+
+/// What one ``CloudSyncEngine/ZoneSlot`` keeps for a guest zone.
+final class GuestSlot {
+    let id: String
+    let registration: CloudSyncEngine.ZoneRegistration
+    /// The two people of this zone. The library keeps today's pair.
+    let accounts: SyncAccountMap
+    /// The library as this zone may see it.
+    let local: any SyncLocalStore
+    /// On the owner's devices: who joined and what they are shown.
+    fileprivate(set) var ledger: GuestLedger?
+    /// The own zone was read first, so what this zone brings may be applied.
+    /// Stays so for this slot's life.
+    fileprivate(set) var isOpen = false
+    /// Something of the zone was not applied, or it was never read whole.
+    var owesRead: Bool
+
+    /// Nil for any other kind of zone.
+    init?(
+        _ registration: CloudSyncEngine.ZoneRegistration, _ kind: ZoneSlotKind, _ scope: SyncDatabaseScope,
+        _ library: SyncAccountMap, _ store: SwiftDataSyncStore, _ state: SyncStateStore
+    ) throws {
+        guard case .guest(let id) = kind else { return nil }
+        let isOwner: Bool = scope == .privateDatabase
+        let ledger: GuestLedger? = isOwner ? CrossDeviceSyncKeys.loadGuestLedger(id: id, from: store.context.container) : nil
+        // CloudKit names a zone in the shared database after its owner's account.
+        let other: String? = isOwner ? ledger?.guestAccountID : registration.zoneID.ownerName
+        let view = GuestZoneView(
+            library: store, side: isOwner ? .owner : .guest,
+            currentAccountID: library.currentAccountID, otherAccountID: other
+        )
+        view.zoneVersion = { [state] key in state.base(for: key) }
+        self.id = id
+        self.registration = registration
+        self.accounts = SyncAccountMap(currentAccountID: library.currentAccountID, partnerAccountID: other)
+        self.local = view
+        self.ledger = ledger
+        self.owesRead = ZoneChangeTokenFile(stateFolder: registration.stateFolder, scope: scope.rawValue).load() == nil
+        try saveSettings(to: state)
+    }
+
+    /// Whom the zone is shared with now; nil while nobody joined and after it closed.
+    var otherAccountID: String? { ledger?.closedAt == nil ? accounts.partnerAccountID : nil }
+
+    /// The coordinator reads what is shared next to its state (``SyncStateStore/loadAccountSettings()``).
+    fileprivate func saveSettings(to state: SyncStateStore) throws {
+        let isOwner: Bool = registration.zoneID.ownerName == CKCurrentUserDefaultName
+        let settings = SyncStateStore.Settings(
+            scope: .selectedTrips(ledger?.sharedTripIDs ?? []),
+            partnerAccountID: accounts.partnerAccountID,
+            zoneName: registration.zoneID.zoneName,
+            role: isOwner ? .owner : .participant,
+            zoneOwnerName: isOwner ? nil : registration.zoneID.ownerName,
+            sharingSince: ledger?.joinedAt
+        )
+        if state.loadSettings() != settings { try state.saveSettings(settings) }
+    }
+}
+
+extension CloudSyncEngine.ZoneSlot {
+    /// Not to be read now. A guest zone also waits for the own zone and for
+    /// its guest, and stays shut once it ended or is being deleted.
+    var isShut: Bool {
+        if formats?.needsUpdate == true { return true }
+        guard let guest else { return false }
+        return !guest.isOpen || didEndShare || state.isZonePendingDeletion
+    }
+
+    /// Nothing leaves through a guest zone yet: what may go into one is not
+    /// worked out so far.
+    var holdsSends: Bool { formats?.needsUpdate == true || guest != nil }
+
+    /// The controller makes a guest zone, with its share. Made again here it
+    /// would have none, and one guest is all a zone ever gets.
+    var neverMakesZone: Bool { recoveringCircle || guest != nil }
+
+    /// May be added to an engine that has read past the zone already.
+    var joinsLate: Bool { space == .circle || guest != nil }
+
+    /// A guest zone somebody is in, with something in it not read here.
+    var guestOwesRead: Bool {
+        guard let guest, guest.owesRead, guest.otherAccountID != nil else { return false }
+        return formats?.needsUpdate != true && !didEndShare && !state.isZonePendingDeletion
+    }
+
+    var hasSharedChanges: Bool {
+        space == .shared && (guest == nil || !holdsSends) && coordinator.hasChangesToSend()
+    }
+
+    /// Whether this zone needs a pass that reads the own zone first.
+    var awaitsRead: Bool {
+        guestOwesRead || (hasSharedChanges && coordinator.ownZoneUnreadInPass?() == true)
+    }
+}
+
+extension CloudSyncEngine {
+    /// Adds one person's zone without touching any other. The zone exists by
+    /// then, and on the owner's devices its ledger is saved. False when it is
+    /// registered already.
+    @discardableResult
+    func registerGuestSlot(_ registration: ZoneRegistration) throws -> Bool {
+        guard !forgotten else { return false }
+        let kind = try registration.resolveKind()
+        let isOwned: Bool = registration.zoneID.ownerName == CKCurrentUserDefaultName
+        // The iPhone has no writer for these zones yet.
+        guard case .guest = kind, !registration.phonePushOnly, isOwned == (scope == .privateDatabase) else {
+            throw CloudSyncEngineError.notAGuestZone
+        }
+        if slotsByZoneID[registration.zoneID] != nil { return false }
+        guard zoneID(for: kind) == nil else { throw CloudSyncEngineError.duplicateZoneOrSpace }
+        try addSlot(registration, kind: kind)
+        openGuestZones()
+        scheduleOwnZoneRead()
+        MomentsLog.notice(.sharing, "guest-slot-registered")
+        return true
+    }
+
+    /// Stops one person's zone alone. Without `forgetState` its folder keeps
+    /// what the zone held (``currentZoneKeys(zoneID:)`` after registering again).
+    @discardableResult
+    func unregisterGuestSlot(zoneID: CKRecordZone.ID, forgetState: Bool = false) throws -> Bool {
+        guard let slot = slotsByZoneID[zoneID], slot.guest != nil else { return false }
+        slot.didEndShare = true
+        try removeSlot(slot, forgetState: forgetState)
+        MomentsLog.notice(.sharing, "guest-slot-unregistered")
+        return true
+    }
+
+    func setGuestZoneHandler(_ handler: (@Sendable (CKRecordZone.ID, GuestZoneEvent) -> Void)?) {
+        onGuestZone = handler
+    }
+
+    /// The ledger was saved here, or another device of the owner's changed it.
+    /// A zone whose guest became known, or that closed, starts anew: nothing
+    /// it held back was applied, so it is read whole.
+    func refreshGuestSlots() {
+        guard scope == .privateDatabase else { return }
+        for slot in slots {
+            guard let guest = slot.guest,
+                  let ledger = CrossDeviceSyncKeys.loadGuestLedger(id: guest.id, from: store.context.container),
+                  ledger != guest.ledger else { continue }
+            // As for today's scope: what is shared is worked out first.
+            ownZoneRead.readsAtPassStart = nil
+            let isSamePerson: Bool = ledger.guestAccountID == guest.ledger?.guestAccountID
+            do {
+                if isSamePerson, (ledger.closedAt == nil) == (guest.ledger?.closedAt == nil) {
+                    guest.ledger = ledger
+                    try guest.saveSettings(to: slot.state)
+                } else {
+                    slot.didEndShare = true
+                    try removeSlot(slot, forgetState: false, replacing: true)
+                    if !isSamePerson { slot.directReadToken.remove() }
+                    try addSlot(guest.registration, kind: slot.kind)
+                }
+            } catch {
+                MomentsLog.error(.sharing, "guest-slot-not-refreshed", error: error)
+            }
+        }
+        openGuestZones()
+    }
+
+    /// Opens the guest zones that may be read now: the own zone was read to
+    /// its end since launch, so what it says about this person's photos is
+    /// known, and on the owner's devices it already says who the guest is, so
+    /// their other devices learn it before anything of the guest's.
+    func openGuestZones() {
+        let own = slots.first { $0.kind == .own }
+        for slot in slots {
+            guard let guest = slot.guest, !guest.isOpen, let other = guest.otherAccountID,
+                  let reads = slot.coordinator.ownZone?.completedReads(), reads > 0 else { continue }
+            if scope == .privateDatabase {
+                let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: GuestZone.decisionKey(for: guest.id)))
+                let sent = SyncMerger.decodeGuestLedger(own?.state.base(for: key)?.string("memberPersonIDs"))
+                guard sent?.guestAccountID == other else { continue }
+            }
+            guest.isOpen = true
+        }
+    }
+
+    /// Of what a fetch brought, what may be applied now. CloudKit's engine
+    /// reads every zone of the database, also one still shut, and does not
+    /// bring the same again. The direct read of a shut zone has not started,
+    /// so its token, or the lack of one, is still before all this.
+    func admitted(
+        _ modifications: [CKRecord], _ deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)]
+    ) -> (modifications: [CKRecord], deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)]) {
+        guard slots.contains(where: { $0.guest != nil }) else { return (modifications, deletions) }
+        var shares = Set<CKRecordZone.ID>()
+        func passes(_ zoneID: CKRecordZone.ID, _ type: CKRecord.RecordType) -> Bool {
+            guard let slot = slotsByZoneID[zoneID], let guest = slot.guest else { return true }
+            if Self.isShare(recordType: type, zoneID: zoneID, of: slot.zoneID) {
+                shares.insert(zoneID)
+                return false
+            }
+            if slot.isShut { guest.owesRead = true }
+            return !slot.isShut
+        }
+        let kept = modifications.filter { (record: CKRecord) -> Bool in passes(record.recordID.zoneID, record.recordType) }
+        let gone = deletions.filter { (deletion: (id: CKRecord.ID, type: CKRecord.RecordType)) -> Bool in
+            passes(deletion.id.zoneID, deletion.type)
+        }
+        for zoneID in shares { onGuestZone?(zoneID, .shareChanged) }
+        return (kept, gone)
+    }
+
+    /// The zone is gone for good. What it held stays known, for whoever
+    /// decides what happens to it, until the slot is unregistered.
+    func guestZoneEnded(_ slot: ZoneSlot) {
+        guard slot.guest != nil, !slot.didEndShare, !forgotten else { return }
+        slot.didEndShare = true
+        slot.inFlight.removeAll()
+        if let engine { removePendingChanges(for: slot.zoneID, from: engine) }
+        MomentsLog.notice(.sharing, "guest-zone-ended")
+        publish(slot: slot)
+        onGuestZone?(slot.zoneID, .ended)
+    }
+
+    #if DEBUG
+    func testGuest(_ zoneID: CKRecordZone.ID) -> (isShut: Bool, owesRead: Bool, guest: String?)? {
+        guard let slot = slotsByZoneID[zoneID], let guest = slot.guest else { return nil }
+        return (slot.isShut, guest.owesRead, guest.otherAccountID)
+    }
+    #endif
+}

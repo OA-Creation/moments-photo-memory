@@ -170,6 +170,7 @@ Recent/DailyReplyDraft.swift
 # Sharing
 Sharing/CircleSharingManager.swift
 Sharing/CloudKitRecordCoding.swift
+Sharing/CloudSyncEngine+GuestZones.swift
 Sharing/CloudSyncEngine+Lab.swift
 Sharing/CloudSyncEngine+OwnZonePlace.swift
 Sharing/CloudSyncEngine+OwnerExitRetry.swift
