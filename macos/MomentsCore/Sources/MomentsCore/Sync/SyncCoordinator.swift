@@ -355,6 +355,9 @@ public final class SyncCoordinator {
     /// An unverified destination must neither collect local saves during
     /// catch-up nor consume a previously queued save while offline.
     public var holdLocalSave: ((SyncRecordKey) -> Bool)?
+    /// Words still being written on this device. They are queued as any change
+    /// and stay in the queue until their box is left.
+    public var unfinishedWords: UnfinishedWords?
     /// Delete-specific guard for push-only devices (`PhoneSyncWriter`), keeping
     /// local deletes of library records blocked even when Stage-3 saves are allowed.
     public var pushOnlyDelete: ((SyncRecord) -> Bool)?
@@ -2956,7 +2959,7 @@ public final class SyncCoordinator {
         ownerShare && (ownerSaveKeys == nil || ownerScopeIsCurrent?() == false)
     }
 
-    private func sendableChanges(limit: Int, deletesOnly: Bool) -> [SyncPendingChange] {
+    private func sendableChanges(limit: Int, now: Date, deletesOnly: Bool) -> [SyncPendingChange] {
         let held = removalWriter?.heldRemovalSaves
         let waiting = awaitingOwnerScope
         // Scope checks below can hold a whole prefix. Count only eligible
@@ -2967,6 +2970,9 @@ public final class SyncCoordinator {
         return pending.nextBatch(limit: ownerShare || ownZone != nil ? .max : limit, holding: {
             deletesOnly || (waiting && $0.type.spaces.contains(space) && !heldBackKeys.contains($0))
                 || waitsForCatchUp($0) || holdLocalSave?($0) == true || held?.contains($0) == true
+                || unfinishedWords?.holds($0, deleting: false, now: now) == true
+        }, holdingDeletes: {
+            unfinishedWords?.holds($0, deleting: true, now: now) == true
         }).filter { $0.operation == .save || (unsaved[$0.key] == nil && !needsRemovalRead($0)) }
     }
 
@@ -2976,7 +2982,7 @@ public final class SyncCoordinator {
         guard !state.isRebuildingEmptyLibrary else { return [] }
         if let formats, formats.writeFormat(now: now) == nil { return [] }
         _ = discardIgnoredPending()
-        var queued = sendableChanges(limit: limit, deletesOnly: deletesOnly)
+        var queued = sendableChanges(limit: limit, now: now, deletesOnly: deletesOnly)
         if isPhoneMode {
             let saves = queued.filter { $0.operation == .save }.sorted { PhoneWriteRule.wordsFirst($0.key, $1.key) }
             queued = saves + queued.filter { $0.operation == .delete }
@@ -3037,7 +3043,7 @@ public final class SyncCoordinator {
         // and earlier versions so re-checking the rule drops children whose
         // parent is no longer allowed either.
         _ = discardIgnoredPending()
-        var queued = sendableChanges(limit: limit, deletesOnly: deletesOnly)
+        var queued = sendableChanges(limit: limit, now: now, deletesOnly: deletesOnly)
         if isPhoneMode {
             let saves = queued.filter { $0.operation == .save }.sorted { PhoneWriteRule.wordsFirst($0.key, $1.key) }
             let deletes = queued.filter { $0.operation == .delete }
@@ -3117,6 +3123,9 @@ public final class SyncCoordinator {
                     continue
                 }
                 guard holdLocalSave?(change.key) != true else { continue }
+                // Asked again after the words were read: writing may have
+                // started since the queue was looked through.
+                if unfinishedWords?.holds(change.key, deleting: false, now: now) == true { continue }
                 let wire = accounts.toWire(record)
                 var named = wire
                 named.fields[SyncSchema.idField] = .string(wire.id)
