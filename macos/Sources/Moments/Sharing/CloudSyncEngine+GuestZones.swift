@@ -30,6 +30,9 @@ final class GuestSlot {
     /// from launch, and again when the ledger changed.
     var owesScope = true
 
+    /// The guest left: nothing new goes to them while the zone is read once more.
+    fileprivate(set) var isHeld = false
+
     /// Nil for any other kind of zone.
     init?(
         _ registration: CloudSyncEngine.ZoneRegistration, _ kind: ZoneSlotKind, _ scope: SyncDatabaseScope,
@@ -156,6 +159,19 @@ extension CloudSyncEngine {
         try removeSlot(slot, forgetState: forgetState)
         MomentsLog.notice(.sharing, "guest-slot-unregistered")
         return true
+    }
+
+    func holdGuestZone(zoneID: CKRecordZone.ID, _ isHeld: Bool) {
+        guard let guest = slotsByZoneID[zoneID]?.guest, guest.isHeld != isHeld else { return }
+        guest.isHeld = isHeld
+    }
+
+    /// Changes with each read of the zone to its end; nil while something in
+    /// it may be missing here.
+    func lastWholeRead(zoneID: CKRecordZone.ID) -> String? {
+        guard let slot = slotsByZoneID[zoneID], slot.guest != nil, !slot.isShut, !slot.owesRead, !slot.zoneFetchFailed,
+              slot.coordinator.zoneIsComplete, slot.successfulReads > 0, !libraryOwesASave else { return nil }
+        return "\(slot.instanceID)-\(slot.successfulReads)"
     }
 
     func setGuestZoneHandler(_ handler: (@Sendable (CKRecordZone.ID, GuestZoneEvent) -> Void)?) {

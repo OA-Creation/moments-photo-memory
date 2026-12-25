@@ -383,7 +383,7 @@ final class GuestSharingManager: PeopleSharing {
     func setTrip(_ tripID: String, shared: Bool, with person: SharedPerson.ID) throws {
         switch person {
         case .first:
-            guard let controller, let first = controller.firstPerson, first.isMine, first.state != .closing else {
+            guard let controller, let first = controller.firstPerson, first.isMine, first.state != .closing, first.state != .left else {
                 throw PeopleSharingProblem.changed
             }
             guard controller.setTripIfKept(tripID, shared: shared) else { throw PeopleSharingProblem.notReady }
@@ -479,10 +479,26 @@ final class GuestSharingManager: PeopleSharing {
         }
     }
 
+    /// Always a zone of their own: a link says nothing about who opens it, and
+    /// today's share still holds what the person before was shown.
+    func newLink(for person: SharedPerson.ID) async throws -> SharingLink {
+        guard isEnabled(), let controller else { throw PeopleSharingProblem.unavailable }
+        guard controller.canShareWithMorePeople else { throw PeopleSharingProblem.notReady }
+        defer { reload() }
+        switch person {
+        case .first:
+            guard let first = controller.firstPerson, first.state == .left else { throw PeopleSharingProblem.changed }
+            return try await invitations.makeLink(tripIDs: first.tripIDs)
+        case .guest(let id):
+            return try await invitations.newLink(id: id)
+        case .host:
+            throw PeopleSharingProblem.changed
+        }
+    }
+
     // Leaving comes with the second part of PR 4a.
     func unsentChanges(for person: SharedPerson.ID) async -> Int { 0 }
     func leave(_ person: SharedPerson.ID, sendingFirst: Bool) async throws { throw PeopleSharingProblem.unavailable }
-    func newLink(for person: SharedPerson.ID) async throws -> SharingLink { throw PeopleSharingProblem.unavailable }
 }
 
 extension SharedPerson.Sync {

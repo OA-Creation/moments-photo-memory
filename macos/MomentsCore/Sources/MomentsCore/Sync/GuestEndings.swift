@@ -107,6 +107,7 @@ extension GuestInvitations {
             for guest in joined.sorted() { ledger.join(accountID: guest, at: now()) }
             ledger.close(at: now())
             try account.ledgers.save(ledger, id: id)
+            leaving[id] = nil
             account.ledgerChanged(id)
             try note(id, in: account) { $0 = nil }
             let folder: URL = GuestZone.engineFolder(accountFolder: account.folder, id: id, owned: true)
@@ -116,17 +117,22 @@ extension GuestInvitations {
 
     // MARK: The list
 
-    /// This person's guests: everyone who may have access, and whom a link
-    /// waits for.
+    /// This person's guests: everyone who may have access, whom a link waits
+    /// for, and who left and has no new link yet.
     func guests(in account: Account) throws -> [SharedPerson] {
         let rows: [String: GuestLedger?] = try account.ledgers.all()
         let open: [String: GuestLedger?] = try Self.openZones(in: account)
         let stopping: Set<String> = (try? GuestZoneIndex.load(accountFolder: account.folder).stopping) ?? []
+        let here: [String] = open.filter { leaving[$0.key] == nil }.compactMap { $0.value?.guestAccountID }
         return rows.compactMap { (id: String, ledger: GuestLedger?) -> SharedPerson? in
             guard ledger?.ownerAccountID ?? account.accountID == account.accountID else { return nil }
             let state: SharedPerson.State
             if stopping.contains(id) {
                 state = .closing
+            } else if let ledger, ledger.leftAt != nil || (leaving[id] != nil && open.keys.contains(id)) {
+                // Not again once they are back, or were sent a new link.
+                guard ledger.renewedAt == nil, !here.contains(ledger.guestAccountID ?? "") else { return nil }
+                state = .left
             } else {
                 guard open.keys.contains(id) else { return nil }
                 state = ledger.map { $0.guestAccountID == nil } == true ? .waiting : .joined

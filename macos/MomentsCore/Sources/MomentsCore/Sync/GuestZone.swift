@@ -46,6 +46,10 @@ public struct GuestLedger: Codable, Equatable, Sendable {
     public private(set) var joinedAt: Date?
     /// Set when the guest left or the owner stopped; never taken back.
     public private(set) var closedAt: Date?
+    /// When the guest was found to have left by themselves.
+    public private(set) var leftAt: Date?
+    /// They were sent a new link, so the zone they left is no longer shown.
+    public private(set) var renewedAt: Date?
     /// Others who got in through the same link, by the devices that saw them.
     /// The zone was never theirs, but something of theirs may be here.
     /// Nil without one: a ledger written without the field reads the same.
@@ -84,6 +88,14 @@ public struct GuestLedger: Codable, Equatable, Sendable {
 
     public mutating func close(at date: Date) { closedAt = closedAt ?? date }
 
+    /// The guest left: it is over, and they may be sent a new link.
+    mutating func leave(at date: Date) {
+        leftAt = leftAt ?? date
+        close(at: date)
+    }
+
+    mutating func renew(at date: Date) { renewedAt = renewedAt ?? date }
+
     /// Nothing is shared through a closed zone.
     public var sharedTripIDs: Set<String> { closedAt == nil ? scope.sharedTripIDs : [] }
 
@@ -102,6 +114,8 @@ public struct GuestLedger: Codable, Equatable, Sendable {
             closed.append([a.joinedAt, b.joinedAt].compactMap { $0 }.max())
         }
         merged.closedAt = closed.compactMap { $0 }.min()
+        merged.leftAt = [a.leftAt, b.leftAt].compactMap { $0 }.min()
+        merged.renewedAt = [a.renewedAt, b.renewedAt].compactMap { $0 }.min()
         let others = a.everyoneEverIn.union(b.everyoneEverIn).filter { $0 != merged.guestAccountID }.sorted()
         merged.strangers = others.isEmpty ? nil : others
         return merged

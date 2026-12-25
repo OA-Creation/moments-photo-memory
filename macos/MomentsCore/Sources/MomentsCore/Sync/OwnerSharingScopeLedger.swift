@@ -70,6 +70,15 @@ public struct OwnerSharingScopeLedger: Codable, Equatable, Sendable {
         return OwnerSharingScopeLedger(shareEpoch: lhs.shareEpoch, entries: merged)
     }
 
+    /// What changes here when another link of the same person ends, by chapter:
+    /// the later decision counts, wherever it was made.
+    public func changes(joining other: OwnerSharingScopeLedger) -> [String: Bool] {
+        let joined = Self.merge(OwnerSharingScopeLedger(entries: entries), OwnerSharingScopeLedger(entries: other.entries))
+        return joined.entries.mapValues(\.shared).filter { (entry: (key: String, value: Bool)) -> Bool in
+            entry.value != sharedTripIDs.contains(entry.key)
+        }
+    }
+
     public func merged(with other: OwnerSharingScopeLedger) -> OwnerSharingScopeLedger { Self.merge(self, other) }
 
     public func applied(to scope: SharingScope) -> SharingScope {

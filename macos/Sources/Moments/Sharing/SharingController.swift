@@ -3106,7 +3106,10 @@ final class SharingController {
     var firstPerson: SharedPerson? {
         guard let role = settings.role else { return nil }
         let isOwner: Bool = role == .owner
-        let state: SharedPerson.State = isExiting ? .closing : phase == .invited ? .waiting : .joined
+        // Known by name and no longer in: they left. A new link goes to
+        // nobody here, as nothing says who would open it.
+        let hasLeft: Bool = isOwner && phase == .invited && settings.partnerAccountID != nil
+        let state: SharedPerson.State = isExiting ? .closing : hasLeft ? .left : phase == .invited ? .waiting : .joined
         return SharedPerson(
             id: .first, state: state, isMine: isOwner,
             accountID: isOwner ? settings.partnerAccountID : settings.partnerAccountID ?? settings.zoneOwnerName,
@@ -3151,9 +3154,16 @@ final class SharingController {
             isFirst: { [weak self] (account: String) async throws -> Bool in
                 try await self?.isFirstPerson(account) ?? false
             },
-            addToFirst: { [weak self] (tripIDs: Set<String>) throws in try self?.shareWithFirstPerson(tripIDs) }
+            addToFirst: { [weak self] (scope: OwnerSharingScopeLedger) throws in try self?.shareWithFirstPerson(scope) }
         )
         account.stopSyncing = { [weak self] (id: String) in await self?.unregisterGuestZone(id) }
+        account.holdSends = { [weak self] (id: String, isHeld: Bool) in
+            await self?.privateEngine?.holdGuestZone(zoneID: LiveGuestZoneCloud.zoneID(id), isHeld)
+        }
+        account.lastWholeRead = { [weak self] (id: String) async -> String? in
+            await self?.privateEngine?.lastWholeRead(zoneID: LiveGuestZoneCloud.zoneID(id))
+        }
+        account.readAgain = { [weak self] in self?.scheduleSync(after: 0, readZone: true) }
         return account
     }
 
@@ -3174,10 +3184,17 @@ final class SharingController {
         } ?? false
     }
 
-    private func shareWithFirstPerson(_ tripIDs: Set<String>) throws {
+    private func shareWithFirstPerson(_ scope: OwnerSharingScopeLedger) throws {
         guard let first = firstPerson, first.isMine, first.state != .closing else { throw PeopleSharingProblem.changed }
-        for tripID in tripIDs.subtracting(sharedTripIDs).sorted() {
-            guard setTripIfKept(tripID, shared: true) else { throw PeopleSharingProblem.notReady }
+        // Chapters from before the ledger count as shared since the share was made.
+        var mine = OwnerSharingScopeLedger()
+        mine.record(tripIDs: sharedTripIDs, shared: true, at: settings.sharingSince ?? .distantPast)
+        if let container = modelContainer, let known = CrossDeviceSyncKeys.loadOwnerSharingScope(in: ModelContext(container)) {
+            mine.entries.merge(known.entries) { (_, noted: OwnerSharingScopeLedger.Entry) -> OwnerSharingScopeLedger.Entry in noted }
+        }
+        for (tripID, shared) in mine.changes(joining: scope).sorted(by: { $0.key < $1.key }) {
+            guard sharedTripIDs.contains(tripID) != shared else { continue }
+            guard setTripIfKept(tripID, shared: shared) else { throw PeopleSharingProblem.notReady }
         }
     }
 

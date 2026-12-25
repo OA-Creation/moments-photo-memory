@@ -12,6 +12,7 @@ final class GuestEndingsTests: XCTestCase {
     private var accountID = "_owner"
     /// What the engine was told, in order.
     private var steps: [String] = []
+    private var read: String?
     private var clock = Date(timeIntervalSince1970: 1_770_000_000)
 
     override func setUp() async throws { folder = SyncFixtures.temporaryFolder() }
@@ -25,6 +26,9 @@ final class GuestEndingsTests: XCTestCase {
                 accountID: accountID, folder: self.account(device), cloud: cloud, ledgers: ledgers,
                 register: { self.steps.append("sync \($0)") }, ledgerChanged: { _ in })
             account.stopSyncing = { self.steps.append("stop \($0)") }
+            account.holdSends = { id, isHeld in self.steps.append("\(isHeld ? "hold" : "send") \(id)") }
+            account.lastWholeRead = { _ in self.read }
+            account.readAgain = { self.steps.append("read") }
             return account
         }, now: { [unowned self] in
             clock += 1
@@ -43,6 +47,11 @@ final class GuestEndingsTests: XCTestCase {
             await sharing.readSeats()
         }
         return id
+    }
+
+    private func leaves(_ id: String) {
+        cloud.zones[id]?.share?.participants[1] = Cloud.person("place-\(id)", accepted: false)
+        cloud.zones[id]?.share?.joinedAccountIDs = []
     }
 
     private func expect(_ expected: PeopleSharingProblem, line: UInt = #line, _ work: () async throws -> Void) async {

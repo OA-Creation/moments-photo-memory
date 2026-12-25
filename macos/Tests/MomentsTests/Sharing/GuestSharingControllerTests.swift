@@ -267,6 +267,25 @@ final class GuestSharingControllerTests: XCTestCase {
         await engine.stop()
     }
 
+    /// They left today's share: nobody else is let into it.
+    func testANewLinkAfterTheFirstPersonLeftIsAZoneOfItsOwn() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        let people = controller.peopleSharing
+        await expect(.changed) { _ = try await people.newLink(for: .first) }
+        controller.testConfigureLifecycleState(
+            container: container, settingsStore: try SyncStateStore(folder: account),
+            settings: ownerSettings, phase: .invited)
+        XCTAssertEqual(people.people.first?.state, .left)
+        await expect(.changed) { _ = try await people.linkAgain(for: .first) }
+        XCTAssertThrowsError(try people.setTrip("oslo", shared: true, with: .first))
+        let link = try await people.newLink(for: .first)
+        guard case .guest = link.person else { return XCTFail("A zone of their own") }
+        XCTAssertEqual(people.people.last?.tripIDs, ["kyoto"])
+        XCTAssertEqual(controller.testSettingsSnapshot, ownerSettings)
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
     // MARK: Joining
 
     private var account: URL { folder.appending(path: "account") }

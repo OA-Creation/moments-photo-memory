@@ -209,16 +209,24 @@ public final class GuestInvitations {
         public var ledgerChanged: @MainActor (String) -> Void
         /// Stops syncing this zone alone, keeping its queue and how far it got.
         public var stopSyncing: @MainActor (String) async -> Void = { _ in }
+        /// Sends nothing more to this zone, or does again: its guest is out.
+        public var holdSends: @MainActor (_ id: String, _ isHeld: Bool) async -> Void = { _, _ in }
+        /// Tells one read of the zone to its end from the next; nil while
+        /// something in it may be missing here.
+        public var lastWholeRead: @MainActor (String) async -> String? = { _ in nil }
+        /// Reads the zones once more, soon.
+        public var readAgain: @MainActor () -> Void = {}
         /// Whether iCloud has this account in this person's `moments-shared` now.
         public var isFirst: @MainActor (String) async throws -> Bool
-        /// Shares these chapters there as well; returns once they are on disk.
-        public var addToFirst: @MainActor (Set<String>) throws -> Void
+        /// Joins what was decided for another link of theirs into it
+        /// (``OwnerSharingScopeLedger/changes(joining:)``); returns once that is on disk.
+        public var addToFirst: @MainActor (OwnerSharingScopeLedger) throws -> Void
 
         public init(
             accountID: String, folder: URL, cloud: any GuestZoneCloud, ledgers: any GuestLedgerStore,
             register: @escaping @MainActor (String) async -> Void, ledgerChanged: @escaping @MainActor (String) -> Void,
             isFirst: @escaping @MainActor (String) async throws -> Bool = { _ in false },
-            addToFirst: @escaping @MainActor (Set<String>) throws -> Void = { _ in }
+            addToFirst: @escaping @MainActor (OwnerSharingScopeLedger) throws -> Void = { _ in }
         ) {
             self.accountID = accountID
             self.folder = folder
@@ -238,6 +246,9 @@ public final class GuestInvitations {
     /// Zones of this account in iCloud that no ledger tells of. They are only
     /// listed: never deleted here, and nothing is sent to them.
     var unexplained: (accountID: String, people: [SharedPerson])?
+    /// Zones whose guest iCloud no longer has in, with the last whole read
+    /// when that was found.
+    var leaving: [String: String?] = [:]
 
     public init(account: @escaping @MainActor () -> Account?, now: @escaping @MainActor () -> Date = { .now }) {
         self.account = account
@@ -354,6 +365,8 @@ public final class GuestInvitations {
     public func setTrip(_ tripID: String, shared: Bool, id: String) throws {
         let account = try current()
         var ledger = try open(id, in: account)
+        // Nothing new for somebody who left.
+        guard leaving[id] == nil else { throw PeopleSharingProblem.changed }
         guard ledger.sharedTripIDs.contains(tripID) != shared else { return }
         ledger.scope.record(tripID: tripID, shared: shared, at: now())
         try kept { try account.ledgers.save(ledger, id: id) }
