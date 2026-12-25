@@ -180,9 +180,9 @@ enum RecentDraftSaveOutcome: Equatable, Sendable {
     case savedLocalOnly
     /// Empty text cleared any prior pending draft.
     case cleared
-    /// The photo is in the library and the person is still writing: the words
-    /// are an open draft of its memory, as under any library photo.
-    case draftedInLibrary
+    /// The photo is in the library and nothing was finished: its memory holds
+    /// an open draft, or what it had before the box was opened.
+    case heldInLibrary
 }
 
 /// Lookup table linking local/cloud Apple Photos identifiers to synced
@@ -2213,10 +2213,15 @@ final class PhoneActions {
             if stage == .pause {
                 return pauseRecentWriting(trimmed, for: matchingItem.id, cloudID: validCloud)
             }
-            if stage == .takenBack {
-                discardWritingForDailyQuickSend(for: matchingItem.id)
+            if stage == .takenBack, takeBackRecentWriting(for: matchingItem, before: trimmed) {
+                if let validCloud {
+                    clearPendingRecentDraft(forCloudID: validCloud)
+                }
+                return .heldInLibrary
             }
-            if !trimmed.isEmpty {
+            if stage == .takenBack {
+                // Words from before that never joined the photo: a draft again, below.
+            } else if !trimmed.isEmpty {
                 guard finishWriting(trimmed, for: matchingItem.id) else { return .savedLocalOnly }
                 if let validCloud {
                     clearPendingRecentDraft(forCloudID: validCloud)
@@ -2269,7 +2274,18 @@ final class PhoneActions {
         if !trimmed.isEmpty, let cloudID {
             clearPendingRecentDraft(forCloudID: cloudID)
         }
-        return .draftedInLibrary
+        return .heldInLibrary
+    }
+
+    /// Takes a daily-only remark off the photo again. False if `before` never
+    /// was the photo's memory. A version that came from elsewhere stays.
+    private func takeBackRecentWriting(for item: MediaItem, before: String) -> Bool {
+        let atStart: String? = writingSessions[item.id]?.initialBaseline?.text
+        discardWritingForDailyQuickSend(for: item.id)
+        let had: [String] = [atStart, item.ownMemory?.text].compactMap { (text: String?) -> String? in
+            text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return before.isEmpty || had.contains(before)
     }
 
     /// The box was left empty. A memory it did not show stays as it was.
@@ -2288,9 +2304,24 @@ final class PhoneActions {
         return true
     }
 
-    /// This person's saved words on the library photo behind a Recent photo.
-    func recentLibraryWords(localIdentifier: String, cloudIdentifier: String?) -> String {
-        findLiveMediaItem(localIdentifier: localIdentifier, cloudIdentifier: cloudIdentifier)?.ownMemory?.text ?? ""
+    /// What the box of a Recent photo opens with: this person's memory on the
+    /// library photo behind it, unless `kept`, the words kept on this iPhone,
+    /// never reached that memory.
+    func recentWords(localIdentifier: String, cloudIdentifier: String?, kept: String) -> String {
+        guard let own = findLiveMediaItem(localIdentifier: localIdentifier, cloudIdentifier: cloudIdentifier)?.ownMemory else {
+            return kept
+        }
+        let words: String = kept.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A draft that joined a memory is its text, its end, or an earlier version.
+        let reachedIt: Bool = words.isEmpty || own.text.hasSuffix("\n\n\(words)")
+            || ([own.text] + own.revisions.map(\.text)).contains { (text: String) -> Bool in
+                text.trimmingCharacters(in: .whitespacesAndNewlines) == words
+            }
+        return reachedIt ? own.text : kept
+    }
+
+    func isInLibrary(localIdentifier: String) -> Bool {
+        findLiveMediaItem(localIdentifier: localIdentifier, cloudIdentifier: nil) != nil
     }
 
     /// Graduates any pending pre-import `Recent` drafts (`LocalDecision` or

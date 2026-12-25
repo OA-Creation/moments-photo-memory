@@ -116,12 +116,12 @@ final class PhoneRecentPhotoDeck {
         if !syncedDraft.isEmpty {
             return syncedDraft
         }
-        // In the library, though the page does not show it as a library photo.
-        let libraryWords: String = actions.recentLibraryWords(localIdentifier: localID, cloudIdentifier: cachedCloudID)
-        if !libraryWords.isEmpty {
-            return libraryWords
-        }
-        return dayMemoryStore.localPhotoMemory(for: photo.id)
+        // It may be in the library, though the page does not show it as such.
+        return actions.recentWords(
+            localIdentifier: localID,
+            cloudIdentifier: cachedCloudID,
+            kept: dayMemoryStore.localPhotoMemory(for: photo.id)
+        )
     }
 
     /// Persists a local photo draft synchronously to both `dayMemoryStore` and
@@ -153,7 +153,9 @@ final class PhoneRecentPhotoDeck {
 
         guard let resolvedActions else { return }
         let localID: String = photo.localAssetID ?? photo.id
-        if let cachedCloudID = cloudIdentifier(for: photo) {
+        let cachedCloudID: String? = cloudIdentifier(for: photo)
+        // A photo the library knows by its local identifier needs no lookup.
+        if cachedCloudID != nil || resolvedActions.isInLibrary(localIdentifier: localID) {
             let outcome: RecentDraftSaveOutcome = resolvedActions.saveRecentLocalPhotoDraft(
                 text,
                 localIdentifier: localID,
@@ -203,7 +205,7 @@ final class PhoneRecentPhotoDeck {
         case .attachedToMediaItem(let mediaID):
             attachedLibraryIDByPhotoID[photo.id] = mediaID
             dayMemoryStore.saveLocalPhotoMemory("", for: photo.id)
-        case .draftedInLibrary:
+        case .heldInLibrary:
             dayMemoryStore.saveLocalPhotoMemory("", for: photo.id)
         case .savedSyncedDraft, .savedLocalOnly, .cleared:
             break

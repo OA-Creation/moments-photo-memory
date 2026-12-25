@@ -400,10 +400,49 @@ final class RecentLocalPhotoDeckTests: XCTestCase {
         }
     }
 
+    /// A newer version came from the Mac after the pause. Taking the remark back
+    /// must not replace it, nor count as finished writing.
+    func testTakingBackDailyWordsKeepsANewerVersionFromElsewhere() async throws {
+        let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters, startsStore: true)
+        await waitForShelf(session)
+        let (deck, photo, item) = try await makePausedDeck(session, storedWords: "By the river")
+        deck.saveDraft("Only for the circle", for: photo, stage: .pause, openedWith: "By the river")
+        await deck.waitForPendingLookups()
+        item.ownMemory?.text = "By the river, from the Mac"
+        try session.container.mainContext.save()
+
+        deck.saveDraft("By the river", for: photo, stage: .takenBack, openedWith: "By the river")
+        XCTAssertEqual(item.ownMemory?.text, "By the river, from the Mac")
+        XCTAssertEqual(session.actions.memoryFinishedCount[item.id] ?? 0, 0)
+    }
+
+    /// The app died before the lookup ended: the newer words are only on this
+    /// iPhone, and the box must open with them, not with the older memory.
+    /// Words the memory has had already do not hide a newer one.
+    func testWordsThatNeverReachedTheLibraryAreShownFirst() async throws {
+        let session: PhoneSession = try PhoneSession.openInMemory(scenario: .threeChapters, startsStore: true)
+        await waitForShelf(session)
+        let store = RecentDayMemoryStore(persistsIn: nil)
+        let (deck, photo, item) = try await makePausedDeck(session, storedWords: "By the river", store: store)
+        item.photosLocalIdentifier = "loc-paused-1"
+        try session.container.mainContext.save()
+
+        store.saveLocalPhotoMemory("By the river, at dusk", for: photo.id)
+        XCTAssertEqual(deck.initialDraft(for: photo, actions: session.actions), "By the river, at dusk")
+        store.saveLocalPhotoMemory("By the river", for: photo.id)
+        item.ownMemory?.text = "Morning fog\n\nBy the river"
+        XCTAssertEqual(deck.initialDraft(for: photo, actions: session.actions), "Morning fog\n\nBy the river")
+
+        // Known by its local identifier: saved at once, without the lookup.
+        deck.saveDraft("At dusk", for: photo, stage: .pause)
+        XCTAssertEqual(item.ownMemory?.text, "At dusk")
+        XCTAssertEqual(store.localPhotoMemory(for: photo.id), "")
+    }
+
     /// Photo D0028 of the demo library, seen from Recent before its cloud
     /// identifier has been looked up, with `storedWords` as its own memory.
     private func makePausedDeck(
-        _ session: PhoneSession, storedWords: String = ""
+        _ session: PhoneSession, storedWords: String = "", store: RecentDayMemoryStore? = nil
     ) async throws -> (deck: PhoneRecentPhotoDeck, photo: RecentLocalPhoto, item: MediaItem) {
         let context = session.container.mainContext
         let mediaID = "D0028"
@@ -429,7 +468,7 @@ final class RecentLocalPhotoDeckTests: XCTestCase {
         let photo = RecentLocalPhoto(id: "loc-paused-1", localAssetID: "loc-paused-1", libraryPhotoID: nil, date: day)
         let deck = PhoneRecentPhotoDeck(
             photos: [photo], photosController: controller,
-            dayMemoryStore: RecentDayMemoryStore(persistsIn: nil), actions: session.actions
+            dayMemoryStore: store ?? RecentDayMemoryStore(persistsIn: nil), actions: session.actions
         )
         return (deck, photo, item)
     }
