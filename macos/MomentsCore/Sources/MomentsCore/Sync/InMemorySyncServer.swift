@@ -54,6 +54,10 @@ public final class InMemorySyncServer {
     /// refused, deletes still go through.
     public var isStorageFull = false
 
+    /// Whether a save that does not name ``SyncSchema/restsOnField`` leaves it
+    /// as it was. Nobody has seen yet which of the two CloudKit does.
+    public var keepsUnnamedMarks = false
+
     public init() {}
 
     public var recordCount: Int { stored.count }
@@ -78,6 +82,8 @@ public final class InMemorySyncServer {
         guard isReachable else { return nil }
         guard !isStorageFull else { return .storageFull }
         let slot = Self.slot(record.type, recordName)
+        var record = record
+        if keepsUnnamedMarks, record.fields[SyncSchema.restsOnField] == nil { record.fields[SyncSchema.restsOnField] = stored[slot]?.record.fields[SyncSchema.restsOnField] }
         if let current = stored[slot] {
             guard let systemFields, Self.tag(from: systemFields) == current.tag else {
                 return .conflict(current.record, systemFields: Self.systemFields(current.tag))

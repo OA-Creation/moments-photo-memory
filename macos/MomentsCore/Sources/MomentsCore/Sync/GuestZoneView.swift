@@ -56,6 +56,9 @@ public final class GuestZoneView: SharedZoneView {
         guard isOnlyOurs(record), !isOnAbsentOwnCopy(record) else { return zone }
         // An answer to words nobody knows any more goes nowhere new.
         if zone == nil, Self.restsOn(record).contains(where: { $0.type == record.type && here($0) == nil }) { return nil }
+        // A place only the other's photos are at is in no own zone, so this
+        // person's devices may each have named it: the last name stays.
+        if record.type == .place, let zone, let held = zone.stamp, let mine = record.stamp, held > mine { return zone }
         return cleaned(record)
     }
 

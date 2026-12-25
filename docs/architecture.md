@@ -413,6 +413,19 @@ Change one only with the owner's answer.
 - Each device lists itself in every zone it syncs, and the zone moves to a newer format only once every device that synced in the last 30 days reads it; a device that meets a format it cannot read stops syncing and asks to be updated.
   Builds from before the device list (0.10 and earlier) never list themselves, so no device can see them: before `SyncFormat.current` first goes above 1, ask the owner whether every Mac and iPhone of both people runs 0.11 or later.
 
+## Who gets what when several people share
+
+Behind `GuestSharingFlag`, which is off; nothing in the apps calls it yet.
+Each person has a zone of their own with the owner. `PartnerZoneView` (today's partner) and `GuestZoneView` (everybody else, from either side) stand between the library and a zone, and show it only what its person may have.
+
+- **The rule:** a record goes to a person only if everybody it rests on is that person or oneself: whose copy of the photo it was written on, whose words it answers, whose photo the note was on that it was made from. Places are no secret among the people one shares with.
+- **Whom one's own words rest on is said by the device that writes them, and never worked out by another.** `BroughtByOthers` keeps it on disk as a mark (`WordMark`); the record carries it as `restsOn`, encrypted, in the own zone only. It is no field of `SyncSchema`'s specs, so no library, digest, shared or guest zone has it (`WordMarkTests`, `CloudKitRecordCodingTests`).
+- **No mark is doubt:** what has it already keeps it, today's partner goes on getting what was written before there was anybody else, and nobody new gets it. So everything written before the marks stays away from new guests; whether to offer it is the owner's decision, open until the flag goes on.
+- **Marks are joined, never shortened.** Place notes and chapter texts grow from note to note, so theirs also names the edit it was made for, compared for being the same, never for order: an edit by a version that knows no marks is in doubt. All other types name what they are on once and for good (`testNothingElseCanRestOnSomethingNewByAnEdit`).
+- **After the update the own zone is read whole once,** because older versions dropped the marks they read. Until a read got to its end, everything counts as in doubt, and an interrupted one begins again.
+- **A photo that is missing here is no reason to take words out of a host's zone:** it may be on its way, or in their chapter on another device. A photo that is here and was made private, or went to a chapter the host does not have, takes its words out with it.
+- The random days of `SharedPeopleModelTests` play six devices of five people with crashes, restores, unreadable lists and an old version, and compare every zone with who made what.
+
 ## What the iPhone may write
 
 - **The iPhone only pushes (stages 1 and 2 of the iPhone plan).** Every zone the iPhone app syncs must follow `PhoneWriteRule` through `PhoneSyncWriter` (both in `macos/MomentsCore/Sources/MomentsCore/Sync/PhoneWriteRule.swift`), the same objects its tests use.

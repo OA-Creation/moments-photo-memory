@@ -7,7 +7,8 @@ import MomentsCore
 /// a field that became nil is cleared on the server too. References are
 /// stored as plain ID strings (the sync layer repairs links itself), and a
 /// preview travels as a `CKAsset` file. Besides them a record carries the
-/// Moments ID field and its sync format (``SyncSchema/formatField``); a
+/// Moments ID field and its sync format (``SyncSchema/formatField``), and in
+/// the own zone whom words rest on (``SyncSchema/restsOnField``); a
 /// zone's device list travels as its own record type
 /// (``SyncSchema/deviceRecordType``).
 enum CloudKitRecordCoding {
@@ -134,6 +135,10 @@ enum CloudKitRecordCoding {
         // must not clear the format another device stamped.
         if let format = record.fields[SyncSchema.formatField]?.intValue {
             write(NSNumber(value: Int64(format)), forKey: SyncSchema.formatField, encrypted: encrypted.contains(SyncSchema.formatField), to: ckRecord)
+        }
+        // So does whom the words rest on, in the own zone alone.
+        if SyncWireNames.hasRestsOn(record.type, in: space), let restsOn = record.string(SyncSchema.restsOnField) {
+            write(restsOn as NSString, forKey: SyncSchema.restsOnField, encrypted: true, to: ckRecord)
         }
         return ckRecord
     }
@@ -319,6 +324,10 @@ enum CloudKitRecordCoding {
         }
         if let format = readRaw(forKey: SyncSchema.formatField, encrypted: encrypted.contains(SyncSchema.formatField), from: ckRecord) as? NSNumber {
             record.fields[SyncSchema.formatField] = .int(format.intValue)
+        }
+        if SyncWireNames.hasRestsOn(type, in: expectedSpace),
+           let restsOn = readRaw(forKey: SyncSchema.restsOnField, encrypted: true, from: ckRecord) as? String {
+            record.fields[SyncSchema.restsOnField] = .string(restsOn)
         }
         return record
     }

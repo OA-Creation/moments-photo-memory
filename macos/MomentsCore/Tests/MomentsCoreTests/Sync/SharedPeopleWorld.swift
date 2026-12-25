@@ -533,9 +533,10 @@ final class SharedPeopleWorld {
         (crashes, notNoted) = (false, nil)
         if device.account == Self.me { try quit(device) }
     }
-    /// Written while the list could not be read: it is in doubt from then on, and so is what rests on it.
+    /// Written while the list could not be read, or by a version that knows no marks: it is in doubt from then on, and so is what rests on it.
     private var writtenUnread = Set<SyncRecordKey>()
     private func isInDoubt(_ key: SyncRecordKey) -> Bool {
+        if mine.contains(where: { $0.library.record(for: key)?.string("text")?.contains("old version") == true }) { return true }
         var next = [key], seen = Set<SyncRecordKey>()
         while let key = next.popLast() {
             guard seen.insert(key).inserted else { continue }
@@ -656,6 +657,25 @@ final class SharedPeopleWorld {
         return row
     }
 
+    /// Another device of mine, with version 1.2.x: it adds to the description
+    /// of a place from a note on a photo of the partner's, and knows no marks.
+    func oldVersionEdits() -> String? {
+        guard let row = own.server.records(of: .placeNote).min(by: { $0.id < $1.id }), let photo = zones[Self.partner]!.server.records(of: .mediaItem).filter({ $0.string("ownerAccountID") == Self.partner }).min(by: { $0.id < $1.id }) else { return nil }
+        let key = SyncRecordKey(.placeNote, row.string(SyncSchema.idField) ?? row.id), note = SyncRecordKey(.photoNote, "old-\(Int(clock))")
+        facts[note] = Fact(maker: Self.me, copyOf: Self.partner)
+        photoOf[note] = SyncRecordKey(.mediaItem, photo.string(SyncSchema.idField) ?? photo.id)
+        var edited = row
+        edited["text"] = .string((row.string("text") ?? "") + "; old version at \(Int(clock))")
+        edited["sourceNoteID"] = .reference(note.id); edited["updatedAt"] = .date(F.at(clock))
+        if !own.server.keepsUnnamedMarks { edited.fields[SyncSchema.restsOnField] = nil }
+        let about = (row.string("text").flatMap { versions[$0] } ?? facts[key]?.about ?? []) + [note]
+        versions[edited.string("text")!] = about
+        facts[key]?.about = about
+        let name = SyncRecordName.make(type: .placeNote, id: row.id)
+        _ = own.server.save(edited, recordName: name, systemFields: own.server.read(name)?.fields)
+        return "\(key)"
+    }
+
     func album(id: String, photos: [String], by device: Device) -> [SyncRecord] {
         [SyncRecord(type: .userGroup, id: id, fields: ["name": .string("album"), "kindRaw": .string("album"), "ownerAccountID": .string(Self.alias), "createdAt": .date(F.at(clock)), "updatedAt": .date(F.at(clock))])]
             + photos.map { SyncRecord(type: .userGroupItem, id: id + ":" + $0, fields: ["groupID": .reference(id), "mediaID": .reference($0), "addedBy": .string(Self.alias), "excluded": .bool(false), "addedAt": .date(F.at(clock))]) }
@@ -736,6 +756,8 @@ final class SharedPeopleWorld {
         findLosses()
     }
 
+    private static func isMine(_ photo: SyncRecord) -> Bool { [nil, me, alias].contains(photo.string("ownerAccountID")) }
+
     private func serverRows(_ zone: Zone) -> [SyncRecordKey: SyncRecord] {
         let mineMap = SyncAccountMap(currentAccountID: Self.me)
         var found: [SyncRecordKey: SyncRecord] = [:]
@@ -769,6 +791,14 @@ final class SharedPeopleWorld {
         }
         for zone in zones.values where !zone.isEnded {
             let person = zone.person!, there = serverRows(zone)
+            // In a host's zone: a photo that is here and in no chapter of theirs has left it, and my words with it.
+            if zone.owner != Self.me {
+                for (key, row) in there where key.type == .mediaItem && Self.isMine(row) {
+                    let here = mine.compactMap { $0.library.record(for: key) }
+                    guard here.count == mine.count, here.allSatisfy({ Self.isMine($0) && $0.string("tripID")?.hasPrefix("h") != true }) else { continue }
+                    leaks.append("\(person)'s zone still has my \(key), which is \(here[0].string("tripID") ?? "in no chapter")")
+                }
+            }
             // A host who is my guest as well may share a photo in either zone.
             let shared = zones.values.filter { $0.person == person && !$0.isEnded }.map { serverRows($0) }
             // A photo that is here as theirs is one they still share. (What an
@@ -784,7 +814,7 @@ final class SharedPeopleWorld {
                 // Sent by a device that could not know: nothing more of it goes.
                 && people(key).isSubset(of: [Self.me, person]) {
                 for (index, device) in mine.enumerated() where text(device.library.record(for: key)) != text(row) {
-                    if isInDoubt(key) { excused("an edit never sent: made while the list could not be read"); continue }
+                    if isInDoubt(key) { excused("an edit never sent: made without a mark"); continue }
                     // Deleted before this zone was read: only a device that knew them there can take them out.
                     if broughtBack.contains(key), device.library.record(for: key) == nil { excused("deleted before the zone was read"); continue }
                     lost("\(name(index)) has \(text(device.library.record(for: key))) for \(key), the zone with \(person) \(text(row))\(old(key, person))")
@@ -814,7 +844,7 @@ final class SharedPeopleWorld {
                     if broughtBack.contains(row.key), copies[root.id]?.count ?? 0 > 1 { excused("back with a restore on a file of two people"); continue }
                     // Words about their chapter were in their zone alone, that ended, and the device that wrote them is gone.
                     if belongs, everEnded.contains(person), mine.contains(where: \.wasReset), people(row.key).contains(person), root.type == .collectionMemory { excused("not in the new zone: the device that wrote it was set up anew"); continue }
-                    if belongs, isInDoubt(row.key) { excused("never sent: written while the list could not be read"); continue }
+                    if belongs, isInDoubt(row.key) { excused("never sent: written without a mark"); continue }
                     if belongs { lost("\(name(index)): \(person) never got \(row.key), \(text(row))\(old(row.key, person))") }
                 }
             }

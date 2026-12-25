@@ -92,6 +92,9 @@ final class PartnerZoneModelTests: XCTestCase {
         // The deletions bring along what the app deletes with a photo.
         library.deletesAlongAsTheAppDoes = true
         if joining { library.write(F.trip(Self.hostsTrip)) }
+        // The marks begin with an empty library: nothing here is from before.
+        list.begin([], me: F.ownerAccount, everHadGuests: false)
+        list.ownZoneWasRead()
         let shared = InMemorySyncServer(), servers = Self.guestIDs.map { _ in InMemorySyncServer() }
         let owner = try End(library, me: F.ownerAccount, other: F.partnerAccount, server: shared, owner: true) { version in
             guard filter == .on else { return library }
@@ -167,33 +170,38 @@ final class PartnerZoneModelTests: XCTestCase {
             func some(_ type: SyncRecordType) -> SyncRecord? {
                 me.records.values.filter { $0.type == type }.sorted { $0.key < $1.key }.randomElement(using: &random)
             }
+            // The app notes what its person's words are on as it saves them.
+            func write(_ row: SyncRecord) {
+                me.write(row)
+                if me === library || me === phoneLibrary { (me === library ? list : phoneList).wrote(row, me: F.ownerAccount, isOthersTrip: { $0 == Self.hostsTrip }, lookup: me.record(for:)) }
+            }
             // The partner sees nothing of a guest's, only their own copy.
             func whose(_ rows: SyncRecord?...) -> String { me !== partnerLibrary && rows.contains(where: isGuests) ? "acct-" : "us" }
             switch Int.random(in: 0..<(more ? 21 : joining ? 16 : 13), using: &random) {
             case 0, 1, 18, 19:
                 // Words name their subject, so that they show where they went.
                 if let photo = some(.mediaItem) {
-                    me.write(F.memory(id, media: photo.id, text: "\(mine) on a photo of \(whose(photo))", at: clock))
+                    write(F.memory(id, media: photo.id, text: "\(mine) on a photo of \(whose(photo))", at: clock))
                 }
             case 2:
                 if let memory = some(.memory) {
                     let parent = !answering ? nil : me.records.values.filter { $0.type == .comment && $0.string("memoryID") == memory.id }.min { $0.key < $1.key }
-                    me.write(F.comment(id, memory: memory.id, parent: parent?.id, text: "\(mine) to \(whose(memory, parent))", at: clock))
+                    write(F.comment(id, memory: memory.id, parent: parent?.id, text: "\(mine) to \(whose(memory, parent))", at: clock))
                 }
             case 3:
                 if let photo = some(.mediaItem) {
                     for var row in [F.tag("tag-" + id, name: "tag of \(mine)"), F.mediaTag(media: photo.id, tag: "tag-" + id)] {
                         row["updatedBy"] = .string(SyncAccountMap.localAlias)
-                        me.write(row)
+                        write(row)
                     }
-                    me.write(F.favorite(media: photo.id, on: true, at: clock))
+                    write(F.favorite(media: photo.id, on: true, at: clock))
                 }
             case 4:
                 if me !== library, me !== phoneLibrary, let trip = some(.trip) {
                     var place = F.place("place-" + id, name: "place of \(mine)")
                     place.set("updatedBy", SyncAccountMap.localAlias)
-                    me.write(place)
-                    me.write(F.media("photo-" + id, trip: trip.id, place: place.id))
+                    write(place)
+                    write(F.media("photo-" + id, trip: trip.id, place: place.id))
                 }
             case 5:
                 // The owner puts a photo of theirs at any pin, and any photo in any trip.
@@ -229,7 +237,7 @@ final class PartnerZoneModelTests: XCTestCase {
                 for host in hosts { try host.start() }
             case 10 where me !== library && me !== phoneLibrary:
                 // The partner and a guest have the same file.
-                if let trip = some(.trip), me.record(for: SyncRecordKey(.mediaItem, "same")) == nil { me.write(F.media("same", trip: trip.id)) }
+                if let trip = some(.trip), me.record(for: SyncRecordKey(.mediaItem, "same")) == nil { write(F.media("same", trip: trip.id)) }
             case 10:
                 shared.isReachable.toggle()
             case 13:
@@ -244,7 +252,7 @@ final class PartnerZoneModelTests: XCTestCase {
                     for (type, fields) in [(.photoNote, ["mediaID": .reference(photo.id)]),
                                            (.placeNote, ["placeKey": .string(SharingScopeResolver.placeNoteKey(place)), "placeName": .string(place), "sourceNoteID": .reference(id)]),
                                            (.collectionMemory, ["scopeRaw": .string("day"), "scopeKey": .string("2023-11-14"), "sourceNoteID": .reference(id)])] as [(SyncRecordType, [String: SyncValue])] {
-                        me.write(SyncRecord(type: type, id: id, fields: about.merging(fields) { $1 }))
+                        write(SyncRecord(type: type, id: id, fields: about.merging(fields) { $1 }))
                     }
                 }
             case 15:
@@ -257,24 +265,24 @@ final class PartnerZoneModelTests: XCTestCase {
             case 16:
                 // Words change and keep their earlier version.
                 if var memory = some(.memory), memory.string("authorAccountID") == SyncAccountMap.localAlias, let text = memory.string("text") {
-                    me.write(SyncRecord(type: .memoryRevision, id: id, fields: [
+                    write(SyncRecord(type: .memoryRevision, id: id, fields: [
                         "memoryID": .reference(memory.id), "text": .string(text), "editedBy": .string(SyncAccountMap.localAlias),
                         "editedAt": .date(now), "baseRevision": .int(1), "reason": .string("edit")]))
                     memory["text"] = .string(text + " again")
                     memory["updatedAt"] = .date(now)
-                    me.write(memory)
+                    write(memory)
                 }
             case 17:
                 // A place gets another name, or the partner takes one off a photo.
                 if me !== library, me !== phoneLibrary, var place = me.records.values.filter({ $0.type == .place && $0.editor == SyncAccountMap.localAlias }).sorted(by: { $0.key < $1.key }).randomElement(using: &random) {
                     place["name"] = .string("place of \(mine), renamed \(step)")
                     place["updatedAt"] = .date(now)
-                    me.write(place)
+                    write(place)
                 }
                 if me === partnerLibrary, var photo = some(.mediaItem) {
                     photo["placeID"] = nil
                     photo["updatedAt"] = .date(now)
-                    me.write(photo)
+                    write(photo)
                 }
             default:
                 if joining { try tell(KnownGuests(ledgers: ledgers, ownZone: .readToItsEnd, isFlagOn: true)) }
