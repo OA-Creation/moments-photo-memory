@@ -119,6 +119,39 @@ final class SlideshowOwnMusicTests: XCTestCase {
         XCTAssertEqual(makePlayer(store).selected, .song(id: song.id))
     }
 
+    func testALateImportDoesNotReplaceANewerPick() async throws {
+        let gate = AsyncStream<Void>.makeStream()
+        let started = AsyncStream<Void>.makeStream()
+        let store = SlideshowSongStore(folder: root.appendingPathComponent("songs", isDirectory: true), inspect: { _ in
+            started.continuation.finish()
+            for await _ in gate.stream {}
+            return .init(title: nil, duration: 12)
+        })
+        let music = SlideshowOwnMusic(player: makePlayer(store))
+        let source = try file("a.mp3")
+        let importing = Task { await music.importSong(from: source) }
+        for await _ in started.stream {}
+        music.slideshowClosed()
+        makePlayer(store).selectTrack(.gentleRain)
+        gate.continuation.finish()
+        await importing.value
+
+        XCTAssertEqual(store.songs.count, 1)
+        XCTAssertEqual(makePlayer(store).selected, .track(.gentleRain))
+    }
+
+    func testRemovingTheSongBeingRenamedEndsTheRename() async throws {
+        let store = makeStore()
+        let music = SlideshowOwnMusic(player: makePlayer(store))
+        let first = try await store.importSong(from: file("a.mp3"))
+        let second = try await store.importSong(from: file("b.mp3"))
+        music.renamingID = second.id
+        music.remove(first)
+        XCTAssertEqual(music.renamingID, second.id)
+        music.remove(second)
+        XCTAssertNil(music.renamingID)
+    }
+
     func testAFailedImportNamesTheSongAndKeepsTheMusic() async throws {
         let player = makePlayer(makeStore(playable: false))
         let music = SlideshowOwnMusic(player: player)

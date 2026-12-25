@@ -51,11 +51,17 @@ final class SlideshowOwnMusic {
 
     func importSong(from file: URL) async {
         guard !isImporting, let store = player.songs else { return }
+        let rememberedBefore = player.rememberedPick
         isImporting = true
         defer { isImporting = false }
         do {
             let song = try await store.importSong(from: file)
-            if isOpen { player.selectSong(song.id) } else { player.remember(.song(id: song.id)) }
+            if isOpen {
+                player.selectSong(song.id)
+            } else if player.rememberedPick == rememberedBefore {
+                // Something picked in a later slideshow is newer than this import.
+                player.remember(.song(id: song.id))
+            }
         } catch let error as SlideshowSongImportError {
             guard isOpen else { return }
             failure = Failure(songName: SlideshowSong.title(metadata: nil, originalFileName: file.lastPathComponent), error: error)
@@ -68,6 +74,8 @@ final class SlideshowOwnMusic {
 
     func remove(_ song: SlideshowSong) {
         guard player.songs?.remove(song.id) == true else { return }
+        // Its name field goes with it, and Esc must close the list again.
+        if renamingID == song.id { renamingID = nil }
         player.songWasRemoved(song.id)
     }
 

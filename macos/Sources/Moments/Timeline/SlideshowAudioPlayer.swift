@@ -290,6 +290,9 @@ final class SlideshowAudioPlayer {
     /// Keeps the pick for the next slideshow without playing it now.
     func remember(_ pick: SlideshowPick) { picks?.set(pick.stored, forKey: Self.pickKey) }
 
+    /// The stored form of the pick the next slideshow starts with.
+    var rememberedPick: String? { picks?.string(forKey: Self.pickKey) }
+
     /// The song that was playing is gone: back to the default track.
     func songWasRemoved(_ id: String) {
         guard selected == .song(id: id) else { return }
