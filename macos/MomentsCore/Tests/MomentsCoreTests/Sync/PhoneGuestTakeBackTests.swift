@@ -403,6 +403,42 @@ final class PhoneGuestTakeBackTests: XCTestCase {
         }
     }
 
+    /// A day note goes with the photo and its earlier version follows, also
+    /// when the note, the only one in the zone, went alone at first.
+    func testAnEarlierVersionFollowsItsNote() throws {
+        for isClosed in [false, true] {
+            let scene = try scene()
+            for id in ["both", "day"] {
+                scene.library.remove(SyncRecordKey(.collectionMemory, id))
+                scene.phone.writer?.saved([], deleted: [SyncRecordKey(.collectionMemory, id)])
+            }
+            scene.library.write(note("only", day: "2026-02-02"))
+            scene.library.write(SyncRecord(type: .memoryRevision, id: "earlier", fields: [
+                "memoryID": .reference("only"), "text": .string("before"), "editedBy": .string(SyncAccountMap.localAlias), "editedAt": .date(F.at(1))]))
+            for _ in 0..<3 { scene.phone.pass() }
+            let both: Set<String> = ["CollectionMemory/only", "MemoryRevision/earlier"]
+            XCTAssertTrue(held(scene.server).isSuperset(of: both), "\(held(scene.server).sorted())")
+            XCTAssertFalse(held(scene.server).contains("CollectionMemory/both"))
+            move(scene.library, to: "private")
+            for _ in 0..<3 { scene.phone.pass(sends: false) }
+            for read in scene.phone.coordinator.unresolvedExitReads() {
+                let there = scene.server.read(read.recordName)
+                scene.phone.coordinator.verifiedExit(read, record: there?.record, systemFields: there?.fields)
+            }
+            for case .delete(let type, let name, let change) in scene.phone.coordinator.outgoingBatch(now: F.at(500)) where change.key.id == "only" {
+                scene.server.delete(type, recordName: name)
+                scene.phone.coordinator.didDelete(change)
+            }
+            XCTAssertEqual(held(scene.server).intersection(both), ["MemoryRevision/earlier"])
+            try scene.phone.coordinator.flush(force: true)
+            let phone = isClosed ? try Device(scene.library, scene.server, scene.folder, scene.own, me: me, host: host) : scene.phone
+            for _ in 0..<5 { phone.pass() }
+            XCTAssertTrue(held(scene.server).isDisjoint(with: both), "\(isClosed)")
+            XCTAssertTrue(phone.coordinator.pending.isEmpty)
+            XCTAssertNotNil(scene.library.record(for: SyncRecordKey(.memoryRevision, "earlier")))
+        }
+    }
+
     /// Agreed on earlier, but this pass could not read the own zone: a Mac may
     /// have moved the photo back since.
     func testAnAgreedRemovalWaitsForThePassToReadTheOwnZone() throws {

@@ -129,7 +129,7 @@ extension PhoneSyncWriter {
     /// in the zone, with their earlier versions.
     private func addNotes(_ notes: [SyncRecord], _ revisions: [SyncRecord], _ agreed: Set<SyncRecordKey>, to found: inout TakeBack) {
         let queued = coordinator.authorizedZoneRemovals
-        guard !agreed.isEmpty || !queued.isEmpty, !notes.isEmpty else { return }
+        guard !agreed.isEmpty || !queued.isEmpty, !notes.isEmpty || !revisions.isEmpty else { return }
         let index: ZonePhotoIndex = coordinator.zonePhotoIndex()
         for note in notes {
             guard let photos = photosKeeping(note, index), !photos.isEmpty || queued.contains(note.key) else { continue }
