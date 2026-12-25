@@ -1,0 +1,117 @@
+// high-risk: sharing: one zone per person shared with, and who may still join it
+import Foundation
+
+/// The zones of the people one shares with beyond `moments-shared`: one zone,
+/// one zone-wide share and one guest each, so adding, removing or stopping
+/// with one person never touches another.
+public enum GuestZone {
+    public static let zonePrefix = "moments-with-"
+    static let decisionPrefix = "moments.sharing.guest."
+    static let recordPrefix = "moments.decision:" + decisionPrefix
+
+    public static func newID() -> String { UUID().uuidString.lowercased() }
+
+    public static func zoneName(for id: String) -> String { zonePrefix + id }
+
+    /// The guest zone's ID, or nil for any other zone name. Only a UUID
+    /// counts, so no other zone's name can pass for one.
+    public static func id(fromZoneName name: String) -> String? {
+        guard name.hasPrefix(zonePrefix) else { return nil }
+        let id = String(name.dropFirst(zonePrefix.count))
+        return UUID(uuidString: id) != nil && id == id.lowercased() ? id : nil
+    }
+
+    /// The own-zone decision that carries ``GuestLedger`` between the
+    /// owner's devices, as today's scope ledger travels.
+    public static func decisionKey(for id: String) -> String { decisionPrefix + id }
+
+    static func isLedgerRecord(_ id: String) -> Bool { id.hasPrefix(recordPrefix) }
+
+    /// The zone's sync state, in a folder of its own inside the zone's, so
+    /// the zone's settings are never taken for another zone's. `owned` keeps
+    /// a zone of one's own apart from someone else's.
+    public static func engineFolder(accountFolder: URL, id: String, owned: Bool) -> URL {
+        accountFolder
+            .appendingPathComponent("guests", isDirectory: true)
+            .appendingPathComponent((owned ? "with-" : "from-") + id, isDirectory: true)
+            .appendingPathComponent("engine", isDirectory: true)
+    }
+}
+
+/// What the owner keeps about one guest zone, the same on all their devices.
+public struct GuestLedger: Codable, Equatable, Sendable {
+    /// The one account that joined. Once set it never changes: the zone
+    /// belongs to that person for life.
+    public private(set) var guestAccountID: String?
+    public private(set) var joinedAt: Date?
+    /// Set when the guest left or the owner stopped; never taken back.
+    public private(set) var closedAt: Date?
+    public var scope: OwnerSharingScopeLedger
+
+    public init(scope: OwnerSharingScopeLedger = OwnerSharingScopeLedger()) { self.scope = scope }
+
+    /// Notes who joined. False for a second person: the zone is not theirs.
+    @discardableResult
+    public mutating func join(accountID: String, at date: Date) -> Bool {
+        guard !accountID.isEmpty, closedAt == nil else { return false }
+        if let guestAccountID { return guestAccountID == accountID }
+        (guestAccountID, joinedAt) = (accountID, date)
+        return true
+    }
+
+    public mutating func close(at date: Date) { closedAt = closedAt ?? date }
+
+    /// Nothing is shared through a closed zone.
+    public var sharedTripIDs: Set<String> { closedAt == nil ? scope.sharedTripIDs : [] }
+
+    public static func merge(_ a: GuestLedger, _ b: GuestLedger) -> GuestLedger {
+        var merged = GuestLedger(scope: .merge(a.scope, b.scope))
+        let joined = [a, b].filter { $0.guestAccountID != nil }.min { x, y in
+            let (left, right) = (x.joinedAt ?? .distantPast, y.joinedAt ?? .distantPast)
+            return left == right ? (x.guestAccountID ?? "") < (y.guestAccountID ?? "") : left < right
+        }
+        (merged.guestAccountID, merged.joinedAt) = (joined?.guestAccountID, joined?.joinedAt)
+        var closed = [a.closedAt, b.closedAt]
+        // Two people used the zone, each noted by another device.
+        if let one = a.guestAccountID, let two = b.guestAccountID, one != two {
+            closed.append([a.joinedAt, b.joinedAt].compactMap { $0 }.max())
+        }
+        merged.closedAt = closed.compactMap { $0 }.min()
+        return merged
+    }
+}
+
+/// What may happen to a guest zone's invitation.
+public enum GuestSeat: Equatable, Sendable {
+    /// Nobody was invited yet: make a one-time link.
+    case new
+    /// The link is out and nobody used it: the same link again, or withdraw it.
+    case waiting(participantID: String)
+    case taken
+    /// Over: delete the zone. The next invitation gets a new zone and link,
+    /// so a used link never works again and nobody finds what the previous
+    /// guest was shown.
+    case closed
+
+    /// CloudKit may report a guest who left as waiting again, with the used
+    /// link still on them, so what the ledger remembers comes first.
+    /// `joinedAccountIDs` are the accounts of those who accepted. More than
+    /// one, or another than the ledger's, means a used link let someone in:
+    /// the zone is over.
+    public init(participants: [InvitationLinkPlan.Participant], joinedAccountIDs: Set<String>, ledger: GuestLedger) {
+        let guests = participants.filter { !$0.isOwner }
+        let joined = guests.filter(\.hasAccepted)
+        let isSomeoneElse = ledger.guestAccountID.map { !joinedAccountIDs.isSubset(of: [$0]) } ?? false
+        if ledger.closedAt != nil || joined.count > 1 || joinedAccountIDs.count > 1 || isSomeoneElse {
+            self = .closed
+        } else if !joined.isEmpty {
+            self = .taken
+        } else if ledger.guestAccountID != nil {
+            self = .closed
+        } else if let sent = guests.first(where: { $0.isWaiting && $0.hasOneTimeLink }) {
+            self = .waiting(participantID: sent.id)
+        } else {
+            self = guests.isEmpty ? .new : .closed
+        }
+    }
+}

@@ -38,6 +38,8 @@ public enum SyncMerger {
 
     public static func encodeOwnerSharingScope(_ ledger: OwnerSharingScopeLedger) -> String? { encodeLedger(ledger) }
     public static func decodeOwnerSharingScope(_ text: String?) -> OwnerSharingScopeLedger? { decodeLedger(OwnerSharingScopeLedger.self, from: text) }
+    public static func encodeGuestLedger(_ ledger: GuestLedger) -> String? { encodeLedger(ledger) }
+    public static func decodeGuestLedger(_ text: String?) -> GuestLedger? { decodeLedger(GuestLedger.self, from: text) }
     public static func encodePrivateChapterNames(_ ledger: PrivateChapterNameLedger) -> String? { encodeLedger(ledger) }
     public static func decodePrivateChapterNames(_ text: String?) -> PrivateChapterNameLedger? { decodeLedger(PrivateChapterNameLedger.self, from: text) }
 
@@ -152,6 +154,11 @@ public enum SyncMerger {
                           local.id == Self.ownerSharingScopeRecordID,
                           name == "memberPersonIDs",
                           let merged = mergeOwnerSharingScope(localValue, serverValue) {
+                    value = merged
+                } else if local.type == .peopleGroup,
+                          GuestZone.isLedgerRecord(local.id),
+                          name == "memberPersonIDs",
+                          let merged = mergeGuestLedger(localValue, serverValue) {
                     value = merged
                 } else if local.type == .peopleGroup,
                           local.id == Self.privateChapterNamesRecordID,
@@ -306,6 +313,13 @@ public enum SyncMerger {
         }
         guard let encoded = merged.flatMap(encodeOwnerSharingScope) else { return nil }
         return .string(encoded)
+    }
+
+    /// Merges what two of the owner's devices know about one guest zone.
+    private static func mergeGuestLedger(_ a: SyncValue?, _ b: SyncValue?) -> SyncValue? {
+        let lhs = decodeGuestLedger(a?.stringValue), rhs = decodeGuestLedger(b?.stringValue)
+        let merged = lhs.map { l in rhs.map { GuestLedger.merge(l, $0) } ?? l } ?? rhs
+        return merged.flatMap(encodeGuestLedger).map { .string($0) }
     }
 
     /// Merges concurrent private chapter name ledgers per trip (LWW; restore wins ties).

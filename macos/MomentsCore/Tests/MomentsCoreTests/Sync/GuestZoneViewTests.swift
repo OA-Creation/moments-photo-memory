@@ -1,0 +1,201 @@
+import XCTest
+@testable import MomentsCore
+
+final class GuestZoneViewTests: XCTestCase {
+    private let library = InMemorySyncLocalStore()
+    private func view(_ other: String? = "x", side: GuestZoneView.Side = .owner, foreign: Set<String> = []) -> GuestZoneView {
+        GuestZoneView(library: library, side: side, currentAccountID: "me", otherAccountID: other) { foreign.contains($0) }
+    }
+
+    func testAReplyToHiddenWordsIsHiddenToo() {
+        library.write(SyncFixtures.media("p", trip: "t"))
+        library.write(SyncFixtures.memory("m", media: "p", text: "mine"))
+        library.write(SyncFixtures.comment("c-y", memory: "m", text: "from Y", author: "y"))
+        library.write(SyncFixtures.comment("c-me", memory: "m", parent: "c-y", text: "answer to Y"))
+        library.write(SyncFixtures.comment("c-x", memory: "m", text: "from X", author: "x"))
+        let zone = view()
+        XCTAssertEqual(Set(zone.visible(Array(library.records.values)).map(\.id)), ["p", "m"], "each side sends only its own")
+        zone.zoneVersion = { $0.id == "c-x" ? self.library.record(for: $0) : nil }
+        XCTAssertEqual(Set(zone.visible(Array(library.records.values)).map(\.id)), ["p", "m", "c-x"])
+        XCTAssertNil(view().record(for: SyncRecordKey(.comment, "c-me")))
+    }
+
+    func testAnotherPersonsEditGoesOutAsTheOwners() throws {
+        var trip = SyncFixtures.trip("t", name: "Renamed")
+        trip["updatedBy"] = .string("y")
+        library.write(trip)
+        var photo = SyncFixtures.media("p", trip: "t")
+        photo["updatedBy"] = .string("y")
+        photo["latitude"] = .double(0.0123456789)
+        photo["dailySourceJSON"] = .string("{\"friendReplies\":[\"Y\"]}")
+        library.write(photo)
+        let seen = try XCTUnwrap(view().record(for: photo.key))
+        XCTAssertEqual(seen.editor, SyncAccountMap.localAlias)
+        XCTAssertNil(seen["dailySourceJSON"])
+        XCTAssertEqual(seen.double("latitude"), 0.0123456789, "the exact place goes along")
+        XCTAssertEqual(view().record(for: trip.key)?.editor, SyncAccountMap.localAlias)
+        // Coming back, it does not rewrite who edited it.
+        view().apply(seen)
+        XCTAssertEqual(library.record(for: photo.key), photo)
+    }
+
+    func testAGuestChangesOnlyWhatTheyAdded() {
+        library.write(SyncFixtures.trip("t"))
+        library.write(SyncFixtures.media("p", trip: "t"))
+        var theirs = SyncFixtures.media("theirs", trip: "t")
+        theirs["ownerAccountID"] = .string("x")
+        theirs["updatedBy"] = .string("x")
+        view().apply(theirs)
+        XCTAssertNotNil(library.record(for: theirs.key))
+        for mine in [SyncFixtures.trip("t", name: "X's name", at: 9), SyncFixtures.media("p", trip: nil)] {
+            var edited = mine
+            edited["updatedBy"] = .string("x")
+            let before = library.record(for: mine.key)
+            view().apply(edited)
+            XCTAssertEqual(library.record(for: mine.key), before)
+            XCTAssertEqual(view().applyDeletion(mine.key), [])
+            XCTAssertEqual(library.record(for: mine.key), before)
+        }
+        XCTAssertEqual(view().applyDeletion(theirs.key), [theirs.key])
+    }
+
+    func testAnAnswerStaysHiddenWhenTheHiddenWordsAreDeleted() {
+        library.write(SyncFixtures.media("p", trip: "t"))
+        library.write(SyncFixtures.memory("m", media: "p", text: "mine"))
+        library.write(SyncFixtures.comment("answer", memory: "m", parent: "gone", text: "answer to Y"))
+        let key = SyncRecordKey(.comment, "answer")
+        let zone = view()
+        XCTAssertNil(zone.record(for: key))
+        XCTAssertFalse(zone.visible(Array(library.records.values)).contains { $0.key == key })
+        // Answering X, it was in the zone before X deleted their words.
+        zone.zoneVersion = { $0 == key ? self.library.record(for: key) : nil }
+        XCTAssertNotNil(zone.record(for: key))
+        // The guest's own reply may arrive before what it answers.
+        zone.apply(SyncFixtures.comment("early", memory: "m", parent: "later", text: "from X", author: "x"))
+        XCTAssertNotNil(library.record(for: SyncRecordKey(.comment, "early")))
+    }
+
+    func testATagWithoutAMakerStaysHere() {
+        library.write(SyncFixtures.media("p", trip: "t"))
+        library.write(SyncFixtures.tag("partners", name: "Partner's tag"))
+        library.write(SyncFixtures.mediaTag(media: "p", tag: "partners"))
+        var mine = SyncFixtures.tag("mine", name: "Mine")
+        mine["updatedBy"] = .string(SyncAccountMap.localAlias)
+        library.write(mine)
+        XCTAssertEqual(Set(view().visible(Array(library.records.values)).map(\.id)), ["p", "mine"])
+    }
+
+    func testTheOwnersThingsNeverChangeThroughTheZone() {
+        // Merged with a later edit of the owner's, so it carries their name.
+        var trip = SyncFixtures.trip("t", name: "X's name", at: 9)
+        trip["updatedBy"] = .string(SyncAccountMap.localAlias)
+        var words = SyncFixtures.memory("m", media: "p", text: "changed by X", at: 9)
+        words["updatedBy"] = .string("x")
+        // The guest imported the same file, in another chapter.
+        var sameFile = SyncFixtures.media("p", trip: "t1")
+        sameFile["updatedBy"] = .string(SyncAccountMap.localAlias)
+        var theirs = sameFile
+        theirs["ownerAccountID"] = .string("x")
+        library.write(SyncFixtures.trip("t"))
+        library.write(SyncFixtures.media("p", trip: "t"))
+        library.write(SyncFixtures.memory("m", media: "p", text: "mine"))
+        let before = library.records
+        for change in [trip, words, sameFile, theirs] { view().apply(change) }
+        XCTAssertEqual(library.records, before)
+        for key in before.keys { XCTAssertEqual(view().applyDeletion(key), []) }
+        XCTAssertEqual(library.records, before)
+    }
+
+    func testWordsOnTheGuestsPhotoReachTheOwnersOtherDevice() {
+        // One's own words on another's photo travel only through this zone.
+        var photo = SyncFixtures.media("p", trip: "t")
+        photo["ownerAccountID"] = .string("x")
+        view().apply(photo)
+        let words = SyncFixtures.memory("m", media: "p", text: "from my phone")
+        view().apply(words)
+        XCTAssertEqual(library.record(for: words.key)?.string("text"), "from my phone")
+        XCTAssertEqual(view().applyDeletion(words.key), [words.key])
+        // The picture goes with the photo, whichever deletion comes first.
+        var preview = SyncRecord(type: .previewAsset, id: "p")
+        preview.setReference("mediaID", "p")
+        view().apply(preview)
+        XCTAssertNotNil(library.record(for: preview.key))
+        view().applyDeletion(photo.key)
+        XCTAssertEqual(view().applyDeletion(preview.key), [preview.key])
+    }
+
+    func testThePreviewOfMyCopyOfTheSameFileIsMine() {
+        for side in [GuestZoneView.Side.owner, .guest] {
+            var theirs = SyncFixtures.media("p", trip: "t")
+            theirs["ownerAccountID"] = .string("x")
+            var preview = SyncRecord(type: .previewAsset, id: "preview:p")
+            preview.setReference("mediaID", "p")
+            preview.set("updatedAt", SyncFixtures.t0)
+            library.write(SyncFixtures.media("p", trip: "t"))
+            library.write(preview)
+            var other = preview
+            other.set("updatedAt", SyncFixtures.at(9))
+            other.set("updatedBy", "x")
+            let zone = view(side: side)
+            zone.zoneVersion = { $0 == theirs.key ? theirs : $0 == preview.key ? other : nil }
+            zone.apply(other)
+            XCTAssertEqual(library.record(for: preview.key), preview)
+            XCTAssertEqual(zone.applyDeletion(preview.key), [])
+            XCTAssertEqual(zone.applyDeletion(theirs.key), [])
+            XCTAssertNotNil(library.record(for: preview.key))
+            // Nothing of it is sent either: the zone holds theirs.
+            XCTAssertEqual(zone.record(for: preview.key), other)
+        }
+    }
+
+    func testACoverNamesOnlyPhotosTheZoneMaySee() {
+        var theirs = SyncFixtures.media("of-y", trip: "t")
+        theirs["ownerAccountID"] = .string("y")
+        library.write(theirs)
+        library.write(SyncFixtures.media("mine", trip: "t"))
+        func sent(_ cover: String) -> String? {
+            var trip = SyncFixtures.trip("t")
+            trip.set("splitOverrideDayKeys", cover)
+            library.write(trip)
+            return view().record(for: trip.key)?.string("splitOverrideDayKeys")
+        }
+        let own = "2023-11-14\n#moments.cover={\"coverID\":\"mine\"}"
+        XCTAssertEqual(sent(own), own)
+        XCTAssertEqual(sent("2023-11-14"), "2023-11-14")
+        let hidden = sent("2023-11-14\n#moments.cover={\"coverID\":\"of-y\",\"focus\":{\"mine\":{\"x\":0.5,\"y\":0.5},\"of-y\":{\"x\":0,\"y\":0}}}")
+        XCTAssertEqual(hidden?.contains("of-y"), false)
+        XCTAssertEqual(hidden?.hasPrefix("2023-11-14\n#moments.cover="), true)
+        XCTAssertEqual(hidden?.contains("mine"), true)
+    }
+
+    func testMyAnswerReachesMyOtherDeviceBeforeWhatItAnswers() {
+        library.write(SyncFixtures.media("p", trip: "t"))
+        library.write(SyncFixtures.memory("m", media: "p", text: "mine"))
+        let answer = SyncFixtures.comment("answer", memory: "m", parent: "later", text: "mine, to X")
+        view().apply(answer)
+        XCTAssertEqual(library.record(for: answer.key), answer)
+    }
+
+    func testAPlaceSomebodyElseNamedStaysOut() throws {
+        var place = SyncFixtures.place("cafe", name: "Y's place")
+        place["updatedBy"] = .string("y")
+        library.write(place)
+        library.write(SyncFixtures.place("unnamed", name: "Whose?"))
+        library.write(SyncFixtures.media("p", trip: "t", place: "cafe"))
+        library.write(SyncFixtures.media("q", trip: "t", place: "unnamed"))
+        XCTAssertEqual(Set(view().visible(Array(library.records.values)).map(\.id)), ["p", "q"])
+        XCTAssertNil(view().record(for: SyncRecordKey(.mediaItem, "p"))?.string("placeID"))
+        let own = GuestZoneView(library: library, side: .owner, currentAccountID: "me", otherAccountID: "x", isSurelyOwn: { $0.id == "unnamed" })
+        XCTAssertEqual(Set(own.visible(Array(library.records.values)).map(\.id)), ["p", "q", "unnamed"])
+    }
+
+    func testRitualsDailyAndOthersChaptersStayOut() {
+        library.write(SyncFixtures.trip("t"))
+        library.write(SyncRecord(type: .milestoneDate, id: "day"))
+        library.write(SyncRecord(type: .wishlistPlace, id: "wish"))
+        library.write(SyncRecord(type: .dailyMoment, id: "daily"))
+        library.write(SyncRecord(type: .person, id: "person"))
+        XCTAssertEqual(view().visible(Array(library.records.values)).map(\.id), ["t"])
+        XCTAssertEqual(view(foreign: ["t"]).visible(Array(library.records.values)), [])
+    }
+}
