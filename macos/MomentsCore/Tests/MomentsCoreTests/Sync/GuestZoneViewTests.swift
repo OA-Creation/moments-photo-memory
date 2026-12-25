@@ -198,4 +198,59 @@ final class GuestZoneViewTests: XCTestCase {
         XCTAssertEqual(view().visible(Array(library.records.values)).map(\.id), ["t"])
         XCTAssertEqual(view(foreign: ["t"]).visible(Array(library.records.values)), [])
     }
+
+    /// The other person took everything out after the backup was made: it goes
+    /// here too, on both sides, and what is this person's own stays.
+    func testWhatWasWithdrawnSinceTheBackupGoesAfterARestore() throws {
+        for side in [GuestZoneView.Side.owner, .guest] {
+            let root = SyncFixtures.temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let me = "acct-me", other = "acct-other"
+            let folder = GuestZone.engineFolder(accountFolder: SyncStateStore.accountFolder(root: root, accountID: me), id: "g", owned: side == .owner)
+            try SyncStateStore(folder: folder).saveEngineState(Data([1]), for: .privateDatabase)
+            try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: SyncFixtures.at(100))
+            let state = try SyncStateStore(folder: folder)
+            let library = InMemorySyncLocalStore()
+            library.write(SyncFixtures.trip("shared"))
+            library.write(SyncFixtures.trip("private"))
+            var theirs = SyncFixtures.media("theirs", trip: "shared")
+            theirs.set("ownerAccountID", other)
+            library.write(theirs)
+            library.write(SyncFixtures.media("mine", trip: "private"))
+            let view = GuestZoneView(library: library, side: side, currentAccountID: me, otherAccountID: other)
+            view.zoneVersion = { state.base(for: $0) }
+            let coordinator = SyncCoordinator(
+                accounts: SyncAccountMap(currentAccountID: me, partnerAccountID: other), state: state,
+                database: side == .owner ? .privateDatabase : .sharedDatabase, local: view)
+            coordinator.zoneIsComplete = true
+            let all = view.visibleAfterRestore(Array(library.records.values))
+            let keys = SharingScopeResolver.includedKeys(scope: .selectedTrips(side == .owner ? ["shared"] : []), records: all)
+            XCTAssertTrue(try coordinator.finishCatchingUpAfterRestore(localRecords: all, sharedKeys: keys))
+            XCTAssertNil(library.record(for: SyncRecordKey(.mediaItem, "theirs")), "\(side)")
+            XCTAssertEqual(library.record(for: SyncRecordKey(.trip, "shared")) == nil, side == .guest, "The host's chapter must not become this person's")
+            XCTAssertNotNil(library.record(for: SyncRecordKey(.mediaItem, "mine")))
+            XCTAssertNotNil(library.record(for: SyncRecordKey(.trip, "private")))
+        }
+    }
+
+    /// The view shows the other person's photo as the zone has it, so a move
+    /// made here is found in the library itself.
+    func testAMoveOfTheOtherPersonsPhotoIsPutBack() throws {
+        let folder = SyncFixtures.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let state = try SyncStateStore(folder: folder), library = InMemorySyncLocalStore()
+        var photo = SyncFixtures.media("theirs", trip: "shared")
+        photo.set("ownerAccountID", "acct-other")
+        state.setBase(photo, recordName: "theirs", systemFields: nil)
+        var moved = photo
+        moved.set("tripID", nil)
+        library.write(moved)
+        let view = GuestZoneView(library: library, side: .guest, currentAccountID: "acct-me", otherAccountID: "acct-other")
+        view.zoneVersion = { state.base(for: $0) }
+        let coordinator = SyncCoordinator(
+            accounts: SyncAccountMap(currentAccountID: "acct-me", partnerAccountID: "acct-other"), state: state,
+            database: .sharedDatabase, local: view)
+        XCTAssertTrue(coordinator.putBackMoves(in: [moved], live: { library.record(for: $0) }))
+        XCTAssertEqual(library.record(for: photo.key)?.fields["tripID"], photo.fields["tripID"])
+    }
 }

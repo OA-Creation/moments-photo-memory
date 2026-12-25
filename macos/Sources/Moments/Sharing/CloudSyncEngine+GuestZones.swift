@@ -26,9 +26,6 @@ final class GuestSlot {
     /// The own zone was read first, so what this zone brings may be applied.
     /// Stays so for this slot's life.
     fileprivate(set) var isOpen = false
-    /// Something of the zone may not be applied yet: from launch, as what an
-    /// earlier launch left out is not noted, until a direct read reaches the end.
-    var owesRead = true
     /// What the zone may hold has to be worked out before anything is sent:
     /// from launch, and again when the ledger changed.
     var owesScope = true
@@ -80,17 +77,20 @@ final class GuestSlot {
 }
 
 extension CloudSyncEngine.ZoneSlot {
-    /// Not to be read now. A guest zone also waits for the own zone and for
-    /// its guest, and stays shut once it ended or is being deleted.
+    /// Not to be read now, and nothing it brings is applied: ``owesRead`` then
+    /// says that something may be missing here, from launch (what an earlier
+    /// launch left out is not noted) until a direct read reaches the end. A
+    /// guest zone waits for the own zone and for its guest, and stays shut once
+    /// it ended or is being deleted.
     var isShut: Bool {
         if formats?.needsUpdate == true { return true }
-        guard let guest else { return false }
+        guard let guest else { return waitsForLedgers }
         return !guest.isOpen || didEndShare || state.isZonePendingDeletion
     }
 
     /// What comes now is left out (``CloudSyncEngine/admitted(_:_:)``), so
     /// no read of the zone counts as whole, for the format and device list either.
-    var leavesOut: Bool { guest != nil && isShut }
+    var leavesOut: Bool { (guest != nil || waitsForLedgers) && isShut }
 
     /// The controller makes a guest zone, with its share. Made again here it
     /// would have none, and one guest is all a zone ever gets.
@@ -110,11 +110,12 @@ extension CloudSyncEngine.ZoneSlot {
         space == .shared && (guest == nil || !holdsSends) && coordinator.hasChangesToSend()
     }
 
-    /// Whether a guest zone needs one more pass before it can send: to be
-    /// read, to have its scope worked out, or to read what it takes out.
+    /// Whether a zone needs one more pass before it can send, because this
+    /// person shares with several people: to be read, to have its scope worked out, or to read what it takes out.
     var guestIsBehind: Bool {
-        guard let guest, isInUse, formats?.needsUpdate != true else { return false }
-        return guest.owesRead || guest.owesScope || !coordinator.unresolvedExitReads().isEmpty
+        guard isInUse, formats?.needsUpdate != true else { return false }
+        guard let guest else { return waitsForGuests }
+        return owesRead || guest.owesScope || !coordinator.unresolvedExitReads().isEmpty
     }
 
     /// Whether this zone needs a pass that reads the own zone first.
@@ -151,6 +152,7 @@ extension CloudSyncEngine {
     func unregisterGuestSlot(zoneID: CKRecordZone.ID, forgetState: Bool = false) throws -> Bool {
         guard let slot = slotsByZoneID[zoneID], slot.guest != nil else { return false }
         slot.didEndShare = true
+        giveUpReceivedTrips(slot)
         try removeSlot(slot, forgetState: forgetState)
         MomentsLog.notice(.sharing, "guest-slot-unregistered")
         return true
@@ -169,7 +171,11 @@ extension CloudSyncEngine {
         for slot in slots {
             guard let guest = slot.guest,
                   let ledger = CrossDeviceSyncKeys.loadGuestLedger(id: guest.id, from: store.context.container),
-                  ledger != guest.ledger else { continue }
+                  ledger != guest.ledger else {
+                // Also when one cannot be read: what it says is not known then.
+                if let guest = slot.guest, !hasReadableLedger(guest) { guest.owesScope = true }
+                continue
+            }
             // As for today's scope: what is shared is worked out first.
             ownZoneRead.readsAtPassStart = nil
             let isSamePerson: Bool = ledger.guestAccountID == guest.ledger?.guestAccountID
@@ -196,6 +202,7 @@ extension CloudSyncEngine {
     /// known, and on the owner's devices it already says who the guest is, so
     /// their other devices learn it before anything of the guest's.
     func openGuestZones() {
+        refreshKnownGuests()
         // One that is unread may say that a zone closed.
         guard !mayMissLedger else { return }
         let own = slots.first { $0.kind == .own }
@@ -218,17 +225,18 @@ extension CloudSyncEngine {
     func admitted(
         _ modifications: [CKRecord], _ deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)]
     ) -> (modifications: [CKRecord], deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)], all: Bool) {
-        guard slots.contains(where: { $0.guest != nil }) else { return (modifications, deletions, true) }
+        guard slots.contains(where: { $0.guest != nil || $0.waitsForLedgers }) else { return (modifications, deletions, true) }
         var all = true
         var shares = Set<CKRecordZone.ID>()
         func passes(_ zoneID: CKRecordZone.ID, _ type: CKRecord.RecordType) -> Bool {
-            guard let slot = slotsByZoneID[zoneID], let guest = slot.guest else { return true }
+            guard let slot = slotsByZoneID[zoneID], slot.guest != nil || slot.waitsForLedgers else { return true }
             if Self.isShare(recordType: type, zoneID: zoneID, of: slot.zoneID) {
+                guard slot.guest != nil else { return true }
                 shares.insert(zoneID)
                 return false
             }
             guard slot.isShut else { return true }
-            guest.owesRead = true
+            slot.owesRead = true
             all = false
             return false
         }
@@ -245,6 +253,7 @@ extension CloudSyncEngine {
     func guestZoneEnded(_ slot: ZoneSlot) {
         guard slot.guest != nil, !slot.didEndShare, !forgotten else { return }
         slot.didEndShare = true
+        giveUpReceivedTrips(slot)
         slot.inFlight.removeAll()
         if let engine { removePendingChanges(for: slot.zoneID, from: engine) }
         MomentsLog.notice(.sharing, "guest-zone-ended")
@@ -255,7 +264,7 @@ extension CloudSyncEngine {
     #if DEBUG
     func testGuest(_ zoneID: CKRecordZone.ID) -> (isShut: Bool, owesRead: Bool, guest: String?, needsDeviceList: Bool)? {
         guard let slot = slotsByZoneID[zoneID], let guest = slot.guest else { return nil }
-        return (slot.isShut, guest.owesRead, guest.otherAccountID, slot.formats?.needsDeviceList == true)
+        return (slot.isShut, slot.owesRead, guest.otherAccountID, slot.formats?.needsDeviceList == true)
     }
     #endif
 }

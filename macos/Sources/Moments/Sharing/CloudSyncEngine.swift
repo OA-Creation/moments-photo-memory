@@ -183,6 +183,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let guest: GuestSlot?
         let partnerView: PartnerZoneView?
         let guestLink: GuestBoardLink
+        /// See ``isShut``.
+        var owesRead: Bool
         let phoneWriter: PhoneSyncWriter?
         let recordNameKey: Data?
         var didPhoneLaunchCatchUp = false
@@ -396,6 +398,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.guest = guest
             self.partnerView = partnerView
             guestLink = link
+            owesRead = guest != nil || partnerView.map { $0.guests != .none } == true
             self.kind = kind
             self.zoneID = registration.zoneID
             self.stateFolder = registration.stateFolder
@@ -802,7 +805,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let own = slots.first { $0.kind == .own }.map { WeakCoordinator($0.coordinator) }
         own?.value?.onDropped = { key in ownZoneDrops?.withLock { _ = $0.insert(key) } }
         for slot in slots {
-            let siblings = slots.filter { $0.zoneID != slot.zoneID }.map { WeakCoordinator($0.coordinator) }
+            // A guest zone never keeps a record alive: this person's own things
+            // are in the own zone, and a guest's are nowhere else.
+            let siblings = slots.filter { $0.zoneID != slot.zoneID && $0.guest == nil }.map { WeakCoordinator($0.coordinator) }
             let zoneID = slot.zoneID
             let space = slot.space
             slot.coordinator.otherZonesHold = { key in
@@ -1582,7 +1587,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             var records = try allRecords()
             refreshKnownGuests()
 
-            if let sharedSlot, !sharedSlot.phonePushOnly {
+            if let sharedSlot, !sharedSlot.phonePushOnly, !sharedSlot.waitsForGuests {
                 let sync = sharedSlot.coordinator
                 let view = sharedSlot.partnerView
                 var keys = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: view?.visible(records) ?? records)
@@ -3001,7 +3006,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             // the engine actually read that zone (or already completed an
             // earlier fetch), so a database-level early exit or single-zone
             // fetch never tricks a fresh Mac into pruning own previews.
-            let zoneFetched = !slot.zoneFetchFailed && slot.guest?.owesRead != true && (slot.engineReadTheZone || slot.fetchedSinceStart)
+            let zoneFetched = !slot.zoneFetchFailed && !slot.owesRead && (slot.engineReadTheZone || slot.fetchedSinceStart)
             slot.coordinator.zoneIsComplete = zoneFetched
             _ = slot.noteReadSinceStart()
             if zoneFetched {
@@ -4379,7 +4384,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func finishIncrementalRead(for slot: ZoneSlot, applied: Bool, pages: Int) {
         slot.coordinator.zoneIsComplete = true
-        slot.guest?.owesRead = false
+        slot.owesRead = false
         noteZoneRead(slot, missed: missedRecords(of: slot))
         zoneReadToTheEnd(for: slot, fromStart: false)
         let isFirstRead: Bool = slot.noteReadSinceStart()
@@ -4672,7 +4677,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var isFirstRead = false
         if zoneListingComplete {
             slot.coordinator.zoneIsComplete = true
-            slot.guest?.owesRead = false
+            slot.owesRead = false
             isFirstRead = slot.noteReadSinceStart()
             if slot.status.isInitialFetch {
                 finishInitialFetchIfNeeded(for: slot)

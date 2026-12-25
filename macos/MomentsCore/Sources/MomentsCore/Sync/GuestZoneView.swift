@@ -48,6 +48,18 @@ public final class GuestZoneView: SyncLocalStore {
         return records.compactMap { shown($0) { byKey[$0] } }
     }
 
+    /// For ``SyncCoordinator/finishCatchingUpAfterRestore(localRecords:sharedKeys:saveLibrary:)``:
+    /// also what the other person made and the zone does not hold. They took
+    /// it out since the backup, or it came from it and has to go.
+    public func visibleAfterRestore(_ records: [SyncRecord]) -> [SyncRecord] {
+        let byKey = Dictionary(records.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        return records.compactMap { record in
+            if let seen = shown(record, lookup: { byKey[$0] }) { return seen }
+            guard record.type.spaces.contains(.shared), zoneVersion(record.key) == nil else { return nil }
+            return maker(of: record, lookup: { byKey[$0] }) == .other ? record : nil
+        }
+    }
+
     public func record(for key: SyncRecordKey) -> SyncRecord? {
         library.record(for: key).flatMap { shown($0, lookup: library.record(for:)) }
     }

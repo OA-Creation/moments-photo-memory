@@ -56,9 +56,21 @@ extension CloudSyncEngine.ZoneSlot {
     /// after a launch, and after the ledger changed.
     var holdsSends: Bool {
         if formats?.needsUpdate == true { return true }
-        guard let guest else { return false }
-        return isShut || guest.owesRead || guest.owesScope || !guest.knowsOthersTrips
+        guard let guest else { return waitsForGuests }
+        return isShut || owesRead || guest.owesScope || !guest.knowsOthersTrips
     }
+
+    /// `moments-shared` stands still as a whole, sending and fetching, while
+    /// it is not known who else this person shares with, or which chapters
+    /// came from others: nothing is guessed about an account. The one place
+    /// that says so. Never without a ledger, a board or the flag.
+    var waitsForLedgers: Bool {
+        guard let partnerView else { return false }
+        return partnerView.guests.waitsFor != nil || !guestLink.knowsOthersTrips
+    }
+
+    /// The same, and until what came meanwhile was read.
+    var waitsForGuests: Bool { guest == nil && (waitsForLedgers || owesRead) }
 
     /// The library as `moments-shared` may see it on a Mac; a guest zone has
     /// its own, and the iPhone's writer does not know guests yet.
@@ -95,6 +107,7 @@ extension CloudSyncEngine {
         guestBoard = board
         linkGuestBoard()
         refreshKnownGuests()
+        for slot in slots where slot.partnerView.map({ $0.guests != .none }) == true { slot.owesRead = true }
     }
 
     /// Every slot, also one added later, asks the same board.
@@ -110,10 +123,34 @@ extension CloudSyncEngine {
     /// brought. After a restore the library may hold some that this device's
     /// record of the zone no longer names: then it waits for the whole zone.
     func noteReceivedTrips(_ slot: ZoneSlot) {
-        guard let guestBoard, let guest = slot.guest, scope == .sharedDatabase, !slot.state.isCatchingUpAfterRestore else { return }
+        guard let guestBoard, slot.guest != nil, scope == .sharedDatabase, !slot.state.isCatchingUpAfterRestore else { return }
         let keys = slot.state.allBaseKeys()
-        guard !guest.owesRead || !keys.isEmpty else { return }
+        guard !slot.owesRead || !keys.isEmpty else { return }
         guestBoard.note(Set(keys.filter { $0.type == .trip }.map(\.id)), from: slot.zoneID)
+    }
+
+    /// The zone will not be read any more, so nobody may wait for it. Which
+    /// chapters were its owner's is told by their photos too: after a restore
+    /// this device may not know the zone's records.
+    func giveUpReceivedTrips(_ slot: ZoneSlot) {
+        guard let guestBoard, let guest = slot.guest, scope == .sharedDatabase else { return }
+        do {
+            let received = OwnZoneScope.receivedTrips(records: try allRecords(), accounts: guest.accounts)
+            let known = slot.state.allBaseKeys().filter { $0.type == .trip }.map(\.id)
+            guestBoard.note(received.union(known), from: slot.zoneID)
+        } catch {
+            MomentsLog.error(.sharing, "guest-chapters-not-read", error: error)
+        }
+    }
+
+    /// Whether what the ledger says now is known here: the row on disk, and
+    /// what another device sent last.
+    func hasReadableLedger(_ guest: GuestSlot) -> Bool {
+        guard scope == .privateDatabase else { return true }
+        guard CrossDeviceSyncKeys.loadGuestLedger(id: guest.id, from: store.context.container) != nil else { return false }
+        let key = SyncRecordKey(.peopleGroup, CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: GuestZone.decisionKey(for: guest.id)))
+        guard let sent = slots.first(where: { $0.kind == .own })?.state.base(for: key) else { return true }
+        return SyncMerger.decodeGuestLedger(sent.string("memberPersonIDs")) != nil
     }
 
     /// Who else this person shares with, asked anew before each time it is
@@ -154,31 +191,31 @@ extension CloudSyncEngine {
         for slot in slots {
             guard let guest = slot.guest else { continue }
             noteReceivedTrips(slot)
-            guard !slot.isShut, !guest.owesRead, slot.coordinator.zoneIsComplete, guest.knowsOthersTrips, !mayMissLedger else {
+            guard !slot.isShut, !slot.owesRead, slot.coordinator.zoneIsComplete, guest.knowsOthersTrips, !mayMissLedger, hasReadableLedger(guest) else {
                 guest.owesScope = true
                 continue
             }
             let sync = slot.coordinator
             // The view shows others' photos as the zone has them, so a move
             // of one made here is found in the library itself.
-            if sync.putBackMoves(in: records) {
+            if sync.putBackMoves(in: records, live: { [store] in store.record(for: $0) }) {
                 try saveLibrary()
                 records = try allRecords()
             }
-            var (seen, keys) = try guestScope(slot, guest, records)
             if slot.state.isCatchingUpAfterRestore {
-                if try sync.finishCatchingUpAfterRestore(localRecords: seen, sharedKeys: keys, saveLibrary: { try self.saveLibrary() }) {
+                let (all, held) = try guestScope(slot, seen: guest.local.visibleAfterRestore(records))
+                if try sync.finishCatchingUpAfterRestore(localRecords: all, sharedKeys: held, saveLibrary: { try self.saveLibrary() }) {
                     records = try allRecords()
-                    (seen, keys) = try guestScope(slot, guest, records)
                 }
-                // The zone was read by its ID since launch, so it is still there.
-                if slot.state.isConfirmingShareAfterRestore { try slot.state.finishConfirmingShareAfterRestore() }
                 if !slot.state.isCatchingUpAfterRestore {
                     slot.status.catchingUp = false
                     publish(slot: slot)
                     noteReceivedTrips(slot)
                 }
             }
+            // The zone was read by its ID since launch, so it is still there.
+            if slot.state.isConfirmingShareAfterRestore { try slot.state.finishConfirmingShareAfterRestore() }
+            let (seen, keys) = try guestScope(slot, seen: guest.local.visible(records))
             sync.releaseHolds(outside: keys)
             // Always the whole library: what one record may show can change
             // with another one.
@@ -188,11 +225,11 @@ extension CloudSyncEngine {
     }
 
     private func guestScope(
-        _ slot: ZoneSlot, _ guest: GuestSlot, _ records: [SyncRecord]
+        _ slot: ZoneSlot, seen: [SyncRecord]
     ) throws -> (seen: [SyncRecord], keys: Set<SyncRecordKey>) {
-        var seen = guest.local.visible(records)
+        var seen = seen
         // The owner's ledger says which chapters; a guest adds to those the zone has.
-        let chosen: SharingScope? = scope == .privateDatabase ? .selectedTrips(guest.ledger?.sharedTripIDs ?? []) : nil
+        let chosen: SharingScope? = scope == .privateDatabase ? .selectedTrips(slot.guest?.ledger?.sharedTripIDs ?? []) : nil
         var keys = try sharedKeys(for: slot, sharingScope: chosen, records: seen)
         // A preview whose file is not on this device was not deleted.
         let listed = Set(seen.lazy.filter { $0.type == .previewAsset }.map(\.key))

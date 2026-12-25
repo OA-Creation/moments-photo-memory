@@ -1397,8 +1397,9 @@ public final class SyncCoordinator {
     /// to leave with it is taken out of the zone. `records` is the snapshot
     /// the scope will be worked out from. Returns whether anything was put
     /// back: take the snapshot again then.
+    /// `live` is the library itself where the store shows others' photos as the zone has them.
     @discardableResult
-    public func putBackMoves(in records: [SyncRecord]) -> Bool {
+    public func putBackMoves(in records: [SyncRecord], live: ((SyncRecordKey) -> SyncRecord?)? = nil) -> Bool {
         if scaleEnabled && !state.hasNonLocalMedia { return false }
         var putBack = false
         for record in bucketed(records.filter { $0.type == .mediaItem }, key: \.key) {
@@ -1406,7 +1407,7 @@ public final class SyncCoordinator {
             guard let base = state.base(for: record.key),
                   accounts.role(of: base.fields["ownerAccountID"]?.stringValue) != .me else { continue }
             guard ownersChoices(record, keptFrom: base) != record,
-                  let live = local.record(for: record.key) else { continue }
+                  let live = live.map({ $0(record.key) }) ?? local.record(for: record.key) else { continue }
             // From this Mac's copy as it is now, so an edit of another
             // field made since the snapshot is kept.
             let kept = ownersChoices(live, keptFrom: base)

@@ -16,7 +16,7 @@ extension CloudSyncEngine {
     func verifyOwnerExits() async {
         if let sharedSlot { await verifyOwnerExits(in: sharedSlot) }
         for slot in slots {
-            guard let guest = slot.guest, !slot.isShut, !guest.owesRead else { continue }
+            guard slot.guest != nil, !slot.isShut, !slot.owesRead else { continue }
             await verifyOwnerExits(in: slot)
         }
     }

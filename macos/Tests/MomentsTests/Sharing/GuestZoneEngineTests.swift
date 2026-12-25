@@ -355,6 +355,74 @@ final class GuestZoneEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// What another of the owner's devices deleted goes here too, and does not
+    /// come back to the guest, whichever zone tells of it first.
+    func testWhatWasDeletedElsewhereDoesNotGoBackToTheGuest() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        try save {
+            $0.join(accountID: "_synthetic-guest", at: t0)
+            $0.scope.record(tripID: "chapter", shared: true, at: t0)
+        }
+        let engine = try await start(fake)
+        try await engine.registerGuestSlot(registration)
+        await passes(engine, 6)
+        let words = CKRecord.ID(recordName: name(.memory, "words"), zoneID: guestZone)
+        XCTAssertTrue(names(fake, guestZone).contains(words.recordName))
+        let own = CKRecord.ID(recordName: OwnZoneRecordName.make(type: .memory, wireID: "words", key: ownKey), zoneID: ownZone)
+        for id: CKRecord.ID in [own, .init(recordName: words.recordName, zoneID: sharedZone), words] {
+            let type = try XCTUnwrap(fake.records(in: id.zoneID).first { $0.recordID == id }).recordType
+            await engine.applyFetched(modifications: [], deletions: [(id: id, type: type)])
+        }
+        let left = try SyncModelCoding.find(Memory.self, #Predicate { $0.id == "words" }, in: ModelContext(container))
+        XCTAssertNil(left)
+        await passes(engine)
+        let pending = await engine.testPendingKeys(for: guestZone)
+        XCTAssertFalse(pending.saves.contains(SyncRecordKey(.memory, "words")))
+        await engine.stop()
+    }
+
+    /// While a ledger cannot be read, or a host's chapters are not known,
+    /// `moments-shared` stands still: a deletion there is not lost, it waits.
+    func testTheSharedZoneWaitsUntilEverybodyIsKnown() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        try addPhoto("partner-photo", chapter: "chapter", owner: "_synthetic-partner")
+        let engine = try await start(fake)
+        let theirZone = CKRecordZone.ID(zoneName: GuestZone.zoneName(for: guestID), ownerName: "_synthetic-host")
+        let board = GuestBoard(zones: [theirZone])
+        await engine.setGuestBoard(board)
+        await passes(engine)
+        XCTAssertEqual(names(fake, sharedZone), [], "Nothing goes out")
+        let photo = CKRecord.ID(recordName: name(.mediaItem, "partner-photo"), zoneID: sharedZone)
+        let page = await engine.applyFetched(modifications: [], deletions: [(id: photo, type: SyncRecordType.mediaItem.rawValue)])
+        XCTAssertFalse(page, "The token must not move past what was left out")
+        XCTAssertTrue(try hasPhoto("partner-photo"))
+
+        board.note([], from: theirZone)
+        await passes(engine, 6)
+        XCTAssertTrue(names(fake, sharedZone).contains(name(.mediaItem, "photo")))
+        await engine.stop()
+    }
+
+    /// A host who stopped before their zone was read must not hold up the rest.
+    func testAHostsZoneThatEndedIsNotWaitedFor() async throws {
+        let theirZone = CKRecordZone.ID(zoneName: GuestZone.zoneName(for: guestID), ownerName: "_synthetic-host")
+        try addPhoto("host-photo", chapter: "hosts", owner: "_synthetic-host")
+        let board = GuestBoard(zones: [theirZone])
+        let engine = try CloudSyncEngine.makeForTesting(
+            container: container, scope: .sharedDatabase,
+            zones: [.init(space: .shared, zoneID: .init(zoneName: SyncStateStore.defaultZoneName, ownerName: "_synthetic-partner"),
+                          stateFolder: folder.appending(path: "shared-db/shared"))],
+            accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
+            previews: SharedPreviewFiles(folder: folder.appending(path: "previews")), deviceID: "dev-guests")
+        await engine.setGuestBoard(board)
+        try await engine.registerGuestSlot(.init(
+            kind: .guest(id: guestID), zoneID: theirZone,
+            stateFolder: GuestZone.engineFolder(accountFolder: folder, id: guestID, owned: false)))
+        XCTAssertNil(board.othersTrips)
+        try await engine.unregisterGuestSlot(zoneID: theirZone)
+        XCTAssertEqual(board.othersTrips, ["hosts"], "Its owner's chapters stay out of the own zone")
+    }
+
     /// Chapters of someone whose guest this person is stay out of the own zone
     /// and of every zone of this person's, and nothing goes there before they
     /// are known.
