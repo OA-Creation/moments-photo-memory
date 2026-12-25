@@ -7,17 +7,15 @@ import Foundation
 /// and leaving the box finishes all of it.
 struct BoxSittings: Equatable {
     private(set) var photoIDs: [String] = []
-    /// The field was opened again after its photo left: a send takes what the
-    /// field shows, though the earlier words still belong to this box.
-    private var showsNewField = false
+    /// The library photo the page showed when the recipient sheet opened.
+    private var sheetPhotoID: String?
 
     /// A new box opened on this photo; nil for one outside the library.
     mutating func begin(on photoID: String?) {
         photoIDs = [photoID].compactMap { $0 }
-        showsNewField = false
     }
 
-    mutating func reopenedWithoutPhoto() { showsNewField = true }
+    mutating func sheetOpened(on photoID: String?) { sheetPhotoID = photoID }
 
     /// The library photo typed on last left while its box was open, and the
     /// page shows the Recent photo with nothing typed under it. Losing the
@@ -27,16 +25,17 @@ struct BoxSittings: Equatable {
     }
 
     mutating func typed(on photoID: String) {
-        showsNewField = false
         guard photoIDs.last != photoID else { return }
         photoIDs.removeAll { $0 == photoID }
         photoIDs.append(photoID)
     }
 
-    /// The photo whose words a send takes: the one typed on last, also when
-    /// the page shows another by now. Nil for a Recent photo's own words.
-    func sending(shown: String?, isTypedUnderRecent: Bool, isOpen: (String) -> Bool) -> String? {
-        if isTypedUnderRecent || showsNewField { return shown }
-        return photoIDs.last { isOpen($0) } ?? shown
+    /// The photo whose words a send takes, nil for a Recent photo's own. The
+    /// send button takes what the field shows. The recipient sheet covers the
+    /// field, so it sends what was there when it opened, also when that photo
+    /// left meanwhile.
+    func sending(shown: String?, fromSheet: Bool, isOpen: (String) -> Bool) -> String? {
+        guard fromSheet, let sheetPhotoID, isOpen(sheetPhotoID) else { return shown }
+        return sheetPhotoID
     }
 }

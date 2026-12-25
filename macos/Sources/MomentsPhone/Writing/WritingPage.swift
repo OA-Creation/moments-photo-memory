@@ -936,14 +936,14 @@ struct WritingPage: View {
                     zoomResetToken += 1
                 }
             } else if wasFocused && !isShowingExpandedEditor && !isShowingQuickSendModal && !isDismissing {
-                commitWritingIfNeeded(settleToReading: true)
+                commitWritingIfNeeded(settleToReading: true, fieldClosed: true)
             }
             syncZoomSessionState()
         }
         .modifier(pageStateChanges)
         .onChange(of: isShowingExpandedEditor) { (wasShowing: Bool, isShowing: Bool) in
             if wasShowing && !isShowing {
-                commitWritingIfNeeded(settleToReading: true)
+                commitWritingIfNeeded(settleToReading: true, fieldClosed: true)
             }
             syncZoomSessionState()
         }
@@ -1038,13 +1038,14 @@ struct WritingPage: View {
                     if shouldSend {
                         Task { @MainActor in
                             await Task.yield()
-                            triggerQuickSend()
+                            triggerQuickSend(fromSheet: true)
                         }
                     }
                 },
                 onClose: { isShowingRecipientPicker = false }
             )
             .presentationDetents([.medium, .large])
+            .onAppear { boxSittings.sheetOpened(on: isLocalOnlyPhoto ? nil : ownWritingTargetID) }
         }
         .sheet(item: $circleSheet) { presentation in
             CircleManageSheet(
@@ -1079,7 +1080,7 @@ struct WritingPage: View {
                     if shouldSend {
                         Task { @MainActor in
                             await Task.yield()
-                            triggerQuickSend()
+                            triggerQuickSend(fromSheet: true)
                         }
                     }
                 }
@@ -1453,7 +1454,7 @@ struct WritingPage: View {
                         quickSendManualFlag.setManual(true)
                         quickSendState = updated
                     },
-                    onSend: triggerQuickSend
+                    onSend: { triggerQuickSend() }
                 )
                 .scaleEffect(trailingShown || reduceMotion ? 1 : MotionTiming.minimumEntryScale)
                 .opacity(trailingShown ? 1 : 0)
@@ -2739,9 +2740,7 @@ struct WritingPage: View {
         isPhotoZoomed = false
         quickSendErrorMessage = nil
         zoomResetToken += 1
-        if boxLostItsPhoto {
-            boxSittings.reopenedWithoutPhoto()
-        } else {
+        if !boxLostItsPhoto {
             finishOtherSittings()
             boxSittings.begin(on: isLocalOnlyPhoto ? nil : ownWritingTargetID)
         }
@@ -2885,9 +2884,10 @@ struct WritingPage: View {
         boxSittings.begin(on: current.flatMap { actions.isWriting(photoID: $0) ? $0 : nil })
     }
 
-    private func commitWritingIfNeeded(settleToReading: Bool) {
-        // The photo left, not the person: leaving the page finishes the box.
-        let staysOpen: Bool = settleToReading && boxLostItsPhoto
+    /// `fieldClosed`: only the field went away, which a photo that leaves can
+    /// cause too. The box then stays open until the person finishes or leaves.
+    private func commitWritingIfNeeded(settleToReading: Bool, fieldClosed: Bool = false) {
+        let staysOpen: Bool = fieldClosed && boxLostItsPhoto
         defer { if !staysOpen { finishOtherSittings() } }
         pendingFocusOnTypingAppear = false
         if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
@@ -3380,15 +3380,15 @@ struct WritingPage: View {
     }
 
     /// The library photo whose words are sent; nil for a Recent photo's own.
-    private var sendingPhotoID: String? {
+    private func sendingPhotoID(fromSheet: Bool) -> String? {
         boxSittings.sending(
             shown: isLocalOnlyPhoto ? nil : ownWritingTargetID,
-            isTypedUnderRecent: isLocalOnlyPhoto && localSittingPhotoID != nil,
+            fromSheet: fromSheet,
             isOpen: { actions.isWriting(photoID: $0) }
         )
     }
 
-    private func triggerQuickSend() {
+    private func triggerQuickSend(fromSheet: Bool = false) {
         let state = resolvedQuickSendState
         if state.showsCheckmark {
             isEditorFocused = false
@@ -3403,7 +3403,7 @@ struct WritingPage: View {
         }
         guard let quickSend = daily?.quickSend else { return }
         quickSendErrorMessage = nil
-        let writtenID: String? = sendingPhotoID
+        let writtenID: String? = sendingPhotoID(fromSheet: fromSheet)
         let remark = writtenID.map { actions.memoryText(for: $0) } ?? localDraftText
         let targets = state.fanOutTargets
         guard !targets.isEmpty else { isShowingRecipientPicker = true; return }
@@ -3546,7 +3546,7 @@ struct WritingPage: View {
     private func presentExternalShareCard() {
         guard let quickSend = daily?.quickSend,
               let image = currentDisplayUIImage(for: activePhotoID) else { return }
-        let remark = sendingPhotoID.map { actions.memoryText(for: $0) } ?? localDraftText
+        let remark = sendingPhotoID(fromSheet: true).map { actions.memoryText(for: $0) } ?? localDraftText
         let content = DailyShareCardContent(
             remarkText: remark,
             placeName: activeLibraryPhoto?.placeHint,

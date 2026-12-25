@@ -240,24 +240,22 @@ final class PhoneWordsWithoutPhotoTests: XCTestCase {
         actions.updateDraft("Only for a circle", for: "D0028")
         box.typed(on: "D0028")
         XCTAssertTrue(actions.saveDraft(for: "D0028"))
+        box.sheetOpened(on: "D0028")
         try photoLeaves(item)
         for shown in ["D0031", nil] {
-            XCTAssertEqual(box.sending(shown: shown, isTypedUnderRecent: false, isOpen: isOpen), "D0028")
+            XCTAssertEqual(box.sending(shown: shown, fromSheet: true, isOpen: isOpen), "D0028")
+            XCTAssertEqual(box.sending(shown: shown, fromSheet: false, isOpen: isOpen), shown, "sheet cancelled")
         }
-        XCTAssertNil(box.sending(shown: nil, isTypedUnderRecent: true, isOpen: isOpen), "typed again under Recent")
 
         // Typed again on the own copy: that is sent, and both are taken back.
         actions.updateDraft("Only for a circle!", for: "D0031")
         box.typed(on: "D0031")
         XCTAssertTrue(actions.saveDraft(for: "D0031"))
-        XCTAssertEqual(box.sending(shown: "D0031", isTypedUnderRecent: false, isOpen: isOpen), "D0031")
+        box.sheetOpened(on: "D0031")
+        XCTAssertEqual(box.sending(shown: "D0031", fromSheet: true, isOpen: isOpen), "D0031")
         XCTAssertEqual(box.photoIDs, ["D0028", "D0031"])
         for id in box.photoIDs { actions.discardWritingForDailyQuickSend(for: id) }
         XCTAssertFalse(try everyWord().contains { $0.contains("Only for a circle") })
-
-        XCTAssertEqual(box.sending(shown: "D0031", isTypedUnderRecent: false, isOpen: isOpen), "D0031")
-        box.begin(on: nil)
-        XCTAssertNil(box.sending(shown: nil, isTypedUnderRecent: false, isOpen: isOpen))
     }
 
     /// In Recent the keyboard drops when the photo leaves. The person did not
@@ -272,14 +270,15 @@ final class PhoneWordsWithoutPhotoTests: XCTestCase {
         actions.updateDraft("Only for a circle", for: "D0028")
         box.typed(on: "D0028")
         XCTAssertTrue(actions.saveDraft(for: "D0028"))
+        box.sheetOpened(on: "D0028")
         XCTAssertFalse(box.lostItsPhoto(isLocalOnly: false, isTypedUnderRecent: false, isOpen: isOpen))
         try photoLeaves(item)
         XCTAssertTrue(box.lostItsPhoto(isLocalOnly: true, isTypedUnderRecent: false, isOpen: isOpen))
         XCTAssertFalse(box.lostItsPhoto(isLocalOnly: true, isTypedUnderRecent: true, isOpen: isOpen))
 
-        XCTAssertEqual(box.sending(shown: nil, isTypedUnderRecent: false, isOpen: isOpen), "D0028", "sheet still open")
-        box.reopenedWithoutPhoto()
-        XCTAssertNil(box.sending(shown: nil, isTypedUnderRecent: false, isOpen: isOpen), "only what the field shows")
+        XCTAssertEqual(box.sending(shown: nil, fromSheet: true, isOpen: isOpen), "D0028", "sheet still open")
+        box.sheetOpened(on: nil)
+        XCTAssertNil(box.sending(shown: nil, fromSheet: true, isOpen: isOpen), "only what the field showed")
         for id in box.photoIDs { actions.discardWritingForDailyQuickSend(for: id) }
         XCTAssertFalse(try everyWord().contains { $0.contains("Only for a circle") })
         XCTAssertFalse(box.lostItsPhoto(isLocalOnly: true, isTypedUnderRecent: false, isOpen: isOpen))
