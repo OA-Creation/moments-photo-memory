@@ -29,7 +29,7 @@ extension GuestInvitations {
         return left.intersection(changed)
     }
 
-    private func readSeat(_ id: String, in account: Account) async throws {
+    func readSeat(_ id: String, in account: Account) async throws {
         // Gone is told by the engine, and settled in ``zoneEnded(id:)``.
         guard let share = try await wait(account, for: { try await account.cloud.share(id: id) }) else { return }
         var ledger = try open(id, in: account)

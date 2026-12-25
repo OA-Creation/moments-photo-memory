@@ -211,8 +211,9 @@ final class GuestSharingManager: PeopleSharing {
     /// were made anew, it may have been missed, so every share is read.
     @ObservationIgnored private var readsEveryShare = true
     @ObservationIgnored private var endedZones = Set<SharedPerson.ID>()
-    /// Zones the engines took for gone though they are there: tried once more.
-    @ObservationIgnored private var triedAgain = Set<SharedPerson.ID>()
+    /// Zones the engines took for gone though they are there, and when they
+    /// were last started anew for that.
+    @ObservationIgnored private var triedAgain: [SharedPerson.ID: Date] = [:]
     /// When iCloud was last asked for zones other devices joined or made.
     @ObservationIgnored private var lookedAt: Date?
     @ObservationIgnored private var isJoiningFirst = false
@@ -282,7 +283,7 @@ final class GuestSharingManager: PeopleSharing {
         readsEveryShare = true
         changedShares = []
         endedZones = []
-        triedAgain = []
+        triedAgain = [:]
         lookedAt = nil
         reload()
     }
@@ -314,6 +315,7 @@ final class GuestSharingManager: PeopleSharing {
     private func settleOnce() async {
         reload()
         await invitations.finishBegun()
+        await invitations.finishStopping()
         guard let controller, !guests.isEmpty || controller.mayHaveMorePeople else { return reload() }
         var changed = changedShares
         changedShares = []
@@ -331,8 +333,14 @@ final class GuestSharingManager: PeopleSharing {
             case .first: isGone = true
             }
             if isGone == false { continue }
+            // There after all, its slot stands still until the engines start
+            // anew: not at once each time, but always in the end.
+            if isGone == nil {
+                if let last = triedAgain[person], last.timeIntervalSinceNow > -600 { continue }
+                triedAgain[person] = .now
+                restarts = true
+            }
             endedZones.remove(person)
-            if isGone == nil, triedAgain.insert(person).inserted { restarts = true }
         }
         if lookedAt.map({ $0.timeIntervalSinceNow < -600 }) ?? true {
             let ownZoneWasRead: Bool? = controller.ownZoneWasRead
@@ -438,9 +446,40 @@ final class GuestSharingManager: PeopleSharing {
         guard outcome == .acceptedPartnerShare else { throw PeopleSharingProblem.changed }
     }
 
-    // Ending comes with PR 4.
-    func withdraw(_ person: SharedPerson.ID) async throws { throw PeopleSharingProblem.unavailable }
-    func stop(with person: SharedPerson.ID) async throws { throw PeopleSharingProblem.unavailable }
+    // MARK: Ending, also with the flag off
+
+    func withdraw(_ person: SharedPerson.ID) async throws {
+        switch person {
+        case .first:
+            guard let controller, controller.firstPerson?.state == .waiting else { throw PeopleSharingProblem.changed }
+            // Whoever just joined stays, and the list says so after the next sync.
+            if try await controller.firstPersonIsIn() {
+                controller.scheduleSync(after: 0, readZone: true)
+                throw PeopleSharingProblem.changed
+            }
+            try await controller.stopSharingWithFirstPerson()
+        case .guest(let id):
+            defer { reload() }
+            try await invitations.withdraw(id: id)
+        case .host:
+            throw PeopleSharingProblem.changed
+        }
+    }
+
+    func stop(with person: SharedPerson.ID) async throws {
+        switch person {
+        case .first:
+            guard let controller else { throw PeopleSharingProblem.notReady }
+            try await controller.stopSharingWithFirstPerson()
+        case .guest(let id):
+            defer { reload() }
+            try await invitations.stop(id: id)
+        case .host:
+            throw PeopleSharingProblem.changed
+        }
+    }
+
+    // Leaving comes with the second part of PR 4a.
     func unsentChanges(for person: SharedPerson.ID) async -> Int { 0 }
     func leave(_ person: SharedPerson.ID, sendingFirst: Bool) async throws { throw PeopleSharingProblem.unavailable }
     func newLink(for person: SharedPerson.ID) async throws -> SharingLink { throw PeopleSharingProblem.unavailable }

@@ -226,6 +226,47 @@ final class GuestSharingControllerTests: XCTestCase {
         await engine.stop()
     }
 
+    // MARK: Ending
+
+    /// Also with the flag off, and offline first: then it syncs on.
+    func testStoppingWithOnePersonLeavesTheOthers() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        let people = controller.peopleSharing
+        let one = try await people.makeLink(tripIDs: ["oslo"]), other = try await people.makeLink(tripIDs: ["oslo"])
+        guard case .guest(let id) = one.person, case .guest(let otherID) = other.person else { return XCTFail("A zone each") }
+        controller.testGuestSharingEnabled = false
+        cloud.problem = .offline
+        await expect(.offline) { try await people.stop(with: one.person) }
+        var zones = await engine.registeredZoneIDs
+        XCTAssertTrue(zones.contains(LiveGuestZoneCloud.zoneID(id)))
+        XCTAssertEqual(people.people.map(\.state), [.joined, .waiting, .waiting])
+
+        cloud.problem = nil
+        try await people.withdraw(one.person)
+        zones = await engine.registeredZoneIDs
+        XCTAssertFalse(zones.contains(LiveGuestZoneCloud.zoneID(id)))
+        XCTAssertTrue(zones.contains(LiveGuestZoneCloud.zoneID(otherID)))
+        XCTAssertEqual(Set(cloud.zones.keys), [otherID])
+        XCTAssertEqual(Set(people.people.map(\.id)), [.first, other.person])
+        XCTAssertEqual(controller.testSettingsSnapshot, ownerSettings)
+        XCTAssertNotNil(CrossDeviceSyncKeys.loadGuestLedger(id: id, from: container)?.closedAt)
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
+    /// Without iCloud at hand today's share stays, and the page is told why.
+    func testStoppingWithTheFirstPersonSaysWhatWentWrong() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        await expect(.refused) { try await controller.peopleSharing.stop(with: .first) }
+        XCTAssertEqual(controller.testSettingsSnapshot.role, .owner)
+        XCTAssertNil(controller.exitProblem, "Told once")
+        XCTAssertNil(controller.lastError)
+        await expect(.changed) { try await controller.peopleSharing.stop(with: .host("nobody")) }
+        await expect(.changed) { try await controller.peopleSharing.withdraw(.first) }
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
     // MARK: Joining
 
     private var account: URL { folder.appending(path: "account") }

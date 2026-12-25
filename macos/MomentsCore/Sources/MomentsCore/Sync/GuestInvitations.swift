@@ -9,6 +9,9 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
     /// Zones this device began to make and whose link may never have gone
     /// out: to finish or to clear away after a restart.
     public var begun: Set<String> = []
+    /// Zones this person asked to end, with who was in each: until iCloud has
+    /// deleted one and its ledger is closed, that is asked for again.
+    public var stopping: [String: Set<String>] = [:]
     /// The zones this person is or was a guest in, by zone ID. One that ended
     /// stays: whose guest they ever were is never forgotten (``KnownGuests``).
     public var hosts: [String: Host] = [:]
@@ -36,6 +39,7 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         begun = try values.decodeIfPresent(Set<String>.self, forKey: .begun) ?? []
+        stopping = try values.decodeIfPresent([String: Set<String>].self, forKey: .stopping) ?? [:]
         hosts = try values.decodeIfPresent([String: Host].self, forKey: .hosts) ?? [:]
     }
 
@@ -43,7 +47,7 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
     /// more whose they are. Not saved: found anew each time.
     public private(set) var nameless: Set<String> = []
 
-    private enum CodingKeys: String, CodingKey { case begun, hosts }
+    private enum CodingKeys: String, CodingKey { case begun, stopping, hosts }
 
     /// Everyone whose guest this person is or ever was.
     public var everyHost: Set<String> {
@@ -188,6 +192,8 @@ public final class GuestInvitations {
         public var register: @MainActor (String) async -> Void
         /// This ledger changed on disk: work out anew what the zone holds.
         public var ledgerChanged: @MainActor (String) -> Void
+        /// Stops syncing this zone alone, keeping its queue and how far it got.
+        public var stopSyncing: @MainActor (String) async -> Void = { _ in }
         /// Whether iCloud has this account in this person's `moments-shared` now.
         public var isFirst: @MainActor (String) async throws -> Bool
         /// Shares these chapters there as well; returns once they are on disk.
@@ -223,10 +229,11 @@ public final class GuestInvitations {
         self.now = now
     }
 
-    /// Zones of this account that are there to sync: open, and not half made
-    /// by this device. Not knowing which are half made hides nobody.
+    /// Zones of this account that are there to sync: open, not half made by
+    /// this device and not being stopped. Not knowing which are hides nobody.
     public static func openZones(in account: Account) throws -> [String: GuestLedger?] {
-        let begun: Set<String> = (try? GuestZoneIndex.load(accountFolder: account.folder).begun) ?? []
+        let index: GuestZoneIndex? = try? GuestZoneIndex.load(accountFolder: account.folder)
+        let begun: Set<String> = (index?.begun ?? []).union((index?.stopping ?? [:]).keys)
         return try account.ledgers.all().filter { (entry: (key: String, value: GuestLedger?)) -> Bool in
             let owner: String = entry.value?.ownerAccountID ?? account.accountID
             return !begun.contains(entry.key) && entry.value?.closedAt == nil && owner == account.accountID
@@ -243,13 +250,7 @@ public final class GuestInvitations {
     /// too: somebody may be in it.
     public func people() throws -> [SharedPerson] {
         guard let account = account() else { return [] }
-        let people: [SharedPerson] = try Self.openZones(in: account).map { (id: String, ledger: GuestLedger?) -> SharedPerson in
-            let isWaiting: Bool = ledger.map { $0.guestAccountID == nil } ?? false
-            return SharedPerson(
-                id: .guest(id), state: isWaiting ? .waiting : .joined, accountID: ledger?.guestAccountID,
-                tripIDs: ledger?.sharedTripIDs ?? [], knowsTrips: ledger != nil, since: ledger?.joinedAt
-            )
-        }
+        let people: [SharedPerson] = try guests(in: account)
         // A zone somebody opened to this person, and what only iCloud knows of.
         let index: GuestZoneIndex? = try? GuestZoneIndex.load(accountFolder: account.folder)
         let hosts: [SharedPerson] = (index?.hosts ?? [:]).filter { $0.value.endedAt == nil }.map { (id: String, host: GuestZoneIndex.Host) -> SharedPerson in
@@ -261,8 +262,15 @@ public final class GuestInvitations {
         }
         var others: [SharedPerson] = []
         if let unexplained, unexplained.accountID == account.accountID {
+            let stopping: [String: Set<String>] = index?.stopping ?? [:]
             let known: Set<SharedPerson.ID> = Set(try account.ledgers.all().keys.map { (id: String) -> SharedPerson.ID in .guest(id) })
             others = unexplained.people.filter { (person: SharedPerson) -> Bool in !known.contains(person.id) }
+                .map { (person: SharedPerson) -> SharedPerson in
+                    guard case .guest(let id) = person.id, stopping[id] != nil else { return person }
+                    var person = person
+                    person.state = .closing
+                    return person
+                }
         }
         return (people + hosts + others).sorted { (a: SharedPerson, b: SharedPerson) -> Bool in
             let (left, right) = (a.since ?? .distantFuture, b.since ?? .distantFuture)
@@ -409,7 +417,9 @@ public final class GuestInvitations {
     func open(_ id: String, in account: Account) throws -> GuestLedger {
         let ledgers = try kept { try account.ledgers.all() }
         guard case .some(.some(let ledger)) = ledgers[id], ledger.closedAt == nil,
-              ledger.ownerAccountID ?? account.accountID == account.accountID else { throw PeopleSharingProblem.changed }
+              ledger.ownerAccountID ?? account.accountID == account.accountID,
+              try kept({ try GuestZoneIndex.load(accountFolder: account.folder) }).stopping[id] == nil
+        else { throw PeopleSharingProblem.changed }
         return ledger
     }
 

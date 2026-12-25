@@ -3143,7 +3143,7 @@ final class SharingController {
         guard let cloud else { return nil }
         guestCloud = LiveGuestZoneCloud(container: cloud)
         #endif
-        return GuestInvitations.Account(
+        var account = GuestInvitations.Account(
             accountID: current.id, folder: current.folder,
             cloud: guestCloud, ledgers: StoredGuestLedgers(container: modelContainer),
             register: { [weak self] (id: String) in await self?.registerGuestZone(id) },
@@ -3153,6 +3153,8 @@ final class SharingController {
             },
             addToFirst: { [weak self] (tripIDs: Set<String>) throws in try self?.shareWithFirstPerson(tripIDs) }
         )
+        account.stopSyncing = { [weak self] (id: String) in await self?.unregisterGuestZone(id) }
+        return account
     }
 
     func isThisPerson(_ account: String?) -> Bool { account != nil && account == accounts?.currentAccountID }
@@ -3431,6 +3433,39 @@ final class SharingController {
             MomentsLog.error(.sharing, "guest-slot-not-registered", error: error)
         }
         scheduleSync(after: 0)
+    }
+
+    /// This zone alone; its folder keeps the queue and how far it got.
+    private func unregisterGuestZone(_ id: String) async {
+        guard let engine = privateEngine else { return }
+        do { try await engine.unregisterGuestSlot(zoneID: LiveGuestZoneCloud.zoneID(id)) } catch {
+            MomentsLog.error(.sharing, "guest-slot-not-unregistered", error: error)
+        }
+    }
+
+    /// Whether somebody opened the link into `moments-shared` by now.
+    func firstPersonIsIn() async throws -> Bool {
+        do {
+            let share: CKShare? = try await whileSharingStaysAsItIs { try await self.ownerShare() }
+            return share?.participants.contains { (participant: CKShare.Participant) -> Bool in
+                participant.role != .owner && participant.acceptanceStatus == .accepted
+            } ?? false
+        } catch { throw PeopleSharingProblem(error) }
+    }
+
+    /// Today's way of ending `moments-shared`, answered as the pages ask. The
+    /// problem is told once, here.
+    func stopSharingWithFirstPerson() async throws {
+        guard settings.role == .owner else { throw PeopleSharingProblem.changed }
+        guard !isExiting else { throw PeopleSharingProblem.notReady }
+        await stopSharing()
+        guard let exitProblem else { return }
+        clearExitProblem()
+        switch exitProblem {
+        case .offline: throw PeopleSharingProblem.offline
+        case .refused: throw PeopleSharingProblem.refused
+        case .unsent(let count): throw PeopleSharingProblem.unsent(count)
+        }
     }
 
     private func guestLedgerChanged(_ id: String) {
