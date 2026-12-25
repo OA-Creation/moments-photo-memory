@@ -70,6 +70,10 @@ public final class PartnerZoneView: SyncLocalStore {
         self.isOthersTrip = isOthersTrip
     }
 
+    /// Names of places only guests named, from the last whole snapshot. A
+    /// place note carries its place's name as text.
+    private var guestsPlaceNames: Set<String>?
+
     private var hidesNothing: Bool { guests == .none }
 
     // MARK: Reading
@@ -78,6 +82,12 @@ public final class PartnerZoneView: SyncLocalStore {
     public func visible(_ records: [SyncRecord]) -> [SyncRecord] {
         guard !hidesNothing else { return records }
         let byKey = Dictionary(records.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        var hidden = Set<String>(), open = Set<String>()
+        for place in records where place.type == .place {
+            guard let name = place.string("name").map(SharingScopeResolver.placeNoteKey) else { continue }
+            if isHidden(place, lookup: { byKey[$0] }) { hidden.insert(name) } else { open.insert(name) }
+        }
+        guestsPlaceNames = hidden.subtracting(open)
         return records.compactMap { shown($0) { byKey[$0] } }
     }
 
@@ -94,26 +104,41 @@ public final class PartnerZoneView: SyncLocalStore {
         return isHidden(record, lookup: lookup) ? zoneVersion(record.key) : cleaned(record, lookup: lookup)
     }
 
-    private func isGuest(_ account: String?) -> Bool {
-        guard let account, account != SyncAccountMap.localAlias, account != currentAccountID, account != partnerAccountID else { return false }
-        return !guests.isComplete || guests.accountIDs.contains(account)
+    private func isSomeoneElse(_ account: String?) -> Bool {
+        account != nil && account != SyncAccountMap.localAlias && account != currentAccountID && account != partnerAccountID
     }
 
-    /// Whether a guest made the record or something it rests on. A tag or
-    /// place without a maker's name goes on as before: most were made before
-    /// the app noted it.
+    private func isGuest(_ account: String?) -> Bool {
+        isSomeoneElse(account) && account.map(guests.accountIDs.contains) == true
+    }
+
+    /// Whether a guest made the record or something it rests on. While the
+    /// ledgers are unread, what an unknown account made counts too, unless
+    /// the zone has it: that was shared before, and goes on as it did. A tag
+    /// or place without a maker's name also goes on as before: most were made
+    /// before the app noted it.
     private func isHidden(_ record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?, depth: Int = 0) -> Bool {
         guard depth < 64 else { return true }
-        if isGuest(maker(of: record)) { return true }
-        if record.type == .trip, isOthersTrip(record.id) { return true }
-        if record.type == .mediaItem, let trip = record.string("tripID"), isOthersTrip(trip) { return true }
-        if record.type == .collectionMemory, record.string("scopeRaw") == "trip", let trip = record.string("scopeKey"), isOthersTrip(trip) { return true }
+        func isNew() -> Bool { zoneVersion(record.key) == nil }
+        let maker = maker(of: record)
+        if isGuest(maker) || (!guests.isComplete && isSomeoneElse(maker) && isNew()) { return true }
+        if tripIDs(of: record).contains(where: isOthersTrip) { return true }
         // An answer to words that are gone: they may have been a guest's.
         if record.type == .comment, let parent = record.string("parentCommentID"),
-           lookup(SyncRecordKey(.comment, parent)) == nil, zoneVersion(record.key) == nil { return true }
+           lookup(SyncRecordKey(.comment, parent)) == nil, isNew() { return true }
+        if record.type == .placeNote, isNew(), let name = record.string("placeKey") ?? record.string("placeName") {
+            guard let guestsPlaceNames, !guestsPlaceNames.contains(SharingScopeResolver.placeNoteKey(name)) else { return true }
+        }
         return GuestZoneView.restsOn(record).contains { key in
             lookup(key).map { isHidden($0, lookup: lookup, depth: depth + 1) } ?? false
         }
+    }
+
+    /// The chapters a record is, is in, or is about.
+    private func tripIDs(of record: SyncRecord) -> [String] {
+        if record.type == .trip { return [record.id] }
+        if record.type == .collectionMemory { return record.string("scopeRaw") == "trip" ? [record.string("scopeKey")].compactMap { $0 } : [] }
+        return record.type.spec.references.filter { $0.target == .trip }.compactMap { record.string($0.name) }
     }
 
     private func maker(of record: SyncRecord) -> String? {
@@ -131,50 +156,76 @@ public final class PartnerZoneView: SyncLocalStore {
         }
     }
 
-    /// The record without what points at a guest.
+    /// The record without what points at a guest. What the zone has of it
+    /// already is left as it is there.
     private func cleaned(_ record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?) -> SyncRecord {
         var copy = record
+        lazy var zone = zoneVersion(record.key)
         func isHiddenHere(_ key: SyncRecordKey) -> Bool { lookup(key).map { isHidden($0, lookup: lookup) } ?? false }
         if record.type == .mediaItem || record.type == .place {
             for field in ["placeID", "parentID"] {
-                if let id = record.string(field), isHiddenHere(SyncRecordKey(.place, id)) { copy.fields[field] = nil }
+                if let id = record.string(field), isHiddenHere(SyncRecordKey(.place, id)) { copy.fields[field] = zone?.fields[field] }
             }
         }
-        if let source = record.string("dailySourceJSON"), guests.accountIDs.contains(where: { isGuest($0) && source.contains($0) }) {
-            copy.fields["dailySourceJSON"] = nil
+        // Names, words and replies of a small group, without an account: any
+        // of them may be a guest's.
+        if record.fields["dailySourceJSON"] != nil { copy.fields["dailySourceJSON"] = zone?.fields["dailySourceJSON"] }
+        if record.type == .trip {
+            if let other = record.string("mergeOverrideID"), isOthersTrip(other) { copy.fields["mergeOverrideID"] = zone?.fields["mergeOverrideID"] }
+            let days = record.string("splitOverrideDayKeys")
+            let shown = GuestZoneView.cover(days) { !isHiddenHere(SyncRecordKey(.mediaItem, $0)) }
+            if shown != days, zone?.string("splitOverrideDayKeys") != days { copy.set("splitOverrideDayKeys", shown) }
         }
-        if record.type == .trip, let days = record.string("splitOverrideDayKeys") {
-            copy.set("splitOverrideDayKeys", GuestZoneView.cover(days) { !isHiddenHere(SyncRecordKey(.mediaItem, $0)) })
-        }
-        for field in record.type.spec.accountFields where isGuest(copy.string(field.name)) {
-            copy.fields[field.name] = .string(SyncAccountMap.localAlias)
+        for field in record.type.spec.accountFields.map(\.name) {
+            let account = record.string(field)
+            guard isGuest(account) || (!guests.isComplete && isSomeoneElse(account)), account != zone?.string(field) else { continue }
+            copy.fields[field] = .string(SyncAccountMap.localAlias)
         }
         return copy
     }
 
     // MARK: Changes from the zone
 
-    public func apply(_ record: SyncRecord) { library.apply(restored(record)) }
-
-    public func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
-        library.applyCheckingPresence(restored(incoming))
+    public func apply(_ record: SyncRecord) {
+        if !keepsItsOwn(record.key) { library.apply(restored(record)) }
     }
 
-    /// A deletion here is not about a guest's record under the same ID.
+    /// True for a guest's record this zone has too: the zone's copy stays
+    /// known as the zone's (``record(for:)``).
+    public func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
+        keepsItsOwn(incoming.key) || library.applyCheckingPresence(restored(incoming))
+    }
+
     @discardableResult
     public func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey> {
-        if !hidesNothing, let mine = library.record(for: key), isHidden(mine, lookup: library.record(for:)) { return [] }
-        return library.applyDeletion(key)
+        keepsItsOwn(key) ? [] : library.applyDeletion(key)
+    }
+
+    /// A guest and the partner may have the same file, and photos imported
+    /// from a folder then have the same ID. The library keeps the guest's:
+    /// with the partner's in its place, what was written for the guest would
+    /// go to the partner, and leave with the partner's photo.
+    private func keepsItsOwn(_ key: SyncRecordKey) -> Bool {
+        guard !hidesNothing, let mine = library.record(for: key) else { return false }
+        if mine.type == .previewAsset, let photo = mine.string("mediaID") { return keepsItsOwn(SyncRecordKey(.mediaItem, photo)) }
+        return isGuest(maker(of: mine)) || (mine.type == .trip && isOthersTrip(mine.id))
     }
 
     /// The library never loses what this view left out: a field that comes
     /// back as it was shown was not changed by anyone.
     private func restored(_ incoming: SyncRecord) -> SyncRecord {
-        guard !hidesNothing, let raw = library.record(for: incoming.key), !isHidden(raw, lookup: library.record(for:)) else { return incoming }
-        let shown = cleaned(raw, lookup: library.record(for:))
+        let lookup = library.record(for:)
+        guard !hidesNothing, let raw = library.record(for: incoming.key), !isHidden(raw, lookup: lookup) else { return incoming }
+        let shown = cleaned(raw, lookup: lookup)
         var copy = incoming
-        for field in Set(raw.fields.keys).union(shown.fields.keys) where raw.fields[field] != shown.fields[field] && incoming.fields[field] == shown.fields[field] {
-            copy.fields[field] = raw.fields[field]
+        for field in Set(raw.fields.keys).union(shown.fields.keys) where raw.fields[field] != shown.fields[field] {
+            if incoming.fields[field] == shown.fields[field] {
+                copy.fields[field] = raw.fields[field]
+            } else if field == "splitOverrideDayKeys" {
+                copy.set(field, GuestZoneView.cover(incoming.string(field), keepingFrom: raw.string(field)) { id in
+                    lookup(SyncRecordKey(.mediaItem, id)).map { !isHidden($0, lookup: lookup) } ?? true
+                })
+            }
         }
         return copy
     }

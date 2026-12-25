@@ -176,16 +176,37 @@ public final class GuestZoneView: SyncLocalStore {
     /// A chapter's cover choice names photos (`CrossDeviceCoverSync` in the
     /// app): only those this zone may see stay in it.
     static func cover(_ raw: String?, mayName: (String) -> Bool) -> String? {
-        guard let raw, let marker = raw.range(of: "#moments.cover=", options: .backwards) else { return raw }
-        let days = raw[..<marker.lowerBound].trimmingCharacters(in: .newlines)
-        let plain = days.isEmpty ? nil : days
-        guard var choice = (try? JSONSerialization.jsonObject(with: Data(raw[marker.upperBound...].utf8))) as? [String: Any] else { return plain }
+        guard let raw, let (plain, found) = coverParts(raw) else { return raw }
+        guard var choice = found else { return plain }
         let focus = choice["focus"] as? [String: Any] ?? [:]
         if (choice["coverID"] as? String).map(mayName) != false, focus.keys.allSatisfy(mayName) { return raw }
         if let id = choice["coverID"] as? String, !mayName(id) { choice["coverID"] = nil }
         choice["focus"] = focus.filter { mayName($0.key) }
-        guard let data = try? JSONSerialization.data(withJSONObject: choice, options: .sortedKeys) else { return plain }
-        return (plain.map { $0 + "\n" } ?? "") + "#moments.cover=" + String(decoding: data, as: UTF8.self)
+        return joined(plain, choice)
+    }
+
+    /// A choice that came back from a zone, with what ``cover(_:mayName:)``
+    /// had left out of this device's own `kept`.
+    static func cover(_ raw: String?, keepingFrom kept: String?, mayName: (String) -> Bool) -> String? {
+        guard let hidden = kept.flatMap(coverParts)?.choice else { return raw }
+        let (plain, found) = raw.flatMap(coverParts) ?? (raw, nil)
+        var choice = found ?? [:]
+        let focus = (hidden["focus"] as? [String: Any] ?? [:]).filter { !mayName($0.key) }
+        guard !focus.isEmpty else { return raw }
+        choice["focus"] = (choice["focus"] as? [String: Any] ?? [:]).merging(focus) { theirs, _ in theirs }
+        return joined(plain, choice)
+    }
+
+    /// The days before the cover choice, and the choice; nil without one.
+    private static func coverParts(_ raw: String) -> (days: String?, choice: [String: Any]?)? {
+        guard let marker = raw.range(of: "#moments.cover=", options: .backwards) else { return nil }
+        let days = raw[..<marker.lowerBound].trimmingCharacters(in: .newlines)
+        return (days.isEmpty ? nil : days, (try? JSONSerialization.jsonObject(with: Data(raw[marker.upperBound...].utf8))) as? [String: Any])
+    }
+
+    private static func joined(_ days: String?, _ choice: [String: Any]) -> String? {
+        guard let data = try? JSONSerialization.data(withJSONObject: choice, options: .sortedKeys) else { return days }
+        return (days.map { $0 + "\n" } ?? "") + "#moments.cover=" + String(decoding: data, as: UTF8.self)
     }
 
     private func naming(_ account: String?, in record: SyncRecord) -> SyncRecord {
