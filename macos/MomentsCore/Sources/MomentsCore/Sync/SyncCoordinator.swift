@@ -2523,6 +2523,26 @@ public final class SyncCoordinator {
         }
     }
 
+    /// While catching up after a restore, for a zone that no coordinator
+    /// runs for yet: notes on disk what the restored library holds of the
+    /// share, so that what is deleted or changed here before one runs still
+    /// counts as that. Nothing else changes. Call it at every launch before
+    /// the person can change anything, and when a coordinator is closed (after
+    /// its last flush). `records` is the library, `sharedKeys` the scope
+    /// worked out from it.
+    public static func noteRestoredLibrary(
+        _ records: [SyncRecord], sharedKeys: Set<SyncRecordKey>, accounts: SyncAccountMap, state: SyncStateStore, database: SyncDatabaseScope
+    ) throws {
+        guard state.isCatchingUpAfterRestore else { return }
+        let noting = SyncCoordinator(accounts: accounts, state: state, database: database, local: InMemorySyncLocalStore())
+        noting.sharedKeys = sharedKeys
+        noting.noteRestoredLibrary(records.filter { $0.type.spaces.contains(.shared) })
+        // Every copy, not only those that changed: a change made from now on
+        // has no other trace.
+        try state.saveRestoredCopies(noting.restoredCopies.values.sorted { $0.key < $1.key })
+        if let keys = noting.restoredKeys { try state.saveRestoredKeys(keys) }
+    }
+
     /// While catching up after a restore, for a record the zone shows that
     /// is not here: it was here and has been deleted here since, so its zone
     /// copy must not come back. Every copy the zone shows this Mac is put in

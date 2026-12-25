@@ -54,6 +54,60 @@ final class GuestZoneJoinTests: XCTestCase {
         }
     }
 
+    /// After a restore the zone stays shut until the ledgers are read. What
+    /// was deleted and changed here meanwhile holds, over two launches, and
+    /// what the partner changed since the backup stays.
+    func testChangesBeforeTheZoneOpensAfterARestoreHold() throws {
+        let root = F.temporaryFolder(), account = SyncStateStore.accountFolder(root: root, accountID: F.ownerAccount)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = SyncStateStore.engineFolder(accountFolder: account, role: .owner)
+        let settings = SyncStateStore.Settings(scope: .selectedTrips(["t"]), partnerAccountID: F.partnerAccount, role: .owner, zoneOwnerName: nil)
+        try SyncStateStore(folder: account).saveSettings(settings)
+        let accounts = SyncAccountMap(currentAccountID: F.ownerAccount, partnerAccountID: F.partnerAccount), server = InMemorySyncServer()
+        let trip = F.trip("t", name: "old", at: 0), tripName = SyncRecordName.make(type: .trip, id: "t")
+        let library = InMemorySyncLocalStore([trip, F.media("p", trip: "t"), F.media("q", trip: "t"), F.media("r", trip: "t")])
+        func rows() -> [SyncRecord] { library.records.values.sorted { $0.key < $1.key } }
+        func keys() -> Set<SyncRecordKey> { SharingScopeResolver.includedKeys(scope: .selectedTrips(["t"]), records: rows()) }
+        func open() throws -> InMemorySyncDriver {
+            let coordinator = SyncCoordinator(accounts: accounts, state: try SyncStateStore(folder: folder), database: .privateDatabase, local: library)
+            coordinator.reconcileSharedSnapshot(rows(), keys: keys(), memoryChanges: nil)
+            return InMemorySyncDriver(coordinator: coordinator, server: server)
+        }
+        let before = try open()
+        before.send()
+        try before.coordinator.flush(force: true)
+        var renamed = trip
+        renamed["name"] = .string("the partner's name")
+        renamed["updatedAt"] = .date(F.at(3))
+        _ = server.save(renamed, recordName: tripName, systemFields: server.read(tripName)?.fields)
+        try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: F.at(10))
+
+        // Two launches with the zone shut.
+        for gone in ["q", "r"] {
+            let state = try SyncStateStore(folder: folder)
+            XCTAssertTrue(state.isCatchingUpAfterRestore)
+            try SyncCoordinator.noteRestoredLibrary(rows(), sharedKeys: keys(), accounts: accounts, state: state, database: .privateDatabase)
+            library.remove(SyncRecordKey(.mediaItem, gone))
+            var edited = try XCTUnwrap(library.record(for: trip.key))
+            edited["splitOverrideDayKeys"] = .string("day before \(gone)")
+            edited["updatedAt"] = .date(F.at(20))
+            library.write(edited)
+        }
+        let after = try open()
+        after.fetch()
+        XCTAssertTrue(after.coordinator.state.isCatchingUpAfterRestore)
+        _ = try after.coordinator.finishCatchingUpAfterRestore(localRecords: rows(), sharedKeys: keys())
+        after.coordinator.reconcileSharedSnapshot(rows(), keys: keys(), memoryChanges: nil)
+        after.send(now: F.at(30))
+        after.fetch()
+        XCTAssertEqual(server.records(of: .mediaItem).map(\.id), ["p"])
+        XCTAssertEqual(library.records.keys.filter { $0.type == .mediaItem }.map(\.id), ["p"])
+        for row in [library.record(for: trip.key), server.records(of: .trip).first] {
+            XCTAssertEqual(row?.string("name"), "the partner's name")
+            XCTAssertEqual(row?.string("splitOverrideDayKeys"), "day before r")
+        }
+    }
+
     // MARK: The own zone and the flag
 
     /// A photo went private here and into a chapter for a guest elsewhere, the
