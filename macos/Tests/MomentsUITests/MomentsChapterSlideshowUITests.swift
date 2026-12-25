@@ -138,6 +138,10 @@ final class MomentsChapterSlideshowUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: timeout), "Rename did not open the name field")
         field.typeKey("a", modifierFlags: .command)
         field.typeText("Our song")
+        // Rename chosen again on the same song keeps what was typed.
+        choose("Rename", from: menus.firstMatch)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(field.value as? String, "Our song", "Choosing Rename again lost the typed name")
         // Straight on to the next song: the first name is kept, the second field stays.
         choose("Rename", from: menus.element(boundBy: 1))
         XCTAssertTrue(app.buttons["Our song"].firstMatch.waitForExistence(timeout: timeout), "The first name was not kept")
@@ -146,6 +150,7 @@ final class MomentsChapterSlideshowUITests: XCTestCase {
         field.typeText("x")
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(waitUntilGone(field, timeout: timeout), "Esc did not end the rename")
+        XCTAssertTrue(app.buttons["Afternoon by the Sea"].firstMatch.waitForExistence(timeout: timeout), "Esc did not drop the typed name")
         XCTAssertTrue(element(app, "slideshow.songs.done").exists, "Esc during a rename closed the list")
         choose("Rename", from: menus.firstMatch)
         XCTAssertTrue(field.waitForExistence(timeout: timeout))
@@ -153,14 +158,19 @@ final class MomentsChapterSlideshowUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Our song"].firstMatch.waitForExistence(timeout: timeout) || app.buttons["Our song"].firstMatch.exists)
         XCTAssertTrue(element(app, "slideshow.songs.done").exists, "Return closed the list")
 
+        // The song being renamed can be removed too.
+        choose("Rename", from: menus.firstMatch)
+        XCTAssertTrue(field.waitForExistence(timeout: timeout))
         choose("Remove", from: menus.firstMatch)
         let remove = app.buttons.matching(NSPredicate(format: "label == %@ OR title == %@", "Remove", "Remove")).firstMatch
         XCTAssertTrue(remove.waitForExistence(timeout: timeout), "Removing did not ask first")
         capture(window, "own-music-remove")
         remove.click()
         XCTAssertTrue(waitUntilGone(titles.element(boundBy: 2), timeout: timeout), "The song was not removed")
-        element(app, "slideshow.songs.done").click()
-        XCTAssertTrue(waitUntilGone(element(app, "slideshow.songs.done"), timeout: timeout))
+        // Esc closes the list again once no name is being typed.
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(waitUntilGone(element(app, "slideshow.songs.done"), timeout: timeout), "Esc did not close the list")
+        XCTAssertTrue(window.exists, "Esc closed the slideshow with the list")
     }
 
     func testChapterSlideshowFitsSmallWindowInEnglishAndGerman() {

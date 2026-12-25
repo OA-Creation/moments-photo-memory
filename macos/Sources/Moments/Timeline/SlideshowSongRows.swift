@@ -80,9 +80,6 @@ struct SlideshowSongRows<RowMenu: View>: View {
     let verticalPadding: CGFloat
     @ViewBuilder let menu: (_ song: SlideshowSong, _ rename: @escaping () -> Void) -> RowMenu
 
-    @State private var draft = ""
-    @FocusState private var focusedID: String?
-
     var body: some View {
         VStack(spacing: 0) {
             ForEach(music.songs) { song in
@@ -90,13 +87,6 @@ struct SlideshowSongRows<RowMenu: View>: View {
                 if song.id != music.songs.last?.id { Rectangle().fill(Paper.line).frame(height: 0.5) }
             }
         }
-        // Only the field that lost the focus is saved: a rename that has just
-        // begun on another row goes on.
-        .onChange(of: focusedID) { old, _ in if let old, old == music.renamingID { save() } }
-        .onDisappear { save() }
-        #if os(macOS)
-        .savesBeforeQuit(when: music.renamingID != nil) { save() }
-        #endif
         .confirmationDialog(
             music.removing.map { String(localized: "Remove “\($0.title)”?") } ?? "",
             isPresented: Binding(get: { music.removing != nil }, set: { if !$0 { music.removing = nil } }),
@@ -113,40 +103,61 @@ struct SlideshowSongRows<RowMenu: View>: View {
         HStack(spacing: 10) {
             Image(systemName: "music.note").foregroundStyle(Paper.muted).accessibilityHidden(true)
             if music.renamingID == song.id {
-                TextField(String(localized: "Song name", table: "Review"), text: $draft)
-                    .textFieldStyle(.plain).focused($focusedID, equals: song.id).onSubmit { save() }
-                    #if os(macOS)
-                    .onExitCommand { music.renamingID = nil }
-                    #endif
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .background(Paper.well, in: .rect(cornerRadius: PaperRadius.photo))
-                    .overlay { RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous).stroke(Paper.accent, lineWidth: 1.5) }
-                    .accessibilityIdentifier("slideshow.songs.field")
+                SlideshowSongNameField(music: music, song: song)
             } else {
-                Button { beginRenaming(song) } label: {
+                Button { music.renamingID = song.id } label: {
                     Text(verbatim: song.title).lineLimit(1).truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityHint(Text("Rename")).accessibilityIdentifier("slideshow.songs.title")
             }
             Text(verbatim: SlideshowOwnMusic.durationText(song.duration)).font(.callout.monospacedDigit()).foregroundStyle(Paper.muted)
-            menu(song) { beginRenaming(song) }
+            menu(song) { music.renamingID = song.id }
         }
         .foregroundStyle(Paper.ink)
         .padding(.horizontal, 12).padding(.vertical, verticalPadding)
     }
+}
 
-    private func beginRenaming(_ song: SlideshowSong) {
+/// The field a song is renamed in. Each row has its own text, so a name being
+/// typed never lands in the next row, and choosing Rename again changes nothing.
+private struct SlideshowSongNameField: View {
+    let music: SlideshowOwnMusic
+    let song: SlideshowSong
+    @State private var draft: String
+    @State private var isDropped = false
+    @FocusState private var isFocused: Bool
+
+    init(music: SlideshowOwnMusic, song: SlideshowSong) {
+        self.music = music
+        self.song = song
+        _draft = State(initialValue: song.title)
+    }
+
+    var body: some View {
+        TextField(String(localized: "Song name", table: "Review"), text: $draft)
+            .textFieldStyle(.plain).focused($isFocused).onSubmit { end() }
+            #if os(macOS)
+            .onExitCommand { isDropped = true; music.renamingID = nil }
+            .savesBeforeQuit(when: true) { save() }
+            #endif
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .background(Paper.well, in: .rect(cornerRadius: PaperRadius.photo))
+            .overlay { RoundedRectangle(cornerRadius: PaperRadius.photo, style: .continuous).stroke(Paper.accent, lineWidth: 1.5) }
+            .accessibilityIdentifier("slideshow.songs.field")
+            // The field can take the focus only from the next pass on.
+            .onAppear { Task { isFocused = true } }
+            .onChange(of: isFocused) { _, focused in if !focused { end() } }
+            .onDisappear { end() }
+    }
+
+    /// Saves, and closes this field unless a rename has begun on another row.
+    private func end() {
         save()
-        draft = song.title
-        music.renamingID = song.id
-        // The field exists only from the next pass on.
-        Task { focusedID = song.id }
+        if music.renamingID == song.id { music.renamingID = nil }
     }
 
     private func save() {
-        guard let id = music.renamingID, let song = music.songs.first(where: { $0.id == id }) else { return }
-        music.renamingID = nil
-        if draft != song.title { music.rename(song, to: draft) }
+        if !isDropped, draft != song.title { music.rename(song, to: draft) }
     }
 }
