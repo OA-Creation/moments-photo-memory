@@ -175,6 +175,9 @@ final class SharingController {
     @ObservationIgnored private var endingPlaces: Task<Bool, Never>?
     /// The owner's share could not be read, or someone who left is still on it.
     @ObservationIgnored private var ownerShareNeedsReading = false
+    /// A link into today's share waits for somebody, by the last look at the
+    /// share. The settings still name whoever left it before.
+    private var firstLinkWaits = false
     @ObservationIgnored private var ownerShareReads = 0
     /// Leaving or ending the share is under way; its buttons wait.
     private(set) var isExiting = false {
@@ -1619,6 +1622,7 @@ final class SharingController {
             }
             let url: URL = try await whileSharingStaysAsItIs { try await self.oneTimeLink(for: share) }
             unlinkedShare = nil
+            firstLinkWaits = true
             return url
         } catch {
             if !(error is CancellationError) { noteFailure(error) }
@@ -2300,6 +2304,7 @@ final class SharingController {
         }
         invalidateTranslationsForReset()
         settings = SyncStateStore.Settings()
+        firstLinkWaits = false
         do {
             try settingsStore?.saveSettings(settings)
         } catch {
@@ -2521,6 +2526,7 @@ final class SharingController {
         guard isStillThisOwner() else { return }
         // A read begun meanwhile, for a newer change, clears this itself.
         if read == ownerShareReads { ownerShareNeedsReading = !placesEnded }
+        if case .sentBefore = InvitationLinkPlan(for: planParticipants(of: share)).link { firstLinkWaits = true } else { firstLinkWaits = false }
         let partner = share.participants.first { $0.role != .owner && $0.acceptanceStatus == .accepted }
         if let partner {
             phase = .shared(isOwner: true)
@@ -3116,13 +3122,15 @@ final class SharingController {
     var firstPerson: SharedPerson? {
         guard let role = settings.role else { return nil }
         let isOwner: Bool = role == .owner
-        // Known by name and no longer in: they left. A new link goes to
-        // nobody here, as nothing says who would open it.
-        let hasLeft: Bool = isOwner && phase == .invited && settings.partnerAccountID != nil
+        // Known by name and no longer in: they left. Unless a link was sent
+        // into the same share since, from another device or an older page:
+        // that one waits, and is nobody's yet.
+        let isWaiting: Bool = isOwner && phase == .invited
+        let hasLeft: Bool = isWaiting && settings.partnerAccountID != nil && !firstLinkWaits
         let state: SharedPerson.State = isExiting ? .closing : hasLeft ? .left : phase == .invited ? .waiting : .joined
         return SharedPerson(
             id: .first, state: state, isMine: isOwner,
-            accountID: isOwner ? settings.partnerAccountID : settings.partnerAccountID ?? settings.zoneOwnerName,
+            accountID: isOwner ? (isWaiting && !hasLeft ? nil : settings.partnerAccountID) : settings.partnerAccountID ?? settings.zoneOwnerName,
             tripIDs: isOwner ? sharedTripIDs : syncedSharedTripIDs,
             since: settings.sharingSince, sync: SharedPerson.Sync(sync)
         )

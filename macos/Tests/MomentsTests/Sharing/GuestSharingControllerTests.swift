@@ -286,6 +286,30 @@ final class GuestSharingControllerTests: XCTestCase {
         await engine.stop()
     }
 
+    /// Another device sent a new link into the share the first person left:
+    /// it waits, although the settings still name them.
+    func testALinkSentIntoTheShareTheyLeftWaits() async throws {
+        let (controller, engine) = try makeController(ownerSettings)
+        let people = controller.peopleSharing
+        let share = CKShare(recordZoneID: CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName))
+        controller.testFetchOwnerShareOverride = { (_: CKRecordZone.ID) -> CKShare? in share }
+        controller.testPlanParticipantsOverride = { _ in [] }
+        try await controller.testRefreshOwnerShare()
+        XCTAssertEqual(people.people.first?.state, .left)
+
+        controller.testPlanParticipantsOverride = { _ in
+            [InvitationLinkPlan.Participant(id: "place", isOwner: false, hasAccepted: false, isWaiting: true, hasOneTimeLink: true)]
+        }
+        try await controller.testRefreshOwnerShare()
+        let first = try XCTUnwrap(people.people.first)
+        XCTAssertEqual(first.state, .waiting)
+        XCTAssertNil(first.accountID, "Nobody opened it yet")
+        XCTAssertNoThrow(try people.setTrip("oslo", shared: true, with: .first))
+        await expect(.changed) { _ = try await people.newLink(for: .first) }
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
     // MARK: Joining
 
     private var account: URL { folder.appending(path: "account") }
