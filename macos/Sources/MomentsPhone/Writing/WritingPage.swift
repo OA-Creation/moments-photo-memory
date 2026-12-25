@@ -339,6 +339,10 @@ struct WritingPage: View {
     @State private var weatherSettingsToken = 0
     @State private var localDraftText = ""
     @State private var localDraftBaseline = ""
+    /// The Recent photo being typed under. The photo may join the library
+    /// meanwhile; the page follows only once the box is left, so the open text
+    /// field keeps its words.
+    @State private var localSittingPhotoID: String?
     /// Unsent daily words given back to a photo not in the library yet, and
     /// what the box held before.
     @State private var localUnsentWords: (draftIDs: Set<String>, given: String, previous: String)?
@@ -440,6 +444,7 @@ struct WritingPage: View {
     /// a `localDeck`). `nil` for local-only Apple Photos assets not yet in the library.
     private var activeLibraryPhotoID: String? {
         if let localDeck {
+            guard localSittingPhotoID != activePhotoID else { return nil }
             return localDeck.libraryPhotoID(for: activePhotoID, in: shelf)
         }
         return activePhotoID
@@ -946,7 +951,7 @@ struct WritingPage: View {
             case .inactive:
                 videoController.pause()
                 if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
-                    flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
+                    flushLocalDraftIfDirty(for: deckPhoto, stage: .pause, markSavedIndicator: false)
                 } else if !isCurrentlyAnsweringBlindBox {
                     actions.saveDraft(for: ownWritingTargetID)
                 }
@@ -1776,6 +1781,7 @@ struct WritingPage: View {
             set: { (newText: String) in
                 guard newText != localDraftText else { return }
                 localDraftText = newText
+                localSittingPhotoID = deckPhoto.id
                 draftHasUnsavedEdits = true
                 localDeck?.typingContinued(for: deckPhoto)
                 scheduleLocalAutosave(for: deckPhoto)
@@ -2585,7 +2591,8 @@ struct WritingPage: View {
         actions.finishVoiceRecordingIfActive()
         actions.stopVoicePlayback()
         if isLocalOnlyPhoto, let previousDeckPhoto = activeDeckPhoto {
-            flushLocalDraftIfDirty(for: previousDeckPhoto, markSavedIndicator: false)
+            flushLocalDraftIfDirty(for: previousDeckPhoto, stage: .finished, markSavedIndicator: false)
+            localSittingPhotoID = nil
         } else {
             let previousWritingTargetID: String = ownWritingTargetID
             actions.leaveWriting(for: previousWritingTargetID)
@@ -2679,18 +2686,29 @@ struct WritingPage: View {
         localAutosaveTask = Task { @MainActor in
             try? await Task.sleep(for: PhoneActions.defaultAutosaveDelay)
             guard !Task.isCancelled, activePhotoID == photoID, let currentDeckPhoto = activeDeckPhoto else { return }
-            flushLocalDraftIfDirty(for: currentDeckPhoto, markSavedIndicator: true)
+            flushLocalDraftIfDirty(for: currentDeckPhoto, stage: .pause, markSavedIndicator: true)
         }
     }
 
     @discardableResult
-    private func flushLocalDraftIfDirty(for deckPhoto: RecentLocalPhoto, markSavedIndicator: Bool) -> Bool {
+    private func flushLocalDraftIfDirty(
+        for deckPhoto: RecentLocalPhoto,
+        stage: RecentDraftStage,
+        markSavedIndicator: Bool
+    ) -> Bool {
         localAutosaveTask?.cancel()
         localAutosaveTask = nil
         let trimmed: String = localDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let baselineTrimmed: String = localDraftBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard draftHasUnsavedEdits || trimmed != baselineTrimmed else { return false }
-        localDeck?.saveDraft(localDraftText, for: deckPhoto, actions: actions)
+        let mustFinish: Bool = stage == .finished && localDeck?.hasUnfinishedDraft(for: deckPhoto) == true
+        guard draftHasUnsavedEdits || trimmed != baselineTrimmed || mustFinish else { return false }
+        localDeck?.saveDraft(
+            localDraftText,
+            for: deckPhoto,
+            stage: stage,
+            openedWith: localUnsentWords?.previous ?? localDraftBaseline,
+            actions: actions
+        )
         if let localUnsentWords {
             daily?.quickSend?.discardUnsentWords(draftIDs: localUnsentWords.draftIDs)
             localDraftBaseline = localUnsentWords.previous
@@ -2743,8 +2761,9 @@ struct WritingPage: View {
             let trimmed: String = localDraftText.trimmingCharacters(in: .whitespacesAndNewlines)
             let baselineTrimmed: String = localDraftBaseline.trimmingCharacters(in: .whitespacesAndNewlines)
             let didCommitChangedText: Bool = trimmed != baselineTrimmed
-            _ = flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
+            _ = flushLocalDraftIfDirty(for: deckPhoto, stage: .finished, markSavedIndicator: false)
             localDraftBaseline = localDraftText
+            localSittingPhotoID = nil
             if !didCommitChangedText {
                 hasSavedDraftInSitting = false
             }
@@ -2813,10 +2832,15 @@ struct WritingPage: View {
     private func commitForBackground() {
         if isLocalOnlyPhoto, let deckPhoto = activeDeckPhoto {
             guard untouchedLocalUnsentWords == nil else { return }
-            _ = flushLocalDraftIfDirty(for: deckPhoto, markSavedIndicator: false)
+            // An empty box stays open, as in `PhoneActions.commitForBackground`.
+            guard !localDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                _ = flushLocalDraftIfDirty(for: deckPhoto, stage: .pause, markSavedIndicator: false)
+                return
+            }
+            _ = flushLocalDraftIfDirty(for: deckPhoto, stage: .finished, markSavedIndicator: false)
             localDraftBaseline = localDraftText
-            let hasOwnNow: Bool = !localDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            if mode == .typing && hasOwnNow {
+            localSittingPhotoID = nil
+            if mode == .typing {
                 isEditorFocused = false
                 mode = .reading
             }
@@ -3267,8 +3291,11 @@ struct WritingPage: View {
                 // A pause in typing already saved the words with the photo.
                 // Take them out again, as `discardWritingForDailyQuickSend`
                 // does: that draft becomes a memory once the photo is imported.
-                if hasSavedDraftInSitting, let deckPhoto = activeDeckPhoto {
-                    localDeck?.saveDraft(ownTextBefore, for: deckPhoto, actions: actions)
+                if let localDeck, let deckPhoto = activeDeckPhoto,
+                   hasSavedDraftInSitting || localDeck.hasUnfinishedDraft(for: deckPhoto) {
+                    localDeck.saveDraft(
+                        ownTextBefore, for: deckPhoto, stage: .takenBack, openedWith: ownTextBefore, actions: actions
+                    )
                 }
                 if let localDeck {
                     router.retainRecentLocalDeckForUndo(localDeck, draftID: item.id)

@@ -43,6 +43,11 @@ final class PhoneRecentPhotoDeck {
     /// Per-photo serialized async cloud-ID lookup tasks (used only when
     /// `photosController.cachedCloudIdentifier` is not yet populated).
     private var pendingCloudLookupTasks: [String: Task<Void, Never>] = [:]
+    /// Cloud identifiers found by those lookups. A box asks once, so leaving it
+    /// or taking its words back does not wait for the system again.
+    private var foundCloudIDByPhotoID: [String: String] = [:]
+    /// Photos whose words a pause saved and whose box has not been left since.
+    private var unfinishedPhotoIDs: Set<String> = []
 
     init(
         photos: [RecentLocalPhoto],
@@ -106,10 +111,15 @@ final class PhoneRecentPhotoDeck {
             }
         }
         let localID: String = photo.localAssetID ?? photo.id
-        let cachedCloudID: String? = photosController.cachedCloudIdentifier(forLocalIdentifier: localID)
+        let cachedCloudID: String? = cloudIdentifier(for: photo)
         let syncedDraft: String = actions.recentLocalPhotoDraft(forCloudIdentifier: cachedCloudID)
         if !syncedDraft.isEmpty {
             return syncedDraft
+        }
+        // In the library, though the page does not show it as a library photo.
+        let libraryWords: String = actions.recentLibraryWords(localIdentifier: localID, cloudIdentifier: cachedCloudID)
+        if !libraryWords.isEmpty {
+            return libraryWords
         }
         return dayMemoryStore.localPhotoMemory(for: photo.id)
     }
@@ -120,7 +130,18 @@ final class PhoneRecentPhotoDeck {
     /// or backgrounding. When `cloudIdentifier` is not cached yet, cancels any
     /// prior lookup for `photo.id` and re-reads the latest text from
     /// `dayMemoryStore` upon completion so stale drafts can never overwrite newer edits.
-    func saveDraft(_ text: String, for photo: RecentLocalPhoto, actions: PhoneActions? = nil) {
+    func saveDraft(
+        _ text: String,
+        for photo: RecentLocalPhoto,
+        stage: RecentDraftStage = .finished,
+        openedWith: String = "",
+        actions: PhoneActions? = nil
+    ) {
+        if stage == .pause {
+            unfinishedPhotoIDs.insert(photo.id)
+        } else {
+            unfinishedPhotoIDs.remove(photo.id)
+        }
         if let customPersistHandler {
             customPersistHandler(text, photo)
             return
@@ -132,11 +153,13 @@ final class PhoneRecentPhotoDeck {
 
         guard let resolvedActions else { return }
         let localID: String = photo.localAssetID ?? photo.id
-        if let cachedCloudID = photosController.cachedCloudIdentifier(forLocalIdentifier: localID) {
+        if let cachedCloudID = cloudIdentifier(for: photo) {
             let outcome: RecentDraftSaveOutcome = resolvedActions.saveRecentLocalPhotoDraft(
                 text,
                 localIdentifier: localID,
-                cloudIdentifier: cachedCloudID
+                cloudIdentifier: cachedCloudID,
+                stage: stage,
+                openedWith: openedWith
             )
             handleSaveOutcome(outcome, for: photo)
             return
@@ -147,11 +170,14 @@ final class PhoneRecentPhotoDeck {
             guard let self else { return }
             let cloudID: String? = await self.photosController.cloudIdentifier(forLocalIdentifier: localID)
             guard !Task.isCancelled else { return }
+            if let cloudID, !cloudID.isEmpty { self.foundCloudIDByPhotoID[photoID] = cloudID }
             let latestText: String = self.dayMemoryStore.localPhotoMemory(for: photoID)
             let outcome: RecentDraftSaveOutcome = resolvedActions.saveRecentLocalPhotoDraft(
                 latestText,
                 localIdentifier: localID,
-                cloudIdentifier: cloudID
+                cloudIdentifier: cloudID,
+                stage: stage,
+                openedWith: openedWith
             )
             self.handleSaveOutcome(outcome, for: photo)
             self.pendingCloudLookupTasks.removeValue(forKey: photoID)
@@ -167,15 +193,26 @@ final class PhoneRecentPhotoDeck {
         pendingCloudLookupTasks.removeValue(forKey: photo.id)?.cancel()
     }
 
+    /// Leaving the box must save again, even if the text is back to what it was.
+    func hasUnfinishedDraft(for photo: RecentLocalPhoto) -> Bool {
+        unfinishedPhotoIDs.contains(photo.id)
+    }
+
     private func handleSaveOutcome(_ outcome: RecentDraftSaveOutcome, for photo: RecentLocalPhoto) {
-        if case .attachedToMediaItem(let mediaID) = outcome {
+        switch outcome {
+        case .attachedToMediaItem(let mediaID):
             attachedLibraryIDByPhotoID[photo.id] = mediaID
             dayMemoryStore.saveLocalPhotoMemory("", for: photo.id)
+        case .draftedInLibrary:
+            dayMemoryStore.saveLocalPhotoMemory("", for: photo.id)
+        case .savedSyncedDraft, .savedLocalOnly, .cleared:
+            break
         }
     }
 
     func cloudIdentifier(for photo: RecentLocalPhoto) -> String? {
         photosController.cachedCloudIdentifier(forLocalIdentifier: photo.localAssetID ?? photo.id)
+            ?? foundCloudIDByPhotoID[photo.id]
     }
 
     func waitForPendingLookups() async {
