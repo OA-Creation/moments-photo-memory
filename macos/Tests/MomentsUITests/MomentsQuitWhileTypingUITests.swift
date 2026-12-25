@@ -103,6 +103,18 @@ final class MomentsQuitWhileTypingUITests: XCTestCase {
         XCTAssertEqual(kept.value as? String, "Synthetic half a com", "The comment's last words were lost on quitting")
         kept.typeKey(.return, modifierFlags: [])
         XCTAssertTrue(first("library.comment.reply.").waitForExistence(timeout: timeout), "Return did not send the comment")
+        // A second one right after it: the field takes words again.
+        let again = first("library.comment.new.")
+        XCTAssertTrue(again.waitForExistence(timeout: timeout), "The field did not close after sending")
+        again.click()
+        let second = first("library.comment.field.")
+        XCTAssertTrue(second.waitForExistence(timeout: timeout), "Write back opened no field after sending")
+        second.click()
+        second.typeText("Synthetic second comment")
+        XCTAssertEqual(second.value as? String, "Synthetic second comment", "The field takes no second comment")
+        second.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(second.waitForNonExistence(timeout: timeout), "The field did not close after the second comment")
+        XCTAssertTrue(text("Synthetic second comment").waitForExistence(timeout: timeout), "The second comment was not sent")
         quit()
 
         try launch()
