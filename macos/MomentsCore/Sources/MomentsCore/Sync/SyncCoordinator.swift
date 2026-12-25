@@ -1008,6 +1008,7 @@ public final class SyncCoordinator {
             } else {
                 state.setBase(copy.record, recordName: copy.recordName, systemFields: copy.systemFields, recordChangeTag: copy.changeTag)
                 sharedKeys?.insert(key)
+                ownGone.remove(key)
             }
             landings.insert(key)
         }
@@ -1037,9 +1038,23 @@ public final class SyncCoordinator {
         })
     }
 
-    /// What ``staysFromBeforeTaking(_:)`` alone would bring into the zone: a
-    /// tag or chapter, or a note made from one on the photo, with what was
-    /// kept of it earlier.
+    /// The photo a row is on; for a note about a place or a day (and what was
+    /// kept of it earlier) the one whose note it was made from.
+    private func photoWrittenOn(_ row: SyncRecord) -> SyncRecordKey? {
+        if let photo = photoKey(of: row) { return photo }
+        switch row.type {
+        case .placeNote, .collectionMemory:
+            return ref(row, "sourceNoteID").flatMap { local.record(for: SyncRecordKey(.photoNote, $0)) }.flatMap { photoKey(of: $0) }
+        case .memoryRevision:
+            let notes = anchorKeys(of: row).filter { $0.type == .placeNote || $0.type == .collectionMemory }
+            return notes.lazy.compactMap { self.local.record(for: $0) }.first.flatMap { photoWrittenOn($0) }
+        default:
+            return nil
+        }
+    }
+
+    /// Tags and chapters that only what ``staysFromBeforeTaking(_:)`` holds
+    /// would bring into the zone.
     private var restsOnPrivate = Set<SyncRecordKey>()
 
     private func holdWhatRestsOnPrivate(_ keys: Set<SyncRecordKey>) {
@@ -1058,19 +1073,9 @@ public final class SyncCoordinator {
             held.insert(key)
             if let target = local.record(for: key).flatMap(pointsAt), !state.hasBase(for: target) { resting.insert(target) }
         }
-        guard !held.isEmpty else { return }
-        if !resting.isEmpty {
-            for key in keys where (key.type == .mediaTag || key.type == .userGroupItem) && !held.contains(key) {
-                if let target = local.record(for: key).flatMap(pointsAt) { resting.remove(target) }
-            }
-        }
-        let new = keys.filter { !held.contains($0) && !state.hasBase(for: $0) }
-        for key in new where key.type == .placeNote || key.type == .collectionMemory {
-            guard let source = local.record(for: key).flatMap({ ref($0, "sourceNoteID") }), held.contains(SyncRecordKey(.photoNote, source)) else { continue }
-            resting.insert(key)
-        }
-        for key in new where key.type == .memoryRevision {
-            if let row = local.record(for: key), !resting.isDisjoint(with: anchorKeys(of: row)) { resting.insert(key) }
+        guard !resting.isEmpty else { return }
+        for key in keys where (key.type == .mediaTag || key.type == .userGroupItem) && !held.contains(key) {
+            if let target = local.record(for: key).flatMap(pointsAt) { resting.remove(target) }
         }
         restsOnPrivate = resting
     }
@@ -1079,7 +1084,7 @@ public final class SyncCoordinator {
     private func ownWritingInZone(on photos: Set<SyncRecordKey>) -> [SyncRecordKey: Set<SyncRecordKey>] {
         var found: [SyncRecordKey: Set<SyncRecordKey>] = [:]
         for key in state.allBaseKeys() where key.type != .mediaItem {
-            guard let base = state.base(for: key), accounts.canEdit(base), let photo = photoKey(of: base), photos.contains(photo) else { continue }
+            guard let base = state.base(for: key), accounts.canEdit(base), let photo = photoWrittenOn(base), photos.contains(photo) else { continue }
             found[photo, default: []].insert(key)
         }
         return found
@@ -1092,7 +1097,7 @@ public final class SyncCoordinator {
     private func staysFromBeforeTaking(_ key: SyncRecordKey) -> Bool {
         guard space == .shared, !takenCopies.isEmpty, key.type != .mediaItem, key.type != .previewAsset, !state.hasBase(for: key) else { return false }
         if restsOnPrivate.contains(key) { return true }
-        guard let row = local.record(for: key), let photo = photoKey(of: row),
+        guard let row = local.record(for: key), let photo = photoWrittenOn(row),
               takenCopies.contains(photo), let copy = theirCopies[photo], let takenAt = copy.takenAt, !copy.shared.contains(key),
               accounts.role(of: local.record(for: photo)?.fields["ownerAccountID"]?.stringValue) != .me || local.record(for: photo) == nil
         else { return false }
@@ -3987,6 +3992,8 @@ public final class SyncCoordinator {
     private func noteOwnCopyLeft(_ key: SyncRecordKey) {
         if let change = pending.pending(key), change.operation == .delete { didDelete(change) }
         state.removeBase(key)
+        // The zone has the photo, as theirs.
+        ownGone.remove(key)
     }
 
     /// On the phone: this person's own photo is here in a trip that is not
@@ -4095,7 +4102,7 @@ public final class SyncCoordinator {
         droppedDuringFetch.remove(key)
         unreadPhotos.remove(key)
         // Shared itself, so it may go out again; it says nothing about others.
-        if !takenCopies.isEmpty, key.type != .mediaItem, accounts.canEdit(server), let photo = photoKey(of: server), takenCopies.contains(photo),
+        if !takenCopies.isEmpty, key.type != .mediaItem, accounts.canEdit(server), let photo = photoWrittenOn(server), takenCopies.contains(photo),
            var copy = theirCopies[photo], copy.shared.insert(key).inserted {
             setTheirCopy(copy, for: photo)
         }

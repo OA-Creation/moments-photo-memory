@@ -515,6 +515,74 @@ final class ReshareOwnWordsTests: XCTestCase {
         }
     }
 
+    private func note(_ type: SyncRecordType, _ id: String, from source: String? = nil) -> SyncRecord {
+        var record = SyncRecord(type: type, id: id)
+        record["text"] = .string("private")
+        record["authorAccountID"] = .string(SyncAccountMap.localAlias)
+        record["createdAt"] = .date(F.at(20))
+        record["updatedAt"] = .date(F.at(20))
+        if type == .photoNote {
+            record["mediaID"] = .reference("f")
+        } else {
+            record["scopeRaw"] = .string("day")
+            record["scopeKey"] = .string("2023-11-14")
+        }
+        if let source { record["sourceNoteID"] = .reference(source) }
+        return record
+    }
+
+    /// A note about a day or a place can be made from one on the photo.
+    func testNotesMadeFromOneOnThePrivatePhotoStay() throws {
+        for order in Order.all {
+            let (mine, partner) = try sameFile(order)
+            let rows = [note(.photoNote, "n"), note(.collectionMemory, "day", from: "n"), note(.collectionMemory, "plain")]
+            for row in rows { mine[1].local.write(row) }
+            mine[0].trash("f")
+            mine[0].purge("f")
+            settle([mine[0]], ownFirst: order.ownFirst)
+            settle([mine[1], partner], ownFirst: order.ownFirst)
+            XCTAssertTrue(mine[1].hasTheirPhoto, "\(order)")
+            XCTAssertTrue(sharedZone.records(of: .photoNote).isEmpty, "\(order)")
+            // The one about the day itself goes with any photo of that day.
+            XCTAssertEqual(sharedZone.records(of: .collectionMemory).map(\.id), ["plain"], "\(order)")
+            XCTAssertNotNil(mine[1].local.record(for: SyncRecordKey(.collectionMemory, "day")), "\(order)")
+        }
+    }
+
+    /// Taken out of the share, shared again with theirs, and taken back by
+    /// them, while this device stays open: it must not take the words out.
+    func testMyWordsStayEverywhereWhenThePhotoWasMineInTheShareBefore() throws {
+        for order in Order.all {
+            let (mine, partner) = try world(invited: order.invited, phone: order.phone), all = mine + [partner]
+            mine[0].local.write(F.media("f", trip: "t1"))
+            mine[0].local.write(F.memory("mine", media: "f", text: "my words"))
+            settle(all, ownFirst: order.ownFirst)
+            var moved = F.media("f", trip: "private")
+            moved["updatedAt"] = .date(F.at(50))
+            mine[0].local.write(moved)
+            settle([mine[0], partner], ownFirst: order.ownFirst)
+            partner.local.write(F.media("f", trip: "t0"))
+            settle([partner], ownFirst: order.ownFirst)
+            mine[1].fetchOwn()
+            mine[1].pass()
+            mine[1].fetchShared()
+            settle(all, ownFirst: order.ownFirst)
+            XCTAssertTrue(mine[1].hasOwnPhoto, "\(order)")
+            moved = F.media("f", trip: "t0")
+            moved["updatedAt"] = .date(F.at(70))
+            mine[0].local.write(moved)
+            settle(all, ownFirst: order.ownFirst)
+            for app in mine { XCTAssertTrue(app.hasTheirPhoto, "\(order)") }
+            partner.trash("f")
+            partner.purge("f")
+            settle(all, ownFirst: order.ownFirst)
+            for app in mine {
+                XCTAssertNil(app.photoOwner, "\(order)")
+                XCTAssertEqual(app.text("mine"), "my words", "\(order)")
+            }
+        }
+    }
+
     func testMyWordsOnTheirPhotoAreBackWhenTheChapterIsSharedAgain() throws {
         for ownFirst in [true, false] {
             for quick in [true, false] {
