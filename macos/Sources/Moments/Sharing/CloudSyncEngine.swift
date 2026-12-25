@@ -338,6 +338,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         belongs = custom
                     } else {
                         belongs = { [weak store] record in
+                            // Whose chapter it is about is not known yet: all of it waits.
+                            guard link.knowsOthersTrips else { return false }
                             if record.type == .trip, link.isOthersTrip(record.id) { return false }
                             let ownScope = OwnZoneScope(
                                 accounts: accounts,
@@ -1757,6 +1759,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         guard !forgotten, !phoneSlots.isEmpty else { return }
         refreshKnownGuests()
+        // The own zone's rule lets nothing new in meanwhile; look again then.
+        for slot in phoneSlots where slot.kind == .own && !slot.guestLink.knowsOthersTrips { slot.didPhoneLaunchCatchUp = false }
         do {
             var allSaved = saved
             var allDeleted = deleted

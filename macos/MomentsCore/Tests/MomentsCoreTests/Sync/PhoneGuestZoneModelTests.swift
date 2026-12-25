@@ -65,6 +65,7 @@ final class PhoneGuestZoneModelTests: XCTestCase {
 
         func pass(at now: Date) {
             driver.fetch()
+            coordinator.settleDroppedAfterFetch { _ in false }
             if driver.server.isReachable { coordinator.zoneIsComplete = true }
             guard coordinator.zoneIsComplete else { return }
             let all = library.records.values.sorted { $0.key < $1.key }

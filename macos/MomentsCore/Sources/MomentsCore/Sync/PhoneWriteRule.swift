@@ -895,6 +895,7 @@ public final class PhoneSyncWriter {
         guard case .shared = rule.zone, rule.libraryWritePolicy.isEnabled, rule.libraryWritePolicy.isOwner,
               coordinator.database == .privateDatabase, coordinator.space == .shared else { return [] }
         let targetTrips = tripIDs.intersection(rule.libraryWritePolicy.ownerSharedTripIDs)
+        if keepingNewer, targetTrips.isEmpty { coordinator.releaseHolds(outside: []) }
         guard !targetTrips.isEmpty else { return [] }
         let restoring = !removedTrips.isDisjoint(with: targetTrips)
         if ownerRemovalScope == nil { removedTrips.subtract(targetTrips) }
@@ -906,9 +907,9 @@ public final class PhoneSyncWriter {
         let byKey = Dictionary(eligible.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         let subgraph = SharingScopeResolver.includedKeys(scope: .selectedTrips(targetTrips), records: eligible, sharedDailyMomentIDs: [], coupleRitualsEnabled: rule.coupleRitualsEnabled, voiceMemoriesEnabled: rule.voiceMemoriesEnabled)
             .filter { $0.type != .milestoneDate && $0.type != .wishlistPlace && !($0.type == .timeCapsule && byKey[$0]?.fields["mediaID"] == nil) }
-        if keepingNewer, !coordinator.heldBackKeys.isEmpty {
-            coordinator.releaseHolds(outside: coordinator.heldBackKeys.subtracting(subgraph))
-        }
+        // What another device took out stays out until the ledger here says so
+        // too, as on the Mac: this pass may still go by an older one.
+        if keepingNewer { coordinator.releaseHolds(outside: subgraph) }
         var queued = Set<SyncRecordKey>()
         inPass(allowedLibraryKeys: subgraph) {
             for key in subgraph.sorted(by: PhoneWriteRule.wordsFirst) {
@@ -1123,7 +1124,16 @@ public final class PhoneSyncWriter {
         removalEpoch = scope.epoch
         removedTrips = ids
         leftPhotos = photosThatLeft()
-        if evidence.epoch != removalEpoch { resetRemovalEvidence() }
+        // What hung off a photo that is gone from the zone already still has
+        // to go: only the link kept with the removal says so.
+        let unfinished: Set<SyncRecordKey> = coordinator.removalLinks.byTrip[Self.leftTripID] ?? []
+        if evidence.epoch != removalEpoch {
+            let before = evidence
+            resetRemovalEvidence()
+            evidence.removedPhotos = before.removedPhotos.filter { $0.value == Self.leftTripID }
+            evidence.cleanupIntents = before.cleanupIntents?.filter { unfinished.contains($0.key) }
+            evidence.uploads = before.uploads.filter { unfinished.contains($0.key) }
+        }
         if !evidence.removedPhotos.isEmpty {
             let retained = evidence.removedPhotos.filter { ids.contains($0.value) || (takesOutLeftPhotos && $0.value == Self.leftTripID) }
             if retained.count != evidence.removedPhotos.count {
@@ -1131,7 +1141,8 @@ public final class PhoneSyncWriter {
                 evidenceDirty = true
             }
         }
-        if ids.isEmpty, leftPhotos.isEmpty {
+        let isLeaving: Bool = !leftPhotos.isEmpty || !unfinished.isEmpty
+        if ids.isEmpty, !isLeaving {
             needsCompleteRead = false
             heldRemovalSaves.removeAll()
             if ownerRemovalScope != nil {
@@ -1140,7 +1151,7 @@ public final class PhoneSyncWriter {
             }
             return
         }
-        let leaving: Set<String> = leftPhotos.isEmpty ? ids : ids.union([Self.leftTripID])
+        let leaving: Set<String> = isLeaving ? ids.union([Self.leftTripID]) : ids
         _ = applyRemovals(leaving, remainingSharedTripIDs: rule.libraryWritePolicy.ownerSharedTripIDs, sharedDailyMomentIDs: [])
     }
 
@@ -1180,7 +1191,7 @@ public final class PhoneSyncWriter {
         // preview and place. A move into A must never upload to that trip.
         let server = Array(graph.values)
         let old = coordinator.removalLinks
-        var links = old.epoch == removalEpoch ? old.byTrip.filter { tripIDs.contains($0.key) } : [:]
+        var links = old.byTrip.filter { tripIDs.contains($0.key) && (old.epoch == removalEpoch || $0.key == Self.leftTripID) }
         // Turning a move into a zone-only delete replaces its pending save.
         // Preserve that move on subsequent passes while the server still
         // has the old parent and the owner still has the new one.
@@ -1217,7 +1228,8 @@ public final class PhoneSyncWriter {
         // Remember the version even when a newer one disqualifies it.
         // A second refresh while the old photo is still present must not
         // turn the replacement into a fresh deletion candidate.
-        var versions = old.epoch == removalEpoch ? old.dependencyVersions ?? [:] : [:]
+        var versions = old.dependencyVersions ?? [:]
+        if old.epoch != removalEpoch { versions = versions.filter { old.byTrip[Self.leftTripID]?.contains($0.key) == true } }
         var referenced = Set<SyncRecordKey>()
         func isProtected(_ r: SyncRecord) -> Bool {
             if r.type == .place || r.type == .tag || r.type == .userGroup {

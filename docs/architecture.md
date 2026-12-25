@@ -426,7 +426,8 @@ Change one only with the owner's answer.
   Stage 3 widens what it may add and change, never that last line.
   The iPhone app syncs through `PhoneSyncWriter` in push-only mode (`CloudSyncEngine` never calls `reconcile` or `saveZone`, hands local saves and hand deletions to `PhoneSyncWriter.saved`, runs `catchUp` after fetches and at launch, registers the device and stamps `fmt` via `SyncDeviceRegistry`, and `SyncCoordinator` enforces the phone guard).
 - **Zones of one more person.** Here the phone passes over the whole zone (`PhoneSyncWriter.settleWholeZone`), once the own zone and the guest zone were read to their end and it is known who else shares: what the zone may hold and lacks goes up, and what the person's ledger says is taken back leaves. A record missing on the phone is still never a deletion.
-  This person's own photo that was moved to a private chapter leaves a guest zone with what hangs off it, and one in Recently Deleted says so there, as from a Mac.
+  The owner's own photo that was moved to a private chapter leaves a guest zone with what hangs off it, and one in Recently Deleted says so there, as from a Mac.
+  The iPhone of a guest cannot do that for the photos they added: those stay until one of their Macs syncs.
   `moments-shared` works as above; on the iPhone it does not know guests yet (`GuestSharingFlag.unfinished`), so the flag stays off.
   The phone makes this person's own zone only after iCloud itself answered that there is none; the iPhone of someone invited does so only once they share with others themselves.
 
