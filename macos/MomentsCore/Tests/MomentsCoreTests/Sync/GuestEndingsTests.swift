@@ -34,7 +34,7 @@ final class GuestEndingsTests: XCTestCase {
 
     private func account(_ device: String = "mac") -> URL { folder.appendingPathComponent(device).appendingPathComponent(accountID) }
     private func ledger(_ id: String) throws -> GuestLedger { try XCTUnwrap(ledgers.rows[id] ?? nil) }
-    private func stopping() throws -> [String: Set<String>] { try GuestZoneIndex.load(accountFolder: account()).stopping }
+    private func endings() throws -> [String: GuestZoneIndex.Ending] { try GuestZoneIndex.load(accountFolder: account()).endings }
 
     private func invite(_ sharing: GuestInvitations, _ tripIDs: Set<String>, opened guest: String? = nil) async throws -> String {
         guard case .guest(let id) = try await sharing.makeLink(tripIDs: tripIDs).person else { throw PeopleSharingProblem.refused }
@@ -73,7 +73,7 @@ final class GuestEndingsTests: XCTestCase {
         XCTAssertNil(cloud.zones[id])
         XCTAssertNotNil(try ledger(id).closedAt)
         XCTAssertEqual(try ledger(id).everyoneEverIn, ["_guest"])
-        XCTAssertEqual(try stopping(), [:])
+        XCTAssertEqual(try endings(), [:])
         XCTAssertFalse(FileManager.default.fileExists(atPath: mine.path))
         XCTAssertEqual(try sharing.people().map(\.id), [.guest(other)])
 
@@ -93,10 +93,12 @@ final class GuestEndingsTests: XCTestCase {
                 (cloud.requests, cloud.failsFrom, cloud.problem, steps) = (0, request, problem, [])
                 await expect(problem) { try await sharing.stop(id: id) }
                 XCTAssertEqual(try ledger(id), before)
-                XCTAssertEqual(try stopping(), [:])
                 XCTAssertEqual(try sharing.people().map(\.state), [.joined])
-                XCTAssertEqual(steps, request == 1 ? [] : ["stop \(id)", "sync \(id)"], "It syncs on")
+                XCTAssertEqual(steps, ["stop \(id)", "sync \(id)"], "It syncs on")
                 cloud.failsFrom = nil
+                await launch().finishStopping()
+                XCTAssertNotNil(cloud.zones[id], "The person was told that it is still shared")
+                XCTAssertEqual(try endings(), [:])
                 try await sharing.stop(id: id)
             }
         }
@@ -115,6 +117,31 @@ final class GuestEndingsTests: XCTestCase {
         XCTAssertEqual(settled, true)
         XCTAssertNil(cloud.zones[id], "Never made again")
         XCTAssertEqual(try sharing.people(), [])
+    }
+
+    /// Once a zone is gone only this device knows who was in it.
+    func testALostAnswerForgetsNobody() async throws {
+        for (hasLedger, asksAgain) in [(false, false), (false, true), (true, false), (true, true)] {
+            let sharing = launch(), id: String
+            if hasLedger {
+                id = try await invite(sharing, ["kyoto"])
+                cloud.open(id, as: "_guest")
+            } else {
+                id = GuestZone.newID()
+                cloud.zones[id] = .init(share: GuestShare(
+                    participants: [Cloud.person("place", accepted: true)], joinedAccountIDs: ["_guest"]))
+                try await sharing.findZones(ownZoneWasRead: true)
+            }
+            (cloud.requests, cloud.failsFrom, cloud.answersLost) = (0, 2, true)
+            await expect(.offline) { try await sharing.stop(id: id) }
+            XCTAssertNil(cloud.zones[id])
+            (cloud.failsFrom, cloud.answersLost) = (nil, false)
+            if asksAgain { try await sharing.stop(id: id) } else { await launch().finishStopping() }
+            XCTAssertEqual(try ledger(id).everyoneEverIn, ["_guest"])
+            XCTAssertNotNil(try ledger(id).closedAt)
+            XCTAssertEqual(try endings(), [:])
+            XCTAssertEqual(try sharing.people(), [])
+        }
     }
 
     /// The app is ended while iCloud is asked: it is asked again, and until
@@ -146,7 +173,7 @@ final class GuestEndingsTests: XCTestCase {
         XCTAssertNil(cloud.zones[id])
         XCTAssertNotNil(try ledger(id).closedAt)
         XCTAssertEqual(try next.people(), [])
-        XCTAssertEqual(try stopping(), [:])
+        XCTAssertEqual(try endings(), [:])
         work.cancel()
     }
 
@@ -206,6 +233,7 @@ final class GuestEndingsTests: XCTestCase {
         try await sharing.stop(id: id)
         XCTAssertNil(cloud.zones[id])
         XCTAssertEqual(try sharing.people(), [SharedPerson(id: .guest(id), state: .closing, knowsTrips: false)])
+        try await sharing.stop(id: id)
         XCTAssertEqual(ledgers.rows[id], .some(nil))
         // Another device's copy, or an update, can be read.
         ledgers.rows[id] = GuestLedger()
@@ -246,7 +274,30 @@ final class GuestEndingsTests: XCTestCase {
         await expect(.changed) { try await sharing.withdraw(id: id) }
         XCTAssertNotNil(cloud.zones[id])
         XCTAssertEqual(try sharing.people().map(\.state), [.joined])
-        XCTAssertEqual(try stopping(), [:])
+        await sharing.finishStopping()
+        XCTAssertNotNil(cloud.zones[id])
+        XCTAssertEqual(try endings(), [:])
+    }
+
+    /// The app ended before the link was taken back, and it was opened then.
+    func testWhoJoinedBeforeTheNextStartStays() async throws {
+        let sharing = launch()
+        let id = try await invite(sharing, ["kyoto"])
+        cloud.requests = 0
+        cloud.during = { [unowned self] number in if number == 2 { accountID = "_someone" } }
+        cloud.failsFrom = 2
+        await expect(.changed) { try await sharing.withdraw(id: id) }
+        (cloud.during, cloud.failsFrom, accountID, steps) = (nil, nil, "_owner", [])
+        XCTAssertEqual(try sharing.people().map(\.state), [.closing])
+        cloud.open(id, as: "_guest")
+        let next = launch()
+        await next.finishStopping()
+        XCTAssertNotNil(cloud.zones[id])
+        XCTAssertEqual(try ledger(id).guestAccountID, "_guest")
+        XCTAssertEqual(try next.people().map(\.state), [.joined])
+        XCTAssertEqual(steps.first, "sync \(id)")
+        await next.finishStopping()
+        XCTAssertEqual(try endings(), [:])
     }
 
     /// A sync asks about the zone just then: the button waits for it.

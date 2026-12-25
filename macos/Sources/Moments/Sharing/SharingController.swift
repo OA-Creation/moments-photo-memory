@@ -3437,6 +3437,8 @@ final class SharingController {
 
     /// This zone alone; its folder keeps the queue and how far it got.
     private func unregisterGuestZone(_ id: String) async {
+        // One that is running may still add this zone from its older list.
+        await guestMatch?.value
         guard let engine = privateEngine else { return }
         do { try await engine.unregisterGuestSlot(zoneID: LiveGuestZoneCloud.zoneID(id)) } catch {
             MomentsLog.error(.sharing, "guest-slot-not-unregistered", error: error)

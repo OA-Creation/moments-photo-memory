@@ -16,45 +16,74 @@ extension GuestInvitations {
         try await turn(id, in: account)
         defer { busy.remove(id) }
         guard try isThere(id, in: account) else { throw PeopleSharingProblem.changed }
-        do {
-            let share = try await wait(account) { try await account.cloud.share(id: id) }
-            // It may have ended elsewhere while iCloud was asked.
-            guard try isThere(id, in: account) else { throw PeopleSharingProblem.changed }
-            let joined: Set<String> = share?.joinedAccountIDs ?? []
-            let isUsed: Bool = !joined.isEmpty || share?.participants.contains { !$0.isOwner && $0.hasAccepted } == true
-            if withdrawing, isUsed {
-                showJoined(id, joined.first)
-                _ = try? await readSeat(id, in: account)
-                throw PeopleSharingProblem.changed
+        // On disk first, so that a restart goes on. What an earlier try saw stays.
+        try kept {
+            try note(id, in: account) { (ending: inout GuestZoneIndex.Ending?) in
+                ending = .init(accountIDs: ending?.accountIDs ?? [], isWithdrawal: withdrawing)
             }
-            // On disk first, so that a restart asks for the deletion again.
-            try kept { try note(stopping: joined, id, in: account) }
-            await account.stopSyncing(id)
-            // With another account now, this one's next start goes on.
+        }
+        await account.stopSyncing(id)
+        // With another account now, this one's next start goes on.
+        try check(account)
+        do { try await finish(id, in: account) } catch {
             try check(account)
-            do { try await wait(account) { try await account.cloud.deleteZone(id: id) } } catch {
-                try check(account)
-                // Still shared, as before. If the zone is gone all the same,
-                // the engine finds out (``zoneEnded(id:)``).
-                try kept { try note(stopping: nil, id, in: account) }
-                if try kept({ try account.ledgers.all() }).keys.contains(id) { await account.register(id) }
-                throw error
-            }
-            close(id, in: account)
-        } catch { throw Self.problem(error) }
+            // Still shared as before, for all that is known.
+            try? await syncOn(id, in: account)
+            throw Self.problem(error)
+        }
+    }
+
+    /// Asks iCloud to delete a zone that is noted, and nobody syncs any more.
+    /// Who is in it is read just before, as the link worked until now. Throws
+    /// with the note as it has to stay.
+    private func finish(_ id: String, in account: Account) async throws {
+        let share: GuestShare? = try await wait(account) { try await account.cloud.share(id: id) }
+        let joined: Set<String> = share?.joinedAccountIDs ?? []
+        let isUsed: Bool = !joined.isEmpty || share?.participants.contains { !$0.isOwner && $0.hasAccepted } == true
+        let isWithdrawal: Bool = try GuestZoneIndex.load(accountFolder: account.folder).endings[id]?.isWithdrawal == true
+        if isWithdrawal, isUsed {
+            showJoined(id, joined.first)
+            throw PeopleSharingProblem.changed
+        }
+        try kept { try note(id, in: account) { $0?.accountIDs.formUnion(joined) } }
+        try await wait(account) { try await account.cloud.deleteZone(id: id) }
+        close(id, in: account)
+    }
+
+    /// It was not ended. Perhaps the zone is gone all the same and the answer
+    /// was lost: that is looked up in ``finishStopping()``.
+    private func syncOn(_ id: String, in account: Account) async throws {
+        try note(id, in: account) { $0?.isUnanswered = true }
+        guard try account.ledgers.all().keys.contains(id) else { return }
+        await account.register(id)
+        try check(account)
+        try await readSeat(id, in: account)
     }
 
     /// After a start and after each sync: what was being stopped when the app
-    /// ended, or could not be noted then.
+    /// ended, could not be noted then, or got no answer.
     public func finishStopping() async {
         guard let account = account(), let index = try? GuestZoneIndex.load(accountFolder: account.folder) else { return }
-        for id in index.stopping.keys.sorted() where busy.insert(id).inserted {
+        for id in index.endings.keys.sorted() where busy.insert(id).inserted {
             defer { busy.remove(id) }
-            // Another step may have finished it meanwhile.
-            guard (try? GuestZoneIndex.load(accountFolder: account.folder))?.stopping[id] != nil else { continue }
             do {
-                try await wait(account) { try await account.cloud.deleteZone(id: id) }
-                close(id, in: account)
+                // Another step may have finished it meanwhile.
+                guard let ending = try GuestZoneIndex.load(accountFolder: account.folder).endings[id] else { continue }
+                if ending.isUnanswered {
+                    if try await wait(account, for: { try await account.cloud.share(id: id) }) == nil {
+                        // Also when only the share is gone.
+                        try await wait(account) { try await account.cloud.deleteZone(id: id) }
+                        close(id, in: account)
+                    } else {
+                        try note(id, in: account) { $0 = nil }
+                    }
+                    continue
+                }
+                do { try await finish(id, in: account) } catch PeopleSharingProblem.changed {
+                    // Somebody joined after all, and stays.
+                    try check(account)
+                    try await syncOn(id, in: account)
+                }
             } catch {
                 if (try? check(account)) == nil { return }
             }
@@ -66,7 +95,7 @@ extension GuestInvitations {
     /// one whose ledger can't be read still holds `moments-shared` back.
     private func close(_ id: String, in account: Account) {
         do {
-            let joined: Set<String> = try GuestZoneIndex.load(accountFolder: account.folder).stopping[id] ?? []
+            let joined: Set<String> = try GuestZoneIndex.load(accountFolder: account.folder).endings[id]?.accountIDs ?? []
             let row: GuestLedger?? = try account.ledgers.all()[id]
             // Nil inside: there is one, and it can't be read.
             guard var ledger = row ?? (row == nil ? GuestLedger(ownerAccountID: account.accountID) : nil) else { return }
@@ -74,7 +103,7 @@ extension GuestInvitations {
             ledger.close(at: now())
             try account.ledgers.save(ledger, id: id)
             account.ledgerChanged(id)
-            try note(stopping: nil, id, in: account)
+            try note(id, in: account) { $0 = nil }
             let folder: URL = GuestZone.engineFolder(accountFolder: account.folder, id: id, owned: true)
             try? FileManager.default.removeItem(at: folder.deletingLastPathComponent())
         } catch {}
@@ -87,11 +116,11 @@ extension GuestInvitations {
     func guests(in account: Account) throws -> [SharedPerson] {
         let rows: [String: GuestLedger?] = try account.ledgers.all()
         let open: [String: GuestLedger?] = try Self.openZones(in: account)
-        let stopping: [String: Set<String>] = (try? GuestZoneIndex.load(accountFolder: account.folder).stopping) ?? [:]
+        let stopping: Set<String> = (try? GuestZoneIndex.load(accountFolder: account.folder).stopping) ?? []
         return rows.compactMap { (id: String, ledger: GuestLedger?) -> SharedPerson? in
             guard ledger?.ownerAccountID ?? account.accountID == account.accountID else { return nil }
             let state: SharedPerson.State
-            if stopping[id] != nil {
+            if stopping.contains(id) {
                 state = .closing
             } else {
                 guard open.keys.contains(id) else { return nil }
@@ -133,9 +162,11 @@ extension GuestInvitations {
         unexplained?.people[index].accountID = guest
     }
 
-    private func note(stopping joined: Set<String>?, _ id: String, in account: Account) throws {
+    private func note(
+        _ id: String, in account: Account, _ change: (inout GuestZoneIndex.Ending?) -> Void
+    ) throws {
         var index = try GuestZoneIndex.load(accountFolder: account.folder)
-        index.stopping[id] = joined
+        change(&index.endings[id])
         try index.save(accountFolder: account.folder)
     }
 }

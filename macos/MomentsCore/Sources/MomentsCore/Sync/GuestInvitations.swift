@@ -9,9 +9,24 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
     /// Zones this device began to make and whose link may never have gone
     /// out: to finish or to clear away after a restart.
     public var begun: Set<String> = []
-    /// Zones this person asked to end, with who was in each: until iCloud has
-    /// deleted one and its ledger is closed, that is asked for again.
-    public var stopping: [String: Set<String>] = [:]
+    /// Zones this person asked to end. One stays here until its ledger is
+    /// closed, or until iCloud shows that it is still there after all.
+    public var endings: [String: Ending] = [:]
+
+    public struct Ending: Codable, Equatable, Sendable {
+        /// Everyone seen in the zone. Once it is gone nothing else says so,
+        /// so this only grows.
+        public var accountIDs: Set<String> = []
+        /// Only a link is taken back: not when somebody used it meanwhile.
+        public var isWithdrawal: Bool
+        /// iCloud was asked and gave no answer, and the person was told: it is
+        /// shared as before, unless the zone is found gone.
+        public var isUnanswered = false
+    }
+
+    /// What is being stopped now: nothing is sent there.
+    public var stopping: Set<String> { Set(endings.filter { !$0.value.isUnanswered }.keys) }
+
     /// The zones this person is or was a guest in, by zone ID. One that ended
     /// stays: whose guest they ever were is never forgotten (``KnownGuests``).
     public var hosts: [String: Host] = [:]
@@ -39,7 +54,7 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         begun = try values.decodeIfPresent(Set<String>.self, forKey: .begun) ?? []
-        stopping = try values.decodeIfPresent([String: Set<String>].self, forKey: .stopping) ?? [:]
+        endings = try values.decodeIfPresent([String: Ending].self, forKey: .endings) ?? [:]
         hosts = try values.decodeIfPresent([String: Host].self, forKey: .hosts) ?? [:]
     }
 
@@ -47,7 +62,7 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
     /// more whose they are. Not saved: found anew each time.
     public private(set) var nameless: Set<String> = []
 
-    private enum CodingKeys: String, CodingKey { case begun, stopping, hosts }
+    private enum CodingKeys: String, CodingKey { case begun, endings, hosts }
 
     /// Everyone whose guest this person is or ever was.
     public var everyHost: Set<String> {
@@ -233,7 +248,7 @@ public final class GuestInvitations {
     /// this device and not being stopped. Not knowing which are hides nobody.
     public static func openZones(in account: Account) throws -> [String: GuestLedger?] {
         let index: GuestZoneIndex? = try? GuestZoneIndex.load(accountFolder: account.folder)
-        let begun: Set<String> = (index?.begun ?? []).union((index?.stopping ?? [:]).keys)
+        let begun: Set<String> = (index?.begun ?? []).union(index?.stopping ?? [])
         return try account.ledgers.all().filter { (entry: (key: String, value: GuestLedger?)) -> Bool in
             let owner: String = entry.value?.ownerAccountID ?? account.accountID
             return !begun.contains(entry.key) && entry.value?.closedAt == nil && owner == account.accountID
@@ -262,11 +277,11 @@ public final class GuestInvitations {
         }
         var others: [SharedPerson] = []
         if let unexplained, unexplained.accountID == account.accountID {
-            let stopping: [String: Set<String>] = index?.stopping ?? [:]
+            let stopping: Set<String> = index?.stopping ?? []
             let known: Set<SharedPerson.ID> = Set(try account.ledgers.all().keys.map { (id: String) -> SharedPerson.ID in .guest(id) })
             others = unexplained.people.filter { (person: SharedPerson) -> Bool in !known.contains(person.id) }
                 .map { (person: SharedPerson) -> SharedPerson in
-                    guard case .guest(let id) = person.id, stopping[id] != nil else { return person }
+                    guard case .guest(let id) = person.id, stopping.contains(id) else { return person }
                     var person = person
                     person.state = .closing
                     return person
@@ -418,7 +433,7 @@ public final class GuestInvitations {
         let ledgers = try kept { try account.ledgers.all() }
         guard case .some(.some(let ledger)) = ledgers[id], ledger.closedAt == nil,
               ledger.ownerAccountID ?? account.accountID == account.accountID,
-              try kept({ try GuestZoneIndex.load(accountFolder: account.folder) }).stopping[id] == nil
+              try !kept({ try GuestZoneIndex.load(accountFolder: account.folder) }).stopping.contains(id)
         else { throw PeopleSharingProblem.changed }
         return ledger
     }
