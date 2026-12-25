@@ -509,6 +509,13 @@ public enum WritingComposerMetrics {
     public static let maximumLineLimit: Int = 9
     /// SwiftUI vertical `TextField` line limit range (`1...9`).
     public static let lineLimitRange: ClosedRange<Int> = initialLineLimit...maximumLineLimit
+
+    /// Whether an edit happened at the end of the words. An input method may
+    /// replace the last letters there, so the last character counts too.
+    public static func changedAtTheEnd(from old: String, to new: String) -> Bool {
+        new.hasPrefix(old) || old.hasPrefix(new) || old.last != new.last
+    }
+
     /// Fallback natural aspect ratio (`width / height`) used when a photo's
     /// dimensions are not yet known.
     public static let fallbackAspectRatio: Double = 4.0 / 3.0

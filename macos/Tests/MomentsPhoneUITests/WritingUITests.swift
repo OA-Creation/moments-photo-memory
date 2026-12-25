@@ -1180,6 +1180,7 @@ final class WritingUITests: PhoneUITestCase {
 
             // Nothing is tapped while typing; a draft is saved after 1.2 seconds.
             let firstHeight: CGFloat = panel.frame.height
+            var lineHeight: CGFloat = 0
             var typed = 0
             for line in 1...9 {
                 let words = line == 1 ? "Unfinished" : "\nline \(line)"
@@ -1187,13 +1188,18 @@ final class WritingUITests: PhoneUITestCase {
                 typed += words.count
                 settle(line % 3 == 1 ? 2.0 : 0.3)
                 expectStillWriting(editor, atLeast: typed, "after line \(line), \(name)")
-                XCTAssertLessThanOrEqual(
-                    editor.frame.maxY, panel.frame.maxY + 16, "the last words are below the visible part after line \(line), \(name)"
+                if line == 1 { lineHeight = editor.frame.height }
+                // The reported frame ends where the box cuts it. All lines must
+                // be in it, or, once they no longer fit, nearly the whole box.
+                let needed: CGFloat = min(CGFloat(line) * lineHeight, panel.frame.height - lineHeight)
+                XCTAssertGreaterThan(
+                    editor.frame.height, needed - lineHeight * 0.6, "the last words are out of sight after line \(line), \(name)"
                 )
             }
             let fullHeight: CGFloat = panel.frame.height
             XCTAssertGreaterThanOrEqual(fullHeight, firstHeight, "the box did not grow, \(name)")
-            XCTAssertGreaterThan(editor.frame.height, fullHeight * 0.6, "the box never filled up, so this proves nothing, \(name)")
+            XCTAssertGreaterThan(editor.frame.height, fullHeight * 0.6, "the box is not filled with words, \(name)")
+            captureVerificationScreenshot(named: "typing-box-full-\(look.language)-\(look.size)")
 
             // Read back the first lines, then go on.
             let top = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.25))

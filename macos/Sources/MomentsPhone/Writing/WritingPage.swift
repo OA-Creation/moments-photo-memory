@@ -390,6 +390,9 @@ struct WritingPage: View {
     @FocusState private var isEditorFocused: Bool
     /// The typing box holds more than fits above the keyboard, so it scrolls.
     @State private var typingBoxOverflows = false
+    /// The last change was at the end of the words, where the cursor then is.
+    @State private var typesAtTheEnd = true
+    @State private var typingFieldHeight: CGFloat = 0
     private static let typingFieldID = "writing.typing.field"
     @FocusState private var focusedCommentTarget: CommentsComposerTarget?
 
@@ -1927,6 +1930,11 @@ struct WritingPage: View {
                     editorField
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { (proxy: GeometryProxy) -> CGFloat in
+                proxy.size.height
+            } action: { (height: CGFloat) in
+                typingFieldHeight = height
+            }
             .id(Self.typingFieldID)
 
             if ritual.isAnsweringBlindBox {
@@ -1983,7 +1991,7 @@ struct WritingPage: View {
                 } action: { (_: Bool, overflows: Bool) in
                     typingBoxOverflows = overflows
                 }
-                .onDisappear { typingBoxOverflows = false }
+                .onDisappear { typingBoxOverflows = false; typesAtTheEnd = true }
                 .scrollBounceBehavior(.basedOnSize)
                 // While everything fits, a downward drag belongs to the gesture
                 // that puts the keyboard away, and nothing is cut at the edge.
@@ -1998,11 +2006,15 @@ struct WritingPage: View {
                 .onScrollGeometryChange(for: CGFloat.self) { (geometry: ScrollGeometry) -> CGFloat in
                     geometry.containerSize.height
                 } action: { (_: CGFloat, _: CGFloat) in
-                    if isEditorFocused { reader.scrollTo(Self.typingFieldID, anchor: .bottom) }
+                    showTypingEnd(reader)
                 }
-                .onChange(of: activeDraftBinding.wrappedValue.isEmpty) {
-                    if isEditorFocused { reader.scrollTo(Self.typingFieldID, anchor: .bottom) }
+                // A full box no longer grows: follow the words themselves, and
+                // once more when a new line has its height.
+                .onChange(of: activeDraftBinding.wrappedValue) { (old: String, new: String) in
+                    typesAtTheEnd = WritingComposerMetrics.changedAtTheEnd(from: old, to: new)
+                    showTypingEnd(reader)
                 }
+                .onChange(of: typingFieldHeight) { showTypingEnd(reader) }
             }
         }
         .glassEffect(.regular.tint(Paper.raised.opacity(tintOpacity)), in: capsuleShape)
@@ -2029,6 +2041,12 @@ struct WritingPage: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("writing.panel.typing")
+    }
+
+    /// Someone who corrects a word further up keeps their place.
+    private func showTypingEnd(_ reader: ScrollViewProxy) {
+        guard isEditorFocused, typesAtTheEnd else { return }
+        reader.scrollTo(Self.typingFieldID, anchor: .bottom)
     }
 
     private var capsuleKeyboardDismissGesture: some Gesture {
