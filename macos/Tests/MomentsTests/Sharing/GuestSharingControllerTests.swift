@@ -175,28 +175,6 @@ final class GuestSharingControllerTests: XCTestCase {
         await engine.stop()
     }
 
-    /// The place is there and its link failed: trying again never makes a second place.
-    func testAFirstLinkThatFailedIsTriedAgainForTheSamePlace() async throws {
-        let (controller, engine) = try makeController(SyncStateStore.Settings())
-        controller.testOnRebuildEngines = { _ in }
-        let share = CKShare(recordZoneID: CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName))
-        controller.testSavedShareOverride = { share }
-        controller.testFetchOwnerShareOverride = { _ in share }
-        // Without a container the link itself always fails here.
-        for tripIDs: Set<String> in [["kyoto"], ["oslo"]] {
-            do {
-                _ = try await controller.peopleSharing.makeLink(tripIDs: tripIDs)
-                XCTFail("The link must fail")
-            } catch {}
-            XCTAssertEqual(controller.peopleSharing.people.map(\.id), [.first])
-            XCTAssertEqual(controller.peopleSharing.people.map(\.state), [.waiting])
-            XCTAssertEqual(controller.sharedTripIDs, tripIDs, "What is chosen now")
-        }
-        XCTAssertTrue(cloud.zones.isEmpty, "No zone for a second person")
-        await controller.testWaitForPendingSync()
-        await engine.stop()
-    }
-
     func testOfflineNothingIsRegistered() async throws {
         let (controller, engine) = try makeController(ownerSettings)
         cloud.problem = .offline

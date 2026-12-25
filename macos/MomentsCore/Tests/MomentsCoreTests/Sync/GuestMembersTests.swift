@@ -334,6 +334,26 @@ final class GuestMembersTests: XCTestCase {
         other.setBase(SyncRecord(type: .trip, id: "theirs"), recordName: "Trip-theirs", systemFields: nil)
         try other.flushBases()
         XCTAssertEqual(try index().nameless, [nameless])
+        XCTAssertThrowsError(try GuestZoneIndex.keepChapters(accountFolder: account), "It must not be cleared")
+    }
+
+    /// Today's share is left while iCloud is asked about a zone that ended.
+    func testChaptersKeptWhileAZoneIsFoundEndedStayKept() async throws {
+        let sharing = launch(), id = GuestZone.newID()
+        try await join(sharing, id)
+        let account: URL = folder.appendingPathComponent("_owner")
+        let state = try SyncStateStore(folder: GuestZone.engineFolder(accountFolder: account, id: id, owned: false))
+        state.setBase(SyncRecord(type: .trip, id: "hosts"), recordName: "Trip-hosts", systemFields: nil)
+        try state.flushBases()
+        cloud.joined = [:]
+        cloud.during = { (_: Int) in
+            try? GuestZoneIndex.keepChapters(accountFolder: account)
+            try? state.reset()
+        }
+        let gone = await sharing.hostEnded(id: id)
+        XCTAssertEqual(gone, true)
+        XCTAssertNotNil(try index().hosts[id]?.endedAt)
+        XCTAssertEqual(try index().hosts[id]?.chapters(id: id, accountFolder: account), ["hosts"])
     }
 
     // MARK: Both
