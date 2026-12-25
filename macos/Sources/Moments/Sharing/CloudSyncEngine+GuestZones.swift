@@ -81,16 +81,16 @@ extension CloudSyncEngine.ZoneSlot {
     /// says that something may be missing here, from launch (what an earlier
     /// launch left out is not noted) until a direct read reaches the end. A
     /// guest zone waits for the own zone and for its guest, and stays shut once
-    /// it ended or is being deleted.
+    /// it ended or is being deleted; `moments-shared` waits for a whole reconcile.
     var isShut: Bool {
         if formats?.needsUpdate == true { return true }
-        guard let guest else { return waitsForLedgers }
+        guard let guest else { return closes || owesReconcile }
         return !guest.isOpen || didEndShare || state.isZonePendingDeletion
     }
 
     /// What comes now is left out (``CloudSyncEngine/admitted(_:_:)``), so
     /// no read of the zone counts as whole, for the format and device list either.
-    var leavesOut: Bool { (guest != nil || waitsForLedgers) && isShut }
+    var leavesOut: Bool { (guest != nil || owesReconcile) && isShut }
 
     /// The controller makes a guest zone, with its share. Made again here it
     /// would have none, and one guest is all a zone ever gets.
@@ -229,11 +229,16 @@ extension CloudSyncEngine {
     func admitted(
         _ modifications: [CKRecord], _ deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)]
     ) -> (modifications: [CKRecord], deletions: [(id: CKRecord.ID, type: CKRecord.RecordType)], all: Bool) {
-        guard slots.contains(where: { $0.guest != nil || $0.waitsForLedgers }) else { return (modifications, deletions, true) }
+        let closed = closedShared.slot?.zoneID
+        guard closed != nil || slots.contains(where: { $0.guest != nil || $0.owesReconcile }) else { return (modifications, deletions, true) }
         var all = true
         var shares = Set<CKRecordZone.ID>()
         func passes(_ zoneID: CKRecordZone.ID, _ type: CKRecord.RecordType) -> Bool {
-            guard let slot = slotsByZoneID[zoneID], slot.guest != nil || slot.waitsForLedgers else { return true }
+            if zoneID == closed {
+                all = false
+                return false
+            }
+            guard let slot = slotsByZoneID[zoneID], slot.guest != nil || slot.owesReconcile else { return true }
             if Self.isShare(recordType: type, zoneID: zoneID, of: slot.zoneID) {
                 guard slot.guest != nil else { return true }
                 shares.insert(zoneID)

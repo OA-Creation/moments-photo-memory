@@ -177,6 +177,7 @@ Sharing/CloudSyncEngine+OwnZonePlace.swift
 Sharing/CloudSyncEngine+OwnerExitRetry.swift
 Sharing/CloudSyncEngine+PhoneGuests.swift
 Sharing/CloudSyncEngine+RemovalWait.swift
+Sharing/CloudSyncEngine+SharedSlot.swift
 Sharing/CloudSyncEngine+Rules.swift
 Sharing/CloudSyncEngine+SendRecord.swift
 Sharing/CloudSyncEngine+Words.swift

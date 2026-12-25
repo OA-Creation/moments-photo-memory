@@ -14,7 +14,7 @@ final class PhoneGuestZoneModelTests: XCTestCase {
     /// What the owner chose for each guest, the same on both their devices.
     private final class Ledgers {
         var all: [GuestLedger] = PhoneGuestZoneModelTests.guests.map { .joined($0) }
-        var known: KnownGuests { KnownGuests(ledgers: all, ownZone: .readToItsEnd) }
+        var known: KnownGuests { KnownGuests(ledgers: all, ownZone: .readToItsEnd, isFlagOn: true) }
     }
 
     /// One device's end of one zone.

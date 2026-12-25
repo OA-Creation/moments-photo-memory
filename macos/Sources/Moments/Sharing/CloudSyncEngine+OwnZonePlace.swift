@@ -49,8 +49,8 @@ extension CloudSyncEngine {
     /// something to share reads the zones itself (``readZoneDirectly()``).
     var awaitsOwnZoneRead: Bool {
         // The own zone's engine reads for the shared zone in the other one.
-        if let board = ownZoneRead.board, sharedSlot == nil || hasOwnZone, board.shareAwaitsRead { return true }
-        return slots.contains(where: \.awaitsRead)
+        if let board = ownZoneRead.board, slot(kind: .partnerShared) == nil || hasOwnZone, board.shareAwaitsRead { return true }
+        return sharedSlotWaits || slots.contains(where: \.awaitsRead)
     }
 
     private var hasOwnZone: Bool { slots.contains { $0.kind == .own } }
@@ -64,17 +64,17 @@ extension CloudSyncEngine {
     func attachToPlaceBoard() {
         linkGuestBoard()
         guard let board = ownZoneRead.board else { return }
-        for slot in slots {
+        for slot in knownSlots {
             // Next to `moments-shared` in one engine, the own zone asks it there.
-            board.attach(slot.coordinator, guests: slot.guest != nil || (slot.kind == .own && sharedSlot != nil))
+            board.attach(slot.coordinator, guests: slot.guest != nil || (slot.kind == .own && self.slot(kind: .partnerShared) != nil))
         }
         noteShareOnBoard()
     }
 
     /// One flag for all zones other people read in the engine without the own zone.
     private func noteShareOnBoard() {
-        guard let board = ownZoneRead.board, !hasOwnZone, slots.contains(where: { $0.space == .shared }) else { return }
-        board.noteShare(waits: slots.contains { $0.hasSharedChanges || $0.guestIsBehind })
+        guard let board = ownZoneRead.board, !hasOwnZone, knownSlots.contains(where: { $0.space == .shared }) else { return }
+        board.noteShare(waits: sharedSlotWaits || slots.contains { $0.hasSharedChanges || $0.guestIsBehind })
     }
 
     /// The iPhone of someone who is a guest elsewhere may never have had an own
@@ -110,7 +110,7 @@ extension CloudSyncEngine {
     /// zone here, it will once there is one: a miss is remembered until then.
     private var ownZoneDecides: Bool {
         if slots.contains(where: { $0.guest != nil }) || GuestSharingFlag.isEnabled() { return true }
-        return sharedSlot.map { $0.coordinator.ownZone != nil } ?? OwnZonePlaceFlag.isEnabled()
+        return slot(kind: .partnerShared).map { $0.coordinator.ownZone != nil } ?? OwnZonePlaceFlag.isEnabled()
     }
 
     /// A read reached the end of the zone. Not one that may have missed the
@@ -230,6 +230,7 @@ extension CloudSyncEngine {
 
     func endOwnZonePass() {
         ownZoneRead.readsAtPassStart = nil
+        closeSharedSlotIfDone()
         scheduleOwnZoneRead()
     }
 
@@ -245,7 +246,7 @@ extension CloudSyncEngine {
     func scheduleOwnZoneRead() {
         noteShareOnBoard()
         // Of two engines, the one with the shared zone asks for the next pass.
-        guard awaitsOwnZoneRead, !forgotten, ownZoneRead.board == nil || slots.contains(where: { $0.space == .shared }) else {
+        guard awaitsOwnZoneRead, !forgotten, ownZoneRead.board == nil || knownSlots.contains(where: { $0.space == .shared }) else {
             let nothingLeft = !slots.contains(where: \.hasSharedChanges)
             cancelOwnZoneRead(startingOver: nothingLeft || forgotten)
             return

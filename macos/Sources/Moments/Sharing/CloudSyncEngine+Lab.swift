@@ -13,7 +13,7 @@ struct LabUnsent: Equatable, Sendable {
 
 extension CloudSyncEngine {
     func labUnsent() -> [LabUnsent] {
-        slotsByZoneID.values.map { (slot: ZoneSlot) -> LabUnsent in
+        knownSlots.map { (slot: ZoneSlot) -> LabUnsent in
             var kinds: [String: Int] = [:]
             for key in slot.coordinator.pending.keys(for: .save) { kinds["save \(key.type.rawValue)", default: 0] += 1 }
             for key in slot.coordinator.pending.keys(for: .delete) { kinds["delete \(key.type.rawValue)", default: 0] += 1 }
