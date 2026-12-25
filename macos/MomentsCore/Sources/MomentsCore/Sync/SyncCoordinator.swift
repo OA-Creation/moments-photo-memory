@@ -84,14 +84,21 @@ public final class SyncCoordinator {
     /// Joins one library's two zones on one device (``ownZone``), or parts
     /// them: each then goes by itself, as before the own zone had a say.
     public static func join(shared: SyncCoordinator, own: SyncCoordinator, enabled: Bool = true) {
-        guard enabled else { shared.ownZone = nil; own.sharedZoneVersion = nil; return }
+        joinGuest(shared, own: own, enabled: enabled)
+        own.sharedZoneVersion = enabled ? { [weak shared] in shared?.state.base(for: $0) } : nil
+    }
+
+    /// Joins a guest zone to the own zone of the same engine. The guest zone
+    /// waits for the own zone as `moments-shared` does; the own zone goes on
+    /// asking `moments-shared` alone where a photo was before.
+    public static func joinGuest(_ shared: SyncCoordinator, own: SyncCoordinator, enabled: Bool = true) {
+        guard enabled else { shared.ownZone = nil; return }
         shared.ownZone = OwnZoneView(
             version: { [weak own] in own?.state.base(for: $0) },
             completedReads: { [weak own] in own?.completedReads ?? 0 },
             knowsOnlyPart: { [weak own] in own?.knowsOnlyPart == true }
         )
         shared.ownZone?.isUnread = { [weak own] in own?.unreadPhotos.contains($0) == true }
-        own.sharedZoneVersion = { [weak shared] in shared?.state.base(for: $0) }
     }
 
     public let accounts: SyncAccountMap
@@ -137,6 +144,10 @@ public final class SyncCoordinator {
     /// For the own zone: the shared zone's version of `key` as this device
     /// last saw it. It says where a photo was before the own zone had it.
     public var sharedZoneVersion: ((SyncRecordKey) -> SyncRecord?)?
+    /// For the own zone, while guest zones exist: whether a chapter is shared
+    /// through one of them. The settings know `moments-shared` alone, so a
+    /// chapter shared with a guest only would count as private.
+    public var isSharedWithGuest: ((String) -> Bool)?
     /// How often this zone was read to its end in this session
     /// (``noteCompletedRead()``).
     public private(set) var completedReads = 0
@@ -709,6 +720,7 @@ public final class SyncCoordinator {
     /// by what the shared zone holds on the partner's.
     private func isShared(tripID: String?) -> Bool {
         if space == .shared, database == .sharedDatabase { return tripID.map { state.hasBase(for: SyncRecordKey(.trip, $0)) } ?? false }
+        if space == .own, let tripID, isSharedWithGuest?(tripID) == true { return true }
         let settings = state.loadAccountSettings()
         if space == .own, settings.role == .participant { return tripID.map { otherZonesHold?(SyncRecordKey(.trip, $0)) == true } ?? false }
         return tripID.map { settings.scope.contains(tripID: $0) } ?? (settings.scope == .wholeLibrary)
@@ -948,12 +960,13 @@ public final class SyncCoordinator {
     private func isPrivate(_ record: SyncRecord, butMaybeNot other: SyncRecord) -> Bool {
         guard database == .privateDatabase, space == .shared || space == .own else { return false }
         let settings = state.loadAccountSettings()
-        guard space == .shared || settings.role == .owner else { return false }
+        guard space == .shared || settings.role == .owner || isSharedWithGuest != nil else { return false }
         func photo(of record: SyncRecord) -> SyncRecord? {
             record.type == .mediaItem ? record : photoKey(of: record).flatMap { local.record(for: $0) }
         }
         func isSelected(_ trip: String?) -> Bool {
-            trip.map { settings.scope.contains(tripID: $0) } ?? (settings.scope == .wholeLibrary)
+            if space == .own { return isShared(tripID: trip) }
+            return trip.map { settings.scope.contains(tripID: $0) } ?? (settings.scope == .wholeLibrary)
         }
         if isSelected(photo(of: record).flatMap { ref($0, "tripID") }) { return false }
         guard anchorKeys(of: other).first != nil else { return false }
