@@ -223,7 +223,7 @@ final class GuestZoneFileEngineTests: XCTestCase {
     /// closed in between, and is shown once the photo is known to be the guest's.
     func testAPictureBeforeItsPhotoWaits() async throws {
         let theirs = try picture(3)
-        try share([])
+        try share(["chapter"])
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
         let first = try await start(fake)
         await passes(first)
@@ -504,7 +504,7 @@ final class GuestZoneFileEngineTests: XCTestCase {
     func testADeletedPictureLeavesTheLibrarysAlone() async throws {
         let mine = try picture(1), theirs = try picture(3)
         try addPhoto("mine", preview: mine)
-        try share([])
+        try share(["chapter"])
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [
             try photoRecord("theirs", of: guest, in: guestZone), try previewRecord("theirs", theirs, in: guestZone),
             try previewRecord("mine", theirs, in: guestZone)])
@@ -517,6 +517,48 @@ final class GuestZoneFileEngineTests: XCTestCase {
         }
         await engine.applyFetched(modifications: [], deletions: gone)
         XCTAssertNil(shown("theirs"))
+        XCTAssertNil(pictures.aside.data(mediaID: "mine"))
+        XCTAssertEqual(common("mine"), mine)
+        await engine.stop()
+    }
+
+    /// The same file lies in both libraries. Once this person stops sharing the
+    /// photo, the picture the guest sent for it stays neither there nor here.
+    func testAPictureTakenOutHereLeavesNoFile() async throws {
+        try await takeOutAPicture(isGoneAlready: false, isTold: false)
+    }
+
+    /// The deletion landed and its answer was lost.
+    func testAPictureTakenOutWithoutAnAnswerLeavesNoFile() async throws {
+        try await takeOutAPicture(isGoneAlready: true, isTold: false)
+    }
+
+    /// Another device of this person's was faster.
+    func testAPictureTakenOutByAnotherDeviceLeavesNoFile() async throws {
+        try await takeOutAPicture(isGoneAlready: true, isTold: true)
+    }
+
+    private func takeOutAPicture(isGoneAlready: Bool, isTold: Bool) async throws {
+        let mine = try picture(1), theirs = try picture(3)
+        try addPhoto("mine", preview: mine)
+        try share(["chapter"])
+        let fake = FakeCloudSyncBackend(
+            initialZones: [sharedZone, ownZone, guestZone], initialRecords: [try previewRecord("mine", theirs, in: guestZone)])
+        let engine = try await start(fake)
+        await passes(engine)
+        XCTAssertEqual(pictures.aside.data(mediaID: "mine"), theirs)
+        try setShared(false, at: 60)
+        await engine.refreshGuestSlots()
+        if isGoneAlready {
+            _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
+            let name = SyncRecordName.make(type: .previewAsset, id: SharedPreview.recordID(mediaID: "mine"))
+            let gone: (id: CKRecord.ID, type: CKRecord.RecordType) = (
+                CKRecord.ID(recordName: name, zoneID: guestZone), SyncRecordType.previewAsset.rawValue)
+            fake.removeSeededRecord(gone.id)
+            if isTold { await engine.applyFetched(modifications: [], deletions: [gone]) }
+        }
+        await passes(engine)
+        XCTAssertEqual(previewed(fake, guestZone), [])
         XCTAssertNil(pictures.aside.data(mediaID: "mine"))
         XCTAssertEqual(common("mine"), mine)
         await engine.stop()

@@ -116,7 +116,11 @@ extension CloudSyncEngine {
     /// A read reached the end of the zone. Not one that may have missed the
     /// choice of what is shared (`unread` nil), or a record for a newer app.
     func noteZoneRead(_ slot: ZoneSlot, unread: Set<SyncRecordKey>?) {
-        if slot.kind == .own, mayMissLedger { for slot in slots { slot.guest?.owesScope = true } }
+        if slot.kind == .own {
+            // Before the read counts. What may be a ledger may be a photo, too.
+            slot.coordinator.missesUnknownRecords = mayMissLedger
+            if slot.coordinator.missesUnknownRecords { for slot in slots { slot.guest?.owesScope = true } }
+        }
         guard let unread, slot.formats?.needsUpdate != true else { return }
         slot.coordinator.unreadPhotos = unread
         slot.coordinator.noteCompletedRead()

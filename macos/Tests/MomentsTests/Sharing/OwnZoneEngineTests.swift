@@ -3859,6 +3859,9 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
 
     private let state: OSAllocatedUnfairLock<State>
     private let onBeforeSaveZones: (@Sendable ([CKRecordZone.ID], FakeCloudSyncBackend) -> Void)?
+    /// Files that were sent. As in iCloud, the zone has them also after the
+    /// sender's file is gone.
+    private let files = FileManager.default.temporaryDirectory.appending(path: "FakeCloudSyncBackend-\(UUID().uuidString)", directoryHint: .isDirectory)
 
     init(
         initialZones: [CKRecordZone.ID] = [],
@@ -3872,6 +3875,22 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
         }
         self.state = OSAllocatedUnfairLock(initialState: initial)
         self.onBeforeSaveZones = onBeforeSaveZones
+    }
+
+    deinit { try? FileManager.default.removeItem(at: files) }
+
+    /// The record as the server keeps it, with copies of its files.
+    private func stored(_ record: CKRecord) -> CKRecord {
+        let sent: [(key: String, url: URL)] = record.allKeys().compactMap { (key: String) -> (key: String, url: URL)? in
+            (record[key] as? CKAsset)?.fileURL.map { (key, $0) }
+        }
+        guard !sent.isEmpty, let copy = record.copy() as? CKRecord else { return record }
+        try? FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        for (key, url) in sent {
+            let kept = files.appending(path: UUID().uuidString)
+            if (try? FileManager.default.copyItem(at: url, to: kept)) != nil { copy[key] = CKAsset(fileURL: kept) }
+        }
+        return copy
     }
 
     func seedZone(_ zoneID: CKRecordZone.ID) {
@@ -4033,7 +4052,7 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
                     failedSaves.append((record, CKError(.zoneNotFound)))
                     continue
                 }
-                s.recordsByID[record.recordID] = record
+                s.recordsByID[record.recordID] = stored(record)
                 s.recordSaveCounts[record.recordID, default: 0] += 1
                 saved.append(record)
             }

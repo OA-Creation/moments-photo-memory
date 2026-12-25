@@ -71,6 +71,11 @@ final class GuestSlot {
             pictures?.remove(mediaID: photo)
             changes.photos.insert(photo)
         }
+        view.isSentByMe = { [state] key in
+            guard let fields = state.baseEntry(for: key)?.systemFields,
+                  let creator = CloudKitRecordCoding.decodeSystemFields(fields)?.creatorUserRecordID?.recordName else { return false }
+            return creator == CKCurrentUserDefaultName || creator == library.currentAccountID
+        }
         view.madePicture = { made?.record(of: $0) }
         self.pictures = pictures
         self.made = made

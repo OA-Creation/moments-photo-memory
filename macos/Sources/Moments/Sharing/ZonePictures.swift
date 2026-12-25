@@ -38,6 +38,18 @@ struct ZonePictures {
         aside.remove(mediaID: mediaID)
     }
 
+    /// Removes every picture but those of `photos`.
+    func keepOnly(_ photos: Set<String>) throws {
+        let kept = Set(photos.map { shown.url(mediaID: $0).lastPathComponent })
+        for files in [shown, aside] {
+            let here = (try? FileManager.default.contentsOfDirectory(atPath: files.folder.path)) ?? []
+            for name in here where name.hasSuffix(".jpg") && !kept.contains(name) {
+                try FileManager.default.removeItem(at: files.folder.appending(path: name))
+                SharedPreviewFiles.presence.clearCache()
+            }
+        }
+    }
+
     func removeAll() throws {
         if FileManager.default.fileExists(atPath: shown.folder.path) { try FileManager.default.removeItem(at: shown.folder) }
         SharedPreviewFiles.presence.clearCache()

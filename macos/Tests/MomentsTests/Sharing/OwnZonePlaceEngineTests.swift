@@ -343,6 +343,33 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// A photo that is new and can't be read has no name here to wait under:
+    /// the zones hear that something unknown is missing until it is read.
+    func testAnUnreadableNewPhotoIsToldAsSomethingUnknown() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await settledEngine(fake)
+        let found = await engine.testCoordinator(for: .own)
+        let own = try XCTUnwrap(found)
+        let known = OwnZoneRecordName.make(type: .mediaItem, wireID: "photo", key: ownKey)
+        let new = CKRecord.ID(recordName: OwnZoneRecordName.make(type: .mediaItem, wireID: "new", key: ownKey), zoneID: ownZone)
+        fake.unreadable.withLock { $0 = [new, CKRecord.ID(recordName: known, zoneID: ownZone)] }
+
+        for (page, missed, expected) in [(UInt8(1), Set([known]), false), (2, [new.recordName], true), (3, [], true)] {
+            let before = own.completedReads
+            let applied = await engine.testApplyDirectReadPage(zoneID: ownZone, modifications: [], missed: missed, tokenData: Data([page]))
+            XCTAssertTrue(applied)
+            try await engine.testEndIncrementalRead(for: .own)
+            XCTAssertEqual(own.completedReads, before + 1, "page \(page)")
+            XCTAssertEqual(own.missesUnknownRecords, expected, "page \(page)")
+            XCTAssertFalse(own.unreadPhotos.contains(SyncRecordKey(.mediaItem, "new")))
+        }
+        // Not in the zone after all: iCloud says so by name.
+        fake.unreadable.withLock { $0 = [] }
+        try await engine.testEndIncrementalRead(for: .own)
+        XCTAssertFalse(own.missesUnknownRecords)
+        await engine.stop()
+    }
+
     /// Words that can never be read stop nothing. The choice of what is
     /// shared does: what it says decides where everything goes.
     func testOnlyAnUnreadableSharingChoiceStopsEverything() async throws {

@@ -53,10 +53,20 @@ extension CloudSyncEngine {
     func settleGuestPictures(in slot: ZoneSlot, records: [SyncRecord]) {
         guard let guest = slot.guest, guest.pictures != nil else { return }
         let held = photosWithPreview(in: slot)
+        dropPicturesNotInZone(slot, guest, held: held)
         guard !held.isEmpty else { return }
         let theirs = Set(records.lazy.filter { $0.type == .mediaItem && guest.local.isOthersPhoto($0) }.map(\.id))
         settle(held, of: guest) { theirs.contains($0) }
         announceGuestPictures()
+    }
+
+    /// A picture can leave the zone without this device hearing of it in so many
+    /// words: a lost answer, or another device that was faster. Only once the
+    /// zone was read to its end is it known what it holds.
+    private func dropPicturesNotInZone(_ slot: ZoneSlot, _ guest: GuestSlot, held: Set<String>) {
+        guard let pictures = guest.pictures, !slot.isShut, !slot.owesRead, slot.coordinator.zoneIsComplete,
+              !slot.state.isCatchingUpAfterRestore, !libraryOwesASave else { return }
+        do { try pictures.keepOnly(held) } catch { noteLocalFailure(error) }
     }
 
     private func photosWithPreview(in slot: ZoneSlot) -> Set<String> {
@@ -74,6 +84,14 @@ extension CloudSyncEngine {
         do { try guest.pictures?.removeAll() } catch { noteLocalFailure(error) }
         do { try guest.made?.removeAll() } catch { noteLocalFailure(error) }
         announceGuestPictures(of: [slot])
+    }
+
+    /// This device took a picture out of the zone: its file goes as well, as it
+    /// does when another device took it out.
+    func forgetGuestPicture(_ key: SyncRecordKey, in slot: ZoneSlot) {
+        guard let guest = slot.guest, key.type == .previewAsset, let photo = SwiftDataSyncStore.mediaID(previewID: key.id) else { return }
+        guest.local.applyDeletion(key)
+        guest.changedPictures.insert(photo)
     }
 
     private func settle(_ photos: Set<String>, of guest: GuestSlot, isShown: (String) -> Bool) {

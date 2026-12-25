@@ -217,6 +217,7 @@ extension CloudSyncEngine {
             let (seen, keys) = try guestScope(slot, seen: guest.local.visible(records))
             chooseGuestPictures(for: slot, guest, photos: Set(keys.lazy.filter { $0.type == .mediaItem }.map(\.id)))
             sync.releaseHolds(outside: keys)
+            sync.takeOutPicturesLeftBehind(keys: keys)
             // Always the whole library: what one record may show can change
             // with another one.
             sync.reconcileSharedSnapshot(seen, keys: keys, memoryChanges: nil)
@@ -231,13 +232,10 @@ extension CloudSyncEngine {
         // The owner's ledger says which chapters; a guest adds to those the zone has.
         let chosen: SharingScope? = scope == .privateDatabase ? .selectedTrips(slot.guest?.ledger?.sharedTripIDs ?? []) : nil
         var keys = try sharedKeys(for: slot, sharingScope: chosen, records: seen)
-        // A preview whose file is not on this device was not deleted.
         let listed = Set(seen.lazy.filter { $0.type == .previewAsset }.map(\.key))
-        for key in slot.state.allBaseKeys() where key.type == .previewAsset && !listed.contains(key) {
-            guard let photo = SwiftDataSyncStore.mediaID(previewID: key.id), keys.contains(SyncRecordKey(.mediaItem, photo)),
-                  let held = slot.state.base(for: key) else { continue }
+        for held in slot.coordinator.picturesStillInZone(besides: listed, keys: keys) {
             seen.append(held)
-            keys.insert(key)
+            keys.insert(held.key)
         }
         return (seen, keys)
     }

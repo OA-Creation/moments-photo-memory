@@ -142,6 +142,22 @@ final class PlaceBoardTests: XCTestCase {
         XCTAssertTrue(mac.shared.pending.isEmpty)
     }
 
+    /// Some of what could not be read is unknown here: the other zone's
+    /// engine, and a guest zone's, hear of it, also on a board made later.
+    func testAGuestZoneHearsThatUnknownRecordsAreMissed() throws {
+        let (shared, own) = try zones()
+        let mac = try Mac(shared, own, rows)
+        XCTAssertEqual(mac.shared.ownZone?.missesUnknownRecords(), false)
+        mac.own.missesUnknownRecords = true
+        XCTAssertEqual(mac.shared.ownZone?.missesUnknownRecords(), true)
+        let later = PlaceBoard()
+        later.attach(mac.own, guests: true)
+        later.attach(mac.shared, guests: true)
+        XCTAssertEqual(mac.shared.ownZone?.missesUnknownRecords(), true)
+        mac.own.missesUnknownRecords = false
+        XCTAssertEqual(mac.shared.ownZone?.missesUnknownRecords(), false)
+    }
+
     /// An iPhone alone never makes the own zone. Told that there is none, the
     /// shared zone goes by itself in that pass, and in no other.
     func testWithoutAnOwnZoneWordsGoOnceICloudSaysSo() throws {

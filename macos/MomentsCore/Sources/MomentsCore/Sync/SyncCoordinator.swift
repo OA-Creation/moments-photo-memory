@@ -29,12 +29,16 @@ public protocol SyncLocalStore: AnyObject {
     /// ``zoneDidChange()``: else an edit made elsewhere looks like one made here.
     func zoneWillChange(_ key: SyncRecordKey, from old: SyncRecord?)
     func zoneDidChange()
+    /// Whether this device may ask the zone to delete the record, `held` being
+    /// the zone's version. Asked last, whatever the scope says.
+    func mayTakeOut(_ key: SyncRecordKey, held: SyncRecord?) -> Bool
 }
 
 public extension SyncLocalStore {
     func livePhotos(ids: [String]) -> [SyncRecord] { [] }
     func zoneWillChange(_ key: SyncRecordKey, from old: SyncRecord?) {}
     func zoneDidChange() {}
+    func mayTakeOut(_ key: SyncRecordKey, held: SyncRecord?) -> Bool { true }
 
     func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
         apply(incoming)
@@ -81,6 +85,9 @@ public final class SyncCoordinator {
         public var isUnread: (SyncRecordKey) -> Bool = { _ in false }
         /// Whether iCloud just answered that there is no own zone to wait for.
         public var isMissing: () -> Bool = { false }
+        /// Whether the own zone has records, unknown here, that could not be
+        /// read: a photo it seems to lack may be one of them.
+        public var missesUnknownRecords: () -> Bool = { false }
 
         public init(version: @escaping (SyncRecordKey) -> SyncRecord?, completedReads: @escaping () -> Int, knowsOnlyPart: @escaping () -> Bool) {
             self.version = version
@@ -107,6 +114,7 @@ public final class SyncCoordinator {
             knowsOnlyPart: { [weak own] in own?.knowsOnlyPart == true }
         )
         shared.ownZone?.isUnread = { [weak own] in own?.unreadPhotos.contains($0) == true }
+        shared.ownZone?.missesUnknownRecords = { [weak own] in own?.missesUnknownRecords == true }
     }
 
     public let accounts: SyncAccountMap
@@ -178,6 +186,11 @@ public final class SyncCoordinator {
     public var unreadPhotos = Set<SyncRecordKey>() {
         didSet { if space == .own, unreadPhotos != oldValue { placeBoard?.noteUnread(unreadPhotos) } }
     }
+    /// Whether records that could not be read are unknown here, so that
+    /// ``unreadPhotos`` cannot name them (``OwnZoneView/missesUnknownRecords``).
+    public var missesUnknownRecords = false {
+        didSet { if space == .own { placeBoard?.noteMissesUnknown(missesUnknownRecords) } }
+    }
     /// How often the own zone had been read when a save was queued here. Words
     /// and the first save of a photo wait for the next read.
     private var queuedAtRead: [SyncRecordKey: Int] = [:]
@@ -190,6 +203,9 @@ public final class SyncCoordinator {
     /// the own zone had been read then. Nothing of them leaves the shared
     /// zone until the next such read: the move may be on its way.
     private var unsettledPlaces: [SyncRecordKey: Int] = [:]
+    /// Pictures the zone has without their photo, and how many reads of the
+    /// own zone were done when each was found (``takeOutPicturesLeftBehind(keys:)``).
+    var picturesAhead: [SyncRecordKey: (picture: SyncRecord, reads: Int)] = [:]
     /// Records dropped by this zone during the current fetch while another
     /// zone held them; settled by ``settleDroppedAfterFetch(wasDeleted:)``.
     private var droppedDuringFetch = Set<SyncRecordKey>()
@@ -582,6 +598,7 @@ public final class SyncCoordinator {
     }
 
     private func enqueuePendingDelete(_ key: SyncRecordKey) {
+        guard local.mayTakeOut(key, held: state.base(for: key)) else { return }
         pending.enqueueDelete(key)
         pendingDirty = true
         pendingMustFlushImmediately = true

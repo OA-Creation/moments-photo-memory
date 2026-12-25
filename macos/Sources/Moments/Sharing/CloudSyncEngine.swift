@@ -3094,6 +3094,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             guard let slot = slotsByZoneID[recordID.zoneID] else { continue }
             if let change = slot.inFlight.removeValue(forKey: recordID.recordName) {
                 slot.coordinator.didDelete(change)
+                forgetGuestPicture(change.key, in: slot)
             }
         }
         for (recordID, error) in failedRecordDeletes {
@@ -3101,6 +3102,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                   let change = slot.inFlight.removeValue(forKey: recordID.recordName) else { continue }
             if error.code == .unknownItem {
                 slot.coordinator.didDelete(change)
+                forgetGuestPicture(change.key, in: slot)
             } else if error.code == .zoneNotFound || error.code == .userDeletedZone {
                 await handleZoneNotFound(
                     in: slot,
