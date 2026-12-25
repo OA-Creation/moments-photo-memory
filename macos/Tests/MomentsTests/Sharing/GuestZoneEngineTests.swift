@@ -49,11 +49,11 @@ final class GuestZoneEngineTests: XCTestCase {
         return .init(kind: .guest(id: guestID), zoneID: guestZone, stateFolder: folder, isOwner: true)
     }
 
-    private func start(_ fake: FakeCloudSyncBackend, folder name: String = "a") async throws -> CloudSyncEngine {
+    private func start(_ fake: FakeCloudSyncBackend, folder name: String = "a", shared: String = "shared") async throws -> CloudSyncEngine {
         let engine = try CloudSyncEngine.makeForTesting(
             container: container, scope: .privateDatabase,
             zones: [
-                .init(space: .shared, zoneID: sharedZone, stateFolder: folder.appending(path: "\(name)/shared")),
+                .init(space: .shared, zoneID: sharedZone, stateFolder: folder.appending(path: "\(name)/\(shared)")),
                 .init(space: .own, zoneID: ownZone, stateFolder: folder.appending(path: "\(name)/own"), recordNameKey: ownKey)
             ],
             accounts: SyncAccountMap(currentAccountID: "_synthetic-owner", partnerAccountID: "_synthetic-partner"),
@@ -82,6 +82,15 @@ final class GuestZoneEngineTests: XCTestCase {
         change(&ledger)
         try CrossDeviceSyncKeys.saveGuestLedger(ledger, id: guestID, in: container.mainContext)
         try container.mainContext.save()
+    }
+
+    /// The guest joined and has the chapter their photo is in. Their photo
+    /// leaves with a chapter that is not shared with them.
+    private func shareWithGuest() throws {
+        try save {
+            $0.join(accountID: "_synthetic-guest", at: t0)
+            $0.scope.record(tripID: "chapter", shared: true, at: t0)
+        }
     }
 
     private func photo(of account: String, id: String = "guest-photo") throws -> CKRecord {
@@ -143,7 +152,7 @@ final class GuestZoneEngineTests: XCTestCase {
         XCTAssertFalse(try hasPhoto(), "Nobody knows yet whose it is")
         XCTAssertEqual(fake.directReadAttemptCount(for: guestZone), 0)
 
-        try save { $0.join(accountID: "_synthetic-guest", at: t0) }
+        try shareWithGuest()
         await engine.refreshGuestSlots()
         var guest = await engine.testGuest(guestZone)
         XCTAssertEqual(guest?.guest, "_synthetic-guest")
@@ -164,7 +173,7 @@ final class GuestZoneEngineTests: XCTestCase {
     func testNothingIsLostWhenTheZoneShutsDuringARead() async throws {
         let theirs = try photo(of: "_synthetic-guest")
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [theirs])
-        try save { $0.join(accountID: "_synthetic-guest", at: t0) }
+        try shareWithGuest()
         let engine = try await start(fake)
         try await engine.registerGuestSlot(registration)
         let zone = guestZone
@@ -219,7 +228,7 @@ final class GuestZoneEngineTests: XCTestCase {
     /// After a restart the own zone is read before the guest zone again.
     func testARestartReadsTheOwnZoneFirst() async throws {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
-        try save { $0.join(accountID: "_synthetic-guest", at: t0) }
+        try shareWithGuest()
         let first = try await start(fake)
         try await first.registerGuestSlot(registration)
         await passes(first, 6)
@@ -241,7 +250,7 @@ final class GuestZoneEngineTests: XCTestCase {
         let fake = FakeCloudSyncBackend(
             initialZones: [sharedZone, ownZone, guestZone],
             initialRecords: [try photo(of: "_synthetic-guest"), try photo(of: "_synthetic-stranger", id: "strange")])
-        try save { $0.join(accountID: "_synthetic-guest", at: t0) }
+        try shareWithGuest()
         let engine = try await start(fake)
         try await engine.registerGuestSlot(registration)
         await passes(engine, 6)
@@ -403,6 +412,286 @@ final class GuestZoneEngineTests: XCTestCase {
         await engine.stop()
     }
 
+    /// Another version of the app wrote the ledger, or it broke; `readable`
+    /// puts one back that this version reads.
+    private func writeLedger(readable: Bool) throws {
+        let context = container.mainContext
+        let key = GuestZone.decisionKey(for: guestID)
+        let text = readable ? SyncMerger.encodeGuestLedger(GuestLedger()) : "from a later version"
+        let value = try XCTUnwrap(LibraryDecisions.encode(try XCTUnwrap(text)))
+        if let row = try SyncModelCoding.find(LocalDecision.self, #Predicate { $0.key == key }, in: context) {
+            row.value = value
+            row.updatedAt = row.updatedAt.addingTimeInterval(1)
+        } else {
+            context.insert(LocalDecision(key: key, value: value, updatedAt: t0))
+        }
+        try context.save()
+    }
+
+    private func delete(photo id: String) throws {
+        let context = container.mainContext
+        context.delete(try XCTUnwrap(SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == id }, in: context)))
+        try context.save()
+    }
+
+    private func partnersPhoto(_ id: String) throws -> CKRecord {
+        let record = SyncRecord(type: .mediaItem, id: id, fields: [
+            SyncSchema.idField: .string(id), "tripID": .reference("chapter"), "kindRaw": .string("photo"),
+            "width": .int(100), "height": .int(100), "ownerAccountID": .string("_synthetic-partner"),
+            "captureDate": .date(t0), "updatedAt": .date(t0), "updatedBy": .string("_synthetic-partner")])
+        return try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: record, space: .shared, recordName: name(.mediaItem, id), zoneID: sharedZone, systemFields: nil, assetFile: { _ in nil }))
+    }
+
+    /// While it is shut the partner adds a photo and one is deleted here, and
+    /// the app may restart: afterwards both hold, and nothing goes out twice.
+    func testWhatChangesWhileTheSharedZoneIsShutHolds() async throws {
+        // The app goes on, starts anew, or its engine alone does.
+        for restarts in ["no", "app", "engine"] {
+            container = try library()
+            try addPhoto("mine-2", chapter: "chapter")
+            let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+            let state = "shut-\(restarts)"
+            var engine = try await start(fake, folder: state)
+            await passes(engine, 6)
+            XCTAssertTrue(names(fake, sharedZone).isSuperset(of: [name(.mediaItem, "photo"), name(.mediaItem, "mine-2")]))
+            let sent = fake.recordSaveCounts(in: sharedZone)
+
+            try writeLedger(readable: false)
+            await passes(engine, 1)
+            var waits = await engine.sharedSlotWaits
+            XCTAssertTrue(waits)
+            try delete(photo: "mine-2")
+            let theirs = try partnersPhoto("partner-photo")
+            fake.seedRecord(theirs)
+            let all = await engine.applyFetched(modifications: [theirs], deletions: [])
+            XCTAssertFalse(all, "What CloudKit's engine brings all the same does not count as read")
+            await passes(engine, 2)
+            XCTAssertFalse(try hasPhoto("partner-photo"))
+            XCTAssertTrue(names(fake, sharedZone).contains(name(.mediaItem, "mine-2")))
+            let held = await engine.currentZoneKeys(space: .shared)
+            XCTAssertTrue(held.contains(SyncRecordKey(.mediaItem, "photo")), "It still counts as shared")
+            var reads = await engine.sharedZoneReads
+            XCTAssertEqual(reads.wanted, [sharedZone])
+            XCTAssertFalse(reads.isDone, "Nobody may take what is missing here for gone")
+            if restarts != "no" {
+                await engine.stop()
+                if restarts == "app" { engine = try await start(fake, folder: state) } else { await engine.start() }
+                waits = await engine.sharedSlotWaits
+                XCTAssertTrue(waits, "It is found shut")
+            }
+
+            try writeLedger(readable: true)
+            await passes(engine, 8)
+            waits = await engine.sharedSlotWaits
+            XCTAssertFalse(waits)
+            reads = await engine.sharedZoneReads
+            XCTAssertTrue(reads.isDone)
+            XCTAssertTrue(try hasPhoto("partner-photo"), "\(restarts)")
+            XCTAssertFalse(try hasPhoto("mine-2"), "\(restarts)")
+            XCTAssertFalse(names(fake, sharedZone).contains(name(.mediaItem, "mine-2")), "\(restarts)")
+            let after = fake.recordSaveCounts(in: sharedZone)
+            for id: String in [name(.mediaItem, "photo"), name(.memory, "words"), name(.trip, "chapter")] {
+                let record = CKRecord.ID(recordName: id, zoneID: sharedZone)
+                XCTAssertEqual(after[record], sent[record], "\(id) was sent again")
+            }
+            await engine.stop()
+        }
+    }
+
+    /// The library is compared before the zone is read: the partner's change
+    /// of something not touched here holds against the older copy, and what
+    /// was deleted here stays deleted, whatever they changed on it. Nothing
+    /// goes out before both were compared.
+    func testTheLibraryIsComparedBeforeTheZoneIsRead() async throws {
+        try addPhoto("mine-2", chapter: "chapter")
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await start(fake)
+        await passes(engine, 6)
+        try writeLedger(readable: false)
+        await passes(engine, 1)
+        try delete(photo: "mine-2")
+        try writeLedger(readable: true)
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
+        let pending = await engine.testPendingKeys(for: sharedZone)
+        XCTAssertFalse(pending.saves.contains(SyncRecordKey(.trip, "chapter")))
+
+        let before = try XCTUnwrap(fake.records(in: sharedZone).first { $0.recordID.recordName == name(.trip, "chapter") })
+        var trip = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: before, expectedSpace: .shared, storeAsset: { _, _, _ in nil }))
+        trip.set("name", "Theirs")
+        trip.fields["updatedAt"] = .date(t0.addingTimeInterval(60))
+        trip.set("updatedBy", "_synthetic-partner")
+        let renamed = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: trip, space: .shared, recordName: before.recordID.recordName, zoneID: sharedZone, systemFields: nil, assetFile: { _ in nil }))
+        let old = try XCTUnwrap(fake.records(in: sharedZone).first { $0.recordID.recordName == name(.mediaItem, "mine-2") })
+        var photo = try XCTUnwrap(CloudKitRecordCoding.syncRecord(from: old, expectedSpace: .shared, storeAsset: { _, _, _ in nil }))
+        photo.fields["updatedAt"] = .date(t0.addingTimeInterval(60))
+        photo.fields["width"] = .int(120)
+        let changed = try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+            from: photo, space: .shared, recordName: old.recordID.recordName, zoneID: sharedZone, systemFields: nil, assetFile: { _ in nil }))
+        let page = await engine.testApplyDirectReadPage(zoneID: sharedZone, modifications: [renamed, changed], tokenData: Data([1]))
+        XCTAssertTrue(page)
+        XCTAssertFalse(try hasPhoto("mine-2"))
+        await engine.testFinishEmptyIncrementalRead()
+        let early = await engine.nextRecordZoneChangeBatch(scope: .zoneIDs([sharedZone])) == nil
+        XCTAssertTrue(early, "What the read brought was not compared yet")
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
+        let here = try SyncModelCoding.find(Trip.self, #Predicate { $0.id == "chapter" }, in: ModelContext(container))
+        XCTAssertEqual(here?.name, "Theirs")
+        let left = await engine.testPendingKeys(for: sharedZone)
+        XCTAssertFalse(left.saves.contains(SyncRecordKey(.trip, "chapter")))
+        await engine.stop()
+    }
+
+    /// A guest takes back a file that the partner has shared too, while the
+    /// partner's zone is shut: that zone still holds it, so it stays here.
+    func testAFileInTheShutZoneStaysWhenAGuestTakesItBack() async throws {
+        let guests = try photo(of: "_synthetic-guest", id: "same-file")
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [guests])
+        try shareWithGuest()
+        let engine = try await start(fake)
+        try await engine.registerGuestSlot(registration)
+        await passes(engine, 8)
+        XCTAssertTrue(try hasPhoto("same-file"))
+        let partners = try partnersPhoto("same-file")
+        fake.seedRecord(partners)
+        await engine.applyFetched(modifications: [partners], deletions: [])
+        let theirZone = CKRecordZone.ID(zoneName: GuestZone.zoneName(for: guestID), ownerName: "_synthetic-host")
+        await engine.setGuestBoard(GuestBoard(zones: [theirZone]))
+        await passes(engine, 1)
+        let waits = await engine.sharedSlotWaits
+        XCTAssertTrue(waits)
+        let held = await engine.currentZoneKeys(space: .shared)
+        XCTAssertTrue(held.contains(SyncRecordKey(.mediaItem, "same-file")))
+        await engine.applyFetched(modifications: [], deletions: [(id: guests.recordID, type: guests.recordType)])
+        XCTAssertTrue(try hasPhoto("same-file"))
+        await engine.stop()
+    }
+
+    /// The owner's very first launch, with no zone and no saved state, and
+    /// the shared zone shut until the own zone was read.
+    func testAFirstLaunchMakesTheSharedZoneAfterItOpened() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [ownZone])
+        let engine = try await start(fake)
+        await engine.setGuestBoard(GuestBoard())
+        let waits = await engine.sharedSlotWaits
+        XCTAssertTrue(waits)
+        XCTAssertFalse(fake.pendingZoneSaves.contains(sharedZone))
+        await passes(engine, 8)
+        XCTAssertTrue(names(fake, sharedZone).isSuperset(of: [name(.trip, "chapter"), name(.mediaItem, "photo")]))
+        await engine.stop()
+    }
+
+    /// Closing is called off while a fetch leaves the zone out: it is read anew.
+    func testAClosingThatIsCalledOffReadsTheZoneAgain() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await start(fake)
+        await passes(engine, 6)
+        await engine.testSetEngineFetching(true)
+        try writeLedger(readable: false)
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
+        let left = await engine.zonesNotFetched
+        XCTAssertEqual(left, [sharedZone])
+        try writeLedger(readable: true)
+        _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
+        await engine.testSetEngineFetching(false)
+        let owes = await engine.awaitsOwnZoneRead
+        XCTAssertTrue(owes)
+        await passes(engine, 4)
+        let still = await engine.awaitsOwnZoneRead
+        XCTAssertFalse(still)
+        await engine.stop()
+    }
+
+    /// The ledger breaks while CloudKit's engine fetches: that fetch is taken
+    /// in whole, nothing new goes out, then the zone shuts. When the app quits
+    /// in between, the next launch finds it shut.
+    func testAFetchIsFinishedBeforeTheSharedZoneShuts() async throws {
+        for quits in [false, true] {
+            container = try library()
+            let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+            let state = "closing-\(quits)"
+            var engine = try await start(fake, folder: state)
+            await passes(engine, 6)
+            await engine.testSetEngineFetching(true)
+            try writeLedger(readable: false)
+            try addPhoto("late", chapter: "chapter")
+            _ = await engine.reconcile(sharingScope: .selectedTrips(["chapter"]), localChanges: .unknown)
+            var waits = await engine.sharedSlotWaits
+            XCTAssertFalse(waits, "Not in the middle of a fetch")
+            let theirs = try partnersPhoto("partner-photo")
+            let all = await engine.applyFetched(modifications: [theirs], deletions: [])
+            XCTAssertTrue(all)
+            XCTAssertTrue(try hasPhoto("partner-photo"))
+            let batch = await engine.nextRecordZoneChangeBatch(scope: .zoneIDs([sharedZone])) == nil
+            XCTAssertTrue(batch, "Nothing more goes out")
+            if quits {
+                await engine.stop()
+                engine = try await start(fake, folder: state)
+            } else {
+                await engine.testSetEngineFetching(false)
+                await passes(engine, 1)
+            }
+            waits = await engine.sharedSlotWaits
+            XCTAssertTrue(waits, "\(quits)")
+            XCTAssertFalse(names(fake, sharedZone).contains(name(.mediaItem, "late")))
+            await engine.stop()
+        }
+    }
+
+    /// Sharing with the partner can be stopped while the zone is shut, and
+    /// it does not come back when the ledger can be read.
+    func testStoppingWhileTheSharedZoneIsShut() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await start(fake)
+        await passes(engine, 6)
+        try writeLedger(readable: false)
+        await passes(engine, 1)
+        let zoneSaves = fake.zoneSaveCount(for: sharedZone)
+        try await engine.setZonePendingDeletion(true, space: .shared)
+        fake.removeZone(sharedZone)
+        try await engine.forget(space: .shared)
+        let kept = await engine.currentZoneKeys(space: .shared)
+        XCTAssertEqual(kept, [])
+        try writeLedger(readable: true)
+        await passes(engine, 4)
+        XCTAssertFalse(fake.hasZone(sharedZone))
+        XCTAssertEqual(fake.zoneSaveCount(for: sharedZone), zoneSaves)
+        XCTAssertEqual(names(fake, sharedZone), [])
+        XCTAssertTrue(try hasPhoto("photo"))
+        await engine.stop()
+    }
+
+    /// A backup was restored and the zone is still shut: what is deleted here
+    /// then does not come back when it opens.
+    func testADeletionWhileShutHoldsAfterARestore() async throws {
+        let account = SyncStateStore.accountFolder(root: folder, accountID: "_synthetic-owner")
+        try SyncStateStore(folder: account).saveSettings(.init(
+            scope: .selectedTrips(["chapter"]), partnerAccountID: "_synthetic-partner", role: .owner, zoneOwnerName: nil))
+        try addPhoto("mine-2", chapter: "chapter")
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        var engine = try await start(fake, folder: account.lastPathComponent, shared: "owner")
+        await passes(engine, 6)
+        XCTAssertTrue(names(fake, sharedZone).contains(name(.mediaItem, "mine-2")))
+        await engine.stop()
+        try SyncStateStore.forgetProgressAfterRestore(root: folder, restoredAt: .now)
+
+        try writeLedger(readable: false)
+        engine = try await start(fake, folder: account.lastPathComponent, shared: "owner")
+        let waits = await engine.sharedSlotWaits
+        XCTAssertTrue(waits)
+        // The own zone, which is open, notes what it held with this one.
+        await passes(engine, 1)
+        try delete(photo: "mine-2")
+        await passes(engine, 2)
+        try writeLedger(readable: true)
+        await passes(engine, 10)
+        XCTAssertFalse(try hasPhoto("mine-2"))
+        XCTAssertFalse(names(fake, sharedZone).contains(name(.mediaItem, "mine-2")))
+        XCTAssertTrue(names(fake, sharedZone).contains(name(.mediaItem, "photo")))
+        await engine.stop()
+    }
+
     /// The invited person's Mac on its first launch: CloudKit's engine brings
     /// the partner's zone while it has to wait, and never again.
     func testAFirstLaunchReadsWhatCameWhileItWaited() async throws {
@@ -509,7 +798,7 @@ final class GuestZoneEngineTests: XCTestCase {
     func testAGoneZoneIsToldAndNotMadeAgain() async throws {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone],
                                         initialRecords: [try photo(of: "_synthetic-guest")])
-        try save { $0.join(accountID: "_synthetic-guest", at: t0) }
+        try shareWithGuest()
         let engine = try await start(fake)
         try await engine.registerGuestSlot(registration)
         await passes(engine, 6)

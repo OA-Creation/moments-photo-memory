@@ -36,6 +36,7 @@ final class PartnerZoneModelTests: XCTestCase {
             let state = try SyncStateStore(folder: folder)
             let coordinator = SyncCoordinator(accounts: SyncAccountMap(currentAccountID: me, partnerAccountID: other), state: state,
                                               database: database, local: wrap { state.base(for: $0) })
+            if let view = coordinator.local as? PartnerZoneView { coordinator.isWaiting = { view.guests.waitsFor != nil } }
             driver = InMemorySyncDriver(coordinator: coordinator, server: server, token: token)
         }
 
@@ -169,13 +170,10 @@ final class PartnerZoneModelTests: XCTestCase {
                 } else if step > 70, Int.random(in: 0..<3, using: &random) == 0 {
                     ledgers[who].close(at: now)
                 }
-                tell(KnownGuests(ledgers: ledgers, ownZone: known.isComplete ? .readToItsEnd : .notRead))
+                tell(KnownGuests(ledgers: ledgers, ownZone: known.waitsFor == nil ? .readToItsEnd : .notRead, isFlagOn: true))
             case 9:
                 // The app starts; the ledgers come in some time after it.
-                // Another device may have a guest's tag before the ledger, but
-                // a photo only after it: the guest's zone brings those.
-                let needsLedger = library.records.values.contains { $0.type == .mediaItem && isGuests($0) }
-                if joining { known = KnownGuests(ledgers: needsLedger && step % 2 == 0 || isGuests(library.record(for: SyncRecordKey(.mediaItem, "same"))) ? ledgers : [], ownZone: .notRead) }
+                if joining { known = KnownGuests(ledgers: [], ownZone: .notRead, isFlagOn: true) }
                 try owner.start()
             case 10 where me !== library:
                 // The partner and a guest have the same file.
@@ -183,7 +181,7 @@ final class PartnerZoneModelTests: XCTestCase {
             case 10:
                 shared.isReachable.toggle()
             default:
-                if joining { tell(KnownGuests(ledgers: ledgers, ownZone: .readToItsEnd)) }
+                if joining { tell(KnownGuests(ledgers: ledgers, ownZone: .readToItsEnd, isFlagOn: true)) }
             }
             if Bool.random(using: &random) { owner.pass(trips: trips, at: now) }
             if Int.random(in: 0..<3, using: &random) == 0 { partner.pass(trips: nil, at: now) }
@@ -195,7 +193,7 @@ final class PartnerZoneModelTests: XCTestCase {
         }
 
         shared.isReachable = true
-        if joining { tell(KnownGuests(ledgers: ledgers, ownZone: .readToItsEnd)) }
+        if joining { tell(KnownGuests(ledgers: ledgers, ownZone: .readToItsEnd, isFlagOn: true)) }
         for round in 0..<4 {
             owner.pass(trips: trips, at: F.at(1_000))
             partner.pass(trips: nil, at: F.at(1_000))
@@ -220,8 +218,9 @@ final class PartnerZoneModelTests: XCTestCase {
 
     func testNothingOfAGuestReachesThePartner() throws {
         var arrived = 0, ofGuests = 0
-        // The last two once let an answer out while the ledgers were unread.
-        for seed in Array(1...22) + [1123, 1400] {
+        // The last ones once let words out, or lost a photo, while the ledgers
+        // were unread.
+        for seed in Array(1...22) + [380, 1123, 1400] {
             let outcome = try run(seed: UInt64(seed), filter: .on)
             XCTAssertEqual(outcome.leaks, [])
             arrived += outcome.arrived
@@ -239,27 +238,19 @@ final class PartnerZoneModelTests: XCTestCase {
 
     /// No guest, no change: the zone gets the same records, names and change
     /// tags in the same order. Also when the filter looks at every record, but
-    /// for an answer to words deleted meanwhile, which then waits.
+    /// for an answer to words deleted meanwhile, which then stays here.
     func testWithoutGuestsTheZoneGetsTheSame() throws {
-        let nobody = KnownGuests(ledgers: [], ownZone: .readToItsEnd)
-        let filters = [KnownGuests.none, nobody, KnownGuests(ledgers: [], ownZone: .notRead), KnownGuests(ledgers: [.joined("acct-elsewhere")], ownZone: .readToItsEnd)]
+        let filters = [KnownGuests.none, KnownGuests(ledgers: [], ownZone: .readToItsEnd, isFlagOn: true),
+                       KnownGuests(ledgers: [.joined("acct-elsewhere")], ownZone: .readToItsEnd, isFlagOn: true)]
         for seed in 1...12 {
             for known in filters {
                 func sent(_ filter: Filter) throws -> [InMemorySyncServer.Change] {
-                    try run(seed: UInt64(seed), filter: filter, joining: false, answering: known == .none || known == nobody, known: known).sent
+                    try run(seed: UInt64(seed), filter: filter, joining: false, answering: known.accountIDs.isEmpty, known: known).sent
                 }
                 let before = try sent(.off)
                 XCTAssertGreaterThan(before.count, 10)
                 XCTAssertEqual(try sent(.on), before, "seed \(seed)")
             }
         }
-    }
-}
-
-extension GuestLedger {
-    static func joined(_ account: String) -> GuestLedger {
-        var ledger = GuestLedger()
-        ledger.join(accountID: account, at: SyncFixtures.t0)
-        return ledger
     }
 }

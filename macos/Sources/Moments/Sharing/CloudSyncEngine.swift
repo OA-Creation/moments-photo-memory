@@ -185,6 +185,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         let guestLink: GuestBoardLink
         /// See ``isShut``.
         var owesRead: Bool
+        /// See ``CloudSyncEngine/settleSharedSlot(waits:)``.
+        var owesReconcile: Bool
+        var owesCompare: Bool
+        var closes = false
+        let registration: ZoneRegistration
         let phoneWriter: PhoneSyncWriter?
         let recordNameKey: Data?
         var didPhoneLaunchCatchUp = false
@@ -398,7 +403,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             self.guest = guest
             self.partnerView = partnerView
             guestLink = link
-            owesRead = guest != nil || partnerView.map { $0.guests != .none } == true
+            owesReconcile = partnerView.map { $0.guests != .none } == true
+            owesRead = guest != nil || owesReconcile
+            owesCompare = owesReconcile
+            self.registration = registration
             self.kind = kind
             self.zoneID = registration.zoneID
             self.stateFolder = registration.stateFolder
@@ -427,7 +435,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     let zoneID: CKRecordZone.ID
     private let context: ModelContext
     let store: SwiftDataSyncStore
-    private let accounts: SyncAccountMap
+    let accounts: SyncAccountMap
     private let previews: SharedPreviewFiles
     private let voiceAudioRoot: URL?
     private let photosSource: (any PhotosAssetSource & Sendable)?
@@ -494,11 +502,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var onZoneMembershipChanged: (@Sendable (SyncSpace, Set<SyncRecordKey>) -> Void)?
     private var onZoneMembershipChangedByZone: (@Sendable (CKRecordZone.ID, ZoneSlotKind, Set<SyncRecordKey>) -> Void)?
     private(set) var fetchedBatches = 0
-    private var ownZoneRemotelyDeletedCount = 0
+    private(set) var ownZoneRemotelyDeletedCount = 0
     private var handlingOwnZoneRemoteDeletion = false
     private var ownZoneDeletedInCurrentFetch = false
-    private var reconciles = 0
-    private var libraryOwesASave = false
+    let closedShared = ClosedSharedSlot()
+    var engineSending = false
+    var reconciles = 0
+    var libraryOwesASave = false
     private var assetWriteFailedInBatch = false
     /// Set by `storeAsset` when an inbound `VoiceMemory` `CKAsset` fails
     /// SHA-256 / container / immutability verification so `applyFetched` and
@@ -534,7 +544,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var storageMessage: String?
     private var troubleRetry: Task<Void, Never>?
     private var troubleRetryNumber = 0
-    private var directReading = false
+    var directReading = false
     var ownerExitRetry: Task<Void, Never>?
     var ownerExitRetryGeneration: UInt64 = 0
     var ownerExitRetryFailures = 0
@@ -552,13 +562,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var testDirectReadNow: (() -> Date)?
     private var testTokenTakeHandler: ((CKRecordZone.ID) async -> Error?)?
     private var testSimulatedTokenTakeEngineActive = false
-    private var testFakeSyncBackend: (any TestFakeCloudSyncBackend)?
+    private(set) var testFakeSyncBackend: (any TestFakeCloudSyncBackend)?
     private var testFakeEngineActive = false
     private var partnerOthersTripsFetchCount = 0
     #endif
     private var onDemandOwnZoneCreatedInPass = false
     private var inSyncNowPass = false
-    private var startedFromSavedState = false
+    private(set) var startedFromSavedState = false
     private(set) var engineFetching = false
     private(set) var sentBatches = 0
     /// The engine's own context, so the app can tell its saves (fetched
@@ -831,12 +841,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func refreshSiblingHolds() {
         Self.wireOtherZonesHold(
-            for: slots,
+            for: knownSlots,
             externalZoneHolds: externalOtherZoneHoldsByZoneID,
             externalSpaceHolds: externalOtherZoneHolds,
             ownZoneDrops: ownZoneDrops
         )
-        Self.joinOwnPlaces(slots, pass: ownZoneRead)
+        Self.joinOwnPlaces(knownSlots, pass: ownZoneRead)
         attachToPlaceBoard()
     }
 
@@ -890,20 +900,21 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         scaleEnabledProvider()
     }
 
-    private var primarySlot: ZoneSlot? {
+    var primarySlot: ZoneSlot? {
         slot(kind: .partnerShared) ?? slots.first
     }
 
+    /// Nil while it is closed (``settleSharedSlot(waits:)``).
     var sharedSlot: ZoneSlot? {
-        slot(kind: .partnerShared)
+        slotsByZoneID.values.first { $0.kind == .partnerShared }
     }
 
     private var ownSlot: ZoneSlot? {
         slot(kind: .own)
     }
 
-    private func slot(kind: ZoneSlotKind) -> ZoneSlot? {
-        zoneIDByKind[kind].flatMap { slotsByZoneID[$0] }
+    func slot(kind: ZoneSlotKind) -> ZoneSlot? {
+        knownSlots.first { $0.kind == kind }
     }
 
     func slot(space: SyncSpace) -> ZoneSlot? {
@@ -920,34 +931,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 return false
             }
         }
-    }
-
-    var registeredZoneIDs: Set<CKRecordZone.ID> {
-        Set(slotsByZoneID.keys)
-    }
-
-    /// All currently registered `.circle(id:)` zone IDs in registration order.
-    var registeredCircleZoneIDs: [CKRecordZone.ID] {
-        slots.compactMap { slot in
-            if case .circle = slot.kind { return slot.zoneID }
-            return nil
-        }
-    }
-
-    var registeredZoneKinds: [CKRecordZone.ID: ZoneSlotKind] {
-        slotsByZoneID.mapValues(\.kind)
-    }
-
-    var registeredSpaces: Set<SyncSpace> {
-        Set(slots.map(\.space))
-    }
-
-    func slotKind(for zoneID: CKRecordZone.ID) -> ZoneSlotKind? {
-        slotsByZoneID[zoneID]?.kind
-    }
-
-    func zoneID(for kind: ZoneSlotKind) -> CKRecordZone.ID? {
-        zoneIDByKind[kind]
     }
 
     /// Dynamically registers one `.circle(id:)` slot (owned on
@@ -988,6 +971,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             voiceMemoriesEnabled: voiceMemoriesEnabledProvider,
             scaleEnabled: scaleEnabledProvider
         )
+        if kind == .partnerShared { slot.startOver() }
         slots.append(slot)
         slotsByZoneID[slot.zoneID] = slot
         zoneIDByKind[kind] = slot.zoneID
@@ -1183,66 +1167,6 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    var status: Status {
-        primarySlot?.status ?? Status()
-    }
-
-    func status(for zoneID: CKRecordZone.ID) -> Status {
-        slotsByZoneID[zoneID]?.status ?? Status()
-    }
-
-    func status(forKind kind: ZoneSlotKind) -> Status {
-        slot(kind: kind)?.status ?? Status()
-    }
-
-    func status(for space: SyncSpace) -> Status {
-        slot(space: space)?.status ?? Status()
-    }
-
-    func isZoneComplete(zoneID: CKRecordZone.ID) -> Bool {
-        slotsByZoneID[zoneID]?.coordinator.zoneIsComplete ?? false
-    }
-
-    func isZoneComplete(kind: ZoneSlotKind) -> Bool {
-        slot(kind: kind)?.coordinator.zoneIsComplete ?? false
-    }
-
-    func isZoneComplete(space: SyncSpace) -> Bool {
-        slot(space: space)?.coordinator.zoneIsComplete ?? false
-    }
-
-    var isRebuildingPartnerLibrary: Bool {
-        sharedSlot?.state.isRebuildingEmptyLibrary == true
-    }
-
-    var fetchedBatchCount: Int {
-        fetchedBatches
-    }
-
-    var ownZoneDeletionCount: Int {
-        ownZoneRemotelyDeletedCount
-    }
-
-    func sharedZoneTripIDs() -> Set<String> {
-        guard let sharedSlot else { return [] }
-        return Set(sharedSlot.state.allBaseKeys().lazy.filter { $0.type == .trip }.map(\.id))
-    }
-
-    func currentZoneKeys(zoneID: CKRecordZone.ID) -> Set<SyncRecordKey> {
-        guard let slot = slotsByZoneID[zoneID] else { return [] }
-        return Set(slot.state.allBaseKeys())
-    }
-
-    func currentZoneKeys(kind: ZoneSlotKind) -> Set<SyncRecordKey> {
-        guard let slot = slot(kind: kind) else { return [] }
-        return Set(slot.state.allBaseKeys())
-    }
-
-    func currentZoneKeys(space: SyncSpace) -> Set<SyncRecordKey> {
-        guard let slot = slot(space: space) else { return [] }
-        return Set(slot.state.allBaseKeys())
-    }
-
     /// This build's version and build number, as its device entry gives
     /// them (for diagnostics).
     static var appVersion: String {
@@ -1356,14 +1280,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func setZoneMembershipHandler(_ handler: (@Sendable (SyncSpace, Set<SyncRecordKey>) -> Void)?) {
         onZoneMembershipChanged = handler
-        for slot in slots {
+        for slot in knownSlots {
             notifyZoneMembership(for: slot)
         }
     }
 
     func setZoneMembershipByZoneHandler(_ handler: (@Sendable (CKRecordZone.ID, ZoneSlotKind, Set<SyncRecordKey>) -> Void)?) {
         onZoneMembershipChangedByZone = handler
-        for slot in slots {
+        for slot in knownSlots {
             notifyZoneMembership(for: slot)
         }
     }
@@ -1379,7 +1303,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     /// The partner's Mac found the share still there after a restore.
     func shareConfirmedAfterRestore() {
-        guard let sharedSlot else { return }
+        guard let sharedSlot = slot(kind: .partnerShared) else { return }
         do {
             try sharedSlot.state.finishConfirmingShareAfterRestore()
         } catch {
@@ -1390,7 +1314,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Records whether the owner asked iCloud to delete `zoneID`'s zone and is
     /// waiting for the answer, so a lost response never recreates it.
     func setZonePendingDeletion(_ pending: Bool, zoneID: CKRecordZone.ID) throws {
-        guard let slot = slotsByZoneID[zoneID] else { return }
+        guard let slot = knownSlot(zoneID) else { return }
         try slot.state.setZonePendingDeletion(pending)
         if pending, let engine { removePendingChanges(for: zoneID, from: engine) }
     }
@@ -1426,7 +1350,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return true
     }
 
-    private func queueZoneSaveIfNeeded(for slot: ZoneSlot, on targetEngine: CKSyncEngine? = nil) {
+    func queueZoneSaveIfNeeded(for slot: ZoneSlot, on targetEngine: CKSyncEngine? = nil) {
         guard slot.guest == nil else { return }
         if let activeEngine = targetEngine ?? engine {
             let queued = activeEngine.state.pendingDatabaseChanges.contains {
@@ -1479,7 +1403,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             for slot in slots {
                 slot.troubles.reset()
             }
-            startedFromSavedState = slots.contains { $0.state.engineState(for: scope) != nil }
+            startedFromSavedState = knownSlots.contains { $0.state.engineState(for: scope) != nil }
             initializeSlotsForStart()
             testFakeEngineActive = true
             engineGeneration &+= 1
@@ -1543,7 +1467,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func loadFreshestEngineState() -> CKSyncEngine.State.Serialization? {
         var candidates: [(date: Date, data: Data)] = []
         let fm = FileManager.default
-        for slot in slots {
+        for slot in knownSlots {
             guard let data = slot.state.engineState(for: scope) else { continue }
             let fileURL = slot.stateFolder.appending(path: "engine-\(scope.rawValue).state")
             let date = (try? fm.attributesOfItem(atPath: fileURL.path)[.modificationDate] as? Date) ?? .distantPast
@@ -1571,7 +1495,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         partnerOthersTrips: Set<String> = [],
         sharedZoneReady: Bool = true
     ) async -> ReconcileOutput {
-        guard slots.contains(where: { !$0.phonePushOnly }) else { return ReconcileOutput() }
+        guard knownSlots.contains(where: { !$0.phonePushOnly }) else { return ReconcileOutput() }
         store.noteLocalChanges(localChanges)
         updateVerifiedPreviewCache(for: localChanges)
         if isScaleEnabled && Self.localChangesTouchPartnerTrips(localChanges) {
@@ -1587,9 +1511,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             var records = try allRecords()
             refreshKnownGuests()
 
-            if let sharedSlot, !sharedSlot.phonePushOnly, !sharedSlot.waitsForGuests {
+            var reconciledShared: ZoneSlot?
+            var wasRead = false
+            if let sharedSlot, !sharedSlot.phonePushOnly, !sharedSlot.closes {
                 let sync = sharedSlot.coordinator
                 let view = sharedSlot.partnerView
+                wasRead = !sharedSlot.owesRead
                 var keys = try sharedKeys(for: sharedSlot, sharingScope: sharingScope, records: view?.visible(records) ?? records)
                 var retake = false
                 if !isScaleEnabled {
@@ -1633,11 +1560,12 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 sync.releaseHolds(outside: keys)
                 if isScaleEnabled {
                     store.reconcileSharedSnapshot(keys, records: sharedRecords, scope: sharingScope,
-                                                  coordinator: sync, isFiltered: view.map { $0.guests != .none } == true)
+                                                  coordinator: sync, isFiltered: sharedSlot.owesReconcile || view.map { $0.guests != .none } == true)
                 } else {
                     sync.updateSharedKeys(keys, wholeLibrary: sharingScope == .wholeLibrary)
                     sync.reconcile(localRecords: sharedRecords)
                 }
+                reconciledShared = sharedSlot
             }
 
             if let ownSlot, !ownSlot.phonePushOnly {
@@ -1722,6 +1650,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 slot.troubles.savedHere(applied: false)
                 notifyZoneMembership(for: slot)
             }
+            reconciledShared?.owesReconcile = false
+            if wasRead, reconciledShared?.owesRead == false { reconciledShared?.owesCompare = false }
         } catch {
             phase1SharedPlan = nil
             noteLocalFailure(error)
@@ -2061,7 +1991,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// The library plus every preview in the shared zone whose file is here.
     func allRecords() throws -> [SyncRecord] {
         var records = try store.allRecords()
-        for sharedSlot in slots where sharedSlot.space == .shared {
+        for sharedSlot in knownSlots where sharedSlot.space == .shared {
             let listed = Set(records.lazy.filter { $0.type == .previewAsset }.map(\.key))
             for key in sharedSlot.state.allBaseKeys() where key.type == .previewAsset && !listed.contains(key) {
                 if let preview = store.previewRecord(id: key.id) { records.append(preview) }
@@ -2467,7 +2397,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         pendingSharedPreviewOrder.removeAll(keepingCapacity: false)
     }
 
-    private func cancelSharedPreviewStream() {
+    func cancelSharedPreviewStream() {
         sharedPreviewStreamGeneration &+= 1
         sharedPreviewStreamTask?.cancel()
         clearSharedPreviewStreamIfMatching(generation: sharedPreviewStreamGeneration)
@@ -2703,7 +2633,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         cancelTroubleRetry()
         verifiedPreviewReadyMediaIDs.removeAll(keepingCapacity: false)
         previewPresenceToken = nil
-        for slot in slots {
+        for slot in knownSlots {
             if isScaleEnabled, !libraryOwesASave { try? slot.coordinator.flush(force: true) }
             slot.pendingArrivalNames.removeAll()
             slot.troubles.signedOut()
@@ -2719,16 +2649,16 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         clearStorageHold()
         verifiedPreviewReadyMediaIDs.removeAll(keepingCapacity: false)
         previewPresenceToken = nil
-        for slot in slots {
+        for slot in knownSlots {
             slot.cachedPartnerOthersTrips = nil
             slot.status.catchingUp = false
             slot.troubles.reset()
         }
-        if isScaleEnabled, slots.contains(where: { $0.kind == .partnerShared }) {
+        if isScaleEnabled, slot(kind: .partnerShared) != nil {
             onPartnerTripsChanged?()
         }
         publishAll()
-        for slot in slots {
+        for slot in knownSlots {
             slot.pendingArrivalNames.removeAll()
             try slot.state.reset()
         }
@@ -2736,7 +2666,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     /// Forgets only `zoneID`'s sync state folder without touching sibling zones.
     func forget(zoneID: CKRecordZone.ID) throws {
-        guard let slot = slotsByZoneID[zoneID] else { return }
+        guard let slot = knownSlot(zoneID) else { return }
         try forget(slot: slot)
     }
 
@@ -2758,7 +2688,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// rebuilt engine never reloads stale tokens for the forgotten space.
     func forgetSpaceAndClearSiblingEngineStates(_ space: SyncSpace) throws {
         if let target = slot(space: space) { try forget(slot: target) }
-        for sibling in slots where sibling.space != space || sibling.guest != nil {
+        for sibling in knownSlots where sibling.space != space || sibling.guest != nil {
             try? sibling.state.clearEngineState(for: scope)
         }
     }
@@ -2828,6 +2758,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             previewPresenceToken = nil
         }
         try clearSlotRuntimeAndState(slot)
+        if slot === closedShared.slot || slot.closes { slot.didEndShare = true }
         publish(slot: slot)
     }
 
@@ -2869,7 +2800,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.FetchChangesOptions {
         var options = context.options
-        options.scope = Self.fetchChangesScope(requested: options.scope, excludedZoneIDs: excludedZoneIDs)
+        options.scope = Self.fetchChangesScope(requested: options.scope, excludedZoneIDs: excludedZoneIDs.union(zonesNotFetched))
         return options
     }
 
@@ -2974,11 +2905,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             completeDidFetchChanges()
 
         case .willSendChanges:
+            engineSending = true
             for slot in slots {
                 slot.troubles.began(.send)
             }
 
         case .didSendChanges:
+            engineSending = false
             let now = Date.now
             for slot in slots {
                 slot.registrationInFlight = nil
@@ -3044,6 +2977,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         publishAll()
         engineFetchBatchOpen = false
         flushQueuedArrivalsIfReady()
+        closeSharedSlotIfDone()
     }
 
     private func applySentRecordZoneChanges(
@@ -4132,6 +4066,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             || startedFromSavedState
             || slot.zoneSavedByEngine
             || (scope == .sharedDatabase && (slot.space == .circle || slot.owesRead))
+            || (slot.kind == .partnerShared && slot.owesRead && !slot.state.allBaseKeys().isEmpty)
             || canCreatePhoneOwnZoneOnDemand(for: slot)
             || mayLackOwnZone(slot)
     }
@@ -5027,7 +4962,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     // Never stamp a cached base with today's recipient. A live zone record
     // is required, and a receipt from another generation is never replaced.
     private func bindFetchedInboxPost(_ id: String, record: CKRecord, verified: InboxShareGate.Verified) {
-        guard let slot = sharedSlot, slot.inboxGate?.verified == verified,
+        guard let slot = slot(kind: .partnerShared), slot.inboxGate?.verified == verified,
               record.recordID.zoneID == slot.zoneID, record.recordType == SyncRecordType.dailyMoment.rawValue,
               slot.state.baseRecordName(for: SyncRecordKey(.dailyMoment, id)) == record.recordID.recordName,
               !previews.hasInboxReceipt(id) else { return }
@@ -5044,7 +4979,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     // Startup can fetch before the participant lookup finishes. For those
     // posts and pre-upgrade bases, re-read only system fields from this zone.
     func resumeMacInbox(generation: String) async -> Bool {
-        guard let slot = sharedSlot, !slot.phonePushOnly, !forgotten,
+        guard let slot = slot(kind: .partnerShared), !slot.phonePushOnly, !forgotten,
               let verified = slot.inboxGate?.verified, verified.generation == generation else { return false }
         let keys = slot.state.allBaseKeys().filter { $0.type == .dailyMoment && $0.id.hasPrefix("share-") }
         let missing = keys.filter { !previews.hasInboxReceipt($0.id) }
@@ -6028,6 +5963,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func runFakeSendPass(on fakeBackend: any TestFakeCloudSyncBackend, generationAtStart: UInt64) async {
+        engineSending = true
+        defer { engineSending = false }
         for slot in slots { slot.troubles.began(.send) }
         for _ in 0..<4 {
             guard testFakeEngineActive, engineGeneration == generationAtStart, !forgotten else { break }
@@ -6120,6 +6057,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     private func initializeSlotsForStart() {
         engineFetchBatchOpen = false
+        engineSending = false
+        refreshKnownGuests()
         for slot in slots {
             let slotHadState = slot.state.engineState(for: scope) != nil
             slot.status.catchingUp = slot.state.isCatchingUpAfterRestore
@@ -6501,7 +6440,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func publishAll() {
-        for slot in slots {
+        for slot in knownSlots {
             publish(slot: slot)
         }
     }

@@ -48,7 +48,8 @@ public struct GuestLedger: Codable, Equatable, Sendable {
     public private(set) var closedAt: Date?
     /// Others who got in through the same link, by the devices that saw them.
     /// The zone was never theirs, but something of theirs may be here.
-    private var strangers: [String] = []
+    /// Nil without one: a ledger written without the field reads the same.
+    private var strangers: [String]?
     /// Whose zone it is: one library can have been used with two accounts.
     public private(set) var ownerAccountID: String?
     /// When a device began to make the zone. Its share follows in seconds, so
@@ -71,7 +72,7 @@ public struct GuestLedger: Codable, Equatable, Sendable {
         guard !accountID.isEmpty else { return false }
         if let guestAccountID, guestAccountID == accountID { return closedAt == nil }
         guard closedAt == nil, guestAccountID == nil else {
-            strangers = Set(strangers + [accountID]).sorted()
+            strangers = Set((strangers ?? []) + [accountID]).sorted()
             return false
         }
         (guestAccountID, joinedAt) = (accountID, date)
@@ -79,7 +80,7 @@ public struct GuestLedger: Codable, Equatable, Sendable {
     }
 
     /// Everyone who was ever in the zone, also after it closed.
-    public var everyoneEverIn: Set<String> { Set(strangers + [guestAccountID].compactMap { $0 }) }
+    public var everyoneEverIn: Set<String> { Set((strangers ?? []) + [guestAccountID].compactMap { $0 }) }
 
     public mutating func close(at date: Date) { closedAt = closedAt ?? date }
 
@@ -101,7 +102,8 @@ public struct GuestLedger: Codable, Equatable, Sendable {
             closed.append([a.joinedAt, b.joinedAt].compactMap { $0 }.max())
         }
         merged.closedAt = closed.compactMap { $0 }.min()
-        merged.strangers = a.everyoneEverIn.union(b.everyoneEverIn).subtracting([merged.guestAccountID].compactMap { $0 }).sorted()
+        let others = a.everyoneEverIn.union(b.everyoneEverIn).filter { $0 != merged.guestAccountID }.sorted()
+        merged.strangers = others.isEmpty ? nil : others
         return merged
     }
 }
