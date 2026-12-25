@@ -849,6 +849,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         let board = PlaceBoard()
         let (shared, own) = try await makeInvitedPhone(host: host, sharedFake, ownFake, board)
         await shared.testApplyFetched(modifications: [tripRecord])
+        let clock = self.clock
 
         func pass(_ saved: Set<SyncRecordKey>) async {
             clock.withLock { $0 = $0.addingTimeInterval(20) }
