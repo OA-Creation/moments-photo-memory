@@ -342,9 +342,13 @@ final class AcceptPrefixIsolationTests: XCTestCase {
             return ShareRoleDiscovery.Snapshot(currentAccountID: accountID)
         }
         controller.testOnRebuildEngines = { _ in }
+        // Someone is in already, so no one-time link is made: see `guest`.
+        controller.testPlanParticipantsOverride = { _ in
+            [InvitationLinkPlan.Participant(id: "partner", isOwner: false, hasAccepted: true, isWaiting: false, hasOneTimeLink: false)]
+        }
         controller.testSavedShareOverride = {
             await self.assertRefusedWhileOwner(controller)
-            return CKShare(recordZoneID: CKRecordZone.ID(zoneName: SharingController.zoneName, ownerName: CKCurrentUserDefaultName))
+            return self.ownShare()
         }
 
         _ = await controller.invitationLink(tripIDs: ["trip-paris"])
@@ -390,6 +394,139 @@ final class AcceptPrefixIsolationTests: XCTestCase {
         XCTAssertEqual(store.loadSettings(), settings)
         controller.dismissJoinFailure()
         XCTAssertNil(controller.joining)
+    }
+
+    /// Whoever left could come back by the link they had used, without the
+    /// owner: their place ends as soon as this device sees them gone.
+    func testThePlaceOfSomeoneWhoLeftEnds() async throws {
+        let (controller, store) = try inviting(role: .owner, name: "left-place")
+        let share = ownShare()
+        controller.testFetchOwnerShareOverride = { _ in share }
+        guestReads(waiting: true, in: controller)
+        var saves = 0
+        controller.testSaveShareOverride = { (_: CKShare) -> CKShare in
+            saves += 1
+            throw CKError(.networkUnavailable)
+        }
+
+        // Nobody has joined: they may be joining right now.
+        try await controller.testRefreshOwnerShare()
+        XCTAssertEqual(saves, 0)
+
+        var settings = controller.testSettingsSnapshot
+        settings.joinedParticipantIDs = [guest]
+        try store.saveSettings(settings)
+        let container = try XCTUnwrap(containers.last)
+        controller.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store, settings: settings)
+
+        // Offline: the place stays known and is ended after the next fetch.
+        try await controller.testRefreshOwnerShare()
+        XCTAssertEqual(saves, 1)
+        XCTAssertEqual(store.loadSettings().joinedParticipantIDs, [guest])
+        XCTAssertEqual(controller.phase, .invited)
+
+        controller.testSaveShareOverride = { (share: CKShare) -> CKShare in
+            saves += 1
+            controller.testPlanParticipantsOverride = { _ in [] }
+            return share
+        }
+        try await controller.testRefreshOwnerShare()
+        XCTAssertEqual(saves, 2)
+
+        // Gone from the share: nothing left to remember or to end.
+        try await controller.testRefreshOwnerShare()
+        XCTAssertEqual(saves, 2)
+        XCTAssertEqual(store.loadSettings().joinedParticipantIDs, [])
+    }
+
+    /// The share comes down once. If reading it, or taking out who left,
+    /// fails then, a later ordinary fetch does it, also after a restart.
+    func testAPlaceIsEndedByALaterFetchAfterAFailure() async throws {
+        let (first, store) = try inviting(role: .owner, name: "left-later")
+        let container = try XCTUnwrap(containers.last)
+        var settings = first.testSettingsSnapshot
+        settings.partnerAccountID = "acct-partner"
+        settings.joinedParticipantIDs = [guest]
+        try store.saveSettings(settings)
+
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store, settings: settings)
+        controller.testFetchOwnerShareOverride = { _ in throw CKError(.networkUnavailable) }
+        guestReads(waiting: true, in: controller)
+        await controller.testFetchCompleted(broughtShare: true)
+        XCTAssertEqual(controller.phase, .shared(isOwner: true))
+
+        let share = ownShare()
+        controller.testFetchOwnerShareOverride = { _ in share }
+        var saves = 0
+        controller.testSaveShareOverride = { (share: CKShare) -> CKShare in
+            saves += 1
+            return share
+        }
+        await controller.testFetchCompleted(broughtShare: false)
+        XCTAssertEqual(saves, 1)
+        XCTAssertEqual(controller.phase, .invited)
+    }
+
+    /// Neither joined nor waiting: they may still be in, so nobody is put out.
+    func testAnUnclearAnswerPutsNobodyOut() async throws {
+        let (controller, store) = try inviting(role: .owner, name: "unclear")
+        let share = ownShare()
+        var settings = controller.testSettingsSnapshot
+        settings.joinedParticipantIDs = [guest]
+        try store.saveSettings(settings)
+        let container = try XCTUnwrap(containers.last)
+        controller.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store, settings: settings)
+        controller.testFetchOwnerShareOverride = { _ in share }
+        guestReads(waiting: false, in: controller)
+        controller.testSaveShareOverride = { (share: CKShare) -> CKShare in
+            XCTFail("put someone out")
+            return share
+        }
+        try await controller.testRefreshOwnerShare()
+        XCTAssertEqual(store.loadSettings().joinedParticipantIDs, [guest])
+    }
+
+    /// The account changed while the share was read: the answer is about the
+    /// other account, and must not touch this one's settings.
+    func testAnAnswerForAnotherAccountChangesNothing() async throws {
+        let (controller, _) = try inviting(role: .owner, name: "account-a")
+        let container = try XCTUnwrap(containers.last)
+        let store = try SyncStateStore(folder: folder.appending(path: "account-b", directoryHint: .isDirectory))
+        let settings = SyncStateStore.Settings(
+            scope: .selectedTrips(["trip-rome"]), partnerAccountID: "acct-b-partner", role: .owner, zoneOwnerName: "acct-b",
+            sharingSince: t0, joinedParticipantIDs: ["b-guest"]
+        )
+        try store.saveSettings(settings)
+        let share = ownShare()
+        controller.testFetchOwnerShareOverride = { _ in
+            controller.testConfigureAccountSwitchState(container: container, accountID: "acct-b", settingsStore: store, settings: settings)
+            return share
+        }
+        controller.testSaveShareOverride = { (share: CKShare) -> CKShare in
+            XCTFail("saved another account's share")
+            return share
+        }
+        try await controller.testRefreshOwnerShare()
+        XCTAssertEqual(controller.testSettingsSnapshot, settings)
+        XCTAssertEqual(store.loadSettings(), settings)
+    }
+
+    /// Someone on the share who is not in. Not a real participant: CloudKit
+    /// stops a test process that makes one, because it lacks the entitlement
+    /// for one-time links. That they really leave the share is the sharing
+    /// lab's to show (`invite-link`, step `left`).
+    private let guest = "guest-place"
+
+    private func guestReads(waiting: Bool, in controller: SharingController) {
+        let place = InvitationLinkPlan.Participant(
+            id: guest, isOwner: false, hasAccepted: false, isWaiting: waiting, hasOneTimeLink: true, wasTaken: true
+        )
+        controller.testPlanParticipantsOverride = { _ in [place] }
+    }
+
+    private func ownShare() -> CKShare {
+        CKShare(recordZoneID: CKRecordZone.ID(zoneName: SharingController.zoneName, ownerName: CKCurrentUserDefaultName))
     }
 
     private func inviting(role: SyncStateStore.Role?, name: String) throws -> (SharingController, SyncStateStore) {

@@ -166,6 +166,11 @@ final class SharingController {
     #endif
     /// An invitation link is being made; the buttons that end the share wait.
     private(set) var isInviting = false
+    /// Someone who left is being taken out of the share.
+    @ObservationIgnored private var endingPlaces: Task<Bool, Never>?
+    /// The owner's share could not be read, or someone who left is still on it.
+    @ObservationIgnored private var ownerShareNeedsReading = false
+    @ObservationIgnored private var ownerShareReads = 0
     /// Leaving or ending the share is under way; its buttons wait.
     private(set) var isExiting = false {
         didSet {
@@ -203,6 +208,11 @@ final class SharingController {
     @ObservationIgnored var testFetchOwnerShareOverride: (@MainActor (CKRecordZone.ID) async throws -> CKShare?)?
     /// Unit-test hook to stand in for the share a first invitation makes in iCloud.
     @ObservationIgnored var testSavedShareOverride: (@MainActor () async throws -> CKShare)?
+    /// Unit-test hook to stand in for iCloud when the owner's share is saved.
+    @ObservationIgnored var testSaveShareOverride: (@MainActor (CKShare) async throws -> CKShare)?
+    /// Unit-test hook for what iCloud says of a share's participants, which
+    /// CloudKit lets nobody set.
+    @ObservationIgnored var testPlanParticipantsOverride: (@MainActor (CKShare) -> [InvitationLinkPlan.Participant])?
     /// Thread-safe override for ``DailyCirclesFlag/isEnabled`` without touching `UserDefaults.standard`.
     @ObservationIgnored private let debugDailyCirclesOverride = OSAllocatedUnfairLock<Bool?>(initialState: nil)
     var testDailyCirclesEnabled: Bool? {
@@ -1566,6 +1576,8 @@ final class SharingController {
         guard let accounts, let store = settingsStore else { throw SharingError.notReady }
         let share: CKShare
         if settings.role == .owner {
+            // Two saves of the share at once would refuse each other.
+            _ = try await whileSharingStaysAsItIs { await self.endingPlaces?.value }
             // "Again" is for a share that is still there. One that was ended
             // on another device ends here too and is not made anew.
             guard let current = try await whileSharingStaysAsItIs({ try await self.ownerShare() }) else {
@@ -1639,16 +1651,7 @@ final class SharingController {
     }
 
     private func oneTimeLink(for share: CKShare) async throws -> URL {
-        guard let cloud else { throw SharingError.notReady }
-        let plan = InvitationLinkPlan(for: share.participants.map { (participant: CKShare.Participant) -> InvitationLinkPlan.Participant in
-            InvitationLinkPlan.Participant(
-                id: participant.participantID,
-                isOwner: participant.role == .owner,
-                hasAccepted: participant.acceptanceStatus == .accepted,
-                isWaiting: participant.acceptanceStatus == .pending,
-                hasOneTimeLink: share.oneTimeLink(ofParticipant: participant.participantID) != nil
-            )
-        })
+        let plan = InvitationLinkPlan(for: planParticipants(of: share))
         for participant in share.participants where plan.ended.contains(participant.participantID) {
             share.removeParticipant(participant)
         }
@@ -1667,10 +1670,71 @@ final class SharingController {
         // A new link exists only once iCloud has saved its participant, and
         // no link goes out while an ended invitation still works.
         let changed = plan.link == .new || !plan.ended.isEmpty
-        let current = changed ? try await saveShare(share, in: cloud) : share
+        let current = changed ? try await saveOwnShare(share) : share
         let link = guestID.map { current.oneTimeLink(ofParticipant: $0) } ?? current.url
         guard let link else { throw SharingError.notReady }
         return link
+    }
+
+    private func planParticipants(of share: CKShare) -> [InvitationLinkPlan.Participant] {
+        #if DEBUG
+        if let testPlanParticipantsOverride { return testPlanParticipantsOverride(share) }
+        #endif
+        let joined: [String] = settings.joinedParticipantIDs ?? []
+        return share.participants.map { (participant: CKShare.Participant) -> InvitationLinkPlan.Participant in
+            // A device that never saw them join has only iCloud's word: a
+            // place nobody took names no account (sharing lab, 2026-12-25).
+            let identity: CKUserIdentity = participant.userIdentity
+            let namesAnAccount: Bool = identity.lookupInfo != nil || identity.hasiCloudAccount
+            return InvitationLinkPlan.Participant(
+                id: participant.participantID,
+                isOwner: participant.role == .owner,
+                hasAccepted: participant.acceptanceStatus == .accepted,
+                isWaiting: participant.acceptanceStatus == .pending,
+                hasOneTimeLink: share.oneTimeLink(ofParticipant: participant.participantID) != nil,
+                wasTaken: namesAnAccount || joined.contains(participant.participantID)
+            )
+        }
+    }
+
+    /// Remembers who joined and takes out who left, or the link they used
+    /// would let them back in without the owner. One who only waits stays:
+    /// they may be joining right now. False when someone who left is still in:
+    /// the next fetch tries again.
+    private func endPlacesOfThoseWhoLeft(_ share: CKShare) async -> Bool {
+        let joined = InvitationLinkPlan.Joined(before: settings.joinedParticipantIDs ?? [], participants: planParticipants(of: share))
+        if joined.ids != settings.joinedParticipantIDs ?? [] {
+            settings.joinedParticipantIDs = joined.ids
+            try? settingsStore?.saveSettings(settings)
+        }
+        // An invitation being made ends the same places itself.
+        if joined.left.isEmpty { return true }
+        guard !isInviting, !isExiting, endingPlaces == nil else { return false }
+        for participant in share.participants where joined.left.contains(participant.participantID) {
+            share.removeParticipant(participant)
+        }
+        let work = Task { @MainActor () -> Bool in
+            do {
+                _ = try await self.saveOwnShare(share)
+                MomentsLog.notice(.sharing, "share-left-place-ended", count: joined.left.count)
+                return true
+            } catch {
+                MomentsLog.error(.sharing, "share-left-place-kept", error: error)
+                return false
+            }
+        }
+        endingPlaces = work
+        let ended = await work.value
+        endingPlaces = nil
+        return ended
+    }
+
+    private func saveOwnShare(_ share: CKShare) async throws -> CKShare {
+        #if DEBUG
+        if let testSaveShareOverride { return try await testSaveShareOverride(share) }
+        #endif
+        guard let cloud else { throw SharingError.notReady }
+        return try await saveShare(share, in: cloud)
     }
 
     private func saveShare(_ share: CKShare, in cloud: CKContainer) async throws -> CKShare {
@@ -2311,6 +2375,16 @@ final class SharingController {
 
     private func refreshOwnerShare() async throws {
         let zoneID = CKRecordZone.ID(zoneName: Self.zoneName, ownerName: CKCurrentUserDefaultName)
+        let account = accounts?.currentAccountID
+        let folder = settingsStore?.folder
+        // iCloud's answer for one account says nothing about another.
+        func isStillThisOwner() -> Bool {
+            settings.role == .owner && accounts?.currentAccountID == account && settingsStore?.folder == folder
+        }
+        // Until this read is done with, the next fetch reads again.
+        ownerShareNeedsReading = true
+        ownerShareReads += 1
+        let read = ownerShareReads
         let found: CKShare?
         do {
             #if DEBUG
@@ -2328,7 +2402,7 @@ final class SharingController {
             // Offline or busy: keep what was known (at launch, from the
             // saved settings), and let the engine start; it syncs once the
             // network is back.
-            guard settings.role == .owner else { return }
+            guard isStillThisOwner() else { return }
             switch phase {
             case .invited, .shared(isOwner: true):
                 return
@@ -2337,14 +2411,18 @@ final class SharingController {
                 return
             }
         }
-        // Sharing may have been stopped while the share was read.
-        guard settings.role == .owner else { return }
+        // Sharing may have been stopped or the account changed while the share was read.
+        guard isStillThisOwner() else { return }
         guard let share = found else {
             // The zone and share are gone (stopped on his other Mac).
             await shareEnded()
             return
         }
         noteSharingSince(share)
+        let placesEnded = await endPlacesOfThoseWhoLeft(share)
+        guard isStillThisOwner() else { return }
+        // A read begun meanwhile, for a newer change, clears this itself.
+        if read == ownerShareReads { ownerShareNeedsReading = !placesEnded }
         let partner = share.participants.first { $0.role != .owner && $0.acceptanceStatus == .accepted }
         if let partner {
             phase = .shared(isOwner: true)
@@ -2379,7 +2457,7 @@ final class SharingController {
 
     /// After each fetch the owner's Mac reads the share again when it may
     /// have changed: the share record came down (the partner joined or
-    /// left), or she has not joined yet. Without this the owner saw her join
+    /// left), she has not joined yet, or the last read did not finish. Without this the owner saw her join
     /// or leave only at the next launch.
     private func fetchCompleted(broughtShare: Bool) async {
         if broughtShare { invalidateInboxVerification() }
@@ -2392,7 +2470,7 @@ final class SharingController {
             requestInboxVerification()
             #endif
         }
-        guard settings.role == .owner, broughtShare || phase == .invited else { return }
+        guard settings.role == .owner, broughtShare || phase == .invited || ownerShareNeedsReading else { return }
         let previous = filmScope
         do {
             try await refreshOwnerShare()
@@ -5074,6 +5152,7 @@ extension SharingController {
         observeSaves()
     }
 
+    func testFetchCompleted(broughtShare: Bool) async { await fetchCompleted(broughtShare: broughtShare) }
     func testRefreshOwnerShare() async throws {
         try await refreshOwnerShare()
     }

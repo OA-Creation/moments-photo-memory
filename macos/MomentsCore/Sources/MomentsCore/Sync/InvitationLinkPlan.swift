@@ -34,13 +34,19 @@ public struct InvitationLinkPlan: Equatable, Sendable {
         public var isWaiting: Bool
         /// Someone added by email or phone number has no one-time link.
         public var hasOneTimeLink: Bool
+        /// Someone has taken this place. After they leave, iCloud reports it
+        /// as waiting again and its link still lets them in.
+        public var wasTaken: Bool
 
-        public init(id: String, isOwner: Bool, hasAccepted: Bool, isWaiting: Bool, hasOneTimeLink: Bool) {
+        public init(
+            id: String, isOwner: Bool, hasAccepted: Bool, isWaiting: Bool, hasOneTimeLink: Bool, wasTaken: Bool = false
+        ) {
             self.id = id
             self.isOwner = isOwner
             self.hasAccepted = hasAccepted
             self.isWaiting = isWaiting
             self.hasOneTimeLink = hasOneTimeLink
+            self.wasTaken = wasTaken
         }
     }
 
@@ -50,12 +56,28 @@ public struct InvitationLinkPlan: Equatable, Sendable {
         if guests.contains(where: \.hasAccepted) {
             link = .share
             ended = out.map(\.id)
-        } else if let sent = out.first(where: { $0.isWaiting && $0.hasOneTimeLink }) {
+        } else if let sent = out.first(where: { $0.isWaiting && $0.hasOneTimeLink && !$0.wasTaken }) {
             link = .sentBefore(participantID: sent.id)
             ended = out.map(\.id).filter { $0 != sent.id }
         } else {
             link = .new
             ended = out.map(\.id)
+        }
+    }
+
+    /// Who joined, kept from one read of the share to the next.
+    public struct Joined: Equatable, Sendable {
+        /// Everyone still on the share who has joined, now or before.
+        public var ids: [String]
+        /// Of them, who has left: to take out of the share, so that the link
+        /// they used lets nobody in. Only one iCloud reports as waiting again:
+        /// another answer must never put out someone who is still in.
+        public var left: [String]
+
+        public init(before: [String], participants: [Participant]) {
+            let guests = participants.filter { !$0.isOwner }
+            ids = guests.filter { $0.hasAccepted || before.contains($0.id) }.map(\.id)
+            left = guests.filter { !$0.hasAccepted && $0.isWaiting && before.contains($0.id) }.map(\.id)
         }
     }
 }
