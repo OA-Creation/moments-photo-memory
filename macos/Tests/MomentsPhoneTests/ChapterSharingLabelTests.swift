@@ -35,8 +35,13 @@ final class ChapterSharingLabelTests: XCTestCase {
     /// With nobody but today's partner in the list every card stays as it was.
     func testACardIsMarkedForEverybodyWhoHasTheChapter() async throws {
         let session = try PhoneSession.openInMemory(scenario: .threeChapters)
-        for _ in 0..<200 where session.shelf.cards.count < 3 { try await Task.sleep(for: .milliseconds(25)) }
+        // The app's root view does this; nothing builds the shelf without it.
+        for _ in 0..<200 where session.shelf.cards.count < 3 {
+            await session.shelf.refresh()
+            try await Task.sleep(for: .milliseconds(25))
+        }
         let chapterIDs: [String] = try XCTUnwrap(session.demo?.chapterIDs)
+        XCTAssertEqual(Set(session.shelf.cards.map(\.id)), Set(chapterIDs))
         PhoneSession.configureSharingDemo(mode: "ownerSharing", session: session, chapterIDs: chapterIDs)
         for id in chapterIDs.dropFirst() { session.status.setTrip(id, shared: false) }
         func marked() -> Set<String> {
