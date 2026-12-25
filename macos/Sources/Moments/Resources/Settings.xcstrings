@@ -573,6 +573,28 @@
         }
       }
     },
+    "If your partner opens it on a Mac, send the link as well." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffnet dein Partner sie am Mac, schick auch den Link."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If your partner opens it on a Mac, send the link as well."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方要在 Mac 上打开的话，把链接也发过去。"
+          }
+        }
+      }
+    },
     "Install Moments first." : {
       "localizations" : {
         "de" : {

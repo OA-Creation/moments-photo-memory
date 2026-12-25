@@ -31,6 +31,13 @@ final class InvitationCardTests: XCTestCase {
         }
     }
 
+    func testTheMacOffersTheCardOnlyWhileTheInvitationWaits() {
+        XCTAssertTrue(InvitationToSend.isOffered(in: .invited))
+        for phase: SharingController.Phase in [.notShared, .shared(isOwner: true), .shared(isOwner: false), .signedOut, .checking, .unavailable] {
+            XCTAssertFalse(InvitationToSend.isOffered(in: phase))
+        }
+    }
+
     func testAPictureWithoutACodeReadsAsNothing() throws {
         let space: CGColorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let context: CGContext = try XCTUnwrap(CGContext(

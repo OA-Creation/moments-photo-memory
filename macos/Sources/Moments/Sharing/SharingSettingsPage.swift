@@ -206,14 +206,15 @@ private struct SharingLibrarySections: View {
                 applyPendingPreselection()
                 mediaCacheBudget = MediaCacheBudget.current()
                 partnerAutoSave.refreshFromStore()
-                #if DEBUG
-                if ProcessInfo.processInfo.arguments.contains("-MomentsUITestInvitationCard"),
-                   let link = URL(string: "https://example.invalid/share/synthetic"), let card = InvitationCard.picture(for: link) {
-                    invitation = InvitationToSend(link: link, card: card)
-                }
-                #endif
+                // The rows are made anew with every phase: a card of an
+                // invitation that ended must not come back with the next one.
+                if !InvitationToSend.isOffered(in: sharing.phase) { invitation = nil }
+                if let sample = InvitationToSend.uiTestSample { invitation = sample }
             }
-            .sheet(item: $invitation) { (invitation: InvitationToSend) in InvitationCardSheet(invitation: invitation) }
+            .sheet(item: Binding(
+                get: { InvitationToSend.isOffered(in: sharing.phase) ? invitation : nil },
+                set: { invitation = $0 }
+            )) { (invitation: InvitationToSend) in InvitationCardSheet(invitation: invitation) }
             .onChange(of: sharing.preselectionRevision) { _, _ in
                 applyPendingPreselection()
             }
@@ -940,7 +941,7 @@ private struct SharingLibrarySections: View {
             Task {
                 // Sending the invitation again keeps the trips as they are now.
                 let trips = sharing.phase == .notShared ? chosenOwnTripIDs : sharing.sharedTripIDs
-                guard let link = await sharing.invitationLink(tripIDs: trips) else { return }
+                guard let link = await sharing.invitationLink(tripIDs: trips), sharing.phase == .invited else { return }
                 if let card = InvitationCard.picture(for: link) {
                     invitation = InvitationToSend(link: link, card: card)
                     return

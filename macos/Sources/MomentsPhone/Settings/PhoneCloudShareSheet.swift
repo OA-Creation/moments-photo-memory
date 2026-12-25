@@ -31,6 +31,9 @@ struct PhoneCloudShareSheet: UIViewControllerRepresentable {
     var card: CGImage?
     var onComplete: @MainActor (Bool) -> Void = { _ in }
 
+    /// "Save to Files" has no public constant.
+    static let saveToFiles = UIActivity.ActivityType("com.apple.DocumentManagerUICore.SaveToFiles")
+
     static func makeActivityViewController(
         link: URL,
         card: CGImage? = nil,
@@ -39,8 +42,8 @@ struct PhoneCloudShareSheet: UIViewControllerRepresentable {
         let item: Any
         if let card { item = UIImage(cgImage: card, scale: InvitationCard.scale, orientation: .up) } else { item = link }
         let controller = UIActivityViewController(activityItems: [item], applicationActivities: nil)
-        // The sender's own Photos must not keep a picture of the link.
-        if card != nil { controller.excludedActivityTypes = [.saveToCameraRoll, .assignToContact] }
+        // The sender's own Photos and Files must not keep a picture of the link.
+        if card != nil { controller.excludedActivityTypes = [.saveToCameraRoll, .assignToContact, saveToFiles] }
         controller.completionWithItemsHandler = { _, completed, _, _ in
             Task { @MainActor in onComplete(completed) }
         }

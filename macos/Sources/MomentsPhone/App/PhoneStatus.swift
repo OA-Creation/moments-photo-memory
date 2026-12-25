@@ -379,6 +379,13 @@ final class PhoneStatus {
     private(set) var isPreparingInvitation = false
     /// A prepared system share-sheet invitation not yet presented.
     var pendingInvitation: PhoneShareInvitationPayload?
+    /// The same, only while the invitation waits for someone: withdrawn, taken
+    /// or ended on another device, its link is dead.
+    var offeredInvitation: PhoneShareInvitationPayload? { facts.sharing == .invited ? pendingInvitation : nil }
+    /// Forgets an invitation that ended, so it can't come back with the next one.
+    func dropEndedInvitation() {
+        if facts.sharing != .invited { pendingInvitation = nil }
+    }
     /// Demo and UI-test record of simulated invitations (no system sheet).
     private(set) var simulatedInvitationCount = 0
     private(set) var simulatedInvitationTripIDs: Set<String> = []

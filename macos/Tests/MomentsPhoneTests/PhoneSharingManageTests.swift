@@ -524,6 +524,25 @@ final class PhoneSharingManageTests: XCTestCase {
         XCTAssertEqual(InvitationCard.read(card), "https://example.invalid/share", "the card carries the very link that was made")
         let sheet = PhoneCloudShareSheet.makeActivityViewController(link: try XCTUnwrap(status.pendingInvitation?.link), card: card)
         XCTAssertEqual(sheet.excludedActivityTypes?.contains(.saveToCameraRoll), true, "the sender's Photos must not keep the link")
+        XCTAssertEqual(sheet.excludedActivityTypes?.contains(PhoneCloudShareSheet.saveToFiles), true)
+        XCTAssertNotNil(status.offeredInvitation)
+        status.updateFixedSharing(facts: SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true))
+        XCTAssertNil(status.offeredInvitation, "someone joined: the link is used up")
+        status.dropEndedInvitation()
+        status.updateFixedSharing(facts: SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true))
+        XCTAssertNil(status.offeredInvitation, "an old card must not come back with a new invitation")
+    }
+
+    func testInvitationCardIsTheSameInDarkMode() throws {
+        let link: URL = try XCTUnwrap(URL(string: "https://example.invalid/share"))
+        var pictures: [Data] = []
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            var picture: CGImage?
+            UITraitCollection(userInterfaceStyle: style).performAsCurrent { picture = InvitationCard.picture(for: link) }
+            let bytes: CFData = try XCTUnwrap(picture?.dataProvider?.data)
+            pictures.append(bytes as Data)
+        }
+        XCTAssertEqual(pictures[0], pictures[1], "the card is paper: dark on light for every reader")
     }
 
     func testNotSharedChecklistCollapsesButKeepsChosenChaptersVisible() {
