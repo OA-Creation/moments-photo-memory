@@ -128,7 +128,10 @@ public final class GuestZoneView: SyncLocalStore {
 
         // What hangs off something hidden is hidden: a reply to words the
         // guest can't see would tell that someone else wrote them.
-        let rests = Self.restsOn(record)
+        var rests = record.anchorKeys(includingTrip: false)
+        for (field, type) in [("parentCommentID", SyncRecordType.comment), ("tagID", .tag), ("groupID", .userGroup), ("sourceNoteID", .photoNote)] {
+            if let id = record.string(field) { rests.append(SyncRecordKey(type, id)) }
+        }
         // An answer to words that are gone: nobody can say any more whose they
         // were. It stays where it already is, and goes nowhere new.
         if record.type == .comment, isMe(record.string("authorAccountID")), let parent = record.string("parentCommentID"),
@@ -147,11 +150,7 @@ public final class GuestZoneView: SyncLocalStore {
                 copy.fields[field] = nil
             }
         }
-        if record.type == .trip {
-            copy.set("splitOverrideDayKeys", Self.cover(record.string("splitOverrideDayKeys")) { id in
-                lookup(SyncRecordKey(.mediaItem, id)).map { allowed($0, lookup: lookup, depth: depth + 1) != nil } ?? false
-            })
-        }
+        if record.type == .trip { copy.set("splitOverrideDayKeys", cover(record.string("splitOverrideDayKeys"), lookup: lookup, depth: depth)) }
         // The owner's own chapter or photo that somebody else edited
         // goes out as the owner's.
         for field in record.type.spec.accountFields {
@@ -164,22 +163,16 @@ public final class GuestZoneView: SyncLocalStore {
         return naming(SyncAccountMap.localAlias, in: copy)
     }
 
-    /// What a record hangs off, its trip and place aside.
-    static func restsOn(_ record: SyncRecord) -> [SyncRecordKey] {
-        var rests = record.anchorKeys(includingTrip: false)
-        for (field, type) in [("parentCommentID", SyncRecordType.comment), ("tagID", .tag), ("groupID", .userGroup), ("sourceNoteID", .photoNote)] {
-            if let id = record.string(field) { rests.append(SyncRecordKey(type, id)) }
-        }
-        return rests
-    }
-
     /// A chapter's cover choice names photos (`CrossDeviceCoverSync` in the
     /// app): only those this zone may see stay in it.
-    static func cover(_ raw: String?, mayName: (String) -> Bool) -> String? {
+    private func cover(_ raw: String?, lookup: (SyncRecordKey) -> SyncRecord?, depth: Int) -> String? {
         guard let raw, let marker = raw.range(of: "#moments.cover=", options: .backwards) else { return raw }
         let days = raw[..<marker.lowerBound].trimmingCharacters(in: .newlines)
         let plain = days.isEmpty ? nil : days
         guard var choice = (try? JSONSerialization.jsonObject(with: Data(raw[marker.upperBound...].utf8))) as? [String: Any] else { return plain }
+        func mayName(_ id: String) -> Bool {
+            lookup(SyncRecordKey(.mediaItem, id)).map { allowed($0, lookup: lookup, depth: depth + 1) != nil } ?? false
+        }
         let focus = choice["focus"] as? [String: Any] ?? [:]
         if (choice["coverID"] as? String).map(mayName) != false, focus.keys.allSatisfy(mayName) { return raw }
         if let id = choice["coverID"] as? String, !mayName(id) { choice["coverID"] = nil }
