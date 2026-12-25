@@ -96,7 +96,7 @@ extension CloudSyncEngine {
             guard let made = slot.guest?.made, let wanted = guestPictures.wanted[slot.zoneID] else { continue }
             missing.formUnion(wanted.filter { mayTake($0, in: slot) && made.record(of: $0) == nil })
         }
-        return missing.filter { (photo: String) -> Bool in guestPictures.askAgain[photo].map { $0 <= now } ?? true }
+        return missing.filter { (photo: String) -> Bool in !(guestPictures.askAgain[photo].map { $0 > now } ?? false) }
     }
 
     private func guestPicturesDone() {
