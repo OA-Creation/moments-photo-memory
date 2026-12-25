@@ -35,7 +35,7 @@ final class DrawnFilmMakerTests: XCTestCase {
             return try await ask(request, used, text)
         }
         return DrawnFilmMaker(shelf: shelf, app: DrawnFilmMaker.App(
-            endpoint: { [unowned self] in self.endpoint }, packet: { _ in try? await service.tools.gather(nil).packet },
+            endpoint: { [unowned self] in self.endpoint }, packet: { _ in try await service.tools.gather(nil).packet },
             tools: { [tools] _, _ in tools }, ended: { [unowned self] in self.ended.append($1.phase) }, defaults: UserDefaults(suiteName: suite)!
         ), now: { clock.tick() })
     }
@@ -353,6 +353,59 @@ final class DrawnFilmMakerTests: XCTestCase {
         endpoint = nil
         offer = await maker.offer(for: trip)
         XCTAssertEqual(offer.readiness, .noAI)
+    }
+
+    /// The connection may go between the page's count and the press, or after a first try.
+    func testAFilmIsNotBegunAndPaidForWithoutPhotos() async throws {
+        let service = FakeAI([.fails(AIFailure(.offline)), .text(Self.film), .text("可以。")])
+        let maker = maker(service)
+        service.hasNoPhotos = true
+        maker.start(trip)
+        try await settle(maker)
+        XCTAssertEqual(service.requests.count, 0)
+        XCTAssertEqual(maker.status(for: trip), DrawnFilmStatus(), "back to the page that says what is in the way")
+
+        service.hasNoPhotos = false
+        maker.start(trip)
+        try await settle(maker)
+        XCTAssertEqual(maker.status(for: trip).phase, .stopped(.offline))
+        XCTAssertEqual(service.requests.count, 1)
+        service.hasNoPhotos = true
+        maker.resume(trip)
+        try await settle(maker)
+        XCTAssertEqual(service.requests.count, 1, "nothing was drawn yet, so this would still be the whole film")
+        XCTAssertEqual(maker.status(for: trip), DrawnFilmStatus())
+    }
+
+    /// "No photos" is said only of a chapter that has none.
+    func testTheOfferSaysTrulyWhyThereIsNothingToDrawFrom() async throws {
+        func photo(_ change: (inout DrawnFilmSource.Photo) -> Void = { _ in }) -> DrawnFilmSource.Photo {
+            var photo = DrawnFilmSource.Photo(id: UUID().uuidString, dayKey: "2026-01-02")
+            change(&photo)
+            return photo
+        }
+        let video = photo { $0.isPicture = false }
+        let deleted = photo { $0.isDeleted = true }
+        let theirs = photo { $0.isOwn = false }
+        let cases: [(photos: [DrawnFilmSource.Photo], isShared: Bool, expected: DrawnFilmOffer.Readiness)] = [
+            ([], false, .nothingToDraw), ([video, deleted], true, .nothingToDraw),
+            ([theirs, video], false, .onlyTheirs), ([theirs], true, .picturesAway), ([theirs, photo()], false, .picturesAway),
+        ]
+        func offer(_ packet: @escaping (String) async throws -> DrawnFilmPacket) async -> DrawnFilmOffer {
+            let unused: @MainActor (String, AIEndpoint) -> DrawnFilmDrawing.Tools = { _, _ in fatalError("nothing is drawn") }
+            let maker = DrawnFilmMaker(shelf: shelf, app: DrawnFilmMaker.App(
+                endpoint: { nil }, packet: packet, tools: unused, ended: { _, _ in }, defaults: UserDefaults(suiteName: suite)!
+            ))
+            return await maker.offer(for: trip)
+        }
+        for (photos, isShared, expected) in cases {
+            let source = DrawnFilmSource(title: "", isShared: isShared, photos: photos)
+            let offer = await offer { _ in throw source.obstacle }
+            XCTAssertEqual(offer.readiness, expected)
+            XCTAssertFalse(offer.readiness.isAboutAI)
+        }
+        let unread = await offer { _ in throw CocoaError(.fileNoSuchFile) }
+        XCTAssertEqual(unread.readiness, .unreadable)
     }
 
     func testWithoutAnAIAFinishedFilmSaysSoAndStaysAsItIs() async throws {

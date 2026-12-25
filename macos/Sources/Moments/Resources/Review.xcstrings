@@ -1151,6 +1151,28 @@
         }
       }
     },
+    "A film uses them only while it is certain that this chapter is shared." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für einen Film werden sie nur verwendet, solange sicher ist, dass dieses Kapitel geteilt wird."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A film uses them only while it is certain that this chapter is shared."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确定这个篇章正在共享时，才会用它们来画动画。"
+          }
+        }
+      }
+    },
     "A4 Portrait (home printing)" : {
       "localizations" : {
         "de" : {
@@ -1775,6 +1797,28 @@
         }
       }
     },
+    "Check your internet connection and that Moments is allowed to see Apple Photos, then open this page again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prüfe deine Internetverbindung und ob Moments auf Apple Fotos zugreifen darf. Öffne dann diese Seite noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check your internet connection and that Moments is allowed to see Apple Photos, then open this page again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "看看网络连上没有、Moments 能不能读取「照片」App，再打开这里。"
+          }
+        }
+      }
+    },
     "Choose Photos" : {
       "localizations" : {
         "de" : {
@@ -1991,6 +2035,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "费用"
+          }
+        }
+      }
+    },
+    "Couldn't get the photos" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Fotos konnten nicht geladen werden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't get the photos"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能取到照片"
+          }
+        }
+      }
+    },
+    "Couldn't read this chapter" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Kapitel konnte nicht gelesen werden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't read this chapter"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没能读出这个篇章"
           }
         }
       }
@@ -4067,6 +4155,28 @@
         }
       }
     },
+    "Only your partner's photos are here" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hier sind nur Fotos deines Partners"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Only your partner's photos are here"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这里只有对方的照片"
+          }
+        }
+      }
+    },
     "Open Moments to watch it." : {
       "localizations" : {
         "de" : {
@@ -4107,6 +4217,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "看看回顾"
+          }
+        }
+      }
+    },
+    "Open this page again in a moment." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffne diese Seite gleich noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open this page again in a moment."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "过一会儿再打开这里。"
           }
         }
       }

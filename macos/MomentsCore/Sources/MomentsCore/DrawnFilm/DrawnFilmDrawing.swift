@@ -343,6 +343,9 @@ public struct DrawnFilmDrawing: Sendable {
             let texts: [String] = packet.facts.texts
             let told: [String] = work.making.told ?? []
             let said = try talk(packet)
+            // Nothing is drawn yet and no photo can go: not begun, and not paid
+            // for. As if never pressed, so the page says what is in the way.
+            if sendsPhotos, said.film == nil, packet.facts.photos.isEmpty { throw DrawnFilmHalt(.byPerson) }
             var first: [DrawnFilmRequest.Part] = [.text(DrawnFilmBrief.chapter(try packet.json()))]
             if sendsPhotos { first += packet.facts.photos.compactMap { material.pictures[$0.code] }.map { .picture($0) } }
             var second: [DrawnFilmRequest.Part] = [.text(said.words)]

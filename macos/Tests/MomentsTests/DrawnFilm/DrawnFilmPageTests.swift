@@ -34,6 +34,31 @@ final class DrawnFilmPageTests: XCTestCase {
         XCTAssertEqual(page.screen?.canUndo, true)
     }
 
+    /// Asking may take as long as iCloud does, and the Mac asks again whenever its window comes back.
+    func testAnOlderAnswerDoesNotReplaceANewerOne() async throws {
+        var asked = 0
+        var firstMayAnswer = false
+        let source = DrawnFilmSource(title: "", isShared: false, photos: [DrawnFilmSource.Photo(id: "photo-1", dayKey: "2026-01-02")])
+        let unused: @MainActor (String, AIEndpoint) -> DrawnFilmDrawing.Tools = { _, _ in fatalError("nothing is drawn") }
+        let maker = DrawnFilmMaker(
+            shelf: DrawnFilmShelf(library: FileManager.default.temporaryDirectory.appending(path: "page-\(UUID().uuidString)")),
+            app: DrawnFilmMaker.App(endpoint: { .anthropic(apiKey: "test-key", model: "test-film-model") }, packet: { _ in
+                asked += 1
+                guard asked == 1 else { return DrawnFilmPacket.make(source) }
+                while !firstMayAnswer { await Task.yield() }
+                throw DrawnFilmObstacle(.picturesAway)
+            }, tools: unused, ended: { _, _ in }, defaults: try XCTUnwrap(UserDefaults(suiteName: "DrawnFilmPageTests")))
+        )
+        let page = DrawnFilmPage(chapterID: id, maker: maker, screening: .init(player: Player(), picture: AnyView(EmptyView())), opening: .zero)
+        let first = Task { await page.ask() }
+        while asked == 0 { await Task.yield() }
+        await page.ask()
+        XCTAssertEqual(page.offer?.readiness, .ready)
+        firstMayAnswer = true
+        await first.value
+        XCTAssertEqual(page.offer?.readiness, .ready)
+    }
+
     func testPartsNamedOneByOneAreAllCountedAsChanged() {
         let (page, _, player) = open(.done)
         var film: DrawnFilmStatus = page.status
