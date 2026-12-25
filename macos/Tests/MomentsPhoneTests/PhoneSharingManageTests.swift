@@ -397,8 +397,8 @@ final class PhoneSharingManageTests: XCTestCase {
     }
 
     func testPhoneCloudShareSheetFactoryAndRouterSharingRequest() async throws {
-        let provider = NSItemProvider(object: "https://example.invalid/share" as NSString)
-        let controller = PhoneCloudShareSheet.makeActivityViewController(itemProvider: provider)
+        let link = try XCTUnwrap(URL(string: "https://example.invalid/share"))
+        let controller = PhoneCloudShareSheet.makeActivityViewController(link: link)
         XCTAssertNotNil(controller)
 
         let router = PhoneRouter()
@@ -458,6 +458,36 @@ final class PhoneSharingManageTests: XCTestCase {
         XCTAssertFalse(joining.canStartSharing)
     }
 
+    /// Refused because this account shares itself: the notice and the block on
+    /// inviting go when the own share ends, also with the notice still open.
+    func testARefusedLinkStopsBlockingOnceTheOwnShareEnds() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        let store = try SyncStateStore(folder: makeTempDir("refused-link"))
+        let settings = SyncStateStore.Settings(scope: .selectedTrips(["t1"]), role: .owner, zoneOwnerName: "acct-me")
+        let sharing = SharingController(phonePushOnly: true)
+        sharing.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store, settings: settings)
+        sharing.testOnRebuildEngines = { _ in }
+        let status = PhoneStatus(sharing: sharing, network: NetworkWatch())
+        status.connection = .connected
+
+        let route = await sharing.routeAndAccept(
+            SharingController.IncomingInvitation(zoneName: SyncStateStore.defaultZoneName, zoneOwnerName: "zone-partner", ownerAccountID: "acct-partner"),
+            acceptCloudShare: { XCTFail("an owner must not join") },
+            refreshAccountAfterAccept: {},
+            rebuildAndSync: { _ in }
+        )
+        XCTAssertEqual(route, .refusedWhileOwner)
+        // What the session does with each outcome.
+        if case .failed(let reason) = PhoneSession.outcome(of: route, sharing: sharing) { status.invitationState = .failed(reason) }
+        XCTAssertTrue(status.isJoinFailed)
+        XCTAssertNotNil(status.joinFailure)
+
+        await sharing.shareEnded()
+
+        XCTAssertFalse(status.isJoinFailed)
+        XCTAssertTrue(status.canStartSharing)
+    }
+
     func testJoiningPhoneNeverPreparesAnInvitation() async {
         let status = PhoneStatus(fixed: SyncStatusFacts(account: .signedIn, sharing: .joining, isOnline: true), invitationState: .inProgress)
         status.updateFixedSharing(role: PhoneSharingManageModel.Role.none, sharedTripIDs: [])
@@ -468,7 +498,7 @@ final class PhoneSharingManageTests: XCTestCase {
         XCTAssertEqual(calls, 0, "a joining phone must never create a share of its own")
     }
 
-    func testInvitationGuardAgainstConcurrentTapsLivesOnStatusAndKeepsThePayload() async {
+    func testInvitationGuardAgainstConcurrentTapsLivesOnStatusAndKeepsThePayload() async throws {
         let status = PhoneStatus(fixed: SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true))
         status.updateFixedSharing(role: .owner, sharedTripIDs: ["t1", "t2"])
         var calls = 0
@@ -476,7 +506,7 @@ final class PhoneSharingManageTests: XCTestCase {
         status.onPrepareShareInvitationItem = { tripIDs in
             calls += 1
             await withCheckedContinuation { resume = $0 }
-            return PhoneShareInvitationPayload(itemProvider: NSItemProvider(object: "https://example.invalid/share" as NSString), tripIDs: tripIDs)
+            return PhoneShareInvitationPayload(link: URL(string: "https://example.invalid/share"), tripIDs: tripIDs)
         }
 
         let first = Task { await status.startShareInvitation(tripIDs: ["t1", "t2"]) }
@@ -489,7 +519,42 @@ final class PhoneSharingManageTests: XCTestCase {
         await first.value
         XCTAssertFalse(status.isPreparingInvitation)
         XCTAssertEqual(status.pendingInvitation?.tripIDs, ["t1", "t2"], "the prepared invitation waits on PhoneStatus for the page to present it")
-        XCTAssertNotNil(status.pendingInvitation?.itemProvider)
+        XCTAssertEqual(status.pendingInvitation?.link?.absoluteString, "https://example.invalid/share")
+        let card: CGImage = try XCTUnwrap(status.pendingInvitation?.card)
+        XCTAssertEqual(InvitationCard.read(card), "https://example.invalid/share", "the card carries the very link that was made")
+        let sheet = PhoneCloudShareSheet.makeActivityViewController(link: try XCTUnwrap(status.pendingInvitation?.link), card: card)
+        XCTAssertEqual(sheet.excludedActivityTypes?.contains(.saveToCameraRoll), true, "the sender's Photos must not keep the link")
+        XCTAssertEqual(sheet.excludedActivityTypes?.contains(PhoneCloudShareSheet.saveToFiles), true)
+        XCTAssertNotNil(status.offeredInvitation)
+        status.updateFixedSharing(facts: SyncStatusFacts(account: .signedIn, sharing: .joined, isOnline: true))
+        XCTAssertNil(status.offeredInvitation, "someone joined: the link is used up")
+        status.dropEndedInvitation()
+        status.updateFixedSharing(facts: SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true))
+        XCTAssertNil(status.offeredInvitation, "an old card must not come back with a new invitation")
+    }
+
+    func testTheVeryFirstInvitationIsOfferedOnceTheStateSaysInvited() async throws {
+        let status = PhoneStatus(fixed: SyncStatusFacts(account: .signedIn, sharing: .none, isOnline: true))
+        let link: URL = try XCTUnwrap(URL(string: "https://example.invalid/share"))
+        status.onPrepareShareInvitationItem = { (tripIDs: Set<String>) in PhoneShareInvitationPayload(link: link, tripIDs: tripIDs) }
+        await status.startShareInvitation(tripIDs: ["t1"])
+        XCTAssertNil(status.offeredInvitation, "the state still says not shared")
+        XCTAssertNotNil(status.pendingInvitation?.card, "the made invitation waits for the state")
+        status.updateFixedSharing(facts: SyncStatusFacts(account: .signedIn, sharing: .invited, isOnline: true), role: .owner)
+        status.dropEndedInvitation() // what the page does on every change of state
+        XCTAssertEqual(status.offeredInvitation?.link, link)
+    }
+
+    func testInvitationCardIsTheSameInDarkMode() throws {
+        let link: URL = try XCTUnwrap(URL(string: "https://example.invalid/share"))
+        var pictures: [Data] = []
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            var picture: CGImage?
+            UITraitCollection(userInterfaceStyle: style).performAsCurrent { picture = InvitationCard.picture(for: link) }
+            let bytes: CFData = try XCTUnwrap(picture?.dataProvider?.data)
+            pictures.append(bytes as Data)
+        }
+        XCTAssertEqual(pictures[0], pictures[1], "the card is paper: dark on light for every reader")
     }
 
     func testNotSharedChecklistCollapsesButKeepsChosenChaptersVisible() {

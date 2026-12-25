@@ -76,6 +76,7 @@ final class PhoneChapterSlideshowModel: Identifiable {
     let endQuote: String?
     let endPreviewIDs: [String]
     let audioPlayer: SlideshowAudioPlayer
+    let ownMusic: SlideshowOwnMusic
 
     private let highlightsPlan: ChapterSlideshowPlan
     private let allPlan: ChapterSlideshowPlan
@@ -90,6 +91,7 @@ final class PhoneChapterSlideshowModel: Identifiable {
 
     @ObservationIgnored private var slideStartTime: Date
     @ObservationIgnored private var pausedElapsed: TimeInterval = 0
+    @ObservationIgnored private var waitsForOwnMusic = false
     @ObservationIgnored private let isVoiceOverRunning: @MainActor () -> Bool
 
     var plan: ChapterSlideshowPlan { scope == .highlights ? highlightsPlan : allPlan }
@@ -118,7 +120,8 @@ final class PhoneChapterSlideshowModel: Identifiable {
         self.glossary = glossary ?? TranslationGlossary.fromAuthorNames(myName: myName, partnerName: partnerName)
         self.policy = policy; self.entriesByID = entriesByID; self.memoryCount = memoryCount
         self.endQuote = endQuote; self.endPreviewIDs = endPreviewIDs
-        self.audioPlayer = audioPlayer ?? SlideshowAudioPlayer(isMacPlatform: false)
+        let player: SlideshowAudioPlayer = audioPlayer ?? .live(isMacPlatform: false)
+        self.audioPlayer = player; self.ownMusic = SlideshowOwnMusic(player: player)
         self.isVoiceOverRunning = isVoiceOverRunning
         self.highlightsPlan = ChapterSlideshowPlan.build(from: candidates, scope: .highlights, reduceMotion: reduceMotion, policy: policy)
         self.allPlan = ChapterSlideshowPlan.build(from: candidates, scope: .all, reduceMotion: reduceMotion, policy: policy)
@@ -224,12 +227,18 @@ final class PhoneChapterSlideshowModel: Identifiable {
         return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
 
-    func startAudio() { if !slides.isEmpty { audioPlayer.start() } }
-    func stopAudio() { audioPlayer.stop() }
+    func startAudio() { ownMusic.slideshowOpened(); if !slides.isEmpty { audioPlayer.start() } }
+    func stopAudio() { ownMusic.slideshowClosed(); audioPlayer.stop() }
     func noteActivity() { controlsVisible = true; idleTick &+= 1 }
     func hideControlsIfIdle() { if canHideControls { controlsVisible = false } }
     func setAirPlayPickerPresented(_ presented: Bool) { isAirPlayPickerPresented = presented; noteActivity() }
     func selectTrack(_ track: SlideshowTrack) { audioPlayer.selectTrack(track); noteActivity() }
+    func selectSong(_ id: String) { audioPlayer.selectSong(id); noteActivity() }
+    /// The photos wait while the file window or the list of songs covers them.
+    func ownMusicCovers(_ covers: Bool, now: Date = .now) {
+        if covers, isPlaying { togglePlayPause(now: now); waitsForOwnMusic = true }
+        else if !covers, waitsForOwnMusic { waitsForOwnMusic = false; if !isPlaying, !isAtEnd { togglePlayPause(now: now) } }
+    }
     func toggleMute() { audioPlayer.toggleMute(); noteActivity() }
     func elapsedOnCurrentSlide(at now: Date) -> TimeInterval { isPlaying ? max(0, now.timeIntervalSince(slideStartTime)) : pausedElapsed }
 
@@ -375,6 +384,9 @@ struct PhoneChapterSlideshowView: View {
         .statusBarHidden(!model.controlsVisible && !model.isAtEnd && !model.slides.isEmpty)
         .accessibilityElement(children: .contain).accessibilityIdentifier("slideshow.root")
         .accessibilityAction(.escape) { onClose() }
+        .sheet(isPresented: Binding(get: { model.ownMusic.isManaging }, set: { model.ownMusic.isManaging = $0 })) { PhoneSlideshowSongsSheet(music: model.ownMusic) }
+        .slideshowMusicImport(model.ownMusic, inList: false)
+        .onChange(of: model.ownMusic.coversPhotos) { _, covers in model.ownMusicCovers(covers) }
         .onAppear { model.startAudio(); model.noteActivity(); syncIdleTimer() }
         .onDisappear { model.stopAudio(); UIApplication.shared.isIdleTimerDisabled = false }
         .onChange(of: model.isPlaying) { _, _ in syncIdleTimer() }
@@ -619,16 +631,36 @@ struct PhoneChapterSlideshowView: View {
                         }
                     }
                 }
+                if !model.ownMusic.songs.isEmpty {
+                    Section(String(localized: "My Music", table: "Review")) {
+                        ForEach(model.ownMusic.songs) { song in
+                            Button { model.selectSong(song.id) } label: {
+                                Label { Text(verbatim: song.title) } icon: {
+                                    Image(systemName: !model.audioPlayer.isMuted && model.audioPlayer.selected == .song(id: song.id) ? "checkmark" : "music.note")
+                                }
+                            }
+                        }
+                    }
+                }
+                Section {
+                    Button { model.ownMusic.startImport() } label: { Label(String(localized: "Import Music…", table: "Review"), systemImage: "plus") }
+                        .disabled(model.ownMusic.isImporting).accessibilityIdentifier("slideshow.music.import")
+                    if !model.ownMusic.songs.isEmpty {
+                        Button { model.ownMusic.isManaging = true } label: { Label(String(localized: "Manage My Music…", table: "Review"), systemImage: "music.note.list") }
+                            .accessibilityIdentifier("slideshow.music.manage")
+                    }
+                }
                 Button { model.selectTrack(.none) } label: {
                     Label(String(localized: "Mute (visuals only)", table: "Review"), systemImage: model.audioPlayer.isMuted ? "checkmark" : "speaker.slash")
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: model.audioPlayer.isMuted ? "speaker.slash" : "music.note").font(.caption)
-                    Text(verbatim: currentMusicTitle).font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                    if model.ownMusic.isImporting { SlideshowImportSpinner() } else { Image(systemName: model.audioPlayer.isMuted ? "speaker.slash" : "music.note").font(.caption) }
+                    SlideshowSongTitleWidth(limit: 120) { Text(verbatim: currentMusicTitle).font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8) }
                 }
                 .foregroundStyle(Paper.ink).padding(.horizontal, 10).frame(minHeight: PhoneMetrics.chip).background(Paper.well, in: Capsule())
             }
+            .menuOrder(.fixed)
             .accessibilityLabel(String(localized: "Background Music", table: "Review")).accessibilityValue(currentMusicTitle).accessibilityIdentifier("slideshow.music")
 
             scopeControl
@@ -723,7 +755,9 @@ struct PhoneChapterSlideshowView: View {
     }
 
     private var currentMusicTitle: String {
-        model.audioPlayer.isMuted || model.audioPlayer.selectedTrack.isSilent ? String(localized: "Muted", table: "Review") : trackTitle(model.audioPlayer.selectedTrack)
+        if model.ownMusic.isImporting { return String(localized: "Importing…", table: "Review") }
+        if model.audioPlayer.isMuted || model.audioPlayer.selected.isSilent { return String(localized: "Muted", table: "Review") }
+        return model.audioPlayer.selectedSong?.title ?? trackTitle(model.audioPlayer.selectedTrack ?? SlideshowTrack.none)
     }
 
     private func trackTitle(_ track: SlideshowTrack) -> String {

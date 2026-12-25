@@ -78,6 +78,11 @@ final class SettingsTourUITests: PhoneTourCase {
         } onMissing: {
             missing("09", "共享 · 选择结伴的篇章", $0)
         }
+        openSharingManageInTour(mode: "invitationCard") {
+            shot("10", "共享 · 邀请卡片", when: "sharing.card.send", else: "没打开邀请卡片")
+        } onMissing: {
+            missing("10", "共享 · 邀请卡片", $0)
+        }
         finish()
     }
 

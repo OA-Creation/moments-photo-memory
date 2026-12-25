@@ -91,6 +91,54 @@ final class ChapterSlideshowUITests: PhoneUITestCase {
         _ = expect("chapter.cover", "chapter cover did not return after closing slideshow")
     }
 
+    func testOwnMusicIsPickedRenamedAndRemoved() {
+        launch(open: "chapter/journeyB", language: "en", more: ["-MomentsUITestSlideshowSongs"])
+        expect("chapter.slideshow", "the Slideshow button did not appear").tap()
+        expect("slideshow.playPause", "play/pause button did not appear").tap()
+        let music = expect("slideshow.music", "music menu button did not appear")
+
+        func choose(_ title: String, from button: XCUIElement) {
+            button.tap()
+            let item = app.buttons[title].firstMatch
+            XCTAssertTrue(item.waitForExistence(timeout: timeout), "Missing menu item \(title)")
+            item.tap()
+            settle(0.4)
+        }
+        choose("Evening Breeze", from: music)
+        XCTAssertEqual(music.value as? String, "Evening Breeze")
+        choose("Manage My Music…", from: music)
+
+        let titles = app.buttons.matching(identifier: "slideshow.songs.title")
+        XCTAssertTrue(titles.firstMatch.waitForExistence(timeout: timeout), "The list of songs did not open")
+        XCTAssertEqual(titles.count, 3)
+        let menus = app.buttons.matching(identifier: "slideshow.songs.menu")
+        choose("Rename", from: menus.firstMatch)
+        let field = expect("slideshow.songs.field", "Rename did not open the name field")
+        field.typeText(" 2")
+        // Rename chosen again on the same song keeps what was typed.
+        choose("Rename", from: menus.firstMatch)
+        settle(0.5)
+        XCTAssertEqual(field.value as? String, "Evening Breeze 2", "Choosing Rename again lost the typed name")
+        // Straight on to the next song: the first name is kept, the second field stays.
+        choose("Rename", from: menus.element(boundBy: 1))
+        XCTAssertTrue(app.buttons["Evening Breeze 2"].firstMatch.waitForExistence(timeout: timeout), "The first name was not kept")
+        settle(0.5)
+        expect("slideshow.songs.field", "the second rename ended by itself").typeText(" 3\n")
+        XCTAssertTrue(titles.element(boundBy: 2).waitForExistence(timeout: timeout), "Return did not end the rename")
+
+        // The song being renamed can be removed too.
+        choose("Rename", from: menus.firstMatch)
+        expect("slideshow.songs.field", "Rename did not open the name field")
+        choose("Remove", from: menus.firstMatch)
+        XCTAssertTrue(app.staticTexts["Only the copy in Moments is removed. Your own file stays."].waitForExistence(timeout: timeout), "Removing did not ask first")
+        XCTAssertTrue(app.alerts.buttons["Cancel"].exists, "The question has no Cancel button")
+        app.alerts.buttons["Remove"].tap()
+        XCTAssertTrue(titles.element(boundBy: 2).waitForNonExistence(timeout: timeout), "The song was not removed")
+        XCTAssertFalse(field.exists, "The name field stayed after its song was removed")
+        expect("slideshow.songs.done", "no Done button").tap()
+        XCTAssertTrue(music.waitForExistence(timeout: timeout))
+    }
+
     /// Prints are drawn off a pile: quick swipes both ways end on the right one.
     func testQuickSwipesBothWaysEndOnTheRightPrint() {
         for reduceMotion in [false, true] {

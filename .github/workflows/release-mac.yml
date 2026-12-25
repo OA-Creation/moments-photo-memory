@@ -45,6 +45,14 @@ on:
         description: 'Optional existing tag at this commit (e.g. v0.11.0) whose GitHub Release assets/notes should be created or updated'
         required: false
         default: ''
+      verify_profile:
+        description: 'Only check that the stored Developer ID profile allows what the app asks for (about a minute, builds nothing). Run it before a tag: the tag starts the iPhone release too, which does not wait for the Mac.'
+        type: boolean
+        default: false
+      verify_signing:
+        description: 'Rehearse on a GitHub Mac: build, sign and (with notarize) notarize as a release does, then throw it all away. No Release, no appcast.xml, no artifact.'
+        type: boolean
+        default: false
 
 # Never cancel a release build already underway.
 concurrency:
@@ -58,7 +66,7 @@ permissions:
 
 jobs:
   unsigned:
-    if: github.event_name == 'workflow_dispatch' && !inputs.create_release && inputs.release_tag == ''
+    if: github.event_name == 'workflow_dispatch' && !inputs.create_release && inputs.release_tag == '' && !inputs.verify_profile && !inputs.verify_signing
     name: Build unsigned Mac test app
     runs-on: xcode-27
     timeout-minutes: 60
@@ -79,7 +87,7 @@ jobs:
   # Fast pre-flight on Linux: validate tag/version alignment and check that all
   # required signing/notarization secrets are present BEFORE allocating a Mac.
   validate:
-    if: github.event_name == 'push' || inputs.create_release || inputs.release_tag != ''
+    if: github.event_name == 'push' || inputs.create_release || inputs.release_tag != '' || inputs.verify_signing
     name: Validate release tag and secrets
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -101,6 +109,7 @@ jobs:
           INPUT_NOTARIZE: ${{ inputs.notarize }}
           INPUT_CREATE_RELEASE: ${{ inputs.create_release }}
           INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_VERIFY_SIGNING: ${{ inputs.verify_signing }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
@@ -145,6 +154,11 @@ jobs:
             create_release="${INPUT_CREATE_RELEASE:-false}"
             input_release_tag="${INPUT_RELEASE_TAG:-}"
           fi
+          rehearsal="${INPUT_VERIFY_SIGNING:-false}"
+          if [[ "$rehearsal" == "true" && ( "$create_release" == "true" || -n "$input_release_tag" ) ]]; then
+            echo "::error::verify_signing publishes nothing; leave create_release off and release_tag empty."
+            exit 1
+          fi
 
           # 3. Validate tag format, notarization requirement and match against MARKETING_VERSION when creating/updating a Release.
           tag=""
@@ -179,7 +193,7 @@ jobs:
             fi
           fi
 
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$rehearsal" != "true" ]]; then
             if [[ -z "$tag" || "$(git rev-parse --verify "refs/tags/$tag^{commit}")" != "$(git rev-parse HEAD)" ]]; then
               echo "::error::A re-release requires the checked-out commit to match the existing tag."
               exit 1
@@ -240,6 +254,7 @@ jobs:
 
   release:
     name: Build, sign and notarize Mac release
+    if: ${{ !inputs.verify_signing }}
     needs: validate
     # Use xcode-27 (macOS 27 / Xcode 27.x, Apple Silicon, GA) rather than
     # macos-latest (macOS 26 / Xcode 26.6): Xcode 26.6's Swift type-checker
@@ -254,7 +269,7 @@ jobs:
       NOTARIZE: ${{ needs.validate.outputs.notarize }}
       CREATE_RELEASE: ${{ needs.validate.outputs.create_release }}
       RELEASE_TAG: ${{ needs.validate.outputs.tag }}
-    steps:
+    steps: &mac-release-steps
       # Full history is required so `git rev-list --count HEAD` produces the
       # monotonic build number matching scripts/release_mac.sh.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -324,13 +339,18 @@ jobs:
           # shellcheck disable=SC2086
           security list-keychains -d user -s "$keychain" $existing_keychains
           security default-keychain -s "$keychain"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
+          # It prints the key's attributes, a person's name possibly among them.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
 
           identity="$(security find-identity -v -p codesigning "$keychain" | awk -F '"' '/Developer ID Application/ {print $2; exit}')"
           if [[ -z "$identity" ]]; then
             echo "::error::No 'Developer ID Application' signing identity found in APPLE_CERTIFICATE."
             exit 1
           fi
+          # It holds a person's name, and later steps print their environment.
+          holder="${identity#Developer ID Application: }"
+          echo "::add-mask::$identity"
+          echo "::add-mask::${holder% (*}"
           fingerprint="$(security find-identity -v -p codesigning "$keychain" | awk '/Developer ID Application/ {print $2; exit}')"
           echo "SIGNING_FINGERPRINT=$fingerprint" >> "$GITHUB_ENV"
           echo "Found Developer ID signing identity."
@@ -430,6 +450,10 @@ jobs:
             echo "PROFILE_IS_XCODE_MANAGED=$profile_is_xcode_managed"
             echo "NOTARY_PROFILE=$notary_profile"
           } >> "$GITHUB_ENV"
+
+      # Before the build: without this the partner could not join by a link.
+      - name: Check that the profile allows one-time invitation links
+        run: python3 scripts/release_entitlements.py profile macos/Config/Moments.entitlements "$RUNNER_TEMP/moments-developer-id.provisionprofile"
 
       - name: Set up XcodeGen
         uses: ./.github/actions/setup-xcodegen
@@ -717,6 +741,9 @@ jobs:
             echo "SIGNED_APS_ENV=$signed_aps_env"
           } >> "$GITHUB_ENV"
 
+      - name: Check that the signed app may make one-time invitation links
+        run: python3 scripts/release_entitlements.py signed macos/Config/Moments.entitlements "$RELEASE_OUT/entitlements.plist"
+
       # Crash reports of this build can only be read with its own symbols.
       - name: Check that the debug symbols are there
         run: python3 scripts/release_symbols.py "$RELEASE_OUT/Moments.xcarchive" "$RELEASE_OUT/export/Moments.app"
@@ -726,6 +753,7 @@ jobs:
       # Each attempt has a name of its own: a later one builds anew, and must not
       # replace the symbols of a build that is already out.
       - name: Keep the debug symbols
+        if: env.REHEARSAL != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Moments-${{ needs.validate.outputs.version }}-${{ steps.meta.outputs.build }}-symbols-${{ github.run_attempt }}
@@ -788,11 +816,10 @@ jobs:
       # standard input; scripts/sparkle_appcast.py checks the tag against the
       # app's version and the signature against the app's SUPublicEDKey, then
       # writes appcast.xml for the same Release. A build-only run (no Release)
-      # signs too, as a rehearsal: without the secret it only warns, and
-      # without release notes (checked for a release in validate) the appcast
-      # goes without them.
+      # signs too: without the secret it only warns, and without release notes
+      # (checked for a release in validate) the appcast goes without them.
       - name: Sign the update and write appcast.xml
-        if: env.NOTARIZE == 'true'
+        if: env.NOTARIZE == 'true' && env.REHEARSAL != 'true'
         env:
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         shell: bash
@@ -856,6 +883,7 @@ jobs:
           cat "$stage/BUILD-INFO.txt"
 
       - name: Upload workflow artifact
+        if: env.REHEARSAL != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Moments-${{ needs.validate.outputs.version }}-${{ steps.meta.outputs.build }}
@@ -957,3 +985,44 @@ jobs:
             rm -f "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/${WIDGET_PROFILE_UUID}.provisionprofile" \
                   "$HOME/Library/MobileDevice/Provisioning Profiles/${WIDGET_PROFILE_UUID}.provisionprofile"
           fi
+
+  # Before a tag, by hand: the same steps with a token that only reads, so no
+  # Release can be made. Anyone can download this public repository's
+  # artifacts, so the signed app is not kept.
+  rehearse-signing:
+    name: Rehearse signing and notarizing, publish nothing
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_signing
+    needs: validate
+    runs-on: xcode-27
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      NOTARIZE: ${{ needs.validate.outputs.notarize }}
+      CREATE_RELEASE: 'false'
+      RELEASE_TAG: ''
+      REHEARSAL: 'true'
+    steps: *mac-release-steps
+
+  # Before a tag, by hand. No Mac, nothing built, nothing published.
+  verify-profile:
+    if: github.event_name == 'workflow_dispatch' && !inputs.create_release && inputs.release_tag == '' && inputs.verify_profile
+    name: Check the stored Developer ID profile
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check that the profile allows one-time invitation links
+        env:
+          APPLE_PROVISIONING_PROFILE: ${{ secrets.APPLE_PROVISIONING_PROFILE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          profile="$(mktemp)"
+          trap 'rm -f "$profile"' EXIT
+          printf '%s' "$APPLE_PROVISIONING_PROFILE" | base64 -d > "$profile"
+          python3 scripts/release_entitlements.py profile macos/Config/Moments.entitlements "$profile"

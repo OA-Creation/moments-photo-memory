@@ -568,6 +568,28 @@ final class WritingUITests: PhoneUITestCase {
         )
     }
 
+    /// A pull at 80 points a second closes the photo like any other: it used to
+    /// be refused because it had moved under a point when the pan asked.
+    func testAVerySlowPullDownClosesThePhoto() {
+        launch(open: "chapter/journeyC")
+        let photos: XCUIElementQuery = app.descendants(matching: .any).matching(identifier: "chapter.photo")
+        let photo: XCUIElement = photos.element(boundBy: 1)
+        XCTAssertTrue(photo.waitForExistence(timeout: timeout), "the chapter's second photo should show")
+        settle(0.6)
+        photo.tap()
+        let back: XCUIElement = expect("writing.back", "the photo page should open")
+        settle(0.8)
+
+        let window: XCUIElement = app.windows.firstMatch
+        let pullStart = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.36))
+        let pullEnd = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62))
+        pullStart.press(forDuration: 0.02, thenDragTo: pullEnd, withVelocity: XCUIGestureVelocity(80), thenHoldForDuration: 0)
+        XCTAssertTrue(
+            waitForCondition(timeout: 5) { !back.exists && photo.isHittable },
+            "a very slow pull down should close the photo"
+        )
+    }
+
     /// Apple Photos parity (items #7 & #8) end-to-end on iPhone 17 simulator:
     /// 1. Entry-aware paging scope: chapter entry pages within the chapter,
     ///    while Moments grid entry pages across the entire library in grid order
@@ -1160,6 +1182,67 @@ final class WritingUITests: PhoneUITestCase {
         )
     }
 
+    /// The box grows by itself when "Draft saved" appears, with every line, and
+    /// its room shrinks when the keyboard comes up. None of it, nor scrolling
+    /// back in a full box, may take the keyboard away: that ends the writing and
+    /// treats half a sentence as finished words.
+    func testTypingBoxStaysOpenByItselfAtLargeTextSizes() {
+        let looks: [(language: String, size: TextSize)] = [
+            ("de", .accessibility2), ("zh-Hans", .accessibility3), ("zh-Hans", .accessibility5),
+        ]
+        for look in looks {
+            let name = "\(look.language) \(look.size)"
+            launch(open: "photo/D0028", language: look.language, more: look.size.arguments)
+            expect("writing.prompt", "the prompt is missing, \(name)").tap()
+            let editor: XCUIElement = expect("writing.editor", "the tap did not open the box, \(name)")
+            let panel: XCUIElement = expect("writing.panel.typing", "the box is missing, \(name)")
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "no keyboard, \(name)")
+            settle(1.0)
+            expectLargeText(editor, tallerThan: 36)
+
+            // Nothing is tapped while typing; a draft is saved after 1.2 seconds.
+            let firstHeight: CGFloat = panel.frame.height
+            var lineHeight: CGFloat = 0
+            var typed = 0
+            for line in 1...9 {
+                let words = line == 1 ? "Unfinished" : "\nline \(line)"
+                editor.typeText(words)
+                typed += words.count
+                settle(line % 3 == 1 ? 2.0 : 0.3)
+                expectStillWriting(editor, atLeast: typed, "after line \(line), \(name)")
+                if line == 1 { lineHeight = editor.frame.height }
+                // The reported frame ends where the box cuts it. All lines must
+                // be in it, or, once they no longer fit, nearly the whole box.
+                let needed: CGFloat = min(CGFloat(line) * lineHeight, panel.frame.height - lineHeight)
+                XCTAssertGreaterThan(
+                    editor.frame.height, needed - lineHeight * 0.6, "the last words are out of sight after line \(line), \(name)"
+                )
+            }
+            let fullHeight: CGFloat = panel.frame.height
+            XCTAssertGreaterThanOrEqual(fullHeight, firstHeight, "the box did not grow, \(name)")
+            XCTAssertGreaterThan(editor.frame.height, fullHeight * 0.6, "the box is not filled with words, \(name)")
+            captureVerificationScreenshot(named: "typing-box-full-\(look.language)-\(look.size)")
+
+            // Read back the first lines, then go on.
+            let top = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.25))
+            let bottom = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.85))
+            top.press(forDuration: 0.02, thenDragTo: bottom, withVelocity: .default, thenHoldForDuration: 0)
+            settle(0.6)
+            expectStillWriting(editor, atLeast: typed, "after scrolling back, \(name)")
+            bottom.press(forDuration: 0.02, thenDragTo: top, withVelocity: .default, thenHoldForDuration: 0)
+            settle(0.6)
+            expectStillWriting(editor, atLeast: typed, "after scrolling on, \(name)")
+            app.terminate()
+        }
+    }
+
+    private func expectStillWriting(_ editor: XCUIElement, atLeast count: Int, _ moment: String) {
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "the keyboard went away \(moment)")
+        XCTAssertTrue(editor.exists && editor.isHittable, "the box closed or hid the words \(moment)")
+        XCTAssertGreaterThanOrEqual((editor.value as? String ?? "").count, count, "words are missing \(moment)")
+        XCTAssertNil(find("writing.memory.own", timeout: 0.3), "the words were saved as finished \(moment)")
+    }
+
     /// Wave 1-D Part 3 verification:
     /// 1. Opening an unwritten photo from the Moments grid lands in clean browse
     ///    mode (Favorite visible, Write a memory… prompt visible, keyboard closed).
@@ -1308,6 +1391,8 @@ final class WritingUITests: PhoneUITestCase {
     /// Mean RGB luminance (0...255) sampled in the top-left corner band
     /// (clear of the Dynamic Island and photo content) to distinguish warm
     /// paper canvas from pure black immersive backdrop.
+    /// It samples from 2% to 3% of the screen's height: a square photo at 2x is
+    /// two screen widths tall and starts at 3.8% on a 390 × 844 screen.
     private func topMarginLuminance(of screenshot: XCUIScreenshot) -> Double {
         guard let cgImage = screenshot.image.cgImage else { return -1 }
         let width = cgImage.width
@@ -1316,7 +1401,7 @@ final class WritingUITests: PhoneUITestCase {
             x: Int(Double(width) * 0.03),
             y: Int(Double(height) * 0.02),
             width: max(8, Int(Double(width) * 0.10)),
-            height: max(8, Int(Double(height) * 0.02))
+            height: max(8, Int(Double(height) * 0.01))
         )
         guard let sub = cgImage.cropping(to: crop),
               let space = CGColorSpace(name: CGColorSpace.sRGB) else { return -1 }

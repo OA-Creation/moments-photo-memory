@@ -88,6 +88,10 @@ struct PhoneLibrary {
     /// was damaged: iCloud does not have them.
     var drawnFilmsURL: URL { DrawnFilmShelf(library: folder).root }
 
+    /// The songs this account's person imported for their slideshows: treated
+    /// like the films, for the same reason.
+    var songsURL: URL { SlideshowSongStore.folder(inLibrary: folder) }
+
     /// Carries out the decision before the store opens. Moving aside puts
     /// the store set and its companions in `Backups/<time>/` beside them,
     /// so the new library fetches everything afresh; returns that folder,
@@ -107,7 +111,7 @@ struct PhoneLibrary {
         case .moveAside(let account):
             let fileManager = FileManager.default
             let previousOwner: String? = owner
-            let present: [URL] = ([storeURL, ownerURL, drawnFilmsURL] + companionURLs).filter { (url: URL) -> Bool in fileManager.fileExists(atPath: url.path) }
+            let present: [URL] = ([storeURL, ownerURL, drawnFilmsURL, songsURL] + companionURLs).filter { (url: URL) -> Bool in fileManager.fileExists(atPath: url.path) }
             var moved: URL?
             if !present.isEmpty {
                 // Takes the store, its -wal/-shm, its external storage and
@@ -116,8 +120,8 @@ struct PhoneLibrary {
                 let backup: URL = try MomentsPersistence.backUpStoreSet(at: storeURL, now: now)
                 do {
                     try moveCompanions(into: backup)
-                    if fileManager.fileExists(atPath: drawnFilmsURL.path) {
-                        try fileManager.moveItem(at: drawnFilmsURL, to: backup.appending(path: drawnFilmsURL.lastPathComponent))
+                    for own: URL in [drawnFilmsURL, songsURL] where fileManager.fileExists(atPath: own.path) {
+                        try fileManager.moveItem(at: own, to: backup.appending(path: own.lastPathComponent))
                     }
                 } catch {
                     // The old owner's mark goes back beside what is left, so

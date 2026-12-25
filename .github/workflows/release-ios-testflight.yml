@@ -270,13 +270,19 @@ jobs:
           security unlock-keychain -p "$password" "$keychain"
           security import "$work/distribution.p12" -k "$keychain" -P "$IOS_DISTRIBUTION_CERTIFICATE_PASSWORD" \
             -T /usr/bin/codesign -T /usr/bin/security -T /usr/bin/xcodebuild
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+          # It prints the key's attributes, a person's name possibly among them.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
           security list-keychains -d user | sed 's/^[[:space:]]*"//;s/"[[:space:]]*$//' > "$work/search-list"
           security list-keychains -d user -s "$keychain"
           export SIGNER_SHA1
           SIGNER_SHA1="$(security find-identity -v -p codesigning "$keychain" | awk '/"Apple Distribution:/ {print $2}')"
           [[ "$SIGNER_SHA1" =~ ^[A-F0-9]{40}$ ]] \
             || { echo "::error::Expected exactly one valid Apple Distribution identity."; exit 1; }
+          # xcodebuild prints the identity, which holds a person's name.
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk -F '"' '/"Apple Distribution:/ {print $2}')"
+          holder="${identity#Apple Distribution: }"
+          echo "::add-mask::$identity"
+          echo "::add-mask::${holder% (*}"
           echo "SIGNER_SHA1=$SIGNER_SHA1" >> "$GITHUB_ENV"
 
           python3 - <<'PY'
@@ -337,6 +343,11 @@ jobs:
               with open(os.environ["GITHUB_ENV"], "a") as output:
                   print(f"MOMENTS_{target}_PROFILE={identifier}", file=output)
           PY
+
+      # Before the build: without this the partner could not join by a link.
+      - name: Check that the profile allows one-time invitation links
+        if: env.SIGN_IOS == 'true'
+        run: python3 scripts/release_entitlements.py profile macos/Config/MomentsPhone.entitlements "$RUNNER_TEMP/ios-signing/PHONE.mobileprovision"
 
       - name: Archive and export iPhone app
         if: env.SIGN_IOS == 'true'
@@ -621,6 +632,10 @@ jobs:
             echo "SIGNED_CONTAINER_ENV=${signed_container_env:-Production}"
             echo "SIGNED_APS_ENV=$signed_aps_env"
           } >> "$GITHUB_ENV"
+
+      - name: Check that the signed app may make one-time invitation links
+        if: env.SIGN_IOS == 'true'
+        run: python3 scripts/release_entitlements.py signed macos/Config/MomentsPhone.entitlements "$RELEASE_OUT/entitlements.plist"
 
       # Crash reports of this build can only be read with its own symbols.
       - name: Check that the debug symbols are there

@@ -214,7 +214,7 @@ final class PhoneDataAndSyncHardeningW6bTests: XCTestCase {
         XCTAssertNil(try ownMemory(for: photoID, in: session), "blank draft after remote delete must not insert an empty memory")
     }
 
-    func testConflictWithEmptyDraftDeletesMemoryInsteadOfWritingEmptyString() async throws {
+    func testConflictWithEmptyDraftKeepsNewerWordsInsteadOfWritingEmptyString() async throws {
         var recordedDeletes: [Set<SyncRecordKey>] = []
         let session = try PhoneSession.openInMemory(
             scenario: .threeChapters,
@@ -235,8 +235,9 @@ final class PhoneDataAndSyncHardeningW6bTests: XCTestCase {
         try session.container.mainContext.save()
 
         XCTAssertTrue(session.actions.finishWriting(for: photoID))
-        XCTAssertNil(try ownMemory(for: photoID, in: session), "clearing draft on conflict must delete instead of writing empty text")
-        XCTAssertTrue(recordedDeletes.contains { $0.contains(SyncRecordKey(.memory, originalID)) })
+        XCTAssertEqual(try ownMemory(for: photoID, in: session)?.text, "Remote concurrent edit", "words this person never saw are neither deleted nor replaced by empty text")
+        XCTAssertFalse(recordedDeletes.contains { $0.contains(SyncRecordKey(.memory, originalID)) })
+        XCTAssertEqual(session.actions.memoryText(for: photoID), "Remote concurrent edit")
     }
 
     // MARK: - SIM3-07: leaveWriting cleans writingSessions on remotely soft-deleted photo

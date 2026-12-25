@@ -257,7 +257,7 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 | 小标 | `PhoneGlassChip` | 玻璃胶囊，32 高：照片上的篇章名、「还没写的」；卡片上的「共享中」用 `.small`（26 高）。前面可以放头像；可点按跳转的胶囊（如「最近」里的篇章芯片）传 `isInteractive: true` 启用系统玻璃按压形变 |
 | 缩略图加载与失败重试 | `PhoneTileLoadingView`、`PhoneTileRetryButton` | iPhone 缩略图使用柔和呼吸占位（时刻网格用 `MotionTiming.breath` 0.9 秒，卡片占位 `PhoneTileLoadingView` 用 1.15 秒，开启「减弱动态效果」时保持静止）；iCloud 拉图失败时叠加 `PhoneTileRetryButton`，可见按钮保持紧凑，隐形点击热区扩展至 44×44 点（`PhoneMetrics.control`） |
 | 照片上的面板 | `phoneGlassPanel()` | 写回忆、读回忆时压在全屏照片上的玻璃，圆角 34；`solid: true` 更实，长字好读 |
-| 底栏 | `phoneTabBar()` | 系统的玻璃底栏，选中的是强调色；往下滚时收起，往上滚时回来。在页面上横滑切到相邻的标签，快滑和慢滑一样（maple 2026-12-13）：快滑时起手读不到的距离和速度用允许起手那一刻看到的补上（`PhoneNativeTabSwipeStart`），手指在系统开始切页动画之前就抬起时，松手等动画开始后再交给它（`PhoneTabSwipeInteraction`） |
+| 底栏 | `phoneTabBar()` | 系统的玻璃底栏，选中的是强调色；往下滚时收起，往上滚时回来；开着旁白或切换控制时一直不收起（`PhoneTabBarShrinking`）。在页面上横滑切到相邻的标签，快滑和慢滑一样（maple 2026-12-13）：快滑时起手读不到的距离和速度用允许起手那一刻看到的补上（`PhoneNativeTabSwipeStart`），手指在系统开始切页动画之前就抬起时，松手等动画开始后再交给它（`PhoneTabSwipeInteraction`） |
 | 卡片、列表 | `phoneCard()` | 比底色亮一档、圆角 26、柔和阴影，不描边；夜里阴影深一些，再加一圈很淡的亮边 |
 | 提示卡 | `PhoneNotice` | 强调色图标和一句话、灰色说明、回答按钮（`PhoneActionButton` 的 `.small`），磨砂玻璃、圆角 26 |
 | 弹出面板（含可推出子页） | `PhoneNavigationSheet`、`PhoneSheetPage` | 全端 iPhone 弹窗统一使用系统原生 `NavigationStack` 弹窗壳（单页弹窗可省略 `path`）：系统行内标题栏、返回键、关闭键（`Button(role: .close)`）及滚动边缘液态玻璃羽化。每一页用 `PhoneSheetPage` 排（能滚，左右边距对齐 `PhoneMetrics.screenInset`，底为系统玻璃上铺 0.75 的 `Paper.raised`；占满屏的面板如设置加 `.phoneSheetFillsScreen()` 改为实心 `Paper.raised` 与 well 组底）。里面成组的行用 `phoneGroup()`；开关自动用 `.phoneSwitch`。简单的重命名确认用系统原生 `.alert` 带输入框 |
@@ -272,7 +272,7 @@ iPhone 版（`macos/Sources/MomentsPhone/`）用的是同一套规范：同一�
 | 空页面、出错或成功的一行 | `PaperEmptyState`、`PaperStatus`（`Paper.swift`） | 和 Mac 一样；空页面的图标在 iPhone 上跟着字号变 |
 | 首次打开的纸飞机 | `PaperPlaneMark`（`macos/Sources/Moments/Design/PaperPlaneMark.swift`） | 和 Mac 一样；深色外观下用深色图标的配色（`PaperPlaneArtwork`） |
 | 写完回忆的纸飞机 | `PhonePaperPlaneSent` | `trigger` 变一次播一次，页面再出现不重播。直接画在这张照片上，不装框（maple 12-04）：左右居中，中心在屏幕高 40%，宽是屏幕的 61%；照片亮用浅色图标的配色，暗用深色图标的，带一圈很淡的光晕；淡入、飞完停一会儿、淡出。数在 `docs/design/motion.md` 第 4 节 |
-| 写回忆右上角快发组合键 | `RecipientSendControl` | 位于全屏看图写作右上角的 `GlassEffectContainer` 组合液态玻璃件（`MomentsPhone/Design/RecipientSendControl.swift`，2026-12-15 拍板）：左侧为压图深玻璃头像胶囊（单圈、多圈数量、最多 2 枚可点 `×` 移出的端侧人物预选胶囊，或不发日常时的「只留在这里」，不带锁；定稿里确定只有自己看得到时写「仅自己」、带锁，由 `WordsAudience` 判断，先由 `PhotoAudience.saysOnlyMe` 关着），右侧为 44×44 点 `.prominent` 赤陶纸飞机圆钮（选不发日常时平滑形变为 `✓`，长按也可拉起收件人面板）；头像角标复用 `DailyRecipientBadge` |
+| 写回忆右上角快发组合键 | `RecipientSendControl` | 位于全屏看图写作右上角的 `GlassEffectContainer` 组合液态玻璃件（`MomentsPhone/Design/RecipientSendControl.swift`，2026-12-15 拍板）：左侧为压图深玻璃头像胶囊（单圈、多圈数量、最多 2 枚可点 `×` 移出的端侧人物预选胶囊，或不发日常时的「不发到日常」，不带锁；定稿里确定只有自己看得到时写「仅自己」、带锁，由 `WordsAudience` 判断，先由 `PhotoAudience.saysOnlyMe` 关着），右侧为 44×44 点 `.prominent` 赤陶纸飞机圆钮（选不发日常时平滑形变为 `✓`，长按也可拉起收件人面板）；头像角标复用 `DailyRecipientBadge` |
 | 发出后 5 秒撤回条 | `UndoSendBanner` | 浮在底栏上方的暖纸玻璃撤回条（`MomentsPhone/Design/UndoSendBanner.swift`，2026-12-15 拍板）：左侧收件人迷你叠头像，中间显示已发对象与等宽倒计时秒数（5 秒客户端真延迟、期间零网络请求），右侧「撤回」胶囊，底边贴一条随倒计时收窄的赤陶细进度线；开启「减弱动态效果」时进度线平稳步进 |
 | 两处轻震 | `phoneFeedback(_:trigger:)`、`phoneFeedback(_:crossed:)` | 只有这两处：回忆写完发出去（`.memorySent`）；往下拉照片，过了松手就关的那一点（`.closeThreshold`） |
 

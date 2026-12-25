@@ -28,6 +28,47 @@ final class MemoryCommentsTests: XCTestCase {
         XCTAssertTrue(threads[1].replies.isEmpty)
     }
 
+    /// Quitting right after typing keeps the words for the next launch; sent
+    /// or emptied ones do not come back.
+    func testAnUnsentCommentIsThereAfterQuittingUntilItIsSent() throws {
+        let store = try XCTUnwrap(temporaryDefaults("moments.test.commentdraft.\(UUID().uuidString)"))
+        let comment = CommentDrafts.key(memoryID: "mem", parentID: nil)
+        let reply = CommentDrafts.key(memoryID: "mem", parentID: "first")
+        let quitSaves = QuitSaves()
+        let drafts = CommentDrafts(store: store, quitSaves: quitSaves)
+        drafts.setText("Synthetic half a com", for: comment)
+        drafts.setText("Synthetic reply", for: reply)
+        quitSaves.saveAll()
+
+        let relaunchSaves = QuitSaves()
+        let relaunched = CommentDrafts(store: store, quitSaves: relaunchSaves)
+        XCTAssertEqual(relaunched.text(for: comment), "Synthetic half a com")
+        XCTAssertEqual(relaunched.text(for: reply), "Synthetic reply", "Each field keeps its own words")
+
+        relaunched.clear(comment)
+        XCTAssertEqual(relaunched.text(for: comment), "")
+        relaunched.setText("  ", for: reply)
+        relaunchSaves.saveAll()
+        XCTAssertNil(store.object(forKey: comment), "A sent comment came back")
+        XCTAssertNil(store.object(forKey: reply), "An emptied reply leaves nothing behind")
+    }
+
+    /// Sent before the pause in typing has passed: the late write brings nothing back.
+    func testACommentSentRightAwayIsNotKept() throws {
+        let store = try XCTUnwrap(temporaryDefaults("moments.test.commentdraft.\(UUID().uuidString)"))
+        let key = CommentDrafts.key(memoryID: "mem", parentID: nil)
+        let quitSaves = QuitSaves()
+        let drafts = CommentDrafts(store: store, quitSaves: quitSaves)
+        drafts.setText("Synthetic comment", for: key)
+        drafts.clear(key)
+        quitSaves.saveAll()
+        XCTAssertNil(store.object(forKey: key))
+        // The same words again are a new comment.
+        drafts.setText("Synthetic comment", for: key)
+        quitSaves.saveAll()
+        XCTAssertEqual(store.string(forKey: key), "Synthetic comment")
+    }
+
     func testAReplyWhoseCommentIsGoneMovesUpUnderTheMemory() {
         let comments = [
             comment("orphan", parent: "deleted", author: partner, at: 20),

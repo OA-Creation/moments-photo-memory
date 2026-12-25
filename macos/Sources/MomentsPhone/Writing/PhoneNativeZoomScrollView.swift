@@ -575,17 +575,14 @@ final class PhonePagingCollectionView: UICollectionView {
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGestureRecognizer {
             guard isScrollEnabled else { return false }
-            let translation: CGPoint = panGestureRecognizer.translation(in: self)
-            let absX: CGFloat = abs(translation.x)
-            let absY: CGFloat = abs(translation.y)
-            let downwardYieldRatio = CGFloat(PhotoZoomDismissPolicy.downwardAxisRatio)
-            if translation.y > 0 {
-                if absY >= absX * downwardYieldRatio && absY > 2 {
-                    return false
-                }
-            } else if absY > absX && absY > 2 {
-                return false
-            }
+            let translation: CGPoint = panGestureRecognizer.translation(in: nil)
+            let velocity: CGPoint = panGestureRecognizer.velocity(in: nil)
+            guard PhotoZoomDismissPolicy.shouldBeginPaging(
+                translationX: Double(translation.x),
+                translationY: Double(translation.y),
+                velocityX: Double(velocity.x),
+                velocityY: Double(velocity.y)
+            ) else { return false }
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }

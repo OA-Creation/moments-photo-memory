@@ -104,6 +104,7 @@ struct ShareExtensionView: View {
     @Bindable var viewModel: ShareExtensionViewModel
     let onCancel: () -> Void, onRetry: () -> Void, onSubmit: (_ partial: Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         ZStack {
@@ -244,7 +245,7 @@ struct ShareExtensionView: View {
             }
             chip(selected: viewModel.destination == .onlyMe) {
                 viewModel.destination = .onlyMe; viewModel.isShowingChapterPicker = false
-            } label: { Text("Only for me", tableName: "Recent") }
+            } label: { Text("Keep for now, not in a chapter", tableName: "Recent") }
 
             if viewModel.isShowingChapterPicker { chapterPickerList }
         }
@@ -287,11 +288,13 @@ struct ShareExtensionView: View {
     }
 
     private func chip<Label: View>(selected: Bool, action: @escaping () -> Void, @ViewBuilder label: () -> Label) -> some View {
-        Button(action: action) {
-            label().font(.subheadline.weight(selected ? .semibold : .regular))
+        // At the largest text sizes a name takes several lines, whose corners would stick out of a capsule.
+        let shape = dynamicTypeSize.isAccessibilitySize ? AnyShape(RoundedRectangle(cornerRadius: PaperRadius.card, style: .continuous)) : AnyShape(Capsule())
+        return Button(action: action) {
+            label().multilineTextAlignment(.leading).font(.subheadline.weight(selected ? .semibold : .regular))
                 .foregroundStyle(selected ? Paper.accent : Paper.ink)
                 .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(selected ? Paper.accent.opacity(0.14) : Paper.well, in: Capsule())
+                .background(selected ? Paper.accent.opacity(0.14) : Paper.well, in: shape)
         }
         .buttonStyle(.plain)
     }

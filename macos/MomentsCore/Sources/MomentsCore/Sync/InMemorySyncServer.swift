@@ -338,6 +338,7 @@ public final class InMemorySyncDriver {
         token = result.token
         let complete: Bool = result.token == server.latestToken
         coordinator.zoneIsComplete = complete
+        if complete { coordinator.noteCompletedRead() }
         // A first fetch that stopped partway goes on from its token: the
         // read apart from the token then brings the device list.
         if complete {

@@ -49,7 +49,7 @@ public enum MemoryBookTextStyle: String, Equatable, Sendable, CaseIterable {
 
 /// A stretch of text in one look. An author run is drawn in that
 /// person's colour.
-public enum MemoryBookRun: Equatable, Sendable {
+public enum MemoryBookRun: Hashable, Sendable {
     case plain(String)
     case bold(String)
     case author(String, isOwn: Bool)
@@ -61,7 +61,7 @@ public enum MemoryBookRun: Equatable, Sendable {
     }
 }
 
-public struct MemoryBookText: Equatable, Sendable {
+public struct MemoryBookText: Hashable, Sendable {
     public var runs: [MemoryBookRun]
     public var style: MemoryBookTextStyle
     /// Lines end at the right edge, beside a photo on the right.

@@ -65,6 +65,15 @@ public struct SyncArrival: Equatable, Hashable, Sendable {
         self.circleName = circleName
         self.isCircle = isCircle ?? (circleName != nil)
     }
+
+    /// The same arrival without its words, for a photo whose memories open
+    /// together. A voice record does not say so itself, unlike a memory.
+    public var sealed: SyncArrival {
+        SyncArrival(
+            kind: kind, recordID: recordID, memoryID: memoryID, text: "", isSealed: true,
+            dailyMomentID: dailyMomentID, authorName: authorName, circleName: circleName, isCircle: isCircle
+        )
+    }
 }
 
 /// How the arrivals of one fetch are announced: one notice each while there

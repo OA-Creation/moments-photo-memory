@@ -34,6 +34,7 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
 
         // Unmuted playback uses .playback so audio plays immediately.
         controller.activateForPlayback(isMuted: false)
+        AudioSessionOrder.shared.waitForEarlier()
         XCTAssertTrue(controller.isActive)
         XCTAssertEqual(controller.currentCategory, .playback)
         XCTAssertEqual(backend.categoryCalls.last?.category, .playback)
@@ -42,17 +43,20 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
 
         // Muting switches to .ambient with .mixWithOthers to respect background audio.
         controller.updateMuteState(isMuted: true)
+        AudioSessionOrder.shared.waitForEarlier()
         XCTAssertEqual(controller.currentCategory, .ambient)
         XCTAssertEqual(backend.categoryCalls.last?.category, .ambient)
         XCTAssertTrue(backend.categoryCalls.last?.options.contains(.mixWithOthers) == true)
 
         // Unmuting returns cleanly to .playback.
         controller.updateMuteState(isMuted: false)
+        AudioSessionOrder.shared.waitForEarlier()
         XCTAssertEqual(controller.currentCategory, .playback)
         XCTAssertEqual(backend.categoryCalls.last?.category, .playback)
 
         // Deactivating notifies other audio sessions so music/podcasts resume politely.
         controller.deactivateIfNeeded()
+        AudioSessionOrder.shared.waitForEarlier()
         XCTAssertFalse(controller.isActive)
         XCTAssertEqual(backend.activeCalls.last?.active, false)
         XCTAssertEqual(backend.activeCalls.last?.options, .notifyOthersOnDeactivation)
@@ -60,6 +64,7 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
         // Repeated deactivation is a safe no-op.
         let callsBeforeSecondDeactivate: Int = backend.activeCalls.count
         controller.deactivateIfNeeded()
+        AudioSessionOrder.shared.waitForEarlier()
         XCTAssertEqual(backend.activeCalls.count, callsBeforeSecondDeactivate)
     }
 
@@ -482,7 +487,7 @@ final class PhoneMediaAndRecentEvolutionP9Tests: XCTestCase {
 
 // MARK: - Test Doubles
 
-private final class P9MockAudioSessionBackend: PhoneAudioSessionBackend {
+private final class P9MockAudioSessionBackend: PhoneAudioSessionBackend, @unchecked Sendable {
     struct CategoryCall {
         let category: AVAudioSession.Category
         let mode: AVAudioSession.Mode

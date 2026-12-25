@@ -45,28 +45,6 @@
         }
       }
     },
-    "After tapping Done, Moments will ask to confirm before removing any unchecked shared chapters." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nach dem Tippen auf „Fertig“ fragt Moments vor dem Entfernen abgewählter geteilter Kapitel noch einmal nach."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "After tapping Done, Moments will ask to confirm before removing any unchecked shared chapters."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "点「完成」后，对取消勾选的已共享篇章会弹出确认，避免误点移出。"
-          }
-        }
-      }
-    },
     "Always hide memory text on Lock Screen" : {
       "localizations" : {
         "de" : {
@@ -595,6 +573,72 @@
         }
       }
     },
+    "If your partner opens it on a Mac, send the link as well." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Öffnet dein Partner sie am Mac, schick auch den Link."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If your partner opens it on a Mac, send the link as well."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对方要在 Mac 上打开的话，把链接也发过去。"
+          }
+        }
+      }
+    },
+    "Install Moments first." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installiere zuerst Moments."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Install Moments first."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先装好 Moments。"
+          }
+        }
+      }
+    },
+    "Invite your partner" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Partner einladen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Invite your partner"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "邀请对方"
+          }
+        }
+      }
+    },
     "Invite your partner… (%lld chapters)" : {
       "localizations" : {
         "de" : {
@@ -753,6 +797,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "让 AI 挑封面"
+          }
+        }
+      }
+    },
+    "Let’s write our memories together" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unsere Erinnerungen, zu zweit"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Let’s write our memories together"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一起写我们的回忆"
           }
         }
       }
@@ -1131,24 +1197,24 @@
         }
       }
     },
-    "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its name, even if your partner chose it, its dates, how many photos, the city, how far from home, roughly what the photos show); choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words written on it, yours and your partner's. Never the originals or GPS coordinates." : {
+    "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its name, even if your partner chose it, its dates, how many photos, the city, how far from home, roughly what the photos show) and the memories and replies written on it, including the ones marked “Not in Daily”, and your partner's too if the chapter is shared; choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words written on it, yours and your partner's. Never the originals or GPS coordinates." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Beim Ordnen einer Erinnerung werden nur dein Text, das Datum des Fotos und der Ortsname gesendet; um die Art eines Kapitels zu bestimmen, zusätzlich eine kurze Beschreibung (sein Name, auch wenn er von deinem Partner stammt, Daten, Anzahl der Fotos, Stadt, Entfernung von zu Hause, ungefähr was auf den Fotos ist); für das Titelbild eines Kapitels bis zu 12 seiner Fotos verkleinert (512 Pixel an der langen Seite) und die Texte dazu, deine und die deines Partners. Nie die Originale oder GPS-Koordinaten."
+            "value" : "Beim Ordnen einer Erinnerung werden nur dein Text, das Datum des Fotos und der Ortsname gesendet; um die Art eines Kapitels zu bestimmen, zusätzlich eine kurze Beschreibung (sein Name, auch wenn er von deinem Partner stammt, Daten, Anzahl der Fotos, Stadt, Entfernung von zu Hause, ungefähr was auf den Fotos ist) und die Erinnerungen und Antworten darin, auch solche mit „Nicht in ‚Alltag‘“, bei geteilten Kapiteln auch die deines Partners; für das Titelbild eines Kapitels bis zu 12 seiner Fotos verkleinert (512 Pixel an der langen Seite) und die Texte dazu, deine und die deines Partners. Nie die Originale oder GPS-Koordinaten."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its name, even if your partner chose it, its dates, how many photos, the city, how far from home, roughly what the photos show); choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words written on it, yours and your partner's. Never the originals or GPS coordinates."
+            "value" : "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its name, even if your partner chose it, its dates, how many photos, the city, how far from home, roughly what the photos show) and the memories and replies written on it, including the ones marked “Not in Daily”, and your partner's too if the chapter is shared; choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words written on it, yours and your partner's. Never the originals or GPS coordinates."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "整理回忆时只发你写的这段话、照片的日期和地点名；判断篇章类型时另发一段文字说明（篇章名、日期、张数、城市、离家多远、照片里大致有什么），篇章名是对方起的也会发；挑篇章封面时发这个篇章最多 12 张缩小的照片（最长边 512 像素）和写在上面的字，你写的、对方写的都会发。原图和 GPS 坐标都不发。"
+            "value" : "整理回忆时只发你写的这段话、照片的日期和地点名；判断篇章类型时另发一段文字说明（篇章名、日期、张数、城市、离家多远、照片里大致有什么）和写在篇章里的回忆、留言，「不发到日常」的也会发；篇章名是对方起的也会发，共享的篇章还会发对方写的字；挑篇章封面时发这个篇章最多 12 张缩小的照片（最长边 512 像素）和写在上面的字，你写的、对方写的都会发。原图和 GPS 坐标都不发。"
           }
         }
       }
@@ -1373,6 +1439,28 @@
         }
       }
     },
+    "Save this picture, then touch and hold the code in Photos." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sichere dieses Bild und halte in Fotos den Code gedrückt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save this picture, then touch and hold the code in Photos."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存下这张图，在「照片」里按住二维码打开。"
+          }
+        }
+      }
+    },
     "Selected: %@" : {
       "localizations" : {
         "de" : {
@@ -1391,6 +1479,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已选：%@"
+          }
+        }
+      }
+    },
+    "Send card…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Karte senden …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send card…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发卡片…"
+          }
+        }
+      }
+    },
+    "Send link…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Link senden …"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send link…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发链接…"
           }
         }
       }
@@ -1829,6 +1961,50 @@
         }
       }
     },
+    "The card shows no photo, no chapter name and not your name. Send it to your partner only: the first person to open it joins." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auf der Karte stehen kein Foto, kein Kapitelname und nicht dein Name. Schick sie nur deinem Partner: Wer sie zuerst öffnet, ist dabei."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The card shows no photo, no chapter name and not your name. Send it to your partner only: the first person to open it joins."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "卡片上没有照片、篇章名和你的名字。只发给对方一个人：第一个打开的人就会加入。"
+          }
+        }
+      }
+    },
+    "The first person to open it joins, and nobody else." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wer es zuerst öffnet, ist dabei, sonst niemand."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The first person to open it joins, and nobody else."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第一个打开的人加入，之后别人就不能用了。"
+          }
+        }
+      }
+    },
     "The originals stay on your partner’s device; here you see smaller previews." : {
       "localizations" : {
         "de" : {
@@ -1935,28 +2111,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "解绑"
-          }
-        }
-      }
-    },
-    "Unchecking a shared chapter asks to confirm" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Beim Abwählen eines geteilten Kapitels wird nachgefragt"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unchecking a shared chapter asks to confirm"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "取消已共享篇章时将先弹出确认"
           }
         }
       }
@@ -2177,6 +2331,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你写下的回忆都自动保存在你的 iCloud 里，换新手机或重装后会自动回来。"
+          }
+        }
+      }
+    },
+    "You’re already sharing your own chapters, and only one share works at a time. To join your partner’s, first stop sharing or withdraw your invitation in Settings › Sharing, then open this link again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du teilst schon eigene Kapitel, und es geht immer nur eine Freigabe. Um bei deinem Partner beizutreten, beende unter „Einstellungen › Teilen“ erst das Teilen oder zieh deine Einladung zurück. Öffne dann den Link noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You’re already sharing your own chapters, and only one share works at a time. To join your partner’s, first stop sharing or withdraw your invitation in Settings › Sharing, then open this link again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你已经在共享自己的篇章了，同一时间只能有一份共享。想加入对方的，先在「设置 › 共享」里停止共享或撤回邀请，再打开这个链接。"
           }
         }
       }

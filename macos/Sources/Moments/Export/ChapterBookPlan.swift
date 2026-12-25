@@ -71,7 +71,7 @@ struct ChapterBookPlan: Sendable {
                 coverFooterRight: Date.now.formatted(.dateTime.year().month(.wide)), madeWith: String(localized: "Made with Moments"),
                 photoTimeZoneOffsets: photoTimeZoneOffsets, photoCaptionInZone: { Self.caption(date: $0, offsetMinutes: $1, placeName: $2) }, includesRouteMap: includesRouteMap
             ),
-            weights: weights, subtitles: dates, choices: edited.choices, metrics: metrics, measure: MemoryBookPDF.measure
+            weights: weights, subtitles: dates, choices: edited.choices, metrics: metrics, measure: MemoryBookPDF.planningMeasure()
         )
     }
 }

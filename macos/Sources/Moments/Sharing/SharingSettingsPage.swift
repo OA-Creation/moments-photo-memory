@@ -163,7 +163,6 @@ private struct SharingLibrarySections: View {
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
     @AppStorage(AuthorNames.partnerNameKey) private var storedPartnerName = ""
     @State private var chosen: Set<String> = []
-    @State private var isInviting = false
     @State private var showingAddTrips = false
     @State private var pendingUnshareAfterSheet: Trip?
     @State private var tripToUnshare: Trip?
@@ -175,6 +174,7 @@ private struct SharingLibrarySections: View {
     /// Leave was pressed and the changes not sent yet are being counted.
     @State private var countingUnsent = false
     @State private var anchor = SharingPickerAnchor.Holder()
+    @State private var invitation: InvitationToSend?
     @State private var syncProgress = SharingSyncBatchProgress()
     @State private var syncFadeTask: Task<Void, Never>?
     @State private var cloudFootprintBytes: Int64?
@@ -206,7 +206,15 @@ private struct SharingLibrarySections: View {
                 applyPendingPreselection()
                 mediaCacheBudget = MediaCacheBudget.current()
                 partnerAutoSave.refreshFromStore()
+                // The rows are made anew with every phase: a card of an
+                // invitation that ended must not come back with the next one.
+                if !InvitationToSend.isOffered(in: sharing.phase) { invitation = nil }
+                if let sample = InvitationToSend.uiTestSample { invitation = sample }
             }
+            .sheet(item: Binding(
+                get: { InvitationToSend.isOffered(in: sharing.phase) ? invitation : nil },
+                set: { invitation = $0 }
+            )) { (invitation: InvitationToSend) in InvitationCardSheet(invitation: invitation) }
             .onChange(of: sharing.preselectionRevision) { _, _ in
                 applyPendingPreselection()
             }
@@ -298,7 +306,7 @@ private struct SharingLibrarySections: View {
                         .foregroundStyle(Paper.muted)
                     Spacer()
                     inviteButton(title: String(localized: "Invite your partner…"))
-                        .disabled(chosenOwnTripIDs.isEmpty || isInviting)
+                        .disabled(chosenOwnTripIDs.isEmpty || sharing.isInviting)
                 }
             }
             authorNamesSection
@@ -326,10 +334,11 @@ private struct SharingLibrarySections: View {
                 if waiting {
                     HStack(spacing: 14) {
                         inviteButton(title: String(localized: "Send the invitation again…"))
+                            .disabled(sharing.isExiting || sharing.isInviting)
                         Button(String(localized: "Withdraw invitation"), role: .destructive) { confirmStop = true }
                             .buttonStyle(.link)
                             .foregroundStyle(Paper.accent)
-                            .disabled(sharing.isExiting)
+                            .disabled(sharing.isExiting || sharing.isInviting)
                     }
                 }
             }
@@ -370,7 +379,7 @@ private struct SharingLibrarySections: View {
                     Button(String(localized: "Stop sharing"), role: .destructive) { confirmStop = true }
                         .buttonStyle(.link)
                         .foregroundStyle(Paper.accent)
-                        .disabled(sharing.isExiting)
+                        .disabled(sharing.isExiting || sharing.isInviting)
                 }
             }
             authorNamesSection
@@ -929,15 +938,16 @@ private struct SharingLibrarySections: View {
 
     private func inviteButton(title: String) -> some View {
         Button(title) {
-            isInviting = true
             Task {
-                defer { isInviting = false }
                 // Sending the invitation again keeps the trips as they are now.
                 let trips = sharing.phase == .notShared ? chosenOwnTripIDs : sharing.sharedTripIDs
-                guard let share = await sharing.shareForInvitation(tripIDs: trips),
-                      let item = sharing.invitationItem(for: share),
-                      let view = anchor.view else { return }
-                NSSharingServicePicker(items: [item]).show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+                guard let link = await sharing.invitationLink(tripIDs: trips), sharing.phase == .invited else { return }
+                if let card = InvitationCard.picture(for: link) {
+                    invitation = InvitationToSend(link: link, card: card)
+                    return
+                }
+                guard let view = anchor.view else { return }
+                NSSharingServicePicker(items: [link]).show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
             }
         }
         .buttonStyle(.borderedProminent)
