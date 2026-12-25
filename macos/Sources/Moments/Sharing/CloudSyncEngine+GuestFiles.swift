@@ -23,17 +23,25 @@ extension CloudSyncEngine {
             }
         }
         // Without a guest `moments-shared` goes on as before.
-        guard type == .previewAsset, let known = slot.partnerView?.guests, known != KnownGuests.none,
-              let photo = SwiftDataSyncStore.mediaID(previewID: recordID), !SharedPreview.isOnDemandMediaKey(photo) else { return .write }
+        guard type == .previewAsset || type == .voiceMemory, let view = slot.partnerView, view.guests != KnownGuests.none else { return .write }
+        let photo: String? = type == .previewAsset
+            ? SwiftDataSyncStore.mediaID(previewID: recordID)
+            : CloudKitRecordCoding.stringField("mediaID", in: record, type: type, space: slot.space)
+        guard let photo, !SharedPreview.isOnDemandMediaKey(photo) else { return .write }
         let key = SyncRecordKey(.mediaItem, photo)
-        guard let mine = store.record(for: key) else { return .write }
-        let maker: String? = mine.string("ownerAccountID")
-        let isGuests: Bool = maker.map { known.accountIDs.contains($0) } ?? false
+        guard let known = store.record(for: key) else { return .write }
+        // The same question as for records: what is hidden from the zone is
+        // not written by it either.
+        // The view answers with the zone's copy where a guest and the partner
+        // have the same file, so a guest's photo is asked for by its maker.
+        let maker: String? = known.string("ownerAccountID")
+        let isGuests: Bool = maker.map { view.guests.accountIDs.contains($0) } ?? false
+        let isHidden: Bool = isGuests || view.record(for: key) == nil
         // A picture of this person's photo may go to a guest. It is taken only
         // from this person's other devices: where the zone's photo is theirs too.
-        let isMine: Bool = accounts.role(of: maker) == .me
+        let isMine: Bool = type == .previewAsset && accounts.role(of: maker) == .me
         let zonesIsMine: Bool = slot.state.base(for: key).map { accounts.role(of: $0.string("ownerAccountID")) == .me } ?? false
-        guard isGuests || (isMine && !zonesIsMine) else { return .write }
+        guard isHidden || (isMine && !zonesIsMine) else { return .write }
         return .leave(Self.fileRef(at: url)?.ref)
     }
 

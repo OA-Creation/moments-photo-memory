@@ -146,11 +146,12 @@ final class GuestZoneFileEngineTests: XCTestCase {
                           file: try file("incoming-\(UUID().uuidString).jpg", data))
     }
 
-    private func voiceRecord(_ id: String, of account: String, on photo: String, hertz: Double) throws -> CKRecord {
+    private func voiceRecord(_ id: String, of account: String, on photo: String, hertz: Double,
+                             in zone: CKRecordZone.ID? = nil) throws -> CKRecord {
         let url = folder.appending(path: "incoming-\(id)-\(Int(hertz)).m4a")
         let data = try SyntheticAudioFixture.writeM4A(to: url, durationSeconds: 0.8, frequencyHz: hertz)
         let sha = VoiceMemoryRules.sha256Hex(of: data)
-        return try record(.voiceMemory, id, in: guestZone, [
+        return try record(.voiceMemory, id, in: zone ?? guestZone, [
             "mediaID": .reference(photo), "authorAccountID": .string(account), "durationSeconds": .double(0.8),
             "codecRaw": .string(VoiceMemoryRules.defaultCodecRaw), "byteCount": .int(data.count), "audioSHA256": .string(sha),
             "waveformBins": .data(WaveformBins.silent), "createdAt": .date(t0),
@@ -221,12 +222,11 @@ final class GuestZoneFileEngineTests: XCTestCase {
         await second.stop()
     }
 
-    /// Today's zone, once there is a guest: a picture under a guest's photo or
-    /// under this person's own does not replace the file. The partner's own
-    /// photo gets its picture, and without a guest all is as before.
+    /// Today's zone, once there is a guest: a picture under a guest's photo
+    /// does not replace the file, and no voice comes for it. The partner's own
+    /// photo gets both.
     func testTodaysZoneDoesNotReplaceThemEither() async throws {
-        let (mine, theirs, wrong) = (try picture(1), try picture(3), try picture(4))
-        try addPhoto("mine", preview: mine)
+        let (theirs, wrong) = (try picture(3), try picture(4))
         try share([])
         let fake = FakeCloudSyncBackend(
             initialZones: [sharedZone, ownZone, guestZone],
@@ -236,8 +236,12 @@ final class GuestZoneFileEngineTests: XCTestCase {
         XCTAssertEqual(shown("theirs"), theirs)
         await engine.applyFetched(modifications: [
             try previewRecord("theirs", wrong, in: sharedZone),
-            try photoRecord("partners", of: partner, in: sharedZone), try previewRecord("partners", wrong, in: sharedZone)
+            try photoRecord("partners", of: partner, in: sharedZone), try previewRecord("partners", wrong, in: sharedZone),
+            try voiceRecord("on-guests", of: partner, on: "theirs", hertz: 520, in: sharedZone),
+            try voiceRecord("on-partners", of: partner, on: "partners", hertz: 560, in: sharedZone)
         ], deletions: [])
+        XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "on-guests", in: voices), "Its photo is hidden from this zone")
+        XCTAssertNotNil(VoiceAudioStore.existingAudioFileURL(for: "on-partners", in: voices))
         XCTAssertEqual(shown("theirs"), theirs)
         XCTAssertEqual(shown("partners"), wrong)
         await engine.stop()
