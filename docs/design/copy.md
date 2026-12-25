@@ -67,6 +67,8 @@ Moments 是两个人一起写的一本相册：每张照片是一个**时刻**�
 | Share, sharing | 共享 | Teilen | 设置标题、篇章上的按钮（maple 12-05 定保留） |
 | Recording together with | 结伴的人 | Gemeinsam mit | 共享设置里列出对方的那一节（maple 12-05 定） |
 | Shared chapters | 结伴的篇章 | Gemeinsame Kapitel | 两个人一起记录的篇章（maple 12-05 定） |
+| Not in Daily | 不发到日常 | Nicht in „Alltag“ | 写回忆时选了不发日常（maple 12-24 定）。篇章共享了，对方就看得到，所以不写「只留」「仅自己」 |
+| Keep for now, not in a chapter | 先存着，不放进篇章 | Erst mal sichern, ohne Kapitel | 从别的 App 分享进来时（maple 12-24 定）。以后收进共享的篇章，对方就看得到 |
 | Place | 地点 | Ort | |
 | Visited countries / cities | 去过的国家 / 城市 | Besuchte Länder / Städte | 不说「到访」 |
 | Map | 地图 | Karte | |

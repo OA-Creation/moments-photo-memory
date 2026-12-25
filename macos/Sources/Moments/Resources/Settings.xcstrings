@@ -45,28 +45,6 @@
         }
       }
     },
-    "After tapping Done, Moments will ask to confirm before removing any unchecked shared chapters." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nach dem Tippen auf „Fertig“ fragt Moments vor dem Entfernen abgewählter geteilter Kapitel noch einmal nach."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "After tapping Done, Moments will ask to confirm before removing any unchecked shared chapters."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "点「完成」后，对取消勾选的已共享篇章会弹出确认，避免误点移出。"
-          }
-        }
-      }
-    },
     "Always hide memory text on Lock Screen" : {
       "localizations" : {
         "de" : {
@@ -1935,28 +1913,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "解绑"
-          }
-        }
-      }
-    },
-    "Unchecking a shared chapter asks to confirm" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Beim Abwählen eines geteilten Kapitels wird nachgefragt"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unchecking a shared chapter asks to confirm"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "取消已共享篇章时将先弹出确认"
           }
         }
       }

@@ -2169,28 +2169,6 @@
         }
       }
     },
-    "Just here" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nur hier"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Just here"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "只留在这里"
-          }
-        }
-      }
-    },
     "Just us" : {
       "localizations" : {
         "de" : {
@@ -2231,6 +2209,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "存好"
+          }
+        }
+      }
+    },
+    "Keep for now, not in a chapter" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erst mal sichern, ohne Kapitel"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep for now, not in a chapter"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先存着，不放进篇章"
           }
         }
       }
@@ -3343,6 +3343,28 @@
         }
       }
     },
+    "Not in Daily" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht in „Alltag“"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not in Daily"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不发到日常"
+          }
+        }
+      }
+    },
     "Not sent to Daily" : {
       "localizations" : {
         "de" : {
@@ -3493,28 +3515,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写一句让你心动的理由…"
-          }
-        }
-      }
-    },
-    "Only for me" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Nur für mich"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Only for me"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅存给自己"
           }
         }
       }

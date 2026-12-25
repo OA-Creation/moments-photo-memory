@@ -474,16 +474,11 @@ final class SettingsUITests: PhoneUITestCase {
         XCTAssertTrue(picker.waitForNonExistence(timeout: timeout), "adding chapters should save immediately without confirmation dialog")
         _ = scrollToElement("sharing.chapter.journeyA", message: "journeyA should appear in shared chapters after saving", listIdentifier: "settings.sharing.page")
 
-        // Reopen picker, Clear all, then keep journeyB/journeyC and uncheck journeyA -> confirmation dialog must appear.
+        // Reopen picker, Clear all, then keep journeyB/journeyC and uncheck journeyA -> after Done the confirmation dialog must appear.
         let addAgain = scrollToTopAndExpect("sharing.chapters.add", listIdentifier: "settings.sharing.page")
         addAgain.tap()
         _ = expect("sharing.picker.sheet", "Chapter picker sheet did not reopen")
         expect("sharing.picker.clear", "Clear button is missing").tap()
-        _ = scrollToElement("sharing.picker.unshare-hint", message: "Unshare hint should appear when shared chapters are unchecked", listIdentifier: "sharing.picker.sheet")
-
-        // The Clear button is above the first row: with it back in view, the
-        // row is no longer half under the navigation bar.
-        _ = scrollToTopAndExpect("sharing.picker.clear", listIdentifier: "sharing.picker.sheet")
         choose(expect("sharing.picker.row.journeyC", "journeyC missing from picker"))
         choose(scrollToElement("sharing.picker.row.journeyB", message: "journeyB missing from picker", listIdentifier: "sharing.picker.sheet"))
         expect("sharing.picker.done", "Done button missing in picker").tap()

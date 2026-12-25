@@ -121,7 +121,7 @@ final class DailyQuickSendControlTests: XCTestCase {
         XCTAssertEqual(KeepWordsCopy.explanation(.onlyMe, saysOnlyMe: true), "Keep in your own memories without sending")
         XCTAssertEqual(KeepWordsCopy.symbol(.onlyMe, saysOnlyMe: true), "lock")
         for audience in [WordsAudience.bothOfUs, .unsure] {
-            XCTAssertEqual(KeepWordsCopy.pill(audience, saysOnlyMe: true), "Just here")
+            XCTAssertEqual(KeepWordsCopy.pill(audience, saysOnlyMe: true), "Not in Daily")
             XCTAssertEqual(KeepWordsCopy.action(audience, saysOnlyMe: true), "Keep with the photo")
             XCTAssertEqual(KeepWordsCopy.symbol(audience, saysOnlyMe: true), "photo")
         }
@@ -133,7 +133,7 @@ final class DailyQuickSendControlTests: XCTestCase {
     /// promises nothing, not even where it knows of nobody else.
     func testTheAppNeverPromisesThatSavedWordsArePrivate() {
         for audience in [WordsAudience.onlyMe, .bothOfUs, .unsure] {
-            XCTAssertEqual(KeepWordsCopy.pill(audience), "Just here")
+            XCTAssertEqual(KeepWordsCopy.pill(audience), "Not in Daily")
             XCTAssertEqual(KeepWordsCopy.action(audience), "Keep with the photo")
             XCTAssertEqual(KeepWordsCopy.symbol(audience), "photo")
             XCTAssertFalse(KeepWordsCopy.promisesPrivacy(audience))
@@ -141,6 +141,22 @@ final class DailyQuickSendControlTests: XCTestCase {
         XCTAssertEqual(KeepWordsCopy.explanation(.onlyMe), "Not sent to Daily")
         XCTAssertEqual(KeepWordsCopy.explanation(.bothOfUs), "You can both see it. Not sent to Daily.")
         XCTAssertEqual(KeepWordsCopy.explanation(.unsure), "Not sent to Daily")
+    }
+
+    /// Neither name may sound private: once the chapter is shared, the other
+    /// person reads the words. The share sheet reads the same catalog.
+    func testKeepingWithoutSendingIsNamedForWhatItDoesInThreeLanguages() throws {
+        let expected: [(language: String, notInDaily: String, keepForNow: String)] = [
+            ("en", "Not in Daily", "Keep for now, not in a chapter"),
+            ("zh-Hans", "不发到日常", "先存着，不放进篇章"),
+            ("de", "Nicht in „Alltag“", "Erst mal sichern, ohne Kapitel"),
+        ]
+        for (language, notInDaily, keepForNow) in expected {
+            let path: String = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"), "Missing \(language).lproj")
+            let bundle: Bundle = try XCTUnwrap(Bundle(path: path))
+            XCTAssertEqual(bundle.localizedString(forKey: "Not in Daily", value: "", table: "Recent"), notInDaily)
+            XCTAssertEqual(bundle.localizedString(forKey: "Keep for now, not in a chapter", value: "", table: "Recent"), keepForNow)
+        }
     }
 
     func testShareStateIsSettledOnlyAfterICloudAnswered() {
@@ -159,7 +175,7 @@ final class DailyQuickSendControlTests: XCTestCase {
             "Us", "Only me", "Choose…", "Send to", "Undo Send",
             "New Daily Circle", "Manage Circles", "Leave Circle", "Dissolve Circle",
             "Save for Only Me", "Share with Other Friends…", "Includes others · Tap Send",
-            "Just here", "Keep with the photo", "You can both see it. Not sent to Daily.", "Not sent to Daily"
+            "Not in Daily", "Keep with the photo", "You can both see it. Not sent to Daily.", "Not sent to Daily"
         ]
         for key in keys {
             let value = L10nTable.recent.localized(key)
