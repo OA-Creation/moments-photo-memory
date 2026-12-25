@@ -20,6 +20,7 @@ enum L10nTable: String, CaseIterable, Sendable {
     case recent = "Recent"
     case review = "Review"
     case settings = "Settings"
+    case sharing = "Sharing"
     case translation = "Translation"
     case voice = "Voice"
 

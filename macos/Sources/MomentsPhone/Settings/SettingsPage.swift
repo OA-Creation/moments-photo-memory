@@ -92,6 +92,10 @@ enum PhoneSettingsCachePolicy {
 struct SettingsPage: View {
     private enum Subpage: Hashable {
         case sharingManage(preselectedTripID: String? = nil)
+        case sharedPerson(SharedPerson.ID)
+        /// Today's page beside the list; decided when it opens, as it stays
+        /// open while its link makes the partner one of the list.
+        case invitePartner(preselectedTripID: String? = nil)
         case aiModel
         case personBindings
         case diagnostics(ShownDiagnosticsReport)
@@ -109,6 +113,7 @@ struct SettingsPage: View {
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var aiEngineRaw = AISettings.defaultEngine.rawValue
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @Environment(\.peopleSharing) private var peopleSharing
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @State private var path: [Subpage] = []
     @State private var requestedSync = false
@@ -303,16 +308,17 @@ struct SettingsPage: View {
         } destination: { (subpage: Subpage) in
             switch subpage {
             case .sharingManage(let preselectedTripID):
-                PhoneSharingManageView(
-                    preselectedTripID: preselectedTripID,
-                    partnerFace: effectivePartnerFace,
-                    lastSync: effectiveLastSync,
-                    storageFull: effectiveStorageFull,
-                    syncError: effectiveSyncError,
-                    isSyncing: effectiveIsSyncing,
-                    onSyncNow: { triggerSyncNow() },
-                    onOpenDiagnostics: { openDiagnostics() }
-                )
+                if let peopleSharing, PeopleSharingText.showsPeople(peopleSharing) {
+                    SharePeoplePage(sharing: peopleSharing) { (id: SharedPerson.ID) in
+                        path.append(.sharedPerson(id))
+                    } onInvitePartner: { path.append(.invitePartner()) }
+                } else {
+                    partnerPage(preselectedTripID: preselectedTripID)
+                }
+            case .invitePartner(let preselectedTripID):
+                partnerPage(preselectedTripID: preselectedTripID)
+            case .sharedPerson(let id):
+                if let peopleSharing { SharePersonPage(sharing: peopleSharing, personID: id) }
             case .aiModel:
                 PhoneAIModelSheet(isPushed: true, onCommit: {
                     translationSettings.reload()
@@ -346,7 +352,12 @@ struct SettingsPage: View {
                 }
             case .sharingManage(let preselectedTripID):
                 if status.facts.account == .signedIn {
-                    path.append(.sharingManage(preselectedTripID: preselectedTripID))
+                    if preselectedTripID != nil, let peopleSharing, PeopleSharingText.showsPeople(peopleSharing),
+                       PeopleSharingText.invitesPartnerAsToday(peopleSharing) {
+                        path.append(.invitePartner(preselectedTripID: preselectedTripID))
+                    } else {
+                        path.append(.sharingManage(preselectedTripID: preselectedTripID))
+                    }
                 }
             case nil:
                 break
@@ -394,6 +405,20 @@ struct SettingsPage: View {
             syncFeedbackTask?.cancel()
             syncFeedbackTask = nil
         }
+    }
+
+    /// Today's page for sharing with one partner.
+    private func partnerPage(preselectedTripID: String?) -> some View {
+        PhoneSharingManageView(
+            preselectedTripID: preselectedTripID,
+            partnerFace: effectivePartnerFace,
+            lastSync: effectiveLastSync,
+            storageFull: effectiveStorageFull,
+            syncError: effectiveSyncError,
+            isSyncing: effectiveIsSyncing,
+            onSyncNow: { triggerSyncNow() },
+            onOpenDiagnostics: { openDiagnostics() }
+        )
     }
 
     // MARK: - Sections
