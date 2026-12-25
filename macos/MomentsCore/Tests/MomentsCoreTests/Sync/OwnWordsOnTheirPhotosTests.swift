@@ -2,9 +2,9 @@ import Foundation
 import XCTest
 @testable import MomentsCore
 
-/// What the owner wrote on the partner's photo: when the photo leaves the
-/// owner's devices, the words stay in the owner's library, unseen, and are
-/// on the photo again when it comes back.
+/// What a person wrote on the other person's photo: when the photo leaves
+/// their devices, the words stay in their library, unseen, and are on the
+/// photo again when it comes back. The owner's side first, then the partner's.
 final class OwnWordsOnTheirPhotosTests: XCTestCase {
     private typealias F = SyncFixtures
     private typealias R = PhoneRuleFixtures
@@ -154,6 +154,113 @@ final class OwnWordsOnTheirPhotosTests: XCTestCase {
             XCTAssertFalse(each.has(.mediaItem, "theirs"))
             XCTAssertFalse(each.has(.memory, "hermem"), "her words go with her photo")
             XCTAssertEqual(missing(on: each), [], "\(each.kind)")
+        }
+    }
+
+    // MARK: The partner's side
+
+    private static let onHisPhoto: [SyncRecord] = [
+        F.memory("w", media: "m1", text: "her words"),
+        F.comment("r", memory: "hism", text: "her reply"),
+        R.photoNote("n", media: "m1"),
+        R.revision("e", of: "w", by: SyncAccountMap.localAlias),
+        R.chapterNote("about-t1", trip: "t1")
+    ]
+
+    private func hers(_ kind: ModelDevice.Kind, zone: InMemorySyncServer) throws -> ModelDevice {
+        let device = try ModelDevice(kind: kind, isOwner: false, sharedZone: sharedZone, ownZone: zone, records: [])
+        device.local.deletesAlongAsTheAppDoes = true
+        device.local.keepsOwnMemoriesWithoutPhoto = true
+        return device
+    }
+
+    private func expect(_ rows: [SyncRecord], on devices: [ModelDevice], _ present: Bool, _ message: String, line: UInt = #line) {
+        for device in devices {
+            for row in rows { XCTAssertEqual(device.has(row.type, row.id), present, "\(message): \(row.key) on \(device.kind)", line: line) }
+        }
+    }
+
+    func testHerWordsOutliveAnUnshareOnAllHerDevices() throws {
+        let zone = InMemorySyncServer()
+        let mac = try device(.mac, isOwner: true, Self.library + [F.memory("hism", media: "m1", text: "his words")])
+        let her: [ModelDevice] = [try hers(.mac, zone: zone), try hers(.mac, zone: zone), try hers(.phone, zone: zone)]
+        func all(_ times: Int = 3) { for _ in 0..<times { sync(mac, times: 1); her.forEach { sync($0, times: 1) } } }
+        all()
+        for row in Self.onHisPhoto { her[0].macEdit(row) }
+        all()
+        expect(Self.onHisPhoto, on: her + [mac], true, "written")
+
+        mac.sharedTrips = ["t2"]
+        all()
+        expect([F.media("m1", trip: "t1"), F.trip("t1")], on: her, false, "his photo and trip leave")
+        expect(Self.onHisPhoto, on: her + [mac], true, "taken out of the share")
+        for row in Self.onHisPhoto { XCTAssertTrue(inZone(row.type, row.id), "\(row.key)") }
+        XCTAssertTrue(her.allSatisfy(\.nothingQueued))
+
+        mac.sharedTrips = ["t1", "t2"]
+        all()
+        expect(Self.onHisPhoto + [F.media("m1", trip: "t1")], on: her + [mac], true, "shared again")
+        for row in Self.onHisPhoto { her[1].local.applyDeletion(row.key) }
+        all()
+        expect(Self.onHisPhoto, on: her + [mac], false, "deleted by hand")
+    }
+
+    /// He deletes the photo for good: her words are still hers.
+    func testHerWordsOutliveHisPhoto() throws {
+        let zone = InMemorySyncServer()
+        let mac = try device(.mac, isOwner: true, Self.library), her: [ModelDevice] = [try hers(.mac, zone: zone), try hers(.phone, zone: zone)]
+        sync(mac, her[0], her[1])
+        her[0].macEdit(Self.onHisPhoto[0])
+        sync(her[0], mac, her[1])
+        mac.local.applyDeletion(SyncRecordKey(.mediaItem, "m1"))
+        sync(mac, her[0], her[1])
+        expect([Self.onHisPhoto[0]], on: her, true, "his photo is gone")
+        XCTAssertFalse(mac.has(.memory, "w"))
+    }
+
+    /// Deleted by hand on a device that had not heard of the unshare.
+    func testWhatSheDeletesMeanwhileStaysDeleted() throws {
+        for (deviceIsPhone, unshareFirst) in [(false, false), (false, true), (true, false), (true, true)] {
+            setUp()
+            let zone = InMemorySyncServer()
+            let mac = try device(.mac, isOwner: true, Self.library), first = try hers(.mac, zone: zone), other = try hers(deviceIsPhone ? .phone : .mac, zone: zone)
+            sync(mac, first, other)
+            first.macEdit(Self.onHisPhoto[0])
+            sync(first, mac, other)
+            mac.sharedTrips = ["t2"]
+            if unshareFirst { sync(mac, first) }
+            if deviceIsPhone { other.phoneDelete(SyncRecordKey(.memory, "w")) } else { other.local.applyDeletion(SyncRecordKey(.memory, "w")) }
+            sync(other, mac, first)
+            mac.sharedTrips = ["t1", "t2"]
+            sync(mac, first, other, times: 4)
+            expect([Self.onHisPhoto[0]], on: [first, other], false, "phone: \(deviceIsPhone), unshared first: \(unshareFirst)")
+            XCTAssertFalse(inZone(.memory, "w"))
+        }
+    }
+
+    /// Her own photo with her words on it: they go together, when she deletes
+    /// it and when she takes it out of the share.
+    func testHerWordsGoWithHerOwnPhoto() throws {
+        for deletes in [true, false] {
+            setUp()
+            let zone = InMemorySyncServer()
+            let mac = try device(.mac, isOwner: true, Self.library), first = try hers(.mac, zone: zone), second = try hers(.mac, zone: zone)
+            sync(mac, first, second)
+            let rows: [SyncRecord] = [F.memory("own", media: "h", text: "her words"), R.photoNote("own-note", media: "h")]
+            first.macEdit(F.trip("home"))
+            first.macEdit(F.media("h", trip: "t1"))
+            for row in rows { first.macEdit(row) }
+            sync(first, mac, second)
+            expect(rows, on: [first, second, mac], true, "shared")
+            if deletes {
+                for row in rows { first.local.applyDeletion(row.key) }
+                first.local.applyDeletion(SyncRecordKey(.mediaItem, "h"))
+            } else {
+                first.macEdit(F.media("h", trip: "home"))
+            }
+            sync(first, mac, second)
+            expect(rows, on: [first, second], !deletes, "deletes: \(deletes)")
+            for row in rows { XCTAssertFalse(inZone(row.type, row.id), "\(row.key), deletes: \(deletes)") }
         }
     }
 

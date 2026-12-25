@@ -241,6 +241,8 @@ class FakeApp(threading.Thread):
              'partnerPreviews': len(t['photos']) if t['partner'] else 0, 'shared': tid in self.shared}
             for tid, t in sorted(self.trips.items())
         ]
+        if 'unshare-loses-own-words' in self.faults and 'lab-trip-2' not in self.trips:
+            self.memories = {mid: m for mid, m in self.memories.items() if not m['photo'].startswith('lab-trip-2-')}
         result['memories'] = [{'id': mid, 'photo': m['photo'], 'text': m['text'], 'mine': m['by'] == self.role}
                               for mid, m in sorted(self.memories.items())
                               if 'unshare-loses-words' not in self.faults or m['by'] == self.role
@@ -1366,6 +1368,13 @@ class ScenarioTests(unittest.TestCase):
         step = next(s for s in report.steps if s.name == 'unshare')
         self.assertEqual(step.status, 'failed')
         self.assertIn('what the partner wrote', step.detail)
+
+    def test_an_unshare_that_costs_the_partner_their_own_words_fails_that_step(self):
+        owner, partner = self.start(partner_faults={'unshare-loses-own-words'})
+        report = self.scenario(owner, partner).run()
+        step = next(s for s in report.steps if s.name == 'unshare')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn("partner's own memory", step.detail)
 
     def test_an_unshare_that_costs_the_owner_the_trip_fails_that_step(self):
         owner, partner = self.start(owner_faults={'own-removal-echo'})

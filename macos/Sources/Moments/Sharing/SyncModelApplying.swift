@@ -214,7 +214,7 @@ struct SyncModelApplier {
                 return []
             }
             var left: Set<SyncRecordKey> = [key]
-            // What the owner wrote on the partner's photo stays, without the
+            // What this person wrote on the partner's photo stays, without the
             // photo, and is linked again when it returns.
             let isTheirs: Bool = keepsOwnMemoriesWithoutPhoto && !SyncModelCoding.isOwnPhoto(item)
             for memory in Array(item.memories) {

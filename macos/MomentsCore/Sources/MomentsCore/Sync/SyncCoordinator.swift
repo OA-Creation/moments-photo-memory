@@ -1756,19 +1756,66 @@ public final class SyncCoordinator {
         local.applyDeletion(key)
     }
 
-    /// On the owner's devices: text this person wrote, with its earlier
-    /// versions. When the partner's photo it is on leaves them, it stays in
+    /// Text this person wrote, with its earlier versions, on either person's
+    /// devices. When the other person's photo it is on leaves them, it stays in
     /// the library without the photo, unseen, and is on it when it returns
     /// (the library keeps this person's memories the same way,
     /// ``SyncLocalStore/applyDeletion(_:)``). Choices (a favorite, a name for
     /// a place) go with the photo.
     private func isOwnText(_ key: SyncRecordKey) -> Bool {
         let texts: Set<SyncRecordType> = [.memory, .memoryRevision, .photoNote, .comment, .voiceMemory]
-        guard space == .shared, database == .privateDatabase, texts.contains(key.type), let mine = local.record(for: key) else { return false }
+        guard space == .shared, texts.contains(key.type), let mine = local.record(for: key) else { return false }
         return isOwnWriting(mine)
     }
 
-    /// Own text on the other person's photo that left the owner's share: the
+    /// On the partner's devices: own text whose photo of the owner's (or
+    /// memory on it, or trip a note is about) left the share. It stays in the
+    /// zone too, so every deletion of such text there is one made by hand,
+    /// and is applied on every device. What hangs off this person's own photo
+    /// here still leaves, and so do notes about a day or a place.
+    private func lostTheirPhoto(_ base: SyncRecord) -> Bool {
+        let texts: Set<SyncRecordType> = [.memory, .memoryRevision, .photoNote, .comment, .voiceMemory, .collectionMemory]
+        guard texts.contains(base.type) else { return false }
+        var current = base
+        for _ in 0..<8 {
+            if current.type == .placeNote { return false }
+            if current.type == .collectionMemory {
+                guard ref(current, "scopeRaw") == "trip", let id = ref(current, "scopeKey") else { return false }
+                return local.record(for: SyncRecordKey(.trip, id)) == nil
+            }
+            let up = current.anchorKeys(includingTrip: false)
+            guard !up.isEmpty else { return false }
+            guard let next = up.lazy.compactMap({ self.state.base(for: $0) ?? self.local.record(for: $0) }).first else { return true }
+            if next.type == .mediaItem { return accounts.role(of: next.fields["ownerAccountID"]?.stringValue) != .me }
+            current = next
+        }
+        return false
+    }
+
+    /// On the partner's Mac: own text now in the zone without its photo.
+    /// Worked out again after each launch.
+    private var wordsWithoutPhoto = Set<SyncRecordKey>()
+
+    /// The photo is back: its words are sent once more, unchanged. An owner's
+    /// device holds back a deletion of words it saw left behind, because a
+    /// Mac up to 1.2.0 deletes them by itself; this tells it that the next
+    /// one is made by hand.
+    private func resendReturnedWords(_ keys: Set<SyncRecordKey>) {
+        for key in wordsWithoutPhoto.intersection(keys).sorted() where pending.pending(key) == nil && state.hasBase(for: key) {
+            enqueuePendingSave(key)
+        }
+        wordsWithoutPhoto.subtract(keys)
+    }
+
+    /// The server's version differs from the last one seen here, though the
+    /// words may be the same.
+    private func wasSentAgain(_ key: SyncRecordKey, tag: String?, fields: Data?) -> Bool {
+        if let tag { return state.baseChangeTag(for: key).map { $0 != tag } ?? false }
+        guard let fields, let known = state.baseEntry(for: key)?.systemFields else { return false }
+        return fields != known
+    }
+
+    /// Own text on the other person's photo that left the share: the
     /// zone keeps it for the photo's return, and so does this Mac, with the
     /// zone's version. So a newer version from another device still comes in,
     /// and its deletion there is one made by hand.
@@ -2083,7 +2130,8 @@ public final class SyncCoordinator {
     /// (``wentWithWhatItIsAbout(_:)``), and her photos leave it (her Mac
     /// keeps them).
     /// The partner's device removes from the zone only her own photos that
-    /// left the shared trips, with what hangs off them. Zone records the
+    /// left the shared trips, with what hangs off them, and her notes about a
+    /// day or a place; what she wrote on his photos stays. Zone records the
     /// resolver never placed (for example a note about a place name the
     /// owner's Mac does not know) are left alone.
     public func updateSharedKeys(_ keys: Set<SyncRecordKey>, wholeLibrary: Bool = false) {
@@ -2287,6 +2335,7 @@ public final class SyncCoordinator {
         // by hand now that the photo is there again. Asked before the photo's own
         // removal is withdrawn; one that never went out can't have told them.
         for key in diff.upload where state.base(for: key).map({ wentWithWhatItIsAbout($0, onceSent: true) }) == true { keptWords.insert(key) }
+        resendReturnedWords(keys)
         // Back in the scope before its removal went out (a trip shared
         // again, or a delete undone): it stays in the zone.
         var returningTrips = Set(diff.upload.filter { $0.type == .trip }.map(\.id))
@@ -2371,8 +2420,9 @@ public final class SyncCoordinator {
             // The partner takes out only her own things: her photos that
             // left the shared trips (moved back to one of her trips, a join
             // undone, or his trip no longer shared), with what hangs off
-            // them that she may change, and what she wrote that no shared
-            // trip holds any more (a note about a day or a place). Checked
+            // them that she may change, and her notes about a day or a place
+            // that no shared trip holds any more. What she wrote on his
+            // photos stays in the zone (``lostTheirPhoto(_:)``). Checked
             // against the zone itself, so a move made while the app was
             // closed counts too. Nothing leaves while one of his trips is
             // only missing here (reconcile puts it back first), or while
@@ -2385,7 +2435,12 @@ public final class SyncCoordinator {
                 if hangsOffOwnPhoto(base) {
                     if onlyItsTripIsMissingHere(base) { continue }
                 } else {
-                    guard isOwnWriting(base), photoOwner(of: base) == nil, !aTripIsMissingHere else { continue }
+                    guard isOwnWriting(base), photoOwner(of: base) == nil else { continue }
+                    if lostTheirPhoto(base) {
+                        wordsWithoutPhoto.insert(key)
+                        continue
+                    }
+                    if aTripIsMissingHere { continue }
                 }
                 leaving.append(key)
             }
@@ -3675,9 +3730,11 @@ public final class SyncCoordinator {
         removalWriter?.noteRemovalInput(key, record: server)
         removalWriter?.recordServerLearned(server)
         if isIgnored(key) { return nil }
-        // In the zone again, or changed there: from here on its deletion is
-        // one made by hand. The same copy read twice says nothing.
-        if keptWords.contains(key), state.base(for: key).map({ Self.comparable($0).digest != Self.comparable(server).digest }) ?? true {
+        // In the zone again, changed there, or sent again by the partner
+        // (``resendReturnedWords(_:)``): from here on its deletion is one made
+        // by hand. The same copy read twice says nothing.
+        if keptWords.contains(key), state.base(for: key).map({ Self.comparable($0).digest != Self.comparable(server).digest }) ?? true
+            || wasSentAgain(key, tag: recordChangeTag, fields: systemFields) {
             keptWords.remove(key)
         }
         noteWhosePhoto(server)
@@ -4188,7 +4245,7 @@ public final class InMemorySyncLocalStore: SyncLocalStore {
     /// photo's memories with their earlier versions, a memory's earlier
     /// versions. Off unless a test asks for it.
     public var deletesAlongAsTheAppDoes = false
-    /// As the app does on the owner's devices: a photo of the other person
+    /// As the app does with one partner: a photo of the other person
     /// leaves this person's own memories on it here.
     public var keepsOwnMemoriesWithoutPhoto = false
     /// Photos this person imported here too (the same file as the other

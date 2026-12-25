@@ -113,8 +113,8 @@ final class SwiftDataSyncStore: SyncLocalStore {
         )
     }
 
-    /// On the owner's devices: this person's memories stay in the library when
-    /// the partner's photo they are on leaves it (`SyncCoordinator.isOwnText`).
+    /// With one partner, on both people's devices: this person's memories stay in
+    /// the library when the other person's photo they are on leaves it (`SyncCoordinator.isOwnText`).
     var keepsOwnMemoriesWithoutPhoto = false
 
     private var lastSharedRead: (id: UUID, orphans: UInt64, scope: SharingScope?)?

@@ -719,6 +719,7 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
             SyncFixtures.memory("her-words", media: "m1", text: "now for both of us")
         ])
         herPhotoJoins("m1")
+        partner.local.ownImports = ["m1"]
         partner.driver.sync()
         ownerReconciles()
         XCTAssertEqual(owner.text(of: "her-words"), "now for both of us")

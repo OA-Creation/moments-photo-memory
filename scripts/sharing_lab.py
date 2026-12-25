@@ -792,14 +792,26 @@ class Scenario:
             raise LabError("owner: Lab Trip 2 is still in the shared trips after unsharing it")
         self.wait_for(self.partner, "without Lab Trip 2", lambda s: trip(s, "lab-trip-2") is None, reopen=True)
         self.check_own_removals_stay_in_icloud()
+        self.check_words_return_with_the_photo()
         return ""
+
+    def check_words_return_with_the_photo(self) -> None:
+        """The partner keeps their own words on the owner's photo, unseen, and
+        has them again once the trip is shared again (up to 1.2.0 their Mac
+        deleted them, there and in iCloud)."""
+        text = self.words_on_second_trip()
+        self.owner.send("shareTrip", trip="lab-trip-2")
+        self.wait_for(self.partner, "showing the partner's own memory in Lab Trip 2, shared again",
+                      lambda s: trip(s, "lab-trip-2") is not None and wrote(s, "lab-trip-2-p0", text, mine=True), reopen=True)
+        self.owner.send("unshareTrip", trip="lab-trip-2")
+        self.wait_for(self.partner, "without Lab Trip 2, unshared again", lambda s: trip(s, "lab-trip-2") is None, reopen=True)
 
     def check_own_removals_stay_in_icloud(self) -> None:
         """What the owner took out of the share left iCloud only. Real iCloud
         may hand his own deletions back to the next read of the zone, so read
-        once more, past the 15 s limit on reading it, before looking. By then
-        the partner's Mac has taken the partner's words out of the zone; they
-        stay with the owner (up to 1.2.0 they did not)."""
+        once more, past the 15 s limit on reading it, before looking.
+        What the partner wrote there stays with the owner, too (up to 1.2.0
+        it did not)."""
         self.partner.send("sync")
         self.sleep(self.direct_read_wait)
         self.owner.send("sync")
