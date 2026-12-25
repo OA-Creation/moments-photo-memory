@@ -520,6 +520,8 @@ final class OwnZonePlaceEngineTests: XCTestCase {
     func testATripReadAsGoneBeforeAQuitIsNotSentBack() async throws {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
         let first = try await settledEngine(fake)
+        // So that no listing of its own starts below.
+        _ = await first.syncNow(readZone: true)
         let there = fake.records(in: sharedZone).filter { ["Trip", "MediaItem", "Memory"].contains($0.recordType) }
         XCTAssertEqual(there.count, 3)
         for record in there { fake.removeSeededRecord(record.recordID) }
@@ -548,6 +550,47 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         for _ in 0..<4 { await pass(second) }
         XCTAssertEqual(sharedWords(fake), ["written since"])
         await second.stop()
+    }
+
+    /// A listing of the whole zone that finds deletions but doesn't trust
+    /// them is not the rest of the read; the engine's own read is.
+    func testAListingThatHoldsDeletionsBackDoesNotEndTheWait() async throws {
+        try await listAfterAPartialRead(more: 0, expired: true, waits: true)
+    }
+
+    func testAListingThatMissesMostOfTheZoneDoesNotEndTheWait() async throws {
+        try await listAfterAPartialRead(more: 21, expired: false, waits: true)
+    }
+
+    func testAListingThatBringsTheDeletionsEndsTheWait() async throws {
+        try await listAfterAPartialRead(more: 0, expired: false, waits: false)
+    }
+
+    private func listAfterAPartialRead(more: Int, expired: Bool, waits: Bool) async throws {
+        let context = container.mainContext
+        let trip = try XCTUnwrap(context.fetch(FetchDescriptor<Trip>()).first)
+        for number in 0..<more {
+            let photo = MediaItem(id: "more-\(number)", captureDate: t0, width: 100, height: 100, title: "", trip: trip, updatedAt: t0)
+            photo.ownerAccountID = MomentsAccount.localID
+            context.insert(photo)
+        }
+        try context.save()
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await settledEngine(fake)
+        _ = await engine.syncNow(readZone: true)
+        let there = fake.records(in: sharedZone).filter { ["Trip", "MediaItem", "Memory"].contains($0.recordType) }
+        XCTAssertEqual(there.count, 3 + more)
+        for record in there { fake.removeSeededRecord(record.recordID) }
+        let photo = there.filter { $0.recordType == "MediaItem" }.prefix(1).map { (id: $0.recordID, type: $0.recordType) }
+        _ = await engine.testApplyFetched(modifications: [], deletions: photo, finishFetch: false)
+        if expired { _ = await engine.testSimulateDirectReadTokenExpired(in: .shared) }
+        clock.withLock { $0 = $0.addingTimeInterval(20) }
+        _ = await engine.syncNow(readZone: true)
+        let coordinator = await engine.testCoordinator(for: .shared)
+        XCTAssertEqual(coordinator?.hasUnsettledDrops, waits)
+        await engine.testSimulateEngineFetchedZone(forZoneID: sharedZone)
+        XCTAssertEqual(coordinator?.hasUnsettledDrops, false)
+        await engine.stop()
     }
 
     /// On the invited person's devices each zone has an engine of its own.

@@ -4684,7 +4684,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         libraryMissing: Int = 0,
         unreadPhotos: Set<SyncRecordKey>? = nil,
         drainedAllPages: Bool = true,
-        didApplyChanges: Bool = false
+        didApplyChanges: Bool = false,
+        heldBack: Bool = false
     ) -> Bool {
         let formatsComplete = drainedAllPages && missing == 0
         if drainedAllPages, !libraryOwesASave { noteZoneRead(slot, unread: libraryMissing == 0 ? [] : unreadPhotos) }
@@ -4723,9 +4724,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if !libraryOwesASave,
                didApplyChanges || (zoneListingComplete && (!slot.fetchedSinceStart || slot.coordinator.waitedForWholeZone
                    || slot.coordinator.hasUnsettledDrops)) {
-                fetchFinished(for: slot, markFetchedSinceStart: zoneListingComplete)
+                fetchFinished(for: slot, markFetchedSinceStart: zoneListingComplete, readTheZone: !heldBack)
             } else if didApplyChanges, libraryOwesASave {
-                settleDroppedRecords(for: slot)
+                if !heldBack { settleDroppedRecords(for: slot) }
                 if context.hasChanges {
                     if isScaleEnabled, slot.kind == .partnerShared {
                         owesPartnerTripsInvalidation = true
@@ -4760,7 +4761,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         #else
         let drainedFakePages = false
         #endif
-        var zoneListingComplete = false
+        var zoneListingComplete = false, heldBack = false
         var listed: [CKRecord] = []
         var present = Set<String>()
         let keys: [CKRecord.FieldKey] = slot.formats == nil ? [] : [SyncSchema.formatField]
@@ -4797,7 +4798,9 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                   batches == (fetchedBatches, sentBatches) else { return nil }
             slot.troubles.iCloudAnswered(.fetch)
             let changed = listed.filter { !isKnownAsIs($0, in: slot) }.map(\.recordID)
-            let deletions = slot.directReadToken.expired ? [] : deletionsMissing(present: present, in: slot)
+            var deletions = deletionsMissing(present: present, in: slot)
+            heldBack = !deletions.isEmpty && holdsBack(deletions.count, present: present, in: slot)
+            if heldBack { deletions = [] }
             var fetched: [CKRecord] = []
             var failed: [CKRecord.ID] = []
             var recordFailure: Error?
@@ -4856,7 +4859,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 libraryMissing: libraryMissing,
                 unreadPhotos: Self.unreadPhotos(behind: missedNames, in: slot),
                 drainedAllPages: token != nil || drainedFakePages,
-                didApplyChanges: didApplyChanges
+                didApplyChanges: didApplyChanges,
+                heldBack: heldBack
             )
             // The listing itself succeeded, but an incomplete library still
             // needs a retry. A record failure cannot prove zone deletion.
@@ -4875,7 +4879,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             return error
         }
-        guard zoneListingComplete, let token else { return nil }
+        // Past deletions held back, a token would make the next read look whole.
+        guard zoneListingComplete, let token, !heldBack || !slot.coordinator.hasUnsettledDrops else { return nil }
         do {
             try slot.directReadToken.save(token)
         } catch {
@@ -4885,10 +4890,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func deletionsMissing(present: Set<String>, in slot: ZoneSlot) -> [(id: CKRecord.ID, type: CKRecord.RecordType)] {
-        guard !present.isEmpty else { return [] }
         var missing: [(id: CKRecord.ID, type: CKRecord.RecordType)] = []
-        let keys = slot.state.allBaseKeys()
-        for key in keys {
+        for key in slot.state.allBaseKeys() {
             if !isCoupleRitualsEnabled && SyncCoordinator.isCoupleRitualKey(key) { continue }
             if !isVoiceMemoriesEnabled && key.type.isVoiceMemoryType { continue }
             guard let entry = slot.state.baseEntry(for: key), !present.contains(entry.recordName),
@@ -4897,11 +4900,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             if isOwnDeleteUnderWay(deletion, in: slot) { continue }
             missing.append(deletion)
         }
-        if keys.count > 20, missing.count * 2 > keys.count {
-            MomentsLog.notice(.sharing, "direct-read-deletions-held-back", count: missing.count)
-            return []
-        }
         return missing
+    }
+
+    private func holdsBack(_ missing: Int, present: Set<String>, in slot: ZoneSlot) -> Bool {
+        let known = slot.state.allBaseKeys().count
+        guard present.isEmpty || slot.directReadToken.expired || (known > 20 && missing * 2 > known) else { return false }
+        MomentsLog.notice(.sharing, "direct-read-deletions-held-back", count: missing)
+        return true
     }
 
     private func isOwnDeleteUnderWay(_ deletion: (id: CKRecord.ID, type: CKRecord.RecordType), in slot: ZoneSlot) -> Bool {
