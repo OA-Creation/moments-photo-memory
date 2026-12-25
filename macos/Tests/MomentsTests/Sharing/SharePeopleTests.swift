@@ -10,7 +10,8 @@ import XCTest
 @MainActor
 final class SharePeopleTests: XCTestCase {
     private func partner(trips: Set<String> = ["a"]) -> SharedPerson {
-        SharedPerson(id: .first, state: .joined, tripIDs: trips)
+        // Shared with before links could go to anybody else.
+        SharedPerson(id: .first, state: .joined, tripIDs: trips, since: Date(timeIntervalSince1970: 1_796_000_000))
     }
 
     private func guest(_ id: String, _ state: SharedPerson.State, trips: Set<String> = ["a"], isMine: Bool = true) -> SharedPerson {
@@ -81,6 +82,15 @@ final class SharePeopleTests: XCTestCase {
     func testADeletedChapterIsNotCounted() {
         let person = partner(trips: ["a", "gone"])
         XCTAssertEqual(SharePeople.shown(person, existing: ["a", "b"]).tripIDs, ["a"])
+    }
+
+    /// Whoever takes the first link is `.first`: not the partner by that alone.
+    func testAFirstLinkForSomebodyElseIsNotCalledThePartner() {
+        let somebody = SharedPerson(id: .first, state: .joined, tripIDs: ["a"], since: Date(timeIntervalSince1970: 1_800_000_000))
+        let sharing = FakePeopleSharing(people: [somebody, guest("j", .joined)])
+        let names: [String] = SharePeople.others(seeing: "a", besides: .guest("j"), in: sharing, partnerName: "Synthetic Kai")
+        XCTAssertEqual(names.count, 1)
+        XCTAssertFalse(names.contains("Synthetic Kai"))
     }
 
     func testOnlyJoinedOthersWhoSeeTheChapterAreNamed() {

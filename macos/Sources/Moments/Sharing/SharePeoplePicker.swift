@@ -14,6 +14,9 @@ struct SharePeopleButton: View {
     @State private var isPicking = false
     @State private var losing: SharedPerson?
     @State private var steps = PeopleSharingSteps()
+    /// Whether the last link asked for is for the partner's face, also when
+    /// it is tried again: only then may they be called by the partner's name.
+    @State private var isForPartner = false
     /// The system's sharing panel opens from the picker, or from the button
     /// when the picker was closed before the link was ready.
     @State private var pickerAnchor = SharingPickerAnchor.Holder()
@@ -51,9 +54,10 @@ struct SharePeopleButton: View {
         })
     }
 
-    /// `personID` is the 人物 whose row was pressed, nil for somebody else.
-    private func sendLink(_ personID: String?) {
-        handOut(.link(tripIDs: [tripID], localPersonID: personID))
+    /// `entry` is the 人物 whose row was pressed, nil for somebody else.
+    private func sendLink(_ entry: PeopleStripEntry?) {
+        isForPartner = entry?.relation?.role == .partner
+        handOut(.link(tripIDs: [tripID], localPersonID: entry?.personID))
     }
 
     private func tryAgain() {
@@ -64,7 +68,7 @@ struct SharePeopleButton: View {
     /// Runs a step, and opens the system's sharing panel with the link it got.
     private func handOut(_ step: PeopleSharingSteps.Step) {
         Task {
-            let isDone: Bool = await steps.run(step, with: sharing)
+            let isDone: Bool = await steps.run(step, with: sharing, isForPartner: isForPartner)
             guard let link = steps.link else {
                 if isDone { isPicking = false }
                 return
@@ -133,7 +137,7 @@ struct SharePeoplePicker: View {
     let photoIDs: Set<String>
     let steps: PeopleSharingSteps
     let anchor: SharingPickerAnchor.Holder
-    let sendLink: (String?) -> Void
+    let sendLink: (PeopleStripEntry?) -> Void
     let tryAgain: () -> Void
     let close: () -> Void
     let takeBack: (SharedPerson) -> Void
@@ -248,7 +252,7 @@ struct SharePeoplePicker: View {
         return SharePeopleRow(name: entry.name ?? "", detail: hasJoined || relation.isEmpty ? String(localized: "Not joined yet", table: "Sharing") : relation) {
             PersonFace(face: entry.cover, size: SharePeopleFace.size)
         } trailing: {
-            Button(String(localized: "Send link…", table: "Sharing"), action: { sendLink(entry.personID) })
+            Button(String(localized: "Send link…", table: "Sharing"), action: { sendLink(entry) })
                 .buttonStyle(.link)
                 .foregroundStyle(Paper.accent)
                 .disabled(steps.isBusy)
