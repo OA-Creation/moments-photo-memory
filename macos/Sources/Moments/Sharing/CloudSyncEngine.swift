@@ -3768,8 +3768,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             var deletedVoiceID: String? = (type == .voiceMemory)
                 ? slot.coordinator.localKey(type: type, recordName: deletion.id.recordName)?.id
                 : nil
-            // A guest's deletion takes a file only with a voice memory it took.
-            if slot.guest != nil, let id = deletedVoiceID, store.record(for: SyncRecordKey(.voiceMemory, id)) == nil { deletedVoiceID = nil }
+            // Never taken (``GuestZoneView``), and trimmed it names another one's file.
+            if slot.guest != nil, let id = deletedVoiceID, id != id.trimmingCharacters(in: .whitespacesAndNewlines) { deletedVoiceID = nil }
             if slot.kind == .own,
                !isDailyCirclesEnabled,
                type == .peopleGroup,

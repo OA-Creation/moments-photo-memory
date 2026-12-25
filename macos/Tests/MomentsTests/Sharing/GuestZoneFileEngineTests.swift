@@ -590,6 +590,11 @@ final class GuestZoneFileEngineTests: XCTestCase {
         let gone = ["from-guest", "my-voice", "partners-voice", " my-voice"].map { (id: String) -> (id: CKRecord.ID, type: CKRecord.RecordType) in
             (CKRecord.ID(recordName: SyncRecordName.make(type: .voiceMemory, id: id), zoneID: guestZone), SyncRecordType.voiceMemory.rawValue)
         }
+        // The first try cannot be saved, so the file waits for the second.
+        await engine.testSetInjectSaveError { NSError(domain: "SyntheticSave", code: 8) }
+        await engine.applyFetched(modifications: [], deletions: gone)
+        XCTAssertNotNil(VoiceAudioStore.existingAudioFileURL(for: "from-guest", in: voices))
+        await engine.testSetInjectSaveError(nil)
         await engine.applyFetched(modifications: [], deletions: gone)
         XCTAssertNil(VoiceAudioStore.existingAudioFileURL(for: "from-guest", in: voices))
         for id in ["my-voice", "partners-voice"] {
