@@ -353,6 +353,26 @@ final class GuestSharingControllerTests: XCTestCase {
         await engine.stop()
     }
 
+    /// Another device invited somebody and this one has not heard of it.
+    func testAShareAnotherDeviceMadeIsNotGivenToSomebodyNew() async throws {
+        let (controller, engine) = try makeController(SyncStateStore.Settings())
+        controller.testOnRebuildEngines = { _ in }
+        let share = CKShare(recordZoneID: CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName))
+        controller.testSavedShareOverride = { share }
+        for hasJoined: Bool in [false, true] {
+            controller.testPlanParticipantsOverride = { _ in
+                [InvitationLinkPlan.Participant(
+                    id: "place", isOwner: false, hasAccepted: hasJoined, isWaiting: !hasJoined, hasOneTimeLink: true)]
+            }
+            let link = try await controller.peopleSharing.makeLink(tripIDs: ["oslo"])
+            XCTAssertNotEqual(link.person, .first)
+            XCTAssertNil(controller.testSettingsSnapshot.role, "Nothing of today's share was touched")
+            XCTAssertEqual(controller.sharedTripIDs, [])
+        }
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
     func testAnOwnLinkAndTheFlagOffChangeNothing() async throws {
         let (controller, engine) = try makeController(ownerSettings)
         let id = GuestZone.newID()

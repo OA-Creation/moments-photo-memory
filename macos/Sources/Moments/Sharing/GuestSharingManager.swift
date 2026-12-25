@@ -215,6 +215,7 @@ final class GuestSharingManager: PeopleSharing {
     @ObservationIgnored private var triedAgain = Set<SharedPerson.ID>()
     /// When iCloud was last asked for zones other devices joined or made.
     @ObservationIgnored private var lookedAt: Date?
+    @ObservationIgnored private var isJoiningFirst = false
     @ObservationIgnored private var isSettling = false
     @ObservationIgnored private var settlesAgain = false
 
@@ -243,11 +244,14 @@ final class GuestSharingManager: PeopleSharing {
     /// Until iCloud was asked for the role, the first person is missing too.
     var isListRead: Bool { hasReadGuests && controller.map { $0.phase != .checking } ?? false }
     var canInvite: Bool { isEnabled() }
+    private(set) var hasEveryOwnChapter = false
 
     /// The ledgers may have changed, here or on another device.
     func reload() {
         let isReadable: Bool = invitations.isReadable
         if hasReadGuests != isReadable { hasReadGuests = isReadable }
+        let wasRead: Bool = controller?.ownZoneWasRead == true
+        if hasEveryOwnChapter != wasRead { hasEveryOwnChapter = wasRead }
         // What cannot be read now stays as it was shown last.
         guard let found = try? invitations.people(), found != guests else { return }
         guests = found
@@ -266,12 +270,14 @@ final class GuestSharingManager: PeopleSharing {
 
     func enginesChanged() {
         zones = [:]
+        hasEveryOwnChapter = false
         readsEveryShare = true
     }
 
     /// The account is gone: nothing said about its zones holds for the next.
     func forgetZones() {
         zones = [:]
+        hasEveryOwnChapter = false
         dismissInvitation()
         readsEveryShare = true
         changedShares = []
@@ -345,10 +351,7 @@ final class GuestSharingManager: PeopleSharing {
     func makeLink(tripIDs: Set<String>) async throws -> SharingLink {
         guard isEnabled(), let controller else { throw PeopleSharingProblem.unavailable }
         // Today's zone is for the first person: also an older version can join it.
-        if controller.mayInviteFirstPerson {
-            return SharingLink(person: .first, url: try await controller.firstPersonLink(tripIDs: tripIDs))
-        }
-        if let url = try await controller.firstLinkAfterFailure(tripIDs: tripIDs) {
+        if let url = try await controller.linkForNewFirstPerson(tripIDs: tripIDs) {
             return SharingLink(person: .first, url: url)
         }
         guard controller.canShareWithMorePeople else { throw PeopleSharingProblem.notReady }
@@ -420,7 +423,9 @@ final class GuestSharingManager: PeopleSharing {
         _ invitation: OpenedInvitation, _ link: (invitation: SharingController.IncomingInvitation, metadata: CKShare.Metadata?),
         _ controller: SharingController
     ) async throws {
-        guard controller.joining != .inProgress else { throw PeopleSharingProblem.notReady }
+        guard !isJoiningFirst, controller.joining != .inProgress else { throw PeopleSharingProblem.notReady }
+        isJoiningFirst = true
+        defer { isJoiningFirst = false }
         let outcome = await controller.accept(link.invitation, metadata: link.metadata, isConfirmed: true)
         if outcome == .failedPartnerShare {
             // The page says it, and the link stays for another try.
