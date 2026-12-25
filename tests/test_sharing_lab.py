@@ -358,7 +358,8 @@ class FakeApp(threading.Thread):
             return self.status()
         if op == 'accept' and ('/one-time-' in args['url'] or args['url'].endswith('/plain')):
             with c.lock:
-                if args['url'] != c.one_time and 'any-link-opens' not in self.faults:
+                left = c.claimed and not c.accepted and 'used-link-lets-her-back' not in self.faults
+                if (args['url'] != c.one_time or left) and 'any-link-opens' not in self.faults:
                     raise RuntimeError(self.NOT_INVITED)
                 c.accepted = c.claimed = True
             self.phase = 'sharedPartner'
@@ -525,7 +526,7 @@ class FakeApp(threading.Thread):
             if self.refused_exit():
                 return self.status()
             with c.lock:
-                c.zone, c.invited, c.accepted = False, None, False
+                c.zone, c.invited, c.accepted, c.claimed = False, None, False, False
                 if 'link-outlives-the-share' not in self.faults:
                     c.one_time = None
                 c.trips.clear()
@@ -823,6 +824,7 @@ class ScenarioTests(unittest.TestCase):
             ((('keeps-old-invitation',), ()), 'one-time-link', 'the ended invitation by address let her in'),
             ((('joins-own-share',), ()), 'own-link', 'opening his own link went from phase invited to sharedPartner'),
             ((('sends-the-used-link',), ()), 'left', 'the link she had used was handed out again'),
+            (((), ('used-link-lets-her-back',)), 'left', 'the link she had used before leaving let her in'),
             ((('link-outlives-the-share',), ()), 'removed', 'the link of a share that ended let her in'),
         ):
             with self.subTest(step=step_name):
