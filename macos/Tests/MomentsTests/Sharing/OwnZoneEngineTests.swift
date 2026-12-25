@@ -3851,6 +3851,7 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
         var recordLookups = 0
         var directReadAttempts: [CKRecordZone.ID: Int] = [:]
         var recordsByID: [CKRecord.ID: CKRecord] = [:]
+        var recordSaveCounts: [CKRecord.ID: Int] = [:]
         var pendingZoneSaves: [CKRecordZone.ID] = []
         var pendingRecordSaves: [CKRecord.ID] = []
         var pendingRecordDeletes: [CKRecord.ID] = []
@@ -3971,6 +3972,9 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
 
     func omitPointReads(_ omit: Bool) { state.withLock { $0.omitPointReads = omit } }
 
+    /// How often the engine sent each record, taken by the zone.
+    var recordSaveCounts: [CKRecord.ID: Int] { state.withLock { $0.recordSaveCounts } }
+
     var recordLookupCount: Int { state.withLock { $0.recordLookups } }
 
     func fetchRecords(ids: [CKRecord.ID]) async throws -> [CKRecord.ID: Result<CKRecord, Error>] {
@@ -4028,6 +4032,7 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
                     continue
                 }
                 s.recordsByID[record.recordID] = record
+                s.recordSaveCounts[record.recordID, default: 0] += 1
                 saved.append(record)
             }
             var deleted: [CKRecord.ID] = []

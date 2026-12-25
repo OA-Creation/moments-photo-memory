@@ -29,6 +29,12 @@ final class GuestSlot {
     /// What the zone may hold has to be worked out before anything is sent:
     /// from launch, and again when the ledger changed.
     var owesScope = true
+    /// The photos the zone may hold, for the preview stream, and those of
+    /// this person's whose preview has to be made first.
+    var previewPhotos = Set<String>()
+    var missingPreviews: [SharedPreviewProducer.Source] = []
+    /// Previews whose photo has not come yet, with the zone's own state.
+    let waiting: SharedPreviewFiles
 
     /// Nil for any other kind of zone.
     init?(
@@ -48,12 +54,15 @@ final class GuestSlot {
         view.zoneVersion = { [state] key in state.base(for: key) }
         self.id = id
         self.registration = registration
+        self.waiting = SharedPreviewFiles(folder: registration.stateFolder.appending(path: "waiting-previews", directoryHint: .isDirectory))
         self.accounts = SyncAccountMap(currentAccountID: library.currentAccountID, partnerAccountID: other)
         self.local = view
         self.link = link
         self.ledger = ledger
         try saveSettings(to: state)
     }
+
+    func isWaiting(_ photo: String) -> Bool { SharedPreviewFiles.isNonEmptyFile(at: waiting.url(mediaID: photo)) }
 
     /// Only the owner's side hides chapters of other people.
     var knowsOthersTrips: Bool { registration.zoneID.ownerName != CKCurrentUserDefaultName || link.knowsOthersTrips }
@@ -240,12 +249,22 @@ extension CloudSyncEngine {
             all = false
             return false
         }
-        let kept = modifications.filter { (record: CKRecord) -> Bool in passes(record.recordID.zoneID, record.recordType) }
+        let kept = modifications.filter { (record: CKRecord) -> Bool in
+            passes(record.recordID.zoneID, record.recordType) && !isFilmOrMotion(record)
+        }
         let gone = deletions.filter { (deletion: (id: CKRecord.ID, type: CKRecord.RecordType)) -> Bool in
             passes(deletion.id.zoneID, deletion.type)
         }
         for zoneID in shares { onGuestZone?(zoneID, .shareChanged) }
         return (kept, gone, all)
+    }
+
+    /// Films and moving pictures use the preview type under names of their
+    /// own. No app puts them into a guest zone, so nothing is taken from one.
+    private func isFilmOrMotion(_ record: CKRecord) -> Bool {
+        guard slotsByZoneID[record.recordID.zoneID]?.guest != nil, record.recordType == SyncRecordType.previewAsset.rawValue else { return false }
+        let name: String? = CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: .shared)
+        return name.map { SharedPreview.isOnDemandMediaKey($0) } ?? false
     }
 
     /// The zone is gone for good. What it held stays known, for whoever

@@ -305,8 +305,8 @@ enum ManualLocationEditing {
                     if !name.isEmpty, found.id.hasPrefix(ManualLocationEditing.placeIDPrefix),
                        found.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         found.name = name
+                        // Whoever dropped the pin stays its maker (`updatedBy`).
                         found.updatedAt = .now
-                        found.updatedBy = MomentsAccount.localID
                         named.append((found.id, name))
                     }
                     return found
@@ -430,7 +430,6 @@ enum ManualLocationEditing {
                 guard let place = fetchPlace(entry.id, context: context), place.name == entry.name else { continue }
                 place.name = ""
                 place.updatedAt = .now
-                place.updatedBy = MomentsAccount.localID
             }
             // Places the edit removed come back first, parents before
             // children, with their ids, so the photos can rejoin them.

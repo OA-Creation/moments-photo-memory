@@ -1075,7 +1075,8 @@ public struct PhotosImporter {
                           }) {
                     placeModels[place.id] = existing
                 } else {
-                    let model = Place(id: place.id, name: place.name, kind: place.kind, latitude: place.latitude, longitude: place.longitude)
+                    let model = Place(id: place.id, name: place.name, kind: place.kind, latitude: place.latitude,
+                                      longitude: place.longitude, updatedBy: MomentsAccount.localID)
                     context.insert(model)
                     placeModels[place.id] = model
                     insertedPlaceIDs.insert(place.id)

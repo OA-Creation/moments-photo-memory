@@ -427,8 +427,8 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     let zoneID: CKRecordZone.ID
     private let context: ModelContext
     let store: SwiftDataSyncStore
-    private let accounts: SyncAccountMap
-    private let previews: SharedPreviewFiles
+    let accounts: SyncAccountMap
+    let previews: SharedPreviewFiles
     private let voiceAudioRoot: URL?
     private let photosSource: (any PhotosAssetSource & Sendable)?
     private let deviceID: String?
@@ -499,7 +499,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var ownZoneDeletedInCurrentFetch = false
     private var reconciles = 0
     private var libraryOwesASave = false
-    private var assetWriteFailedInBatch = false
+    var assetWriteFailedInBatch = false
     /// Set by `storeAsset` when an inbound `VoiceMemory` `CKAsset` fails
     /// SHA-256 / container / immutability verification so `applyFetched` and
     /// `saveConflicted` reject the entire record (0 row, 0 base, 0 arrival).
@@ -507,7 +507,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     /// Media IDs verified on this engine as not needing preview generation
     /// (partner-sourced items or local items with a valid non-degraded preview
     /// on disk). Evicted incrementally on local MediaItem edits or preview writes.
-    private var verifiedPreviewReadyMediaIDs: Set<String> = []
+    var verifiedPreviewReadyMediaIDs: Set<String> = []
     private var previewPresenceToken: Int?
     private var previewOverflowMidReconcile = false
     private var sharedPreviewStreamTask: Task<Void, Never>?
@@ -517,13 +517,13 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var sharedPreviewStreamRemaining: Set<String> = []
     private var pendingSharedPreviewSources: [String: SharedPreviewProducer.Source] = [:]
     private var pendingSharedPreviewOrder: [String] = []
-    private var latestSharedMediaIDs: Set<String> = []
+    var latestSharedMediaIDs: Set<String> = []
     #if DEBUG
     private var testSharedPreviewBatchObserver: (@Sendable ([String]) async -> Void)?
     #endif
     /// Preview media IDs written during the current `applyFetched` batch so
     /// thumbnail invalidation and store preview refreshes coalesce to one call per batch.
-    private var batchWrittenPreviewMediaIDs: Set<String> = []
+    var batchWrittenPreviewMediaIDs: Set<String> = []
     /// Partner photo/motion media IDs that arrived during the current
     /// `applyFetched` batch, forwarded to `PartnerPhotosAutoSaver` only AFTER
     /// `saveLocal()` commits SwiftData rows.
@@ -1727,8 +1727,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             noteLocalFailure(error)
         }
         mirrorPendingIntoEngine()
-        if isScaleEnabled, let plan = phase1SharedPlan {
-            updateSharedPreviewStream(sharedMediaIDs: plan.sharedMediaIDs, missingSources: plan.missingSources)
+        let plan = isScaleEnabled ? phase1SharedPlan : nil
+        if plan != nil || slots.contains(where: { $0.guest != nil }) {
+            updateSharedPreviewStream(sharedMediaIDs: plan?.sharedMediaIDs ?? latestSharedMediaIDs,
+                                      missingSources: addingGuestSources(to: plan?.missingSources ?? []))
         }
         return output
     }
@@ -2207,7 +2209,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    private func missingPreviewSources(
+    func missingPreviewSources(
         for mediaIDs: Set<String>,
         prioritized: Bool = false
     ) -> [SharedPreviewProducer.Source] {
@@ -2352,6 +2354,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         missingSources: [SharedPreviewProducer.Source]
     ) {
         latestSharedMediaIDs = sharedMediaIDs
+        let sharedMediaIDs = wantedPreviewIDs
         guard !forgotten else {
             cancelSharedPreviewStream()
             return
@@ -2402,37 +2405,35 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     }
 
     private func enqueueProducedSharedPreviews(_ mediaIDs: [String], generation: UInt64) async -> Bool {
-        guard !forgotten, generation == sharedPreviewStreamGeneration, let sharedSlot, !sharedSlot.phonePushOnly else { return false }
-        let relevant = mediaIDs.filter { latestSharedMediaIDs.contains($0) }
+        guard !forgotten, generation == sharedPreviewStreamGeneration, slots.contains(where: { previewPhotos(of: $0) != nil }) else { return false }
+        let wanted = wantedPreviewIDs
+        let relevant = mediaIDs.filter { wanted.contains($0) }
         sharedPreviewStreamRemaining.subtract(mediaIDs)
         if !relevant.isEmpty {
             store.refreshPreviews(mediaIDs: Set(relevant))
-            var enqueuedAny = false
-            for mediaID in relevant {
-                let key = SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: mediaID))
-                if sharedSlot.state.hasBase(for: key),
-                   let base = sharedSlot.state.base(for: key),
-                   let current = store.previewRecord(id: key.id),
-                   base.fields["preview"] == current.fields["preview"] {
-                    continue
+            for slot in slots {
+                guard let photos = previewPhotos(of: slot) else { continue }
+                var enqueuedAny = false
+                for mediaID in relevant where photos.contains(mediaID) {
+                    let key = SyncRecordKey(.previewAsset, SharedPreview.recordID(mediaID: mediaID))
+                    guard wantsPreview(key, in: slot) else { continue }
+                    slot.coordinator.localRecordChanged(key)
+                    enqueuedAny = true
                 }
-                sharedSlot.coordinator.localRecordChanged(key)
-                enqueuedAny = true
-            }
-            if enqueuedAny {
+                guard enqueuedAny else { continue }
                 sharedPreviewEnqueueSequence &+= 1
                 if libraryOwesASave {
                     _ = saveLocal()
                 } else {
                     do {
-                        try sharedSlot.coordinator.flush()
-                        sharedSlot.troubles.savedHere(applied: false)
+                        try slot.coordinator.flush()
+                        slot.troubles.savedHere(applied: false)
                     } catch {
                         noteLocalFailure(error)
                     }
                 }
-                publish(slot: sharedSlot)
-                mirrorPendingIntoEngine(for: sharedSlot)
+                publish(slot: slot)
+                mirrorPendingIntoEngine(for: slot)
             }
             #if DEBUG
             if let observer = testSharedPreviewBatchObserver {
@@ -2440,13 +2441,14 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             #endif
         }
-        return !forgotten && generation == sharedPreviewStreamGeneration && !latestSharedMediaIDs.isEmpty
+        return !forgotten && generation == sharedPreviewStreamGeneration && !wantedPreviewIDs.isEmpty
     }
 
     private func nextSharedPreviewBatchOrFinish(generation: UInt64) -> [SharedPreviewProducer.Source] {
         guard !forgotten, generation == sharedPreviewStreamGeneration else { return [] }
+        let wanted = wantedPreviewIDs
         let next = pendingSharedPreviewOrder.compactMap { id -> SharedPreviewProducer.Source? in
-            latestSharedMediaIDs.contains(id) ? pendingSharedPreviewSources[id] : nil
+            wanted.contains(id) ? pendingSharedPreviewSources[id] : nil
         }
         pendingSharedPreviewSources.removeAll(keepingCapacity: false)
         pendingSharedPreviewOrder.removeAll(keepingCapacity: false)
@@ -2785,9 +2787,11 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func clearSlotRuntimeAndState(_ slot: ZoneSlot) throws {
         if slot === sharedSlot {
             cancelOwnerExitRetry(resetBackoff: true)
-            cancelSharedPreviewStream()
             latestSharedMediaIDs.removeAll(keepingCapacity: false)
-            lastSentSharedPreviewSequence = sharedPreviewEnqueueSequence
+            if wantedPreviewIDs.isEmpty {
+                cancelSharedPreviewStream()
+                lastSentSharedPreviewSequence = sharedPreviewEnqueueSequence
+            }
         }
         if let engine { removePendingChanges(for: slot.zoneID, from: engine) }
         #if DEBUG
@@ -3698,7 +3702,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     from: ckRecord,
                     expectedSpace: slot.space,
                     storeAssetByField: { url, type, recordID, fieldName in
-                        self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: ckRecord, kind: slot.kind)
+                        self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: ckRecord, slot: slot)
                     }
                 ), !voiceAudioRejectedInRecord else { continue }
                 guard inboundRecordMatchesSlot(record, slot: slot) else { continue }
@@ -3795,6 +3799,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 touchedZoneIDs.insert(slot.zoneID)
             }
         }
+        settleWaitingPreviews()
         if !batchWrittenPreviewMediaIDs.isEmpty {
             let writtenBatch = batchWrittenPreviewMediaIDs
             batchWrittenPreviewMediaIDs.removeAll(keepingCapacity: true)
@@ -6203,7 +6208,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             from: serverRecord,
             expectedSpace: slot.space,
             storeAssetByField: { url, type, recordID, fieldName in
-                self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: serverRecord, kind: slot.kind)
+                self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: serverRecord, slot: slot)
             }
         ), !voiceAudioRejectedInRecord else {
             slot.coordinator.sendRefused(change)
@@ -6267,10 +6272,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         recordID: String,
         fieldName: String,
         of record: CKRecord,
-        kind: ZoneSlotKind
+        slot: ZoneSlot
     ) -> SyncAssetRef? {
-        // Whose file it is, is not asked yet.
-        if case .guest = kind { return nil }
+        let kind = slot.kind
+        if case .leave(let held) = incomingFile(at: url, type: type, recordID: recordID, of: record, slot: slot) { return held }
         if type == .previewAsset {
             let mediaID = SwiftDataSyncStore.mediaID(previewID: recordID)
                 ?? CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: kind.space)
@@ -6427,7 +6432,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
     }
 
-    private func noteLocalFailure(
+    func noteLocalFailure(
         _ error: any Error,
         applying: Bool = false,
         slot targetSlot: ZoneSlot? = nil,
