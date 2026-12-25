@@ -82,8 +82,8 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         saved = SyncLocalChanges()
     }
 
-    private func sharedWords(_ fake: FakeCloudSyncBackend) -> [String] {
-        fake.records(in: sharedZone).filter { $0.recordType == "Memory" }.compactMap { $0["text"] as? String }
+    private func sharedWords(_ fake: FakeCloudSyncBackend, in zone: CKRecordZone.ID? = nil) -> [String] {
+        fake.records(in: zone ?? sharedZone).filter { $0.recordType == "Memory" }.compactMap { $0["text"] as? String }
     }
 
     private func pendingShared(_ engine: CloudSyncEngine) async -> Int {
@@ -426,13 +426,7 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         try await shareAndTakeBack(engineHadState: true)
     }
 
-    private func shareAndTakeBack(engineHadState: Bool) async throws {
-        if engineHadState {
-            let own = try SyncStateStore(folder: folder.appending(path: "phone-own"))
-            try own.saveEngineState(Data("earlier".utf8), for: .privateDatabase)
-        }
-        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
-        let trips = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+    private func makePhone(_ fake: FakeCloudSyncBackend, trips: OSAllocatedUnfairLock<Set<String>>) async throws -> CloudSyncEngine {
         let engine = try CloudSyncEngine.makeForTesting(
             container: container, scope: .privateDatabase,
             zones: [
@@ -447,6 +441,17 @@ final class OwnZonePlaceEngineTests: XCTestCase {
         let clock = self.clock
         await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
         await engine.start()
+        return engine
+    }
+
+    private func shareAndTakeBack(engineHadState: Bool) async throws {
+        if engineHadState {
+            let own = try SyncStateStore(folder: folder.appending(path: "phone-own"))
+            try own.saveEngineState(Data("earlier".utf8), for: .privateDatabase)
+        }
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let trips = OSAllocatedUnfairLock<Set<String>>(initialState: [])
+        let engine = try await makePhone(fake, trips: trips)
         let before = await engine.testFormatsMaySend(for: .shared)
         XCTAssertFalse(before, "an iPhone sends nothing into a zone it has not read")
         // The test's cloud stands in for sends and this app's own reads, not
@@ -598,57 +603,137 @@ final class OwnZonePlaceEngineTests: XCTestCase {
 
     /// Another device put this person's private photo into a shared chapter
     /// where the other person already has the same file: the two are one photo
-    /// now, theirs. Here it becomes that too, and the words on it stay.
+    /// now, theirs. Here it becomes that too, and the words on it stay, though
+    /// only the own zone was read before the next pass. Words never sent stay here.
     func testMyWordsStayWhenAnotherDeviceSharesAPhotoTheOtherPersonHasToo() async throws {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
         let engine = try await settledEngine(fake)
-        let before = Set(fake.records(in: ownZone).map(\.recordID))
-        let context = container.mainContext
-        let trip = Trip(id: "t-private", name: "Private", updatedAt: t0)
-        let photo = MediaItem(id: "same", captureDate: t0, width: 100, height: 100, title: "", trip: trip, updatedAt: t0)
-        photo.ownerAccountID = MomentsAccount.localID
-        photo.sourceRaw = SyncModelCoding.sharedSourceRaw
-        let mine = Memory(id: "mine", text: "my words", authorAccountID: MomentsAccount.localID,
-                          createdAt: t0, updatedAt: t0, mediaID: "same")
-        context.insert(trip)
-        context.insert(photo)
-        context.insert(mine)
-        try context.save()
-        saved.saved.formUnion([trip.persistentModelID, photo.persistentModelID, mine.persistentModelID])
-        for _ in 0..<4 { await pass(engine) }
-        let gone = fake.records(in: ownZone).filter { !before.contains($0.recordID) && ["OwnMediaItem", "OwnMemory"].contains($0.recordType) }
-        XCTAssertEqual(gone.count, 2)
-        XCTAssertEqual(sharedWords(fake), ["first"])
-
-        var theirs = SyncRecord(type: .mediaItem, id: "same")
-        theirs["ownerAccountID"] = .string("_synthetic-partner")
-        theirs["tripID"] = .reference("t-shared")
-        var words = SyncRecord(type: .memory, id: "mine")
-        words["mediaID"] = .reference("same")
-        words["text"] = .string("my words")
-        words["authorAccountID"] = .string("_synthetic-owner")
-        words["createdAt"] = .date(t0)
-        let there = try [theirs, words].map { (record: SyncRecord) -> CKRecord in
-            var record = record
-            record["updatedAt"] = .date(t0)
-            record[SyncSchema.idField] = .string(record.id)
-            record[SyncSchema.formatField] = .int(1)
-            return try XCTUnwrap(CloudKitRecordCoding.ckRecord(
-                from: record, space: .shared, recordName: SyncRecordName.make(type: record.type, id: record.id),
-                zoneID: sharedZone, systemFields: nil, assetFile: { _ in nil }))
-        }
-        _ = await engine.testApplyFetched(modifications: there, deletions: [])
-        XCTAssertEqual(photo.ownerAccountID, MomentsAccount.localID, "still private here")
-        for record in gone { fake.removeSeededRecord(record.recordID) }
-        _ = await engine.testApplyFetched(modifications: [], deletions: gone.map { (id: $0.recordID, type: $0.recordType) })
-        await reconcile(engine)
-
-        let fresh = ModelContext(container)
-        let kept = try XCTUnwrap(fresh.fetch(FetchDescriptor<MediaItem>()).first { $0.id == "same" })
-        XCTAssertEqual(kept.ownerAccountID, "_synthetic-partner")
-        XCTAssertEqual(kept.trip?.id, "t-shared")
-        XCTAssertEqual(try fresh.fetch(FetchDescriptor<Memory>()).first { $0.id == "mine" }?.text, "my words")
+        try await sameFileBecomesTheirs(
+            (engine, fake, sharedZone), (engine, fake, ownKey), me: "_synthetic-owner", them: "_synthetic-partner",
+            waitsForThePass: true, pass: { _ in await self.pass(engine) })
         await engine.stop()
+    }
+
+    /// An iPhone goes over its library as soon as the read ends.
+    func testMyWordsStayOnMyIPhoneWhenThePhotoBecomesTheirs() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone])
+        let engine = try await makePhone(fake, trips: OSAllocatedUnfairLock(initialState: ["t-shared"]))
+        await engine.testSimulateEngineFetchedZone(forZoneID: sharedZone)
+        let clock = self.clock
+        try await sameFileBecomesTheirs(
+            (engine, fake, sharedZone), (engine, fake, ownKey), me: "_synthetic-owner", them: "_synthetic-partner",
+            waitsForThePass: false, pass: { (saved: Set<SyncRecordKey>) in
+                clock.withLock { $0 = $0.addingTimeInterval(20) }
+                await engine.phoneSyncPrepare(saved: saved, deleted: [])
+                _ = await engine.syncNow()
+            })
+        await engine.stop()
+    }
+
+    /// The invited person's iPhone has an engine for each zone: the shared one
+    /// hears of it only in its next pass, which looks at what was saved alone.
+    func testMyWordsStayOnTheInvitedPersonsIPhoneWhenThePhotoBecomesTheirs() async throws {
+        let host = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_synthetic-owner")
+        let tripRecord = try hostsTrip(in: host)
+        let sharedFake = FakeCloudSyncBackend(initialZones: [host], initialRecords: [tripRecord])
+        let ownFake = FakeCloudSyncBackend(initialZones: [ownZone])
+        let board = PlaceBoard()
+        let (shared, own) = try await makeInvitedPhone(host: host, sharedFake, ownFake, board)
+        // As the app lets the two know what the other holds and dropped.
+        let membership = OSAllocatedUnfairLock<[SyncSpace: Set<SyncRecordKey>]>(initialState: [:])
+        let drops = OSAllocatedUnfairLock<Set<SyncRecordKey>>(initialState: [])
+        for engine in [shared, own] {
+            await engine.setZoneMembershipHandler { space, keys in membership.withLock { $0[space] = keys } }
+            await engine.setExternalZoneHold { space, key in
+                membership.withLock { map in map.contains { $0.key != space && $0.value.contains(key) } }
+            }
+            await engine.setOwnZoneDrops(drops)
+        }
+        await shared.testApplyFetched(modifications: [tripRecord])
+        let clock = self.clock
+        try await sameFileBecomesTheirs(
+            (shared, sharedFake, host), (own, ownFake, Data(repeating: 0x55, count: 32)), me: "_synthetic-partner", them: "_synthetic-owner",
+            waitsForThePass: true, pass: { (saved: Set<SyncRecordKey>) in
+                clock.withLock { $0 = $0.addingTimeInterval(20) }
+                await shared.phoneSyncPrepare(saved: saved, deleted: [])
+                await own.phoneSyncPrepare(saved: saved, deleted: [], partnerOthersTrips: ["t-shared"], sharedZoneReady: true)
+                board.beginPass()
+                _ = await own.syncNow()
+                _ = await shared.syncNow()
+                board.endPass()
+            })
+        await shared.stop()
+        await own.stop()
+    }
+
+    /// `waitsForThePass`: the photo is still private after the read, so it is
+    /// the pass that has to take it over.
+    private func sameFileBecomesTheirs(
+        _ shared: (engine: CloudSyncEngine, fake: FakeCloudSyncBackend, zone: CKRecordZone.ID),
+        _ own: (engine: CloudSyncEngine, fake: FakeCloudSyncBackend, key: Data),
+        me: String, them: String, waitsForThePass: Bool, pass: (Set<SyncRecordKey>) async -> Void
+    ) async throws {
+        func record(_ type: SyncRecordType, _ id: String, _ fields: [String: SyncValue], in space: SyncSpace) throws -> CKRecord {
+            var record = SyncRecord(type: type, id: id, fields: fields)
+            record["updatedAt"] = .date(t0)
+            record[SyncSchema.idField] = .string(id)
+            record[SyncSchema.formatField] = .int(1)
+            let name = space == .own ? OwnZoneRecordName.make(type: type, wireID: id, key: own.key) : SyncRecordName.make(type: type, id: id)
+            return try XCTUnwrap(CloudKitRecordCoding.ckRecord(
+                from: record, space: space, recordName: name, zoneID: space == .own ? ownZone : shared.zone,
+                systemFields: nil, assetFile: { _ in nil }))
+        }
+        func photo(of owner: String, trip: String) -> [String: SyncValue] {
+            ["ownerAccountID": .string(owner), "tripID": .reference(trip), "kindRaw": .string(MediaKind.photo.rawValue),
+             "width": .int(100), "height": .int(100)]
+        }
+        func here() throws -> (owner: String?, trip: String?) {
+            // Read while its context is there.
+            let context = ModelContext(container)
+            let photo = try context.fetch(FetchDescriptor<MediaItem>()).first { $0.id == "same" }
+            return (photo?.ownerAccountID, photo?.trip?.id)
+        }
+        func words(_ id: String) throws -> String? {
+            let context = ModelContext(container)
+            return try context.fetch(FetchDescriptor<Memory>()).first { $0.id == id }?.text
+        }
+        let mine: [String: SyncValue] = [
+            "mediaID": .reference("same"), "text": .string("my words"), "authorAccountID": .string(me), "createdAt": .date(t0)
+        ]
+        let trip = try record(.trip, "t-private", ["name": .string("Private")], in: .own)
+        let gone = [try record(.mediaItem, "same", photo(of: me, trip: "t-private"), in: .own), try record(.memory, "mine", mine, in: .own)]
+        for record in [trip] + gone { own.fake.seedRecord(record) }
+        await own.engine.testApplyFetched(modifications: [trip] + gone)
+        for _ in 0..<3 { await pass([]) }
+        // So that no listing of its own starts below.
+        clock.withLock { $0 = $0.addingTimeInterval(20) }
+        for engine in [own.engine, shared.engine] { _ = await engine.syncNow(readZone: true) }
+        XCTAssertFalse(sharedWords(shared.fake, in: shared.zone).contains("my words"))
+
+        // Shared elsewhere: the shared zone tells first, the own zone later.
+        let there = [try record(.mediaItem, "same", photo(of: them, trip: "t-shared"), in: .shared), try record(.memory, "mine", mine, in: .shared)]
+        for record in there { shared.fake.seedRecord(record) }
+        await shared.engine.testApplyFetched(modifications: there)
+        XCTAssertEqual(try here().trip, "t-private", "still private here")
+        let late = Memory(id: "late", text: "late words", authorAccountID: MomentsAccount.localID, createdAt: t0, updatedAt: t0, mediaID: "same")
+        container.mainContext.insert(late)
+        try container.mainContext.save()
+        saved.saved.insert(late.persistentModelID)
+        for record in gone { own.fake.removeSeededRecord(record.recordID) }
+        await own.engine.testApplyFetched(modifications: [], deletions: gone.map { (id: $0.recordID, type: $0.recordType) }, finishFetch: false)
+        await own.engine.testSimulateEngineFetchedZone(forZoneID: ownZone)
+        XCTAssertEqual(try here().trip, waitsForThePass ? "t-private" : "t-shared")
+
+        await pass([SyncRecordKey(.memory, "late")])
+        XCTAssertEqual(try here().owner, them)
+        XCTAssertEqual(try here().trip, "t-shared")
+        for _ in 0..<2 { await pass([]) }
+        XCTAssertEqual(try here().owner, them)
+        XCTAssertEqual(try words("mine"), "my words")
+        XCTAssertEqual(try words("late"), "late words")
+        let sent = sharedWords(shared.fake, in: shared.zone)
+        XCTAssertTrue(sent.contains("my words"))
+        XCTAssertFalse(sent.contains("late words"), "never sent from the private photo")
     }
 
     /// On the invited person's devices each zone has an engine of its own.
@@ -728,14 +813,9 @@ final class OwnZonePlaceEngineTests: XCTestCase {
             zoneID: host, systemFields: nil, assetFile: { _ in nil }))
     }
 
-    /// The invited person has only an iPhone, which never makes the own zone.
-    /// On a first launch it asks for the zone, learns that there is none, and
-    /// shares without it. No answer is not that answer.
-    func testAnInvitedPersonsIPhoneWithoutAnOwnZoneStillShares() async throws {
-        let host = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_synthetic-owner")
-        let tripRecord = try hostsTrip(in: host)
-        let sharedFake = FakeCloudSyncBackend(initialZones: [host], initialRecords: [tripRecord])
-        let ownFake = FakeCloudSyncBackend(initialZones: [])
+    private func makeInvitedPhone(
+        host: CKRecordZone.ID, _ sharedFake: FakeCloudSyncBackend, _ ownFake: FakeCloudSyncBackend, _ board: PlaceBoard
+    ) async throws -> (shared: CloudSyncEngine, own: CloudSyncEngine) {
         let accounts = SyncAccountMap(currentAccountID: "_synthetic-partner", partnerAccountID: "_synthetic-owner")
         let previews = SharedPreviewFiles(folder: folder.appending(path: "previews"))
         let shared = try CloudSyncEngine.makeForTesting(
@@ -748,7 +828,6 @@ final class OwnZonePlaceEngineTests: XCTestCase {
                           othersTripsProvider: { ["t-shared"] }, sharedZoneReadyProvider: { true },
                           recordNameKey: Data(repeating: 0x55, count: 32))],
             accounts: accounts, previews: previews, deviceID: "dev-invited-phone")
-        let board = PlaceBoard()
         let clock = self.clock
         for (engine, fake) in [(shared, sharedFake), (own, ownFake)] {
             await engine.setPlaceBoard(board)
@@ -756,6 +835,19 @@ final class OwnZonePlaceEngineTests: XCTestCase {
             await engine.testConfigureDirectRead(now: { clock.withLock { $0 } }, handler: nil)
             await engine.start()
         }
+        return (shared, own)
+    }
+
+    /// The invited person has only an iPhone, which never makes the own zone.
+    /// On a first launch it asks for the zone, learns that there is none, and
+    /// shares without it. No answer is not that answer.
+    func testAnInvitedPersonsIPhoneWithoutAnOwnZoneStillShares() async throws {
+        let host = CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: "_synthetic-owner")
+        let tripRecord = try hostsTrip(in: host)
+        let sharedFake = FakeCloudSyncBackend(initialZones: [host], initialRecords: [tripRecord])
+        let ownFake = FakeCloudSyncBackend(initialZones: [])
+        let board = PlaceBoard()
+        let (shared, own) = try await makeInvitedPhone(host: host, sharedFake, ownFake, board)
         await shared.testApplyFetched(modifications: [tripRecord])
 
         func pass(_ saved: Set<SyncRecordKey>) async {
