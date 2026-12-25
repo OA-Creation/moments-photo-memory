@@ -1725,6 +1725,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         guard !forgotten, !phoneSlots.isEmpty else { return }
         do {
+            takeOverTheirCopies()
             var allSaved = saved
             var allDeleted = deleted
             var needsCatchUp = phoneSlots.contains { !$0.didPhoneLaunchCatchUp && !isOwnerSharedSlotAwaitingInitialFetch($0) }
