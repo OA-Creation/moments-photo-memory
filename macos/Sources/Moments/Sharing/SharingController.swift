@@ -1937,14 +1937,20 @@ final class SharingController {
             guard controller.filmScope.includes(original) else { return .own }
             switch (controller.phase, live.role) {
             case (.shared(isOwner: true), .owner), (.invited, .owner):
-                return live.scope.contains(tripID: chapter) ? .shared : .own
+                return live.scope.contains(tripID: chapter) && !controller.filmMayShowAGuest(chapter) ? .shared : .own
             case (.shared(isOwner: false), .participant):
                 guard controller.filmMembershipReady else { return .pending }
-                return controller.syncedSharedTripIDs.contains(chapter) ? .shared : .own
+                return controller.syncedSharedTripIDs.contains(chapter) && !controller.filmMayShowAGuest(chapter) ? .shared : .own
             default:
                 return .own
             }
         }
+    }
+
+    /// A film shows all of a chapter, also what one more person put in, and
+    /// that never goes to today's partner.
+    private func filmMayShowAGuest(_ chapter: String) -> Bool {
+        modelContainer.map { CrossDeviceSyncKeys.wasEverSharedWithAGuest(chapter, in: $0) } ?? true
     }
     #endif
 

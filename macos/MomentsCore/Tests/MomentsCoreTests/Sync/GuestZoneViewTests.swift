@@ -115,13 +115,63 @@ final class GuestZoneViewTests: XCTestCase {
         view().apply(words)
         XCTAssertEqual(library.record(for: words.key)?.string("text"), "from my phone")
         XCTAssertEqual(view().applyDeletion(words.key), [words.key])
-        // The picture goes with the photo, whichever deletion comes first.
-        var preview = SyncRecord(type: .previewAsset, id: "p")
+    }
+
+    /// The pictures of this zone lie apart: it neither writes nor removes one
+    /// of the library's, whoever has a photo of the same file.
+    func testTheZonesPicturesAreNotTheLibrarys() {
+        var preview = SyncRecord(type: .previewAsset, id: "preview:p")
         preview.setReference("mediaID", "p")
-        view().apply(preview)
+        let zone = view()
+        var removed: [String] = []
+        zone.removePicture = { removed.append($0) }
+        XCTAssertTrue(zone.applyCheckingPresence(preview), "What the zone holds is known")
+        zone.apply(preview)
+        XCTAssertNil(library.record(for: preview.key))
+        library.write(preview)
+        XCTAssertEqual(zone.applyDeletion(preview.key), [])
         XCTAssertNotNil(library.record(for: preview.key))
-        view().applyDeletion(photo.key)
-        XCTAssertEqual(view().applyDeletion(preview.key), [preview.key])
+        XCTAssertEqual(removed, ["p"])
+
+        var photo = SyncFixtures.media("p", trip: "t")
+        XCTAssertFalse(zone.isOthersPhotoHere("p"))
+        library.write(photo)
+        XCTAssertFalse(zone.isOthersPhotoHere("p"))
+        photo["ownerAccountID"] = .string("x")
+        library.write(photo)
+        XCTAssertTrue(zone.isOthersPhotoHere("p"))
+    }
+
+    /// Only a picture made for this zone goes there, only for one's own photo,
+    /// and only while the zone has none.
+    func testThePictureInTheZoneIsTheOneMadeForIt() {
+        func preview(_ photo: String, _ hash: String) -> SyncRecord {
+            var record = SyncRecord(type: .previewAsset, id: "preview:" + photo)
+            record.setReference("mediaID", photo)
+            record["preview"] = .asset(SyncAssetRef(sha256: hash, byteCount: 1, pixelWidth: 0, pixelHeight: 0))
+            return record
+        }
+        for (id, owner) in [("mine", "me"), ("without", "me"), ("theirs", "x"), ("strangers", "y")] {
+            var photo = SyncFixtures.media(id, trip: "t")
+            photo["ownerAccountID"] = .string(owner)
+            library.write(photo)
+            library.write(preview(id, "library"))
+        }
+        let zone = view()
+        func seen(_ id: String) -> SyncRecord? { zone.record(for: SyncRecordKey(.previewAsset, "preview:" + id)) }
+        func pictures() -> Set<String> { Set(zone.visible(Array(library.records.values)).filter { $0.type == .previewAsset }.map(\.id)) }
+        XCTAssertEqual(pictures(), [], "The library's own previews stay here")
+        XCTAssertNil(seen("mine"))
+
+        zone.madePicture = { $0 == "without" ? nil : preview($0, "made") }
+        XCTAssertEqual(pictures(), ["preview:mine"])
+        XCTAssertEqual(seen("mine")?["preview"], preview("mine", "made")["preview"])
+        for id in ["without", "theirs", "strangers", "gone"] { XCTAssertNil(seen(id), id) }
+
+        zone.zoneVersion = { $0.type == .previewAsset ? preview(String($0.id.dropFirst(8)), "zone") : nil }
+        XCTAssertEqual(seen("mine")?["preview"], preview("mine", "zone")["preview"], "The first one there stays")
+        library.applyDeletion(SyncRecordKey(.mediaItem, "mine"))
+        XCTAssertNil(seen("mine"), "The picture goes with its photo")
     }
 
     func testThePreviewOfMyCopyOfTheSameFileIsMine() {

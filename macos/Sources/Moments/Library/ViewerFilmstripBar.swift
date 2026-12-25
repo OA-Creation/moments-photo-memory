@@ -750,7 +750,7 @@ final class FilmstripTileView: NSView {
 
         guard loadTask == nil else { return }
         guard let item = resolveItem?(photoID) else { return }
-        let source = ThumbnailSource(item: item)
+        let source = ThumbnailSource.forScreensOnly(ThumbnailSource(item: item))
         let targetID = photoID
         onLoadStarted()
         loadTask = Task { @MainActor [weak self] in
