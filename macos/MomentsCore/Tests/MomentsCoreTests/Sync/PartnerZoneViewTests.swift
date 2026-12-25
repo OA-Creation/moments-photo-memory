@@ -354,7 +354,7 @@ final class PartnerZoneViewTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "guest-sharing-flag-tests"))
         defer { defaults.removePersistentDomain(forName: "guest-sharing-flag-tests") }
         defaults.set(true, forKey: GuestSharingFlag.defaultsKey)
-        XCTAssertFalse(GuestSharingFlag.isEnabled(in: defaults, unfinished: [.makersOfTagsAndPlaces]))
+        XCTAssertFalse(GuestSharingFlag.isEnabled(in: defaults, unfinished: [.phoneWriter]))
         XCTAssertTrue(GuestSharingFlag.isEnabled(in: defaults, unfinished: []))
     }
 }

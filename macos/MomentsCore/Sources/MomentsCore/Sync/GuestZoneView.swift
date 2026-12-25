@@ -18,9 +18,6 @@ public final class GuestZoneView: SyncLocalStore {
     private let otherAccountID: String?
     /// Chapters that came from another person's zone: not this person's to share.
     private let isOthersTrip: (String) -> Bool
-    /// A place or tag without a maker's name that is surely this person's,
-    /// because it was never in a zone someone else writes to.
-    private let isSurelyOwn: (SyncRecordKey) -> Bool
     /// The zone's version of a record, as this device last saw it.
     public var zoneVersion: (SyncRecordKey) -> SyncRecord? = { _ in nil }
 
@@ -29,15 +26,13 @@ public final class GuestZoneView: SyncLocalStore {
         side: Side,
         currentAccountID: String,
         otherAccountID: String?,
-        isOthersTrip: @escaping (String) -> Bool = { _ in false },
-        isSurelyOwn: @escaping (SyncRecordKey) -> Bool = { _ in false }
+        isOthersTrip: @escaping (String) -> Bool = { _ in false }
     ) {
         self.library = library
         self.side = side
         self.currentAccountID = currentAccountID
         self.otherAccountID = otherAccountID
         self.isOthersTrip = isOthersTrip
-        self.isSurelyOwn = isSurelyOwn
     }
 
     // MARK: Reading
@@ -77,6 +72,9 @@ public final class GuestZoneView: SyncLocalStore {
     private func shown(_ record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?) -> SyncRecord? {
         let zone = zoneVersion(record.key)
         if maker(of: record, inZone: true, lookup: lookup) != .me || zone.map({ maker(of: $0, inZone: true, lookup: lookup) != .me }) == true { return zone }
+        // Each of one's devices may have made its own picture of the photo.
+        // The first one in the zone stays, or they replace each other's in turns.
+        if record.type == .previewAsset, let zone, case .asset(let file)? = zone.fields["preview"], file.byteCount > 0 { return zone }
         return allowed(record, lookup: lookup, depth: 0)
     }
 
@@ -102,11 +100,18 @@ public final class GuestZoneView: SyncLocalStore {
             guard let photo = photo.flatMap({ inZone ? zoneVersion($0) ?? lookup($0) : lookup($0) }) else { return .unknown }
             return who(photo.string("ownerAccountID"))
         case .place, .tag, .mediaTag, .userGroupItem:
-            if record.editor == nil { return isSurelyOwn(record.key) ? .me : .unknown }
+            if record.editor == nil { return Self.isNamedByTheApp(record) ? .me : .unknown }
             return who(record.editor)
         default:
             return who(authorField(of: record.type).flatMap { record.string($0) })
         }
+    }
+
+    /// A place from an import made before the app noted who imported it. Its
+    /// name was looked up from a position, and nobody wrote it: what a person
+    /// types is a pin of theirs, with their name, or an override.
+    private static func isNamedByTheApp(_ record: SyncRecord) -> Bool {
+        record.type == .place && record.editor == nil && !record.id.hasPrefix(ManualLocation.placeIDPrefix)
     }
 
     private func authorField(of type: SyncRecordType) -> String? {
@@ -152,6 +157,11 @@ public final class GuestZoneView: SyncLocalStore {
         var copy = record
         // Friends' names and replies kept with a photo that came from a small group.
         if record.type == .mediaItem { copy.fields["dailySourceJSON"] = nil }
+        // A place says who named it, not whose photos it was made for. That may
+        // be another person, so it goes without its position. A photo has its own.
+        if record.type == .place {
+            for field in ["latitude", "longitude", "mapLink"] { copy.fields[field] = nil }
+        }
         // A place somebody else named stays out; the photo keeps its position.
         for field in ["placeID", "parentID"] {
             if record.type == .mediaItem || record.type == .place, let id = record.string(field),
@@ -208,6 +218,33 @@ public final class GuestZoneView: SyncLocalStore {
         return copy
     }
 
+    // MARK: Files from the zone
+
+    /// What to do with the file of a photo's preview that came from the zone.
+    public enum PreviewAnswer: Sendable {
+        /// The photo here is the other person's: the file is its picture.
+        case write
+        /// The photo has not come yet, so nobody can say whose it is.
+        case wait
+        /// The photo is somebody else's, also this person's own: their
+        /// picture must not be replaced.
+        case leave
+    }
+
+    /// Asked before the file is written: pictures are kept by photo, whoever sent them.
+    public func previewAnswer(photo id: String) -> PreviewAnswer {
+        let key = SyncRecordKey(.mediaItem, id)
+        if let photo = library.record(for: key) {
+            return maker(of: photo, lookup: library.record(for:)) == .other ? .write : .leave
+        }
+        guard let photo = zoneVersion(key).map({ naming(otherAccountID, in: $0) }) else { return .wait }
+        return maker(of: photo, lookup: library.record(for:)) == .other ? .wait : .leave
+    }
+
+    /// Whether the library would take the record. Asked before a voice
+    /// memory's file is written.
+    public func takes(_ incoming: SyncRecord) -> Bool { taken(incoming) != nil }
+
     // MARK: Changes from the zone
 
     public func apply(_ record: SyncRecord) {
@@ -216,7 +253,10 @@ public final class GuestZoneView: SyncLocalStore {
 
     public func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
         guard let taken = taken(incoming) else { return record(for: incoming.key) != nil }
-        return library.applyCheckingPresence(taken)
+        let isHere = library.applyCheckingPresence(taken)
+        // A preview is only a file, and may wait for its photo. What the zone
+        // holds stays known.
+        return isHere || taken.type == .previewAsset
     }
 
     /// The zone takes out only what comes through it. A photo's preview may
@@ -227,7 +267,14 @@ public final class GuestZoneView: SyncLocalStore {
             // The preview's file stays when its row is gone; the app removes it.
             return key.type == .previewAsset ? library.applyDeletion(key) : []
         }
-        return comesThroughHere(mine) ? library.applyDeletion(key) : []
+        guard comesThroughHere(mine) else { return [] }
+        let left = library.applyDeletion(key)
+        // Imported here too, the photo stays as this person's. The other's
+        // picture of it goes, so it never travels on as their own.
+        if key.type == .mediaItem, let kept = library.record(for: key), maker(of: kept, lookup: library.record(for:)) == .me {
+            library.applyDeletion(SyncRecordKey(.previewAsset, "preview:" + key.id))
+        }
+        return left
     }
 
     /// The record as the library takes it, or nil to leave the library as it is.

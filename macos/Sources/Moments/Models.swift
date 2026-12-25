@@ -1450,7 +1450,7 @@ public final class MediaItem {
 
     public func addTag(_ tag: Tag, context: ModelContext) {
         guard !mediaTags.contains(where: { $0.tagID == tag.id }) else { return }
-        let join = MediaTag(id: "\(id):\(tag.id)", mediaID: id, tagID: tag.id, mediaItem: self, tag: tag)
+        let join = MediaTag(id: "\(id):\(tag.id)", mediaID: id, tagID: tag.id, updatedBy: MomentsAccount.localID, mediaItem: self, tag: tag)
         context.insert(join)
     }
 
@@ -2296,7 +2296,7 @@ public final class Tag {
         if let existing = try lookup(normalizedName: displayName, in: context) {
             return existing
         }
-        let tag = Tag(displayName: displayName)
+        let tag = Tag(displayName: displayName, updatedBy: MomentsAccount.localID)
         context.insert(tag)
         return tag
     }

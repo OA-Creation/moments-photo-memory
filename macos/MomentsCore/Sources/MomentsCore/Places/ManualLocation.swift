@@ -5,6 +5,10 @@ import Foundation
 /// which selected photos a batch changes, and where in the place tree a
 /// hand-set coordinate belongs.
 public enum ManualLocation {
+    /// The ID of a place a person made by setting a location starts with this.
+    /// Every other place was named by the app from its position.
+    public static let placeIDPrefix = "manual-"
+
     // MARK: Which manual coordinate wins
 
     /// One person's hand-set coordinate for a photo. Each account keeps its
