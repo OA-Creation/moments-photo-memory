@@ -49,9 +49,14 @@ public struct GuestLedger: Codable, Equatable, Sendable {
     /// Others who got in through the same link, by the devices that saw them.
     /// The zone was never theirs, but something of theirs may be here.
     private var strangers: [String] = []
+    /// Whose zone it is: one library can have been used with two accounts.
+    public private(set) var ownerAccountID: String?
     public var scope: OwnerSharingScopeLedger
 
-    public init(scope: OwnerSharingScopeLedger = OwnerSharingScopeLedger()) { self.scope = scope }
+    public init(scope: OwnerSharingScopeLedger = OwnerSharingScopeLedger(), ownerAccountID: String? = nil) {
+        self.scope = scope
+        self.ownerAccountID = ownerAccountID
+    }
 
     /// Notes who joined. False for a second person: the zone is not theirs.
     @discardableResult
@@ -75,7 +80,8 @@ public struct GuestLedger: Codable, Equatable, Sendable {
     public var sharedTripIDs: Set<String> { closedAt == nil ? scope.sharedTripIDs : [] }
 
     public static func merge(_ a: GuestLedger, _ b: GuestLedger) -> GuestLedger {
-        var merged = GuestLedger(scope: .merge(a.scope, b.scope))
+        let owner: String? = [a.ownerAccountID, b.ownerAccountID].compactMap { $0 }.min()
+        var merged = GuestLedger(scope: .merge(a.scope, b.scope), ownerAccountID: owner)
         let joined = [a, b].filter { $0.guestAccountID != nil }.min { x, y in
             let (left, right) = (x.joinedAt ?? .distantPast, y.joinedAt ?? .distantPast)
             return left == right ? (x.guestAccountID ?? "") < (y.guestAccountID ?? "") : left < right
@@ -119,7 +125,7 @@ public enum GuestSeat: Equatable, Sendable {
             self = .taken
         } else if ledger.guestAccountID != nil {
             self = .closed
-        } else if let sent = guests.first(where: { $0.isWaiting && $0.hasOneTimeLink }) {
+        } else if let sent = guests.first(where: { $0.isWaiting && $0.hasOneTimeLink && !$0.wasTaken }) {
             self = .waiting(participantID: sent.id)
         } else {
             self = guests.isEmpty ? .new : .closed

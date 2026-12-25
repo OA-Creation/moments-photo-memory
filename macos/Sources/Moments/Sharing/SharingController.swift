@@ -201,6 +201,8 @@ final class SharingController {
     @ObservationIgnored var testRemoveReceivedOverride: (() throws -> Void)?
     /// Unit-test hook to inject a fake CloudKit transport for daily circles.
     @ObservationIgnored var testCircleCloud: (any CircleSharingCloud)?
+    @ObservationIgnored var testGuestCloud: (any GuestZoneCloud)?
+    @ObservationIgnored var testGuestSharingEnabled: Bool?
     /// Unit-test hooks to drive `discoverRole` and observe `rebuildEngines` headlessly.
     @ObservationIgnored var testRoleDiscoverySnapshot: (@MainActor (String) async throws -> ShareRoleDiscovery.Snapshot)?
     @ObservationIgnored var testOnRebuildEngines: (@MainActor (URL) async throws -> Void)?
@@ -462,6 +464,14 @@ final class SharingController {
     /// freshly rebuilt engine on the same sync directory.
     @ObservationIgnored private var accountChangeTeardownTask: Task<Void, Never>?
     @ObservationIgnored private var memoryPressureTask: Task<Void, Never>?
+    /// The account last loaded. When its role could not be read (offline), the
+    /// pages still show and change whom its own zones are for.
+    @ObservationIgnored private var loadedAccount: (id: String, folder: URL)?
+    @ObservationIgnored private lazy var guestSharing: GuestSharingManager = GuestSharingManager(
+        controller: self,
+        account: { [weak self] in self?.guestAccount() },
+        isEnabled: { [weak self] in self?.effectiveGuestSharingEnabled ?? false }
+    )
     @ObservationIgnored private lazy var circleManager: CircleSharingManager = CircleSharingManager(
         contextProvider: { [weak self] in self?.makeCircleSharingContext() },
         isDailyCirclesEnabled: { [weak self] in self?.effectiveDailyCirclesEnabled ?? DailyCirclesFlag.isEnabled }
@@ -1126,6 +1136,7 @@ final class SharingController {
             boundAccountID = accountID
         }
         let folder = SyncStateStore.accountFolder(root: root, accountID: accountID)
+        loadedAccount = (accountID, folder)
         do {
             let store = try SyncStateStore(folder: folder)
             sharesInAnotherAccount = SyncStateStore.sharesInAnotherAccount(root: root, accountID: accountID)
@@ -1156,8 +1167,11 @@ final class SharingController {
             }
             accountProblem = nil
             clearAccountCheckError()
+            Task { await guestSharing.finishBegun() }
         } catch {
             handleLoadAccountFailure(error)
+            if phase == .signedOut { loadedAccount = nil }
+            guestSharing.reload()
         }
     }
 
@@ -1414,6 +1428,7 @@ final class SharingController {
     /// forgetting or resetting any files on disk: each account keeps its own
     /// sync folder so signing back in resumes where it left off.
     private func dropAccount() async {
+        loadedAccount = nil
         invalidateInboxVerification()
         let hadActiveAccount = accounts != nil || !activeEngines.isEmpty
         ownPreviewSyncTask?.cancel()
@@ -1429,6 +1444,7 @@ final class SharingController {
         ownPreviewTransport = nil
         await OnDemandCloudMediaStore.shared.configure()
         await VoiceAudioStore.shared.configure()
+        guestSharing.reload()
         sharedTripIDs = []
         syncedSharedTripIDs = []
         preselectedTripIDs = []
@@ -1530,7 +1546,13 @@ final class SharingController {
     /// (`InvitationLinkPlan`); the system panel's own link only works for an
     /// address typed into the panel, which a chat app never asks for.
     func invitationLink(tripIDs: Set<String>) async -> URL? {
-        guard !isInviting, !isExiting, joining != .inProgress else { return nil }
+        // The page shows what changed meanwhile, or the error noted.
+        try? await firstPersonLink(tripIDs: tripIDs)
+    }
+
+    /// The same, for a page that says itself why there is no link.
+    func firstPersonLink(tripIDs: Set<String>) async throws -> URL {
+        guard !isInviting, !isExiting, joining != .inProgress else { throw PeopleSharingProblem.notReady }
         isInviting = true
         defer {
             isInviting = false
@@ -1547,12 +1569,9 @@ final class SharingController {
                   !isExiting, joining != .inProgress
             else { throw CancellationError() }
             return try await whileSharingStaysAsItIs { try await self.oneTimeLink(for: share) }
-        } catch is CancellationError {
-            // The page shows what changed meanwhile.
-            return nil
         } catch {
-            noteFailure(error)
-            return nil
+            if !(error is CancellationError) { noteFailure(error) }
+            throw PeopleSharingProblem(error)
         }
     }
 
@@ -1682,21 +1701,7 @@ final class SharingController {
         #if DEBUG
         if let testPlanParticipantsOverride { return testPlanParticipantsOverride(share) }
         #endif
-        let joined: [String] = settings.joinedParticipantIDs ?? []
-        return share.participants.map { (participant: CKShare.Participant) -> InvitationLinkPlan.Participant in
-            // A device that never saw them join has only iCloud's word: a
-            // place nobody took names no account (sharing lab, 2026-12-25).
-            let identity: CKUserIdentity = participant.userIdentity
-            let namesAnAccount: Bool = identity.lookupInfo != nil || identity.hasiCloudAccount
-            return InvitationLinkPlan.Participant(
-                id: participant.participantID,
-                isOwner: participant.role == .owner,
-                hasAccepted: participant.acceptanceStatus == .accepted,
-                isWaiting: participant.acceptanceStatus == .pending,
-                hasOneTimeLink: share.oneTimeLink(ofParticipant: participant.participantID) != nil,
-                wasTaken: namesAnAccount || joined.contains(participant.participantID)
-            )
-        }
+        return share.planned(joinedBefore: settings.joinedParticipantIDs ?? [])
     }
 
     /// Remembers who joined and takes out who left, or the link they used
@@ -2972,6 +2977,117 @@ final class SharingController {
         return false
     }
 
+    // MARK: Sharing with more people (behind GuestSharingFlag)
+
+    /// Everyone shared with, for the pages.
+    var peopleSharing: any PeopleSharing { guestSharing }
+
+    /// The person in `moments-shared`. When they joined is not kept, so
+    /// `since` is when that share was made.
+    var firstPerson: SharedPerson? {
+        guard let role = settings.role else { return nil }
+        let isOwner: Bool = role == .owner
+        let state: SharedPerson.State = isExiting ? .closing : phase == .invited ? .waiting : .joined
+        return SharedPerson(
+            id: .first, state: state, isMine: isOwner,
+            accountID: isOwner ? settings.partnerAccountID : settings.partnerAccountID ?? settings.zoneOwnerName,
+            tripIDs: isOwner ? sharedTripIDs : syncedSharedTripIDs,
+            since: settings.sharingSince, sync: SharedPerson.Sync(sync)
+        )
+    }
+
+    /// Nobody is in `moments-shared`, on either side, and nobody is being invited.
+    var mayInviteFirstPerson: Bool { phase == .notShared && settings.role == nil && !isInviting }
+
+    /// The ledgers travel in the own zone, so there is nobody else without it.
+    var canShareWithMorePeople: Bool { ownZoneKey != nil && !isExiting && joining != .inProgress }
+
+    private var effectiveGuestSharingEnabled: Bool {
+        #if DEBUG
+        if let testGuestSharingEnabled { return testGuestSharingEnabled }
+        #endif
+        return GuestSharingFlag.isEnabled()
+    }
+
+    private func guestAccount() -> GuestInvitations.Account? {
+        guard !lockedForAccountSwitch, let modelContainer else { return nil }
+        let inUse: (id: String, folder: URL)? = accounts.flatMap { (accounts: SyncAccountMap) -> (id: String, folder: URL)? in
+            settingsStore.map { (accounts.currentAccountID, $0.folder) }
+        }
+        guard let current = inUse ?? loadedAccount else { return nil }
+        let guestCloud: any GuestZoneCloud
+        #if DEBUG
+        if let override = testGuestCloud { guestCloud = override }
+        else if let cloud { guestCloud = LiveGuestZoneCloud(container: cloud) }
+        else { return nil }
+        #else
+        guard let cloud else { return nil }
+        guestCloud = LiveGuestZoneCloud(container: cloud)
+        #endif
+        return GuestInvitations.Account(
+            accountID: current.id, folder: current.folder,
+            cloud: guestCloud, ledgers: StoredGuestLedgers(container: modelContainer),
+            register: { [weak self] (id: String) in await self?.registerGuestZone(id) },
+            ledgerChanged: { [weak self] (id: String) in self?.guestLedgerChanged(id) }
+        )
+    }
+
+    private func guestRegistration(_ id: String, folder: URL) -> CloudSyncEngine.ZoneRegistration {
+        CloudSyncEngine.ZoneRegistration(
+            kind: .guest(id: id), zoneID: LiveGuestZoneCloud.zoneID(id),
+            stateFolder: GuestZone.engineFolder(accountFolder: folder, id: id, owned: true), isOwner: true
+        )
+    }
+
+    /// This person's own guest zones that are there to sync, also while the
+    /// flag is off. The iPhone has no writer for them yet.
+    private func guestRegistrations() -> [CloudSyncEngine.ZoneRegistration] {
+        guard !phonePushOnly, let account = guestAccount() else { return [] }
+        do {
+            let ids: [String] = try GuestInvitations.openZones(in: account).keys.filter { (id: String) -> Bool in
+                GuestZone.id(fromZoneName: GuestZone.zoneName(for: id)) != nil
+            }
+            return ids.sorted().compactMap { (id: String) -> CloudSyncEngine.ZoneRegistration? in
+                let registration = guestRegistration(id, folder: account.folder)
+                // One person's folder must not keep the whole engine from starting.
+                do { _ = try SyncStateStore(folder: registration.stateFolder) } catch {
+                    MomentsLog.error(.sharing, "guest-folder-not-usable", error: error)
+                    return nil
+                }
+                return registration
+            }
+        } catch {
+            MomentsLog.error(.sharing, "guest-zones-not-read", error: error)
+            return []
+        }
+    }
+
+    private func registerGuestZone(_ id: String) async {
+        // Engines being built anew find the zone by its ledger.
+        guard !phonePushOnly, ownZoneKey != nil, let engine = privateEngine, let folder = settingsStore?.folder else { return }
+        do {
+            try await engine.registerGuestSlot(guestRegistration(id, folder: folder))
+        } catch {
+            MomentsLog.error(.sharing, "guest-slot-not-registered", error: error)
+        }
+        scheduleSync(after: 0)
+    }
+
+    private func guestLedgerChanged(_ id: String) {
+        guestSharing.reload()
+        if phonePushOnly {
+            let record: String = CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: GuestZone.decisionKey(for: id))
+            notePhoneSave(saved: [SyncRecordKey(.peopleGroup, record)], deleted: [])
+            return
+        }
+        let engine = privateEngine
+        Task { [weak self] in
+            // What is shared is worked out from the new ledger first.
+            await engine?.refreshGuestSlots()
+            self?.scheduleSync(after: 0)
+        }
+    }
+
     private var hasCircleCloudTransport: Bool {
         #if DEBUG
         if testCircleCloud != nil { return true }
@@ -3857,6 +3973,7 @@ final class SharingController {
             privateZones.append(contentsOf: circles.privateZones)
             sharedZones.append(contentsOf: circles.sharedZones)
         }
+        if ownZoneKey != nil { privateZones.append(contentsOf: guestRegistrations()) }
 
         let dailyCirclesProvider = makeDailyCirclesEnabledProvider()
         let coupleRitualsProvider = makeCoupleRitualsEnabledProvider()
@@ -4476,6 +4593,8 @@ final class SharingController {
                 self.lastSyncPassRan = ranAny
                 self.syncPassesEnded += 1
                 self.planUnfinishedWordsSync()
+                // A try that failed is cleared away once online again.
+                Task { [weak self] in await self?.guestSharing.finishBegun() }
                 if ranAny { WidgetSnapshotCoordinator.shared.requestRefresh() }
                 #if os(macOS)
                 ThumbnailCache.shared.retryMissingSyncedPreviews()
@@ -4530,7 +4649,25 @@ final class SharingController {
     }
 }
 
-private extension CKShare {
+extension CKShare {
+    /// The people on the share, as the rules for its links read them.
+    func planned(joinedBefore joined: [String]) -> [InvitationLinkPlan.Participant] {
+        participants.map { (participant: CKShare.Participant) -> InvitationLinkPlan.Participant in
+            // A device that never saw them join has only iCloud's word: a
+            // place nobody took names no account (sharing lab, 2026-12-25).
+            let identity: CKUserIdentity = participant.userIdentity
+            let namesAnAccount: Bool = identity.lookupInfo != nil || identity.hasiCloudAccount
+            return InvitationLinkPlan.Participant(
+                id: participant.participantID,
+                isOwner: participant.role == .owner,
+                hasAccepted: participant.acceptanceStatus == .accepted,
+                isWaiting: participant.acceptanceStatus == .pending,
+                hasOneTimeLink: oneTimeLink(ofParticipant: participant.participantID) != nil,
+                wasTaken: namesAnAccount || joined.contains(participant.participantID)
+            )
+        }
+    }
+
     /// The link only this participant can use, or nil when they have none.
     /// `oneTimeURL(for:)` needs macOS 26; this is the method below it, which
     /// macOS 15 and iOS 18 have, under the name Swift gives a refined one.
@@ -4811,6 +4948,7 @@ extension SharingController {
         ownPreviewTransport = nil
         await OnDemandCloudMediaStore.shared.configure()
         await VoiceAudioStore.shared.configure()
+        guestSharing.reload()
         sharedTripIDs = []
         syncedSharedTripIDs = []
         preselectedTripIDs = []
