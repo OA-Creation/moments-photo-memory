@@ -35,6 +35,9 @@ public protocol SyncLocalStore: AnyObject {
     /// it is on a photo of the other person's that stays there.
     func isWithdrawn(_ key: SyncRecordKey) -> Bool
 
+    /// What the library has, also where a zone may not see it.
+    func stored(_ key: SyncRecordKey) -> SyncRecord?
+
     /// Whether words here that changed later than the zone's first copy of
     /// them are an edit of it.
     var keepsLaterWords: Bool { get }
@@ -74,6 +77,7 @@ public extension SyncLocalStore {
     func shown(_ row: SyncRecord) -> SyncRecord? { row }
     func isWithdrawn(_ key: SyncRecordKey) -> Bool { false }
     var keepsLaterWords: Bool { false }
+    func stored(_ key: SyncRecordKey) -> SyncRecord? { record(for: key) }
     func isOnMissingPhoto(_ held: SyncRecord) -> Bool { false }
     func isHere(_ key: SyncRecordKey) -> Bool { record(for: key) != nil }
     func settlesCopies(of key: SyncRecordKey) -> Bool { false }
@@ -1437,12 +1441,12 @@ public final class SyncCoordinator {
         // Words before the photo they are on.
         for key in heldBackKeys.sorted(by: { $0.type.uploadRank > $1.type.uploadRank }) where !isIgnored(key) && (otherZonesHold?(key) != true || local.settlesCopies(of: key)) {
             // What was saved when the words were held (``holdUntilRead(_:_:)``).
-            let rescued = unsyncedAuthoredTextRevisions(for: key, base: nil).compactMap { local.record(for: $0.key) }
+            let rescued = unsyncedAuthoredTextRevisions(for: key, base: nil, isHeld: true).compactMap { local.stored($0.key) }
             guard let left = local.settle(key) else { continue }
             heldBackKeys.remove(key)
             heldBackDirty = true
             noteTakenOutByTheZone(left.subtracting(rescued.map(\.key)))
-            for revision in rescued where local.record(for: revision.key) == nil { local.apply(revision) }
+            for revision in rescued where local.stored(revision.key) == nil { local.apply(revision) }
         }
     }
 
@@ -4073,8 +4077,8 @@ public final class SyncCoordinator {
     /// `PlaceNote`, `PhotoNote`, `Comment`) that differs from the last synced
     /// server version so a colliding remote deletion never silently destroys
     /// newly written text.
-    private func unsyncedAuthoredTextRevisions(for key: SyncRecordKey, base: SyncRecord?) -> [SyncRecord] {
-        guard let mine = local.record(for: key), accounts.canEdit(mine) else { return [] }
+    private func unsyncedAuthoredTextRevisions(for key: SyncRecordKey, base: SyncRecord?, isHeld: Bool = false) -> [SyncRecord] {
+        guard let mine = isHeld ? local.stored(key) : local.record(for: key), accounts.canEdit(mine) else { return [] }
         var revisions: [SyncRecord] = []
         for field in mine.type.spec.fields where field.isAuthoredText {
             guard let text = mine.fields[field.name]?.stringValue,

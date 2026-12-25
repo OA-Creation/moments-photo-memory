@@ -129,8 +129,8 @@ final class BroughtByOthersTests: XCTestCase {
         let answer = SyncRecordKey(.comment, "answer")
         XCTAssertNil(partnerView(library, BroughtByOthers(file: file)).record(for: answer))
         XCTAssertNil(guestView(library, BroughtByOthers(file: file), other: "acct-other").record(for: answer))
-        // Given up: a device that never knew the guest's thing sends the person's own words about it.
-        XCTAssertNotNil(partnerView(library, BroughtByOthers()).record(for: answer))
+        // Nor does a device that never knew the guest's thing send the person's own words about it.
+        XCTAssertNil(partnerView(library, BroughtByOthers()).record(for: answer))
     }
 
     /// Two guests: what one brought and took back stays out of the other's

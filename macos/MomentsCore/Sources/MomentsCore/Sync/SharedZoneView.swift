@@ -97,6 +97,7 @@ public class SharedZoneView: SyncLocalStore {
     public func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey> { library.applyDeletion(key) }
     public func holdsSaves() -> Bool { false }
     public func isWithdrawn(_ key: SyncRecordKey) -> Bool { false }
+    public func stored(_ key: SyncRecordKey) -> SyncRecord? { library.record(for: key) }
     public var keepsLaterWords: Bool { true }
     public func isOnMissingPhoto(_ held: SyncRecord) -> Bool { false }
     public func isHere(_ key: SyncRecordKey) -> Bool { record(for: key) != nil }
