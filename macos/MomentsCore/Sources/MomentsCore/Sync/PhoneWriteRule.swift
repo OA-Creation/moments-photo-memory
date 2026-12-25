@@ -31,7 +31,11 @@ import Foundation
 ///   stay in the zone). In the zone of one more person, a picture this person
 ///   sent also goes when its photo, which that zone does not have, was made
 ///   private or deleted, as two complete reads of their own zone say
-///   (``PhoneSyncWriter/hasPictureToTakeOut()``).
+///   (``PhoneSyncWriter/hasPictureToTakeOut()``). The phone of a guest takes
+///   this person's own photo out of the other person's zone when it is here
+///   in no chapter that zone has, and their own zone says the same, with what
+///   hangs off it, as far as a Mac does. A photo that is missing here never
+///   goes for that (`GuestTakeBack.swift`).
 /// - It must never work out what is shared or read a difference between
 ///   its library and a zone as a deletion
 ///   (``SyncCoordinator/reconcile(localRecords:)``,
@@ -691,6 +695,14 @@ public final class PhoneSyncWriter {
     private var leftPhotos = Set<SyncRecordKey>()
     /// Stands for wherever such a photo is now.
     private static let leftTripID = "moments.left"
+    /// On a guest's phone: photos of theirs that they made private leave the
+    /// other person's zone (`GuestTakeBack.swift`).
+    private(set) var takesBackOwnPhotos = false
+    var privatePhotos: [SyncRecordKey: PrivatePhoto] = [:]
+    /// What the last pass found may leave. Not saved: asked anew after a restart.
+    var confirmedTakeBacks = Set<SyncRecordKey>()
+    /// Whether a photo waits only for the own zone to be read.
+    public internal(set) var awaitsOwnZone = false
     private var removalEpoch: Int64 = 0
     private var needsCompleteRead = false
     // A server base still permits edits while removal waits for a full read.
@@ -723,7 +735,9 @@ public final class PhoneSyncWriter {
         coordinator.coupleRitualsEnabled = coupleRitualsEnabled
         coordinator.voiceMemoriesEnabled = voiceMemoriesEnabled
         coordinator.pushOnly = { [unowned coordinator, weak self] (record: SyncRecord) -> Bool in
-            rule.maySend(record, in: self?.pass ?? coordinator)
+            if record.type == .previewAsset, let photo = record.string("mediaID"),
+               self?.isPrivateHere(SyncRecordKey(.mediaItem, photo)) == true { return false }
+            return rule.maySend(record, in: self?.pass ?? coordinator)
         }
         coordinator.pushOnlyDelete = { rule.mayDeleteLocally($0) }
         if case .shared = zone, libraryWritePolicy.isOwner, libraryWritePolicy.isEnabled,
@@ -770,7 +784,11 @@ public final class PhoneSyncWriter {
         )
         // Which references can go is known only once the zone was read.
         coordinator.zoneIsComplete = false
-        guard isOwner else { return }
+        guard isOwner else {
+            takesBackOwnPhotos = true
+            coordinator.takeBackWriter = self
+            return
+        }
         takesOutLeftPhotos = true
         ownerRemovalScope = {
             guard let scope = ledger()?.scope else { return RemovalScope() }
@@ -830,8 +848,19 @@ public final class PhoneSyncWriter {
     public func settleWholeZone(localRecords: [SyncRecord]) {
         coordinator.notePicturesAhead()
         refreshRemovals()
+        takeBackPrivatePhotos()
         catchUp(localRecords: localRecords)
+        releaseGuestHolds(localRecords)
         shareTrips(rule.libraryWritePolicy.ownerSharedTripIDs, localRecords: localRecords, keepingNewer: true)
+    }
+
+    /// As on a guest's Mac: what the zone dropped and is not shared any more
+    /// may go there again once it is.
+    private func releaseGuestHolds(_ localRecords: [SyncRecord]) {
+        guard takesBackOwnPhotos, !coordinator.heldBackKeys.isEmpty else { return }
+        let trips = Set(coordinator.state.allBaseKeys().filter { $0.type == .trip }.map(\.id))
+        coordinator.releaseHolds(outside: SharingScopeResolver.includedKeys(
+            scope: .selectedTrips(trips), records: seen(localRecords), voiceMemoriesEnabled: rule.voiceMemoriesEnabled))
     }
 
     /// What this person's own actions saved since the last pass: records
@@ -862,6 +891,7 @@ public final class PhoneSyncWriter {
             for key in deleted.sorted() {
                 if sent.contains(key) {
                     coordinator.localRecordDeleted(key)
+                    if takesBackOwnPhotos { coordinator.countAsDeletedByHand(key) }
                 } else if !coordinator.isInZone(key) {
                     if coordinator.inFlightSaveRecord(for: key) != nil {
                         if sendsInFlight(key, depth: 0) {

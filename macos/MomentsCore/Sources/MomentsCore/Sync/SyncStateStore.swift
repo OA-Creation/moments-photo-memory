@@ -896,6 +896,13 @@ public final class SyncStateStore {
         refusedChanged = true
     }
 
+    /// Whether the zone holds it though the library did not take it. True
+    /// when that is not known.
+    func isRefused(_ key: SyncRecordKey) -> Bool {
+        if refused == nil { refused = try? readRefused() }
+        return refused?.values.contains(key) ?? true
+    }
+
     public func removeBase(_ key: SyncRecordKey) {
         let index = Self.shardIndex(key)
         var contents = shard(index)

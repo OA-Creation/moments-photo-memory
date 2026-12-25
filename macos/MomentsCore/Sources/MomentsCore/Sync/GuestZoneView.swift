@@ -10,7 +10,7 @@ import Foundation
 public final class GuestZoneView: SyncLocalStore {
     public enum Side: Sendable { case owner, guest }
 
-    fileprivate let library: SyncLocalStore
+    let library: SyncLocalStore
     private let side: Side
     private let currentAccountID: String
     /// The guest on the owner's side, the owner on the guest's. Nil while

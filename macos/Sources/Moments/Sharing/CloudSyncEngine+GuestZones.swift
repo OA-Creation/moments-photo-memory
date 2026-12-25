@@ -146,6 +146,8 @@ extension CloudSyncEngine.ZoneSlot {
     var guestIsBehind: Bool {
         guard isInUse, formats?.needsUpdate != true else { return false }
         guard let guest else { return waitsForGuests }
+        // A photo to take back waits for the own zone, which only a pass reads.
+        if phoneWriter?.awaitsOwnZone == true { return true }
         return owesRead || guest.owesScope || !coordinator.unresolvedExitReads().isEmpty
     }
 
