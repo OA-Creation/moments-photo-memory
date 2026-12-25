@@ -42,6 +42,14 @@ enum SharePeople {
         return offered
     }
 
+    /// The person without chapters that are not in the library any more: a
+    /// choice outlives its chapter, and no page should count that.
+    static func shown(_ person: SharedPerson, existing: Set<String>) -> SharedPerson {
+        var shown = person
+        shown.tripIDs.formIntersection(existing)
+        return shown
+    }
+
     /// The chapters somebody sees, or will once they open their link.
     static func sharedTripIDs(by sharing: (any PeopleSharing)?) -> Set<String> {
         guard let sharing, PeopleSharingText.showsPeople(sharing) else { return [] }

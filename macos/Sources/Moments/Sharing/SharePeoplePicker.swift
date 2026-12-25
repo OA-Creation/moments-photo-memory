@@ -145,6 +145,8 @@ struct SharePeoplePicker: View {
     @State private var ticked: Set<SharedPerson.ID> = []
     @State private var inPhotos: [PeopleStripEntry] = []
     @State private var relations = PersonRelations()
+    /// Nil until read: nobody's chapters are counted before.
+    @State private var existing: Set<String>?
 
     var body: some View {
         let joined: [SharedPerson] = SharePeople.joined(sharing)
@@ -220,7 +222,7 @@ struct SharePeoplePicker: View {
             steps.forgetProblem()
             if ticked.remove(person.id) == nil { ticked.insert(person.id) }
         } label: {
-            SharePeopleRow(name: name, detail: sees ? String(localized: "Can see it", table: "Sharing") : PeopleSharingText.line(for: person, showsSync: false)) {
+            SharePeopleRow(name: name, detail: sees ? String(localized: "Can see it", table: "Sharing") : countLine(person)) {
                 SharePeopleFace(name: name)
             } trailing: {
                 Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
@@ -234,6 +236,11 @@ struct SharePeoplePicker: View {
         .disabled(person.state == .closing || !person.knowsTrips)
         .accessibilityAddTraits(isOn ? .isSelected : [])
         .accessibilityIdentifier("share.people.person.\(person.id.identifier)")
+    }
+
+    private func countLine(_ person: SharedPerson) -> String {
+        guard let existing else { return "" }
+        return PeopleSharingText.line(for: SharePeople.shown(person, existing: existing), showsSync: false)
     }
 
     private func photoRow(_ entry: PeopleStripEntry, hasJoined: Bool) -> some View {
@@ -298,6 +305,8 @@ struct SharePeoplePicker: View {
     }
 
     private func findPeople() async {
+        let trips: [Trip] = (try? modelContext.fetch(FetchDescriptor<Trip>())) ?? []
+        existing = Set(trips.map(\.id))
         guard let store else { return }
         let people: [Person] = (try? modelContext.fetch(FetchDescriptor<Person>(sortBy: [SortDescriptor(\Person.name)]))) ?? []
         let found: [String: [PeopleStripEntry]] = await PeopleStrip.companions(in: ["chapter": photoIDs], store: store, people: people, limit: 12)

@@ -15,8 +15,9 @@ struct SharePeopleRows: View {
 
     var body: some View {
         SharePeopleWaitingLine(sharing: sharing)
+        let existing: Set<String> = Set(trips.map(\.id))
         ForEach(sharing.people) { (person: SharedPerson) in
-            SharePeopleSettingsRow(sharing: sharing, person: person, ownTrips: ownTrips, trips: trips)
+            SharePeopleSettingsRow(sharing: sharing, person: SharePeople.shown(person, existing: existing), ownTrips: ownTrips, trips: trips)
         }
         // 「我的名字和头像」 has its row here with PR 7.
         if sharing.canInvite {
@@ -63,13 +64,8 @@ private struct SharePeopleSettingsRow: View {
                 SharePeopleRow(name: name, detail: PeopleSharingText.line(for: person)) {
                     SharePeopleFace(name: name)
                 } trailing: {
-                    link(String(localized: "Send a new link…", table: "Sharing"), "again") {
-                        // This row goes once the new link is there, so the
-                        // panel opens from the page behind it.
-                        let page: NSView? = anchor.view?.window?.contentView
-                        await steps.run(.newLink(person.id), with: sharing)
-                        let isOpen: Bool = page?.window?.isVisible == true
-                        SharePeopleLinkPanel.show(from: anchor.view?.window == nil ? (isOpen ? page : NSApp.mainWindow?.contentView) : anchor.view, steps: steps)
+                    if sharing.canInvite {
+                        link(String(localized: "Send a new link…", table: "Sharing"), "again") { await sendAgain() }
                     }
                 }
             case .joined, .closing:
@@ -95,8 +91,28 @@ private struct SharePeopleSettingsRow: View {
         } message: {
             Text(withdrawal.message)
         }
+        // Their page would go on saying that they see something.
+        .onChange(of: hasPage) { (_: Bool, has: Bool) -> Void in if !has { isOpen = false } }
         .sheet(isPresented: $isOpen) {
             SharePeoplePersonSheet(sharing: sharing, person: person, ownTrips: ownTrips, trips: trips)
+        }
+    }
+
+    private var hasPage: Bool { person.state == .joined || person.state == .closing }
+
+    private func sendAgain() async {
+        // This row goes once the new link is there, so the panel opens from
+        // the page behind it.
+        let page: NSView? = anchor.view?.window?.contentView
+        await steps.run(.newLink(person.id), with: sharing)
+        guard let link = steps.link else { return }
+        if page?.window?.isVisible == true {
+            SharePeopleLinkPanel.show(from: anchor.view?.window == nil ? page : anchor.view, steps: steps)
+        } else {
+            // Settings was closed. Over a chapter the panel would look like
+            // that chapter's link, and nobody has this one: it is taken back.
+            steps.link = nil
+            try? await sharing.withdraw(link.person)
         }
     }
 

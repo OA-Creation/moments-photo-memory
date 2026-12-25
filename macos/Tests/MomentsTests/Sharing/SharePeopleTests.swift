@@ -78,6 +78,11 @@ final class SharePeopleTests: XCTestCase {
         XCTAssertNotNil(PeopleSharingText.waitingForLedger(sharing))
     }
 
+    func testADeletedChapterIsNotCounted() {
+        let person = partner(trips: ["a", "gone"])
+        XCTAssertEqual(SharePeople.shown(person, existing: ["a", "b"]).tripIDs, ["a"])
+    }
+
     func testOnlyJoinedOthersWhoSeeTheChapterAreNamed() {
         let sharing = FakePeopleSharing(people: [
             partner(), guest("j", .joined), guest("w", .waiting), guest("x", .joined, trips: ["b"]),
