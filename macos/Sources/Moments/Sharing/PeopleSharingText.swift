@@ -24,19 +24,27 @@ enum PeopleSharingText {
         return sharing.canInvite || sharing.people.contains { (person: SharedPerson) -> Bool in person.isMine && person.state == .joined }
     }
 
+    /// Links for more people are off and nobody is in today's share: the
+    /// partner is then invited on today's page, beside the list.
+    static func invitesPartnerAsToday(_ sharing: any PeopleSharing) -> Bool {
+        !sharing.canInvite && !sharing.people.contains { (person: SharedPerson) -> Bool in person.id == .first }
+    }
+
     /// What a person is called. The names people chose for themselves and the
-    /// matched people (PRs 7b and 8b) go here; until then only the person in
-    /// today's share has a name, the one typed in Settings.
+    /// matched people (PRs 7b and 8b) go here; until then only the partner has
+    /// a name, the one typed in Settings, and only when it is certainly them.
     static func name(of person: SharedPerson, partnerName: String) -> String {
-        AuthorNames.label(isOwn: false, myName: "", partnerName: person.id == .first ? partnerName : "")
+        AuthorNames.label(isOwn: false, myName: "", partnerName: PartnerShare.isPartner(person) ? partnerName : "")
     }
 
     /// Whether somebody in the photos is offered a link: not oneself, and not
-    /// the partner while today's share is with them.
+    /// the partner once they joined.
     static func isOffered(_ relation: PersonRelation?, people: [SharedPerson]) -> Bool {
         switch relation?.role {
         case .me: return false
-        case .partner: return !people.contains { (person: SharedPerson) -> Bool in person.id == .first && person.isMine && person.state != .left }
+        case .partner: return !people.contains { (person: SharedPerson) -> Bool in
+            person.isMine && (person.state == .joined || person.state == .closing) && PartnerShare.isPartner(person)
+        }
         default: return true
         }
     }
@@ -160,6 +168,37 @@ enum PeopleSharingText {
     }
 }
 
+/// Whether the person in `moments-shared` (`.first`) is the partner. Since the
+/// pages for each person exist, whoever takes the first link is `.first`, so
+/// that alone says nothing: the partner's name and face need evidence.
+enum PartnerShare {
+    /// Before this day Moments could only invite the partner. No released
+    /// version had the pages then; it may move to the day they are turned on.
+    static let onlyPartnerBefore = Date(timeIntervalSince1970: 1_798_156_800) // 2026-12-25
+    private static let key = "moments.sharing.partnerShareSince"
+
+    static func isPartner(_ person: SharedPerson, defaults: UserDefaults = .standard) -> Bool {
+        guard person.id == .first, let since = person.since else { return false }
+        if since < onlyPartnerBefore { return true }
+        // The share made for the link sent beside the partner's face, here.
+        guard let made = defaults.object(forKey: key) as? Double else { return false }
+        return isSame(since, Date(timeIntervalSince1970: made))
+    }
+
+    /// A link into `moments-shared` was made: for the partner's face, or not.
+    static func note(_ person: SharedPerson, isPartner: Bool, defaults: UserDefaults = .standard) {
+        guard person.id == .first else { return }
+        guard isPartner, let since = person.since else { return defaults.removeObject(forKey: key) }
+        defaults.set(since.timeIntervalSince1970, forKey: key)
+    }
+
+    /// A share's date can come back from iCloud a little different.
+    static func isSame(_ one: Date?, _ other: Date?) -> Bool {
+        guard let one, let other else { return one == nil && other == nil }
+        return abs(one.timeIntervalSince(other)) < 1
+    }
+}
+
 /// Which link was made for whose face, until the app quits: a page opened again
 /// hands out the link that still waits. Who is in the photos stays in memory
 /// here; PR 8b keeps the matched person with the link.
@@ -170,8 +209,18 @@ final class LinksMade {
         let tripIDs: Set<String>
     }
 
+    /// `since` tells one share from the next: `.first` is used again.
+    struct Made {
+        let person: SharedPerson.ID
+        let since: Date?
+    }
+
     static let shared = LinksMade()
-    var made: [Key: SharedPerson.ID] = [:]
+    var made: [Key: Made] = [:]
+
+    func forget(_ person: SharedPerson.ID) {
+        made = made.filter { (_: Key, link: Made) -> Bool in link.person != person }
+    }
     /// Links iCloud has not answered yet: a page closed and opened again waits for the same one.
     var making: [Key: Task<SharingLink, any Error>] = [:]
 }
@@ -197,6 +246,11 @@ final class PeopleSharingSteps {
     private(set) var running: Step?
     private(set) var failed: Step?
     private(set) var problem: String?
+    @ObservationIgnored private var failedIsForPartner = false
+    /// Set by a page that can close while a link is being made. A link for
+    /// somebody else would then be lost, so it is taken back; one for a face
+    /// is handed out again when that face is tapped.
+    @ObservationIgnored var isPageShown = true
     /// A link to hand to the system's share sheet.
     var link: SharingLink?
     @ObservationIgnored private let links: LinksMade
@@ -212,12 +266,14 @@ final class PeopleSharingSteps {
 
     func tryAgain(with sharing: any PeopleSharing) async {
         guard let failed else { return }
-        await run(failed, with: sharing)
+        await run(failed, with: sharing, isForPartner: failedIsForPartner)
     }
 
-    /// Whether it was done.
+    /// Whether it was done. `isForPartner`: the link is for the face that is
+    /// matched with the partner.
     @discardableResult
-    func run(_ step: Step, with sharing: any PeopleSharing) async -> Bool {
+    func run(_ step: Step, with sharing: any PeopleSharing, isForPartner: Bool = false) async -> Bool {
+        failedIsForPartner = isForPartner
         // Needs no iCloud, so a link that is being made must not swallow it.
         if case .chapters(let tripIDs, let shared, let ids) = step {
             forgetProblem()
@@ -230,8 +286,17 @@ final class PeopleSharingSteps {
         defer { running = nil }
         do {
             switch step {
-            case .link(let tripIDs, let localPersonID): link = try await makeLink(tripIDs, localPersonID, sharing)
-            case .newLink(let id): link = try await sharing.newLink(for: id)
+            case .link(let tripIDs, let localPersonID):
+                let made: SharingLink = try await makeLink(tripIDs, localPersonID, isForPartner, sharing)
+                if isPageShown {
+                    link = made
+                } else if localPersonID == nil {
+                    // Refused: it waits in Settings and is withdrawn there.
+                    try? await sharing.withdraw(made.person)
+                }
+            case .newLink(let id):
+                links.forget(id)
+                link = try await sharing.newLink(for: id)
             case .chapters: break
             case .withdraw(let id): try await sharing.withdraw(id)
             case .stop(let id): try await sharing.stop(with: id)
@@ -249,35 +314,50 @@ final class PeopleSharingSteps {
         return false
     }
 
-    /// Everybody is tried; what went wrong for one does not stop the others.
+    /// All or nothing, so that "Nothing has changed" is true: when one choice
+    /// is not kept, those made before it are undone. Somebody who left
+    /// meanwhile does not stop the others.
     private func setChapters(_ tripIDs: Set<String>, shared: Bool, with ids: Set<SharedPerson.ID>, _ sharing: any PeopleSharing) throws {
-        var trouble: PeopleSharingProblem?
+        var done: [(tripID: String, person: SharedPerson.ID)] = []
+        var somebodyLeft = false
         for id in ids {
+            let had: Set<String> = sharing.people.first { (person: SharedPerson) -> Bool in person.id == id }?.tripIDs ?? []
             for tripID in tripIDs {
-                do { try sharing.setTrip(tripID, shared: shared, with: id) } catch {
-                    let reason: PeopleSharingProblem = (error as? PeopleSharingProblem) ?? .refused
-                    // "It changed meanwhile" says nothing, so it must not hide another reason.
-                    if trouble == nil || trouble == .changed { trouble = reason }
+                do {
+                    try sharing.setTrip(tripID, shared: shared, with: id)
+                    if had.contains(tripID) != shared { done.append((tripID, id)) }
+                } catch PeopleSharingProblem.changed {
+                    somebodyLeft = true
+                } catch {
+                    for step in done.reversed() { try? sharing.setTrip(step.tripID, shared: !shared, with: step.person) }
+                    throw error
                 }
             }
         }
-        if let trouble { throw trouble }
+        if somebodyLeft { throw PeopleSharingProblem.changed }
     }
 
-    private func makeLink(_ tripIDs: Set<String>, _ localPersonID: String?, _ sharing: any PeopleSharing) async throws -> SharingLink {
+    private func makeLink(
+        _ tripIDs: Set<String>, _ localPersonID: String?, _ isForPartner: Bool, _ sharing: any PeopleSharing
+    ) async throws -> SharingLink {
         let key: LinksMade.Key? = localPersonID.map { (id: String) -> LinksMade.Key in LinksMade.Key(localPersonID: id, tripIDs: tripIDs) }
-        if let key, let earlier = links.made[key],
-           sharing.people.contains(where: { (person: SharedPerson) -> Bool in person.id == earlier && person.state == .waiting }) {
-            return try await sharing.linkAgain(for: earlier)
+        if let key, let earlier = links.made[key] {
+            // Only while it is still that link, with just these chapters.
+            let stillWaits: Bool = sharing.people.contains { (person: SharedPerson) -> Bool in
+                person.id == earlier.person && person.state == .waiting && person.knowsTrips
+                    && person.tripIDs == tripIDs && PartnerShare.isSame(person.since, earlier.since)
+            }
+            if stillWaits { return try await sharing.linkAgain(for: earlier.person) }
         }
         if let key, let making = links.making[key] { return try await making.value }
         let making: Task<SharingLink, any Error> = Task { try await sharing.makeLink(tripIDs: tripIDs) }
         if let key { links.making[key] = making }
         defer { if let key { links.making[key] = nil } }
         let link: SharingLink = try await making.value
-        // `.first` is used again after a withdrawn link: it is for this face now.
-        links.made = links.made.filter { (_: LinksMade.Key, person: SharedPerson.ID) -> Bool in person != link.person }
-        if let key { links.made[key] = link.person }
+        let person: SharedPerson? = sharing.people.first { (person: SharedPerson) -> Bool in person.id == link.person }
+        if let person { PartnerShare.note(person, isPartner: isForPartner) }
+        links.forget(link.person)
+        if let key { links.made[key] = LinksMade.Made(person: link.person, since: person?.since) }
         return link
     }
 }

@@ -44,7 +44,7 @@ struct SharePeopleFace: View {
     @Environment(PhonePeople.self) private var people: PhonePeople?
 
     var body: some View {
-        let face: Image? = person.id == .first && person.state != .waiting ? people?.partnerAvatarImage() : nil
+        let face: Image? = PartnerShare.isPartner(person) && person.state != .waiting ? people?.partnerAvatarImage() : nil
         SharePeopleAvatar(face: face, symbol: person.state == .waiting ? "questionmark" : "person.fill")
     }
 }
@@ -137,6 +137,11 @@ struct SharePeopleAsked: Equatable {
 }
 
 extension View {
+    /// Tells `steps` whether there is a page to hand a finished link to.
+    func sharePeoplePageShown(_ steps: PeopleSharingSteps) -> some View {
+        onAppear { steps.isPageShown = true }.onDisappear { steps.isPageShown = false }
+    }
+
     func sharePeopleRow() -> some View { listRowBackground(Paper.well).listRowSeparatorTint(Paper.line) }
 
     func sharePeopleBareRow() -> some View {
@@ -171,6 +176,16 @@ extension View {
                 PhoneCloudShareSheet(link: link.url) { (_: Bool) in steps.link = nil }
             }
         }
+    }
+}
+
+extension ChapterShelf {
+    /// The person with only the chapters that are on this phone, so that every
+    /// number matches the rows: not one deleted meanwhile, or not here yet.
+    func shown(_ person: SharedPerson) -> SharedPerson {
+        var shown: SharedPerson = person
+        shown.tripIDs.formIntersection(cards.map(\.id))
+        return shown
     }
 }
 

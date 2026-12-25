@@ -78,6 +78,7 @@ struct ShareWithSheet: View {
                 run(.chapters([tripID], shared: false, with: [answered.personID]))
             }
             .sharePeopleLinkSheet(steps)
+            .sharePeoplePageShown(steps)
             // Deleted meanwhile, here or on another device: nothing to share.
             .onChange(of: isGone) { (_: Bool, gone: Bool) in if gone { dismiss() } }
         }
@@ -97,7 +98,7 @@ struct ShareWithSheet: View {
                         SharePeopleRowButton(
                             title: String(localized: "Send link…", table: "Sharing"), label: entry.name,
                             identifier: "sharePeople.link.\(entry.id)", isRunning: steps.running == step
-                        ) { run(step) }
+                        ) { run(step, isForPartner: entry.relation?.role == .partner) }
                         .disabled(steps.isBusy)
                     }
                     .sharePeopleRow()
@@ -116,7 +117,7 @@ struct ShareWithSheet: View {
         return Button { toggle(person) } label: {
             SharePeopleRow(
                 title: name(person),
-                line: seesIt ? String(localized: "Can see it", table: "Sharing") : PeopleSharingText.line(for: person, showsSync: false)
+                line: seesIt ? String(localized: "Can see it", table: "Sharing") : PeopleSharingText.line(for: shelf.shown(person), showsSync: false)
             ) {
                 SharePeopleFace(person: person)
             } trailing: {
@@ -153,8 +154,8 @@ struct ShareWithSheet: View {
         }
     }
 
-    private func run(_ step: PeopleSharingSteps.Step) {
-        Task { await steps.run(step, with: sharing) }
+    private func run(_ step: PeopleSharingSteps.Step, isForPartner: Bool = false) {
+        Task { await steps.run(step, with: sharing, isForPartner: isForPartner) }
     }
 
     /// Closes once everybody chosen has the chapter. Who could not get it

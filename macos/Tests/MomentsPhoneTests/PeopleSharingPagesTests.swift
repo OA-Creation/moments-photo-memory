@@ -6,7 +6,7 @@ import XCTest
 @MainActor
 final class PeopleSharingPagesTests: XCTestCase {
     private func person(_ id: SharedPerson.ID, _ state: SharedPerson.State = .joined, trips: Set<String> = [], sync: SharedPerson.Sync? = .init()) -> SharedPerson {
-        SharedPerson(id: id, state: state, tripIDs: trips, sync: sync)
+        SharedPerson(id: id, state: state, tripIDs: trips, since: Date(timeIntervalSince1970: 1_790_000_000), sync: sync)
     }
 
     func testTodaysPagesStayWhileTheFeatureIsOffAndNobodyElseIsThere() {
@@ -48,6 +48,74 @@ final class PeopleSharingPagesTests: XCTestCase {
     func testOnlyTodaysPartnerHasTheTypedName() {
         XCTAssertEqual(PeopleSharingText.name(of: person(.first), partnerName: "Lu"), "Lu")
         XCTAssertEqual(PeopleSharingText.name(of: person(.guest("a")), partnerName: "Lu"), "Partner")
+    }
+
+    func testWhoeverTakesTheFirstLinkIsNotCalledThePartner() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PeopleSharingPagesTests"))
+        defaults.removePersistentDomain(forName: "PeopleSharingPagesTests")
+        defer { defaults.removePersistentDomain(forName: "PeopleSharingPagesTests") }
+        let since = Date(timeIntervalSince1970: 1_800_000_000)
+        var first = SharedPerson(id: .first, state: .joined, since: since)
+        XCTAssertFalse(PartnerShare.isPartner(first, defaults: defaults))
+        XCTAssertEqual(PeopleSharingText.name(of: first, partnerName: "Lu"), "Partner")
+        XCTAssertTrue(PeopleSharingText.isOffered(.kind(.partner), people: [first]), "the real partner still needs a link")
+        PartnerShare.note(first, isPartner: true, defaults: defaults)
+        XCTAssertTrue(PartnerShare.isPartner(first, defaults: defaults))
+        // The next share is somebody else's until it is known.
+        first.since = since.addingTimeInterval(60)
+        XCTAssertFalse(PartnerShare.isPartner(first, defaults: defaults))
+        PartnerShare.note(first, isPartner: false, defaults: defaults)
+        first.since = since
+        XCTAssertFalse(PartnerShare.isPartner(first, defaults: defaults))
+        first.since = nil
+        XCTAssertFalse(PartnerShare.isPartner(first, defaults: defaults))
+    }
+
+    func testARememberedLinkIsNotHandedOutOnceItIsAnotherOne() async {
+        let sharing = FakePeopleSharing()
+        let steps = PeopleSharingSteps(links: LinksMade())
+        let step = PeopleSharingSteps.Step.link(tripIDs: ["a"], localPersonID: "zhe")
+        await steps.run(step, with: sharing)
+        sharing.people[0].tripIDs = ["b"]
+        await steps.run(step, with: sharing)
+        XCTAssertEqual(sharing.people.count, 2, "the first link opens another chapter now")
+        sharing.people[1].since = Date(timeIntervalSince1970: 1_800_000_000)
+        await steps.run(step, with: sharing)
+        XCTAssertEqual(sharing.people.count, 3, "another share under the same person")
+    }
+
+    func testALinkForSomebodyElseIsTakenBackWhenThePageIsGone() async {
+        let sharing = FakePeopleSharing()
+        let steps = PeopleSharingSteps(links: LinksMade())
+        steps.isPageShown = false
+        await steps.run(.link(tripIDs: ["a"], localPersonID: nil), with: sharing)
+        XCTAssertNil(steps.link)
+        XCTAssertTrue(sharing.people.isEmpty)
+        await steps.run(.link(tripIDs: ["a"], localPersonID: "zhe"), with: sharing)
+        XCTAssertNil(steps.link)
+        XCTAssertEqual(sharing.people.count, 1, "one for a face is handed out when it is tapped again")
+    }
+
+    func testWhenOneChoiceIsNotKeptTheOthersAreUndone() async {
+        let sharing = RefusingPeopleSharing(person(.guest("a"), trips: ["had"]))
+        sharing.people.append(person(.guest("b")))
+        sharing.refusesAfter = 2
+        let steps = PeopleSharingSteps(links: LinksMade())
+        let before: [SharedPerson] = sharing.people
+        await steps.run(.chapters(["had", "new"], shared: true, with: [.guest("a"), .guest("b")]), with: sharing)
+        XCTAssertEqual(steps.problem, "That didn’t work. Nothing has changed. Try again in a moment.")
+        XCTAssertEqual(sharing.people, before)
+        await steps.tryAgain(with: sharing)
+        XCTAssertEqual(sharing.people.map(\.tripIDs), [["had", "new"], ["had", "new"]])
+    }
+
+    func testThePartnerCanStillBeInvitedBesideAGuest() {
+        let sharing = FakePeopleSharing(people: [person(.guest("a"))])
+        XCTAssertFalse(PeopleSharingText.invitesPartnerAsToday(sharing))
+        sharing.canInvite = false
+        XCTAssertTrue(PeopleSharingText.invitesPartnerAsToday(sharing))
+        sharing.people.append(person(.first))
+        XCTAssertFalse(PeopleSharingText.invitesPartnerAsToday(sharing))
     }
 
     func testTheQuestionsNameThePersonTheChapterAndWhoStillSeesIt() {
@@ -194,6 +262,8 @@ final class PeopleSharingPagesTests: XCTestCase {
 private final class RefusingPeopleSharing: PeopleSharing {
     var people: [SharedPerson]
     var refusal: PeopleSharingProblem?
+    /// The change after this many is refused, once.
+    var refusesAfter: Int?
     let canInvite = true
     let isListRead = true
     let invitation: OpenedInvitation? = nil
@@ -202,6 +272,10 @@ private final class RefusingPeopleSharing: PeopleSharing {
 
     func setTrip(_ tripID: String, shared: Bool, with person: SharedPerson.ID) throws {
         if let refusal { throw refusal }
+        if let left = refusesAfter {
+            refusesAfter = left > 0 ? left - 1 : nil
+            if left == 0 { throw PeopleSharingProblem.notReady }
+        }
         guard let index = people.firstIndex(where: { (other: SharedPerson) -> Bool in other.id == person }) else { throw PeopleSharingProblem.changed }
         if shared { people[index].tripIDs.insert(tripID) } else { people[index].tripIDs.remove(tripID) }
     }
