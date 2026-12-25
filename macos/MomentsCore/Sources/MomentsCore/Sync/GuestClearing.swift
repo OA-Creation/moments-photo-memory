@@ -226,6 +226,19 @@ extension GuestInvitations {
         } catch { return false }
     }
 
+    /// This person's own guest zones that are over for good, so that pictures
+    /// still waiting to be sent there are not needed. Not one that is only
+    /// being stopped, whose ledger can't be read, or of another account.
+    public func closedOwnZones() -> Set<String> {
+        guard let account = account(), let rows = try? account.ledgers.all(),
+              let index = try? GuestZoneIndex.load(accountFolder: account.folder) else { return [] }
+        return Set(rows.compactMap { (id: String, ledger: GuestLedger?) -> String? in
+            guard let ledger, ledger.closedAt != nil, ledger.ownerAccountID == account.accountID,
+                  index.endings[id] == nil, !busy.contains(id) else { return nil }
+            return id
+        })
+    }
+
     private static func endedZone(
         _ id: String, _ host: GuestZoneIndex.Host, _ index: GuestZoneIndex, in account: Account
     ) throws -> EndedHostZone {

@@ -6,7 +6,8 @@ import SwiftData
 extension EndedHostZone {
     /// Takes out of the library, in one save, what this zone brought and
     /// nobody else holds, and then the files. A second run finds the files a
-    /// first one left. Returns what waits for another zone.
+    /// first one left. Returns what waits for another zone. The pictures in the
+    /// zone's own folder go once nothing waits: until then a photo may show one.
     @MainActor
     func remove(
         from container: ModelContainer,
@@ -66,6 +67,14 @@ extension EndedHostZone {
             VoiceAudioStore.removeAudioFiles(voiceIDs: Array(voiceIDs), bucket: nil, in: voiceAudioRoot)
         }
         if removeThumbnails, !photoIDs.isEmpty { ThumbnailCache.shared.removeFiles(for: photoIDs) }
+        if leaving.waitsFor.isEmpty, let previews {
+            // Also of photos that are this person's own again. A thumbnail
+            // that another zone's picture still needs is made anew.
+            let drawn = Set(photosWithoutRow([]).union(removedPhotos).map { ZonePictures.thumbnailID($0) })
+            if removeThumbnails { ThumbnailCache.shared.removeFiles(for: drawn) }
+            // Thrown, so that the zone is not called cleared and this runs again.
+            try ZonePictures.remove(zoneID: id, in: previews)
+        }
         return leaving.waitsFor
     }
 }

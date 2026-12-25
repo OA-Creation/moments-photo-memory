@@ -38,6 +38,11 @@ struct ZonePictures {
         aside.remove(mediaID: mediaID)
     }
 
+    /// The zone is over, and no engine runs that could still use its folder.
+    static func remove(zoneID: String, in common: SharedPreviewFiles) throws {
+        try ZonePictures(zoneID: zoneID, in: common).removeAll()
+    }
+
     func removeAll() throws {
         if FileManager.default.fileExists(atPath: shown.folder.path) { try FileManager.default.removeItem(at: shown.folder) }
         SharedPreviewFiles.presence.clearCache()
