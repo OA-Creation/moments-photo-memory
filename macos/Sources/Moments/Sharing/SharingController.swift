@@ -2457,6 +2457,10 @@ final class SharingController {
         /// `moments-shared`: the owner opened the link they made themselves
         /// (it is an ordinary link now); nothing changes and it still works.
         case ownInvitation
+        /// `moments-shared`: this account shares its own chapters, so it can't
+        /// join another share before it ends that one; nothing changes and the
+        /// link still works.
+        case refusedWhileOwner
         /// `moments-circle-*` while ``DailyCirclesFlag/isEnabled`` is off:
         /// refused before touching CloudKit or existing couple share state.
         case refusedCircleFlagOff(circleID: String)
@@ -2561,6 +2565,25 @@ final class SharingController {
         }
         joining = .inProgress
         do {
+            // Another device of this account may have shared, so without a role
+            // here iCloud is asked first. As participant this account would
+            // lose hold of its own share while others still read it.
+            if settingsStore == nil { await refreshAccountAfterAccept() }
+            guard let account = accounts?.currentAccountID, let store = settingsStore else {
+                joining = .failed(lastError)
+                return .failedPartnerShare
+            }
+            if settings.role == nil {
+                try await discoverRole(accountID: account, store: store, allowWhilePaused: true, rebuildWhenNone: false)
+            }
+            guard settings.role != .owner, !isInviting else {
+                refuseInvitation(
+                    message: String(localized: "You’re already sharing your own chapters, and only one share works at a time. To join your partner’s, first stop sharing or withdraw your invitation in Settings › Sharing, then open this link again.", table: "Settings"),
+                    logEvent: "accept-refused-while-owner",
+                    diagnosticCode: "Sharing/alreadyOwner"
+                )
+                return .refusedWhileOwner
+            }
             try await acceptCloudShare()
             await refreshAccountAfterAccept()
             guard let store = settingsStore, let accounts else {

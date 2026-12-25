@@ -2137,6 +2137,28 @@
         }
       }
     },
+    "You’re already sharing your own chapters, and only one share works at a time. To join your partner’s, first stop sharing or withdraw your invitation in Settings › Sharing, then open this link again." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du teilst schon eigene Kapitel, und es geht immer nur eine Freigabe. Um bei deinem Partner beizutreten, beende unter „Einstellungen › Teilen“ erst das Teilen oder zieh deine Einladung zurück. Öffne dann den Link noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You’re already sharing your own chapters, and only one share works at a time. To join your partner’s, first stop sharing or withdraw your invitation in Settings › Sharing, then open this link again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你已经在共享自己的篇章了，同一时间只能有一份共享。想加入对方的，先在「设置 › 共享」里停止共享或撤回邀请，再打开这个链接。"
+          }
+        }
+      }
+    },
     "iCloud is busy right now. Wait a moment and try again." : {
       "localizations" : {
         "de" : {

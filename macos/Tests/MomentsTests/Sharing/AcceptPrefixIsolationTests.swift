@@ -218,6 +218,105 @@ final class AcceptPrefixIsolationTests: XCTestCase {
         }
     }
 
+    /// Two people may send each other a link. Joining the other share would make
+    /// this account a participant and leave its own share readable to others
+    /// with nobody able to end it. Joined or still waiting makes no difference.
+    func testAnOwnerDoesNotJoinAnotherShare() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        for partner in ["acct-partner", nil] as [String?] {
+            let name = "owner-refuses-\(partner ?? "waiting")"
+            let store = try SyncStateStore(folder: folder.appending(path: name, directoryHint: .isDirectory))
+            let settings = SyncStateStore.Settings(
+                scope: .selectedTrips(["trip-paris"]), partnerAccountID: partner, role: .owner, zoneOwnerName: "acct-me", sharingSince: t0
+            )
+            try store.saveSettings(settings)
+            let controller = SharingController(phonePushOnly: false)
+            controller.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store, settings: settings)
+            let phase = controller.phase
+
+            await assertRefusedWhileOwner(controller)
+
+            XCTAssertEqual(controller.phase, phase)
+            XCTAssertEqual(controller.testSettingsSnapshot, settings)
+            XCTAssertEqual(store.loadSettings(), settings)
+        }
+    }
+
+    /// A device that has not heard of the share yet, for example one made a
+    /// moment ago on another device of this account, asks iCloud first.
+    func testADeviceWithoutARoleFindsItsOwnShareBeforeItJoinsAnother() async throws {
+        for partnerJoined in [true, false] {
+            let container = try MomentsPersistence.makeContainer(inMemory: true)
+            containers.append(container)
+            let store = try SyncStateStore(folder: folder.appending(path: "second-device-\(partnerJoined)", directoryHint: .isDirectory))
+            let controller = SharingController(phonePushOnly: false)
+            controller.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store)
+            controller.testOnRebuildEngines = { _ in }
+            var people = [ShareRoleDiscovery.Participant(accountID: "acct-me", isOwner: true, isAccepted: true)]
+            if partnerJoined { people.append(ShareRoleDiscovery.Participant(accountID: "acct-friend", isOwner: false, isAccepted: true)) }
+            controller.testRoleDiscoverySnapshot = { [people, since = t0] accountID in
+                ShareRoleDiscovery.Snapshot(
+                    currentAccountID: accountID,
+                    zoneName: SharingController.zoneName,
+                    privateZones: [ShareRoleDiscovery.PrivateZone(
+                        zoneName: SharingController.zoneName, hasShare: true, participants: people, shareCreatedAt: since, tripIDs: ["trip-paris"]
+                    )],
+                    sharedZones: []
+                )
+            }
+
+            await assertRefusedWhileOwner(controller)
+
+            // The page now shows this share, so it can be ended here.
+            XCTAssertEqual(controller.phase, partnerJoined ? .shared(isOwner: true) : .invited)
+            XCTAssertEqual(store.loadSettings().role, .owner)
+        }
+    }
+
+    /// Without iCloud's answer it is not known whether this account shares.
+    func testADeviceWithoutARoleDoesNotJoinWhenICloudCannotBeAsked() async throws {
+        let container = try MomentsPersistence.makeContainer(inMemory: true)
+        containers.append(container)
+        let store = try SyncStateStore(folder: folder.appending(path: "cannot-ask", directoryHint: .isDirectory))
+        let controller = SharingController(phonePushOnly: false)
+        controller.testConfigureAccountSwitchState(container: container, accountID: "acct-me", settingsStore: store)
+        let offline = CKError(.networkUnavailable)
+        controller.testRoleDiscoverySnapshot = { _ in throw offline }
+
+        let outcome = await controller.routeAndAccept(
+            partnerInvitation,
+            acceptCloudShare: { XCTFail("must not join") },
+            refreshAccountAfterAccept: {},
+            rebuildAndSync: { _ in XCTFail("nothing to rebuild") }
+        )
+
+        XCTAssertEqual(outcome, .failedPartnerShare)
+        XCTAssertEqual(controller.joining, .failed(SharingController.joinFailureMessage(for: offline)))
+        XCTAssertNil(controller.testSettingsSnapshot.role)
+    }
+
+    private var partnerInvitation: SharingController.IncomingInvitation {
+        SharingController.IncomingInvitation(
+            zoneName: SyncStateStore.defaultZoneName, zoneOwnerName: "zone-partner", ownerAccountID: "acct-partner", sharingSince: t0
+        )
+    }
+
+    private func assertRefusedWhileOwner(_ controller: SharingController, file: StaticString = #filePath, line: UInt = #line) async {
+        let outcome = await controller.routeAndAccept(
+            partnerInvitation,
+            acceptCloudShare: { XCTFail("an owner must not join", file: file, line: line) },
+            refreshAccountAfterAccept: { XCTFail("nothing to refresh", file: file, line: line) },
+            rebuildAndSync: { _ in XCTFail("nothing to rebuild", file: file, line: line) }
+        )
+        XCTAssertEqual(outcome, .refusedWhileOwner, file: file, line: line)
+        XCTAssertEqual(controller.lastErrorCode, "Sharing/alreadyOwner", file: file, line: line)
+        guard case .failed(let message?) = controller.joining else {
+            return XCTFail("no reason shown", file: file, line: line)
+        }
+        XCTAssertFalse(message.isEmpty, file: file, line: line)
+    }
+
     // MARK: - Circle invitation isolation (moments-circle-*)
 
     func testCircleInvitationRefusedWithGentleMessageWhenFlagOffAndLeavesOwnerShareUntouched() async throws {
