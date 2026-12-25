@@ -3814,7 +3814,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         }
         var deletedVoiceIDs: [String] = []
         var unsharedPartnerTripIDs: Set<String> = []
-        for deletion in deletions {
+        let ordered = SyncCoordinator.photosFirst(deletions) { deletion in
+            slotsByZoneID[deletion.id.zoneID].flatMap { SyncWireNames.decode(recordTypeName: deletion.type, in: $0.space) }
+        }
+        for deletion in ordered {
             guard let slot = slotsByZoneID[deletion.id.zoneID] else { continue }
             if slot.kind == .partnerShared, Self.isShare(recordType: deletion.type, zoneID: deletion.id.zoneID, of: slot.zoneID) {
                 slot.fetchBroughtShare = true

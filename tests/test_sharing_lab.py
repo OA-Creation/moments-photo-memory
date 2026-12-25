@@ -326,6 +326,9 @@ class FakeApp(threading.Thread):
                 # His own deletion comes back with a later read of the zone,
                 # which the app makes at most every 15 s.
                 c.echo = (args['trip'], c.now)
+            if op == 'unshareTrip' and 'unshare-loses-words' in self.faults:
+                self.memories = {mid: m for mid, m in self.memories.items()
+                                 if m['by'] == self.role or not m['photo'].startswith(args['trip'] + '-')}
             return self.status()
         if op == 'invite':
             # The owner's sync engine starts here and fetches once.
@@ -1357,6 +1360,13 @@ class ScenarioTests(unittest.TestCase):
     def test_a_leave_that_does_not_name_the_unsent_change_fails_that_step(self):
         self.exit_step_fails('offline-leave', 'Leave would not ask about the memory written offline',
                              partner_faults={'no-unsent-prompt'})
+
+    def test_an_unshare_that_costs_the_owner_the_partners_words_fails_that_step(self):
+        owner, partner = self.start(owner_faults={'unshare-loses-words'})
+        report = self.scenario(owner, partner).run()
+        step = next(s for s in report.steps if s.name == 'unshare')
+        self.assertEqual(step.status, 'failed')
+        self.assertIn('what the partner wrote', step.detail)
 
     def test_an_unshare_that_costs_the_owner_the_trip_fails_that_step(self):
         owner, partner = self.start(owner_faults={'own-removal-echo'})

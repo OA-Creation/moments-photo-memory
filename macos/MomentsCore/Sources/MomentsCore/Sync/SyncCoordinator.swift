@@ -875,6 +875,10 @@ public final class SyncCoordinator {
     /// the last known version stays the old one, so another read finds them.
     private var untakenLateChanges = Set<SyncRecordKey>()
 
+    /// The other person's photos their Mac took out of the zone in this
+    /// session (this person may have the same file and keep it).
+    private var photosTheyTookOut = Set<SyncRecordKey>()
+
     /// Photos on their way out of the share on which something was written on
     /// this phone since. Not saved: after a restart
     /// ``PhoneSyncWriter/noteWordsWrittenBefore(localRecords:)`` finds them.
@@ -2038,7 +2042,9 @@ public final class SyncCoordinator {
     /// ``SharingScopeResolver/includedKeys(scope:records:)`` over this
     /// device's records. Records that joined are queued for upload. On the
     /// owner's device, records that left are removed from the shared zone;
-    /// his own stay on his Mac, the partner's leave it (her Mac keeps them).
+    /// his own stay on his Mac with what she wrote on them
+    /// (``wentWithWhatItIsAbout(_:)``), and her photos leave it (her Mac
+    /// keeps them).
     /// The partner's device removes from the zone only her own photos that
     /// left the shared trips, with what hangs off them. Zone records the
     /// resolver never placed (for example a note about a place name the
@@ -2251,6 +2257,10 @@ public final class SyncCoordinator {
             }
             if key.type == .trip { returningTrips.insert(key.id) }
         }
+        // Shared again before the partner's Mac took their words out of the
+        // zone: that deletion may still come, and must not count as one made
+        // by hand now that the photo is there again.
+        for key in diff.upload where state.base(for: key).map(wentWithWhatItIsAbout) == true { state.removeBase(key) }
         if database == .privateDatabase {
             let sharedTrips = Set(keys.filter { $0.type == .trip }.map(\.id))
             // A trip shared again, or a delete undone, before the other
@@ -3857,6 +3867,14 @@ public final class SyncCoordinator {
         guard state.hasBase(for: key) else { return }
         forgetRemovalLink(key)
         let base = state.base(for: key)
+        if let base, key.type == .mediaItem {
+            if isOnOthersPhoto(base) { photosTheyTookOut.insert(key) } else { photosTheyTookOut.remove(key) }
+        }
+        if let base, wentWithWhatItIsAbout(base) {
+            state.removeBase(key)
+            sharedKeys?.remove(key)
+            return
+        }
         let rescuedEdits: [SyncRecord]
         if pending.hasPendingSave(key) || base != nil {
             rescuedEdits = unsyncedAuthoredTextRevisions(for: key, base: base)
@@ -3891,6 +3909,42 @@ public final class SyncCoordinator {
             }
         }
         noteTakenOutByTheZone(left.subtracting(restoredKeys))
+    }
+
+    /// On the owner's devices: words or choices of the other person that lost
+    /// what they hang off (this person's photo or memory, or the trip a note
+    /// is about) in the shared zone, while it is still here. The owner took
+    /// it out of the share, and the partner's Mac takes the words out of the
+    /// zone after it (``updateSharedKeys(_:)``): here they stay, as the app
+    /// says when a trip is no longer shared. While it is all in the zone, the
+    /// deletion was made by hand. Goes by the zone, not by the settings: a
+    /// device may not know yet that the trip left the share. Notes about a
+    /// day or a place still go: nothing here tells who took their photos out.
+    private func wentWithWhatItIsAbout(_ base: SyncRecord) -> Bool {
+        guard space == .shared, database == .privateDatabase, writer(of: base) != nil, !accounts.canEdit(base),
+              local.record(for: base.key) != nil else { return false }
+        var current = base
+        for _ in 0..<8 {
+            let isTripNote = current.type == .collectionMemory && ref(current, "scopeRaw") == "trip"
+            let up = isTripNote ? ref(current, "scopeKey").map { [SyncRecordKey(.trip, $0)] } ?? [] : current.anchorKeys(includingTrip: false)
+            guard let next = up.first(where: { state.hasBase(for: $0) || local.record(for: $0) != nil }), next.type != .place else { return false }
+            if !state.hasBase(for: next) || pending.pending(next)?.operation == .delete {
+                // Their own photo, which they took out: their words go too.
+                return local.record(for: next) != nil && !photosTheyTookOut.contains(next)
+            }
+            guard next.type != .mediaItem, next.type != .trip, let parent = state.base(for: next) else { return false }
+            current = parent
+        }
+        return false
+    }
+
+    /// A fetch may list its deletions in any order. Photos and trips go first,
+    /// so that words taken out after them are seen as such
+    /// (``wentWithWhatItIsAbout(_:)``); the rest keeps its order.
+    public static func photosFirst<Deletion>(_ deletions: [Deletion], type: (Deletion) -> SyncRecordType?) -> [Deletion] {
+        let types = deletions.map(type)
+        func only(_ matches: (SyncRecordType?) -> Bool) -> [Deletion] { zip(deletions, types).filter { matches($0.1) }.map(\.0) }
+        return only { $0 == .mediaItem } + only { $0 == .trip } + only { $0 != .mediaItem && $0 != .trip }
     }
 
     /// Snapshots any unsynced local authored text (`Memory`, `CollectionMemory`,

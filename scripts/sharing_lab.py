@@ -776,7 +776,15 @@ class Scenario:
             raise LabError(f"owner: Lab Trip 2 is not in the shared trips after sharing it (phase {result.get('phase')})")
         self.wait_for(self.partner, "showing Lab Trip 2",
                       lambda s: len((trip(s, "lab-trip-2") or {}).get("photos", [])) == 2, reopen=True)
+        # What the partner writes here has to outlive the unsharing below.
+        text = self.words_on_second_trip()
+        self.partner.send("writeMemory", photo="lab-trip-2-p0", text=text)
+        self.wait_for(self.owner, "showing the partner's memory in Lab Trip 2",
+                      lambda s: wrote(s, "lab-trip-2-p0", text, mine=False), reopen=True)
         return ""
+
+    def words_on_second_trip(self) -> str:
+        return f"Lab memory from the partner in the second trip {self.run_id}"
 
     def step_unshare(self) -> str:
         result = self.owner.send("unshareTrip", trip="lab-trip-2")
@@ -789,12 +797,18 @@ class Scenario:
     def check_own_removals_stay_in_icloud(self) -> None:
         """What the owner took out of the share left iCloud only. Real iCloud
         may hand his own deletions back to the next read of the zone, so read
-        once more, past the 15 s limit on reading it, before looking."""
+        once more, past the 15 s limit on reading it, before looking. By then
+        the partner's Mac has taken the partner's words out of the zone; they
+        stay with the owner (up to 1.2.0 they did not)."""
+        self.partner.send("sync")
         self.sleep(self.direct_read_wait)
         self.owner.send("sync")
-        kept = trip(self.owner.send("snapshot"), "lab-trip-2")
+        snapshot = self.owner.send("snapshot")
+        kept = trip(snapshot, "lab-trip-2")
         if len((kept or {}).get("photos", [])) != 2:
             raise LabError("owner: Lab Trip 2 or its photos left his own library after unsharing it")
+        if not wrote(snapshot, "lab-trip-2-p0", self.words_on_second_trip(), mine=False):
+            raise LabError("owner: what the partner wrote in Lab Trip 2 left his library after unsharing it")
 
     def step_private(self) -> str:
         owner = self.owner.send("snapshot")
