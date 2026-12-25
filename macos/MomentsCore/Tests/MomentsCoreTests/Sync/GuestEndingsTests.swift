@@ -144,6 +144,43 @@ final class GuestEndingsTests: XCTestCase {
         }
     }
 
+    /// The deletion failed, and they left before the next try.
+    func testWhoWasSeenIsRememberedUntilALedgerNamesThem() async throws {
+        let id = GuestZone.newID(), sharing = launch()
+        cloud.zones[id] = .init(share: GuestShare(
+            participants: [Cloud.person("place", accepted: true)], joinedAccountIDs: ["_guest"]))
+        try await sharing.findZones(ownZoneWasRead: true)
+        (cloud.requests, cloud.failsFrom) = (0, 2)
+        await expect(.offline) { try await sharing.stop(id: id) }
+        cloud.failsFrom = nil
+        await sharing.finishStopping()
+        XCTAssertNotNil(cloud.zones[id])
+        cloud.zones[id]?.share = GuestShare(participants: [])
+        try await sharing.stop(id: id)
+        XCTAssertEqual(try ledger(id).everyoneEverIn, ["_guest"])
+        XCTAssertEqual(try endings(), [:])
+    }
+
+    /// The zone is gone for certain, but its ledger can't be read.
+    func testALostAnswerWithAnUnreadableLedgerStaysClosing() async throws {
+        let id = GuestZone.newID(), sharing = launch()
+        cloud.zones[id] = .init(share: GuestShare(participants: [], joinedAccountIDs: ["_guest"]))
+        ledgers.rows[id] = .some(nil)
+        (cloud.requests, cloud.failsFrom, cloud.answersLost) = (0, 2, true)
+        await expect(.offline) { try await sharing.stop(id: id) }
+        cloud.failsFrom = nil
+        await sharing.finishStopping()
+        XCTAssertEqual(try sharing.people().map(\.state), [.closing])
+        // Asked again offline, and then online.
+        cloud.failsFrom = 0
+        await expect(.offline) { try await sharing.stop(id: id) }
+        cloud.failsFrom = nil
+        await sharing.finishStopping()
+        XCTAssertEqual(try sharing.people().map(\.state), [.closing])
+        XCTAssertEqual(try endings()[id]?.accountIDs, ["_guest"])
+        XCTAssertEqual(try GuestInvitations.openZones(in: XCTUnwrap(sharing.account())).count, 0)
+    }
+
     /// The app is ended while iCloud is asked: it is asked again, and until
     /// then nothing is sent to the zone.
     func testARestartGoesOnStopping() async throws {

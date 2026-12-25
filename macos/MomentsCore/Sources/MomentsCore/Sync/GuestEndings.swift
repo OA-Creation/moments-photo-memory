@@ -70,11 +70,16 @@ extension GuestInvitations {
                 // Another step may have finished it meanwhile.
                 guard let ending = try GuestZoneIndex.load(accountFolder: account.folder).endings[id] else { continue }
                 if ending.isUnanswered {
-                    if try await wait(account, for: { try await account.cloud.share(id: id) }) == nil {
+                    let share = try await wait(account) { try await account.cloud.share(id: id) }
+                    if share == nil {
+                        // Gone, so from now on it is over, whatever fails here.
+                        try note(id, in: account) { $0?.isUnanswered = false }
+                        await account.stopSyncing(id)
+                        try check(account)
                         // Also when only the share is gone.
                         try await wait(account) { try await account.cloud.deleteZone(id: id) }
                         close(id, in: account)
-                    } else {
+                    } else if ending.accountIDs.isEmpty || isKnown(ending.accountIDs, id, in: account) {
                         try note(id, in: account) { $0 = nil }
                     }
                     continue
@@ -153,6 +158,12 @@ extension GuestInvitations {
             return unexplained?.accountID == account.accountID && unexplained?.people.contains { $0.id == .guest(id) } == true
         }
         return row?.closedAt == nil && row?.ownerAccountID ?? account.accountID == account.accountID
+    }
+
+    /// Whether the ledger names all of them, so that the note may go.
+    private func isKnown(_ guests: Set<String>, _ id: String, in account: Account) -> Bool {
+        guard case .some(.some(let ledger)) = try? account.ledgers.all()[id] else { return false }
+        return guests.isSubset(of: ledger.everyoneEverIn)
     }
 
     /// A zone without a ledger is shown as it was found.
