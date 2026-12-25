@@ -3,6 +3,7 @@ import AVFoundation
 import CryptoKit
 import Foundation
 import MomentsCore
+import Observation
 
 enum SlideshowSongImportError: Error, Equatable {
     /// Still in iCloud, and it could not be downloaded now.
@@ -25,6 +26,8 @@ final class SlideshowSongStore {
     }
 
     /// One store for the app: opening it clears what a broken-off import left.
+    /// Not before the library is open: on the iPhone another account's songs
+    /// are moved aside then (`PhoneLibrary.apply`).
     static let shared = SlideshowSongStore()
 
     nonisolated static let folderName = "SlideshowSongs"
@@ -34,11 +37,15 @@ final class SlideshowSongStore {
     let folder: URL
     @ObservationIgnored private let inspect: @Sendable (URL) async -> Inspected?
 
+    nonisolated static func folder(inLibrary library: URL) -> URL {
+        library.appendingPathComponent(folderName, isDirectory: true)
+    }
+
     nonisolated static func defaultFolder() -> URL {
         let base = TestDataIsolationGuard.isTestProcess
             ? TestDataIsolationGuard.testTempURL("MomentsTestSlideshowSongs")
             : MomentsPersistence.defaultStoreFolder()
-        return base.appendingPathComponent(folderName, isDirectory: true)
+        return folder(inLibrary: base)
     }
 
     init(
@@ -67,8 +74,10 @@ final class SlideshowSongStore {
         let hash = try await Self.copy(source, to: incoming)
         try Task.checkCancellation()
         if let known = songs.first(where: { $0.sha256 == hash }) { return known }
-        guard let found = await inspect(incoming) else { throw SlideshowSongImportError.notPlayable }
+        let inspected: Inspected? = await inspect(incoming)
+        // First, or a cancelled check would read as a file that cannot be played.
         try Task.checkCancellation()
+        guard let found = inspected else { throw SlideshowSongImportError.notPlayable }
         // Another import of the same file may have ended during the check.
         if let known = songs.first(where: { $0.sha256 == hash }) { return known }
 
@@ -171,8 +180,11 @@ final class SlideshowSongStore {
         if let coordinationError, coordinationError.domain == NSCocoaErrorDomain, coordinationError.code == NSUserCancelledError {
             throw CancellationError()
         }
-        guard case .success? = copied else {
-            throw waitsForCloud ? SlideshowSongImportError.notDownloaded : SlideshowSongImportError.notCopied
+        switch copied {
+        case .success?: break
+        // The file was readable, so the copy itself failed.
+        case .failure?: throw SlideshowSongImportError.notCopied
+        case nil: throw waitsForCloud ? SlideshowSongImportError.notDownloaded : SlideshowSongImportError.notCopied
         }
         do { return try sha256(of: destination) } catch { throw SlideshowSongImportError.notCopied }
     }
