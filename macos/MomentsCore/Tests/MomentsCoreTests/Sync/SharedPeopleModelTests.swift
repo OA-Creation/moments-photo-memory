@@ -27,7 +27,10 @@ final class SharedPeopleModelTests: XCTestCase {
             var did = ""
             // Every other day is mostly about one file that several people have.
             let choice = seed % 2 == 0 && Int.random(in: 0..<4, using: &random) > 0
-                ? [0, 0, 4, 4, 5, 8, 8, 10, 10, 11, 15, 18, 19, 21, 22, 25, 26, 27, 28, 29, 30, 30, 31, 33, 34, 34, 35].randomElement(using: &random)! : Int.random(in: 0..<37, using: &random)
+                ? [0, 0, 4, 4, 5, 8, 8, 10, 10, 11, 15, 18, 19, 21, 22, 25, 26, 27, 28, 29, 30, 30, 31, 33, 34, 34, 35, 39, 42, 42].randomElement(using: &random)!
+                // And every fourth about texts that grow.
+                : seed % 4 == 1 && Int.random(in: 0..<4, using: &random) > 0 ? [4, 4, 7, 12, 12, 13, 13, 21, 22, 23, 25, 26, 27, 28, 36, 37, 37, 37, 38, 38, 38, 40, 41].randomElement(using: &random)!
+                : Int.random(in: 0..<43, using: &random)
             world.crashes = isMine && Int.random(in: 0..<8, using: &random) == 0
             if isAlone, World.guests.contains(device.account) || device.account == World.host || [19, 27, 29].contains(choice) { continue }
             switch choice {
@@ -200,7 +203,94 @@ final class SharedPeopleModelTests: XCTestCase {
                     try world.pass(other)
                     did += ", \(photo.id) to \(trip.id) on the other"
                 }
-            case 36: if let key = world.oldVersionEdits() { did = "version 1.2.x adds to \(key)" }
+            case 36: if let key = world.oldVersionEdits(Bool.random(using: &random) ? .placeNote : .collectionMemory) { did = "version 1.2.x adds to \(key)" }
+            case 37:
+                // I name a place anew, and its description goes along, half the time while an old version's edit is on its way.
+                if isMine {
+                    let old = Bool.random(using: &random) ? world.oldVersionEdits() : nil
+                    if old != nil { world.clock += 1 }
+                    let described = Set(device.all(.placeNote).filter(isOwn).compactMap { $0.string("placeKey") })
+                    if let place = some(.place, { described.contains(SharingScopeResolver.placeNoteKey($0.string("name") ?? "")) }) ?? some(.place) {
+                        let note = world.rename(place, to: "renamed " + id, on: device)
+                        did = "renames \(place.id) with \(note.map { "\($0)" } ?? "no description")\(old.map { ", while version 1.2.x adds to \($0)" } ?? "")"
+                    }
+                }
+            case 38:
+                // I bring an earlier version back, half the time while an old version's edit is on its way.
+                if isMine, let version = some(.memoryRevision, { row in row.string("editedBy") == alias && [.placeNote, .collectionMemory].contains { device.library.record(for: SyncRecordKey($0, row.string("memoryID")!)) != nil } })
+                    ?? some(.memoryRevision, { $0.string("editedBy") == alias }) {
+                    let old = Bool.random(using: &random) ? world.oldVersionEdits(Bool.random(using: &random) ? .placeNote : .collectionMemory) : nil
+                    if old != nil { world.clock += 1 }
+                    if let key = world.restore(version, id: id, on: device) { did = "brings \(version.id) of \(key) back\(old.map { ", while version 1.2.x adds to \($0)" } ?? "")" }
+                }
+            case 39:
+                // A heart and a tag come off and are put on anew, perhaps on another copy by now.
+                if isMine, let heart = some(.favorite, isOwn), let media = heart.string("mediaID"), device.library.record(for: SyncRecordKey(.mediaItem, media)) != nil {
+                    world.write(F.favorite(media: media, on: false, at: world.clock), on: device)
+                    world.clock += 1
+                    world.write(F.favorite(media: media, on: true, at: world.clock), on: device)
+                    if var link = some(.mediaTag, { $0.string("mediaID") == media && $0.string("updatedBy") == alias }) {
+                        device.library.remove(link.key)
+                        link["updatedAt"] = .date(F.at(world.clock)); world.write(link, on: device)
+                    }
+                    did = "heart and tag on \(media) anew"
+                }
+            case 40, 41:
+                // An old version adds to a chapter's text that I change on one device. Then, 40: my other
+                // device, away till now, changes it later. 41: it begins from nothing and brings back what lost.
+                if isMine, device.isOnline, let row = world.oldestText(), device.library.record(for: row) != nil {
+                    let other = world.mine.first { $0 !== device }!
+                    if choice == 40 { other.isOnline = false }
+                    if choice == 41 { world.clock += 1; try world.pass(device) }
+                    guard let key = world.oldVersionEdits(.collectionMemory) else { break }
+                    if choice == 40 { world.clock += 1; try world.pass(device) }
+                    world.clock += 1
+                    if var words = device.library.record(for: key) {
+                        if choice == 40 {
+                            world.write(SyncRecord(type: .memoryRevision, id: id, fields: ["memoryID": .reference(key.id), "text": words["text"]!, "editedBy": .string(alias), "editedAt": words["updatedAt"]!, "baseRevision": .int(1), "reason": .string("edit")]), on: device)
+                        }
+                        words["text"] = .string(world.text("edited", by: device)); words.fields["sourceNoteID"] = nil; words["updatedAt"] = .date(F.at(world.clock))
+                        world.type(words, on: device)
+                    }
+                    try world.pass(device)
+                    world.clock += 1
+                    if choice == 40, var words = other.library.record(for: key) {
+                        words["text"] = .string(world.text("edited", by: other)); words.fields["sourceNoteID"] = nil; words["updatedAt"] = .date(F.at(world.clock))
+                        world.type(words, on: other)
+                    } else if choice == 41 {
+                        try world.reset(world.mine.firstIndex { $0 === other }!)
+                        for _ in 0..<2 { try world.pass(other) }
+                        if let version = other.all(.memoryRevision).first(where: { $0.string("memoryID") == key.id && $0.string("text")?.contains("; old version") == true }) { _ = world.restore(version, id: id, on: other) }
+                    }
+                    other.isOnline = true
+                    try world.pass(other); try world.pass(device)
+                    did = choice == 40 ? "\(key) changed on both devices after version 1.2.x" : "\(key) of version 1.2.x brought back on a new device"
+                }
+            case 42:
+                // A heart and a tag on somebody's file, which they take back. I share my own copy, and put both on anew.
+                if isMine, device.isOnline {
+                    let them = world.device(of: isAlone ? World.partner : World.others[Int.random(in: 0..<3, using: &random)]), file = "f\(Int.random(in: 0..<3, using: &random))", key = SyncRecordKey(.mediaItem, file)
+                    guard them.isOnline, !world.zones[them.account]!.isEnded, let trip = them.all(.trip).filter({ $0.id.hasPrefix("t") }).randomElement(using: &random), ([them] + world.mine).allSatisfy({ $0.library.record(for: key) == nil }) else { break }
+                    func put(_ on: Bool) {
+                        world.write(F.favorite(media: file, on: on, at: world.clock), on: device)
+                        var link = F.mediaTag(media: file, tag: "tag-mine"); link["updatedBy"] = .string(alias); link["updatedAt"] = .date(F.at(world.clock))
+                        if on { world.write(link, on: device) } else { device.library.remove(link.key) }
+                    }
+                    var tag = F.tag("tag-mine", name: "tag of mine"); tag["updatedBy"] = .string(alias)
+                    if device.library.record(for: tag.key) == nil { world.write(tag, on: device) }
+                    world.addPhoto(file, trip: trip.id, on: them)
+                    try world.pass(them); try world.pass(device)
+                    guard device.library.record(for: key) != nil else { break }
+                    put(true)
+                    try world.pass(device)
+                    world.delete(key, on: them)
+                    try world.pass(them); try world.pass(device)
+                    guard device.library.record(for: key) == nil else { break }
+                    world.addPhoto(file, trip: "t1", on: device)
+                    world.clock += 1; put(false); world.clock += 1; put(true)
+                    try world.pass(device)
+                    did = "heart and tag on \(file) of \(them.account), then on my own copy"
+                }
             case 33:
                 // About somebody's chapter, from no note.
                 if let trip = some(.trip, { $0.id != "private" }) {
@@ -237,9 +327,10 @@ final class SharedPeopleModelTests: XCTestCase {
     func testNobodyGetsOrLosesAnything() throws {
         let environment = ProcessInfo.processInfo.environment
         let from = environment["SEED"].flatMap { UInt64($0) } ?? 1, count = environment["RUNS"].flatMap { UInt64($0) } ?? 12
-        let isAlone = environment["ALONE"] != nil
+        // EVERY=4 with a SEED of 1 more than a multiple of 4: only days about texts that grow.
+        let isAlone = environment["ALONE"] != nil, every = environment["EVERY"].flatMap { UInt64($0) } ?? 1
         var sent = 0, excuses: [String: Int] = [:]
-        for seed in from..<(from + count) {
+        for seed in stride(from: from, to: from + count * every, by: UInt64.Stride(every)) {
             let world = try Self.run(seed: seed, placesAreSecret: environment["SECRET"] != nil, isAlone: environment["ALONE"] != nil)
             sent += world.sent
             excuses.merge(world.excuses, uniquingKeysWith: +)

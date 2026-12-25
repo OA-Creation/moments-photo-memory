@@ -411,6 +411,15 @@ final class SharedPeopleWorld {
     // MARK: Who may have what
 
     /// Everybody a record rests on, by the facts.
+    /// A version kept by a merge has no fact: it rests on what its words rest on.
+    func people(of row: SyncRecord) -> Set<String> {
+        guard row.type == .memoryRevision, facts[row.key] == nil else { return people(row.key, text: row.string("text")) }
+        return (row.string("text").flatMap { versions[$0] } ?? revised(row)).reduce(into: []) { $0.formUnion(people($1)) }
+    }
+    private func revised(_ version: SyncRecord) -> [SyncRecordKey] {
+        [.memory, .photoNote, .placeNote, .collectionMemory, .comment].compactMap { type in version.string("memoryID").map { SyncRecordKey(type, $0) } }.filter { facts[$0] != nil }
+    }
+
     func people(_ key: SyncRecordKey, text: String? = nil) -> Set<String> {
         var found = Set<String>(), next = [key], seen = Set<SyncRecordKey>()
         let first = key
@@ -423,7 +432,15 @@ final class SharedPeopleWorld {
         return found
     }
 
-    /// A place's description grows note by note: what each version rests on.
+    static func grows(_ type: SyncRecordType) -> Bool { type == .placeNote || type == .collectionMemory }
+    /// The new text of a place or chapter rests on all that the one before it did.
+    private func grew(_ key: SyncRecordKey, to text: String, from old: String?) {
+        let about = Set((old.flatMap { versions[$0] } ?? []) + (facts[key]?.about ?? [])).sorted()
+        versions[text] = about
+        facts[key]?.about = about
+    }
+
+    /// Descriptions of places and chapters grow note by note: what each version rests on.
     private var versions: [String: [SyncRecordKey]] = [:]
     private func about(_ key: SyncRecordKey, _ text: String?) -> [SyncRecordKey] { text.flatMap { versions[$0] } ?? facts[key]?.about ?? [] }
 
@@ -434,7 +451,8 @@ final class SharedPeopleWorld {
     /// anywhere along what the record rests on.
     private func excuse(_ key: SyncRecordKey, _ device: Device, not allowed: Set<String>) -> String? {
         if !allowed.subtracting([Self.me]).isDisjoint(with: taggers[key] ?? []) { return "the other person put the same tag on it" }
-        guard device.wasReset else { return nil }
+        // Texts that grow have none.
+        guard device.wasReset, !Self.grows(key.type) else { return nil }
         var next = [key], seen = Set<SyncRecordKey>()
         while let key = next.popLast() {
             guard seen.insert(key).inserted, let fact = facts[key] else { continue }
@@ -469,7 +487,7 @@ final class SharedPeopleWorld {
                 for stranger in Self.others where !allowed.contains(stranger) && value.canonicalText.contains(stranger) { leak("\(field) names \(stranger)") }
             }
             guard device.account == Self.me else { continue }
-            let strangers = people(row.key, text: row.string("text")).subtracting(allowed)
+            let strangers = people(of: row).subtracting(allowed)
             switch row.type {
             case .place:
                 newPlaces.insert(row.id)
@@ -540,20 +558,21 @@ final class SharedPeopleWorld {
         var next = [key], seen = Set<SyncRecordKey>()
         while let key = next.popLast() {
             guard seen.insert(key).inserted else { continue }
-            if writtenUnread.contains(key) { return true }
+            if writtenUnread.contains(key) || key.id.hasPrefix("old-") { return true }
             next += about(key, nil)
         }
         return false
     }
 
     func write(_ row: SyncRecord, on device: Device) {
+        let old = device.library.record(for: row.key)?.string("text")
         save(row, on: device)
         var fact = Fact(maker: device.account)
         if let media = row.string("mediaID"), row.type != .placeOverride || row.string("mediaID") != nil {
             let photo = SyncRecordKey(.mediaItem, media)
             fact.copyOf = device.person(of: device.library.record(for: photo)?.string("ownerAccountID"))
         }
-        for (field, type) in [("memoryID", SyncRecordType.memory), ("parentCommentID", .comment), ("tagID", .tag), ("sourceNoteID", .photoNote), ("placeID", .place), ("groupID", .userGroup)] where row.type != .mediaItem && !(row.type == .timeCapsule && field == "groupID") {
+        for (field, type) in [("memoryID", SyncRecordType.memory), ("parentCommentID", .comment), ("tagID", .tag), ("sourceNoteID", .photoNote), ("placeID", .place), ("groupID", .userGroup)] where row.type != .mediaItem && !(row.type == .timeCapsule && field == "groupID") && !(row.type == .memoryRevision && field == "memoryID") {
             if let id = row.string(field) { fact.about.append(SyncRecordKey(type, id)) }
         }
         if row.type == .collectionMemory, row.string("scopeRaw") == "trip", let trip = row.string("scopeKey") { fact.about.append(SyncRecordKey(.trip, trip)) }
@@ -563,14 +582,46 @@ final class SharedPeopleWorld {
         // Two people put the same tag on one photo: each did.
         if row.type == .mediaTag { taggers[key, default: []].insert(device.account) }
         if device.account == Self.me, row.type == .mediaTag, facts[key]?.maker != Self.me { facts[key] = nil }
-        // One heart a person and file, put on both copies.
-        if row.type == .favorite, let first = facts[key], first.copyOf != fact.copyOf { facts[key]?.copyOf = nil }
-        if row.type == .placeNote, let text = row.string("text") {
+        // One heart, and one tag of a name, a person and file, put on both copies.
+        if [.favorite, .mediaTag].contains(row.type), let first = facts[key], first.copyOf != fact.copyOf { facts[key]?.copyOf = nil }
+        if row.type == .memoryRevision { fact.about = row.string("text").flatMap { versions[$0] } ?? revised(row) }
+        if Self.grows(row.type), let text = row.string("text") {
             fact.about += facts[key]?.about ?? []
-            (facts[key], versions[text]) = (fact, fact.about)
+            facts[key] = fact
+            grew(key, to: text, from: old)
         }
+        if [.favorite, .mediaTag].contains(row.type), device.account == Self.me { putOn[key] = fact.copyOf }
         facts[key] = facts[key] ?? fact
         if let media = row.string("mediaID") { photoOf[key] = SyncRecordKey(.mediaItem, media) }
+    }
+
+    /// Whose copy a heart or a tag of mine was put on last.
+    private var putOn: [SyncRecordKey: String] = [:]
+
+    /// This person names a place anew, and their description of it follows, as
+    /// `PlaceCorrections.movePlaceNotes` does it: other name, key and date, the same text.
+    func rename(_ place: SyncRecord, to name: String, on device: Device) -> SyncRecordKey? {
+        let old = SharingScopeResolver.placeNoteKey(place.string("name") ?? ""), new = SharingScopeResolver.placeNoteKey(name)
+        device.library.write(self.place(place.id, by: device.account, name: name))
+        let notes = device.all(.placeNote).filter { $0.string("authorAccountID") == Self.alias }
+        guard var row = notes.first(where: { $0.string("placeKey") == old }), !notes.contains(where: { $0.string("placeKey") == new }) else { return nil }
+        row["placeName"] = .string(name); row["placeKey"] = .string(new); row["updatedAt"] = .date(F.at(clock))
+        save(row, on: device)
+        return row.key
+    }
+
+    /// This person brings back an earlier version. What was there is kept as one too.
+    func restore(_ version: SyncRecord, id: String, on device: Device) -> SyncRecordKey? {
+        let words = [SyncRecordType.memory, .comment, .placeNote, .collectionMemory].lazy.compactMap { type in device.library.record(for: SyncRecordKey(type, version.string("memoryID")!)) }.first
+        guard var words, let text = version.string("text"), words.string("text") != text else { return nil }
+        write(SyncRecord(type: .memoryRevision, id: id, fields: ["memoryID": .reference(words.id), "text": words["text"]!, "editedBy": .string(Self.alias), "editedAt": words["updatedAt"]!,
+                                                                 "baseRevision": .int(1), "reason": .string("restore:" + words.type.rawValue)]), on: device)
+        words["text"] = .string(text); words["updatedAt"] = .date(F.at(clock))
+        let about = versions[text]
+        type(words, on: device)
+        // The very words of before rest on what they did then.
+        if let about { versions[text] = about }
+        return words.key
     }
 
     func place(_ id: String, by person: String, name: String? = nil) -> SyncRecord {
@@ -622,7 +673,10 @@ final class SharedPeopleWorld {
     /// I write words, or write them anew.
     func type(_ row: SyncRecord, on device: Device) {
         if let old = device.library.record(for: row.key)?.string("text") { dropped.insert(old) }
-        if let text = row.string("text") { typed.append((text, row.key)) }
+        if let text = row.string("text") {
+            typed.append((text, row.key))
+            if Self.grows(row.type) { grew(row.key, to: text, from: device.library.record(for: row.key)?.string("text")) }
+        }
         save(row, on: device)
     }
     func deleteWords(_ key: SyncRecordKey, on device: Device) {
@@ -657,23 +711,27 @@ final class SharedPeopleWorld {
         return row
     }
 
-    /// Another device of mine, with version 1.2.x: it adds to the description
-    /// of a place from a note on a photo of the partner's, and knows no marks.
-    func oldVersionEdits() -> String? {
-        guard let row = own.server.records(of: .placeNote).min(by: { $0.id < $1.id }), let photo = zones[Self.partner]!.server.records(of: .mediaItem).filter({ $0.string("ownerAccountID") == Self.partner }).min(by: { $0.id < $1.id }) else { return nil }
-        let key = SyncRecordKey(.placeNote, row.string(SyncSchema.idField) ?? row.id), note = SyncRecordKey(.photoNote, "old-\(Int(clock))")
+    func oldestText() -> SyncRecordKey? {
+        own.server.records(of: .collectionMemory).min { $0.id < $1.id }.map { SyncRecordKey(.collectionMemory, $0.string(SyncSchema.idField) ?? $0.id) }
+    }
+
+    /// Another device of mine, with version 1.2.x: it adds to a description of
+    /// a place, or to a chapter's text, from a note on a photo of the partner's, and knows no marks.
+    func oldVersionEdits(_ type: SyncRecordType = .placeNote) -> SyncRecordKey? {
+        guard let row = own.server.records(of: type).min(by: { $0.id < $1.id }), let photo = zones[Self.partner]!.server.records(of: .mediaItem).filter({ $0.string("ownerAccountID") == Self.partner }).min(by: { $0.id < $1.id }) else { return nil }
+        let key = SyncRecordKey(type, row.string(SyncSchema.idField) ?? row.id), note = SyncRecordKey(.photoNote, "old-\(Int(clock))")
         facts[note] = Fact(maker: Self.me, copyOf: Self.partner)
         photoOf[note] = SyncRecordKey(.mediaItem, photo.string(SyncSchema.idField) ?? photo.id)
         var edited = row
-        edited["text"] = .string((row.string("text") ?? "") + "; old version at \(Int(clock))")
+        let text = (row.string("text") ?? "") + "; old version at \(Int(clock))"
+        edited["text"] = .string(text)
         edited["sourceNoteID"] = .reference(note.id); edited["updatedAt"] = .date(F.at(clock))
         if !own.server.keepsUnnamedMarks { edited.fields[SyncSchema.restsOnField] = nil }
-        let about = (row.string("text").flatMap { versions[$0] } ?? facts[key]?.about ?? []) + [note]
-        versions[edited.string("text")!] = about
-        facts[key]?.about = about
-        let name = SyncRecordName.make(type: .placeNote, id: row.id)
+        facts[key]?.about.append(note)
+        grew(key, to: text, from: row.string("text"))
+        let name = SyncRecordName.make(type: type, id: row.id)
         _ = own.server.save(edited, recordName: name, systemFields: own.server.read(name)?.fields)
-        return "\(key)"
+        return key
     }
 
     func album(id: String, photos: [String], by device: Device) -> [SyncRecord] {
@@ -846,6 +904,19 @@ final class SharedPeopleWorld {
                     if belongs, everEnded.contains(person), mine.contains(where: \.wasReset), people(row.key).contains(person), root.type == .collectionMemory { excused("not in the new zone: the device that wrote it was set up anew"); continue }
                     if belongs, isInDoubt(row.key) { excused("never sent: written without a mark"); continue }
                     if belongs { lost("\(name(index)): \(person) never got \(row.key), \(text(row))\(old(row.key, person))") }
+                }
+            }
+        }
+        // A heart or a tag I last put on my own copy goes where that copy is.
+        for (key, copy) in putOn where copy == Self.me && !deletedByMe.contains(key) {
+            for (person, zone) in zones where !zone.isEnded && zone.owner == Self.me {
+                let there = serverRows(zone)
+                for (index, device) in mine.enumerated() {
+                    guard let row = device.library.record(for: key), let photo = row.string("mediaID").flatMap({ device.library.record(for: SyncRecordKey(.mediaItem, $0)) }), Self.isMine(photo),
+                          scope[person]!.contains(photo.string("tripID") ?? ""), there[photo.key].map(Self.isMine) == true, there[key] == nil,
+                          row.string("tagID").map({ people(SyncRecordKey(.tag, $0)).isSubset(of: [Self.me, person]) }) != false else { continue }
+                    if isInDoubt(key) || device.wasRestored || device.wasReset { excused("a heart or tag not sent: in doubt"); continue }
+                    lost("\(name(index)): \(person) never got \(key), put on my own copy\(old(key, person))")
                 }
             }
         }
