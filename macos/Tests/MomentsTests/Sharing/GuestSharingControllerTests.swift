@@ -682,7 +682,10 @@ final class GuestSharingControllerTests: XCTestCase {
         controller.testOnRebuildEngines = { _ in }
         var folders: [URL] = []
         for owned in [true, false] {
-            let state = GuestZone.engineFolder(accountFolder: account, id: GuestZone.newID(), owned: owned)
+            let id = GuestZone.newID()
+            // Whoever is a guest has the zone in the index as well.
+            if !owned { try saveHost(id) }
+            let state = GuestZone.engineFolder(accountFolder: account, id: id, owned: owned)
             let store = try SyncStateStore(folder: state)
             store.setBase(SyncRecord(type: .mediaItem, id: "received", fields: [:]), recordName: "MediaItem-received", systemFields: nil)
             try store.flushBases()
