@@ -39,7 +39,7 @@ extension GuestInvitations {
         case .taken:
             // Without a name iCloud is asked again next time.
             guard ledger.guestAccountID == nil, let guest = joined.first else { return }
-            if try await alreadyHas(guest, id, ledger.sharedTripIDs, in: account) {
+            if try await alreadyHas(guest, id, in: account) {
                 ledger = try open(id, in: account)
                 ledger.join(accountID: guest, at: now())
                 try await end(id, ledger, in: account)
@@ -64,14 +64,18 @@ extension GuestInvitations {
 
     /// One person has one zone: whoever is shared with already gets the new
     /// chapters there, on disk before the new zone ends. Only where iCloud
-    /// still has them in: someone who left starts anew.
-    private func alreadyHas(_ guest: String, _ id: String, _ tripIDs: Set<String>, in account: Account) async throws -> Bool {
-        if try account.addToFirst(guest, tripIDs) { return true }
+    /// still has them in: someone who left starts anew. The chapters are read
+    /// after each answer, as they may be changed meanwhile.
+    private func alreadyHas(_ guest: String, _ id: String, in account: Account) async throws -> Bool {
+        if try await wait(account, for: { try await account.isFirst(guest) }) {
+            try account.addToFirst(try open(id, in: account).sharedTripIDs)
+            return true
+        }
         let others: [String] = try Self.openZones(in: account).filter { $0.key != id && $0.value?.guestAccountID == guest }.keys.sorted()
         for other in others where !busy.contains(other) {
             guard let share = try await wait(account, for: { try await account.cloud.share(id: other) }),
                   share.joinedAccountIDs == [guest], var ledger = try? open(other, in: account) else { continue }
-            let added: Set<String> = tripIDs.subtracting(ledger.sharedTripIDs)
+            let added: Set<String> = try open(id, in: account).sharedTripIDs.subtracting(ledger.sharedTripIDs)
             if !added.isEmpty {
                 ledger.scope.record(tripIDs: added, shared: true, at: now())
                 try kept { try account.ledgers.save(ledger, id: other) }

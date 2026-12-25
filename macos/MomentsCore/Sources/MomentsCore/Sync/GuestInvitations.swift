@@ -36,18 +36,38 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
         hosts = try values.decodeIfPresent([String: Host].self, forKey: .hosts) ?? [:]
     }
 
-    /// Everyone whose guest this person is or ever was. Also told by the
-    /// zones' own folders, in case a damaged index lost them.
-    public func everyHost(accountFolder: URL) -> Set<String> {
-        let guests: URL = Self.fileURL(accountFolder: accountFolder).deletingLastPathComponent()
-        let folders: [URL] = (try? FileManager.default.contentsOfDirectory(at: guests, includingPropertiesForKeys: nil)) ?? []
-        let named: [String] = folders.filter { $0.lastPathComponent.hasPrefix("from-") }.compactMap { (folder: URL) -> String? in
-            (try? SyncStateStore(folder: folder.appendingPathComponent("engine", isDirectory: true)))?.loadSettings().zoneOwnerName
-        }
-        return hosts.values.reduce(into: Set(named)) { (all: inout Set<String>, host: Host) in
+    /// Someone else's zones left records on this device, and nothing says any
+    /// more whose they are. Not saved: found anew each time.
+    public private(set) var nameless: Set<String> = []
+
+    private enum CodingKeys: String, CodingKey { case begun, hosts }
+
+    /// Everyone whose guest this person is or ever was.
+    public var everyHost: Set<String> {
+        hosts.values.reduce(into: Set<String>()) { (all: inout Set<String>, host: Host) in
             all.insert(host.zoneOwnerName)
             if let account = host.accountID { all.insert(account) }
         }
+    }
+
+    /// The zones' own folders also name their owners. A zone the index lost
+    /// counts as joined until iCloud says otherwise, so that what came from it
+    /// is never taken for this person's own.
+    private func withLostHosts(accountFolder: URL) throws -> GuestZoneIndex {
+        let guests: URL = Self.fileURL(accountFolder: accountFolder).deletingLastPathComponent()
+        guard FileManager.default.fileExists(atPath: guests.path) else { return self }
+        var index = self
+        for name in try FileManager.default.contentsOfDirectory(atPath: guests.path) where name.hasPrefix("from-") {
+            let id = String(name.dropFirst("from-".count))
+            guard hosts[id] == nil, GuestZone.id(fromZoneName: GuestZone.zoneName(for: id)) != nil else { continue }
+            let state = try SyncStateStore(folder: GuestZone.engineFolder(accountFolder: accountFolder, id: id, owned: false))
+            if let owner = state.loadSettings().zoneOwnerName {
+                index.hosts[id] = Host(zoneOwnerName: owner)
+            } else if !state.allBaseKeys().isEmpty {
+                index.nameless.insert(id)
+            }
+        }
+        return index
     }
 
     public static func fileURL(accountFolder: URL) -> URL {
@@ -56,15 +76,20 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
 
     /// Throws when the file cannot be read now, so it is not taken for empty
     /// and written over. A damaged one is put aside, or nobody could be
-    /// invited again; ``GuestInvitations/linkAgain(id:)`` finds what it knew.
+    /// invited again; ``GuestInvitations/linkAgain(id:)`` and the zones' folders
+    /// find what it knew.
     public static func load(accountFolder: URL) throws -> GuestZoneIndex {
         let url = fileURL(accountFolder: accountFolder)
-        guard FileManager.default.fileExists(atPath: url.path) else { return GuestZoneIndex() }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return try GuestZoneIndex().withLostHosts(accountFolder: accountFolder)
+        }
         let data = try Data(contentsOf: url)
-        if let index = try? JSONDecoder().decode(GuestZoneIndex.self, from: data) { return index }
+        if let index = try? JSONDecoder().decode(GuestZoneIndex.self, from: data) {
+            return try index.withLostHosts(accountFolder: accountFolder)
+        }
         let aside = url.deletingLastPathComponent().appendingPathComponent("index-damaged-\(UUID().uuidString).json")
         try FileManager.default.moveItem(at: url, to: aside)
-        return GuestZoneIndex()
+        return try GuestZoneIndex().withLostHosts(accountFolder: accountFolder)
     }
 
     public func save(accountFolder: URL) throws {
@@ -138,15 +163,16 @@ public final class GuestInvitations {
         public var register: @MainActor (String) async -> Void
         /// This ledger changed on disk: work out anew what the zone holds.
         public var ledgerChanged: @MainActor (String) -> Void
-        /// Shares these chapters in `moments-shared` as well, if this account
-        /// is in it as the guest. False when it is not; throws when they are
-        /// not on disk, to try again.
-        public var addToFirst: @MainActor (String, Set<String>) throws -> Bool
+        /// Whether iCloud has this account in this person's `moments-shared` now.
+        public var isFirst: @MainActor (String) async throws -> Bool
+        /// Shares these chapters there as well; returns once they are on disk.
+        public var addToFirst: @MainActor (Set<String>) throws -> Void
 
         public init(
             accountID: String, folder: URL, cloud: any GuestZoneCloud, ledgers: any GuestLedgerStore,
             register: @escaping @MainActor (String) async -> Void, ledgerChanged: @escaping @MainActor (String) -> Void,
-            addToFirst: @escaping @MainActor (String, Set<String>) throws -> Bool = { _, _ in false }
+            isFirst: @escaping @MainActor (String) async throws -> Bool = { _ in false },
+            addToFirst: @escaping @MainActor (Set<String>) throws -> Void = { _ in }
         ) {
             self.accountID = accountID
             self.folder = folder
@@ -154,6 +180,7 @@ public final class GuestInvitations {
             self.ledgers = ledgers
             self.register = register
             self.ledgerChanged = ledgerChanged
+            self.isFirst = isFirst
             self.addToFirst = addToFirst
         }
     }
