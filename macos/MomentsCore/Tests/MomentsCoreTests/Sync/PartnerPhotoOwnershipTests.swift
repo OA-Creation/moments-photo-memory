@@ -693,9 +693,9 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         sharedTrips = []
         ownerReconciles()
         XCTAssertEqual(queued(owner).filter { (line: String) -> Bool in line.contains("her-") || line.contains("his-on-hers") || line.contains("his-c") }, [], "nothing on her photo is deleted from the zone")
-        // Her photo leaves his Mac, and the app deletes a photo's memories
-        // with it; the zone keeps his words on her photo.
-        XCTAssertNil(owner.text(of: "his-on-hers"))
+        // Her photo leaves his Mac; his words on it stay, here and in the zone.
+        XCTAssertNil(owner.local.record(for: SyncRecordKey(.mediaItem, "her-1")))
+        XCTAssertEqual(owner.text(of: "his-on-hers"), "his reply")
         owner.driver.send()
         partnerCatchesUp()
 
@@ -704,13 +704,12 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         XCTAssertEqual(partner.text(of: "her-mem"), "her words")
         XCTAssertFalse(zoneHas(.mediaItem, "her-1"), "her Mac took her photo out")
         XCTAssertTrue(zoneHas(.memory, "his-on-hers"))
-        XCTAssertNil(owner.text(of: "his-on-hers"), "the zone echoing his own save does not bring it back here")
 
-        // His Mac forgets what it set aside on a photo that is gone, and
-        // deletes nothing.
+        // His Mac deletes nothing.
         ownerReconciles()
         XCTAssertEqual(queued(owner), [])
-        XCTAssertFalse(owner.coordinator.isInZone(SyncRecordKey(.memory, "his-on-hers")))
+        XCTAssertEqual(owner.text(of: "his-on-hers"), "his reply")
+        XCTAssertTrue(owner.coordinator.isInZone(SyncRecordKey(.memory, "his-on-hers")), "known to be there still")
     }
 
     func testTheSameFileJoinedThenUnsharedKeepsHerWordsOnHerMac() throws {
@@ -1198,7 +1197,7 @@ final class PartnerPhotoOwnershipTests: XCTestCase {
         sharedTrips = ["t3"]
         ownerReconciles()
         owner.driver.send()
-        XCTAssertNil(owner.text(of: "his-on-hers"))
+        XCTAssertEqual(owner.text(of: "his-on-hers"), "his words")
         var moved: SyncRecord = media(partner, "her-1")!
         moved["tripID"] = .reference("t3")
         moved["updatedAt"] = .date(SyncFixtures.at(60))
