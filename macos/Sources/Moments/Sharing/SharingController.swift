@@ -1648,7 +1648,7 @@ final class SharingController {
             isMakingShareEngines = false
             resumeGuestMatch()
         }
-        await guestMatch?.value
+        if let guestMatch { try await whileSharingStaysAsItIs { await guestMatch.value } }
         try await rebuildEngines(folder: store.folder)
         scheduleSync(after: 0)
         return share

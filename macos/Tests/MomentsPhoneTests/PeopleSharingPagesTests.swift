@@ -94,6 +94,26 @@ final class PeopleSharingPagesTests: XCTestCase {
         await steps.run(.link(tripIDs: ["a"], localPersonID: "zhe"), with: sharing)
         XCTAssertNil(steps.link)
         XCTAssertEqual(sharing.people.count, 1, "one for a face is handed out when it is tapped again")
+
+        sharing.people = [person(.guest("left"), .left)]
+        await steps.run(.newLink(.guest("left")), with: sharing)
+        XCTAssertNil(steps.link)
+        XCTAssertFalse(sharing.people.contains { (person: SharedPerson) -> Bool in person.state == .waiting })
+    }
+
+    func testALinkReadyWhileThePageClosesIsTakenBackUnlessItWasHandedOut() async {
+        let sharing = FakePeopleSharing()
+        let steps = PeopleSharingSteps(links: LinksMade())
+        let step = PeopleSharingSteps.Step.link(tripIDs: ["a"], localPersonID: nil)
+        await steps.run(step, with: sharing)
+        await steps.closePage(with: sharing)
+        XCTAssertNil(steps.link)
+        XCTAssertTrue(sharing.people.isEmpty)
+        steps.isPageShown = true
+        await steps.run(step, with: sharing)
+        steps.isLinkHandedOut = true
+        await steps.closePage(with: sharing)
+        XCTAssertEqual(sharing.people.count, 1, "a link that may have been sent goes on working")
     }
 
     func testWhenOneChoiceIsNotKeptTheOthersAreUndone() async {

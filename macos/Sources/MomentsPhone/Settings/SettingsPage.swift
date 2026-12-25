@@ -93,7 +93,9 @@ struct SettingsPage: View {
     private enum Subpage: Hashable {
         case sharingManage(preselectedTripID: String? = nil)
         case sharedPerson(SharedPerson.ID)
-        case invitePartner
+        /// Today's page beside the list; decided when it opens, as it stays
+        /// open while its link makes the partner one of the list.
+        case invitePartner(preselectedTripID: String? = nil)
         case aiModel
         case personBindings
         case diagnostics(ShownDiagnosticsReport)
@@ -306,17 +308,15 @@ struct SettingsPage: View {
         } destination: { (subpage: Subpage) in
             switch subpage {
             case .sharingManage(let preselectedTripID):
-                // A chapter already chosen to share goes on to today's page when only that can invite.
-                if let peopleSharing, PeopleSharingText.showsPeople(peopleSharing),
-                   preselectedTripID == nil || !PeopleSharingText.invitesPartnerAsToday(peopleSharing) {
+                if let peopleSharing, PeopleSharingText.showsPeople(peopleSharing) {
                     SharePeoplePage(sharing: peopleSharing) { (id: SharedPerson.ID) in
                         path.append(.sharedPerson(id))
-                    } onInvitePartner: { path.append(.invitePartner) }
+                    } onInvitePartner: { path.append(.invitePartner()) }
                 } else {
                     partnerPage(preselectedTripID: preselectedTripID)
                 }
-            case .invitePartner:
-                partnerPage(preselectedTripID: nil)
+            case .invitePartner(let preselectedTripID):
+                partnerPage(preselectedTripID: preselectedTripID)
             case .sharedPerson(let id):
                 if let peopleSharing { SharePersonPage(sharing: peopleSharing, personID: id) }
             case .aiModel:
@@ -352,7 +352,12 @@ struct SettingsPage: View {
                 }
             case .sharingManage(let preselectedTripID):
                 if status.facts.account == .signedIn {
-                    path.append(.sharingManage(preselectedTripID: preselectedTripID))
+                    if preselectedTripID != nil, let peopleSharing, PeopleSharingText.showsPeople(peopleSharing),
+                       PeopleSharingText.invitesPartnerAsToday(peopleSharing) {
+                        path.append(.invitePartner(preselectedTripID: preselectedTripID))
+                    } else {
+                        path.append(.sharingManage(preselectedTripID: preselectedTripID))
+                    }
                 }
             case nil:
                 break

@@ -247,10 +247,13 @@ final class PeopleSharingSteps {
     private(set) var failed: Step?
     private(set) var problem: String?
     @ObservationIgnored private var failedIsForPartner = false
-    /// Set by a page that can close while a link is being made. A link for
-    /// somebody else would then be lost, so it is taken back; one for a face
-    /// is handed out again when that face is tapped.
+    /// Set by a page that can close while a link is being made. A link nobody
+    /// was handed would then be lost, so it is taken back; one for a face is
+    /// handed out again when that face is tapped.
     @ObservationIgnored var isPageShown = true
+    /// Set once the system's share sheet has the link.
+    @ObservationIgnored var isLinkHandedOut = false
+    @ObservationIgnored private var linkIsForFace = false
     /// A link to hand to the system's share sheet.
     var link: SharingLink?
     @ObservationIgnored private let links: LinksMade
@@ -288,15 +291,10 @@ final class PeopleSharingSteps {
             switch step {
             case .link(let tripIDs, let localPersonID):
                 let made: SharingLink = try await makeLink(tripIDs, localPersonID, isForPartner, sharing)
-                if isPageShown {
-                    link = made
-                } else if localPersonID == nil {
-                    // Refused: it waits in Settings and is withdrawn there.
-                    try? await sharing.withdraw(made.person)
-                }
+                await offer(made, isForFace: localPersonID != nil, with: sharing)
             case .newLink(let id):
                 links.forget(id)
-                link = try await sharing.newLink(for: id)
+                await offer(try await sharing.newLink(for: id), isForFace: false, with: sharing)
             case .chapters: break
             case .withdraw(let id): try await sharing.withdraw(id)
             case .stop(let id): try await sharing.stop(with: id)
@@ -305,6 +303,21 @@ final class PeopleSharingSteps {
             }
             return true
         } catch { return note(error, in: step) }
+    }
+
+    /// Before a page closes, or once it is gone.
+    func closePage(with sharing: any PeopleSharing) async {
+        isPageShown = false
+        guard let made = link, !isLinkHandedOut else { return }
+        await offer(made, isForFace: linkIsForFace, with: sharing)
+    }
+
+    private func offer(_ made: SharingLink, isForFace: Bool, with sharing: any PeopleSharing) async {
+        isLinkHandedOut = false
+        linkIsForFace = isForFace
+        link = isPageShown ? made : nil
+        // Refused: it waits in Settings and is withdrawn there.
+        if !isPageShown, !isForFace { try? await sharing.withdraw(made.person) }
     }
 
     private func note(_ error: any Error, in step: Step) -> Bool {

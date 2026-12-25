@@ -77,6 +77,8 @@ public struct GuestZoneIndex: Codable, Equatable, Sendable {
     /// whose chapters are whose goes into the index.
     public static func keepChapters(accountFolder: URL) throws {
         var index = try load(accountFolder: accountFolder)
+        // Records that nobody can be named for: their folder is the only sign of them.
+        guard index.nameless.isEmpty else { throw PeopleSharingProblem.notReady }
         for (id, host) in index.hosts {
             index.hosts[id]?.tripIDs = try host.chapters(id: id, accountFolder: accountFolder)
         }
