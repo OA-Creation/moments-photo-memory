@@ -405,6 +405,9 @@ final class PhoneActions {
         /// by intermediate autosaves so daily quick-send can roll back cleanly.
         let initialBaseline: LibraryMemorySnapshot?
         var baseline: LibraryMemorySnapshot?
+        /// What a daily-only send puts back: the memory before this sitting, or
+        /// the newer version from elsewhere that an autosave wrote over since.
+        var wordsToRestore: LibraryMemorySnapshot?
         /// The memory's words when this sitting began, so `PhotoNoteService`
         /// receives only the newly added words when the person finishes.
         var textAtStart: String
@@ -857,6 +860,7 @@ final class PhoneActions {
         writingSessions[photoID] = WritingSession(
             initialBaseline: initialSnapshot,
             baseline: initialSnapshot,
+            wordsToRestore: initialSnapshot,
             textAtStart: initial,
             wasEdited: existingDraft != nil,
             keptPreviousText: false,
@@ -879,9 +883,14 @@ final class PhoneActions {
         guard session.didPersistIntermediateDraft, let item = liveItem(id: photoID) else {
             return
         }
+        // A newer version from elsewhere replaced the last autosave, so nothing
+        // of this sitting is left to take back.
+        guard item.ownMemory?.id == session.baseline?.id, item.ownMemory?.text == session.baseline?.text else {
+            return
+        }
         var savedKeys = Set<SyncRecordKey>()
         var deletedKeys = Set<SyncRecordKey>()
-        if let initial = session.initialBaseline {
+        if let initial = session.wordsToRestore {
             if let memory = item.ownMemory,
                memory.id == initial.id,
                AuthorNames.isLocal(memory.authorAccountID) {
@@ -965,6 +974,11 @@ final class PhoneActions {
         let draftText: String = memoryDrafts[photoID] ?? session.textAtStart
         let storedText: String = liveItem(id: photoID)?.ownMemory?.text ?? ""
         guard WritingLeaveOutcome.resolve(from: storedText, to: draftText).shouldSave else {
+            return true
+        }
+        // Clearing the box is often the start of a daily-only remark: a memory
+        // that was there before is deleted only when the box is left.
+        if session.wordsToRestore != nil, draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return true
         }
         let result: DraftPersistResult = persistDraft(for: photoID, clearDraftOnSuccess: false)
@@ -1204,6 +1218,7 @@ final class PhoneActions {
                         memory: memory
                     )
                     context.insert(revision)
+                    session.wordsToRestore = stored
                     session.intermediateRevisionIDs.append(revision.id)
                     memory.text = newText
                     memory.updatedAt = .now
@@ -1217,6 +1232,7 @@ final class PhoneActions {
                 // Remote sync deleted the baseline memory while the user was
                 // editing: rescue the user's words as a fresh memory so they
                 // persist locally and upload instead of silently evaporating.
+                session.wordsToRestore = nil
                 let pendingSeal: Bool? = ritualsEnabled && pendingSealedPhotoIDs.contains(photoID) ? true : nil
                 let created = Memory(
                     text: newText,
@@ -1270,6 +1286,7 @@ final class PhoneActions {
                     memory: memory
                 )
                 context.insert(revision)
+                session.wordsToRestore = stored
                 session.intermediateRevisionIDs.append(revision.id)
                 savedKeys.insert(SyncRecordKey(.memoryRevision, revision.id))
             }

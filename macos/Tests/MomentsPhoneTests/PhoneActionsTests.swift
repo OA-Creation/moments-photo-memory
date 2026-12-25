@@ -409,13 +409,12 @@ final class PhoneActionsTests: XCTestCase {
         XCTAssertEqual(localSaveEvents, savesAfterIntermediate)
 
         // Case C (B1-R2 regression): Clearing an existing memory and pausing past 1.2 s
-        // triggers an intermediate delete (setting baseline = nil). Undoing/restoring the
-        // original text and leaving before the next pause must restore the memory instead
-        // of silently losing it.
+        // deletes nothing until the box is left. Undoing/restoring the original text and
+        // leaving before the next pause must keep the memory.
         session.actions.beginWriting(for: photoID)
         session.actions.updateDraft("", for: photoID)
         XCTAssertTrue(session.actions.saveDraft(for: photoID))
-        XCTAssertNil(try ownMemory(for: photoID, in: session), "intermediate clear draft should delete stored memory")
+        XCTAssertEqual(try ownMemory(for: photoID, in: session)?.text, "Harbor walk (Mac v3)", "a pause with an empty box must not delete the memory")
 
         let finishedBeforeC: Int = session.actions.memoryFinishedCount[photoID] ?? 0
         session.actions.updateDraft("Harbor walk (Mac v3)", for: photoID)
@@ -427,28 +426,16 @@ final class PhoneActionsTests: XCTestCase {
         XCTAssertEqual(afterLeaveC.text, "Harbor walk (Mac v3)")
         XCTAssertEqual(session.actions.memoryFinishedCount[photoID] ?? 0, finishedBeforeC)
 
-        // Case D: After an intermediate clear draft (baseline = nil), if a concurrent remote
-        // sync arrives with a new memory before the user restores original text and leaves,
-        // the remote memory must be preserved with zero local writes.
+        // Case D: After an intermediate clear draft, if a concurrent remote sync brings a
+        // newer version before the user restores original text and leaves, the remote
+        // version must be preserved with zero local writes.
         session.actions.beginWriting(for: photoID)
         session.actions.updateDraft("", for: photoID)
         XCTAssertTrue(session.actions.saveDraft(for: photoID))
-        XCTAssertNil(try ownMemory(for: photoID, in: session))
         let savesBeforeD: Int = localSaveEvents
 
-        let itemForD: MediaItem = try XCTUnwrap(
-            try session.container.mainContext.fetch(
-                FetchDescriptor<MediaItem>(predicate: #Predicate { $0.id == photoID })
-            ).first
-        )
-        let remoteCreated = Memory(
-            text: "Harbor walk (Mac v4)",
-            author: .me,
-            authorAccountID: MomentsAccount.localID,
-            updatedBy: MomentsAccount.localID,
-            mediaItem: itemForD
-        )
-        session.container.mainContext.insert(remoteCreated)
+        afterLeaveC.text = "Harbor walk (Mac v4)"
+        afterLeaveC.revision += 1
         try session.container.mainContext.save()
 
         session.actions.updateDraft("Harbor walk (Mac v3)", for: photoID)
