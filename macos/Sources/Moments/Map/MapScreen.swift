@@ -99,6 +99,8 @@ struct MapScreen: View {
     @State private var manualRefreshTask: Task<Void, Never>?
     @State private var world = MapWorldState()
     @State private var togetherEvaluation: MapTogetherEvaluation = .empty
+    /// The country lookup has lasted long enough to say so.
+    @State private var isLookupLineDue = false
     @State private var togetherContext: MapTogetherContext = .empty
     @State private var togetherVisiblePhotoIDs: Set<String>?
     @State private var togetherGeocodeRevision = 0
@@ -853,6 +855,7 @@ struct MapScreen: View {
             topBarStacked
         }
         .padding(14)
+        .waitDue(world.isGeocoding, isDue: $isLookupLineDue)
     }
 
     private enum ToolbarFit { case full, iconButtons, compact }
@@ -1037,8 +1040,10 @@ struct MapScreen: View {
             }
 
             worldStat(value: statistics.formattedKilometres, title: "Kilometres")
-            if world.isGeocoding {
-                WaitingLine(text: String(localized: "Looking up countries"))
+            // Only once it is due: a quick lookup must not cost the buttons
+            // beside this card their words for a moment.
+            if world.isGeocoding, isLookupLineDue {
+                WaitingLine(text: String(localized: "Looking up countries"), delay: 0)
                     .font(.caption)
             }
         }
