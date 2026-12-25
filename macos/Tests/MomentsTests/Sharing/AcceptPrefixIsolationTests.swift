@@ -163,7 +163,7 @@ final class AcceptPrefixIsolationTests: XCTestCase {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         containers.append(container)
         let settingsStore = try SyncStateStore(folder: folder.appending(path: "own-link", directoryHint: .isDirectory))
-        let settings = SyncStateStore.Settings(role: .owner, scope: .selectedTrips(["trip-paris"]), zoneOwnerName: "acct-me")
+        let settings = SyncStateStore.Settings(scope: .selectedTrips(["trip-paris"]), role: .owner, zoneOwnerName: "acct-me")
         let controller = SharingController(phonePushOnly: false)
         controller.testConfigureAccountSwitchState(
             container: container, accountID: "acct-me", settingsStore: settingsStore, settings: settings
@@ -194,7 +194,7 @@ final class AcceptPrefixIsolationTests: XCTestCase {
         let container = try MomentsPersistence.makeContainer(inMemory: true)
         containers.append(container)
         let store = try SyncStateStore(folder: folder.appending(path: "invite-wait", directoryHint: .isDirectory))
-        let owner = SyncStateStore.Settings(role: .owner, scope: .selectedTrips(["trip-paris"]), zoneOwnerName: "acct-me")
+        let owner = SyncStateStore.Settings(scope: .selectedTrips(["trip-paris"]), role: .owner, zoneOwnerName: "acct-me")
         let changes: [(accountID: String, settings: SyncStateStore.Settings)] = [
             ("acct-me", SyncStateStore.Settings()),
             ("acct-me", SyncStateStore.Settings(role: .participant, zoneOwnerName: "acct-her")),
