@@ -56,7 +56,7 @@ final class PartnerZoneModelTests: XCTestCase {
     /// Without `joining`, the owner shares with the partner alone, and
     /// `known` is what the filter is told.
     private func run(seed: UInt64, filter: Filter, joining: Bool = true, known atFirst: KnownGuests = .none) throws -> Outcome {
-        var random = SeededGenerator(seed: seed), outcome = Outcome()
+        var random = GuestRunGenerator(seed: seed), outcome = Outcome()
         let library = InMemorySyncLocalStore()
         var ledgers = Self.guestIDs.map { _ in GuestLedger() }
         var known = atFirst

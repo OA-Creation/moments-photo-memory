@@ -54,7 +54,7 @@ final class GuestZoneModelTests: XCTestCase {
     }
 
     private func run(seed: UInt64) throws {
-        var random = SeededGenerator(seed: seed)
+        var random = GuestRunGenerator(seed: seed)
         let library = InMemorySyncLocalStore()
         let servers = guestIDs.map { _ in InMemorySyncServer() }
         let owners = try guestIDs.indices.map { try Side(library: library, side: .owner, me: ownerID, other: guestIDs[$0], server: servers[$0]) }
@@ -224,7 +224,7 @@ final class GuestZoneModelTests: XCTestCase {
     }
 }
 
-struct SeededGenerator: RandomNumberGenerator {
+struct GuestRunGenerator: RandomNumberGenerator {
     var state: UInt64
     /// Not a multiple of the step below: the runs would then share one stream.
     init(seed: UInt64) { state = (seed &* 0xD134_2543_DE82_EF95) ^ (seed << 29) }
