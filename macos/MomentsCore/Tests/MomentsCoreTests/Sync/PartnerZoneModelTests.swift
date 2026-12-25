@@ -241,11 +241,12 @@ final class PartnerZoneModelTests: XCTestCase {
     /// tags in the same order. Also when the filter looks at every record, but
     /// for an answer to words deleted meanwhile, which then waits.
     func testWithoutGuestsTheZoneGetsTheSame() throws {
-        let filters = [KnownGuests.none, KnownGuests(ledgers: [], ownZone: .notRead), KnownGuests(ledgers: [.joined("acct-elsewhere")], ownZone: .readToItsEnd)]
+        let nobody = KnownGuests(ledgers: [], ownZone: .readToItsEnd)
+        let filters = [KnownGuests.none, nobody, KnownGuests(ledgers: [], ownZone: .notRead), KnownGuests(ledgers: [.joined("acct-elsewhere")], ownZone: .readToItsEnd)]
         for seed in 1...12 {
             for known in filters {
                 func sent(_ filter: Filter) throws -> [InMemorySyncServer.Change] {
-                    try run(seed: UInt64(seed), filter: filter, joining: false, answering: known == .none, known: known).sent
+                    try run(seed: UInt64(seed), filter: filter, joining: false, answering: known == .none || known == nobody, known: known).sent
                 }
                 let before = try sent(.off)
                 XCTAssertGreaterThan(before.count, 10)

@@ -26,8 +26,16 @@ public struct KnownGuests: Equatable, Sendable {
 
     public var isComplete: Bool { waitsFor == nil }
 
-    /// Nobody, and sure of it: `moments-shared` goes on as before.
-    public static let none = KnownGuests(ledgers: [], ownZone: .doesNotExist)
+    /// While this person never shared with others: `moments-shared` goes on
+    /// as before, and no record is looked at.
+    public static let none: KnownGuests = {
+        var none = KnownGuests(ledgers: [], ownZone: .doesNotExist)
+        none.isOff = true
+        return none
+    }()
+    fileprivate private(set) var isOff = false
+    /// Whether anything without an account on it may be a guest's.
+    fileprivate var mayHaveGuests: Bool { !isComplete || !accountIDs.isEmpty }
 
     /// `ledgers` are the rows of all guest zones, the closed ones too, nil for
     /// one that cannot be read; `hosts` the owners of the zones this person
@@ -74,7 +82,12 @@ public final class PartnerZoneView: SyncLocalStore {
     /// place note carries its place's name as text.
     private var guestsPlaceNames: Set<String>?
 
-    private var hidesNothing: Bool { guests == .none }
+    /// Photos and words of someone else, whose ID the zone has for the
+    /// partner's. Kept for ``applyDeletion(_:)``: the zone's version is gone
+    /// by then, but the coordinator asks for the record just before.
+    private var partnersCopies = Set<SyncRecordKey>()
+
+    private var hidesNothing: Bool { guests.isOff }
 
     // MARK: Reading
 
@@ -101,6 +114,7 @@ public final class PartnerZoneView: SyncLocalStore {
 
     private func shown(_ record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?) -> SyncRecord? {
         guard !hidesNothing else { return record }
+        if isSomeoneElse(maker(of: record)), isPartnersCopy(in: zoneVersion(record.key), of: record) { partnersCopies.insert(record.key) }
         return isHidden(record, lookup: lookup) ? zoneVersion(record.key) : cleaned(record, lookup: lookup)
     }
 
@@ -119,9 +133,13 @@ public final class PartnerZoneView: SyncLocalStore {
     /// before the app noted it.
     private func isHidden(_ record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?, depth: Int = 0) -> Bool {
         guard depth < 64 else { return true }
-        func isNew() -> Bool { zoneVersion(record.key) == nil }
+        func isNew() -> Bool { guests.mayHaveGuests && zoneVersion(record.key) == nil }
         let maker = maker(of: record)
-        if isGuest(maker) || (!guests.isComplete && isSomeoneElse(maker) && isNew()) { return true }
+        if isGuest(maker) { return true }
+        if isSomeoneElse(maker) {
+            let zone = zoneVersion(record.key)
+            if zone == nil ? !guests.isComplete : isPartnersCopy(in: zone, of: record) { return true }
+        }
         if tripIDs(of: record).contains(where: isOthersTrip) { return true }
         // An answer to words that are gone: they may have been a guest's.
         if record.type == .comment, let parent = record.string("parentCommentID"),
@@ -131,6 +149,15 @@ public final class PartnerZoneView: SyncLocalStore {
         }
         return GuestZoneView.restsOn(record).contains { key in
             lookup(key).map { isHidden($0, lookup: lookup, depth: depth + 1) } ?? false
+        }
+    }
+
+    /// Two people may have the same file, and photos imported from a folder
+    /// then have the same ID. Who made a photo or words never changes.
+    private func isPartnersCopy(in other: SyncRecord?, of record: SyncRecord) -> Bool {
+        switch record.type {
+        case .place, .tag, .mediaTag, .userGroupItem: return false
+        default: return other.map { maker(of: $0) != maker(of: record) } ?? false
         }
     }
 
@@ -156,76 +183,101 @@ public final class PartnerZoneView: SyncLocalStore {
         }
     }
 
-    /// The record without what points at a guest. What the zone has of it
-    /// already is left as it is there.
+    /// The record without what points at a guest. A pointer the zone has
+    /// already stays: it was there before.
     private func cleaned(_ record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?) -> SyncRecord {
+        guard let left = pointers(in: record, lookup: lookup) else { return record }
+        let zone = zoneVersion(record.key)
         var copy = record
-        lazy var zone = zoneVersion(record.key)
-        func isHiddenHere(_ key: SyncRecordKey) -> Bool { lookup(key).map { isHidden($0, lookup: lookup) } ?? false }
-        if record.type == .mediaItem || record.type == .place {
-            for field in ["placeID", "parentID"] {
-                if let id = record.string(field), isHiddenHere(SyncRecordKey(.place, id)) { copy.fields[field] = zone?.fields[field] }
-            }
-        }
-        // Names, words and replies of a small group, without an account: any
-        // of them may be a guest's.
-        if record.fields["dailySourceJSON"] != nil { copy.fields["dailySourceJSON"] = zone?.fields["dailySourceJSON"] }
-        if record.type == .trip {
-            if let other = record.string("mergeOverrideID"), isOthersTrip(other) { copy.fields["mergeOverrideID"] = zone?.fields["mergeOverrideID"] }
-            let days = record.string("splitOverrideDayKeys")
-            let shown = GuestZoneView.cover(days) { !isHiddenHere(SyncRecordKey(.mediaItem, $0)) }
-            if shown != days, zone?.string("splitOverrideDayKeys") != days { copy.set("splitOverrideDayKeys", shown) }
-        }
-        for field in record.type.spec.accountFields.map(\.name) {
-            let account = record.string(field)
-            guard isGuest(account) || (!guests.isComplete && isSomeoneElse(account)), account != zone?.string(field) else { continue }
-            copy.fields[field] = .string(SyncAccountMap.localAlias)
+        for (field, value) in left where zone?.fields[field] != record.fields[field] { copy.fields[field] = value }
+        if left.keys.contains(Self.coverField), let raw = record.string(Self.coverField), zone?.string(Self.coverField) != raw {
+            copy.set(Self.coverField, Self.joined(Self.parts(raw).days, Self.parts(zone?.string(Self.coverField)).cover))
         }
         return copy
     }
 
+    /// The fields that point at a guest, with what the partner gets instead.
+    private func pointers(in record: SyncRecord, lookup: (SyncRecordKey) -> SyncRecord?) -> [String: SyncValue?]? {
+        var left: [String: SyncValue?] = [:]
+        func isHiddenHere(_ key: SyncRecordKey) -> Bool { lookup(key).map { isHidden($0, lookup: lookup) } ?? false }
+        if record.type == .mediaItem || record.type == .place {
+            for field in ["placeID", "parentID"] {
+                if let id = record.string(field), isHiddenHere(SyncRecordKey(.place, id)) { left.updateValue(nil, forKey: field) }
+            }
+        }
+        // Names, words and replies of a small group, without an account: any
+        // of them may be a guest's.
+        if guests.mayHaveGuests, record.fields["dailySourceJSON"] != nil { left.updateValue(nil, forKey: "dailySourceJSON") }
+        if record.type == .trip {
+            if let other = record.string("mergeOverrideID"), isOthersTrip(other) { left.updateValue(nil, forKey: "mergeOverrideID") }
+            let days = record.string(Self.coverField)
+            if GuestZoneView.cover(days, mayName: { !isHiddenHere(SyncRecordKey(.mediaItem, $0)) }) != days { left.updateValue(nil, forKey: Self.coverField) }
+        }
+        for field in record.type.spec.accountFields.map(\.name) {
+            let account = record.string(field)
+            if isGuest(account) || (!guests.isComplete && isSomeoneElse(account)) { left.updateValue(.string(SyncAccountMap.localAlias), forKey: field) }
+        }
+        return left.isEmpty ? nil : left
+    }
+
+    // While a chapter's cover choice names a guest's photo, the two sides each
+    // keep the choice they have. A part of it would come back as the partner's.
+    private static let coverField = "splitOverrideDayKeys"
+
+    private static func parts(_ raw: String?) -> (days: String?, cover: String?) {
+        guard let raw, let marker = raw.range(of: "#moments.cover=", options: .backwards) else { return (raw, nil) }
+        let days = raw[..<marker.lowerBound]
+        return (days.isEmpty ? nil : String(days.hasSuffix("\n") ? days.dropLast() : days), String(raw[marker.lowerBound...]))
+    }
+
+    private static func joined(_ days: String?, _ cover: String?) -> String? {
+        let parts = [days, cover].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
+    }
+
     // MARK: Changes from the zone
 
+    // The coordinator notes the zone's new version before it calls these, so
+    // nothing here may ask what the zone had.
+
     public func apply(_ record: SyncRecord) {
-        if !keepsItsOwn(record.key) { library.apply(restored(record)) }
+        if !keepsItsOwn(record.key, against: record) { library.apply(restored(record)) }
     }
 
     /// True for a guest's record this zone has too: the zone's copy stays
     /// known as the zone's (``record(for:)``).
     public func applyCheckingPresence(_ incoming: SyncRecord) -> Bool {
-        keepsItsOwn(incoming.key) || library.applyCheckingPresence(restored(incoming))
+        keepsItsOwn(incoming.key, against: incoming) || library.applyCheckingPresence(restored(incoming))
     }
 
     @discardableResult
     public func applyDeletion(_ key: SyncRecordKey) -> Set<SyncRecordKey> {
-        keepsItsOwn(key) ? [] : library.applyDeletion(key)
+        if keepsItsOwn(key, against: nil) || partnersCopies.remove(key) != nil { return [] }
+        return library.applyDeletion(key)
     }
 
-    /// A guest and the partner may have the same file, and photos imported
-    /// from a folder then have the same ID. The library keeps the guest's:
-    /// with the partner's in its place, what was written for the guest would
-    /// go to the partner, and leave with the partner's photo.
-    private func keepsItsOwn(_ key: SyncRecordKey) -> Bool {
+    /// The library keeps the guest's copy of a file the partner has too: with
+    /// the partner's in its place, what was written for the guest would go to
+    /// the partner, and leave with the partner's photo.
+    private func keepsItsOwn(_ key: SyncRecordKey, against incoming: SyncRecord?) -> Bool {
         guard !hidesNothing, let mine = library.record(for: key) else { return false }
-        if mine.type == .previewAsset, let photo = mine.string("mediaID") { return keepsItsOwn(SyncRecordKey(.mediaItem, photo)) }
-        return isGuest(maker(of: mine)) || (mine.type == .trip && isOthersTrip(mine.id))
+        if mine.type == .previewAsset, let photo = mine.string("mediaID") {
+            let photo = SyncRecordKey(.mediaItem, photo)
+            return keepsItsOwn(photo, against: zoneVersion(photo))
+        }
+        let maker = maker(of: mine)
+        return isGuest(maker) || (mine.type == .trip && isOthersTrip(mine.id))
+            || (!guests.isComplete && isSomeoneElse(maker) && isPartnersCopy(in: incoming, of: mine))
     }
 
-    /// The library never loses what this view left out: a field that comes
-    /// back as it was shown was not changed by anyone.
+    /// The library never loses what this view left out. A field that comes
+    /// back empty, or as it was shown, was not changed by anyone.
     private func restored(_ incoming: SyncRecord) -> SyncRecord {
-        let lookup = library.record(for:)
-        guard !hidesNothing, let raw = library.record(for: incoming.key), !isHidden(raw, lookup: lookup) else { return incoming }
-        let shown = cleaned(raw, lookup: lookup)
+        guard !hidesNothing, let raw = library.record(for: incoming.key), let left = pointers(in: raw, lookup: library.record(for:)) else { return incoming }
         var copy = incoming
-        for field in Set(raw.fields.keys).union(shown.fields.keys) where raw.fields[field] != shown.fields[field] {
-            if incoming.fields[field] == shown.fields[field] {
-                copy.fields[field] = raw.fields[field]
-            } else if field == "splitOverrideDayKeys" {
-                copy.set(field, GuestZoneView.cover(incoming.string(field), keepingFrom: raw.string(field)) { id in
-                    lookup(SyncRecordKey(.mediaItem, id)).map { !isHidden($0, lookup: lookup) } ?? true
-                })
-            }
+        for (field, shown) in left where field != Self.coverField && incoming.fields[field] == shown { copy.fields[field] = raw.fields[field] }
+        if left.keys.contains(Self.coverField) {
+            copy.set(Self.coverField, Self.joined(Self.parts(incoming.string(Self.coverField)).days, Self.parts(raw.string(Self.coverField)).cover))
         }
         return copy
     }

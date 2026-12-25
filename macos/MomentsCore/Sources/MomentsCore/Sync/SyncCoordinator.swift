@@ -3507,8 +3507,10 @@ public final class SyncCoordinator {
             return
         }
         discardPending(change.key)
+        // Asked first: ``PartnerZoneView`` goes by what the zone has.
+        let isHere = local.record(for: change.key) != nil
         state.removeBase(change.key)
-        if space != .own, otherZonesHold?(change.key) == true, local.record(for: change.key) != nil {
+        if space != .own, isHere, otherZonesHold?(change.key) == true {
             // As when a fetch says so (``fetchedDeletion(type:recordName:)``):
             // taken out of this zone, it is not deleted from the library.
             // Gone from the own zone, it was: that zone holds the library.
@@ -3878,10 +3880,12 @@ public final class SyncCoordinator {
         }
         discardPending(key)
         savesInFlight.removeValue(forKey: key)
+        // Asked first: ``PartnerZoneView`` goes by what the zone has.
+        let isHere = local.record(for: key) != nil
         state.removeBase(key)
         sharedKeys?.remove(key)
         setAsideKeys.remove(key)
-        if let otherZonesHold, otherZonesHold(key), local.record(for: key) != nil {
+        if isHere, let otherZonesHold, otherZonesHold(key) {
             droppedDuringFetch.insert(key)
             onDropped?(key)
             return
