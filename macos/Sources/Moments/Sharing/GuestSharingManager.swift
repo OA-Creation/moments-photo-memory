@@ -16,6 +16,7 @@ struct LiveGuestZoneCloud: GuestZoneCloud {
 
     func makeZone(id: String) async throws {
         try await asked {
+            guard SharingController.mayMakeOneTimeLinks else { throw SharingError.notReady }
             let zone = CKRecordZone(zoneID: Self.zoneID(id))
             let saved = try await container.privateCloudDatabase.modifyRecordZones(saving: [zone], deleting: [])
             if case .failure(let error)? = saved.saveResults[zone.zoneID] { throw error }
@@ -37,9 +38,7 @@ struct LiveGuestZoneCloud: GuestZoneCloud {
             guard let share = try await savedShare(id), share.participants.allSatisfy({ $0.role == .owner }) else {
                 throw PeopleSharingProblem.changed
             }
-            let guest = CKShare.Participant.oneTimeURLParticipant()
-            guest.permission = .readWrite
-            share.addParticipant(guest)
+            share.addParticipant(try SharingController.newOneTimePlace())
             return GuestShare(try await save(share))
         }
     }

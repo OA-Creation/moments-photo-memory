@@ -572,6 +572,11 @@ final class GuestSharingControllerTests: XCTestCase {
         controller.testSavedShareOverride = { share }
         controller.testFetchOwnerShareOverride = { (_: CKRecordZone.ID) -> CKShare? in share }
         controller.testPlanParticipantsOverride = { _ in [] }
+        var places = 0
+        controller.testAddPlaceOverride = { (_: CKShare) -> CKShare.Participant.ID in
+            places += 1
+            return "place"
+        }
         controller.testSaveShareOverride = { (_: CKShare) -> CKShare in throw CKError(.networkUnavailable) }
         let people = controller.peopleSharing
         for _ in 0..<2 {
@@ -579,6 +584,7 @@ final class GuestSharingControllerTests: XCTestCase {
             XCTAssertEqual(people.people.map(\.id), [.first])
             XCTAssertEqual(people.people.map(\.state), [.waiting])
         }
+        XCTAssertEqual(places, 2, "Each try gets as far as the link")
         XCTAssertTrue(cloud.zones.isEmpty, "No zone for a second person")
 
         let other = try await people.makeLink(tripIDs: ["oslo"])
@@ -591,6 +597,30 @@ final class GuestSharingControllerTests: XCTestCase {
         }
         let another = try await people.makeLink(tripIDs: ["kyoto"])
         XCTAssertNotEqual(another.person, .first)
+        await controller.testWaitForPendingSync()
+        await engine.stop()
+    }
+
+    /// CloudKit stops an app that makes a one-time link without being entitled
+    /// to. Such a build says that sharing is not ready, and adds no place.
+    func testABuildThatMayNotMakeOneTimeLinksSaysSo() async throws {
+        XCTAssertTrue(SharingController.allowsOneTimeLinks(["InProcessOneTimeLinks"]))
+        let others: [Any] = [["Other"], [String](), "InProcessOneTimeLinks", true]
+        for value in others {
+            XCTAssertFalse(SharingController.allowsOneTimeLinks(value), "\(value)")
+        }
+        try XCTSkipIf(SharingController.mayMakeOneTimeLinks, "Only an unsigned build lacks the entitlement")
+        XCTAssertThrowsError(try SharingController.newOneTimePlace())
+        let (controller, engine) = try makeController(SyncStateStore.Settings())
+        controller.testOnRebuildEngines = { _ in }
+        let share = CKShare(recordZoneID: CKRecordZone.ID(zoneName: SyncStateStore.defaultZoneName, ownerName: CKCurrentUserDefaultName))
+        controller.testSavedShareOverride = { share }
+        controller.testPlanParticipantsOverride = { _ in [] }
+        controller.testSaveShareOverride = { (share: CKShare) -> CKShare in
+            XCTFail("saved a share without a place")
+            return share
+        }
+        await expect(.notReady) { _ = try await controller.peopleSharing.makeLink(tripIDs: ["kyoto"]) }
         await controller.testWaitForPendingSync()
         await engine.stop()
     }

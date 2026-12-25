@@ -225,6 +225,9 @@ final class SharingController {
     @ObservationIgnored var testSavedShareOverride: (@MainActor () async throws -> CKShare)?
     /// Unit-test hook to stand in for iCloud when the owner's share is saved.
     @ObservationIgnored var testSaveShareOverride: (@MainActor (CKShare) async throws -> CKShare)?
+    /// Unit-test hook to stand in for a new place on a share: CloudKit stops a
+    /// test process that makes one, as it lacks the entitlement.
+    @ObservationIgnored var testAddPlaceOverride: (@MainActor (CKShare) -> CKShare.Participant.ID)?
     /// Unit-test hook for what iCloud says of a share's participants, which
     /// CloudKit lets nobody set.
     @ObservationIgnored var testPlanParticipantsOverride: (@MainActor (CKShare) -> [InvitationLinkPlan.Participant])?
@@ -632,6 +635,33 @@ final class SharingController {
               isEntitled(toContainer: trimmed),
               NSClassFromString("XCTestCase") == nil else { return nil }
         return trimmed
+    }
+
+    /// Whether this build may make a link that only the first person to open it
+    /// can use. CloudKit stops an app that makes one without the entitlement,
+    /// so it is asked before anything is made in iCloud for a new link.
+    static var mayMakeOneTimeLinks: Bool {
+        #if os(macOS)
+        guard let task = SecTaskCreateFromSelf(nil),
+              let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-extended-share-access" as CFString, nil)
+        else { return false }
+        return allowsOneTimeLinks(value)
+        #else
+        // iOS has no public way to ask; the release checks the signed app.
+        return true
+        #endif
+    }
+
+    static func allowsOneTimeLinks(_ entitlement: Any) -> Bool {
+        (entitlement as? [String])?.contains("InProcessOneTimeLinks") == true
+    }
+
+    /// A place on a share for whoever opens its link first.
+    static func newOneTimePlace() throws -> CKShare.Participant {
+        guard mayMakeOneTimeLinks else { throw SharingError.notReady }
+        let place = CKShare.Participant.oneTimeURLParticipant()
+        place.permission = .readWrite
+        return place
     }
 
     private static func isEntitled(toContainer identifier: String) -> Bool {
@@ -1723,7 +1753,7 @@ final class SharingController {
             return (share, InvitationLinkPlan(for: planParticipants(of: share)).link == .new)
         }
         #endif
-        guard let cloud else { throw SharingError.notReady }
+        guard let cloud, Self.mayMakeOneTimeLinks else { throw SharingError.notReady }
         let database = cloud.privateCloudDatabase
         let zone = CKRecordZone(zoneName: Self.zoneName)
         let zones = try await database.modifyRecordZones(saving: [zone], deleting: [])
@@ -1759,10 +1789,7 @@ final class SharingController {
         case .sentBefore(let participantID):
             guestID = participantID
         case .new:
-            let guest = CKShare.Participant.oneTimeURLParticipant()
-            guest.permission = .readWrite
-            share.addParticipant(guest)
-            guestID = guest.participantID
+            guestID = try addPlace(to: share)
         }
         // A new link exists only once iCloud has saved its participant, and
         // no link goes out while an ended invitation still works.
@@ -1771,6 +1798,15 @@ final class SharingController {
         let link = guestID.map { current.oneTimeLink(ofParticipant: $0) } ?? current.url
         guard let link else { throw SharingError.notReady }
         return link
+    }
+
+    private func addPlace(to share: CKShare) throws -> CKShare.Participant.ID {
+        #if DEBUG
+        if let testAddPlaceOverride { return testAddPlaceOverride(share) }
+        #endif
+        let place = try Self.newOneTimePlace()
+        share.addParticipant(place)
+        return place.participantID
     }
 
     private func planParticipants(of share: CKShare) -> [InvitationLinkPlan.Participant] {
