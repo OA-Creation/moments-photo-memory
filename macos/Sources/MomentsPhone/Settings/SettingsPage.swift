@@ -92,6 +92,7 @@ enum PhoneSettingsCachePolicy {
 struct SettingsPage: View {
     private enum Subpage: Hashable {
         case sharingManage(preselectedTripID: String? = nil)
+        case sharedPerson(SharedPerson.ID)
         case aiModel
         case personBindings
         case diagnostics(ShownDiagnosticsReport)
@@ -109,6 +110,7 @@ struct SettingsPage: View {
     @AppStorage(AISettings.enabledKey, store: AISettings.store) private var aiEnabled = true
     @AppStorage(AISettings.engineKey, store: AISettings.store) private var aiEngineRaw = AISettings.defaultEngine.rawValue
     @AppStorage(AuthorNames.myNameKey) private var myName = ""
+    @Environment(\.peopleSharing) private var peopleSharing
     @AppStorage(AuthorNames.partnerNameKey) private var partnerName = ""
     @State private var path: [Subpage] = []
     @State private var requestedSync = false
@@ -303,16 +305,22 @@ struct SettingsPage: View {
         } destination: { (subpage: Subpage) in
             switch subpage {
             case .sharingManage(let preselectedTripID):
-                PhoneSharingManageView(
-                    preselectedTripID: preselectedTripID,
-                    partnerFace: effectivePartnerFace,
-                    lastSync: effectiveLastSync,
-                    storageFull: effectiveStorageFull,
-                    syncError: effectiveSyncError,
-                    isSyncing: effectiveIsSyncing,
-                    onSyncNow: { triggerSyncNow() },
-                    onOpenDiagnostics: { openDiagnostics() }
-                )
+                if let peopleSharing, PeopleSharingText.showsPeople(peopleSharing) {
+                    SharePeoplePage(sharing: peopleSharing) { (id: SharedPerson.ID) in path.append(.sharedPerson(id)) }
+                } else {
+                    PhoneSharingManageView(
+                        preselectedTripID: preselectedTripID,
+                        partnerFace: effectivePartnerFace,
+                        lastSync: effectiveLastSync,
+                        storageFull: effectiveStorageFull,
+                        syncError: effectiveSyncError,
+                        isSyncing: effectiveIsSyncing,
+                        onSyncNow: { triggerSyncNow() },
+                        onOpenDiagnostics: { openDiagnostics() }
+                    )
+                }
+            case .sharedPerson(let id):
+                if let peopleSharing { SharePersonPage(sharing: peopleSharing, personID: id) }
             case .aiModel:
                 PhoneAIModelSheet(isPushed: true, onCommit: {
                     translationSettings.reload()

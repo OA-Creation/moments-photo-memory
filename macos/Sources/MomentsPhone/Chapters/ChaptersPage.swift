@@ -31,6 +31,8 @@ struct ChaptersPage: View {
     @State private var renamingTarget: ChapterRenameTarget?
     @State private var chapterToUnshare: ChapterCard?
     @State private var aliasTarget: PhoneChapterAliasTarget?
+    @State private var chapterToShare: ChapterCard?
+    @Environment(\.peopleSharing) private var peopleSharing
 
     private var trimmedSearchText: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -109,6 +111,9 @@ struct ChaptersPage: View {
         }
         .chapterUnshareConfirmationDialog(chapter: $chapterToUnshare) { card in
             status.setTrip(card.id, shared: false)
+        }
+        .sheet(item: $chapterToShare) { (card: ChapterCard) in
+            if let peopleSharing { ShareWithSheet(card: card, sharing: peopleSharing) }
         }
         .sheet(item: $aliasTarget) { (target: PhoneChapterAliasTarget) in
             PhoneChapterAliasSheet(
@@ -295,7 +300,15 @@ struct ChaptersPage: View {
                                         }
                                     }
                                     // A chapter received from the partner never offers sharing (PS-6 menu policy).
-                                    if menuPolicy.showsRename && (status.isShareOwner || status.canStartSharing) && PhoneShareChapterOwnership.isOwnChapter(card, shelf: shelf, actions: actions) {
+                                    if PeopleSharingText.showsPeople(peopleSharing) {
+                                        if menuPolicy.showsRename && PhoneShareChapterOwnership.isOwnChapter(card, shelf: shelf, actions: actions) {
+                                            Divider()
+                                            Button { chapterToShare = card } label: {
+                                                Label(String(localized: "Share this chapter", table: "Settings"), systemImage: "person.badge.plus")
+                                            }
+                                            .accessibilityIdentifier("chapters.card.menu.sharePeople")
+                                        }
+                                    } else if menuPolicy.showsRename && (status.isShareOwner || status.canStartSharing) && PhoneShareChapterOwnership.isOwnChapter(card, shelf: shelf, actions: actions) {
                                         Divider()
                                         if status.isShareOwner && status.sharedTripIDs.contains(card.id) {
                                             Button(role: .destructive) {

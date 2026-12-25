@@ -48,6 +48,9 @@ final class PhoneSession {
 
     typealias AcceptShare = @MainActor (ShareInvitation, SharingController) async -> AcceptOutcome
 
+    /// The people shared with, for the pages with one row for each. Nil until
+    /// sharing can say (PR 3a); a demo state sets a made-up one.
+    var peopleSharing: (any PeopleSharing)?
     private var library: PhoneLibrary?
     private var defaults: UserDefaults = .standard
     var shareInbox: ShareExtensionInbox?
@@ -1283,6 +1286,7 @@ final class PhoneSession {
                 }
             )
         }
+        session.peopleSharing = SharePeopleDemo.requested(in: arguments, chapterIDs: demo?.chapterIDs ?? [])
         if let sharingDemoMode {
             Self.configureSharingDemo(mode: sharingDemoMode, session: session, chapterIDs: demo?.chapterIDs ?? [])
         }
