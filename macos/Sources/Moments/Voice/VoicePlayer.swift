@@ -59,6 +59,7 @@ final class AVFoundationVoicePlaybackBackend: NSObject, VoicePlaybackBackend, AV
         var activatedSession = false
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
+        AudioSessionOrder.shared.waitForEarlier()
         try session.setCategory(.playback, mode: .spokenAudio, options: []); try session.setActive(true); activatedSession = true
         #endif
         do {
@@ -77,7 +78,12 @@ final class AVFoundationVoicePlaybackBackend: NSObject, VoicePlaybackBackend, AV
     }
 
     func pause() { player?.pause() }
-    func resume() -> Bool { player?.play() ?? false }
+    func resume() -> Bool {
+        #if os(iOS)
+        AudioSessionOrder.shared.waitForEarlier()
+        #endif
+        return player?.play() ?? false
+    }
     func seek(to time: TimeInterval) { player?.currentTime = max(0, time) }
     func setRate(_ rate: Float) { player?.rate = rate }
     func currentTime() -> TimeInterval { player?.currentTime ?? 0 }

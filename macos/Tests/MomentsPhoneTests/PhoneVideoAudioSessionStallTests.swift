@@ -93,6 +93,16 @@ final class PhoneVideoAudioSessionStallTests: XCTestCase {
         controller.stop()
     }
 
+    func testAResumedVoiceMemoryIsNotCutOffByAVideosLateOff() {
+        let backend = SlowAudioSessionBackend()
+        let session = PhoneMediaAudioSessionController(backend: backend)
+        session.activateForPlayback(isMuted: false)
+        session.deactivateIfNeeded()
+
+        _ = AVFoundationVoicePlaybackBackend().resume()
+        XCTAssertEqual(backend.switches, [true, false], "The voice went on before the video's session was off")
+    }
+
     private func wait(_ done: () -> Bool) async {
         let deadline = ContinuousClock.now + .seconds(15)
         while !done(), ContinuousClock.now < deadline {
