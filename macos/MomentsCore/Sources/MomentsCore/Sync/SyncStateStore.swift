@@ -392,8 +392,9 @@ public final class SyncStateStore {
         if mark?.forgotten == true { return }
         let items = try fileManager.contentsOfDirectory(atPath: folder.path).filter {
             // No cursor: what a restore must not let go of.
-            $0 != restoredFileName && $0 != keptWordsFileName && (mark?.rebuildingEmptyLibrary == false || progressFiles.contains($0))
+            $0 != restoredFileName && $0 != keptWordsFileName && $0 != theirCopiesFileName && (mark?.rebuildingEmptyLibrary == false || progressFiles.contains($0))
         }.sorted()
+        try keepHeldWords(in: folder)
         let engineStates = items.filter { $0.hasPrefix("engine-") }
         for item in engineStates + items.filter({ !$0.hasPrefix("engine-") }) {
             try fileManager.removeItem(at: folder.appendingPathComponent(item))
@@ -402,6 +403,20 @@ public final class SyncStateStore {
             restoredAt: mark?.restoredAt ?? Date(), forgotten: true,
             rebuildingEmptyLibrary: mark == nil || mark?.rebuildingEmptyLibrary == true
         ), in: folder)
+    }
+
+    /// The restored library can hold the words that are kept back
+    /// (``TheirCopy/holdsWords``). What else is remembered of the zone comes
+    /// again as it is read.
+    private static func keepHeldWords(in folder: URL) throws {
+        let url = folder.appendingPathComponent(theirCopiesFileName)
+        guard let data = try? Data(contentsOf: url), let copies = try? decoder.decode([SyncRecordKey: TheirCopy].self, from: data) else { return }
+        let held = copies.filter { $0.value.holdsWords }.mapValues { (copy: TheirCopy) -> TheirCopy in
+            var copy = copy
+            copy.isLanding = false
+            return copy
+        }
+        if held != copies { try encoder.encode(held).write(to: url, options: .atomic) }
     }
 
     private static func writeMark(_ mark: RestoreMark, in folder: URL) throws {
@@ -708,9 +723,16 @@ public final class SyncStateStore {
         var changeTag: String?
         /// The zone does not have it any more.
         var isGone = false
-        /// When the photo here became theirs, while nothing showed that this
-        /// person had shared their own copy: words from before stay here.
+        /// When it became the photo here.
         var takenAt: Date?
+        /// Whether this person had shared their own copy.
+        var wasShared = false
+        /// The library may have it already, the zone's version is not saved.
+        var isLanding = false
+
+        /// Nothing shows that this person had shared their own: what they
+        /// wrote on it before stays here.
+        var holdsWords: Bool { takenAt != nil && !wasShared }
     }
 
     func loadTheirCopies() -> [SyncRecordKey: TheirCopy] { load([SyncRecordKey: TheirCopy].self, from: Self.theirCopiesFileName) ?? [:] }

@@ -69,6 +69,17 @@ final class ReshareOwnWordsTests: XCTestCase {
             try open(sharedToken: fromStart ? 0 : sharedLink.token, ownToken: ownLink.token)
         }
 
+        /// The app ends at once: the library is saved, or still the `earlier`
+        /// one, and nothing of the shared zone's progress since its last save.
+        func crash(sharedToken: Int, earlier: [SyncRecord]? = nil) throws {
+            if let earlier {
+                Array(local.records.keys).forEach(local.remove)
+                earlier.forEach(local.write)
+            }
+            try own.flush(force: true)
+            try open(sharedToken: sharedToken, ownToken: ownLink.token)
+        }
+
         func fetchShared() { sharedLink.fetch(); shared.settleDroppedAfterFetch { (_: SyncRecord) -> Bool in false } }
         func fetchOwn() { ownLink.fetch(); own.settleDroppedAfterFetch { (_: SyncRecord) -> Bool in false } }
 
@@ -287,6 +298,88 @@ final class ReshareOwnWordsTests: XCTestCase {
                 XCTAssertEqual(partner.text("mine"), deleted ? nil : "my words", "\(order) \(deleted)")
             }
         }
+    }
+
+    /// Words written later on what is by then an ordinary shared photo say
+    /// nothing about the private ones; nor does the photo coming back.
+    func testPrivateWordsStayWhateverIsWrittenLater() throws {
+        for order in Order.all {
+            let (mine, partner) = try sameFile(order)
+            mine[1].local.write(F.memory("late", media: "f", text: "late words", at: 20))
+            mine[0].trash("f")
+            mine[0].purge("f")
+            settle([mine[0]], ownFirst: order.ownFirst)
+            settle([mine[1], partner], ownFirst: order.ownFirst)
+            XCTAssertTrue(mine[1].hasTheirPhoto, "\(order)")
+            let later = Date().timeIntervalSince(F.at(0)) + 60
+            var new = F.memory("new", media: "f", text: "new words", at: later)
+            new["createdAt"] = .date(F.at(later))
+            mine[1].local.write(new)
+            settle(mine + [partner], ownFirst: order.ownFirst)
+            XCTAssertEqual(partner.text("new"), "new words", "\(order)")
+            XCTAssertNil(partner.text("late"), "\(order)")
+            try mine[1].reopen()
+            // Taken back, and shared again. Only this device knows what it
+            // holds back: words that reached the first one through the own
+            // zone meanwhile would go out from there (rare, a known limit).
+            partner.trash("f")
+            partner.purge("f")
+            settle([mine[1], partner], ownFirst: order.ownFirst)
+            partner.local.write(F.media("f", trip: "t0"))
+            settle([mine[1], partner], ownFirst: order.ownFirst)
+            XCTAssertNil(partner.text("late"), "\(order)")
+            XCTAssertEqual(mine[1].text("late"), "late words", "\(order)")
+        }
+    }
+
+    func testTheAppEndingWhileThePhotoBecomesTheirsChangesNothing() throws {
+        for order in Order.all {
+            for deleted in [false, true] {
+                for librarySaved in [false, true] {
+                    let name = "\(order), deleted \(deleted), library saved \(librarySaved)"
+                    let (mine, partner) = try sameFile(order)
+                    mine[1].local.write(F.memory("late", media: "f", text: "late words", at: 20))
+                    if deleted {
+                        mine[0].trash("f")
+                        mine[0].purge("f")
+                        settle([mine[0]], ownFirst: order.ownFirst)
+                    } else {
+                        share(mine[0], order)
+                    }
+                    mine[1].fetchOwn()
+                    try mine[1].reopen()
+                    let token = mine[1].sharedLink.token, earlier = Array(mine[1].local.records.values)
+                    mine[1].shared.takeOverTheirCopies()
+                    XCTAssertTrue(mine[1].hasTheirPhoto, name)
+                    try mine[1].crash(sharedToken: token, earlier: librarySaved ? nil : earlier)
+                    settle([mine[1]] + mine + [partner], ownFirst: order.ownFirst)
+                    XCTAssertTrue(mine[1].hasTheirPhoto, name)
+                    XCTAssertTrue(mine[1].shared.isInZone(SyncRecordKey(.mediaItem, "f")), name)
+                    XCTAssertEqual(mine[1].text("late"), "late words", name)
+                    XCTAssertEqual(partner.text("late"), deleted ? nil : "late words", name)
+                    XCTAssertEqual(mine[1].text("mine"), deleted ? nil : "my words", name)
+                }
+            }
+        }
+    }
+
+    func testARestoreKeepsWhatHoldsPrivateWordsBack() throws {
+        let root = F.temporaryFolder(), account = root.appendingPathComponent("account-one", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: account, withIntermediateDirectories: true)
+        try SyncStateStore(folder: account).saveSettings(.init(scope: .selectedTrips(["t0"]), role: .owner))
+        let engine = SyncStateStore.engineFolder(accountFolder: account, role: .owner)
+        func copy(_ id: String, takenAt: Date?, wasShared: Bool = false) -> (SyncRecordKey, SyncStateStore.TheirCopy) {
+            let record = F.media(id, trip: "t0")
+            return (record.key, .init(record: record, recordName: id, takenAt: takenAt, wasShared: wasShared, isLanding: takenAt != nil))
+        }
+        let copies = [copy("waits", takenAt: nil), copy("shared", takenAt: F.at(1), wasShared: true), copy("held", takenAt: F.at(1))]
+        try SyncStateStore(folder: engine).saveTheirCopies(Dictionary(uniqueKeysWithValues: copies))
+        try SyncStateStore.forgetProgressAfterRestore(root: root, restoredAt: F.at(9))
+        let left = try SyncStateStore(folder: engine).loadTheirCopies()
+        XCTAssertEqual(left.keys.map(\.id), ["held"])
+        XCTAssertEqual(left.values.map(\.isLanding), [false])
+        XCTAssertEqual(left.values.map(\.holdsWords), [true])
     }
 
     /// The other way round: taken out of the share here, and the other person
