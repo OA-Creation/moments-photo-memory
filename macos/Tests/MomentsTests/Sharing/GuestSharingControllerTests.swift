@@ -343,59 +343,6 @@ final class GuestSharingControllerTests: XCTestCase {
         }
     }
 
-    /// Sync now ends only when a picture it had made for a guest is sent too.
-    func testSyncNowWaitsForAGuestsPicture() async throws {
-        let (controller, engine) = try makeController(ownerSettings, isPhone: true)
-        controller.testOnRebuildEngines = { _ in }
-        let link = try await controller.peopleSharing.makeLink(tripIDs: ["oslo"])
-        guard case .guest(let id) = link.person else { return XCTFail("A zone of their own") }
-        let accepted = InvitationLinkPlan.Participant(id: "place", isOwner: false, hasAccepted: true, isWaiting: false, hasOneTimeLink: true)
-        cloud.zones[id] = GuestShare(participants: [accepted], joinedAccountIDs: ["_synthetic-guest"])
-        var ledger = try XCTUnwrap(CrossDeviceSyncKeys.loadGuestLedger(id: id, from: container))
-        ledger.join(accountID: "_synthetic-guest", at: t0)
-        try StoredGuestLedgers(container: container).save(ledger, id: id)
-        await engine.refreshGuestSlots()
-
-        let guestZone = LiveGuestZoneCloud.zoneID(id)
-        let zones: [CKRecordZone.ID] = [SyncStateStore.defaultZoneName, SyncStateStore.ownZoneName].map { (name: String) -> CKRecordZone.ID in
-            CKRecordZone.ID(zoneName: name, ownerName: CKCurrentUserDefaultName)
-        }
-        let fake = FakeCloudSyncBackend(initialZones: zones + [guestZone])
-        await engine.testAttachFakeSyncBackend(fake)
-        let clock = OSAllocatedUnfairLock(initialState: Date.now)
-        await engine.testConfigureDirectRead(now: {
-            clock.withLock { (now: inout Date) -> Date in
-                now = now.addingTimeInterval(20)
-                return now
-            }
-        }, handler: nil)
-        await engine.setOwnPreviewFetch { (_: String) async -> Data? in
-            try? await Task.sleep(for: .milliseconds(200))
-            return Data("synthetic".utf8)
-        }
-        await engine.start()
-        for _ in 0..<6 { await controller.labSyncNow(pressingSyncNow: false) }
-
-        let trip = Trip(id: "oslo", name: "oslo", updatedAt: t0)
-        container.mainContext.insert(trip)
-        let photo = MediaItem(id: "photo-oslo", captureDate: t0, width: 100, height: 100, trip: trip, updatedAt: t0)
-        photo.ownerAccountID = MomentsAccount.localID
-        container.mainContext.insert(photo)
-        try container.mainContext.save()
-        controller.notePhoneSave(saved: [SyncRecordKey(.trip, "oslo"), SyncRecordKey(.mediaItem, "photo-oslo")], deleted: [])
-        let sent = SyncRecordName.make(type: .mediaItem, id: "photo-oslo")
-        let picture = SyncRecordName.make(type: .previewAsset, id: SharedPreview.recordID(mediaID: "photo-oslo"))
-        var held = Set<String>()
-        for _ in 0..<4 where !held.contains(sent) {
-            await controller.labSyncNow(pressingSyncNow: false)
-            held = Set(fake.records(in: guestZone).map(\.recordID.recordName))
-        }
-        XCTAssertTrue(held.contains(sent))
-        XCTAssertTrue(held.contains(picture), "In the same Sync now")
-        await controller.testWaitForPendingSync()
-        await engine.stop()
-    }
-
     // MARK: Joining
 
     private var account: URL { folder.appending(path: "account") }

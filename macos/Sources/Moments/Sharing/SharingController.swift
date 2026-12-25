@@ -4869,7 +4869,8 @@ final class SharingController {
     /// Reconciles and syncs at once, and waits until it is done. A save
     /// meanwhile replaces the pass with a later one: that one is waited for
     /// too, then the sync it started. `readZone` as in
-    /// ``scheduleSync(after:readZone:)``.
+    /// ``scheduleSync(after:readZone:)``. Guests' pictures are not waited for:
+    /// making them can take long, and a pass of their own sends them.
     private func syncAndWait(readZone: Bool = false) async {
         scheduleSync(after: 0, readZone: readZone)
         var waited: Task<Void, Never>?
@@ -4885,10 +4886,6 @@ final class SharingController {
             if let priv = privateEngine, await priv.waitForSharedPreviewStream() {
                 _ = await priv.syncNow(readZone: false)
             }
-        }
-        for engine in [sharedEngine, privateEngine].compactMap({ $0 }) {
-            let waited: Bool = await engine.waitForGuestPictures()
-            if waited { _ = await engine.syncNow(readZone: false) }
         }
     }
 

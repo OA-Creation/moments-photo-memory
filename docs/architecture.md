@@ -435,7 +435,7 @@ Change one only with the owner's answer.
   The iPhone of a guest cannot do that for the photos they added: those stay until one of their Macs syncs.
   `moments-shared` works as above; on the iPhone it does not know guests yet (`GuestSharingFlag.unfinished`), so the flag stays off.
   `SharingController` registers these zones as on a Mac, but always `phonePushOnly`: a Mac's slot would take what is missing on the phone for deleted.
-  When chapters are added on the phone, it asks once for the previews it lacks (`fillGuestZones`), never for originals; a photo without one stays out until its preview is here and the zone is passed over again.
+  Its pictures for these zones are made as on a Mac: after a pass, from the original in the phone's photo library or else from the own zone, into `MadePictures`, never into the common previews (`settlePhoneZones`). The photo goes first, its picture in a later pass; one that failed is tried again after ten minutes, with the next pass.
   The phone makes this person's own zone only after iCloud itself answered that there is none; the iPhone of someone invited does so only once they share with others themselves.
 
 ## High-risk files

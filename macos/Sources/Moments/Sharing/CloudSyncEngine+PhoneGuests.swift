@@ -37,7 +37,8 @@ extension CloudSyncEngine {
     func settlePhoneZones() {
         guard !forgotten, slots.contains(where: \.settlesAsWhole) else { return }
         // Not by a stopped engine: another one may use the zone's folder by then.
-        defer { if hasActiveEngineForLiveDirectRead { makeGuestPictures() } }
+        let makesPictures = hasActiveEngineForLiveDirectRead
+        defer { if makesPictures { makeGuestPictures() } }
         guard slots.contains(where: { $0.settlesAsWhole && $0.owesPhonePass }) else { return }
         for slot in slots { noteReceivedTrips(slot) }
         let ready: [ZoneSlot] = slots.filter { (slot: ZoneSlot) -> Bool in
@@ -53,7 +54,9 @@ extension CloudSyncEngine {
             for slot in ready {
                 try slot.coordinator.flush()
                 slot.troubles.savedHere(applied: false)
-                slot.owesPhonePass = false
+                // Started again, a stopped engine chooses the pictures then.
+                slot.owesPhonePass = !makesPictures
+                guard makesPictures else { continue }
                 settleGuestPictures(in: slot, records: records)
                 if let guest = slot.guest { chooseGuestPictures(for: slot, guest, photos: photosGoing(to: slot)) }
             }
