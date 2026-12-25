@@ -335,11 +335,11 @@ final class GuestSharingManager: PeopleSharing {
             if isGone == nil, triedAgain.insert(person).inserted { restarts = true }
         }
         if lookedAt.map({ $0.timeIntervalSinceNow < -600 }) ?? true {
-            let ownZoneWasRead: Bool? = controller.ownZoneWasRead
+            let knowsOwnZone: Bool = controller.knowsOwnZone
             do {
-                try await invitations.findZones(ownZoneWasRead: ownZoneWasRead ?? false)
+                try await invitations.findZones(ownZoneWasRead: knowsOwnZone)
                 // Until the own zone was read, only one side could be looked at.
-                if ownZoneWasRead != false { lookedAt = .now }
+                if knowsOwnZone { lookedAt = .now }
             } catch {
                 MomentsLog.error(.sharing, "guest-zones-not-found", error: error)
             }

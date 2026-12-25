@@ -432,6 +432,8 @@ Change one only with the owner's answer.
   The phone does not put back what it saw leave; stopping and sharing once more does. A phone that never saw it there (a new one, or one whose sync state was reset) goes by the ledger it has.
   The iPhone of a guest cannot do that for the photos they added: those stay until one of their Macs syncs.
   `moments-shared` works as above; on the iPhone it does not know guests yet (`GuestSharingFlag.unfinished`), so the flag stays off.
+  `SharingController` registers these zones as on a Mac, but always `phonePushOnly`: a Mac's slot would take what is missing on the phone for deleted.
+  When chapters are added on the phone, it asks once for the previews it lacks (`fillGuestZones`), never for originals; a photo without one stays out until its preview is here and the zone is passed over again.
   The phone makes this person's own zone only after iCloud itself answered that there is none; the iPhone of someone invited does so only once they share with others themselves.
 
 ## High-risk files

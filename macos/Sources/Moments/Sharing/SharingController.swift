@@ -458,6 +458,14 @@ final class SharingController {
     /// (`PhoneActions`) since the last phone sync pass.
     private var pendingPhoneSaved = Set<SyncRecordKey>()
     private var pendingPhoneDeleted = Set<SyncRecordKey>()
+    /// The iPhone's own guest zones that wait for missing previews, and the
+    /// chapters each was asked about since launch.
+    private struct GuestFills {
+        var waiting = Set<String>()
+        var asked: [String: Set<String>] = [:]
+        var task: Task<Void, Never>?
+    }
+    @ObservationIgnored private var guestFills = GuestFills()
     private var pendingPhoneShareTrips = Set<String>()
     // Published only after the owner ledger commits. Each engine captures
     // the lock for its account and share, never one from a later session.
@@ -1468,6 +1476,8 @@ final class SharingController {
         await OnDemandCloudMediaStore.shared.configure()
         await VoiceAudioStore.shared.configure()
         guestSharing.forgetZones()
+        guestFills.waiting = []
+        guestFills.asked = [:]
         sharedTripIDs = []
         syncedSharedTripIDs = []
         preselectedTripIDs = []
@@ -3203,10 +3213,9 @@ final class SharingController {
 
     /// Nil while there is nobody beyond `moments-shared`: nothing changes then.
     /// Once there was somebody it is never nil again, also with the flag off:
-    /// what they made may still be in the library. The iPhone has no writer
-    /// for these zones yet.
+    /// what they made may still be in the library.
     private func currentGuestPlan() -> GuestPlan? {
-        guard !phonePushOnly, let account = guestAccount(), let modelContainer else { return nil }
+        guard let account = guestAccount(), let modelContainer else { return nil }
         // Whose guest this person is can't be read now: `moments-shared`
         // waits for a zone that never answers, until it can.
         let unknown = CKRecordZone.ID(zoneName: GuestZone.zonePrefix + "unknown", ownerName: "unknown")
@@ -3277,14 +3286,17 @@ final class SharingController {
         }
     }
 
-    /// The zones this person is a guest in, for the shared database.
+    /// The zones this person is a guest in, for the shared database. On the
+    /// iPhone with its own writer: as a Mac's, a zone would take what is
+    /// missing there for deleted.
     private func hostRegistrations(folder: URL) -> [CloudSyncEngine.ZoneRegistration] {
-        guard !phonePushOnly, let index = try? GuestZoneIndex.load(accountFolder: folder) else { return [] }
+        guard let index = try? GuestZoneIndex.load(accountFolder: folder) else { return [] }
         return index.hosts.filter { $0.value.endedAt == nil }.sorted { $0.key < $1.key }
             .compactMap { (id: String, host: GuestZoneIndex.Host) -> CloudSyncEngine.ZoneRegistration? in
                 usable(CloudSyncEngine.ZoneRegistration(
                     kind: .guest(id: id), zoneID: Self.hostZoneID(id, host),
-                    stateFolder: GuestZone.engineFolder(accountFolder: folder, id: id, owned: false)
+                    stateFolder: GuestZone.engineFolder(accountFolder: folder, id: id, owned: false),
+                    phonePushOnly: phonePushOnly
                 ))
             }
     }
@@ -3298,8 +3310,11 @@ final class SharingController {
         return registration
     }
 
-    /// Nil on the iPhone, which does not list what it finds there yet.
-    var ownZoneWasRead: Bool? { phonePushOnly ? nil : guestBoard?.ownZoneAnswer == .readToItsEnd }
+    var ownZoneWasRead: Bool { guestBoard?.ownZoneAnswer == .readToItsEnd }
+
+    /// It was read, or iCloud said that there is none: either way every
+    /// ledger that reached iCloud is here.
+    var knowsOwnZone: Bool { guestBoard.map { (board: GuestBoard) -> Bool in board.ownZoneAnswer != .notRead } ?? false }
 
     var mayHaveMorePeople: Bool { effectiveGuestSharingEnabled || currentGuestPlan() != nil }
 
@@ -3323,7 +3338,7 @@ final class SharingController {
             owedGuestMatch = (true, restarting || owedGuestMatch.restarts)
             return
         }
-        guard !phonePushOnly, ownZoneKey != nil, let folder = settingsStore?.folder else { return }
+        guard ownZoneKey != nil, let folder = settingsStore?.folder else { return }
         if restarting || currentGuestPlan() != guestPlan {
             // Held until the engines are there; the other steps wait for it.
             accountCheckQueue.pause()
@@ -3401,14 +3416,15 @@ final class SharingController {
     private func guestRegistration(_ id: String, folder: URL) -> CloudSyncEngine.ZoneRegistration {
         CloudSyncEngine.ZoneRegistration(
             kind: .guest(id: id), zoneID: LiveGuestZoneCloud.zoneID(id),
-            stateFolder: GuestZone.engineFolder(accountFolder: folder, id: id, owned: true), isOwner: true
+            stateFolder: GuestZone.engineFolder(accountFolder: folder, id: id, owned: true),
+            phonePushOnly: phonePushOnly, isOwner: true
         )
     }
 
     /// This person's own guest zones that are there to sync, also while the
-    /// flag is off. The iPhone has no writer for them yet.
+    /// flag is off.
     private func guestRegistrations() -> [CloudSyncEngine.ZoneRegistration] {
-        guard !phonePushOnly, let account = guestAccount() else { return [] }
+        guard let account = guestAccount() else { return [] }
         do {
             let ids: [String] = try GuestInvitations.openZones(in: account).keys.filter { (id: String) -> Bool in
                 GuestZone.id(fromZoneName: GuestZone.zoneName(for: id)) != nil
@@ -3424,7 +3440,7 @@ final class SharingController {
 
     private func registerGuestZone(_ id: String) async {
         // Engines being built anew find the zone by its ledger.
-        guard !phonePushOnly, ownZoneKey != nil, let engine = privateEngine, let folder = settingsStore?.folder else { return }
+        guard ownZoneKey != nil, let engine = privateEngine, let folder = settingsStore?.folder else { return }
         do {
             try await engine.registerGuestSlot(guestRegistration(id, folder: folder))
         } catch {
@@ -3438,14 +3454,60 @@ final class SharingController {
         if phonePushOnly {
             let record: String = CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: GuestZone.decisionKey(for: id))
             notePhoneSave(saved: [SyncRecordKey(.peopleGroup, record)], deleted: [])
-            return
         }
         let engine = privateEngine
         Task { [weak self] in
             // What is shared is worked out from the new ledger first.
             await engine?.refreshGuestSlots()
+            self?.noteGuestTrips(id)
             self?.scheduleSync(after: 0)
         }
+    }
+
+    /// Chapters added for a person on this iPhone: their photos need previews
+    /// this iPhone may not have. Asked for once each time chapters are added.
+    private func noteGuestTrips(_ id: String) {
+        guard phonePushOnly, let modelContainer,
+              let ledger = CrossDeviceSyncKeys.loadGuestLedger(id: id, from: modelContainer) else { return }
+        let trips: Set<String> = ledger.closedAt == nil ? ledger.sharedTripIDs : []
+        if trips.isEmpty {
+            guestFills.waiting.remove(id)
+        } else if !trips.subtracting(guestFills.asked[id] ?? []).isEmpty {
+            guestFills.waiting.insert(id)
+        }
+        guestFills.asked[id] = trips
+    }
+
+    /// Beside the sync passes, which a save cancels and which must not wait
+    /// for it. A zone that is not registered yet, and everything while there
+    /// is no connection, waits for the end of a later pass.
+    private func fillGuestZones() {
+        guard guestFills.task == nil, !guestFills.waiting.isEmpty, NetworkStatus.shared.isOnline,
+              let engine = privateEngine, let transport = ownPreviewTransport else { return }
+        guestFills.task = Task { [weak self] in
+            await self?.fillGuestZones(of: engine, with: transport)
+            self?.guestFills.task = nil
+        }
+    }
+
+    private func fillGuestZones(of engine: CloudSyncEngine, with transport: OwnPreviewTransport) async {
+        let account: String? = accounts?.currentAccountID
+        let registered: Set<CKRecordZone.ID> = await engine.registeredZoneIDs
+        var wasAsked = false
+        for id in guestFills.waiting.sorted() where registered.contains(LiveGuestZoneCloud.zoneID(id)) {
+            guard privateEngine === engine else { return }
+            guestFills.waiting.remove(id)
+            await engine.phoneFillGuestZone(LiveGuestZoneCloud.zoneID(id)) { (mediaID: String) async -> URL? in
+                await transport.fetchPreview(mediaID: mediaID)
+            }
+            wasAsked = true
+            guard privateEngine === engine else {
+                // Made anew meanwhile: the new one is asked.
+                if account != nil, accounts?.currentAccountID == account { guestFills.waiting.insert(id) }
+                return
+            }
+        }
+        if wasAsked { scheduleSync(after: 0) }
     }
 
     private var hasCircleCloudTransport: Bool {
@@ -4981,7 +5043,10 @@ final class SharingController {
                 self.syncPassesEnded += 1
                 self.planUnfinishedWordsSync()
                 // Who joined, what another device did, and tries that failed.
-                Task { [weak self] in await self?.guestSharing.settle() }
+                Task { [weak self] in
+                    await self?.guestSharing.settle()
+                    self?.fillGuestZones()
+                }
                 if ranAny { WidgetSnapshotCoordinator.shared.requestRefresh() }
                 #if os(macOS)
                 ThumbnailCache.shared.retryMissingSyncedPreviews()
@@ -5337,6 +5402,8 @@ extension SharingController {
         await OnDemandCloudMediaStore.shared.configure()
         await VoiceAudioStore.shared.configure()
         guestSharing.forgetZones()
+        guestFills.waiting = []
+        guestFills.asked = [:]
         sharedTripIDs = []
         syncedSharedTripIDs = []
         preselectedTripIDs = []
@@ -5583,6 +5650,14 @@ extension SharingController {
     func testSettleGuests() async { await guestSharing.settle() }
     func testGuestRegistrations(folder: URL) -> (own: [CKRecordZone.ID], hosts: [CKRecordZone.ID]) {
         (guestRegistrations().map(\.zoneID), hostRegistrations(folder: folder).map(\.zoneID))
+    }
+    func testGuestRegistrationsForThePhone(folder: URL) -> [Bool] {
+        (guestRegistrations() + hostRegistrations(folder: folder)).map(\.phonePushOnly)
+    }
+    var testGuestFillsWaiting: Set<String> { guestFills.waiting }
+    func testWaitForGuestFills() async {
+        fillGuestZones()
+        await guestFills.task?.value
     }
     func testEndPass() { sync.lastSync = Date() }
     func testWirePartnerSharedHandlers() async {

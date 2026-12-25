@@ -341,4 +341,66 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
         XCTAssertTrue(names(fake, guestZone).contains(name(.mediaItem, "photo")))
         await engine.stop()
     }
+
+    /// An owner's iPhone with nothing to send makes no own zone, but the board
+    /// hears that there is none, and only from iCloud itself.
+    func testTheBoardHearsThatThereIsNoOwnZone() async throws {
+        container = try MomentsPersistence.makeContainer(inMemory: true)
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone])
+        let engine = try await start(fake)
+        let board = GuestBoard()
+        await engine.setGuestBoard(board)
+        await answer(engine, with: .networkFailure)
+        await passes(engine, 2, every: 4_000)
+        XCTAssertEqual(board.ownZoneAnswer, .notRead)
+        await answer(engine, with: nil)
+        await passes(engine, 2, every: 4_000)
+        XCTAssertEqual(board.ownZoneAnswer, .doesNotExist)
+        XCTAssertEqual(fake.zoneSaveCount(for: ownZone), 0)
+        await engine.stop()
+    }
+
+    /// While the own zone can't be read, nothing goes to a guest or comes in.
+    func testAnUnreadOwnZoneKeepsTheGuestZoneShut() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [try guestsPhoto()])
+        try guestJoins()
+        let engine = try await start(fake)
+        await engine.setGuestBoard(GuestBoard())
+        try await engine.registerGuestSlot(registration)
+        await answer(engine, with: .networkFailure)
+        await passes(engine, 3, every: 4_000)
+        let guest = await engine.testGuest(guestZone)
+        XCTAssertEqual(guest?.isShut, true)
+        XCTAssertEqual(names(fake, guestZone), [name(.mediaItem, "guest-photo")])
+        XCTAssertNil(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "guest-photo" }, in: ModelContext(container)))
+        await engine.stop()
+    }
+
+    /// Leaving `moments-shared` clears what the phone knew of the guest zones
+    /// and takes everything received out of the library. No zone loses
+    /// anything by that, and what is still shared comes back.
+    func testWhatLeftTheLibraryStaysInTheGuestZone() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [try guestsPhoto()])
+        try guestJoins()
+        let first = try await start(fake)
+        try await first.registerGuestSlot(registration)
+        await passes(first, 8)
+        let before = names(fake, guestZone)
+        XCTAssertTrue(before.isSuperset(of: [name(.mediaItem, "guest-photo"), name(.mediaItem, "photo")]))
+        await first.stop()
+
+        try SyncStateStore(folder: registration.stateFolder).reset()
+        let context = ModelContext(container)
+        let received = try XCTUnwrap(SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "guest-photo" }, in: context))
+        context.delete(received)
+        try context.save()
+
+        let again = try await start(fake)
+        try await again.registerGuestSlot(registration)
+        // The save above reaches the phone's writers as deletions made here.
+        await passes(again, 8, deleted: [SyncRecordKey(.mediaItem, "guest-photo")])
+        XCTAssertEqual(names(fake, guestZone), before)
+        XCTAssertNotNil(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "guest-photo" }, in: ModelContext(container)))
+        await again.stop()
+    }
 }

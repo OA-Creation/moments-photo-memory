@@ -77,11 +77,11 @@ extension CloudSyncEngine {
         board.noteShare(waits: sharedSlotWaits || slots.contains { $0.hasSharedChanges || $0.guestIsBehind })
     }
 
-    /// The iPhone of someone who is a guest elsewhere may never have had an own
-    /// zone, so it asks whether there is one, also on a first launch, and goes
-    /// on without it if not.
+    /// The iPhone of someone who shares with more people, or is a guest
+    /// elsewhere, may never have had an own zone, so it asks whether there is
+    /// one, also on a first launch, and goes on without it if not.
     func mayLackOwnZone(_ slot: ZoneSlot) -> Bool {
-        ownZoneRead.board != nil && slot.kind == .own && slot.phonePushOnly
+        (ownZoneRead.board != nil || guestBoard != nil) && slot.kind == .own && slot.phonePushOnly
     }
 
     /// iCloud answered that the zone does not exist. While this iPhone still
