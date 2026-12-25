@@ -160,7 +160,7 @@ final class PhoneGuestZoneModelTests: XCTestCase {
                 me.records.values.filter { $0.type == type && isWanted($0) }.sorted { $0.key < $1.key }.randomElement(using: &random)
             }
             func isMine(_ record: SyncRecord) -> Bool { record.string("ownerAccountID") == nil || record.string("ownerAccountID") == SyncAccountMap.localAlias }
-            switch Int.random(in: 0..<13, using: &random) {
+            switch Int.random(in: 0..<16, using: &random) {
             case 0, 1:
                 if let photo = some(.mediaItem) { write(F.memory(id, media: photo.id, text: "words of \(name)", at: clock)) }
             case 2, 3:
@@ -210,6 +210,18 @@ final class PhoneGuestZoneModelTests: XCTestCase {
             case 10:
                 // Two people have the same file.
                 if !isOwners, who > 0, let trip = some(.trip), me.record(for: SyncRecordKey(.mediaItem, "p10")) == nil { write(F.media("p10", trip: trip.id)) }
+            case 11:
+                // Made private, or put back into any chapter.
+                if isOwners, var photo = me.record(for: SyncRecordKey(.mediaItem, "p\(who)1")) {
+                    photo.setReference("tripID", ["private", "trip0", "trip1", "trip2"].randomElement(using: &random))
+                    write(photo)
+                }
+            case 12:
+                // Into Recently Deleted, or out of it.
+                if isOwners, var photo = me.record(for: SyncRecordKey(.mediaItem, "p\(who)1")) {
+                    photo.fields["deletedAt"] = photo.fields["deletedAt"] == nil ? .date(now) : nil
+                    write(photo)
+                }
             default:
                 zones[who].isReachable.toggle()
             }
@@ -234,7 +246,9 @@ final class PhoneGuestZoneModelTests: XCTestCase {
         for (index, ledger) in ledgers.all.enumerated() {
             let guest = others[index + 1].library, server = servers[index]
             XCTAssertEqual(Set(server.records(of: .trip).map(\.id)), ledger.sharedTripIDs, "seed \(seed)")
-            let photos: [SyncRecord] = library.records.values.filter { $0.type == .mediaItem && isOwn($0) && ledger.sharedTripIDs.contains($0.string("tripID") ?? "") }
+            let photos: [SyncRecord] = library.records.values.filter {
+                $0.type == .mediaItem && isOwn($0) && $0.fields["deletedAt"] == nil && ledger.sharedTripIDs.contains($0.string("tripID") ?? "")
+            }
             for photo in photos where guest.record(for: photo.key).map(isOwn) != true {
                 XCTAssertEqual(guest.record(for: photo.key)?.string("tripID"), photo.string("tripID"), "seed \(seed): \(photo.key)")
                 for word in library.records.values where word.type == .memory && word.string("mediaID") == photo.id
@@ -242,6 +256,20 @@ final class PhoneGuestZoneModelTests: XCTestCase {
                     XCTAssertEqual(guest.record(for: word.key)?.string("text"), word.string("text"), "seed \(seed): \(word.key)")
                     outcome.arrived += 1
                 }
+            }
+            // Made private, a photo is gone with all the owner put on it.
+            for row in server.records(of: .mediaItem) {
+                guard let mine = library.record(for: row.key), isOwn(mine), row.string("ownerAccountID") == Self.owner else { continue }
+                XCTAssertTrue(ledger.sharedTripIDs.contains(mine.string("tripID") ?? ""), "seed \(seed): \(row.key) is private")
+                XCTAssertEqual(row.fields["deletedAt"], mine.fields["deletedAt"], "seed \(seed): \(row.key)")
+            }
+            // Not where the guest has the same file: their photo stays, and
+            // so do the owner's words on it.
+            let theirs: Set<String> = Set(server.records(of: .mediaItem).filter { $0.string("ownerAccountID") == Self.guests[index] }.map(\.id))
+            for word in server.records(of: .memory) where word.string("authorAccountID") == Self.owner {
+                guard let photo = library.record(for: SyncRecordKey(.mediaItem, word.string("mediaID") ?? "")),
+                      isOwn(photo), !theirs.contains(photo.id) else { continue }
+                XCTAssertTrue(ledger.sharedTripIDs.contains(photo.string("tripID") ?? ""), "seed \(seed): \(word.key) is private")
             }
             // What a guest wrote on the owner's photo came here.
             for word in server.records(of: .memory) + server.records(of: .comment) where library.record(for: word.key) != nil {

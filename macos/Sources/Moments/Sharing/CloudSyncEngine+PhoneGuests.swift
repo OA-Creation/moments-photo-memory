@@ -4,14 +4,11 @@ import Foundation
 import MomentsCore
 
 /// The iPhone never reconciles. Beside its person's own edits it passes over
-/// a whole zone only where a guest is concerned: over each guest zone, and
-/// over `moments-shared` once this person shares with others too.
+/// a whole zone only where that is a guest zone.
 extension CloudSyncEngine.ZoneSlot {
     /// Passed over as a whole (``CloudSyncEngine/settlePhoneZones()``), not
     /// by the phone's catch-up after a fetch. Never without a guest.
-    var settlesAsWhole: Bool {
-        phoneWriter != nil && (guest != nil || partnerView.map { $0.guests != .none } == true)
-    }
+    var settlesAsWhole: Bool { phoneWriter != nil && guest != nil }
 
     /// What the zone holds has to be compared anew before anything else goes.
     var owesPhonePass: Bool {
@@ -61,11 +58,14 @@ extension CloudSyncEngine {
     }
 
     private func mayPassOver(_ slot: ZoneSlot) -> Bool {
-        guard slot.coordinator.zoneIsComplete, !slot.didEndShare else { return false }
-        guard let guest = slot.guest else {
-            return !slot.waitsForGuests && !isOwnerSharedSlotAwaitingInitialFetch(slot)
-        }
+        guard let guest = slot.guest, slot.coordinator.zoneIsComplete, !slot.didEndShare else { return false }
         return !slot.isShut && !slot.owesRead && guest.knowsOthersTrips && !mayMissLedger && hasReadableLedger(guest)
+    }
+
+    /// A photo moved, deleted or put back on another device comes through the
+    /// own zone; what others see of it follows with the next whole pass.
+    func noteOwnZoneChanged() {
+        for slot in slots where slot.settlesAsWhole { slot.owesPhonePass = true }
     }
 
     /// The iPhone's own zone leaves out chapters of people this person is a

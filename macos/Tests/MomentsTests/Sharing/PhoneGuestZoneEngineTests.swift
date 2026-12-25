@@ -6,7 +6,7 @@ import XCTest
 @testable import Moments
 
 /// The iPhone's engine with the zone of one more person: what it sends and
-/// takes out, that nobody sees what another person made, that today's partner
+/// takes out, that a guest sees nothing of the partner, that today's partner
 /// notices nothing, and when it makes this person's own zone.
 /// The random runs with several people are in the package's tests.
 @MainActor
@@ -137,8 +137,9 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
             type: .peopleGroup, wireID: CrossDeviceSyncKeys.syncedDecisionRecordID(forKey: GuestZone.decisionKey(for: guestID)), key: ownKey)
     }
 
-    /// The phone reads, sends and keeps the two people apart.
-    func testNobodySeesWhatAnotherPersonMade() async throws {
+    /// The phone reads, sends and keeps the partner out of the guest's zone.
+    /// The other way round comes with `moments-shared` on the iPhone.
+    func testAGuestDoesNotSeeWhatThePartnerMade() async throws {
         let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone], initialRecords: [try guestsPhoto()])
         try addPhoto("partner-photo", chapter: "chapter", owner: "_synthetic-partner")
         container.mainContext.insert(Memory(
@@ -156,13 +157,8 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
         XCTAssertTrue(guest.isSuperset(of: [name(.trip, "chapter"), name(.mediaItem, "photo"), name(.memory, "words"), name(.memory, "on-guest")]))
         XCTAssertFalse(guest.contains(name(.mediaItem, "partner-photo")))
         XCTAssertFalse(guest.contains(name(.memory, "partner-words")))
-        let partner = names(fake, sharedZone)
-        XCTAssertTrue(partner.contains(name(.memory, "words")))
-        XCTAssertFalse(partner.contains(name(.mediaItem, "guest-photo")))
-        XCTAssertFalse(partner.contains(name(.memory, "on-guest")), "It would tell that somebody else is there")
-        for record in fake.records(in: guestZone) + fake.records(in: sharedZone) {
-            let other = record.recordID.zoneID == guestZone ? "_synthetic-partner" : "_synthetic-guest"
-            XCTAssertFalse(record.allKeys().contains { record[$0] as? String == other }, record.recordID.recordName)
+        for record in fake.records(in: guestZone) {
+            XCTAssertFalse(record.allKeys().contains { record[$0] as? String == "_synthetic-partner" }, record.recordID.recordName)
         }
         XCTAssertEqual(fake.zoneSaveCount(for: guestZone), 0)
         await engine.stop()
@@ -196,6 +192,41 @@ final class PhoneGuestZoneEngineTests: XCTestCase {
         XCTAssertFalse(names(fake, guestZone).contains(name(.mediaItem, "other-photo")))
         XCTAssertFalse(names(fake, guestZone).contains(name(.trip, "other")))
         XCTAssertNotNil(try SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "other-photo" }, in: ModelContext(container)))
+        await engine.stop()
+    }
+
+    /// Made private on another of this person's devices, or here: the photo
+    /// leaves the guest's zone with the words on it and stays in the library.
+    /// In Recently Deleted, the guest's app is told so.
+    func testAPhotoMadePrivateLeavesTheZone() async throws {
+        let fake = FakeCloudSyncBackend(initialZones: [sharedZone, ownZone, guestZone])
+        try addPhoto("second", chapter: "chapter")
+        try guestJoins()
+        let engine = try await start(fake)
+        try await engine.registerGuestSlot(registration)
+        await passes(engine)
+        XCTAssertTrue(names(fake, guestZone).isSuperset(of: [name(.mediaItem, "photo"), name(.memory, "words"), name(.mediaItem, "second")]))
+
+        let context = container.mainContext
+        let hidden = Trip(id: "private", name: "Private", updatedAt: t0)
+        context.insert(hidden)
+        let photo = try XCTUnwrap(SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "photo" }, in: context))
+        photo.trip = hidden
+        photo.updatedAt = t0.addingTimeInterval(60)
+        let second = try XCTUnwrap(SyncModelCoding.find(MediaItem.self, #Predicate { $0.id == "second" }, in: context))
+        second.deletedAt = t0.addingTimeInterval(60)
+        second.updatedAt = t0.addingTimeInterval(60)
+        try context.save()
+        await passes(engine, 8, saved: [
+            SyncRecordKey(.trip, "private"), SyncRecordKey(.mediaItem, "photo"), SyncRecordKey(.mediaItem, "second")
+        ])
+        let held = names(fake, guestZone)
+        XCTAssertFalse(held.contains(name(.mediaItem, "photo")))
+        XCTAssertFalse(held.contains(name(.memory, "words")))
+        XCTAssertFalse(held.contains(name(.trip, "private")))
+        let marked = fake.records(in: guestZone).first { $0.recordID.recordName == name(.mediaItem, "second") }
+        XCTAssertNotNil(marked?["deletedAt"])
+        XCTAssertNotNil(try SyncModelCoding.find(Memory.self, #Predicate { $0.id == "words" }, in: ModelContext(container)))
         await engine.stop()
     }
 

@@ -277,7 +277,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             }
             let link = GuestBoardLink()
             let guest = try GuestSlot(registration, kind, scope, accounts, store, state, link)
-            let partnerView = Self.partnerView(kind, accounts, store, state, link)
+            let partnerView = Self.partnerView(kind, accounts, store, state, link, isPhone: registration.phonePushOnly)
             let coordinator = SyncCoordinator(
                 accounts: guest?.accounts ?? accounts,
                 state: state,
@@ -1902,6 +1902,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
 
     func phoneCatchUp(for slot: ZoneSlot) {
         guard !forgotten, let phoneWriter = slot.phoneWriter else { return }
+        if slot.kind == .own { noteOwnZoneChanged() }
         if slot.settlesAsWhole {
             slot.owesPhonePass = true
             return settlePhoneZones()

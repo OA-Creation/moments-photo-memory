@@ -721,6 +721,7 @@ public final class SyncCoordinator {
     private func isShared(tripID: String?) -> Bool {
         if space == .shared, database == .sharedDatabase { return tripID.map { state.hasBase(for: SyncRecordKey(.trip, $0)) } ?? false }
         if space == .own, let tripID, isSharedWithGuest?(tripID) == true { return true }
+        if let removalWriter, removalWriter.takesOutLeftPhotos { return tripID.map(isTripSharedHere) ?? false }
         let settings = state.loadAccountSettings()
         if space == .own, settings.role == .participant { return tripID.map { otherZonesHold?(SyncRecordKey(.trip, $0)) == true } ?? false }
         return tripID.map { settings.scope.contains(tripID: $0) } ?? (settings.scope == .wholeLibrary)
