@@ -36,8 +36,13 @@ final class PhoneGuestTakeBackTests: XCTestCase {
             coordinator.zoneIsComplete = false
             coordinator.voiceMemoriesEnabled = { true }
             coordinator.otherZonesHold = { key in
-                !own.isMissing && library.record(for: key).map { ($0.string("ownerAccountID") ?? $0.string("authorAccountID")) != host } == true
+                guard !own.isMissing, let row = library.record(for: key) else { return false }
+                // As ``OwnZoneScope``: a reply to the host's words is in no other zone.
+                if key.type == .comment, let words = row.string("memoryID"),
+                   library.record(for: SyncRecordKey(.memory, words))?.string("authorAccountID") == host { return false }
+                return (row.string("ownerAccountID") ?? row.string("authorAccountID")) != host
             }
+            coordinator.ownZoneUnreadInPass = { !own.isMissing && !own.isRead }
             coordinator.ownZone = .init(
                 version: { key in
                     guard !own.isMissing, !own.lacks.contains(key.id), var row = library.record(for: key) else { return nil }
@@ -359,6 +364,57 @@ final class PhoneGuestTakeBackTests: XCTestCase {
             for _ in 0..<3 { scene.phone.pass() }
             XCTAssertTrue(held(scene.server).isSuperset(of: ["MediaItem/mine", "Memory/words"]), "\(answerIsLost)")
         }
+    }
+
+    /// iCloud took the deletions and the answer was lost, then a fetch tells of
+    /// them. What was written stays here, a reply to the host's words too,
+    /// which no other zone has. Closed or not in between; moved back or not
+    /// before the fetch, and with or without an own zone.
+    func testNothingIsLostWithTheAnswer() throws {
+        for run in 0..<8 {
+            let isAlone = run & 1 != 0, isClosed = run & 2 != 0, isMovedBack = run & 4 != 0
+            let scene = try scene(own: isAlone ? noOwnZone() : OwnZone()), before = Set(scene.library.records.keys)
+            move(scene.library, to: "private")
+            for _ in 0..<3 { scene.phone.pass(sends: false) }
+            for read in scene.phone.coordinator.unresolvedExitReads() {
+                let there = scene.server.read(read.recordName)
+                scene.phone.coordinator.verifiedExit(read, record: there?.record, systemFields: there?.fields)
+            }
+            var gone = Set<String>()
+            for case .delete(let type, let name, let change) in scene.phone.coordinator.outgoingBatch(now: F.at(500)) {
+                scene.server.delete(type, recordName: name)
+                gone.insert(change.key.id)
+            }
+            XCTAssertTrue(gone.isSuperset(of: ["mine", "words", "reply"]), "\(run): \(gone)")
+            try scene.phone.coordinator.flush(force: true)
+            var phone = scene.phone
+            if isClosed { phone = try Device(scene.library, scene.server, scene.folder, scene.own, me: me, host: host) }
+            if isMovedBack {
+                move(scene.library, to: "chapter")
+                phone.coordinator.zoneIsComplete = true
+                phone.writer?.settleWholeZone(localRecords: scene.library.records.values.sorted { $0.key < $1.key })
+            }
+            for _ in 0..<5 { phone.pass() }
+            XCTAssertEqual(Set(scene.library.records.keys), before, "\(run)")
+            XCTAssertTrue(phone.coordinator.heldBackKeys.isEmpty, "\(run)")
+            XCTAssertTrue(phone.coordinator.pending.isEmpty, "\(run)")
+            let there = held(scene.server), mine: Set<String> = ["MediaItem/mine", "Memory/words", "Comment/reply"]
+            XCTAssertTrue(isMovedBack ? there.isSuperset(of: mine) : there.isDisjoint(with: mine), "\(run): \(there.sorted())")
+        }
+    }
+
+    /// Agreed on earlier, but this pass could not read the own zone: a Mac may
+    /// have moved the photo back since.
+    func testAnAgreedRemovalWaitsForThePassToReadTheOwnZone() throws {
+        let scene = try scene()
+        move(scene.library, to: "private")
+        for _ in 0..<3 { scene.phone.pass(sends: false) }
+        scene.own.isRead = false
+        for _ in 0..<2 { scene.phone.pass() }
+        XCTAssertTrue(isThere(scene))
+        scene.own.isRead = true
+        scene.phone.pass()
+        XCTAssertFalse(isThere(scene))
     }
 
     /// Words deleted by hand while their photo was on its way out stay deleted

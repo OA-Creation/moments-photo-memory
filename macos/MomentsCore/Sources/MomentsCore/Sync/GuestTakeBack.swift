@@ -50,7 +50,8 @@ extension PhoneSyncWriter {
     /// Asked as a removal leaves: the photo may have moved since the pass.
     func holdsTakeBack(_ key: SyncRecordKey) -> Bool {
         guard takesBackOwnPhotos, coordinator.authorizedZoneRemovals.contains(key) else { return false }
-        guard confirmedTakeBacks.contains(key) else { return true }
+        // What an earlier pass read may be hours old.
+        guard confirmedTakeBacks.contains(key), coordinator.ownZoneUnreadInPass?() != true else { return true }
         guard let photo = coordinator.state.base(for: key).flatMap({ coordinator.photoKey(of: $0) }),
               coordinator.local.record(for: photo) != nil else { return false }
         return !isPrivateHere(photo)

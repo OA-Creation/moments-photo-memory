@@ -447,7 +447,10 @@ public final class SyncCoordinator {
     }
 
     func cancelZoneRemovals(except keys: Set<SyncRecordKey>) {
-        for key in authorizedZoneRemovals.subtracting(keys) { discardPending(key) }
+        for key in authorizedZoneRemovals.subtracting(keys).sorted() {
+            discardPending(key)
+            if takeBackWriter != nil { withdrawSentDelete(key) }
+        }
     }
     /// Optional zone-membership predicate for standalone daily records
     /// (`.dailyMoment` in `.shared` or `.circle`, `.circleMeta` in `.circle`)
@@ -1288,6 +1291,13 @@ public final class SyncCoordinator {
         return true
     }
 
+    /// A delete that is called off may have landed: a save finds out.
+    private func withdrawSentDelete(_ key: SyncRecordKey) {
+        guard space == .shared, maybeSentDeletes.contains(key), let mine = local.record(for: key), accounts.canEdit(mine) else { return }
+        pending.withdrawnDeletes = (pending.withdrawnDeletes ?? []).union([key])
+        enqueuePendingSave(key)
+    }
+
     /// The server answered for a record shared again while its delete was
     /// unanswered. Returns whether there was one.
     private func settleWithdrawnDelete(_ key: SyncRecordKey) -> Bool {
@@ -1303,8 +1313,11 @@ public final class SyncCoordinator {
     /// it keeps out of the share: its own delete is still unanswered, or was
     /// withdrawn when the record was shared again. Nothing here goes with it.
     /// Not when the own zone dropped it too: then it was really deleted.
+    /// Of the phones only a guest's does this (``takeOutOfHostsZone(_:)``). A
+    /// reply to the other person's words is in no zone but this one, so the
+    /// library's copy may be the last.
     private func settleOwnDeletion(_ key: SyncRecordKey) -> Bool {
-        guard !isPhoneMode, space == .shared, state.hasBase(for: key), local.record(for: key) != nil,
+        guard !isPhoneMode || takeBackWriter != nil, space == .shared, state.hasBase(for: key), local.record(for: key) != nil,
               ownZoneDropped?(key) != true else { return false }
         if pending.pending(key)?.operation == .delete {
             maybeSentDeletes.remove(key)
@@ -2346,11 +2359,7 @@ public final class SyncCoordinator {
         var returningTrips = Set(diff.upload.filter { $0.type == .trip }.map(\.id))
         for key in keys where pending.pending(key)?.operation == .delete {
             discardPending(key)
-            if space == .shared, maybeSentDeletes.contains(key), let mine = local.record(for: key), accounts.canEdit(mine) {
-                // The delete may have landed: a save finds out.
-                pending.withdrawnDeletes = (pending.withdrawnDeletes ?? []).union([key])
-                enqueuePendingSave(key)
-            }
+            withdrawSentDelete(key)
             if key.type == .trip { returningTrips.insert(key.id) }
         }
         if database == .privateDatabase {

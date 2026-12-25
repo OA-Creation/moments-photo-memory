@@ -442,7 +442,8 @@ Change one only with the owner's answer.
   Their own zone has to say the same, in two complete reads after the phone found it so; as long as it can't be read, was read in part or misses records, the photo waits, and passes go on asking.
   A guest with only an iPhone has no own zone. Then the phone's library decides, once iCloud itself said in two passes that there is none; not during a restore, and not on a phone that ever knew one.
   What hangs off the photo goes as far as when a Mac does it: the guest's own words, voices and marks, the picture, and their own notes about a day or a place that only such photos kept there. The words of others stay, and so do places and tags.
-  The removals are kept over a restart but wait for the own zone anew; a photo moved back before they left stays.
+  The removals are kept over a restart but wait for the own zone anew, and leave only in a pass that read it; a photo moved back before they left stays.
+  When iCloud's answer to a removal is lost, its deletion fetched later is known as the phone's own: nothing leaves the library, and a photo moved back meanwhile goes up again.
   `moments-shared` works as above; on the iPhone it does not know guests yet (`GuestSharingFlag.unfinished`), so the flag stays off.
   `SharingController` registers these zones as on a Mac, but always `phonePushOnly`: a Mac's slot would take what is missing on the phone for deleted.
   Its pictures for these zones are made as on a Mac: after a pass, from the original in the phone's photo library or else from the own zone, into `MadePictures`, never into the common previews (`settlePhoneZones`). The photo goes first, its picture in a later pass; one that failed is tried again after ten minutes, with the next pass.
