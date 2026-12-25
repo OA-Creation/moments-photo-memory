@@ -3749,9 +3749,10 @@ final class SharingController {
                 _ = await self?.handleRemoteCircleZoneEnded(circleID: circleID, zoneID: zoneID, isSharedDatabase: isSharedDB)
             }
         }
-        let arrivals: @Sendable ([SyncArrival]) -> Void = { arrivals in
+        let arrivals: @Sendable ([SyncArrival]) -> Void = { [weak self] arrivals in
             Task { @MainActor in
-                PartnerNotifier.post(arrivals)
+                guard let container = self?.modelContainer else { return }
+                PartnerNotifier.post(PartnerNotifier.sealingVoices(arrivals, in: container))
                 WidgetSnapshotCoordinator.shared.requestRefresh()
             }
         }

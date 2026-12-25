@@ -4002,7 +4002,7 @@ private struct PhotoMemoriesWithOthers: View {
                 }
             }
             if isLarge, VoiceMemoriesFlag.isEnabled {
-                MacPartnerVoiceSection(mediaIDs: [item.id], showsPartnerHeader: !showsNames, partnerName: name(isOwn: false), glossary: translationGlossary)
+                MacPartnerVoiceSection(mediaIDs: [item.id], showsPartnerHeader: !showsNames, partnerName: name(isOwn: false), glossary: translationGlossary, isSealed: isAnsweringBlindBox)
             }
             VStack(alignment: .leading, spacing: 2) {
                 if isLarge, ritualsEnabled {

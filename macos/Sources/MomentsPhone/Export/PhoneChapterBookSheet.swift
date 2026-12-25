@@ -145,7 +145,7 @@ struct PhoneChapterBookSheet: View {
         guard let album, let plan = snapshot?.plan, let index = open?.index(in: album.pages), let page = album.pages[index].album else { return nil }
         return PhoneAlbumPageContext(
             book: album, index: index, page: page, spares: plan.spares[page.sectionID] ?? [],
-            hasWords: page.photoIDs.contains { plan.photos[$0]?.hasMemory ?? false },
+            written: Set(page.photoIDs.filter { plan.photos[$0]?.hasMemory ?? false }),
             edits: Binding(get: { choices.edits }, set: { edits in
                 choices.edits = edits
                 AnnualAlbumChoices.save(edits, chapter: chapter.id)

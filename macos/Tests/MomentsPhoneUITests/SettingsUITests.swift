@@ -413,9 +413,9 @@ final class SettingsUITests: PhoneUITestCase {
         XCTAssertFalse(inviteBefore.isEnabled, "Invite button must be disabled before selecting any chapter")
 
         let rowC = scrollToTopAndExpect("sharing.not-shared.chapter.journeyC", listIdentifier: "settings.sharing.page")
-        rowC.tap()
+        choose(rowC)
         let rowB = scrollToElement("sharing.not-shared.chapter.journeyB", message: "journeyB chapter row is missing", listIdentifier: "settings.sharing.page")
-        rowB.tap()
+        choose(rowB)
 
         let inviteAfter = scrollToElement("sharing.invite", message: "Invite button missing after selecting chapters", listIdentifier: "settings.sharing.page")
         XCTAssertTrue(inviteAfter.isEnabled, "Invite button must enable after selecting 2 chapters")
@@ -520,31 +520,55 @@ final class SettingsUITests: PhoneUITestCase {
         XCTAssertTrue(expect("sharing.chapter.journeyB", "journeyB disappeared after resend").exists)
     }
 
-    /// Taps a chapter in the picker once the list stands still, and checks
-    /// that this chapter is the one now chosen.
+    /// Taps a chapter in a list of chapters to share once the list stands
+    /// still, and checks that this chapter is the one now chosen.
     private func choose(_ row: XCUIElement) {
-        var last: CGRect = row.frame
-        for _ in 0..<10 {
-            Thread.sleep(forTimeInterval: 0.2)
-            let now: CGRect = row.frame
-            if now == last { break }
-            last = now
-        }
+        waitUntilStill(row)
         XCTAssertEqual(row.value as? String, "unselected", "\(row.identifier) was chosen before the tap")
         row.tap()
         let chosen = expectation(for: NSPredicate(format: "value == %@", "selected"), evaluatedWith: row)
         XCTAssertEqual(XCTWaiter.wait(for: [chosen], timeout: timeout), .completed, "The tap did not choose \(row.identifier)")
     }
 
+    /// Waits, up to 2 seconds, until a list that is still gliding has stopped.
+    private func waitUntilStill(_ element: XCUIElement) {
+        var last: CGRect = element.frame
+        for _ in 0..<10 {
+            Thread.sleep(forTimeInterval: 0.2)
+            let now: CGRect = element.frame
+            if now == last { return }
+            last = now
+        }
+    }
+
+    /// XCTest calls a row hittable that lies half under the navigation bar,
+    /// but on a real phone the bar takes the tap. A sheet's bar is the lowest
+    /// one; the bar of the page behind the sheet does not count.
+    private func isClearOfNavigationBar(_ element: XCUIElement) -> Bool {
+        let bars: [CGRect] = app.navigationBars.allElementsBoundByIndex.map { (bar: XCUIElement) -> CGRect in bar.frame }
+        let front: CGRect? = bars.max { (one: CGRect, other: CGRect) -> Bool in one.minY < other.minY }
+        guard let front else { return true }
+        return !front.intersects(element.frame)
+    }
+
+    /// Scrolls up until `identifier` can be tapped: in view, holding still and
+    /// clear of the navigation bar.
     private func scrollToTopAndExpect(_ identifier: String, listIdentifier: String) -> XCUIElement {
-        if let found = find(identifier, timeout: 1.5), found.isHittable { return found }
+        func ready(within wait: TimeInterval) -> XCUIElement? {
+            guard let found = find(identifier, timeout: wait), found.isHittable else { return nil }
+            waitUntilStill(found)
+            return found.isHittable && isClearOfNavigationBar(found) ? found : nil
+        }
+        if let found = ready(within: 1.5) { return found }
         let list: XCUIElement = app.collectionViews[listIdentifier].firstMatch
         let target: XCUIElement = list.exists ? list : app
         for _ in 0..<4 {
             target.swipeDown()
-            if let found = find(identifier, timeout: 1.0), found.isHittable { return found }
+            if let found = ready(within: 1.0) { return found }
         }
-        return expect(identifier, "expected \(identifier) near top of \(listIdentifier)")
+        let found: XCUIElement = expect(identifier, "expected \(identifier) near top of \(listIdentifier)")
+        XCTAssertTrue(isClearOfNavigationBar(found), "\(identifier) is still under the navigation bar at \(found.frame)")
+        return found
     }
 
     /// Native `List(.insetGrouped)` lazily materializes off-screen cells, so

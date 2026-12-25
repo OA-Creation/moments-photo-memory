@@ -52,5 +52,6 @@ Nothing is left out to make a page fit.
 
 - A page offers up to four layouts; the first is the automatic one. Choosing another leaves every other page as it is.
 - A photo can be swapped for another of the same month or collection that is not in the book. The new photo takes the old one's place and size, with its own words; the other pages move only when its words need more or fewer pages. A new shape that does not fit is printed whole inside the old photo's frame.
+- When the old photo's words are in the book, one quiet line above the candidates says that they leave the page and stay in Moments. A photo without words, or one whose words are left out already, gets no line.
 - A page can go without words: day and place stay, and nothing is deleted in the app.
 - The edits are kept with the hand-picked photos (`AnnualAlbumEdits`), on this device. When other photos come to a page, its layout is automatic again; swaps and hidden words stay with their photos.

@@ -359,7 +359,7 @@ struct MemoryBookSheet: View {
               let index = selectedPage.index(in: book.pages), let page = book.pages[index].album else { return nil }
         return AlbumPageEditor(
             book: book, index: index, page: page, spares: plan.spares[page.sectionID] ?? [],
-            hasWords: page.photoIDs.contains { plan.photos[$0]?.hasMemory ?? false },
+            written: Set(page.photoIDs.filter { plan.photos[$0]?.hasMemory ?? false }),
             edits: Binding(get: { edits }, set: { changed in
                 edits = changed
                 AnnualAlbumChoices.save(changed, chapter: trip.id)

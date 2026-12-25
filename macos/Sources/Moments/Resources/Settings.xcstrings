@@ -485,6 +485,28 @@
         }
       }
     },
+    "Drawing a chapter's film also sends scaled-down photos, the words you and your partner wrote, the chapter name either of you chose and who is in the photos; the page says so before “Start Drawing”." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn ein Kapitel als Film gezeichnet wird, werden auch verkleinerte Fotos, was du und dein Partner geschrieben habt, der von euch gewählte Kapitelname und wer auf den Fotos ist gesendet; das steht dort, bevor du „Zeichnen starten“ wählst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drawing a chapter's film also sends scaled-down photos, the words you and your partner wrote, the chapter name either of you chose and who is in the photos; the page says so before “Start Drawing”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画篇章动画时，还会发缩小的照片、你和对方写的话、你们起的篇章名和照片里是谁，点「开始画」以前会写清楚。"
+          }
+        }
+      }
+    },
     "Edit person binding" : {
       "localizations" : {
         "de" : {
@@ -1083,6 +1105,50 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打开系统「设置」，轻点最上方登录 Apple 账号，再回到 Moments，你们的回忆就会自动出现。"
+          }
+        }
+      }
+    },
+    "Organizing a memory sends only the words you write, dates and place names, never photos. Drawing a chapter's film also sends scaled-down photos, the words you and your partner wrote, the chapter name either of you chose and who is in the photos; the page says so before “Start Drawing”. Your words are never changed." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Ordnen einer Erinnerung werden nur deine Worte, Daten und Ortsnamen gesendet, nie Fotos. Wenn ein Kapitel als Film gezeichnet wird, werden auch verkleinerte Fotos, was du und dein Partner geschrieben habt, der von euch gewählte Kapitelname und wer auf den Fotos ist gesendet; das steht dort, bevor du „Zeichnen starten“ wählst. Deine Worte werden nie verändert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Organizing a memory sends only the words you write, dates and place names, never photos. Drawing a chapter's film also sends scaled-down photos, the words you and your partner wrote, the chapter name either of you chose and who is in the photos; the page says so before “Start Drawing”. Your words are never changed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "整理回忆时，只发你写的字、日期和地名，不发照片。画篇章动画时，还会发缩小的照片、你和对方写的话、你们起的篇章名和照片里是谁，点「开始画」以前会写清楚。你写的字不会被改动。"
+          }
+        }
+      }
+    },
+    "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its name, even if your partner chose it, its dates, how many photos, the city, how far from home, roughly what the photos show); choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words written on it, yours and your partner's. Never the originals or GPS coordinates." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Beim Ordnen einer Erinnerung werden nur dein Text, das Datum des Fotos und der Ortsname gesendet; um die Art eines Kapitels zu bestimmen, zusätzlich eine kurze Beschreibung (sein Name, auch wenn er von deinem Partner stammt, Daten, Anzahl der Fotos, Stadt, Entfernung von zu Hause, ungefähr was auf den Fotos ist); für das Titelbild eines Kapitels bis zu 12 seiner Fotos verkleinert (512 Pixel an der langen Seite) und die Texte dazu, deine und die deines Partners. Nie die Originale oder GPS-Koordinaten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Organizing a memory sends only the words you wrote, the photo's date and its place name; telling a chapter's kind also sends a short description (its name, even if your partner chose it, its dates, how many photos, the city, how far from home, roughly what the photos show); choosing a chapter's cover sends up to 12 of its photos made small (512 pixels on the long side) and the words written on it, yours and your partner's. Never the originals or GPS coordinates."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "整理回忆时只发你写的这段话、照片的日期和地点名；判断篇章类型时另发一段文字说明（篇章名、日期、张数、城市、离家多远、照片里大致有什么），篇章名是对方起的也会发；挑篇章封面时发这个篇章最多 12 张缩小的照片（最长边 512 像素）和写在上面的字，你写的、对方写的都会发。原图和 GPS 坐标都不发。"
           }
         }
       }
@@ -1935,6 +2001,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "天气"
+          }
+        }
+      }
+    },
+    "When you choose “My AI” for automatic translation, Moments sends your partner’s memories and replies, and the chapter names they chose, to the AI service you set up. It sends only the text, the languages and terms to keep unchanged. Refining one translation may also include how you address each other, nearby replies on the same photo and a general place name, or the chapter's name when no place is known. Photos, GPS coordinates and your people list are never sent." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn du „Meine KI“ für automatische Übersetzungen wählst, sendet Moments die Erinnerungen, Antworten und Kapitelnamen deines Partners an den von dir eingerichteten KI-Dienst. Er erhält nur den Text, die Sprachen und Begriffe, die unverändert bleiben sollen. Beim Verfeinern einer einzelnen Übersetzung können die Anrede, benachbarte Antworten zum selben Foto und der ungefähre Ortsname oder, wenn kein Ort bekannt ist, der Kapitelname hinzukommen. Fotos, GPS-Koordinaten und deine Personenliste werden nie gesendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "When you choose “My AI” for automatic translation, Moments sends your partner’s memories and replies, and the chapter names they chose, to the AI service you set up. It sends only the text, the languages and terms to keep unchanged. Refining one translation may also include how you address each other, nearby replies on the same photo and a general place name, or the chapter's name when no place is known. Photos, GPS coordinates and your people list are never sent."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选用「我的 AI」自动翻译时，Moments 会把对方写的回忆、留言和对方起的篇章名发给你设置的 AI 服务。只发送原文、语言和文中要保留的词。单条精译时，还可能附上称呼、同张照片的前后留言和大致地点；不知道地点时，会附上篇章名。照片、GPS 坐标和整份人物名单都不会发送。"
           }
         }
       }
