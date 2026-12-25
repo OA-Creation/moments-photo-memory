@@ -538,7 +538,8 @@ final class GuestSharingManager: PeopleSharing {
         case .host(let id):
             defer { reload() }
             do {
-                try await invitations.leave(id: id, sendFirst: sendingFirst ? { await controller.sendToHost(id) } : nil)
+                let send: @MainActor () async -> Int? = { await controller.sendToHost(id) }
+                try await invitations.leave(id: id, sendFirst: sendingFirst ? send : nil)
             } catch PeopleSharingProblem.changed {
                 // Its owner may have ended it meanwhile: the list says so at once.
                 await settle()
