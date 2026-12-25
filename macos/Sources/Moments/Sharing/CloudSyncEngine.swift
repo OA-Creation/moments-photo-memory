@@ -518,7 +518,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     var engineSending = false
     var reconciles = 0
     var libraryOwesASave = false
-    private var assetWriteFailedInBatch = false
+    var assetWriteFailedInBatch = false
     /// Set by `storeAsset` when an inbound `VoiceMemory` `CKAsset` fails
     /// SHA-256 / container / immutability verification so `applyFetched` and
     /// `saveConflicted` reject the entire record (0 row, 0 base, 0 arrival).
@@ -530,6 +530,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private var previewPresenceToken: Int?
     private var previewOverflowMidReconcile = false
     private var sharedPreviewStreamTask: Task<Void, Never>?
+    var guestPictures = GuestPictureWork()
     private var sharedPreviewStreamGeneration: UInt64 = 0
     private var sharedPreviewEnqueueSequence: UInt64 = 0
     private var lastSentSharedPreviewSequence: UInt64 = 0
@@ -2575,6 +2576,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     func stop() {
         cancelOwnerExitRetry(resetBackoff: true)
         cancelSharedPreviewStream()
+        cancelGuestPictures()
         if let engine {
             let ownedZones = Set(slotsByZoneID.keys)
             let zoneSaves = engine.state.pendingDatabaseChanges.filter { change in
@@ -2655,6 +2657,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         publishAll()
         for slot in knownSlots {
             slot.pendingArrivalNames.removeAll()
+            removeGuestPictures(of: slot)
             try slot.state.reset()
         }
     }
@@ -2714,6 +2717,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             latestSharedMediaIDs.removeAll(keepingCapacity: false)
             lastSentSharedPreviewSequence = sharedPreviewEnqueueSequence
         }
+        removeGuestPictures(of: slot)
         if let engine { removePendingChanges(for: slot.zoneID, from: engine) }
         #if DEBUG
         if let fakeBackend = testFakeSyncBackend {
@@ -2760,6 +2764,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
     private func letGoOfEngine() {
         cancelOwnerExitRetry(resetBackoff: true)
         cancelSharedPreviewStream()
+        cancelGuestPictures()
         latestSharedMediaIDs.removeAll(keepingCapacity: false)
         lastSentSharedPreviewSequence = sharedPreviewEnqueueSequence
         if let engine {
@@ -3258,17 +3263,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                         continue
                     }
                     #endif
-                    guard let ckRecord = CloudKitRecordCoding.ckRecord(
-                        from: record,
-                        space: slot.space,
-                        recordName: name,
-                        zoneID: slot.zoneID,
-                        systemFields: systemFields,
-                        currentAccountID: accounts.currentAccountID,
-                        assetFileByField: { fieldName, asset in
-                            self.resolveAssetFileURL(for: record, fieldName: fieldName, asset: asset)
-                        }
-                    ) else {
+                    guard let ckRecord = outgoingRecord(record, name: name, systemFields: systemFields, in: slot) else {
                         slot.coordinator.sendRefused(change)
                         refusedPending.append(.saveRecord(CKRecord.ID(recordName: name, zoneID: slot.zoneID)))
                         refusedInPass += 1
@@ -3573,6 +3568,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                   type == .mediaItem || type == .trip || type == .memory || type == .mediaTag || type == .favorite || type == .placeOverride else { return nil }
             return CloudKitRecordCoding.syncRecord(from: ckRecord, expectedSpace: slot.space, storeAsset: { _, _, _ in nil })
         }
+        var arrivedPhotos = Set<String>()
         store.performRemoteBatch(records: batchLookupRecords) {
             for ckRecord in modifications {
                 guard let slot = slotsByZoneID[ckRecord.recordID.zoneID] else { continue }
@@ -3627,7 +3623,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                     from: ckRecord,
                     expectedSpace: slot.space,
                     storeAssetByField: { url, type, recordID, fieldName in
-                        self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: ckRecord, kind: slot.kind)
+                        self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: ckRecord, slot: slot)
                     }
                 ), !voiceAudioRejectedInRecord else { continue }
                 guard inboundRecordMatchesSlot(record, slot: slot) else { continue }
@@ -3717,6 +3713,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
                 if record.type == .mediaItem {
                     verifiedPreviewReadyMediaIDs.remove(record.id)
+                    arrivedPhotos.insert(localKey.id)
                     if slot.kind == .partnerShared {
                         batchPartnerMediaIDs.insert(record.id)
                     }
@@ -3734,6 +3731,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
                 }
             }
         }
+        settleGuestPictures(of: arrivedPhotos)
         var deletedVoiceIDs: [String] = []
         var unsharedPartnerTripIDs: Set<String> = []
         for deletion in deletions {
@@ -3806,6 +3804,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             slot.fetchBroughtDeletions = true
             touchedZoneIDs.insert(slot.zoneID)
         }
+        announceGuestPictures()
         if let lateApplyError = store.takeApplyError() {
             applyError = applyError ?? lateApplyError
         }
@@ -5346,17 +5345,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         for item in outgoing {
             switch item {
             case .save(let record, let name, let systemFields, _):
-                if let ckRecord = CloudKitRecordCoding.ckRecord(
-                    from: record,
-                    space: slot.space,
-                    recordName: name,
-                    zoneID: slot.zoneID,
-                    systemFields: systemFields,
-                    currentAccountID: accounts.currentAccountID,
-                    assetFileByField: { fieldName, asset in
-                        self.resolveAssetFileURL(for: record, fieldName: fieldName, asset: asset)
-                    }
-                ) {
+                if let ckRecord = outgoingRecord(record, name: name, systemFields: systemFields, in: slot) {
                     saves.append(ckRecord)
                 }
             case .delete(_, let name, _):
@@ -5508,17 +5497,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         var registeredNames: [String] = []
         for item in outgoing {
             if case .save(let record, let name, let systemFields, let change) = item,
-               let ckRecord = CloudKitRecordCoding.ckRecord(
-                   from: record,
-                   space: slot.space,
-                   recordName: name,
-                   zoneID: slot.zoneID,
-                   systemFields: systemFields,
-                   currentAccountID: accounts.currentAccountID,
-                   assetFileByField: { fieldName, asset in
-                       self.resolveAssetFileURL(for: record, fieldName: fieldName, asset: asset)
-                   }
-               ) {
+               let ckRecord = outgoingRecord(record, name: name, systemFields: systemFields, in: slot) {
                 let actualName = ckRecord.recordID.recordName
                 slot.inFlight[actualName] = change
                 registeredNames.append(actualName)
@@ -6137,7 +6116,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
             from: serverRecord,
             expectedSpace: slot.space,
             storeAssetByField: { url, type, recordID, fieldName in
-                self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: serverRecord, kind: slot.kind)
+                self.storeAsset(at: url, type: type, recordID: recordID, fieldName: fieldName, of: serverRecord, slot: slot)
             }
         ), !voiceAudioRejectedInRecord else {
             slot.coordinator.sendRefused(change)
@@ -6176,7 +6155,7 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         return mergeResult
     }
 
-    private func resolveAssetFileURL(for record: SyncRecord, fieldName: String, asset: SyncAssetRef) -> URL? {
+    func resolveAssetFileURL(for record: SyncRecord, fieldName: String, asset: SyncAssetRef) -> URL? {
         if record.type == .previewAsset {
             let mediaID = record.fields["mediaID"]?.stringValue ?? ""
             let url = previews.url(mediaID: mediaID)
@@ -6201,10 +6180,10 @@ actor CloudSyncEngine: CKSyncEngineDelegate {
         recordID: String,
         fieldName: String,
         of record: CKRecord,
-        kind: ZoneSlotKind
+        slot: ZoneSlot
     ) -> SyncAssetRef? {
-        // Whose file it is, is not asked yet.
-        if case .guest = kind { return nil }
+        let kind = slot.kind
+        if let guest = slot.guest { return storeGuestAsset(at: url, type: type, recordID: recordID, of: record, slot: slot, guest: guest) }
         if type == .previewAsset {
             let mediaID = SwiftDataSyncStore.mediaID(previewID: recordID)
                 ?? CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: kind.space)

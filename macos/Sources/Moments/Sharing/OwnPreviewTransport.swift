@@ -372,6 +372,26 @@ actor OwnPreviewTransport {
         return result
     }
 
+    /// One preview straight from the own zone, not written anywhere.
+    func fetchPreviewData(mediaID: String) async -> Data? {
+        guard !mediaID.isEmpty, !SharedPreview.isOnDemandMediaKey(mediaID) else { return nil }
+        let recordID = CKRecord.ID(recordName: Self.recordName(mediaID: mediaID, key: nameKey), zoneID: zoneID)
+        do {
+            guard let record = try await backend.fetchRecord(with: recordID),
+                  CloudKitRecordCoding.stringField("mediaID", in: record, type: .previewAsset, space: .ownPreviews) == mediaID else { return nil }
+            var found: Data?
+            let decoded = CloudKitRecordCoding.syncRecord(from: record, expectedSpace: .ownPreviews, storeAsset: { url, type, _ in
+                guard type == .previewAsset, let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+                found = data
+                return SyncAssetRef(sha256: SharedPreview.sha256(data), byteCount: data.count, pixelWidth: 0, pixelHeight: 0)
+            })
+            return decoded == nil ? nil : found
+        } catch {
+            MomentsLog.error(.sharing, "own-preview-fetch-failed", error: error)
+            return nil
+        }
+    }
+
     // MARK: Private
 
     private func performSyncPass(

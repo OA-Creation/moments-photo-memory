@@ -185,9 +185,11 @@ extension CloudSyncEngine {
     /// Works out what each guest zone holds and queues the difference. One
     /// that may not send yet is left for the next pass.
     func reconcileGuestSlots(_ records: inout [SyncRecord]) throws {
+        defer { makeGuestPictures() }
         for slot in slots {
             guard let guest = slot.guest else { continue }
             noteReceivedTrips(slot)
+            settleGuestPictures(in: slot, records: records)
             guard !slot.isShut, !slot.owesRead, slot.coordinator.zoneIsComplete, guest.knowsOthersTrips, !mayMissLedger, hasReadableLedger(guest) else {
                 guest.owesScope = true
                 continue
@@ -213,6 +215,7 @@ extension CloudSyncEngine {
             // The zone was read by its ID since launch, so it is still there.
             if slot.state.isConfirmingShareAfterRestore { try slot.state.finishConfirmingShareAfterRestore() }
             let (seen, keys) = try guestScope(slot, seen: guest.local.visible(records))
+            chooseGuestPictures(for: slot, guest, photos: Set(keys.lazy.filter { $0.type == .mediaItem }.map(\.id)))
             sync.releaseHolds(outside: keys)
             // Always the whole library: what one record may show can change
             // with another one.

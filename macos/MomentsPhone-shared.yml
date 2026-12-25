@@ -128,6 +128,8 @@ targets:
       - path: Sources/Moments/Sharing/CloudSyncEngine+GuestZones.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+Lab.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnZonePlace.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+GuestFiles.swift
+      - path: Sources/Moments/Sharing/CloudSyncEngine+GuestPictures.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+OwnerExitRetry.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+PhoneGuests.swift
       - path: Sources/Moments/Sharing/CloudSyncEngine+RemovalWait.swift
@@ -163,6 +165,8 @@ targets:
       - path: Sources/Moments/Sharing/WidgetSnapshotCoordinator.swift
       - path: Sources/Moments/Sharing/WidgetSnapshotWriter.swift
       - path: Sources/Moments/Sharing/ZoneDirectRead.swift
+      - path: Sources/Moments/Sharing/ZonePictures.swift
+      - path: Sources/Moments/Sharing/MadePictures.swift
       - path: Sources/Moments/Stacks/PhotoStackAnalysis.swift
       - path: Sources/Moments/Stacks/PhotoStackModel.swift
       - path: Sources/Moments/Timeline/ChapterCoverLooks.swift
