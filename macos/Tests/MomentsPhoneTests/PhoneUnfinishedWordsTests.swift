@@ -270,6 +270,56 @@ final class PhoneUnfinishedWordsTests: XCTestCase {
         }
     }
 
+    /// Recent writes a library photo's words through the same sitting. Its box
+    /// is emptied and left, with and without words and pauses before that.
+    func testAnEmptiedRecentBoxOfALibraryPhotoIsHeldUntilItIsLeft() throws {
+        func save(_ text: String, on photoID: String, _ stage: RecentDraftStage, openedWith: String) {
+            session.actions.saveRecentLocalPhotoDraft(text, localIdentifier: "recent-\(photoID)", cloudIdentifier: nil, stage: stage, openedWith: openedWith)
+        }
+        let context: ModelContext = session.container.mainContext
+        for photoID in [written, blank] {
+            let item: MediaItem = try XCTUnwrap(context.fetch(FetchDescriptor<MediaItem>(predicate: #Predicate<MediaItem> { $0.id == photoID })).first)
+            item.photosLocalIdentifier = "recent-\(photoID)"
+        }
+        try context.save()
+        let before: String = try XCTUnwrap(memory(written)?.text)
+
+        // Newer words from the Mac, written over by a pause, come back.
+        save("Remar", on: written, .pause, openedWith: before)
+        let own: Memory = try XCTUnwrap(memory(written))
+        XCTAssertTrue(isHeld(own))
+        own.text = "Finished on the Mac"
+        own.updatedAt = .now
+        own.revision += 1
+        try context.save()
+        save("Remark", on: written, .pause, openedWith: before)
+        save("", on: written, .finished, openedWith: before)
+        XCTAssertEqual(try memory(written)?.text, "Finished on the Mac")
+        XCTAssertFalse(isHeld(own))
+
+        // Words the box showed are deleted, but only when it is left.
+        save("Finished on the Mac, and", on: written, .pause, openedWith: "Finished on the Mac")
+        save("", on: written, .pause, openedWith: "Finished on the Mac")
+        XCTAssertEqual(try memory(written)?.text, "Finished on the Mac")
+        XCTAssertTrue(isHeld(own))
+        XCTAssertFalse(deleted.contains(SyncRecordKey(.memory, own.id)))
+        save("", on: written, .finished, openedWith: "Finished on the Mac")
+        XCTAssertNil(try memory(written))
+        XCTAssertTrue(deleted.contains(SyncRecordKey(.memory, own.id)))
+
+        // Without a memory, also when the words went out in the background.
+        for goesToTheBackground in [false, true] {
+            save("Half a sen", on: blank, .pause, openedWith: "")
+            let begun: Memory = try XCTUnwrap(memory(blank))
+            XCTAssertTrue(isHeld(begun))
+            if goesToTheBackground { session.actions.flushAllDrafts() }
+            save("", on: blank, .finished, openedWith: "")
+            XCTAssertNil(try memory(blank))
+            XCTAssertTrue(deleted.contains(SyncRecordKey(.memory, begun.id)))
+            XCTAssertFalse(isHeld(begun))
+        }
+    }
+
     /// The disk refuses to take daily-only words out again, or refused them in
     /// the first place: they wait, and never reach the chapter.
     func testDailyOnlyWordsNeverGoWhenTheDiskRefuses() throws {

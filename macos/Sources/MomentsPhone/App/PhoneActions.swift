@@ -158,6 +158,16 @@ enum RecentSyncKeys {
     }
 }
 
+/// Why words under a local `Recent` photo are being saved.
+enum RecentDraftStage: Equatable, Sendable {
+    /// A pause in typing. The box is still open, so nothing is finished.
+    case pause
+    /// The person left the box.
+    case finished
+    /// The words went to Daily only: the photo gets back what it had before.
+    case takenBack
+}
+
 /// Outcome of persisting a memory written on a local `Recent` photo.
 enum RecentDraftSaveOutcome: Equatable, Sendable {
     /// A matching `MediaItem` already existed, so the words were written
@@ -170,6 +180,9 @@ enum RecentDraftSaveOutcome: Equatable, Sendable {
     case savedLocalOnly
     /// Empty text cleared any prior pending draft.
     case cleared
+    /// The photo is in the library and nothing was finished: its memory holds
+    /// an open draft, or what it had before the box was opened.
+    case heldInLibrary
 }
 
 /// Lookup table linking local/cloud Apple Photos identifiers to synced
@@ -2276,24 +2289,44 @@ final class PhoneActions {
     ///    `moments.recent.draft.<cloudID>` AND mirrors to a private `moments-own`
     ///    `CollectionMemory(scope: .photo, scopeKey: ...)` so words sync across
     ///    the user's own devices immediately without leaking to `moments-shared`.
+    ///
+    /// `openedWith` is what the box held when it was opened. Leaving it empty
+    /// deletes the item's memory only if those were the words the person saw.
     @discardableResult
     func saveRecentLocalPhotoDraft(
         _ text: String,
         localIdentifier: String,
-        cloudIdentifier: String?
+        cloudIdentifier: String?,
+        stage: RecentDraftStage = .finished,
+        openedWith: String = ""
     ) -> RecentDraftSaveOutcome {
         let trimmed: String = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedCloud: String? = cloudIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
         let validCloud: String? = (cleanedCloud?.isEmpty == false) ? cleanedCloud : nil
 
         if let matchingItem = findLiveMediaItem(localIdentifier: localIdentifier, cloudIdentifier: validCloud) {
+            if stage == .pause {
+                return pauseRecentWriting(trimmed, for: matchingItem.id, cloudID: validCloud)
+            }
+            if stage == .takenBack {
+                // The remark goes; a version that came from elsewhere stays.
+                discardWritingForDailyQuickSend(for: matchingItem.id)
+                if let validCloud {
+                    clearPendingRecentDraft(forCloudID: validCloud)
+                }
+                let isInMemory: Bool = trimmed.isEmpty
+                    || matchingItem.ownMemory.map { Self.memory($0, hasHad: trimmed) } == true
+                // Words from before that never joined the photo wait on this iPhone.
+                return isInMemory ? .heldInLibrary : .savedLocalOnly
+            }
             if !trimmed.isEmpty {
-                _ = finishWriting(trimmed, for: matchingItem.id)
+                guard finishWriting(trimmed, for: matchingItem.id) else { return .savedLocalOnly }
                 if let validCloud {
                     clearPendingRecentDraft(forCloudID: validCloud)
                 }
                 return .attachedToMediaItem(mediaID: matchingItem.id)
             } else {
+                guard emptyRecentWriting(for: matchingItem, openedWith: openedWith) else { return .savedLocalOnly }
                 if let validCloud {
                     clearPendingRecentDraft(forCloudID: validCloud)
                 }
@@ -2328,6 +2361,58 @@ final class PhoneActions {
         }
         recentSyncRevision &+= 1
         return .savedSyncedDraft(cloudID: validCloud)
+    }
+
+    /// The library photo's own writing sitting takes the pause: the words are
+    /// saved, but neither finished nor read by the AI until the box is left.
+    private func pauseRecentWriting(_ trimmed: String, for mediaID: String, cloudID: String?) -> RecentDraftSaveOutcome {
+        guard !trimmed.isEmpty || writingSessions[mediaID] != nil else { return .cleared }
+        updateDraft(trimmed, for: mediaID)
+        guard saveDraft(for: mediaID) else { return .savedLocalOnly }
+        if !trimmed.isEmpty, let cloudID {
+            clearPendingRecentDraft(forCloudID: cloudID)
+        }
+        return .heldInLibrary
+    }
+
+    /// The box was left empty. A memory it did not show stays as it was.
+    private func emptyRecentWriting(for item: MediaItem, openedWith: String) -> Bool {
+        let before: String?
+        if let session = writingSessions[item.id] {
+            before = session.initialBaseline?.text
+        } else {
+            before = item.ownMemory?.text
+        }
+        let shown: String = openedWith.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !shown.isEmpty, before?.trimmingCharacters(in: .whitespacesAndNewlines) == shown {
+            return finishWriting("", for: item.id)
+        }
+        discardWritingForDailyQuickSend(for: item.id)
+        return true
+    }
+
+    /// What the box of a Recent photo opens with: this person's memory on the
+    /// library photo behind it, unless `kept`, the words kept on this iPhone,
+    /// never reached that memory.
+    func recentWords(localIdentifier: String, cloudIdentifier: String?, kept: String) -> String {
+        guard let own = findLiveMediaItem(localIdentifier: localIdentifier, cloudIdentifier: cloudIdentifier)?.ownMemory else {
+            return kept
+        }
+        let words: String = kept.trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty || Self.memory(own, hasHad: words) ? own.text : kept
+    }
+
+    /// Whether `words` joined `memory` at some time: they are, or end, its text
+    /// or one of its earlier versions.
+    private static func memory(_ memory: Memory, hasHad words: String) -> Bool {
+        ([memory.text] + memory.revisions.map(\.text)).contains { (version: String) -> Bool in
+            let text: String = version.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text == words || text.hasSuffix("\n\n\(words)")
+        }
+    }
+
+    func isInLibrary(localIdentifier: String) -> Bool {
+        findLiveMediaItem(localIdentifier: localIdentifier, cloudIdentifier: nil) != nil
     }
 
     /// Graduates any pending pre-import `Recent` drafts (`LocalDecision` or
