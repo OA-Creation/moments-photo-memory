@@ -3847,6 +3847,7 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
     private struct State {
         var zones: Set<CKRecordZone.ID> = []
         var zoneSaveCounts: [CKRecordZone.ID: Int] = [:]
+        var recordSaveCounts: [CKRecord.ID: Int] = [:]
         var omitPointReads = false
         var recordLookups = 0
         var directReadAttempts: [CKRecordZone.ID: Int] = [:]
@@ -3902,6 +3903,11 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
 
     func zoneSaveCount(for zoneID: CKRecordZone.ID) -> Int {
         state.withLock { $0.zoneSaveCounts[zoneID] ?? 0 }
+    }
+
+    /// How often each record of the zone was saved from here.
+    func recordSaveCounts(in zoneID: CKRecordZone.ID) -> [CKRecord.ID: Int] {
+        state.withLock { $0.recordSaveCounts.filter { $0.key.zoneID == zoneID } }
     }
 
     func directReadAttemptCount(for zoneID: CKRecordZone.ID) -> Int {
@@ -4028,6 +4034,7 @@ final class FakeCloudSyncBackend: TestFakeCloudSyncBackend, @unchecked Sendable 
                     continue
                 }
                 s.recordsByID[record.recordID] = record
+                s.recordSaveCounts[record.recordID, default: 0] += 1
                 saved.append(record)
             }
             var deleted: [CKRecord.ID] = []
