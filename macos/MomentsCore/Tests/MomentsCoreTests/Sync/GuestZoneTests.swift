@@ -49,6 +49,14 @@ final class GuestZoneTests: XCTestCase {
             XCTAssertNotNil(merged.closedAt)
         }
 
+        // One device notes the join and the other closes at the same moment.
+        var closing = GuestLedger()
+        closing.close(at: SyncFixtures.at(1))
+        for var merged in [GuestLedger.merge(mac, closing), GuestLedger.merge(closing, mac)] {
+            XCTAssertEqual(merged.closedAt, SyncFixtures.at(1))
+            XCTAssertFalse(merged.join(accountID: "a", at: SyncFixtures.at(2)))
+        }
+
         // Through the own zone's merge, on both sides of a conflict.
         phone.close(at: SyncFixtures.at(3))
         func row(_ ledger: GuestLedger, at seconds: Double) -> SyncRecord {
@@ -59,10 +67,13 @@ final class GuestZoneTests: XCTestCase {
         }
         for (local, server) in [(row(mac, at: 9), row(phone, at: 3)), (row(phone, at: 3), row(mac, at: 9))] {
             let merged = SyncMerger.merge(base: nil, local: local, server: server).merged
-            let ledger = try XCTUnwrap(SyncMerger.decodeGuestLedger(merged.string("memberPersonIDs")))
+            var ledger = try XCTUnwrap(SyncMerger.decodeGuestLedger(merged.string("memberPersonIDs")))
             XCTAssertEqual(ledger.guestAccountID, "a")
             XCTAssertNotNil(ledger.closedAt)
             XCTAssertEqual(ledger.sharedTripIDs, [])
+            // Closed for good, also for the person who had joined.
+            XCTAssertFalse(ledger.join(accountID: "a", at: SyncFixtures.at(20)))
+            XCTAssertFalse(ledger.join(accountID: "b", at: SyncFixtures.at(20)))
         }
     }
 }
