@@ -1449,6 +1449,17 @@ final class MomentsVisualTourUITests: XCTestCase {
         }
         app.terminate()
 
+        launch(["-MomentsUITestLeaveOffline", "-MomentsUITestInvitationCard"])
+        app.openSettings()
+        if find("settings.page", timeout: 20) != nil, showSettingsTab(.sharing), find("sharing.card.send", timeout: 6) != nil {
+            let settings: XCUIElement = app.windows.containing(.any, identifier: "settings.page").firstMatch
+            settle(0.6)
+            shot("13", "共享：邀请卡片", base: settings)
+        } else {
+            missing("13", "共享：邀请卡片", "设置里没有打开邀请卡片")
+        }
+        app.terminate()
+
         // The Sharing section when the zone holds a newer sync format.
         launch(["-MomentsUITestNeedsUpdate"])
         app.openSettings()

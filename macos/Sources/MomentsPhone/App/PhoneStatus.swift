@@ -255,11 +255,12 @@ final class PhoneStatus {
     /// share survives leaving the page mid-save and a second tap cannot start
     /// a concurrent `invitationLink`.
     func startShareInvitation(tripIDs: Set<String>) async {
-        guard let payload = await prepareShareInvitationPayload(tripIDs: tripIDs) else { return }
+        guard var payload = await prepareShareInvitationPayload(tripIDs: tripIDs) else { return }
         if payload.isSimulatedForTesting {
             simulatedInvitationTripIDs = payload.tripIDs
             simulatedInvitationCount += 1
-        } else if payload.link != nil {
+        } else if let link = payload.link {
+            payload.card = InvitationCard.picture(for: link)
             pendingInvitation = payload
         }
     }
@@ -378,6 +379,13 @@ final class PhoneStatus {
     private(set) var isPreparingInvitation = false
     /// A prepared system share-sheet invitation not yet presented.
     var pendingInvitation: PhoneShareInvitationPayload?
+    /// The same, only while the invitation waits for someone: withdrawn, taken
+    /// or ended on another device, its link is dead.
+    var offeredInvitation: PhoneShareInvitationPayload? { facts.sharing == .invited ? pendingInvitation : nil }
+    /// Forgets an invitation that ended, so it can't come back with the next one.
+    func dropEndedInvitation() {
+        if facts.sharing != .invited { pendingInvitation = nil }
+    }
     /// Demo and UI-test record of simulated invitations (no system sheet).
     private(set) var simulatedInvitationCount = 0
     private(set) var simulatedInvitationTripIDs: Set<String> = []

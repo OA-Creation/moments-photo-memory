@@ -91,8 +91,13 @@ struct PhoneSharingManageView: View {
                 toShare.forEach { status.setTrip($0, shared: true) }; toUnshare.forEach { status.setTrip($0, shared: false) }
             }
         }
-        .sheet(item: Binding(get: { status.pendingInvitation }, set: { status.pendingInvitation = $0 })) { payload in
-            if let link = payload.link { PhoneCloudShareSheet(link: link) { _ in status.pendingInvitation = nil } }
+        .onChange(of: status.facts.sharing, initial: true) { status.dropEndedInvitation() }
+        .sheet(item: Binding(get: { status.offeredInvitation }, set: { status.pendingInvitation = $0 })) { payload in
+            if let link = payload.link, let card = payload.card {
+                PhoneInvitationCardPage(link: link, card: card)
+            } else if let link = payload.link {
+                PhoneCloudShareSheet(link: link) { _ in status.pendingInvitation = nil }
+            }
         }
         .overlay(alignment: .bottom) {
             if status.simulatedInvitationCount > 0 {
