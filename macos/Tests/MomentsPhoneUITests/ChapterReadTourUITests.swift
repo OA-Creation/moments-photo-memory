@@ -109,19 +109,22 @@ final class ChapterReadTourUITests: PhoneTourCase {
         find("chapter.slideshow", timeout: 5)?.tap()
         find("slideshow.playPause", timeout: 5)?.tap()
         guard let music = find("slideshow.music", timeout: 5) else {
-            missing("10", "放映：音乐菜单", "没有打开放映")
-            missing("11", "放映：我的音乐", "没有打开放映")
-            missing("12", "放映：移除前确认", "没有打开放映")
-            missing("13", "放映：这首歌没能导入", "没有打开放映")
-            missing("14", "放映：正在导入", "没有打开放映")
+            for (id, title) in [("10", "音乐菜单"), ("11", "我的音乐"), ("12", "移除前确认"), ("13", "这首歌没能导入"), ("14", "正在导入")] {
+                missing(id, "放映：\(title)", "没有打开放映")
+            }
             return
         }
+        settle(0.4)
         music.tap()
-        shot("10", "放映：音乐菜单", when: "slideshow.music.manage", else: "点音乐没有出菜单")
-        find("slideshow.music.manage", timeout: 3)?.tap()
+        if let manage = menuItem(["Manage My Music…", "管理我的音乐…", "Meine Musik verwalten …"]) {
+            shot("10", "放映：音乐菜单")
+            manage.tap()
+        } else {
+            missing("10", "放映：音乐菜单", "点音乐没有出菜单")
+        }
         shot("11", "放映：我的音乐", when: "slideshow.songs.menu", else: "没有打开「我的音乐」")
         find("slideshow.songs.menu", timeout: 3)?.tap()
-        if let remove = find("slideshow.songs.remove", timeout: 5) {
+        if let remove = menuItem(["Remove", "移除", "Entfernen"]) {
             remove.tap()
             shot("12", "放映：移除前确认")
             app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
@@ -129,9 +132,9 @@ final class ChapterReadTourUITests: PhoneTourCase {
             missing("12", "放映：移除前确认", "「···」里没有「移除」")
         }
         find("slideshow.songs.done", timeout: 5)?.tap()
-        settle(0.6)
+        settle(0.8)
         music.tap()
-        if let item = find("slideshow.music.import", timeout: 5) {
+        if let item = menuItem(["Import Music…", "导入音乐…", "Musik importieren …"]) {
             item.tap()
             settle(0.8)
             shot("14", "放映：正在导入")
@@ -144,6 +147,13 @@ final class ChapterReadTourUITests: PhoneTourCase {
             missing("13", "放映：这首歌没能导入", "菜单里没有「导入音乐」")
             missing("14", "放映：正在导入", "菜单里没有「导入音乐」")
         }
+    }
+
+    /// An item of the open menu by its words in the tour's languages, as
+    /// `ChapterSlideshowUITests` finds them.
+    private func menuItem(_ titles: [String]) -> XCUIElement? {
+        let item: XCUIElement = app.buttons.matching(NSPredicate(format: "label IN %@", titles)).firstMatch
+        return item.waitForExistence(timeout: timeout) ? item : nil
     }
 
     /// Scrolls `scrollView` until an element with `identifier` exists, is hittable,
