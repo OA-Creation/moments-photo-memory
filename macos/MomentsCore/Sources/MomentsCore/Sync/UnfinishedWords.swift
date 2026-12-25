@@ -87,14 +87,24 @@ public final class UnfinishedWords: @unchecked Sendable {
         lock.withLock { boxes = boxes.filter { $0.value.isPinned } }
     }
 
+    /// The same for the boxes that keep one of these records back: the person
+    /// asked to send what one zone still waits for.
+    public func leave(holding keys: Set<SyncRecordKey>) {
+        lock.withLock {
+            boxes = boxes.filter { (_, box: Box) -> Bool in box.isPinned || !keys.contains { Self.holds($0, in: box) } }
+        }
+    }
+
     /// Whether a save of this record waits for its box.
     public func holds(_ key: SyncRecordKey, now: Date = Date()) -> Bool {
         lock.withLock {
             guard !boxes.isEmpty else { return false }
-            return boxes.values.contains { box in
-                now < box.idleAt && (box.words.contains(key) || box.words.contains { Self.isVersion(key, of: $0) })
-            }
+            return boxes.values.contains { box in now < box.idleAt && Self.holds(key, in: box) }
         }
+    }
+
+    private static func holds(_ key: SyncRecordKey, in box: Box) -> Bool {
+        box.words.contains(key) || box.words.contains { isVersion(key, of: $0) }
     }
 
     /// When the next box counts as finished without being left; nil when none

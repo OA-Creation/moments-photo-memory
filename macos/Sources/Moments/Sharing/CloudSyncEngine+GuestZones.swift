@@ -183,6 +183,22 @@ extension CloudSyncEngine {
         return guest.listedHold == hold && !slot.isShut && !slot.owesRead && slot.coordinator.zoneIsComplete && !libraryOwesASave
     }
 
+    /// How many changes a guest zone still lacks, words being written too, as
+    /// of the last time the library was compared with it. Nil when it could not be.
+    func unsentCount(zoneID: CKRecordZone.ID) -> Int? {
+        guard let slot = slotsByZoneID[zoneID], let guest = slot.guest, !slot.isShut, !slot.owesRead, !guest.owesScope else { return nil }
+        return slot.coordinator.pending.count
+    }
+
+    /// What is known to wait for it, also while it is not read.
+    func queuedCount(zoneID: CKRecordZone.ID) -> Int { slotsByZoneID[zoneID]?.coordinator.pending.count ?? 0 }
+
+    /// The words this zone waits for count as finished, whatever box is open.
+    func finishWords(zoneID: CKRecordZone.ID) {
+        guard let slot = slotsByZoneID[zoneID] else { return }
+        UnfinishedWords.shared.leave(holding: slot.coordinator.savesBeingWritten())
+    }
+
     func setGuestZoneHandler(_ handler: (@Sendable (CKRecordZone.ID, GuestZoneEvent) -> Void)?) {
         onGuestZone = handler
     }

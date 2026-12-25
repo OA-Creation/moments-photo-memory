@@ -373,6 +373,22 @@ final class UnfinishedWordsTests: XCTestCase {
     }
 
     /// Words being written are not "waiting to be sent"; anything else is.
+    /// Sending what one person's zone waits for lets go of nobody else's words.
+    func testOnlyTheBoxesOneZoneWaitsForAreLeft() {
+        let writing = UnfinishedWords()
+        let one = SyncRecordKey(.memory, "one"), other = SyncRecordKey(.memory, "other"), pinned = SyncRecordKey(.memory, "pinned")
+        for key in [one, other, pinned] { writing.willSave([key], in: key.id) }
+        writing.pin("pinned")
+        writing.leave(holding: [])
+        XCTAssertTrue(writing.holds(one))
+        writing.leave(holding: [SyncRecordKey(.memoryRevision, "one:1"), pinned])
+        XCTAssertFalse(writing.holds(one), "Its earlier version waited")
+        XCTAssertTrue(writing.holds(other))
+        XCTAssertTrue(writing.holds(pinned))
+        writing.willSave([one], in: "one")
+        XCTAssertTrue(writing.holds(one), "Typed on: held again")
+    }
+
     func testOnlyOtherChangesCountAsWaiting() {
         let queue: SyncCoordinator = hisPhone.shared.coordinator
         write(on: hisPhone)

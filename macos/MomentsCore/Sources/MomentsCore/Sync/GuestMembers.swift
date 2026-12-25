@@ -124,6 +124,50 @@ extension GuestInvitations {
         try kept { try note(host: joined, id, in: account) }
     }
 
+    /// Leaves somebody's zone: iCloud first, then this device. What the zone
+    /// brought goes once the engines are made anew (``clearEnded(remove:)``).
+    ///
+    /// `sendFirst` sends what waits and says how much is left; nil when that
+    /// can't be told. With anything left the person stays.
+    ///
+    /// If iCloud's answer is lost, or the app ends before it is on disk, the
+    /// engine finds the zone gone, and ``hostEnded(id:)`` does the rest.
+    public func leave(id: String, sendFirst: (@MainActor () async -> Int?)? = nil) async throws {
+        let account = try current()
+        try await turn("from-" + id, in: account)
+        defer { busy.remove("from-" + id) }
+        guard let host = try kept({ try GuestZoneIndex.load(accountFolder: account.folder) }).hosts[id], host.endedAt == nil else {
+            throw PeopleSharingProblem.changed
+        }
+        if let sendFirst {
+            let unsent: Int? = try await wait(account) { await sendFirst() }
+            if unsent != 0 {
+                // Why: no connection, the zone is over, or iCloud is full or busy.
+                let isGone: Bool
+                do { isGone = try await wait(account) { try await account.cloud.isGone(id: id, host: host) } } catch { throw Self.problem(error) }
+                if isGone { throw PeopleSharingProblem.changed }
+                throw unsent.map { PeopleSharingProblem.unsent($0) } ?? .notReady
+            }
+        }
+        await account.stopSyncingHost(id, host)
+        // With another account now, nothing was asked: this one is still a guest.
+        try check(account)
+        do { try await wait(account) { try await account.cloud.leaveZone(id: id, host: host) } } catch {
+            try check(account)
+            await account.syncHost(id)
+            throw Self.problem(error)
+        }
+        do {
+            // Read anew: its chapters may have been kept meanwhile.
+            var left = try GuestZoneIndex.load(accountFolder: account.folder).hosts[id] ?? host
+            left.endedAt = now()
+            try note(host: left, id, in: account)
+        } catch {
+            // They are out all the same, and the engine will say so.
+            await account.syncHost(id)
+        }
+    }
+
     /// The engine heard that somebody's zone is gone. As ``zoneEnded(id:)``.
     public func hostEnded(id: String) async -> Bool? {
         guard let account = account(), busy.insert("from-" + id).inserted else { return false }
@@ -151,10 +195,13 @@ extension GuestInvitations {
     /// that reached iCloud is here, so a zone without one has none.
     public func findZones(ownZoneWasRead: Bool) async throws {
         let account = try current()
+        let asked: GuestZoneIndex = try kept { try GuestZoneIndex.load(accountFolder: account.folder) }
         let joined = try await wait(account) { try await account.cloud.joinedZones() }
         var index = try kept { try GuestZoneIndex.load(accountFolder: account.folder) }
         let before = index
         for (id, host) in joined where !busy.contains("from-" + id) {
+            // Left or ended since iCloud was asked: its answer is the older one.
+            guard index.hosts[id]?.endedAt == asked.hosts[id]?.endedAt else { continue }
             guard GuestZone.id(fromZoneName: GuestZone.zoneName(for: id)) != nil else { continue }
             if let known = index.hosts[id], known.zoneOwnerName != host.zoneOwnerName || known.endedAt == nil { continue }
             // Until its folder is gone it stays ended.
