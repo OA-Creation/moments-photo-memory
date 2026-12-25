@@ -164,6 +164,45 @@ final class PhoneGuestZoneTests: XCTestCase {
         }
     }
 
+    /// The app is closed after a page of the Mac's removals was saved, before
+    /// the fetch ended: the removals are not read again, and still count.
+    func testRemovalsReadJustBeforeTheAppClosedCount() throws {
+        let folder = F.temporaryFolder(), server = InMemorySyncServer(), library = library()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let chosen = ledger(["shared"])
+        let first = try phone(library, server, folder: folder, ledger: { chosen })
+        for _ in 0..<2 { pass(first, library) }
+        try first.coordinator.flush()
+        let names: [(SyncRecordType, String)] = SyncRecordType.allCases.flatMap { (type: SyncRecordType) -> [(SyncRecordType, String)] in
+            server.records(of: type).map { (record: SyncRecord) -> (SyncRecordType, String) in (type, SyncRecordName.make(type: type, id: record.id)) }
+        }
+        XCTAssertGreaterThan(names.count, 5)
+        for (type, name) in names {
+            XCTAssertTrue(server.delete(type, recordName: name))
+            first.coordinator.fetchedDeletion(type: type, recordName: name)
+        }
+        // The holds cannot be written: what the zone held must not be
+        // forgotten on disk either, or nothing tells of the removals.
+        let holds = folder.appending(path: "held-back.json")
+        try? FileManager.default.removeItem(at: holds)
+        try FileManager.default.createDirectory(at: holds.appending(path: "in the way"), withIntermediateDirectories: true)
+        XCTAssertThrowsError(try first.coordinator.flush())
+        XCTAssertFalse(try SyncStateStore(folder: folder).allBaseKeys().isEmpty)
+        try FileManager.default.removeItem(at: holds)
+        try first.coordinator.flush()
+
+        let second = try phone(library, server, folder: folder, ledger: { chosen })
+        XCTAssertTrue(second.coordinator.outgoingBatch(now: F.at(500)).isEmpty)
+        second.coordinator.zoneIsComplete = true
+        for _ in 0..<3 {
+            second.own.count += 1
+            second.writer.settleWholeZone(localRecords: library.records.values.sorted { $0.key < $1.key })
+            second.driver.send(now: F.at(600))
+        }
+        XCTAssertEqual(held(server), [])
+        XCTAssertNotNil(library.record(for: SyncRecordKey(.memory, "words")))
+    }
+
     /// iCloud is full: the owner's Mac stopped the chapter, its removals went
     /// through and its ledger waits. However often this phone reads the old
     /// ledger, it does not put back what the Mac took out, nor an edit made

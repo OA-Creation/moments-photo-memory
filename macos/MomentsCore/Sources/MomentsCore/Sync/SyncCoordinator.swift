@@ -3962,6 +3962,9 @@ public final class SyncCoordinator {
         setAsideKeys.remove(key)
         if let otherZonesHold, otherZonesHold(key), local.record(for: key) != nil {
             droppedDuringFetch.insert(key)
+            // A page is saved and never read again before the fetch ends:
+            // closed in between, the app must still know that it was taken out.
+            if removalWriter?.takesOutLeftPhotos == true, heldBackKeys.insert(key).inserted { heldBackDirty = true }
             onDropped?(key)
             return
         }
@@ -4058,6 +4061,12 @@ public final class SyncCoordinator {
             try state.savePhoneRemovalLinks(removalLinks)
             removalLinksDirty = false
         }
+        // Without its server version a record reads as new, so what this zone
+        // dropped is on record as held back first.
+        if heldBackDirty {
+            try state.saveHeldBackKeys(heldBackKeys)
+            heldBackDirty = false
+        }
         try state.flushBases()
         if authorizedZoneRemovalsDirty {
             try state.saveAuthorizedZoneRemovals(authorizedZoneRemovals)
@@ -4071,10 +4080,6 @@ public final class SyncCoordinator {
             pendingDrainedSinceFlush = 0
             lastPendingFlushAt = now()
             pendingFlushWriteCount += 1
-        }
-        if heldBackDirty {
-            try state.saveHeldBackKeys(heldBackKeys)
-            heldBackDirty = false
         }
         if restoredCopiesDirty {
             let copies: [SyncRecord] = changedSinceRestore.compactMap { restoredCopies[$0] }.sorted { $0.key < $1.key }

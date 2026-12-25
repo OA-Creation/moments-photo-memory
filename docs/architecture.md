@@ -428,7 +428,7 @@ Change one only with the owner's answer.
 - **Zones of one more person.** Here the phone passes over the whole zone (`PhoneSyncWriter.settleWholeZone`), once the own zone and the guest zone were read to their end and it is known who else shares: what the zone may hold and lacks goes up, and what the person's ledger says is taken back leaves. A record missing on the phone is still never a deletion.
   The owner's own photo that was moved to a private chapter leaves a guest zone with what hangs off it, and one in Recently Deleted says so there, as from a Mac.
   What left a guest zone while the ledger here still calls it shared stays out: another device may have taken it out and its ledger not be here yet.
-  The phone never puts it back by itself; stopping and sharing once more does.
+  The phone does not put back what it saw leave; stopping and sharing once more does. A phone that never saw it there (a new one, or one whose sync state was reset) goes by the ledger it has.
   The iPhone of a guest cannot do that for the photos they added: those stay until one of their Macs syncs.
   `moments-shared` works as above; on the iPhone it does not know guests yet (`GuestSharingFlag.unfinished`), so the flag stays off.
   The phone makes this person's own zone only after iCloud itself answered that there is none; the iPhone of someone invited does so only once they share with others themselves.
