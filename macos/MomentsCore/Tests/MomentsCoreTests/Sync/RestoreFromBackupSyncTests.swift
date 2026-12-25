@@ -778,21 +778,21 @@ final class RestoreFromBackupSyncTests: XCTestCase {
         try ownerSyncs(owner.device)
         try partnerSyncs(partner.device)
         try ownerSyncs(owner.device)
-        for (type, id) in [(SyncRecordType.mediaItem, "m2"), (.trip, "t2"), (.mediaItem, "m3"), (.mediaItem, "h3"), (.memory, "her-on-m2")] {
+        for (type, id) in [(SyncRecordType.mediaItem, "m2"), (.trip, "t2"), (.mediaItem, "m3"), (.mediaItem, "h3")] {
             XCTAssertFalse(zoneHas(type, id), id)
         }
+        XCTAssertTrue(zoneHas(.memory, "her-on-m2"), "her words wait there for his photo")
 
         let mac: SimulatedDevice = try restored(partner.device, root: partner.root, backup: backup, role: .participant)
         try partnerSyncs(mac)
         try partnerSyncs(mac)
         XCTAssertFalse(mac.coordinator.state.isCatchingUpAfterRestore)
 
-        for (type, id) in [(SyncRecordType.mediaItem, "m2"), (.trip, "t2"), (.mediaItem, "m3"), (.mediaItem, "h3"), (.memory, "her-on-m2")] {
+        for (type, id) in [(SyncRecordType.mediaItem, "m2"), (.trip, "t2"), (.mediaItem, "m3"), (.mediaItem, "h3")] {
             XCTAssertFalse(zoneHas(type, id), "\(id) is not given back to the zone")
         }
         XCTAssertNil(photo(mac, "m2"), "his photo now private leaves her Mac")
-        // Her own words on it are never let go here (the app deletes them
-        // with his photo), and they don't go back into the zone either.
+        // Her own words on it stay, here and in the zone.
         XCTAssertEqual(mac.text(of: "her-on-m2"), "her words on a photo he hides later")
         XCTAssertNil(mac.local.record(for: SyncRecordKey(.trip, "t2")), "so does the trip he stopped sharing")
         XCTAssertNil(photo(mac, "m3"))

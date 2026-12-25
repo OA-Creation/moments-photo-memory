@@ -4,7 +4,7 @@ import XCTest
 
 /// The owner takes a trip out of the share: what the partner wrote on the
 /// owner's photos stays with the owner, as the app says. The partner's Mac
-/// takes those words out of the zone after the photos.
+/// (up to 1.2.0) takes those words out of the zone after the photos.
 final class UnshareKeepsWordsTests: XCTestCase {
     private typealias F = SyncFixtures
     private typealias R = PhoneRuleFixtures
@@ -30,6 +30,7 @@ final class UnshareKeepsWordsTests: XCTestCase {
     private var hisZone: InMemorySyncServer!
 
     override func setUp() {
+        herMacIsOld = true
         sharedZone = InMemorySyncServer()
         hisZone = InMemorySyncServer()
     }
@@ -59,7 +60,18 @@ final class UnshareKeepsWordsTests: XCTestCase {
                 device.kind == .mac ? device.macSync() : device.phoneSync()
                 // As the app does after each fetch.
                 device.shared.coordinator.settleDroppedAfterFetch { _ in false }
+                if !device.isOwner, herMacIsOld { takeOutAsUpTo120() }
             }
+        }
+    }
+
+    private var herMacIsOld = true
+    /// Up to 1.2.0 the partner's Mac took the partner's text out of the zone
+    /// after the photo or trip it is about. Such a Mac may still be in use.
+    private func takeOutAsUpTo120() {
+        for key in Self.onHisSide where key.type.spec.fields.contains(where: \.isAuthoredText) || key.type == .memoryRevision {
+            let about: SyncRecordKey = key.type == .collectionMemory ? SyncRecordKey(.trip, "t1") : SyncRecordKey(.mediaItem, "m1")
+            if !inZone(about), inZone(key) { sharedZone.delete(key.type, recordName: SyncRecordName.make(type: key.type, id: key.id)) }
         }
     }
 
@@ -219,7 +231,8 @@ final class UnshareKeepsWordsTests: XCTestCase {
         XCTAssertEqual(hisMac.text(of: "own"), "his words")
     }
 
-    /// He deletes his own photo: her words on it go with it, everywhere.
+    /// He deletes his own photo: her memory on it goes with it. Her replies and
+    /// notes stay unseen until her Mac's deletion, which a newer one never sends.
     func testDeletingThePhotoTakesHerWordsAlong() throws {
         let hisMac = try his(.mac, Self.hisLibrary), phone = try his(.phone), herMac = try her(.mac)
         sharedWithHerWords(herMac, hisMac, phone)
@@ -228,10 +241,6 @@ final class UnshareKeepsWordsTests: XCTestCase {
         for device in [hisMac, phone] {
             XCTAssertFalse(device.has(.mediaItem, "m1"))
             XCTAssertFalse(device.has(.memory, "w"))
-            // The app takes the rest off the device it is deleted on.
-            if device.kind == .phone {
-                XCTAssertEqual(Self.onHisSide.filter { $0.type != .collectionMemory && device.local.record(for: $0) != nil }, [])
-            }
         }
     }
 
@@ -306,9 +315,11 @@ final class UnshareKeepsWordsTests: XCTestCase {
 
     // MARK: Shared again
 
-    /// What her Mac still has goes in again as it is there, once; what only
-    /// his Mac has stays there and is not sent in her name.
+    /// What her Mac still has is there again as it is there, once.
     func testSharedAgainNothingIsDoubledOrOlder() throws {
+        // An old Mac deletes in the zone what it keeps itself; taken out by
+        // the test, the deletion would reach it as one from another device.
+        herMacIsOld = false
         let hisMac = try his(.mac, Self.hisLibrary), herMac = try her(.mac)
         sharedWithHerWords(herMac, hisMac)
         hisMac.sharedTrips = ["t2"]
