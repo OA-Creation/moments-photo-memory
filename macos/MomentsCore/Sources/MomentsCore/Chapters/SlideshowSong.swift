@@ -58,6 +58,12 @@ public enum SlideshowPick: Equatable, Sendable {
     case track(SlideshowTrack)
     case song(id: String)
 
+    public static let lightPiano = SlideshowPick.track(.lightPiano)
+    public static let acousticGuitar = SlideshowPick.track(.acousticGuitar)
+    public static let gentleRain = SlideshowPick.track(.gentleRain)
+
+    public var isSilent: Bool { self == .track(.none) }
+
     private static let trackPrefix = "track:"
     private static let songPrefix = "song:"
 

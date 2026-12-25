@@ -220,6 +220,7 @@ Timeline/PagePrebuildSliceRule.swift
 Timeline/PlacePhotoSource.swift
 Timeline/SharedTripJoining.swift
 Timeline/SlideshowAudioPlayer.swift
+Timeline/SlideshowOwnMusic.swift
 Timeline/SlideshowPileView.swift
 Timeline/SlideshowSongStore.swift
 Timeline/TimelineGrouping.swift

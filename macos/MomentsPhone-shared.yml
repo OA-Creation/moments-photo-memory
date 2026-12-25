@@ -170,6 +170,7 @@ targets:
       - path: Sources/Moments/Timeline/PlacePhotoSource.swift
       - path: Sources/Moments/Timeline/SharedTripJoining.swift
       - path: Sources/Moments/Timeline/SlideshowAudioPlayer.swift
+      - path: Sources/Moments/Timeline/SlideshowOwnMusic.swift
       - path: Sources/Moments/Timeline/SlideshowPileView.swift
       - path: Sources/Moments/Timeline/SlideshowSongStore.swift
       - path: Sources/Moments/Timeline/TimelineGrouping.swift
